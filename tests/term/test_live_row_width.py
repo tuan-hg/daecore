@@ -47,7 +47,7 @@ class LiveRowWidthTests(unittest.TestCase):
                 flow.stage('apply', LABEL, detail=DETAIL)
                 progress, task_id = flow._rich
                 rendered = progress.columns[0].render(progress.tasks[task_id]).plain
-                compact = ''.join(rendered.replace('│', '').split())
+                compact = ''.join(rendered.split())
                 self.assertIn(''.join(LABEL.split()), compact)
                 self.assertIn(''.join(DETAIL.split()), compact)
                 self.assertNotIn('…', rendered)

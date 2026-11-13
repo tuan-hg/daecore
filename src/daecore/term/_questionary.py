@@ -14,14 +14,14 @@ from prompt_toolkit.styles import Style
 def checklist_style() -> Style:
     """Return the shared, background-free style for interactive checklists."""
     return Style([
-        ('qmark', 'noinherit noreverse fg:ansicyan bold'),
+        ('qmark', 'noinherit noreverse bold'),
         ('question', 'noinherit noreverse bold'),
-        ('answer', 'noinherit noreverse fg:ansicyan bold'),
+        ('answer', 'noinherit noreverse bold'),
         ('instruction', 'noinherit noreverse dim italic'),
         ('separator', 'noinherit noreverse dim'),
-        ('pointer', 'noinherit noreverse fg:ansicyan bold'),
+        ('pointer', 'noinherit noreverse bold'),
         ('highlighted', 'noinherit noreverse bold'),
-        ('selected', 'noinherit noreverse fg:ansicyan bold'),
+        ('selected', 'noinherit noreverse bold'),
         ('text', 'noinherit noreverse'),
         ('choice-name', 'noinherit noreverse bold'),
         ('choice-meta', 'noinherit noreverse dim'),

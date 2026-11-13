@@ -491,7 +491,7 @@ def render_status(snapshot, *, verbose=False, stream=None):
     stream = stream or sys.stdout
     dot = term.glyph('·', stream)
     daemon = snapshot.daemon
-    term.header('Daecore' + (f' {dot} {snapshot.version}' if snapshot.version else ' status'),
+    term.header('Daecore ' + (term.version(snapshot.version) if snapshot.version else 'status'),
                 snapshot.daecore_home if verbose else None, stream=stream)
     profile = daemon.execution_profile or {}
     corpus = (snapshot.live_updates or {}).get('corpus') or {}

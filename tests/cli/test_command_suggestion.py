@@ -31,7 +31,7 @@ class CommandSuggestionTests(unittest.TestCase):
         code, out = self._err(['ad'])
         self.assertEqual(code, 2)
         self.assertIn("'ad' is not a", out)
-        self.assertIn("did you mean 'add'", out)
+        self.assertIn("did you mean `add`", out)
         self.assertNotIn('invalid choice', out)   # no raw argparse text
         self.assertNotIn('usage:', out)           # no full usage dump
 
@@ -55,7 +55,7 @@ class CommandSuggestionTests(unittest.TestCase):
         self.assertNotIn('did you mean', out)
         self.assertNotIn('usage:', out)
         self.assertIn('required', out)
-        self.assertIn("see 'daecore --help'", out)
+        self.assertIn("see `daecore --help`", out)
 
     def test_nested_typo_suggests_at_nested_level(self):
         code, out = self._err(['memory', 'lsit'])

@@ -473,12 +473,13 @@ def _converge_current_update(args, installed: _InstalledUpdate, update_lock, flo
         else:
             flow.finish('failed', detail=detail)
         return exit_codes.FAILED
+    shown = update_receipt.display_version(installed.version)
+    release = term.version(shown) if shown else 'version unavailable'
     if flow is not None:
-        term.brand_panel([('Version', update_receipt.display_version(installed.version) or 'unavailable', ('cyan', 'bold'))],
-                         stream=sys.stdout)
+        term.brand_panel(release, stream=sys.stdout)
         flow.finish('complete', title='Stored data updated' if installed.data_pending else 'Configuration refreshed')
     else:
-        term.summary(f'Already up to date {term.glyph("·", sys.stdout)} {update_receipt.display_version(installed.version) or "version unavailable"}', ok=True, stream=sys.stdout)
+        term.summary(f'Already up to date {term.glyph("·", sys.stdout)} {release}', ok=True, stream=sys.stdout)
     return exit_codes.OK
 
 
@@ -575,7 +576,7 @@ def _prepare_update(args, resolved: _UpdateResolution, flow) -> _PreparedUpdate 
 
     term.step(
         'info',
-        f'Installing Daecore {display_target_version}',
+        f'Installing Daecore {term.version(display_target_version)}',
         detail='preparing and checking the new copy before switching',
         stream=sys.stdout,
     )
@@ -787,7 +788,7 @@ def _cmd_update(args, *, activate_flow=None, update_lock, finish_checking) -> in
         finish_checking()
         version = update_receipt.display_version(resolved.installed.version)
         term.summary(
-            'Daecore is already up to date' + (f' (v{version})' if version else ''),
+            'Daecore is already up to date' + (f' ({term.version(version)})' if version else ''),
             stream=sys.stdout,
         )
         return exit_codes.OK

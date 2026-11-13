@@ -1,38 +1,77 @@
-"""The quiet Daecore wordmark closing successful interactive install and update flows.
+"""The Daecore logo, closing successful interactive setup and update and on the front door.
 
-The wordmark has no separate emblem. Capable terminals render the tracked
-``D A E C ◈ R E`` name in accent cyan; legacy code pages replace the core
-glyph with ``O``. It sits inside the flow, directly above the closing result
-rows and aligned with their labels. The tagline follows it once, on a device's
-first setup. Captured, piped, and CI streams receive the rows alone so machine
-output never acquires decoration.
+The logo is the 2026-09-20 mark traced into Braille at six rows, with the name
+in bold and the version dim beside it, and the tagline dim beneath them when
+asked. It is drawn only for a person at a terminal that shows Unicode: other
+terminals and captured, piped and CI streams read the name and version as
+plain text, and a closing receipt gives them the version and rows alone, so
+machine output never acquires decoration.
 """
 from __future__ import annotations
 
 import sys
 
-from .capabilities import glyph
-from .rendering import panel
+from .capabilities import glyph, style, use_unicode
+from .rendering import _emit_text, _is_tty, _row_width, _visible_len, _wrap_row, panel
 
 TAGLINE = 'one local-first memory shared across your AI agents'
 
+LOGO = (
+    '⠀⠀⠀⠀⣠⣾⣷⣄⠀⠀⠀⠀',
+    '⠀⠀⣠⣾⡿⠛⠛⢿⣷⣄⠀⠀',
+    '⣀⣀⣀⠀⠀⣠⣄⠀⠙⣿⣷⣄',
+    '⠙⢿⣿⣄⠀⠙⠋⠀⠀⠉⠉⠉',
+    '⠀⠀⠙⢿⣷⣤⣤⣾⡿⠋⠀⠀',
+    '⠀⠀⠀⠀⠙⢿⡿⠋⠀⠀⠀⠀',
+)
+# The name sits beside the logo's third row, and the tagline beside the fourth.
+_NAME_ROW = 2
 
-def brand_panel(rows, *, tagline: bool = False, stream=None) -> bool:
-    """Show a successful flow's closing ``rows``. Interactive output puts the
-    wordmark above them, and the tagline beneath it when asked. Returns
-    whether the wordmark was shown."""
+
+def _release_text(release: str, note: str | None, stream) -> str:
+    return style(release + (f' {glyph("·", stream)} {note}' if note else ''), 'dim', stream=stream)
+
+
+def logo_lines(release: str, *, note: str | None = None, tagline: bool = False, stream=None) -> list[str]:
+    """The logo with ``Daecore`` and ``release`` beside it, indented like rows.
+
+    Without an interactive terminal that shows Unicode the logo is left out
+    and the name and version read as plain text. Words too long to sit beside
+    their logo row on a narrow terminal follow beneath the logo instead."""
     s = stream if stream is not None else sys.stdout
-    try:
-        interactive = bool(s.isatty())
-    except Exception:  # noqa: BLE001 — a stream without isatty is non-interactive
-        interactive = False
-    if not interactive:
+    words = [style('Daecore', 'bold', stream=s) + ' ' + _release_text(release, note, s)]
+    if tagline:
+        words.append(style(TAGLINE, 'dim', stream=s))
+    width = _row_width(s)
+    if not (_is_tty(s) and use_unicode(s)):
+        return [_wrap_row('  ' + text, width, hang='  ') for text in words]
+    rows = ['  ' + row for row in LOGO]
+    beneath = []
+    for index, text in enumerate(words, start=_NAME_ROW):
+        if _visible_len(rows[index]) + 3 + _visible_len(text) <= width:
+            rows[index] += '   ' + text
+        else:
+            beneath.append(_wrap_row('  ' + text, width, hang='  '))
+    return [*rows, *beneath]
+
+
+def brand_panel(release: str, rows=(), *, note: str | None = None, tagline: bool = False, stream=None) -> bool:
+    """Close a successful flow: the logo with ``release`` beside it, then ``rows``.
+
+    ``release`` is the version as screens show it, such as ``v0.3.1``, and
+    ``note`` an optional dim remark beside it. Captured output gets the
+    version as a plain row instead of the logo. Returns whether the logo was
+    shown."""
+    s = stream if stream is not None else sys.stdout
+    interactive = _is_tty(s)
+    if interactive:
+        lines = logo_lines(release, note=note, tagline=tagline, stream=s)
+    else:
+        lines = ['  ' + style(release, 'bold', stream=s) + (f' {glyph("·", s)} {note}' if note else '')]
+    _emit_text(s, '\n' + '\n'.join(lines) + '\n')
+    if rows:
         panel('', rows, stream=s)
-        return False
-    # The two-space indent matches the rows' label column.
-    panel(f'  D A E C {glyph("◈", s)} R E', rows, title_styles=('cyan', 'bold'),
-          subtitle=f'  {TAGLINE}' if tagline else None, stream=s)
-    return True
+    return interactive
 
 
-__all__ = ['TAGLINE', 'brand_panel']
+__all__ = ['LOGO', 'TAGLINE', 'brand_panel', 'logo_lines']

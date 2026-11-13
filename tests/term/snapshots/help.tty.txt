@@ -28,4 +28,4 @@ Options
   --version   Print the active version
   --debug     Show full tracebacks on unexpected errors
 
-'daecore <command> --help' for details
+daecore <command> --help for details

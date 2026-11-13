@@ -64,14 +64,14 @@ def test_long_completion_retains_words_and_one_close_after_resize(monkeypatch, w
     lines = terminal_screen(stream.getvalue())
     # This fixture uses single-cell characters; measure the rendered screen.
     assert all(len(line) < width for line in lines), lines
-    assert sum(line.count('└') for line in lines) == 1
-    text = ' '.join(' '.join(line.lstrip('│┌└✓✗ ') for line in lines).split())
+    assert sum(line.startswith('✗ ') for line in lines) == 1
+    text = ' '.join(' '.join(line.lstrip('✗ ') for line in lines).split())
     assert title in text and 'Service could not start' in text
     assert 'Installation verified' not in text
 
     stream = ColorTTY()
     with term.lifecycle('Update Daecore', stream=stream) as flow:
-        flow.finish('failed', title=title, detail='x' * 42)
+        flow.finish('failed', title=title, detail='X' * 42)
     lines = terminal_screen(stream.getvalue())
     assert all(len(line) < width for line in lines), lines
-    assert ''.join(line.lstrip('│ ') for line in lines).count('x' * 42) == 1
+    assert ''.join(line.lstrip() for line in lines).count('X' * 42) == 1

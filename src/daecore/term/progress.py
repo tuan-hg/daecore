@@ -61,11 +61,11 @@ def _notify(observer, label, done, total, note) -> None:
 class _Task:
     """The shared loader for one blocking step, then a result row.
 
-    On a capable terminal a transient Rich spinner animates beside the label
-    in place until the work finishes; an interactive terminal without
-    animation prints ``label …`` once, and captured output prints nothing
-    until the result. On exit (or an explicit ``stop``) the loader is
-    replaced with a ``term.step`` result row.
+    On a capable terminal the shared loader animates beside the label until
+    the work finishes; an interactive terminal without animation prints
+    ``label …`` once, and captured output prints nothing until the
+    result. On exit (or an explicit ``stop``) the loader is replaced with a
+    ``term.step`` result row.
 
     For BLOCKING work whose output is captured. Do not wrap a step that streams
     subprocess output to the same stream — the stream itself is the indicator,
@@ -194,13 +194,16 @@ def _bar_row(
     *,
     width: int,
     cells: int,
-    prefix: str = ' ',
+    prefix: str = '    ',
     eta: str = '',
     note: str = '',
     elapsed: str = '',
     stream=None,
 ) -> str:
-    """Operation and timing first; measured work and notes wrap without loss."""
+    """Operation and timing first; measured work and notes wrap without loss.
+
+    The text starts in the loader rows' text column, so a bar lines up with
+    the loader it replaces."""
     dot = glyph('·', stream)
     pct = f'{done * 100 // total if total > 0 else 0}%'
     count = f'{done:,} / {total:,}'
@@ -233,16 +236,13 @@ def _start_rich_bar(
     label: str,
     total: int,
     width: int,
-    *,
-    prefix: str = ' ',
 ):
     """A transient Rich region drawing :func:`_bar_row`.
 
-    Determinate rows repaint only when durable progress or their note changes;
-    indeterminate work uses :func:`task`. ``prefix`` is the row margin — the
-    owning rail's connector when the bar borrows a lifecycle row — so the bar
-    lines up with the static rows around it. Returns ``(progress, task_id)``;
-    the caller feeds real progress via ``update``.
+    A determinate row repaints only when durable progress or its note
+    changes: steady repaints flickered on long GPU batches. Indeterminate
+    work uses :func:`task`. Returns ``(progress, task_id)``; the caller feeds
+    real progress via ``update``.
     """
     from rich.progress import ProgressColumn
     from rich.text import Text
@@ -253,7 +253,7 @@ def _start_rich_bar(
         def render(self, task):
             row = _bar_row(
                 str(task.description), int(task.completed), int(task.total or 0),
-                width=rp.console.width, cells=width, prefix=prefix,
+                width=rp.console.width, cells=width,
                 eta=str(task.fields.get('eta') or ''), note=str(task.fields.get('note') or ''),
                 elapsed=fmt_secs(task.elapsed or 0.0), stream=stream,
             )
@@ -488,24 +488,13 @@ class Progress:
             self._color_tty = False
             self._tty = False
             return
-        # A borrowed rail row keeps the group's connector, and the cells it
-        # costs come out of the bar so the row still fits one physical line.
         try:
             if self._rail is not None:
                 self._borrowed_live = True
                 if not self._rail._lend_live_region():
                     self._borrowed_live = False
                     return
-            # The margin matches static rows: the rail connector when borrowed.
-            prefix = self._rail._live_prefix() if self._borrowed_live else ' '
-            rich_options = {'prefix': prefix}
-            self._rich = _start_rich_bar(
-                self.stream,
-                self.label,
-                self.total,
-                max(6, self.width - 2) if self._borrowed_live else self.width,
-                **rich_options,
-            )
+            self._rich = _start_rich_bar(self.stream, self.label, self.total, self.width)
         except BaseException as exc:
             if self._borrowed_live:
                 self._borrowed_live = False

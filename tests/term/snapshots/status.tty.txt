@@ -1,4 +1,4 @@
-Daecore · 0.2.0
+Daecore v0.2.0
 
 Installation
              state  online · recall ready

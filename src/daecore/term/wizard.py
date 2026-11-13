@@ -45,9 +45,9 @@ def progress_frame(*, title, elapsed, measured, activity, completed, height, str
     from rich.text import Text
 
     dot = glyph('·', stream)
-    rows = [Text(f'D A E C {glyph("◈", stream)} R E', style='bold cyan'), Text(''),
+    rows = [Text('Daecore', style='bold'), Text(''),
             Spinner('circleHalves' if use_unicode(stream) else 'line',
-                    text=Text.assemble(f'{title}...  ', (fmt_secs(elapsed), 'dim')), style='cyan', speed=0.4)]
+                    text=Text.assemble(f'{title}...  ', (fmt_secs(elapsed), 'dim')), style='bold', speed=0.4)]
     if measured is not None:
         label, done, total, note = measured
         pct = done * 100 // total if total else 0

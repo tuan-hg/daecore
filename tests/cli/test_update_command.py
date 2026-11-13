@@ -768,7 +768,7 @@ class CmdUpdateFlowTests:
 
 
 
-    def test_interactive_update_closes_with_one_wordmark_and_the_new_version(self):
+    def test_interactive_update_closes_with_one_logo_and_the_new_version(self):
         from tests.cli.test_update_progress_composition import _InteractiveStream
         output = _InteractiveStream()
         # The layout is asserted on plain text; colour adds live redraw frames.
@@ -776,10 +776,10 @@ class CmdUpdateFlowTests:
             rc, _ = self._run_full(remaining_rules=['schema'])
         rendered = output.getvalue()
         assert rc == 0
-        assert rendered.count('D A E C') == 1
+        assert rendered.count('Daecore v') == 1
         assert rendered.count('9.9.9') == 1
-        # The wordmark sits inside the flow, directly above the new version.
-        assert (rendered.index('Updating from ') < rendered.index('D A E C')
+        # The logo closes the flow, with the new version beside it.
+        assert (rendered.index('Updating from ') < rendered.index('Daecore v')
                 < rendered.index('9.9.9') < rendered.rindex('Updated'))
 
     def test_required_migration_finishes_inside_one_update_verdict(self):
@@ -790,7 +790,7 @@ class CmdUpdateFlowTests:
         assert rc == 0
         assert not any('refresh' in c or 'reclassify' in c for c in calls), calls
         rendered = output.getvalue()
-        assert rendered.count('  Updating from ') == 1
+        assert sum(line.startswith('Updating from ') for line in rendered.splitlines()) == 1
         assert '  daecore reconcile' not in rendered
         assert 'data migration pending' not in rendered
         assert 'Updated' in rendered

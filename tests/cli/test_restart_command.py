@@ -218,7 +218,7 @@ class RestartFlowTests:
         code, out = self._run_captured()
 
         assert code == 0
-        closing = closing_verdicts(out, standalone=True)
+        closing = closing_verdicts(out)
         assert len(closing) == 1
         assert closing[0].startswith('Ready -- Daecore restarted and verified'), closing
         assert 'connected agents reconnect' in closing[0]
@@ -310,7 +310,7 @@ class RestartFlowTests:
         # survive on the closing verdict.
         code, out = self._run_captured(terminate_ok=False)
         assert code == 0
-        closing = [verdict for verdict in closing_verdicts(out, standalone=True) if verdict.startswith('Ready')]
+        closing = [verdict for verdict in closing_verdicts(out) if verdict.startswith('Ready')]
         assert len(closing) == 1
         assert 'old pid 4242 was slow to exit' in closing[0]
         assert 'exit confirmed' in closing[0]

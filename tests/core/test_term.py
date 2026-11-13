@@ -129,7 +129,7 @@ class TestLifecycleRail:
         def isatty(self):
             return True
 
-    def test_unicode_tty_connects_lifecycle_stages(self, monkeypatch):
+    def test_unicode_tty_keeps_receipts_and_colours_only_the_verdict_mark(self, monkeypatch):
         monkeypatch.delenv("NO_COLOR", raising=False)
         monkeypatch.setenv("FORCE_COLOR", "1")
         out = self._TTY()
@@ -141,15 +141,16 @@ class TestLifecycleRail:
             flow.finish("ready", detail="MCP health verified")
 
         text = out.getvalue()
-        visible = '\n'.join(terminal_screen(text))
+        visible = terminal_screen(text)
         assert "\r\x1b[2K" in text
-        assert "┌" in visible and "└" in visible
-        assert "Approval" in visible
-        assert "Resolved plan" not in visible and "Apply" not in visible
-        assert "✓" in visible and "Ready" in visible and "MCP health verified" in visible
-        assert '\x1b[34' not in text and '\x1b[35' not in text
+        # Routine stages ("Resolved plan", "Apply") leave no row behind.
+        assert visible[:2] == ["daecore setup", "  · Approval — interactive yes"]
+        assert re.fullmatch(r"✓ Ready · [\d.]+s", visible[2])
+        assert visible[3:] == ["  MCP health verified"]
+        colour = re.compile(r"\x1b\[[0-9;]*3[0-7]m")
+        assert colour.findall(text.replace(term.style("✓", "green", stream=out), "✓")) == []
 
-    def test_ascii_tty_has_safe_connected_fallback(self, monkeypatch):
+    def test_ascii_tty_has_a_safe_fallback(self, monkeypatch):
         monkeypatch.setenv("COLUMNS", "80")
         monkeypatch.setenv("NO_COLOR", "1")
         monkeypatch.setattr(time, "monotonic", lambda: 100.0)
@@ -160,10 +161,7 @@ class TestLifecycleRail:
             flow.finish("complete")
 
         text = out.getvalue()
-        assert text.splitlines() == [
-            "+  uninstall",
-            "+  + Complete - 0.0s",
-        ]
+        assert text.splitlines() == ["uninstall", "", "+ Complete - 0.0s"]
         text.encode("ascii")
 
     def test_pipe_is_append_only_and_chrome_light(self, monkeypatch):
@@ -175,8 +173,10 @@ class TestLifecycleRail:
             flow.finish("partial", detail="warm skipped")
 
         assert out.getvalue().splitlines() == [
-            "+  install",
-            "+  ! Needs attention - 0.0s -- warm skipped",
+            "install",
+            "",
+            "! Needs attention - 0.0s",
+            "  Warm skipped",
         ]
         assert "\x1b[" not in out.getvalue()
         assert "\r" not in out.getvalue()
@@ -203,7 +203,7 @@ class TestLifecycleRail:
                 flow.finish("complete", detail="Daecore is updated")
 
         assert flow.finished is True
-        assert "Complete - 0.0s -- Daecore is updated" in out.getvalue()
+        assert out.getvalue().endswith("+ Complete - 0.0s\n  Daecore is updated\n")
 
     def test_static_render_final_flush_cannot_replace_the_command_result(self, monkeypatch):
         class FlushFails(io.StringIO):
@@ -235,7 +235,7 @@ class TestLifecycleRail:
         with term.lifecycle("install", stream=out):
             pass
 
-        assert out.getvalue().splitlines()[-1] == "└  ‒ Cancelled · 0.0s"
+        assert out.getvalue().splitlines()[-1] == "‒ Cancelled · 0.0s"
 
     def test_keyboard_interrupt_closes_as_interrupted(self, monkeypatch):
         monkeypatch.setenv("COLUMNS", "80")
@@ -247,9 +247,9 @@ class TestLifecycleRail:
             with term.lifecycle("install", stream=out):
                 raise KeyboardInterrupt
 
-        assert out.getvalue().splitlines()[-1] == "└  ‒ Cancelled · 0.0s"
+        assert out.getvalue().splitlines()[-1] == "‒ Cancelled · 0.0s"
 
-    def test_narrow_tty_wraps_detail_inside_the_rail(self, monkeypatch):
+    def test_narrow_tty_wraps_the_verdict_note_without_losing_words(self, monkeypatch):
         monkeypatch.delenv("NO_COLOR", raising=False)
         monkeypatch.setenv("FORCE_COLOR", "1")
         monkeypatch.setenv("COLUMNS", "32")
@@ -270,9 +270,12 @@ class TestLifecycleRail:
             )
 
         lines = terminal_screen(out.getvalue())
-        assert len(lines) > 5
         assert all(len(line) <= 32 for line in lines)
-        assert all(line.startswith(("┌", "│", "└")) for line in lines)
+        assert lines[0] == "install" and lines[1].startswith("✓ Ready · ")
+        assert len(lines) > 4 and all(line.startswith("  ") for line in lines[2:])
+        assert " ".join(line.strip() for line in lines[2:]) == (
+            "MCP verified, host wiring current, and workspace index ready for every selected agent"
+        )
 
     def test_terminal_verdict_reports_deterministic_elapsed_time(self, monkeypatch):
         monkeypatch.setenv("COLUMNS", "80")
@@ -284,7 +287,7 @@ class TestLifecycleRail:
         with term.lifecycle("install", stream=out) as flow:
             flow.finish("ready")
 
-        assert out.getvalue().splitlines()[-1] == "└  ✓ Ready · 2.5s"
+        assert out.getvalue().splitlines()[-1] == "✓ Ready · 2.5s"
 
     def test_failure_close_uses_red_failure_glyph(self, monkeypatch):
         monkeypatch.delenv("NO_COLOR", raising=False)
@@ -296,7 +299,8 @@ class TestLifecycleRail:
             flow.finish("failed", detail="MCP health failed")
 
         plain = term._ANSI_RE.sub('', out.getvalue())
-        assert "└  ✗ Failed · " in plain and "s — MCP health failed" in plain
+        assert re.search(r"\n✗ Failed · [\d.]+s\n  MCP health failed\n$", plain)
+        assert term.style("✗", "red", stream=out) in out.getvalue()
 
     def test_inherited_child_output_suspends_and_redraws_active_row(self, monkeypatch):
         monkeypatch.delenv("NO_COLOR", raising=False)
@@ -345,7 +349,8 @@ class TestLifecycleRail:
 
         raw = ''.join(shared)
         assert '\r\x1b[2K' in raw
-        assert '◆  Approval  ✗ prompt refused' not in term._ANSI_RE.sub('', raw)
+        rows = re.split(r'[\r\n]', term._ANSI_RE.sub('', raw))
+        assert not any('Approval' in row and 'prompt refused' in row for row in rows)
         assert raw.count('Approval') >= 2
 
     def test_prompt_suite_suspends_and_restores_shared_console_rail(
@@ -454,8 +459,8 @@ class TestLifecycleRail:
         visible = terminal_screen(raw)
         assert "[........................]" not in raw
         assert all("ingesting" not in row for row in visible)
-        assert visible[0] == "┌  daecore refresh"
-        assert visible[-1].startswith("└  ✓ Ready")
+        assert visible[0] == "daecore refresh"
+        assert visible[-1].startswith("✓ Ready")
 
 
 class TestReport:

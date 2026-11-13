@@ -61,7 +61,8 @@ def test_real_keyboard_selection_survives_resize_and_restores_terminal(monkeypat
     assert '\x1b[?1049h' in raw.getvalue()
     assert '\x1b[?1049l' in raw.getvalue()
     assert '\x1b[?25h' in raw.getvalue()
-    assert re.search(r'\x1b\[[0-9;]*(?:36|90)[0-9;]*m', raw.getvalue())
+    # The page keeps its weight on a real terminal: the header is bold.
+    assert re.search(r'\x1b\[[0-9;]*1m  Daecore  ', raw.getvalue())
 
 
 @pytest.mark.parametrize(('keys', 'exception'), [('\x1b', InstallBack), ('\x03', KeyboardInterrupt)])

@@ -527,7 +527,7 @@ def test_add_toml_less_workspace_emits_no_daecore_toml(tmp_path, capsys):
     rc = _add(root)
     assert rc == 0
     captured = capsys.readouterr()
-    assert captured.out.count("┌  Adding ") == 1
+    assert sum(line.startswith("Adding ") for line in captured.out.splitlines()) == 1
     assert sum(v.startswith("Workspace ready —") for v in closing_verdicts(captured.out)) == 1
     registry = load_registry()
     assert registry is not None and len(registry.workspaces) == 1
@@ -654,7 +654,7 @@ def test_add_yes_and_interactive_yes_apply_the_same_resolved_plan(
     assert (declined_rc, captured, built) == (1, [], [])
     # A declined approval says what stayed unchanged instead of failing.
     declined = capsys.readouterr().out
-    assert '‒ Workspace not added' in declined and 'operator declined the plan' in declined
+    assert closing_verdicts(declined) == ['Workspace not added — Operator declined the plan']
     assert '✗' not in declined
     monkeypatch.setattr('builtins.input', lambda: 'y')
     interactive_rc = cmd_add(SimpleNamespace(path=str(root), yes=False))

@@ -136,7 +136,7 @@ def choose(
                 if value == default
                 else ''
             )
-            line = f'  {style(str(i), "cyan", stream=out)}. {safe_text(value)}{marker}'
+            line = f'  {style(str(i), "bold", stream=out)}. {safe_text(value)}{marker}'
             if desc:
                 line += '  ' + style(safe_text(desc), 'dim', stream=out)
             out.write(line + '\n')

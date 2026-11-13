@@ -1003,7 +1003,7 @@ def test_cmd_refresh_always_full_rebuilds_no_incremental_mode(
     captured = capsys.readouterr()
     assert calls == ["full"]
     from tests.term.shape import closing_verdicts
-    assert 'Needs attention — indexed 0 chunks' in closing_verdicts(captured.out)
+    assert 'Needs attention — Indexed 0 chunks' in closing_verdicts(captured.out)
     # The retired incremental detail fields must not surface.
     assert "updated_files" not in captured.out
 
@@ -1265,9 +1265,9 @@ def test_refresh_composes_real_restart_under_one_ordered_terminal_verdict(
 
     assert rc == 0
     out = capsys.readouterr().out
-    assert out.count("┌  Refreshing ") == 1
+    assert sum(line.startswith("Refreshing ") for line in out.splitlines()) == 1
     assert "Daecore restart" not in out
-    assert sum(v.startswith("Ready — indexed ") for v in closing_verdicts(out)) == 1
+    assert sum(v.startswith("Ready — Indexed ") for v in closing_verdicts(out)) == 1
     kinds = [
         line.strip().split(":", 1)[0]
         for line in out.splitlines()

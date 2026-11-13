@@ -18,7 +18,7 @@ from daecore.doctor.contracts import (
 from daecore.term.safety import safe_text
 
 TITLE = 'Checking Daecore'
-# Each area settles as one rail row; its problems sit beneath it.
+# Each area settles as one row of Doctor's flow; its problems sit beneath it.
 _AREA_ROWS = {
     AreaPresentation.PASS: ('ok', None),
     AreaPresentation.ATTENTION: ('warn', 'needs attention'),
@@ -366,10 +366,8 @@ def check_lines(
             )
         if check.action:
             command = _SINGLE_COMMAND.fullmatch(check.action)
-            action = term.wrap_text(safe_text(command.group(1) if command else check.action), max(12, width - 11))
-            lines.append("      " + term.style("fix:", "cyan", stream=stream) + " "
-                         + term.style(action[0], "dim", stream=stream))
-            lines.extend("           " + term.style(line, "dim", stream=stream) for line in action[1:])
+            lines.extend(term.fix_lines(command.group(1) if command else check.action, indent="      ",
+                                        width=max(23, width), stream=stream))
     for detail in check.details:
         lines.extend('      ' + line for line in term.wrap_text(safe_text(detail), max(1, width - 6)))
     if verbose and check.observed_at:
@@ -484,9 +482,8 @@ def render_human(result: DoctorResult, *, rail, verbose: bool = False, stream=No
     """
     output = stream or sys.stdout
     seconds = seconds or {}
-    # The rail's connector takes the first column of each problem line.
+    # A spare column keeps a full-width problem line from wrapping on its own.
     width = term.term_width(output) - 1
-    connector = term.style(term.glyph('│', output), 'dim', stream=output)
     for area in result.areas:
         status, detail = _AREA_ROWS[area.presentation]
         spent = sum(seconds.get(check.check_id, 0.0) for check in area.checks)
@@ -497,7 +494,7 @@ def render_human(result: DoctorResult, *, rail, verbose: bool = False, stream=No
                 continue
             lines = check_lines(check, width=width, verbose=verbose, stream=output)
             if lines:
-                term.block('\n'.join(connector + line for line in lines), stream=output, styled=True)
+                term.block('\n'.join(lines), stream=output, styled=True)
     if verbose and result.diagnostics:
         for name in ('findings', 'repairs', 'breaches'):
             for item in result.diagnostics.get(name, ()):

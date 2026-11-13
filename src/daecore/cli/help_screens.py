@@ -5,7 +5,7 @@ import argparse
 import sys
 
 from daecore import term
-from daecore.term.verb_help import heading, help_rows, help_text
+from daecore.term.verb_help import heading, help_copy, help_rows, help_text
 
 _ROOT_SECTIONS = (
     ('Memory', ('search', 'remember', 'forget', 'memory')),
@@ -23,24 +23,23 @@ def _command_help_map(parser) -> dict[str, str]:
 
 
 def render_front_door(*, stream=None) -> None:
-    """A three-command recipe. The caller retains usage exit 2."""
+    """The logo and a three-command recipe. The caller retains usage exit 2."""
     from daecore import __version__
 
     s = stream or sys.stdout
-    lines = [term.style(f'daecore {__version__}', 'cyan', 'bold', stream=s),
-             term.style(help_text(term.TAGLINE, stream=s), 'dim', stream=s), '',
+    lines = [*term.logo_lines(term.version(__version__), tagline=True, stream=s), '',
              help_rows([
                  ('daecore setup', 'Prepare Daecore and connect your AI agents'),
                  ('daecore add <path>', "Add a workspace's files"),
                  ('daecore search "..."', "Search your agents' memory"),
              ], stream=s), '',
-             term.style(help_text("'daecore --help' lists all commands", stream=s), 'dim', stream=s)]
+             help_copy('`daecore --help` lists all commands', 'dim', stream=s)]
     term.block('\n'.join(lines), stream=s, styled=True)
 
 
 def render_bare_usage(*, stream=None) -> None:
     s = stream or sys.stderr
-    term.block("usage: daecore <command> [options] - 'daecore --help' lists all commands", stream=s)
+    term.block('usage: daecore <command> [options] - `daecore --help` lists all commands', stream=s)
 
 
 def render_root_help(parser: argparse.ArgumentParser, *, stream=None) -> None:
@@ -61,7 +60,7 @@ def render_root_help(parser: argparse.ArgumentParser, *, stream=None) -> None:
                for action in parser._actions  # noqa: SLF001 - argparse has no public tree API
                if action.option_strings and action.help is not argparse.SUPPRESS]
     lines += ['', heading('Options', stream=s), help_rows(options, stream=s), '',
-              term.style(help_text("'daecore <command> --help' for details", stream=s), 'dim', stream=s)]
+              help_copy('`daecore <command> --help` for details', 'dim', stream=s)]
     term.block('\n'.join(lines), stream=s, styled=True)
 
 
@@ -73,6 +72,5 @@ def render_group_help(group: str, parser: argparse.ArgumentParser, *, bare=False
              help_text(description, stream=s)]
     if help_map:
         lines += ['', help_rows(list(help_map.items()), stream=s), '',
-                  term.style(help_text(f"'daecore {group} <subcommand> --help' for details", stream=s),
-                             'dim', stream=s)]
+                  help_copy(f'`daecore {group} <subcommand> --help` for details', 'dim', stream=s)]
     term.block('\n'.join(lines), stream=s, styled=True)

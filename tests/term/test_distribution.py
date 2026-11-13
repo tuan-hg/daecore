@@ -29,7 +29,7 @@ def _render(stream, rows=ROWS, total=1833, **kwargs) -> str:
 
 def test_a_colour_terminal_gets_escape_codes_never_their_text(colour):
     text = _render(ColorTTY())
-    assert '\x1b[36m▮' in text and '\\x1b' not in text
+    assert '\x1b[1m▮' in text and '\\x1b' not in text
     assert strip_ansi(text).splitlines() == [
         '', 'Age',
         '  past week  ▮▯▯▯▯▯▯▯▯▯▯▯    9%  174',

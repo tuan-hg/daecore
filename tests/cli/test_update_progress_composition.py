@@ -79,7 +79,7 @@ def test_model_preparation_names_the_work_after_download(monkeypatch):
 
 
 def test_disabled_update_receipt_names_the_enable_boundary() -> None:
-    with mock.patch.object(update.term, 'panel') as panel, mock.patch.object(
+    with mock.patch.object(update.term, 'brand_panel') as panel, mock.patch.object(
         update.term, 'summary',
     ):
         update_receipt.render_receipt(update_receipt.UpdateReceipt(
@@ -203,7 +203,7 @@ def test_large_failed_build_keeps_full_log_and_bounds_terminal_output(tmp_path, 
 
 
 def test_a_rebuild_the_new_version_needs_is_handed_to_the_background() -> None:
-    with mock.patch.object(update.term, 'panel') as panel, mock.patch.object(update.term, 'summary'):
+    with mock.patch.object(update.term, 'brand_panel') as panel, mock.patch.object(update.term, 'summary'):
         update_receipt.render_receipt(update_receipt.UpdateReceipt(
             '0.1.0',
             '0.2.0',
@@ -221,7 +221,7 @@ def test_a_rebuild_the_new_version_needs_is_handed_to_the_background() -> None:
 
 def test_a_paused_rebuild_names_its_action_instead_of_promising_one() -> None:
     pause = {'detail': 'did not publish after 3 attempts', 'required_action': 'run `daecore sync` to retry'}
-    with (mock.patch.object(update.term, 'panel') as panel, mock.patch.object(update.term, 'summary'),
+    with (mock.patch.object(update.term, 'brand_panel') as panel, mock.patch.object(update.term, 'summary'),
           mock.patch.object(update.term, 'step') as step):
         update_receipt.render_receipt(update_receipt.UpdateReceipt(
             '0.1.0',

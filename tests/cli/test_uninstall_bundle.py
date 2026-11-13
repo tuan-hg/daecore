@@ -1268,7 +1268,7 @@ def test_cmd_uninstall_default_confirm_abort_removes_nothing(
     closing = closing_verdicts(out)
     assert len(closing) == 1
     assert closing[0].startswith(
-        'Failed — destructive intent was not confirmed; nothing was removed',
+        'Failed — Destructive intent was not confirmed; nothing was removed',
     )
     assert 'aborted' not in out
 

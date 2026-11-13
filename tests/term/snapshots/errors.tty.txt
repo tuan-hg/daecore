@@ -1,4 +1,4 @@
   ✗ 'serach' is not a daecore command
-    did you mean 'search'?  see 'daecore --help'
+    did you mean search?  see daecore --help
   ✗ Memory is not available
     fix: daecore doctor

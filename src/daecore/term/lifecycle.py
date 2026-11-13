@@ -1,9 +1,11 @@
-"""Lifecycle rails: the connected staged-flow register for foreground verbs.
+"""Lifecycle flows: the staged register for foreground verbs.
 
-One live region per stream carries work; selected completed stages, anomalies
-and granted approvals persist above the closing verdict. Region ownership
-and the rail registry live in :mod:`daecore.term.live_region`; this module
-renders through them.
+A flow opens with a bold title. One live region per stream carries the work,
+the shared loader beside what it is doing; selected completed stages,
+anomalies and granted approvals persist as indented rows above the closing
+verdict, which sits flush left after a blank line. Region ownership and the
+flow registry live in :mod:`daecore.term.live_region`; this module renders
+through them.
 """
 from __future__ import annotations
 
@@ -16,7 +18,6 @@ from daecore import live_output
 from daecore.exception_text import reason
 from daecore.term.capabilities import (
     _resolve,
-    glyph,
     live_width,
     style,
     use_color,
@@ -38,12 +39,15 @@ from daecore.term.rendering import (
     _flush_terminal,
     _marked,
     _row_width,
+    _sentence,
     _timed,
     _visible_len,
+    _with_reason,
+    _wrap_copy,
     _wrap_row,
     fmt_secs,
     step,
-    wrap_text,
+    verdict_line,
 )
 from daecore.term.safety import safe_text
 
@@ -51,15 +55,16 @@ from daecore.term.safety import safe_text
 # resolved choice is neutral information, never a second glyph vocabulary.
 _ROW_STATUS = {'failed': 'fail', 'partial': 'warn', 'interrupted': 'skip', 'skip': 'skip'}
 
-# The closing verdict's mark, in the same shared vocabulary.
-_LIFECYCLE_MARKS = {
-    'ready': ('✓', ('green', 'bold')),
-    'memory-ready': ('✓', ('green', 'bold')),
-    'complete': ('✓', ('green', 'bold')),
-    'partial': ('▲', ('yellow', 'bold')),
-    'interrupted': ('‒', ('yellow', 'bold')),
-    'failed': ('✗', ('red', 'bold')),
-    'skip': ('‒', ('dim',)),
+# The closing verdict's mark, in the same shared vocabulary. Any other state
+# closes with words alone.
+_VERDICT_OUTCOMES = {
+    'ready': 'complete',
+    'memory-ready': 'complete',
+    'complete': 'complete',
+    'partial': 'partial',
+    'interrupted': 'interrupted',
+    'failed': 'failed',
+    'skip': 'skip',
 }
 
 _LIFECYCLE_VERDICTS = {
@@ -90,9 +95,9 @@ def consume_interrupt_receipt() -> bool:
     _INTERRUPT_RECEIPT.set(False)
     return rendered
 
-def _start_state_line(stream, *, prefix=' ', label: str = ''):
-    """One owned loader region with inline time and complete wrapped detail."""
-    margin = prefix if callable(prefix) else (lambda: prefix)
+def _start_state_line(stream, *, label: str = ''):
+    """One owned loader row: the shared spinner, the work in progress with
+    its time, and complete wrapped detail."""
     from rich.progress import ProgressColumn
     from rich.spinner import Spinner
     from rich.text import Text
@@ -106,12 +111,10 @@ def _start_state_line(stream, *, prefix=' ', label: str = ''):
             t0 = task.fields.get('t0')
             elapsed = fmt_secs(max(0.0, time.monotonic() - t0)) if t0 is not None else ''
             body = _timed(str(task.description), f'{elapsed} elapsed' if elapsed else '', stream)
-            detail = task.fields.get('detail')
-            if detail:
-                body += style(f' {glyph("—", stream)} {detail}', 'dim', stream=stream)
-            lead = style(margin(), 'dim', stream=stream)
-            mark = style(spinner.render(task.get_time()).plain, 'cyan', stream=stream)
-            row = _wrap_row(body, rp.console.width, prefix=lead + mark + ' ', hang=lead + '  ')
+            body = _with_reason(body, task.fields.get('detail'), stream)
+            mark = style(spinner.render(task.get_time()).plain, 'bold', stream=stream)
+            # The text starts four columns in, level with marked rows' text.
+            row = _wrap_row(body, rp.console.width, prefix='  ' + mark + ' ', hang='    ')
             return Text.from_ansi(row, no_wrap=True)
 
     rp = progress_for(stream, _Row(), refresh_per_second=10)
@@ -119,18 +122,16 @@ def _start_state_line(stream, *, prefix=' ', label: str = ''):
 
 
 class LifecycleRail:
-    """Connected lifecycle register for staged or mutating foreground verbs.
+    """The staged register for staged or mutating foreground verbs.
 
-    A color UTF-8 TTY gets one live region that morphs through routine stages.
-    Selected completed stages and granted approvals persist above the closing
-    verdict. Captured and legacy tiers keep the same compact semantic record
-    without cursor movement: start, persistent receipts, final state.
+    A color UTF-8 TTY gets one live region that follows routine stages in
+    place. Selected completed stages and granted approvals persist above the
+    closing verdict. Captured and legacy tiers keep the same compact semantic
+    record without cursor movement: title, persistent receipts, final state.
     """
 
     def __init__(self, title: str | None, *, stream=None, started: float | None = None) -> None:
         self.title = safe_text(title) if title else None
-        # An untitled rail opens with its first lasting row instead of a title.
-        self._opened = False
         self._s = _resolve(stream)
         self._started = started
         try:
@@ -156,9 +157,9 @@ class LifecycleRail:
                 self._owns_live = True
             else:
                 self._live = False
-            # Captured output draws the same rail as the finished screen.
+            # Captured output keeps the same title as the finished screen.
             if self.title is not None:
-                self._s.write(f'{self._connector()}  {style(self.title, "bold", stream=self._s)}\n')
+                self._s.write(style(self.title, 'bold', stream=self._s) + '\n')
             _ACTIVE_LIFECYCLE_RAILS[id(self._s)] = self
             _flush_terminal(self._s)
         except BaseException:
@@ -170,17 +171,6 @@ class LifecycleRail:
     def finished(self) -> bool:
         """Whether a terminal lifecycle verdict has already been rendered."""
         return self._finished
-
-    def _connector(self) -> str:
-        """The styled rail mark for the next lasting row: ``┌`` opens the rail."""
-        if self._opened:
-            return style(glyph('│', self._s), 'dim', stream=self._s)
-        self._opened = True
-        return style(glyph('┌', self._s), 'cyan', stream=self._s)
-
-    def _live_prefix(self) -> str:
-        """The live row's margin: the rail connector once the rail is open."""
-        return glyph('│', self._s) + ' ' if self._opened else ' '
 
     def stage(
         self,
@@ -243,19 +233,15 @@ class LifecycleRail:
         _kind, label, detail = self._active
         return label, detail
 
-    def _display_text(self) -> str:
+    def _active_line(self) -> str:
+        """The work in progress as one static row, for a terminal whose live row failed."""
         state = self._display_state()
         if state is None:
             return ''
         label, detail = state
-        body = label
-        if detail:
-            body += f' {glyph("—", self._s)} {detail}'
-        return body
-
-    def _active_line(self) -> str:
-        body = self._display_text()
-        return _wrap_row(body, live_width(self._s), prefix=self._live_prefix(), hang=self._live_prefix())
+        body = _with_reason(label, detail, self._s)
+        margin = '    '
+        return _wrap_row(body, live_width(self._s), prefix=margin, hang=margin)
 
     def _set_live_state(self, *, reset_clock: bool = False) -> None:
         if not self._live or self._suspended:
@@ -267,7 +253,7 @@ class LifecycleRail:
         description, detail = self._display_state()
         if self._rich is None:
             try:
-                self._rich = _start_state_line(self._s, prefix=self._live_prefix)
+                self._rich = _start_state_line(self._s)
             except Exception:  # noqa: BLE001 - display failure must not break command work
                 self._rich = None
                 self._live = False
@@ -393,7 +379,14 @@ class LifecycleRail:
             _release_live(self._s)
 
     def finish(self, status: str, *, detail: str | None = None, title: str | None = None) -> None:
-        """Close the rail exactly once with a terminal lifecycle state."""
+        """Close the flow exactly once with a terminal lifecycle state.
+
+        A flow with a title closes with a blank line, the verdict and ``detail``
+        beneath it as a sentence. A flow without one (restart, enable, disable)
+        closes with a single result line, the verdict with ``detail`` beside
+        it, while the row holds it; a terminal too narrow moves the detail
+        beneath, as for a titled flow.
+        """
         if self._finished:
             return
         self._finished = True
@@ -408,27 +401,23 @@ class LifecycleRail:
             # The last active row is transient. In particular, an approval that
             # never advanced must not become a false granted-approval receipt.
             self._discard_active()
-            mark_ch, codes = _LIFECYCLE_MARKS.get(status, ('', ('dim',)))
-            body = style(f'{glyph(mark_ch, self._s)} {verdict_text}'.strip(), *codes, stream=self._s)
-            # A rail that never opened closes as a standalone line, like a read command.
-            opened = self._opened
-            if opened:
-                body = style(glyph('└', self._s), *codes, stream=self._s) + '  ' + body
-            body = _timed(body, elapsed, self._s)
+            body = _timed(verdict_line(_VERDICT_OUTCOMES.get(status), verdict_text, self._s), elapsed, self._s)
             width = _row_width(self._s)
-            if detail:
-                inline = (body + ' ' + style(f'{glyph("—", self._s)} ', 'dim', stream=self._s)
-                          + _marked(detail, ('dim',), self._s))
-                # Captured output keeps the verdict one complete line, as on a
-                # wide terminal; a terminal moves a long receipt above it.
+            headerless = self.title is None
+            if headerless and detail:
+                inline = _with_reason(body, detail, self._s)
+                # Captured output keeps the result one complete line, as on a wide terminal.
                 if not self._tty or _visible_len(inline) <= width:
-                    body = inline
-                else:
-                    connector = (style(glyph('│', self._s), 'dim', stream=self._s) if opened else ' ') + '  '
-                    for chunk in wrap_text(str(detail), max(8, width - _visible_len(connector))):
-                        self._s.write(connector + _marked(chunk, (), self._s) + '\n')
+                    body, detail = inline, None
             # Titles may be outcome-specific; wrap under the verdict, never drop words.
-            self._s.write((_wrap_row(body, width, hang='   ') if self._tty else body) + '\n')
+            lines = [_wrap_row(body, width, hang='  ') if self._tty else body]
+            if not headerless:
+                lines.insert(0, '')
+            if detail:
+                room = max(8, width - 2) if self._tty else 0
+                lines.extend('  ' + _marked(chunk, ('dim',), self._s)
+                             for chunk in _wrap_copy(_sentence(detail), room))
+            self._s.write('\n'.join(lines) + '\n')
             _flush_terminal(self._s)
         finally:
             self._release()
@@ -490,13 +479,6 @@ class ChildFlow:
         if self._parent is None:
             _ACTIVE_LIFECYCLE_RAILS[id(self._s)] = self
 
-    def _connector(self) -> str:
-        """Child rows sit inside the parent's rail, which is already open."""
-        return style(glyph('│', self._s), 'dim', stream=self._s)
-
-    def _live_prefix(self) -> str:
-        return glyph('│', self._s) + ' '
-
     def stage(
         self,
         kind: str,
@@ -515,7 +497,8 @@ class ChildFlow:
         if not self._live and self._tty:
             # A renderer that cannot start or has failed still announces work
             # through the ordinary terminal boundary, respecting other output.
-            _emit_text(self._s, f'  {safe_text(label)}' + (f' {glyph("—", self._s)} {safe_text(detail)}' if detail else '') + '\n')
+            text = _with_reason(safe_text(label), safe_text(detail) if detail else None, self._s)
+            _emit_text(self._s, f'  {text}\n')
 
     def complete_stage(self, *, timed: bool = True) -> None:
         """The parent owns completed major stages, not composed child work."""
@@ -567,7 +550,7 @@ class ChildFlow:
                     return
                 self._owns_live = True
             try:
-                self._rich = _start_state_line(self._s, prefix=glyph('│', self._s) + ' ')
+                self._rich = _start_state_line(self._s)
             except BaseException as exc:
                 _release_live(self._s)
                 self._owns_live = False

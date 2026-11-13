@@ -31,10 +31,6 @@ _GLYPH_TOKENS = {
 _ANSI_RE = re.compile('\x1b\\[[0-9;?]*[a-zA-Z]')
 _ELAPSED_RE = re.compile(r'\b\d+(?:\.\d+)?s\b|\b\d+m \d{2}s\b')
 _SPACES_RE = re.compile(r'[ \t]{2,}')
-# Lifecycle rail decoration (either tier): a rail glyph, then two spaces or
-# the end of the row. Status marks take one space, so ASCII `+` rails and the
-# ASCII `+` success mark stay distinct.
-_RAIL_RE = re.compile(r'^[│┌└|+](?:  |$)')
 
 
 def strip_ansi(text: str) -> str:
@@ -49,7 +45,7 @@ def shape(text: str) -> list[str]:
     plain = _ANSI_RE.sub('', text).replace('\r', '')
     lines = []
     for raw in plain.splitlines():
-        line = _RAIL_RE.sub('', raw.strip(), count=1).strip()
+        line = raw.strip()
         if not line:
             continue
         parts = line.split(' ', 1)
@@ -62,24 +58,23 @@ def shape(text: str) -> list[str]:
     return lines
 
 
-def closing_verdicts(text: str, *, standalone: bool = False) -> list[str]:
-    """Verdict text from each lifecycle close row (``└  ✓ Ready — detail``),
-    without the rail glyph, the outcome mark, or inline elapsed time.
-
-    ``standalone`` also reads the close of an untitled rail that never opened:
-    an unindented ``✓ Ready — detail`` line.
-    """
+def closing_verdicts(text: str) -> list[str]:
+    """Each closing verdict as ``Ready — detail``, without its mark or elapsed
+    time: a flush-left verdict line (``✓ Ready · 1.2s``) joined to the note on
+    the line right beneath it, or a one-line verdict that carries its note
+    (``✓ Ready · 1.2s — detail``, ASCII ``--``) as it stands."""
     marks = {'✓', '✗', '▲', '‒', '+', 'x', '!', '-'}
+    lines = strip_ansi(text).replace('\r', '').splitlines()
     verdicts = []
-    for raw in strip_ansi(text).splitlines():
-        line = raw.strip()
-        if line[:3] in {'└  ', '+  '} and line[3:4] in marks and line[4:5] == ' ':
-            body = line[5:]
-        elif standalone and raw[:1] in marks and raw[1:2] == ' ' and raw[2:3] not in {' ', ''}:
-            body = raw[2:].strip()
-        else:
+    for index, raw in enumerate(lines):
+        if not (raw[:1] in marks and raw[1:2] == ' ' and raw[2:3] not in {' ', ''}):
             continue
-        verdict = re.sub(rf' [·-] (?:{_ELAPSED_RE.pattern})', '', body)
+        verdict, inline = re.subn(rf' [·-] (?:{_ELAPSED_RE.pattern})(?= (?:—|--) )', '', raw[2:].rstrip())
+        if not inline:
+            verdict = re.sub(rf' [·-] (?:{_ELAPSED_RE.pattern})$', '', verdict)
+            note = lines[index + 1] if index + 1 < len(lines) else ''
+            if note.startswith('  ') and not note.startswith('   ') and note.strip():
+                verdict += ' — ' + note.strip()
         verdicts.append(_SPACES_RE.sub('  ', verdict).strip())
     return verdicts
 

@@ -16,16 +16,15 @@ def test_checklist_style_never_paints_or_reverses_entire_rows() -> None:
         assert 'noreverse' in tokens, (role, tokens)
 
 
-def test_checklist_style_uses_theme_owned_ansi_roles_only() -> None:
+def test_checklist_style_marks_focus_with_weight_never_colour() -> None:
     from daecore.term._questionary import checklist_style
 
     rules = dict(checklist_style().style_rules)
-    assert all('#' not in rule for rule in rules.values())
+    assert all('fg:' not in rule and '#' not in rule for rule in rules.values())
     for role in ('qmark', 'answer', 'pointer', 'selected'):
-        assert 'fg:ansicyan' in rules[role].split(), (role, rules[role])
+        assert 'bold' in rules[role].split(), (role, rules[role])
     for role in ('instruction', 'separator', 'choice-meta', 'choice-detail'):
         assert 'dim' in rules[role].split(), (role, rules[role])
-    assert all('ansigreen' not in rule for rule in rules.values())
 
 
 def test_checklist_title_uses_stable_visual_columns() -> None:

@@ -293,9 +293,9 @@ def test_user_transition_morphs_one_live_row_into_compact_verdict(
     assert handler(_args(tmp_path)) == exit_codes.OK
 
     visible = terminal_screen(stream.getvalue())
+    # A headerless toggle ends with one result line: the verdict and its note.
     assert len(visible) == 1
-    assert final_detail in visible[0]
-    assert not visible[0].startswith(("┌", "│", "└"))
+    assert visible[0].startswith("✓ ") and visible[0].endswith(f" — {final_detail}")
     assert str(tmp_path) not in "\n".join(visible)
     assert sentinel_stage not in "\n".join(visible)
     if daemon_stage is not None:

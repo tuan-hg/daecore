@@ -105,7 +105,7 @@ def test_cmd_backup_creates_canonical_checkpoint(monkeypatch, tmp_path, capsys):
     out = capsys.readouterr().out
     assert str(backup_dir) in out
     assert "2 memory records; rebuildable indexes excluded" in out
-    assert out.count("┌  Backing up to ") == 1
+    assert sum(line.startswith("Backing up to ") for line in out.splitlines()) == 1
     assert sum(v.startswith("Backup saved —") for v in closing_verdicts(out)) == 1
 
 
@@ -304,7 +304,7 @@ def test_restore_declined_at_the_prompt_replaces_nothing(monkeypatch, tmp_path, 
     assert rc == exit_codes.FAILED
     assert restored == []
     assert "Restore not approved" in captured.err
-    assert "nothing was replaced" in captured.out
+    assert closing_verdicts(captured.out) == ["Failed — Nothing was replaced"]
 
 
 def test_restore_json_refuses_without_an_explicit_approval(monkeypatch, tmp_path, capsys):

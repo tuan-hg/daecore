@@ -92,10 +92,10 @@ class TtyTests(unittest.TestCase):
                 for i in range(1, 5):
                     p.update(i)
         self.assertEqual(out.getvalue().splitlines(), [
-            ' embedding - 0.0s elapsed  [######..................]  1 / 4 - 25%',
-            ' embedding - 0.0s elapsed  [############............]  2 / 4 - 50%',
-            ' embedding - 0.0s elapsed  [##################......]  3 / 4 - 75%',
-            ' embedding - 0.0s elapsed  [########################]  4 / 4 - 100%',
+            '    embedding - 0.0s elapsed  [######..................]  1 / 4 - 25%',
+            '    embedding - 0.0s elapsed  [############............]  2 / 4 - 50%',
+            '    embedding - 0.0s elapsed  [##################......]  3 / 4 - 75%',
+            '    embedding - 0.0s elapsed  [########################]  4 / 4 - 100%',
             '  embedding - 0.0s -- 4 / 4',  # B′: quiet settled row, no ok-glyph
         ])
 
@@ -107,7 +107,7 @@ class TtyTests(unittest.TestCase):
             p.update(99)
             p.close()
         self.assertEqual(out.getvalue().splitlines(), [
-            ' x - 0.0s elapsed  [########################]  3 / 3 - 100%',
+            '    x - 0.0s elapsed  [########################]  3 / 3 - 100%',
             '  x - 0.0s -- 3 / 3',
         ])
 

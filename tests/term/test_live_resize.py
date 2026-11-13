@@ -41,7 +41,7 @@ def test_live_region_wraps_and_recovers_one_row(monkeypatch, kind):
             Console(file=capture, width=renderer.console.width, force_terminal=False).print(renderable)
             rows = strip_ansi(capture.getvalue()).splitlines()
             assert all(cell_len(row) <= width - 2 for row in rows), rows
-            compact = ''.join(''.join(rows).replace('│', '').split())
+            compact = ''.join(''.join(rows).split())
             assert ''.join(label.split()) in compact
             if kind == 'bar':
                 assert '42%' in '\n'.join(rows)

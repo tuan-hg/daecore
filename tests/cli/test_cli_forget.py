@@ -16,6 +16,7 @@ from daecore.memory.erasure_selection import required_confirmation_phrase
 from daecore.memory.forget import FORGET_DELAY, find_request, list_requests
 from daecore.memory.store import MemoryStore
 from tests._helpers.evidence_ids import imp_ref
+from tests.term.shape import closing_verdicts
 
 _NOW = datetime(2026, 8, 29, 12, tzinfo=UTC)
 
@@ -138,7 +139,7 @@ def test_wrong_typed_confirmation_schedules_nothing(cli, monkeypatch, capsys):
     assert rc == exit_codes.FAILED
     assert list_requests(cli.config) == []
     out = capsys.readouterr().out
-    assert 'confirmation did not match' in out
+    assert closing_verdicts(out) == ['Nothing scheduled — Confirmation did not match the required phrase']
 
 
 def test_exact_typed_confirmation_schedules_with_permanence_disclosure(

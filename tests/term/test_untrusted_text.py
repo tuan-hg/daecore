@@ -1,6 +1,7 @@
 """Human evidence and approval fields display controls as inert text."""
 import io
 import json
+import re
 
 import pytest
 
@@ -120,6 +121,8 @@ def test_root_help_keeps_its_styles_without_printing_escape_notation(monkeypatch
     render_root_help(build_parser(), stream=output)
     rendered = output.getvalue()
     assert '\x1b[1mdaecore <command> [options]\x1b[0m' in rendered
-    # Every command name reads alike: a command with subcommands is not accented.
-    assert '\n  memory ' in rendered and '\x1b[36m' not in rendered
+    # Every command name reads alike, a command with subcommands too, and
+    # help carries weight, never colour.
+    assert '\n  memory ' in rendered and '\n  search ' in rendered
+    assert not re.search('\x1b\\[[0-9;]*3[0-7]m', rendered)
     assert r'\x1b[' not in rendered

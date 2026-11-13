@@ -1,4 +1,6 @@
-┌  Adding C:\Users\person\atlas
-│  · Approve workspace intake — Fixture approval; no files are changed
-│  Workspace files indexed · <t>
-└  ✓ Workspace ready · <t> — 986 file chunks indexed
+Adding C:\Users\person\atlas
+  · Approve workspace intake — Fixture approval; no files are changed
+  Workspace files indexed · <t>
+
+✓ Workspace ready · <t>
+  986 file chunks indexed

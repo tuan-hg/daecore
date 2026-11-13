@@ -1,8 +1,11 @@
 """Static renderers: headers, steps, reports, summaries, panels, formatting.
 
-The flat-minimal register — hierarchy from weight and dimming, quiet success,
-anomalies carry glyphs. Everything here settles immediately; live rows belong
-to :mod:`daecore.term.lifecycle` and :mod:`daecore.term.progress`, which this
+The outline register: a bold title, rows indented two spaces, a verdict flush
+left after a blank line, and hierarchy from weight and dimming alone. Colour
+appears only on the marks ✓ ✗ ▲; commands and versions are bold, metadata is
+dim, and ``fix:`` is italic. Success is quiet and anomalies carry a mark.
+Everything here settles immediately; live rows belong to
+:mod:`daecore.term.lifecycle` and :mod:`daecore.term.progress`, which this
 module cooperates with through the live-region accessors.
 """
 from __future__ import annotations
@@ -41,8 +44,12 @@ _STATUS = {
     'fail': ('✗', ('red',)),
     'warn': ('▲', ('yellow',)),   # caution: applicable-but-degraded, distinct from skip
     'skip': ('‒', ('dim',)),      # not-applicable: muted, not a caution color
-    'info': ('·', ('cyan',)),
+    'info': ('·', ('dim',)),
 }
+
+# Every static row starts two spaces in; a problem's reason, path and fix sit
+# two more spaces in, under the problem's text.
+_MARGIN = '  '
 
 
 def status_mark(status: str, stream=None) -> str:
@@ -155,39 +162,109 @@ def _align_right(left: str, right_part: str, stream, *, width: int) -> str:
     return '\n'.join(rows)
 
 
-def _row_prefix(stream) -> str:
-    """The left margin every static row uses: the rail mark inside a lifecycle
-    (live or captured; ``┌`` when the row opens an untitled rail), otherwise
-    two spaces."""
-    rail = _active_lifecycle_rail(stream)
-    if rail is None:
-        return '  '
-    return rail._connector() + '  '
-
-
 _BACKTICKED = re.compile(r'`([^`\n]+)`')
+# A backticked command never breaks across lines: its spaces hide behind this
+# private-use character while text wraps.
+_HELD_SPACE = ''
+
+
+def command(text: str, *, stream=None) -> str:
+    """A command, as a person types it: bold on a colour terminal, plain otherwise."""
+    return style(safe_text(text), 'bold', stream=_resolve(stream))
+
+
+def version(value: str) -> str:
+    """A version as every screen shows it: ``v0.3.1``."""
+    text = safe_text(value).strip()
+    return text if text.startswith('v') else f'v{text}'
 
 
 def _marked(text: str, codes: tuple[str, ...], stream) -> str:
-    """Interface copy in ``codes``, with each backticked command shown in the
-    accent colour on a colour terminal, without its backticks. Without colour
-    the backticks stay: they are the command's only mark in plain text."""
+    """Interface copy in ``codes``, with each backticked command shown bold on
+    a colour terminal, without its backticks. Without colour the backticks
+    stay: they are the command's only mark in plain text."""
     if '`' not in text or not use_color(stream):
         return style(text, *codes, stream=stream) if codes else text
     parts = _BACKTICKED.split(text)
     return ''.join(
-        style(part, 'cyan', stream=stream) if index % 2
+        command(part, stream=stream) if index % 2
         else (style(part, *codes, stream=stream) if codes else part)
         for index, part in enumerate(parts) if part
     )
 
 
-def _opening(stream, lines: list[str], connector: str) -> list[str]:
-    """Give a block's first line the rail's opening mark when it opens an untitled rail."""
-    rail = _active_lifecycle_rail(stream)
-    if rail is None or not lines or not lines[0].startswith(connector):
-        return lines
-    return [rail._connector() + lines[0][len(connector):], *lines[1:]]
+def _wrap_copy(text: str, width: int) -> list[str]:
+    """Wrap interface copy to ``width`` cells. A backticked command is never
+    split: one wider than the row keeps a line of its own, whole, so it still
+    copies as one command when the terminal soft-wraps it."""
+    if width <= 0:
+        return [text]
+    held = _BACKTICKED.sub(lambda match: match[0].replace(' ', _HELD_SPACE), text)
+    rows: list[str] = []
+    run: list[str] = []
+    for word in held.split(' '):
+        if _BACKTICKED.search(word) and _visible_len(word) > width:
+            if run:
+                rows.extend(wrap_text(' '.join(run), width))
+                run = []
+            rows.append(word)
+        else:
+            run.append(word)
+    if run or not rows:
+        rows.extend(wrap_text(' '.join(run), width))
+    return [row.replace(_HELD_SPACE, ' ') for row in rows]
+
+
+# Lower-case names that keep their small first letter at the start of a sentence.
+_SMALL_NAMES = frozenset({'daecore', 'git', 'iOS', 'macOS', 'pipx', 'uv'})
+
+
+def _sentence(text: str) -> str:
+    """A verdict's note on its own line reads as a sentence: it starts with a
+    capital letter. Only outcome notes take this rule; a row's detail can be
+    data, such as a memory's text, and is always shown as written."""
+    first = text.split(' ', 1)[0].rstrip('.,;:!?')
+    if first.isalpha() and first[0].islower() and first not in _SMALL_NAMES:
+        return text[0].upper() + text[1:]
+    return text
+
+
+def _with_reason(text: str, reason: str | None, stream) -> str:
+    """``text`` continued on its row by ``reason``, dim after a dash and shown as written."""
+    if not reason:
+        return text
+    dash = style(f'{glyph("—", stream)} ', 'dim', stream=stream)
+    return f'{text} {dash}{_marked(reason, ("dim",), stream)}'
+
+
+def _lone_command(action: str) -> bool:
+    """Whether an action is exactly one ``daecore`` command, with no sentence around it."""
+    return action.startswith('daecore ') and not re.search(r'[,;`]|\. |\.$', action)
+
+
+def _fix_text(action: str, stream) -> str:
+    """An action's text: a lone ``daecore`` command reads as a command, and
+    backticked commands inside a sentence do too."""
+    action = safe_text(action)
+    return command(action, stream=stream) if _lone_command(action) else _marked(action, (), stream)
+
+
+def fix_lines(action: str, *, indent: str, width: int = 0, stream=None) -> list[str]:
+    """``fix: <action>`` under a problem, the way every problem closes.
+
+    With ``width`` the action wraps, never inside a backticked command, and
+    continues under its own first word; without it, it stays one line."""
+    s = _resolve(stream)
+    action = safe_text(action)
+    lone = _lone_command(action)
+    room = width - _visible_len(indent) - 5 if width else 0
+    rows = _wrap_copy(action, room) if room >= 8 else [action]
+
+    def styled(row: str) -> str:
+        return command(row, stream=s) if lone else _marked(row, (), s)
+
+    return [indent + style('fix:', 'italic', stream=s) + ' ' + styled(rows[0]),
+            *(indent + ' ' * 5 + styled(row) for row in rows[1:])]
 
 
 def _emit_text(stream, text: str) -> None:
@@ -232,9 +309,9 @@ def emit_line(text: str, *, stream=None) -> None:
 def header(title: str, subtitle: str | None = None, *, stream=None) -> None:
     """A blank line then a bold ``title`` with ``subtitle`` right-aligned dim.
 
-    Flat-minimal register: hierarchy comes from weight and dimming alone — no
-    accent mark, no border. The brand wordmark belongs to ``brand_panel`` (rare
-    moments); everyday verbs stay typographic.
+    Hierarchy comes from weight and dimming alone, with no mark or border. The
+    logo belongs to ``brand_panel`` (rare moments); everyday verbs stay
+    typographic.
     """
     s = _resolve(stream)
     left = style(safe_text(title), 'bold', stream=s)
@@ -376,14 +453,15 @@ def step(
     """One step row: success is quiet, anomalies carry a mark.
 
     ``status`` is ok | fail | warn | skip | info. An ``ok`` row is plain text
-    with no mark — the verdict carries the one success mark. ``detail`` sits
-    after the label as a dim ``— reason`` when it fits the row; otherwise it
-    moves beneath the label as a plain sentence. ``path`` follows on its own
-    unbroken line so it copies cleanly, and ``fix`` closes the problem with
-    one ``fix:`` line. Inside a lifecycle rail every row keeps the rail's
-    ``│`` connector, and routine ``ok``/``info`` events borrow the live row
-    instead. Set ``persistent=True`` only for durable receipts, granted
-    approvals, undo commands, and required recovery/next-action guidance.
+    with no mark; the verdict carries the one success mark. ``detail`` sits
+    after the label as a dim ``— reason``, continuing the row, when it fits;
+    otherwise it moves beneath the text. It is shown as written, because it
+    can be data, such as a memory's text. ``path`` follows on
+    its own unbroken line so it copies cleanly, and ``fix`` closes the
+    problem with one ``fix:`` line. Inside a lifecycle flow, routine
+    ``ok``/``info`` events borrow the live row instead. Set
+    ``persistent=True`` only for durable receipts, granted approvals, undo
+    commands, and required recovery/next-action guidance.
     """
     s = _resolve(stream)
     label = safe_text(label)
@@ -393,71 +471,67 @@ def step(
     if rail is not None and status in {'ok', 'info'} and not persistent and path is None and fix is None:
         rail._show_transient(label, detail)
         return
-    prefix = _row_prefix(s)
-    # The first call may open an untitled rail; continuation lines use its connector.
-    connector = _row_prefix(s)
     if status == 'ok':
-        head = prefix + _marked(label, (), s)
-        indent = connector
+        head = _MARGIN + _marked(label, (), s)
+        indent = _MARGIN
     else:
         mark_ch, codes = _STATUS.get(status, ('·', ()))
-        head = f'{prefix}{style(glyph(mark_ch, s), *codes, stream=s)} {_marked(label, (), s)}'
-        indent = connector + '  '
+        head = f'{_MARGIN}{style(glyph(mark_ch, s), *codes, stream=s)} {_marked(label, (), s)}'
+        indent = _MARGIN + '  '
     width = _row_width(s)
-    try:
-        tty = bool(s.isatty())
-    except Exception:  # noqa: BLE001 - unknown streams keep complete rows
-        tty = False
+    tty = _is_tty(s)
     head = _timed(head, elapsed or '', s)
     beneath: list[str] = []
     if detail:
-        inline = head + ' ' + style(f'{glyph("—", s)} ', 'dim', stream=s) + _marked(detail, ('dim',), s)
+        inline = _with_reason(head, detail, s)
         # Captured rows stay complete lines, as on a wide terminal; only a
         # terminal moves a long reason beneath its label.
         if not tty or _visible_len(inline) <= width:
             head = inline
         else:
-            avail = max(8, width - _visible_len(indent))
-            beneath.extend(indent + _marked(chunk, (), s) for chunk in wrap_text(detail, avail))
+            room = max(8, width - _visible_len(indent))
+            beneath.extend(indent + _marked(chunk, (), s) for chunk in _wrap_copy(detail, room))
     rows = [_wrap_row(head, width, hang=indent) if tty else head]
     rows.extend(beneath)
     if path:
         rows.append(indent + style(safe_text(path), 'dim', stream=s))
     if fix:
-        rows.append(indent + style('fix:', 'cyan', stream=s) + ' ' + style(safe_text(fix), 'dim', stream=s))
+        # One line, as typed: a command written without backticks must never break.
+        rows.extend(fix_lines(fix, indent=indent, stream=s))
     _emit_text(s, '\n'.join(row.rstrip() for row in rows) + '\n')
 
 
-def fix_hint(command: str, *, stream=None) -> None:
-    """The next-action line: ``fix: <command>`` under the problem it closes —
-    accent label, dim command, indented to the problem's text and kept inside
-    an active lifecycle rail.
+def _is_tty(stream) -> bool:
+    try:
+        return bool(stream.isatty())
+    except Exception:  # noqa: BLE001 - unknown streams keep complete captured rows
+        return False
+
+
+def fix_hint(action: str, *, stream=None) -> None:
+    """The next-action line, ``fix: <action>``, under the problem it closes.
 
     The one convention every ``✗``/``▲`` with a remedy follows: the error
     itself names the exact command, so dependency ordering and repair are
     taught by the output rather than by documentation.
     """
     s = _resolve(stream)
-    _emit_text(
-        s,
-        _row_prefix(s) + '  ' + style('fix:', 'cyan', stream=s) + ' '
-        + style(safe_text(command), 'dim', stream=s) + '\n',
-    )
+    _emit_text(s, '\n'.join(fix_lines(action, indent=_MARGIN + '  ', stream=s)) + '\n')
 
 
 def next_steps(items, *, title: str = 'Next', stream=None) -> None:
     """The closing Next block, shown only when a command leaves a real next step.
 
-    Each item is plain text or ``(text, command)``; a command renders in the
-    accent colour after its text so it can be copied as typed.
+    Each item is plain text or ``(text, command)``; a command follows its
+    text as typed, bold on a colour terminal.
     """
     s = _resolve(stream)
-    rows = ['', '  ' + style(safe_text(title), 'bold', stream=s)]
+    rows = ['', _MARGIN + style(safe_text(title), 'bold', stream=s)]
     for item in items:
-        text, command = item if isinstance(item, tuple) else (item, None)
-        row = '    ' + _marked(safe_text(text), (), s)
-        if command:
-            row += (' ' if text else '') + style(safe_text(command), 'cyan', stream=s)
+        text, typed = item if isinstance(item, tuple) else (item, None)
+        row = _MARGIN + '  ' + _marked(safe_text(text), (), s)
+        if typed:
+            row += (' ' if text else '') + command(typed, stream=s)
         rows.append(row)
     _emit_text(s, '\n'.join(rows) + '\n')
 
@@ -478,13 +552,13 @@ def state_notice(
     explanation and one exact recovery action.
     """
     s = _resolve(stream)
-    mark = style(glyph('·', s), 'cyan', stream=s)
+    mark = style(glyph('·', s), 'dim', stream=s)
     _emit_text(
         s,
-        f'  {mark} {style(safe_text(title), "bold", stream=s)}\n'
-        f'    {_marked(safe_text(detail), ("dim",), s)}\n'
-        f'    {style(safe_text(action_label) + ":", "cyan", stream=s)} '
-        f'{style(safe_text(action), "dim", stream=s)}\n',
+        f'{_MARGIN}{mark} {style(safe_text(title), "bold", stream=s)}\n'
+        f'{_MARGIN}  {_marked(safe_text(detail), ("dim",), s)}\n'
+        f'{_MARGIN}  {style(safe_text(action_label) + ":", "italic", stream=s)} '
+        f'{_fix_text(action, s)}\n',
     )
 
 
@@ -557,18 +631,13 @@ def report(rows, *, stream=None, indent: int = 2) -> None:
     ]
     if not norm:
         return
-    # Inside a lifecycle rail every row keeps the connector, like step rows.
-    connector = style(glyph('│', s), 'dim', stream=s) if _active_lifecycle_rail(s) is not None else ''
-    margin = connector + ' ' * max(0, int(indent))
+    margin = ' ' * max(0, int(indent))
     margin_w = _visible_len(margin)
     label_w = max(_visible_len(label) for _, label, _ in norm)
-    try:
-        is_tty = bool(s.isatty())
-    except Exception:  # noqa: BLE001 — a stream without isatty is non-interactive
-        is_tty = False
+    is_tty = _is_tty(s)
     # Geometry: margin + mark + ' ' + padded label + '  ' before the detail.
     value_col = label_w + margin_w + 4
-    cont_indent = connector + ' ' * (value_col - _visible_len(connector))
+    cont_indent = ' ' * value_col
     tw = term_width(s)
     # Below this much room for the detail, the aligned two-column layout would
     # crush it into a few-char ribbon (long labels eat the width on a narrow
@@ -596,7 +665,7 @@ def report(rows, *, stream=None, indent: int = 2) -> None:
         chunks = wrap_text(detail, value_w) if value_w else [detail]
         out.append(head + _marked(chunks[0], ('dim',), s))
         out.extend(cont_indent + _marked(c, ('dim',), s) for c in chunks[1:])
-    _emit_text(s, '\n'.join(_opening(s, out, connector)) + '\n')
+    _emit_text(s, '\n'.join(out) + '\n')
 
 
 def summary(
@@ -616,24 +685,33 @@ def summary(
     if elapsed is None:
         started = _COMMAND_T0.get()
         elapsed = fmt_secs(max(0.0, time.monotonic() - started)) if started else '0.0s'
-    if ok is None:
-        mark = glyph('▲', s)
-        codes = ('yellow', 'bold')
-    elif ok:
-        mark = glyph('✓', s)
-        codes = ('green', 'bold')
-    else:
-        mark = glyph('✗', s)
-        codes = ('red', 'bold')
-    body = style(f'{mark} ', *codes, stream=s) + _marked(safe_text(text), codes, s)
-    line = _timed(body, safe_text(elapsed), s)
-    try:
-        tty = bool(s.isatty())
-    except Exception:  # noqa: BLE001 - preserve receipts on streams without a usable probe
-        tty = False
-    if tty:
+    line = _timed(verdict_line('partial' if ok is None else 'complete' if ok else 'failed', text, s),
+                  safe_text(elapsed), s)
+    if _is_tty(s):
         line = _wrap_row(line, _row_width(s), hang='  ')
     _emit_text(s, '\n' + line + '\n')
+
+
+# A verdict's mark carries its colour; its words are bold.
+_VERDICT_MARKS = {
+    'complete': ('✓', ('green',)),
+    'partial': ('▲', ('yellow',)),
+    'interrupted': ('‒', ('yellow',)),
+    'failed': ('✗', ('red',)),
+    'skip': ('‒', ('dim',)),
+}
+
+
+def verdict_line(outcome: str | None, text: str, stream) -> str:
+    """A command's closing verdict, flush left: the coloured mark, then bold words.
+
+    ``outcome`` is complete | partial | interrupted | failed | skip, or None
+    for a verdict that only reports, which carries no mark."""
+    words = _marked(safe_text(text), ('bold',), stream)
+    if outcome is None:
+        return words
+    mark_ch, codes = _VERDICT_MARKS[outcome]
+    return style(glyph(mark_ch, stream), *codes, stream=stream) + ' ' + words
 
 
 def panel(
@@ -662,13 +740,8 @@ def panel(
     ]
     label_w = max((_visible_len(k) for k, *_ in norm), default=0)
     tw = term_width(s)
-    rail = _active_lifecycle_rail(s)
-    connector = style(glyph('│', s), 'dim', stream=s) + '  ' if rail is not None else ''
-    tw -= _visible_len(connector)
-    try:
-        is_tty = bool(s.isatty())
-    except Exception:  # noqa: BLE001 - unknown streams keep complete captured rows
-        is_tty = False
+    is_tty = _is_tty(s)
+
     def heading(text):
         return (wrap_text(safe_text(text), tw - 1) if is_tty else [safe_text(text)]) if text else []
 
@@ -686,13 +759,12 @@ def panel(
             values = wrap_text(v, tw - prefix_width) if is_tty else [v]
             out.append(style(prefix, *kstyles, stream=s) + _marked(values[0], vstyles, s))
             out.extend(' ' * prefix_width + _marked(chunk, vstyles, s) for chunk in values[1:])
-    lines = [connector + line for line in out]
-    _emit_text(s, '\n'.join(_opening(s, lines, style(glyph('│', s), 'dim', stream=s))) + '\n')
+    _emit_text(s, '\n'.join(out) + '\n')
 
 
 # Bar cells, shared by progress rows and distributions: binary ▮/▯ cells, no
-# partials, no caps. Fill carries the cyan accent (green is outcomes-only);
-# the remainder is dim.
+# partials, no caps. Fill is bold (colour belongs to outcome marks); the
+# remainder is dim.
 _BAR_FILLED = '▮'
 _BAR_EMPTY = '▯'
 _DISTRIBUTION_CELLS = 12
@@ -701,14 +773,14 @@ _DISTRIBUTION_CELLS = 12
 def _bar(done: int, total: int, width: int, *, stream=None) -> str:
     """A proportional bar of visible width ``width``.
 
-    Capable UTF-8 terminals get statusline-style cells — accent-tinted ``▮``
-    fill, dim ``▯`` remainder. Legacy encodings use ``[####....]``;
+    Capable UTF-8 terminals get statusline-style cells — bold ``▮`` fill,
+    dim ``▯`` remainder. Legacy encodings use ``[####....]``;
     pipes and NO_COLOR omit color while retaining supported glyphs, so the width
     is stable and nothing leaks escape codes."""
     frac = max(0.0, min(1.0, (done / total) if total > 0 else 0.0))
     if use_unicode(stream):
         whole = min(width, int(round(frac * width)))
-        filled = style(_BAR_FILLED * whole, 'cyan', stream=stream)
+        filled = style(_BAR_FILLED * whole, 'bold', stream=stream)
         rest = style(_BAR_EMPTY * (width - whole), 'dim', stream=stream)
         return f'{filled}{rest}'
     filled = int(frac * width)
@@ -730,8 +802,6 @@ def distribution(title: str, rows, *, total: int, subtitle: str | None = None, s
         return
     label_w = max(_visible_len(label) for label, _ in norm)
     count_w = max(len(f'{count:,}') for _, count in norm)
-    rail = _active_lifecycle_rail(s)
-    connector = style(glyph('│', s), 'dim', stream=s) + '  ' if rail is not None else ''
     out = ['', style(safe_text(title), 'bold', stream=s)]
     if subtitle:
         out.append(style(safe_text(subtitle), 'dim', stream=s))
@@ -741,8 +811,7 @@ def distribution(title: str, rows, *, total: int, subtitle: str | None = None, s
         prefix = '  ' + ' ' * (label_w - _visible_len(label)) + label + '  '
         out.append(style(prefix, 'dim', stream=s) + _bar(count, total, _DISTRIBUTION_CELLS, stream=s)
                    + f'  {shown:>4}  {count:>{count_w},}')
-    lines = [connector + line for line in out]
-    _emit_text(s, '\n'.join(_opening(s, lines, style(glyph('│', s), 'dim', stream=s))) + '\n')
+    _emit_text(s, '\n'.join(out) + '\n')
 
 
 def fmt_secs(seconds: float) -> str:

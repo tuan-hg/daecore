@@ -285,7 +285,7 @@ class LifecycleRowWidthTests(unittest.TestCase):
                     rows = rendered.splitlines()
 
                     self.assertTrue(all(len(row) <= width - 2 for row in rows))
-                    compact = ''.join(rendered.replace('│', '').split())
+                    compact = ''.join(rendered.split())
                     self.assertIn(''.join(label.split()), compact)
                     self.assertIn(''.join(detail.split()), compact)
                     flow.finish('complete')

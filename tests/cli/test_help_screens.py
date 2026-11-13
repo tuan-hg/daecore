@@ -15,7 +15,7 @@ def test_bare_daecore_non_tty_is_one_usage_line_exit_2():
     result = _run_cli()
     assert result.returncode == 2 and result.stdout == ''
     assert result.stderr.startswith('usage: daecore <command>')
-    assert "'daecore --help' lists all commands" in result.stderr
+    assert "`daecore --help` lists all commands" in result.stderr
     assert len(result.stderr.strip().splitlines()) == 1
 
 
@@ -35,7 +35,7 @@ def test_front_door_is_a_recipe_and_preserves_it_on_narrow_screens(monkeypatch):
         help_screens.render_front_door(stream=stream)
         text = stream.getvalue()
         compact = ''.join(text.split())
-        assert text.startswith('daecore ')
+        assert text.startswith('  Daecore v')
         for value in ('one local-first memory shared across your AI agents', 'daecore setup',
                       'daecore add <path>', 'daecore search "..."', "Search your agents' memory"):
             assert ''.join(value.split()) in compact
@@ -67,7 +67,10 @@ def test_every_leaf_help_retains_content_and_fits_narrow_widths(monkeypatch):
             stream = io.StringIO()
             parser.print_help(stream)
             text = stream.getvalue()
-            assert max(map(cell_len, text.splitlines())) <= width, (parser.prog, width, text)
+            # A command wider than the terminal keeps a line of its own, whole,
+            # so it still copies as one command; every other line fits.
+            wide = [line for line in text.splitlines() if cell_len(line) > width]
+            assert all(re.fullmatch(r' *`[^`]+`', line) for line in wide), (parser.prog, width, text)
             assert not re.search(r'\{[^{} ]+,[^{}]+\}', text), parser.prog
             # Width may insert line breaks; it may not remove or invent content.
             content = ''.join(text.split())
@@ -109,7 +112,7 @@ def test_delegated_parsers_share_the_help_and_error_layout():
         refused = _run_cli(command, '--invalid')
         assert refused.returncode == 2
         assert 'unrecognized argument: --invalid' in refused.stderr
-        assert f"see 'daecore {command} --help'" in refused.stderr
+        assert f"see `daecore {command} --help`" in refused.stderr
 
 
 def test_unknown_command_has_one_suggestion_pointer_and_no_inventory():
@@ -118,8 +121,8 @@ def test_unknown_command_has_one_suggestion_pointer_and_no_inventory():
     lines = result.stderr.strip().splitlines()
     assert len(lines) == 2
     assert "'serach' is not a daecore command" in lines[0]
-    assert "did you mean 'search'?" in lines[1] and "see 'daecore --help'" in lines[1]
+    assert "did you mean `search`?" in lines[1] and "see `daecore --help`" in lines[1]
     missing = _run_cli('memory', 'receive')
     assert missing.returncode == 2
     assert 'required: RECEIVE_FILE, --listen' in missing.stderr
-    assert "see 'daecore memory receive --help'" in missing.stderr
+    assert "see `daecore memory receive --help`" in missing.stderr

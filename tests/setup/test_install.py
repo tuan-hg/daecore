@@ -422,7 +422,7 @@ class OrchestratorTests:
 
         captured = capsys.readouterr()
         assert rc == 1
-        assert "steps requiring attention: setup" in captured.out
+        assert "Steps requiring attention: setup" in captured.out
         # A preflight refusal reports on stderr and never reaches the step
         # rail; reading the wrong stream here would hide that regression.
         assert "preflight failed" not in captured.err
@@ -746,8 +746,8 @@ def _ambient_operation_authority():
         yield
 
 
-def test_interactive_install_closes_with_one_wordmark(monkeypatch, install_project):
-    from daecore import __version__
+def test_interactive_install_closes_with_one_logo(monkeypatch, install_project):
+    from daecore import __version__, term
     from daecore.setup import bootstrap as install
     from daecore.setup.bootstrap.receipt import close_flow
     from tests.cli.test_update_progress_composition import _InteractiveStream
@@ -774,13 +774,13 @@ def test_interactive_install_closes_with_one_wordmark(monkeypatch, install_proje
     )
     assert install.run_install(opts) == 0
     rendered = output.getvalue()
-    assert rendered.count("D A E C") == 1
-    # The wordmark sits inside the flow, directly above the installed version,
-    # and the verdict follows with no diagnosis line.
+    name = f"Daecore {term.version(__version__)}"
+    assert rendered.count(name) == 1
+    # The logo closes the flow with the installed version beside it, and the
+    # verdict follows with no diagnosis line.
     assert (
         rendered.index("Setting up ")
-        < rendered.index("D A E C")
-        < rendered.index(f"Version  {__version__}")
+        < rendered.index(name)
         < rendered.index("Ready on this device")
     )
     assert "diagnostics passed" not in rendered

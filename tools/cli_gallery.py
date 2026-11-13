@@ -1,7 +1,7 @@
 """Render the CLI's real presentation code from fixtures, without installation I/O.
 
 Run from a source checkout with PYTHONPATH=src. Captures remain plain; use a
-terminal for color, live rails and the wordmark. ``live`` holds live rows for a
+terminal for color, live rows and the logo. ``live`` holds live rows for a
 few seconds so their width and in-place repaint can be checked in a real
 terminal. This previews appearance, not installation health. No command
 handler, model or diagnostic campaign runs. Recovery examples read tiny

@@ -1,10 +1,12 @@
-┌  Previewing removal of Atlas
-│
-│  Remove workspace
-│              workspace  Atlas
-│                   root  C:\work\Atlas
-│    remove from Daecore  124 files · 986 chunks
-│         saved memories  kept with their provenance
-│         original files  untouched on disk
-│        removal pending  no
-└  ✓ Preview only · <t> — nothing removed
+Previewing removal of Atlas
+
+Remove workspace
+            workspace  Atlas
+                 root  C:\work\Atlas
+  remove from Daecore  124 files · 986 chunks
+       saved memories  kept with their provenance
+       original files  untouched on disk
+      removal pending  no
+
+✓ Preview only · <t>
+  Nothing removed

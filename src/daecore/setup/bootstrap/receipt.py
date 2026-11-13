@@ -1,4 +1,4 @@
-"""Setup's closing receipt: result rows, the wordmark, one verdict and next steps."""
+"""Setup's closing receipt: result rows, the logo, one verdict and next steps."""
 from __future__ import annotations
 
 import sys
@@ -26,14 +26,14 @@ def completion_verdict(plan, result, *, stream=None) -> tuple[str, str, str | No
 
 
 def close_flow(plan, result, flow, *, stream=None) -> None:
-    """Close setup's rail on every path: a ready setup shows the installed
-    version, then one verdict. Under the wordmark the verdict stands alone;
-    captured output keeps the diagnosis on the verdict line."""
+    """Close setup's flow on every path: a ready setup shows the installed
+    version, then one verdict. Under the logo the verdict stands alone;
+    captured output keeps the diagnosis beneath the verdict."""
     from daecore import __version__
 
     status, title, detail = completion_verdict(plan, result, stream=stream)
-    if _ready(result) and term.brand_panel([('Version', __version__, ('cyan', 'bold'))],
-                                           tagline=not plan.existing_setup, stream=stream):
+    if _ready(result) and term.brand_panel(term.version(__version__), tagline=not plan.existing_setup,
+                                           stream=stream):
         detail = None
     flow.finish(status, title=title, detail=detail)
 
@@ -52,7 +52,7 @@ def _next_steps(plan) -> list:
 
 def render_completion(plan, result, *, outcome_shown=False, started=None, stream=None, home=None):
     """Close setup like every long command: result rows in the rail, the
-    version under the wordmark (with the tagline on a device's first setup),
+    version beside the logo (with the tagline on a device's first setup),
     one verdict, then a Next block when a next step remains.
 
     The captured path already closed its rail with the same verdict. The

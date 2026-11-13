@@ -41,12 +41,14 @@ from daecore.term.rendering import (  # noqa: F401
     _bar,
     _fmt_eta_coarse,
     block,
+    command,
     command_timing,
     count,
     distribution,
     emit_line,
     excerpt,
     fix_hint,
+    fix_lines,
     fmt_secs,
     format_ago,
     format_bytes,
@@ -62,11 +64,13 @@ from daecore.term.rendering import (  # noqa: F401
     status_mark,
     step,
     summary,
+    version,
     wrap_text,
 )
 
 from ._brand import TAGLINE as TAGLINE
 from ._brand import brand_panel as brand_panel
+from ._brand import logo_lines as logo_lines
 from ._errors import aborted as aborted
 from ._errors import crash_frame as crash_frame
 from ._errors import degraded as degraded

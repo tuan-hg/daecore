@@ -1,15 +1,24 @@
-┌  Setting up C:\Users\person\.daecore
-│
-│    D A E C ◈ R E
-│    one local-first memory shared across your AI agents
-│    Version  0.2.0
-└  ✓ Ready on this device · <t>
+Setting up C:\Users\person\.daecore
+
+  ⠀⠀⠀⠀⣠⣾⣷⣄⠀⠀⠀⠀
+  ⠀⠀⣠⣾⡿⠛⠛⢿⣷⣄⠀⠀
+  ⣀⣀⣀⠀⠀⣠⣄⠀⠙⣿⣷⣄   Daecore v0.2.0
+  ⠙⢿⣿⣄⠀⠙⠋⠀⠀⠉⠉⠉   one local-first memory shared across your AI agents
+  ⠀⠀⠙⢿⣷⣤⣤⣾⡿⠋⠀⠀
+  ⠀⠀⠀⠀⠙⢿⡿⠋⠀⠀⠀⠀
+
+✓ Ready on this device · <t>
 
   Next
     Open a new session in your configured AI agent
     Add your first workspace: daecore add <path>
-┌  Setting up C:\Users\person\.daecore
-│
-│    D A E C ◈ R E
-│    Version  0.2.0
-└  ✓ Ready on this device · <t>
+Setting up C:\Users\person\.daecore
+
+  ⠀⠀⠀⠀⣠⣾⣷⣄⠀⠀⠀⠀
+  ⠀⠀⣠⣾⡿⠛⠛⢿⣷⣄⠀⠀
+  ⣀⣀⣀⠀⠀⣠⣄⠀⠙⣿⣷⣄   Daecore v0.2.0
+  ⠙⢿⣿⣄⠀⠙⠋⠀⠀⠉⠉⠉
+  ⠀⠀⠙⢿⣷⣤⣤⣾⡿⠋⠀⠀
+  ⠀⠀⠀⠀⠙⢿⡿⠋⠀⠀⠀⠀
+
+✓ Ready on this device · <t>

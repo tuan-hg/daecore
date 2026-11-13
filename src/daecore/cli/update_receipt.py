@@ -65,16 +65,17 @@ def display_version(version: str | None) -> str | None:
     return version.partition('+src')[0]
 
 
-def _version_label(receipt: UpdateReceipt) -> str:
+def _release(receipt: UpdateReceipt) -> tuple[str, str | None]:
+    """The version change as screens show it, and a note when only local source changed."""
     before = display_version(receipt.version_before)
     after = display_version(receipt.version_after)
     if before and after and before != after:
-        version = f'{before} {term.arrow(sys.stdout)} {after}'
+        release = f'{term.version(before)} {term.arrow(sys.stdout)} {term.version(after)}'
     else:
-        version = after or before or 'unknown'
-    if receipt.source_refresh and before == after:
-        version += f' {term.glyph("·", sys.stdout)} local source refreshed'
-    return version
+        shown = after or before
+        release = term.version(shown) if shown else 'version unknown'
+    note = 'local source refreshed' if receipt.source_refresh and before == after else None
+    return release, note
 
 
 def _service_row(receipt: UpdateReceipt) -> tuple[str, str]:
@@ -93,7 +94,7 @@ def render_receipt(receipt: UpdateReceipt, *, flow=None) -> None:
         if flow is None:
             term.summary('Update failed', elapsed=receipt.elapsed, ok=False, stream=sys.stdout)
         return
-    rows = [('Version', _version_label(receipt), ('cyan', 'bold'))]
+    rows = []
     if receipt.release_notes_url is not None:
         rows.append(('Release notes', receipt.release_notes_url))
     rows.append(_service_row(receipt))
@@ -104,9 +105,8 @@ def render_receipt(receipt: UpdateReceipt, *, flow=None) -> None:
     if flow is not None:
         # The work row spans the whole update; the verdict carries its time.
         flow.complete_stage(timed=False)
-        term.brand_panel(rows, stream=sys.stdout)
-    else:
-        term.panel('Update Daecore', rows, stream=sys.stdout)
+    release, note = _release(receipt)
+    term.brand_panel(release, rows, note=note, stream=sys.stdout)
     if outlook == 'paused':
         term.step('warn', 'Index rebuild paused', detail=pause.get('detail') or None,
                   fix=pause.get('required_action') or None, stream=sys.stdout)

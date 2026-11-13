@@ -6,7 +6,7 @@ import sys
 
 from daecore import exit_codes
 from daecore.term.capabilities import glyph, style, term_width
-from daecore.term.rendering import _emit_text, _visible_len, wrap_text
+from daecore.term.rendering import _emit_text, _marked, _visible_len, _wrap_copy, wrap_text
 from daecore.term.safety import safe_text
 
 
@@ -23,7 +23,12 @@ def help_text(text: str, *, stream, indent: int = 0) -> str:
     """Complete help text, with the same terminal-cell geometry as results."""
     width = max(1, min(80, term_width(stream)) - indent)
     return '\n'.join(' ' * indent + row for line in _help_chars(text, stream).split('\n')
-                     for row in wrap_text(line, width))
+                     for row in _wrap_copy(line, width))
+
+
+def help_copy(text: str, *styles: str, stream, indent: int = 0) -> str:
+    """Help text in ``styles``, whose backticked commands read as commands."""
+    return '\n'.join(_marked(row, styles, stream) for row in help_text(text, stream=stream, indent=indent).split('\n'))
 
 
 def _clause_text(text: str, *, stream) -> str:
@@ -53,12 +58,12 @@ def help_rows(rows, *, stream) -> str:
         if stacked:
             lines.append(help_text(label, stream=stream, indent=2))
             if detail:
-                lines.append(style(help_text(detail, stream=stream, indent=4), 'dim', stream=stream))
+                lines.append(help_copy(detail, 'dim', stream=stream, indent=4))
         else:
-            chunks = [row for line in detail.split('\n') for row in wrap_text(line, width - column)]
+            chunks = [row for line in detail.split('\n') for row in _wrap_copy(line, width - column)]
             lines.append('  ' + label + ' ' * (column - 2 - _visible_len(label))
-                         + style(chunks[0], 'dim', stream=stream))
-            lines.extend(' ' * column + style(row, 'dim', stream=stream) for row in chunks[1:])
+                         + _marked(chunks[0], ('dim',), stream))
+            lines.extend(' ' * column + _marked(row, ('dim',), stream) for row in chunks[1:])
     return '\n'.join(lines)
 
 
@@ -69,9 +74,9 @@ def render_usage_error(prog: str, message: str, *, suggestion: str | None = None
         message = 'required: ' + message.partition(': ')[2]
     elif message.startswith('unrecognized arguments: '):
         message = 'unrecognized argument: ' + message.partition(': ')[2]
-    pointer = (f"did you mean '{suggestion}'?  " if suggestion else '') + f"see '{prog} --help'"
+    pointer = (f'did you mean `{suggestion}`?  ' if suggestion else '') + f'see `{prog} --help`'
     _emit_text(s, help_text(f"{glyph('✗', s)} {message}", stream=s, indent=2) + '\n'
-               + style(help_text(pointer, stream=s, indent=4), 'dim', stream=s) + '\n')
+               + help_copy(pointer, 'dim', stream=s, indent=4) + '\n')
 
 
 def _operand(action) -> str:
@@ -101,7 +106,7 @@ def render_verb_help(parser: argparse.ArgumentParser, *, stream=None) -> None:
         usage.append('[options]')
     lines = [style(help_text(parser.prog, stream=s), 'bold', stream=s)]
     if parser.description:
-        lines += [help_text(parser.description, stream=s)]
+        lines += [help_copy(parser.description, stream=s)]
     lines += ['', heading('Usage', stream=s), help_text(' '.join(usage), stream=s, indent=2)]
     for title, group in [('Arguments', positionals), ('Options', options)]:
         if not group:

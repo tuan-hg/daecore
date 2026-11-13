@@ -1,120 +1,123 @@
-┌  Checking Daecore
-│  Installation & settings · <t>
-│    ✓ Installation and settings
-│      checked 11 Oct 00:00
-│  Models & hardware · <t>
-│    ✓ Hardware setup
-│      checked 11 Oct 00:00
-│    ✓ Model test run
-│      checked 11 Oct 00:00
-│  Storage & encryption · <t>
-│    ✓ Encrypted storage
-│      checked 11 Oct 00:00
-│    ✓ Storage integrity
-│      checked 11 Oct 00:00
-│  Memory store · <t>
-│    ✓ Memory store
-│      checked 11 Oct 00:00
-│  Search index · <t>
-│    ✓ Search index
-│      checked 11 Oct 00:00
-│  Background services · <t>
-│    ✓ Agent connections
-│      checked 11 Oct 00:00
-│    ✓ Background service
-│      checked 11 Oct 00:00
-│  Self-checks · <t>
-│    ✓ Self-checks
-│      checked 11 Oct 00:00
-│    ✓ Event log
-│      checked 11 Oct 00:00
-│  Agent apps · <t>
-│    ✓ Agent app setup
-│      checked 11 Oct 00:00
-│  Backups & recovery · <t>
-│    ✓ Backups and restore
-│      checked 11 Oct 00:00
-└  ✓ 13 passed · <t>
-┌  Checking Daecore
-│  Installation & settings · <t>
-│    ✓ Installation and settings
-│      checked 11 Oct 00:00
-│  ▲ Models & hardware · <t> — could not run
-│    ✓ Hardware setup
-│      checked 11 Oct 00:00
-│    ▲ Model test run: Model verification could not finish while accelerator
-│      resources were unavailable.
-│      fix: Wait for GPU work or memory pressure to clear, then rerun `daecore
-│           doctor`.
-│      checked 11 Oct 00:00
-│  Storage & encryption · <t>
-│    ✓ Encrypted storage
-│      checked 11 Oct 00:00
-│    ✓ Storage integrity
-│      checked 11 Oct 00:00
-│  Memory store · <t>
-│    ✓ Memory store
-│      checked 11 Oct 00:00
-│  Search index · <t>
-│    ✓ Search index
-│      checked 11 Oct 00:00
-│  Background services · <t>
-│    ✓ Agent connections
-│      checked 11 Oct 00:00
-│    ✓ Background service
-│      checked 11 Oct 00:00
-│  Self-checks · <t>
-│    ✓ Self-checks
-│      checked 11 Oct 00:00
-│    ✓ Event log
-│      checked 11 Oct 00:00
-│  Agent apps · <t>
-│    ✓ Agent app setup
-│      checked 11 Oct 00:00
-│  Backups & recovery · <t>
-│    ✓ Backups and restore
-│      checked 11 Oct 00:00
-└  ▲ 12 passed · 1 could not run · <t>
-┌  Checking Daecore
-│  Installation & settings · <t>
-│    ✓ Installation and settings
-│      checked 11 Oct 00:00
-│  Models & hardware · <t>
-│    ✓ Hardware setup
-│      checked 11 Oct 00:00
-│    ✓ Model test run
-│      checked 11 Oct 00:00
-│  Storage & encryption · <t>
-│    ✓ Encrypted storage
-│      checked 11 Oct 00:00
-│    ✓ Storage integrity
-│      checked 11 Oct 00:00
-│  Memory store · <t>
-│    ✓ Memory store
-│      checked 11 Oct 00:00
-│  Search index · <t>
-│    ✓ Search index
-│      checked 11 Oct 00:00
-│  Background services · <t>
-│    ✓ Agent connections
-│      checked 11 Oct 00:00
-│    ✓ Background service
-│      checked 11 Oct 00:00
-│  Self-checks · <t>
-│    ✓ Self-checks
-│      checked 11 Oct 00:00
-│    ✓ Event log
-│      checked 11 Oct 00:00
-│  Agent apps · <t>
-│    ✓ Agent app setup
-│      checked 11 Oct 00:00
-│  ✗ Backups & recovery · <t> — failed
-│    ✗ Backups and restore: No verified managed recovery checkpoint is
-│      available.
-│      0 verified managed checkpoints
-│      fix: Check `daecore status -v` for backup blockers. Let Daecore run idle
-│           to create or retry an automatic checkpoint, then rerun `daecore
-│           doctor`. For a separate manual copy, run `daecore memory backup
-│           <path>`.
-│      checked 11 Oct 00:00
-└  ✗ 12 passed · 1 failed · <t>
+Checking Daecore
+  Installation & settings · <t>
+    ✓ Installation and settings
+      checked 11 Oct 00:00
+  Models & hardware · <t>
+    ✓ Hardware setup
+      checked 11 Oct 00:00
+    ✓ Model test run
+      checked 11 Oct 00:00
+  Storage & encryption · <t>
+    ✓ Encrypted storage
+      checked 11 Oct 00:00
+    ✓ Storage integrity
+      checked 11 Oct 00:00
+  Memory store · <t>
+    ✓ Memory store
+      checked 11 Oct 00:00
+  Search index · <t>
+    ✓ Search index
+      checked 11 Oct 00:00
+  Background services · <t>
+    ✓ Agent connections
+      checked 11 Oct 00:00
+    ✓ Background service
+      checked 11 Oct 00:00
+  Self-checks · <t>
+    ✓ Self-checks
+      checked 11 Oct 00:00
+    ✓ Event log
+      checked 11 Oct 00:00
+  Agent apps · <t>
+    ✓ Agent app setup
+      checked 11 Oct 00:00
+  Backups & recovery · <t>
+    ✓ Backups and restore
+      checked 11 Oct 00:00
+
+✓ 13 passed · <t>
+Checking Daecore
+  Installation & settings · <t>
+    ✓ Installation and settings
+      checked 11 Oct 00:00
+  ▲ Models & hardware · <t> — could not run
+    ✓ Hardware setup
+      checked 11 Oct 00:00
+    ▲ Model test run: Model verification could not finish while accelerator
+      resources were unavailable.
+      fix: Wait for GPU work or memory pressure to clear, then rerun
+           `daecore doctor`.
+      checked 11 Oct 00:00
+  Storage & encryption · <t>
+    ✓ Encrypted storage
+      checked 11 Oct 00:00
+    ✓ Storage integrity
+      checked 11 Oct 00:00
+  Memory store · <t>
+    ✓ Memory store
+      checked 11 Oct 00:00
+  Search index · <t>
+    ✓ Search index
+      checked 11 Oct 00:00
+  Background services · <t>
+    ✓ Agent connections
+      checked 11 Oct 00:00
+    ✓ Background service
+      checked 11 Oct 00:00
+  Self-checks · <t>
+    ✓ Self-checks
+      checked 11 Oct 00:00
+    ✓ Event log
+      checked 11 Oct 00:00
+  Agent apps · <t>
+    ✓ Agent app setup
+      checked 11 Oct 00:00
+  Backups & recovery · <t>
+    ✓ Backups and restore
+      checked 11 Oct 00:00
+
+▲ 12 passed · 1 could not run · <t>
+Checking Daecore
+  Installation & settings · <t>
+    ✓ Installation and settings
+      checked 11 Oct 00:00
+  Models & hardware · <t>
+    ✓ Hardware setup
+      checked 11 Oct 00:00
+    ✓ Model test run
+      checked 11 Oct 00:00
+  Storage & encryption · <t>
+    ✓ Encrypted storage
+      checked 11 Oct 00:00
+    ✓ Storage integrity
+      checked 11 Oct 00:00
+  Memory store · <t>
+    ✓ Memory store
+      checked 11 Oct 00:00
+  Search index · <t>
+    ✓ Search index
+      checked 11 Oct 00:00
+  Background services · <t>
+    ✓ Agent connections
+      checked 11 Oct 00:00
+    ✓ Background service
+      checked 11 Oct 00:00
+  Self-checks · <t>
+    ✓ Self-checks
+      checked 11 Oct 00:00
+    ✓ Event log
+      checked 11 Oct 00:00
+  Agent apps · <t>
+    ✓ Agent app setup
+      checked 11 Oct 00:00
+  ✗ Backups & recovery · <t> — failed
+    ✗ Backups and restore: No verified managed recovery checkpoint is
+      available.
+      0 verified managed checkpoints
+      fix: Check `daecore status -v` for backup blockers. Let Daecore run idle
+           to create or retry an automatic checkpoint, then rerun
+           `daecore doctor`. For a separate manual copy, run
+           `daecore memory backup <path>`.
+      checked 11 Oct 00:00
+
+✗ 12 passed · 1 failed · <t>

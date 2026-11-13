@@ -121,15 +121,15 @@ def test_renderer_reuses_semantic_area_and_child_hierarchy(monkeypatch) -> None:
 
     rendered = stream.getvalue()
     plain = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in rendered.splitlines()]
-    assert plain[0] == "┌  Checking Daecore"
+    assert plain[0] == "Checking Daecore"
     assert r'\x1b[' not in rendered, 'Doctor must preserve its own styling'
     assert '....' not in rendered and 'FAILED' not in rendered
     assert 'Proof 1' not in rendered  # passing checks expand only in verbose
-    # The area's row carries its time; its problem sits beneath it inside the rail.
+    # The area's row carries its time; its problem sits indented beneath it.
     area = next(index for index, line in enumerate(plain) if 'Installation & settings' in line)
-    assert plain[area] == "│  ✗ Installation & settings · 2.0s — failed"
-    assert plain[area + 1].startswith("│    ✗ Installation and settings: The health proof returned invalid evidence.")
-    assert plain[-1].startswith("└  ✗ 8 passed · 1 failed · diagnosis partial")
+    assert plain[area] == "  ✗ Installation & settings · 2.0s — failed"
+    assert plain[area + 1].startswith("    ✗ Installation and settings: The health proof returned invalid evidence.")
+    assert plain[-1].startswith("✗ 8 passed · 1 failed · diagnosis partial")
 
 
 @pytest.mark.parametrize("blocked", [False, True])

@@ -23,7 +23,7 @@ if str(SRC) not in sys.path:
 
 from daecore import term  # noqa: E402
 
-from .shape import assert_clean, shape, strip_ansi, terminal_screen  # noqa: E402
+from .shape import assert_clean, closing_verdicts, shape, strip_ansi, terminal_screen  # noqa: E402
 from .streams import ColorTTY, Plain  # noqa: E402
 
 
@@ -147,30 +147,41 @@ class PromptSuiteTests(unittest.TestCase):
 
 
 class BrandPanelTests(unittest.TestCase):
-    ROWS = [('Version', '9.9.9', ('cyan', 'bold'))]
+    ROWS = [('Service', 'Online')]
 
-    def test_captured_stream_receives_the_rows_alone(self):
+    def _tty_lines(self, **kwargs) -> list[str]:
+        with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
+            s = ColorTTY()
+            self.assertTrue(term.brand_panel('v9.9.9', self.ROWS, stream=s, **kwargs))
+        return [line.rstrip() for line in strip_ansi(s.getvalue()).splitlines() if line.strip()]
+
+    def test_captured_stream_receives_the_version_and_rows_alone(self):
         s = Plain()
-        self.assertFalse(term.brand_panel(self.ROWS, tagline=True, stream=s))
-        self.assertEqual(s.getvalue(), '\n  Version  9.9.9\n')  # chrome never reaches pipes
+        self.assertFalse(term.brand_panel('v9.9.9', self.ROWS, tagline=True, stream=s))
+        # The logo and tagline never reach pipes.
+        self.assertEqual(s.getvalue(), '\n  v9.9.9\n\n  Service  Online\n')
 
-    def test_tty_puts_the_wordmark_directly_above_the_rows_in_their_label_column(self):
-        with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
-            s = ColorTTY()
-            self.assertTrue(term.brand_panel(self.ROWS, stream=s))
-        text = s.getvalue()
-        self.assertIn('\x1b[36;1m  D A E C ◈ R E', text)
-        lines = [line for line in strip_ansi(text).splitlines() if line.strip()]
-        self.assertEqual(lines, ['  D A E C ◈ R E', '  Version  9.9.9'])
+    def test_tty_sets_the_name_and_version_beside_the_six_row_logo(self):
+        lines = self._tty_lines(note='from v9.9.8')
+        logo = [line[2:14] for line in lines[:6]]
+        self.assertTrue(all(len(row) == 12 and all('\u2800' <= ch <= '\u28ff' for ch in row)
+                            for row in logo), logo)
+        self.assertTrue(lines[2].endswith('   Daecore v9.9.9 · from v9.9.8'), lines[2])
+        self.assertEqual(lines[6:], ['  Service  Online'])
 
-    def test_tagline_follows_the_wordmark_only_when_asked(self):
-        with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
-            s = ColorTTY()
-            term.brand_panel(self.ROWS, tagline=True, stream=s)
-        lines = [line for line in strip_ansi(s.getvalue()).splitlines() if line.strip()]
-        self.assertEqual(lines, ['  D A E C ◈ R E', '  ' + term.TAGLINE, '  Version  9.9.9'])
+    def test_tagline_sits_beneath_the_name_only_when_asked(self):
+        self.assertTrue(self._tty_lines(tagline=True)[3].endswith('   ' + term.TAGLINE))
+        self.assertNotIn(term.TAGLINE, '\n'.join(self._tty_lines()))
 
-    def test_wordmark_falls_back_to_plain_name_off_utf8(self):
+    def test_words_too_wide_for_their_logo_row_follow_beneath_the_logo(self):
+        with mock.patch.dict(os.environ, {'COLUMNS': '40'}, clear=False):
+            lines = self._tty_lines(tagline=True)
+        self.assertTrue(all(len(line) <= 38 for line in lines), lines)
+        self.assertTrue(lines[2].endswith('   Daecore v9.9.9'), lines[2])
+        self.assertEqual(lines[6:], ['  one local-first memory shared across', '  your AI agents',
+                                     '  Service  Online'])
+
+    def test_logo_falls_back_to_the_plain_name_off_utf8(self):
         class _AsciiTTY(io.StringIO):
             encoding = 'cp1252'
 
@@ -178,18 +189,16 @@ class BrandPanelTests(unittest.TestCase):
                 return True
         with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False):
             s = _AsciiTTY()
-            term.brand_panel(self.ROWS, stream=s)
-        text = s.getvalue()
-        self.assertIn('D A E C O R E', text)
-        self.assertNotIn('◈', text)
+            self.assertTrue(term.brand_panel('v9.9.9', self.ROWS, stream=s))
+        self.assertEqual(s.getvalue(), '\n  Daecore v9.9.9\n\n  Service  Online\n')
 
-    def test_a_stream_that_cannot_answer_isatty_receives_the_rows_alone(self):
+    def test_a_stream_that_cannot_answer_isatty_receives_the_version_and_rows_alone(self):
         class _Unknown(io.StringIO):
             def isatty(self):
                 raise OSError('gone')
         s = _Unknown()
-        term.brand_panel(self.ROWS, stream=s)  # must not raise
-        self.assertEqual(s.getvalue(), '\n  Version  9.9.9\n')
+        self.assertFalse(term.brand_panel('v9.9.9', self.ROWS, stream=s))  # must not raise
+        self.assertEqual(s.getvalue(), '\n  v9.9.9\n\n  Service  Online\n')
 
 
 class StepShapeTests(unittest.TestCase):
@@ -244,7 +253,7 @@ class StepShapeTests(unittest.TestCase):
         self.assertTrue(lines[0].startswith('OK updated to 1.2.3'), lines[0])
         self.assertIn('<ELAPSED>', lines[0])
 
-    def test_backticked_commands_take_the_accent_colour_instead_of_backticks(self):
+    def test_backticked_commands_turn_bold_instead_of_keeping_backticks(self):
         text = 'disabled · run `daecore enable` when ready'
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
             colour = ColorTTY()
@@ -253,7 +262,7 @@ class StepShapeTests(unittest.TestCase):
             term.next_steps(['Then run `daecore doctor`'], stream=colour)
         self.assertNotIn('`', colour.getvalue())
         for command in ('daecore enable', 'daecore sync', 'daecore doctor'):
-            self.assertIn(f'\x1b[36m{command}\x1b[0m', colour.getvalue())
+            self.assertIn(term.style(command, 'bold', stream=colour), colour.getvalue())
         self.assertIn('disabled · run daecore enable when ready', strip_ansi(colour.getvalue()))
         # Without colour the backticks are the command's only mark, so they stay.
         plain = Plain()
@@ -269,14 +278,11 @@ class StepShapeTests(unittest.TestCase):
     def test_every_status_glyph_has_an_ascii_stand_in(self):
         # `glyph()` falls back to the character itself, so a mark missing from
         # the stand-in map silently leaks a multi-byte character onto a legacy
-        # console instead of degrading. `■` (the Cancelled verdict) did.
-        # Member imports, not module imports: `daecore.term.lifecycle` the
-        # module is shadowed by the re-exported `lifecycle()` function.
+        # console instead of degrading. `■` (the Cancelled verdict) once did.
         from daecore.term.capabilities import _ASCII
-        from daecore.term.lifecycle import _LIFECYCLE_MARKS
-        from daecore.term.rendering import _STATUS
+        from daecore.term.rendering import _STATUS, _VERDICT_MARKS
 
-        used = {ch for ch, _ in _LIFECYCLE_MARKS.values()}
+        used = {ch for ch, _ in _VERDICT_MARKS.values()}
         used |= {ch for ch, _ in _STATUS.values()}
         missing = {ch for ch in used if ord(ch) > 127 and ch not in _ASCII}
         self.assertEqual(missing, set())
@@ -340,17 +346,17 @@ class LifecycleSingleRegionTests(unittest.TestCase):
         self.assertIn('daecore update', visible)
         self.assertIn('Approval — --yes', visible)
         self.assertIn('runtime restart deferred', visible)
-        self.assertRegex(visible, r'Complete · [\d.]+s — runtime current')
+        self.assertEqual(closing_verdicts(visible), ['Complete — Runtime current'])
         self.assertNotIn('Resolve update plan', visible)
         self.assertNotIn('Acquire update lock', visible)
         self.assertNotIn('Installing runtime', visible)
         self.assertNotIn('runtime installed', visible)
         self.assertNotIn('Verify runtime', visible)
 
-    def test_a_bar_borrowing_the_rail_row_stays_joined_to_the_group(self):
-        # A measurable bar takes the rail's row for the longest stage of the
-        # command. Without the group connector it renders at column 0 and the
-        # `┌` group visually breaks exactly when the operator is watching it.
+    def test_a_bar_borrowing_the_flow_row_keeps_the_label_column(self):
+        # A measurable bar takes the flow's live row for the longest stage of
+        # the command; its label stays in the column the loader's label used,
+        # so the screen does not jump when the bar appears.
         with self._color_env():
             s = ColorTTY()
             with term.lifecycle('Index refresh', stream=s) as flow:
@@ -363,7 +369,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
             (ln for ln in live.splitlines() if 'ingesting sources' in ln), None,
         )
         self.assertIsNotNone(row, live)
-        self.assertTrue(row.lstrip().startswith('│'), repr(row))
+        self.assertTrue(row.startswith('    ingesting sources · '), repr(row))
 
     def test_captured_lifecycle_matches_the_finished_screen_and_buffers_approval(self):
         s = Plain()
@@ -377,14 +383,17 @@ class LifecycleSingleRegionTests(unittest.TestCase):
                 flow.stage('verify', 'Verify runtime')
                 flow.finish('complete', detail='runtime current')
 
-        # Captured output draws the finished screen's rows without color:
-        # rail glyphs (ASCII on this stream), no routine stages, a marked verdict.
+        # Captured output draws the finished screen without color or routine
+        # stages: the title, the receipts, then the marked verdict and its note
+        # (ASCII marks on this stream).
         self.assertEqual(
             [re.sub(' {2,}', '  ', line) for line in s.getvalue().splitlines()],
             [
-                '+  daecore update',
-                '|  - Approval -- --yes',
-                '+  + Complete - 0.0s -- runtime current',
+                'daecore update',
+                '  - Approval -- --yes',
+                '',
+                '+ Complete - 0.0s',
+                '  Runtime current',
             ],
         )
 
@@ -397,10 +406,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
             flow.finish('complete', detail='mutation verified')
 
         rendered = s.getvalue()
-        self.assertIn(
-            '|  - Typed confirmation -- typed confirmation matched',
-            rendered,
-        )
+        self.assertIn('  - Typed confirmation -- typed confirmation matched', rendered)
         self.assertNotIn('exact phrase required', rendered)
 
     def test_granted_approval_persists_when_stale_plan_fails_before_apply(self):
@@ -411,11 +417,9 @@ class LifecycleSingleRegionTests(unittest.TestCase):
             flow.finish('failed', detail='approved plan became stale; nothing changed')
 
         rendered = s.getvalue()
-        self.assertIn(
-            '|  - Approval -- interactive approval granted',
-            rendered,
-        )
-        self.assertRegex(rendered, r'\+  x Failed - [\d.]+s -- approved plan became stale')
+        self.assertIn('  - Approval -- interactive approval granted', rendered)
+        self.assertEqual(closing_verdicts(rendered),
+                         ['Failed — Approved plan became stale; nothing changed'])
 
     def test_explicit_receipt_persists_while_routine_info_remains_transient(self):
         s = Plain()
@@ -435,7 +439,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
         rendered = s.getvalue()
         self.assertNotIn('routine event', rendered)
         self.assertIn('approval recorded -- --yes', rendered)
-        self.assertIn('Ready - 0.0s -- tools verified', rendered)
+        self.assertEqual(closing_verdicts(rendered), ['Ready — Tools verified'])
 
     def test_refused_approval_never_becomes_an_approval_receipt(self):
         s = Plain()
@@ -448,7 +452,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
         rendered = s.getvalue()
         self.assertNotIn('approval:', rendered)
         self.assertNotIn('Destructive intent', rendered)
-        self.assertIn('Cancelled - 0.0s -- approval not granted', rendered)
+        self.assertEqual(closing_verdicts(rendered), ['Cancelled — Approval not granted'])
 
     def test_nested_task_uses_lifecycle_loader_without_success_rows(self):
         with self._color_env():

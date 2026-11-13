@@ -1,32 +1,56 @@
-┌  Updating from C:\Users\person\daecore
-│  New version installed and verified
-│
-│    D A E C ◈ R E
-│    Version  0.2.0 · local source refreshed
-│     Online  open agent sessions reconnect on their next request
-└  ✓ Updated · <t>
-┌  Updating from C:\Users\person\daecore
-│  New version installed and verified
-│
-│    D A E C ◈ R E
-│     Version  0.2.0 · local source refreshed
-│    Disabled  run daecore enable when ready
-└  ✓ Updated · <t>
-┌  Updating from C:\Users\person\daecore
-│  New version installed and verified
-│
-│    D A E C ◈ R E
-│    Version  0.2.0 · local source refreshed
-│     Online  open agent sessions reconnect on their next request
-│      Index  rebuilding in the background · live sync resumes when it finishes
-└  ✓ Updated · <t>
-┌  Updating from C:\Users\person\daecore
-│  New version installed and verified
-│
-│    D A E C ◈ R E
-│    Version  0.2.0 · local source refreshed
-│     Online  open agent sessions reconnect on their next request
-│  ▲ Index rebuild paused
-│    automatic configuration rebuild for '*' did not publish after 3 attempts
-│    fix: run `daecore sync` to retry the cache-aware build
-└  ✓ Updated · <t>
+Updating from C:\Users\person\daecore
+  New version installed and verified
+
+  ⠀⠀⠀⠀⣠⣾⣷⣄⠀⠀⠀⠀
+  ⠀⠀⣠⣾⡿⠛⠛⢿⣷⣄⠀⠀
+  ⣀⣀⣀⠀⠀⣠⣄⠀⠙⣿⣷⣄   Daecore v0.2.0 · local source refreshed
+  ⠙⢿⣿⣄⠀⠙⠋⠀⠀⠉⠉⠉
+  ⠀⠀⠙⢿⣷⣤⣤⣾⡿⠋⠀⠀
+  ⠀⠀⠀⠀⠙⢿⡿⠋⠀⠀⠀⠀
+
+  Online  open agent sessions reconnect on their next request
+
+✓ Updated · <t>
+Updating from C:\Users\person\daecore
+  New version installed and verified
+
+  ⠀⠀⠀⠀⣠⣾⣷⣄⠀⠀⠀⠀
+  ⠀⠀⣠⣾⡿⠛⠛⢿⣷⣄⠀⠀
+  ⣀⣀⣀⠀⠀⣠⣄⠀⠙⣿⣷⣄   Daecore v0.2.0 · local source refreshed
+  ⠙⢿⣿⣄⠀⠙⠋⠀⠀⠉⠉⠉
+  ⠀⠀⠙⢿⣷⣤⣤⣾⡿⠋⠀⠀
+  ⠀⠀⠀⠀⠙⢿⡿⠋⠀⠀⠀⠀
+
+  Disabled  run daecore enable when ready
+
+✓ Updated · <t>
+Updating from C:\Users\person\daecore
+  New version installed and verified
+
+  ⠀⠀⠀⠀⣠⣾⣷⣄⠀⠀⠀⠀
+  ⠀⠀⣠⣾⡿⠛⠛⢿⣷⣄⠀⠀
+  ⣀⣀⣀⠀⠀⣠⣄⠀⠙⣿⣷⣄   Daecore v0.2.0 · local source refreshed
+  ⠙⢿⣿⣄⠀⠙⠋⠀⠀⠉⠉⠉
+  ⠀⠀⠙⢿⣷⣤⣤⣾⡿⠋⠀⠀
+  ⠀⠀⠀⠀⠙⢿⡿⠋⠀⠀⠀⠀
+
+  Online  open agent sessions reconnect on their next request
+   Index  rebuilding in the background · live sync resumes when it finishes
+
+✓ Updated · <t>
+Updating from C:\Users\person\daecore
+  New version installed and verified
+
+  ⠀⠀⠀⠀⣠⣾⣷⣄⠀⠀⠀⠀
+  ⠀⠀⣠⣾⡿⠛⠛⢿⣷⣄⠀⠀
+  ⣀⣀⣀⠀⠀⣠⣄⠀⠙⣿⣷⣄   Daecore v0.2.0 · local source refreshed
+  ⠙⢿⣿⣄⠀⠙⠋⠀⠀⠉⠉⠉
+  ⠀⠀⠙⢿⣷⣤⣤⣾⡿⠋⠀⠀
+  ⠀⠀⠀⠀⠙⢿⡿⠋⠀⠀⠀⠀
+
+  Online  open agent sessions reconnect on their next request
+  ▲ Index rebuild paused
+    automatic configuration rebuild for '*' did not publish after 3 attempts
+    fix: run daecore sync to retry the cache-aware build
+
+✓ Updated · <t>

@@ -47,7 +47,7 @@ def _run(*args, timeout: int = 30, env_extra: dict | None = None) -> subprocess.
         env.update(env_extra)
     # The CLI reconfigures its stdout/stderr to UTF-8 (cli/__init__.py), so the
     # captured bytes must be decoded as UTF-8 too — the platform default
-    # (cp1252 on Windows) chokes on term glyphs like '✗ ▲ │ —'.
+    # (cp1252 on Windows) chokes on term glyphs like '✗ ▲ —'.
     return subprocess.run(
         [PYTHON, "-m", "daecore.cli", *args],
         capture_output=True,

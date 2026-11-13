@@ -275,11 +275,12 @@ class InstallWizard:
 
         view = Window(control, wrap_lines=True, right_margins=[ScrollbarMargin(display_arrows=True)])
         layout = HSplit([
-            Window(FormattedTextControl('  D A E C O R E  ·  Installation'), height=2, style='class:brand'),
+            Window(FormattedTextControl('  Daecore  ·  Installation'), height=2, style='class:brand'),
             view,
             Window(FormattedTextControl(footer), wrap_lines=True, dont_extend_height=True, style='class:dim'),
         ])
-        styles = {'brand': 'bold ansicyan', 'focus': 'bold ansicyan', 'dim': 'ansibrightblack'}
+        # Weight and dimming only, so the wizard follows the terminal's theme.
+        styles = {'brand': 'bold', 'focus': 'bold', 'dim': 'dim'}
         app = Application(layout=Layout(layout, control), key_bindings=keys, full_screen=True,
                           style=Style.from_dict(styles if term.use_color(self.stream) else {}),
                           input=self.input, output=self.output or create_output(stdout=self.stream))
