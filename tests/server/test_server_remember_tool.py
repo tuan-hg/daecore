@@ -186,10 +186,10 @@ def test_changed_save_replay_explains_current_state_and_does_not_write(replaceme
 
 
 def test_changed_replay_does_not_blame_a_correction_for_an_annotation():
-    from daecore.server.tools import correction
+    from daecore.server.tools import annotation
 
     original = write('A fact with later context.')
-    annotated = shown_packet(correction.annotate_memory(
+    annotated = shown_packet(annotation.annotate_memory(
         id=original['id'], content='Additional context.', model='claude-test',
         **tool_revision_arguments(original['id']),
     ))
@@ -202,14 +202,14 @@ def test_changed_replay_does_not_blame_a_correction_for_an_annotation():
 
 
 def test_changed_replay_does_not_blame_a_retirement_already_in_the_original_result():
-    from daecore.server.tools import correction
+    from daecore.server.tools import annotation, correction
 
     original = write('A retirement whose later change is only metadata.')
     arguments = dict(operation='retire', correction_reason='Withdraw this claim.', model='claude-test',
                      targets=[{'id': original['id'], 'memory_revision': original['memory_revision']}])
     retired = shown_packet(correction.correct_memory(**arguments))
     assert retired['ok'], retired
-    annotated = shown_packet(correction.annotate_memory(
+    annotated = shown_packet(annotation.annotate_memory(
         id=original['id'], content='Context added after retirement.', model='claude-test',
         **tool_revision_arguments(original['id']),
     ))
@@ -415,7 +415,7 @@ def test_recall_serves_a_fresh_memory_without_running_the_classifier(monkeypatch
 def test_a_clock_behind_retained_state_is_an_operator_error_that_writes_nothing(operation):
     from daecore.memory.correction import supersede_record
     from daecore.memory.records.citations import citations_revision_for
-    from daecore.server.tools import correction
+    from daecore.server.tools import annotation, correction
 
     store = get_context().memory_store()
     future = utc_now() + timedelta(hours=1)
@@ -425,7 +425,7 @@ def test_a_clock_behind_retained_state_is_an_operator_error_that_writes_nothing(
     if operation == 'remember':
         tool, kwargs = memory.remember, {**kwargs, 'content': target.content}
     elif operation == 'annotate':
-        tool, kwargs = correction.annotate_memory, {**kwargs, 'id': target.id, 'content': 'A note.'}
+        tool, kwargs = annotation.annotate_memory, {**kwargs, 'id': target.id, 'content': 'A note.'}
     elif operation == 'citations':
         tool, kwargs = memory.update_citations, {**kwargs, 'id': target.id,
             'citations_revision': citations_revision_for(target), 'add': [{'target_id': peer.id}]}

@@ -15,7 +15,16 @@ from daecore.server._utils import _resource_json
 from daecore.server.lifecycle import get_context
 from daecore.server.tool_inventory import require_public_mcp_tool_inventory, write_audit_tools
 from daecore.server.tool_requests import ToolRequestMiddleware, harden_registered_tool_arguments
-from daecore.server.tools import admin, browse, correction, explore, inspect, memory, recall
+from daecore.server.tools import (
+    admin,
+    annotation,
+    browse,
+    correction,
+    explore,
+    inspect,
+    memory,
+    recall,
+)
 from daecore.server.tools._variants import tool_for_features
 from daecore.storage.index import profiles
 
@@ -406,7 +415,7 @@ def create_application(features: AgentFeatures) -> _DaemonServer:
     for tool in (
         admin.health, browse.browse, browse.fetch_stats,
         correction.correct_memory,
-        correction.revert_correction, correction.annotate_memory,
+        correction.revert_correction, annotation.annotate_memory,
         explore.explore_link, inspect.inspect, memory.remember, memory.update_citations,
         recall.recall, recall.recent_context,
     ):

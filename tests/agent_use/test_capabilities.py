@@ -217,7 +217,7 @@ def test_memory_guidance_matches_the_typed_annotation_contract() -> None:
     assert "corpus evidence" in memory.avoid_when
     assert "mirrored evidence" not in memory.avoid_when
 
-    from daecore.server.tools.correction import annotate_memory
+    from daecore.server.tools.annotation import annotate_memory
 
     tool_contract = inspect.getdoc(annotate_memory) or ""
     for reference_kind in ("`mem_`", "`imp_`", "`corp_`"):

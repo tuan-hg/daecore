@@ -418,7 +418,7 @@ def test_supersede_refuses_non_string_replacement_content(tmp_path: Path) -> Non
 def test_every_public_agent_mutation_adapter_honors_preflight_refusal(monkeypatch, name, arguments) -> None:
     from daecore.memory import action_preflight
     from daecore.server import mutations
-    from daecore.server.tools import correction, memory
+    from daecore.server.tools import annotation, correction, memory
 
     class UnreadStore:
         def __getattr__(self, attribute):
@@ -431,7 +431,7 @@ def test_every_public_agent_mutation_adapter_honors_preflight_refusal(monkeypatc
         calls.append((action.value, kwargs['store']))
         return MemoryActionRefusal(action, 'action_preflight.test_refusal', 'the request is refused')
 
-    owner = memory if name == 'remember' else correction
+    owner = {'remember': memory, 'annotate_memory': annotation}.get(name, correction)
     monkeypatch.setattr(owner, 'get_context', lambda: SimpleNamespace(memory_store=lambda: store))
     monkeypatch.setattr(mutations, 'mutation_workspace', lambda _ctx: None)
     monkeypatch.setattr(action_preflight, 'prepare_memory_action', refuse)
