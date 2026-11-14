@@ -156,17 +156,35 @@ def _variable_refusal(source: Path) -> tuple[str, str] | None:
     return None
 
 
+def _launcher_refusal() -> tuple[str, str] | None:
+    """Why the installed ``daecore`` command stops the move, and what brings it up to date.
+
+    That command finds the home before any of this version runs. One older than this version
+    may not read the recorded location, and would then look in the default folder after the move.
+    """
+    from daecore.daemon.runtime import RuntimeCustodyError, inspect_seed_launcher
+
+    try:
+        launcher = inspect_seed_launcher()
+    except RuntimeCustodyError as exc:
+        return f'the installed `daecore` command could not be checked: {exc}', 'Run `daecore update`, then retry.'
+    if launcher.launcher_executable is None or launcher.current:
+        return None
+    return (f'the installed `daecore` command would not find the moved home ({launcher.detail})',
+            'Run `daecore update`, which brings that command up to date, then retry.')
+
+
 def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
     """Resolve the complete relocation plan, refusing before anything is copied.
 
-    A move that some program would not follow is a stranded installation, so
-    a variable that outranks the recorded location refuses here.
+    A move that some program would not follow is a stranded installation, so a variable that
+    outranks the recorded location, or a command too old to read it, refuses here.
     """
     from daecore.setup.merge.types import SetupError
 
     source = normalize_relocation_path(source)
     target = normalize_relocation_path(target)
-    refused = _variable_refusal(source)
+    refused = _variable_refusal(source) or _launcher_refusal()
     if refused is not None:
         return RelocatePlan(source, target, False, *refused)
     source_final = source.resolve(strict=False)

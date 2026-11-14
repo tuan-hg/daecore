@@ -1051,6 +1051,29 @@ def test_relocation_refuses_while_the_home_variable_is_saved_for_the_account(tmp
     assert "SetEnvironmentVariable('DAECORE_HOME'" in plan.action_hint
 
 
+def test_relocation_refuses_while_the_installed_command_is_older_than_this_version(tmp_path, monkeypatch):
+    """A command that cannot read the recorded location would look in the default folder afterwards."""
+    from daecore.daemon import runtime
+    from daecore.daemon.runtime import SeedLauncherStatus
+
+    source, target = _movable(tmp_path, monkeypatch)
+    seed = tmp_path / 'seed'
+
+    def installed(protocol, expected=10):
+        return SeedLauncherStatus(seed / 'Scripts' / 'daecore.exe', seed, seed / '_daecore_entry.py', protocol,
+                                  expected, True, protocol >= expected, f'launcher protocol {protocol}')
+
+    monkeypatch.setattr(runtime, 'inspect_seed_launcher', lambda: installed(10))
+    assert plan_relocate_home(source, target).allowed
+
+    monkeypatch.setattr(runtime, 'inspect_seed_launcher', lambda: installed(9))
+    plan = plan_relocate_home(source, target)
+
+    assert not plan.allowed and not plan.can_attempt()
+    assert 'would not find the moved home (launcher protocol 9)' in plan.reason
+    assert 'daecore update' in plan.action_hint
+
+
 @pytest.mark.parametrize('saved', [False, True])
 def test_relocation_refuses_a_model_folder_named_inside_the_moving_home(tmp_path, monkeypatch, saved):
     """The variable would still name the old folder once the home had moved."""
