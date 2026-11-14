@@ -320,7 +320,7 @@ def test_approval_discloses_retired_removal_and_relay_publication(monkeypatch, t
         rationale='No longer installed: obsolete Daecore guidance.'))
         for name, payload in [('owned.md', None), ('shared.md', 'Keep user content')]]
     plan = SimpleNamespace(
-        options=SimpleNamespace(force=False, refresh_templates=False, skip=()),
+        options=SimpleNamespace(refresh_templates=False, skip=()),
         accelerator=SimpleNamespace(label='CPU', notice=None),
         runtime_config=SimpleNamespace(config=SimpleNamespace(embedder_model='embedding', reranker_model='reranker')),
         setup=SimpleNamespace(advisories=(), host_plans=[SimpleNamespace(

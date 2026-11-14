@@ -192,7 +192,7 @@ class _SetupApplication:
                 stream=sys.stdout,
             )
 
-        skip_customized = not self.opts.refresh_templates and not self.opts.force
+        skip_customized = not self.opts.refresh_templates
         # Interactive [y]/[a] and --yes approve the same customized replacements.
         # Sidecars remain an apply primitive but are not a second CLI meaning of yes.
         sidecar_customized = False

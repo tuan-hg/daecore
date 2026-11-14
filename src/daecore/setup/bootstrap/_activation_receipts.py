@@ -28,7 +28,7 @@ def _host_plan_changes_configuration(setup_plan: Any, host_plan: Any) -> bool:
     if any(item.merge_plan.action in changed_actions for item in host_plan.items):
         return True
     return bool(
-        (setup_plan.options.refresh_templates or setup_plan.options.force)
+        setup_plan.options.refresh_templates
         and any(
             item.merge_plan.action is MergeAction.CUSTOMIZED
             for item in host_plan.items

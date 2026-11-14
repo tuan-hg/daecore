@@ -59,7 +59,8 @@ def test_exit_code_5_is_listed_exactly_where_the_off_switch_refuses_the_command(
         assert (exit_codes.DISABLED in entry.exits) is refused, path
 
 
-@pytest.mark.parametrize('spelling', ['--help', '-h', '--he', '-hh'])
+# Setup accepts no shortened option names, so `--he` is not one of its help spellings.
+@pytest.mark.parametrize('spelling', ['--help', '-h', '-hh'])
 def test_every_help_spelling_argparse_accepts_honours_all(capsys, spelling):
     from daecore.setup.cli import build_parser as setup_parser
 

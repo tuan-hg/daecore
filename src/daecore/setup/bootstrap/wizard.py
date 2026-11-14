@@ -336,8 +336,8 @@ class InstallWizard:
         labels['shared'] = 'Setup guidance for any agent'
         actions = {MergeAction.CREATE: 'Create', MergeAction.MERGE_SECTION: 'Configure',
                    MergeAction.MERGE_KEYS: 'Configure', MergeAction.STALE_REFRESH: 'Update',
-                   MergeAction.CUSTOMIZED: ('Replace customized content' if plan.options.force or plan.options.refresh_templates
-                                            else 'Keep customized content'), MergeAction.NOOP: 'Already current',
+                   MergeAction.CUSTOMIZED: ('Replace unmarked content' if plan.options.refresh_templates
+                                            else 'Keep unmarked content'), MergeAction.NOOP: 'Already current',
                    MergeAction.ORPHAN_FILE_NO_MARKER: 'Refuse: ownership is unproven',
                    MergeAction.AWAITS_HOST_FILE: 'Wait: the host has not created this file'}
         self.plan = plan

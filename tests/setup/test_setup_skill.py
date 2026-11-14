@@ -82,16 +82,15 @@ def test_custom_client_plan_installs_shared_files_without_changing_detected_host
     assert all(path.read_bytes() == original for path in host_paths)
 
 
-def test_customized_guidance_is_detected_and_only_reviewed_refresh_replaces_it(no_detected_hosts):
+def test_edited_guidance_is_detected_and_restored_by_setup(no_detected_hosts):
     assert run_host_setup(['--host', 'detected', '--yes']) == 0
     path = skill_files()[0]
     original = path.read_bytes()
     path.write_bytes(original + b'\nUser customization.\n')
     assert run_host_setup(['--check']) == 1
     assert run_host_setup(['--host', 'detected', '--yes']) == 0
-    assert path.read_bytes() == original + b'\nUser customization.\n'
-    assert run_host_setup(['--refresh-templates', '--yes']) == 0
     assert path.read_bytes() == original
+    assert run_host_setup(['--check']) == 0
 
 
 def test_doctor_checks_shared_guidance_without_a_selected_host(no_detected_hosts):

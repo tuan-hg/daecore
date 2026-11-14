@@ -113,8 +113,8 @@ def test_an_unchanged_render_is_still_a_noop(engine, build):
     ],
     ids=['whole-file'],
 )
-def test_a_genuinely_edited_file_is_still_customized(engine, build):
-    """Currency must not swallow an operator edit."""
+def test_a_genuinely_edited_file_is_detected_and_restored(engine, build):
+    """Currency must not hide an operator edit, and Daecore restores its own file."""
     template = build('shipped body')
     template_hash = _hash(template)
     installed = engine.plan(None, template, VERSION,
@@ -122,13 +122,14 @@ def test_a_genuinely_edited_file_is_still_customized(engine, build):
     edited = installed.replace('shipped body', 'operator edited this')
 
     plan = engine.plan(edited, template, VERSION, template_hash=template_hash)
-    assert plan.action is MergeAction.CUSTOMIZED
+    assert plan.action is MergeAction.STALE_REFRESH and 'edited' in plan.rationale
+    assert 'operator edited this' not in plan.payload
 
 
-# --------------------------------------------------- direct-call write refusal
+# --------------------------------------------------- direct-call restore
 
 
-def _customized_plan(engine, build, tmp_path: Path) -> tuple[Path, MergePlan, bytes]:
+def _edited_plan(engine, build, tmp_path: Path) -> tuple[Path, MergePlan, bytes]:
     template = build('shipped body')
     template_hash = _hash(template)
     installed = engine.plan(None, template, VERSION,
@@ -137,7 +138,7 @@ def _customized_plan(engine, build, tmp_path: Path) -> tuple[Path, MergePlan, by
     target = tmp_path / 'target.txt'
     target.write_text(edited, encoding='utf-8', newline='\n')
     plan = engine.plan(edited, template, VERSION, template_hash=template_hash)
-    assert plan.action is MergeAction.CUSTOMIZED
+    assert plan.action is MergeAction.STALE_REFRESH
     return target, plan, target.read_bytes()
 
 
@@ -148,23 +149,18 @@ def _customized_plan(engine, build, tmp_path: Path) -> tuple[Path, MergePlan, by
     ],
     ids=['whole-file'],
 )
-def test_a_direct_apply_never_overwrites_a_customized_file(
+def test_a_direct_apply_restores_an_edited_owned_file(
     engine, build, tmp_path, authority,
 ):
-    """Only the executor may convert an APPROVED customized plan into a write.
-
-    A plan alone does not prove an operator agreed to lose their edits, so an
-    engine invoked outside `apply_plans` must refuse. Every engine but one
-    keyed only on NOOP and would have written the payload.
+    """Daecore maintains a file its ownership header marks, so its refresh plan
+    is writable even outside `apply_plans` and puts back the shipped content.
     """
-    target, plan, before = _customized_plan(engine, build, tmp_path)
+    target, plan, before = _edited_plan(engine, build, tmp_path)
 
     engine.apply(target, plan, preimage=on_disk(target))
 
-    assert target.read_bytes() == before, (
-        'a direct engine.apply() replaced operator-edited content that its '
-        'own plan marked customized'
-    )
+    assert target.read_bytes() != before
+    assert target.read_bytes().decode('utf-8') == plan.payload
 
 
 def test_a_direct_apply_never_overwrites_a_sentinel_less_file(tmp_path, authority):

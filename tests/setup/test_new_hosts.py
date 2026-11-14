@@ -159,7 +159,7 @@ def test_opencode_custom_directory_refuses_an_existing_global_layer(tmp_path, mo
     assert not (tmp_path / 'custom').exists()
 
 
-def test_changed_instruction_reference_requires_review():
+def test_a_removed_instruction_reference_is_restored():
     template = json.dumps({'patches': [{'op': 'upsert-string', 'path': '/instructions',
         'sentinel': 'opencode.instructions.continuity@1', 'value': 'owned.md'}]})
     engine = JsonPatchEngine(JSONC)
@@ -168,7 +168,9 @@ def test_changed_instruction_reference_requires_review():
     assert engine.plan(changed, template, '1', template_hash='hash').action == MergeAction.NOOP
     removed = jsonc.loads(first.payload)
     removed['instructions'].remove('owned.md')
-    assert engine.plan(json.dumps(removed), template, '1', template_hash='hash').action == MergeAction.CUSTOMIZED
+    restored = engine.plan(json.dumps(removed), template, '1', template_hash='hash')
+    assert restored.action == MergeAction.STALE_REFRESH
+    assert 'owned.md' in jsonc.loads(restored.payload)['instructions']
 
 
 def test_opencode_existing_nested_server_is_never_shadowed(tmp_path, params):

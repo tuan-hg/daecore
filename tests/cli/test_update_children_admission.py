@@ -52,7 +52,7 @@ _DISABLED_UPDATE_CHILD_PROBE = textwrap.dedent(
     reached = []
     handlers = command_handlers._build_command_handlers()
     handlers['setup'] = lambda _args: reached.append('setup') or 0
-    sys.argv = ['daecore', 'setup', '--refresh-templates', '--yes', '--force']
+    sys.argv = ['daecore', 'setup', '--refresh-templates', '--yes']
     with (
         mock.patch.object(command_handlers, '_build_command_handlers', return_value=handlers),
         mock.patch.object(dispatch, '_maybe_capture_drift'),

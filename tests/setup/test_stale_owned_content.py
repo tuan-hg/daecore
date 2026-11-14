@@ -153,8 +153,8 @@ def test_a_host_reordering_owned_blocks_is_not_an_edit():
     assert 'recent_context' not in smaller.payload
     edited = reordered.replace('tool_timeout_sec = 60', 'tool_timeout_sec = 99')
     assert edited != reordered
-    assert engine.plan(edited, later, '0.3.0',
-                       template_hash=compute_content_hash(later)).action is MergeAction.CUSTOMIZED
+    restored = engine.plan(edited, later, '0.3.0', template_hash=compute_content_hash(later))
+    assert restored.action is MergeAction.STALE_REFRESH and 'edited' in restored.rationale
 
 
 @pytest.mark.parametrize('quote', ["'''", '"""'])

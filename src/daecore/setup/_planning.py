@@ -315,7 +315,7 @@ def validate_setup_plan(plan: ResolvedSetupPlan) -> str | None:
     opts = plan.options
     host_mismatch = validate_plan_preimages(
         list(plan.host_plans),
-        include_customized=opts.refresh_templates or opts.force,
+        include_customized=opts.refresh_templates,
     )
     if host_mismatch:
         return host_mismatch

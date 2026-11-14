@@ -242,7 +242,7 @@ def test_unowned_same_name_mcp_entry_is_refused_and_preserved(user_env):
     assert target.read_bytes() == before
 
 
-def test_template_upgrade_does_not_waive_an_edit_to_an_owned_json_key():
+def test_template_upgrade_restores_an_edited_owned_json_key():
     def patch(command: str) -> str:
         return json.dumps({'patches': [{
             'op': 'upsert-by-key',
@@ -268,7 +268,8 @@ def test_template_upgrade_does_not_waive_an_edit_to_an_owned_json_key():
         template_hash='new-template',
     )
 
-    assert upgraded.action is MergeAction.CUSTOMIZED
+    assert upgraded.action is MergeAction.STALE_REFRESH and 'restoring' in upgraded.rationale
+    assert json.loads(upgraded.payload)['mcpServers']['daecore']['command'] == 'new-command'
 
 
 def test_uninstall_accepts_a_host_stripped_marker_only_with_hash_proof(user_env):
@@ -287,9 +288,9 @@ def test_uninstall_accepts_a_host_stripped_marker_only_with_hash_proof(user_env)
     assert not target.exists()
 
 
-def test_edited_owned_section_is_reported_customized_and_left_alone(user_env):
-    """An operator edit inside the managed section must survive a normal run;
-    only an explicit refresh may replace it."""
+def test_edited_owned_section_is_restored_by_a_normal_run(user_env):
+    """Everything inside Daecore's markers is Daecore's to maintain, so a normal
+    run puts back an operator edit made there."""
     _install()
     agents = user_env['codex'] / 'AGENTS.md'
     agents.write_text(
@@ -303,9 +304,10 @@ def test_edited_owned_section_is_reported_customized_and_left_alone(user_env):
 
     plans, report = _install()
 
-    assert _actions(plans)[agents] is MergeAction.CUSTOMIZED
-    assert _statuses(report)[agents] == 'skipped'
-    assert agents.read_bytes() == edited
+    assert _actions(plans)[agents] is MergeAction.STALE_REFRESH
+    assert _statuses(report)[agents] == 'written'
+    assert agents.read_bytes() != edited
+    assert 'operator-edited' not in agents.read_text(encoding='utf-8')
 
 
 def test_uninstall_unwinds_every_target_and_keeps_seeded_user_prose(user_env):

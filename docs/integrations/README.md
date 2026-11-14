@@ -165,11 +165,12 @@ Linked target paths and foreign files that cannot safely be adopted are refused.
 The host pages list the exact paths; do not use a project-local file as a
 substitute for a user-level connection.
 
-Plain setup preserves customized managed content and reports anything it cannot
-complete. `daecore setup --refresh-templates` lets you review replacements;
-`daecore update` refreshes managed content without that separate review, including
-customizations. See [updating and customized files](../usage.md#updating-and-customized-host-files)
-and [approval rules](../reference/approvals.md#customized-host-files).
+Setup and update restore any edit made inside Daecore's markers. Plain setup keeps
+unmarked content that collides with Daecore's entries and reports anything it cannot
+complete; `daecore setup --refresh-templates` lets you review those replacements, and
+`daecore update` applies them without that separate review. See
+[updating and edited files](../usage.md#updating-and-edited-host-files)
+and [approval rules](../reference/approvals.md#edited-host-files).
 
 When a release retires a managed file, refresh and uninstall use the recorded
 target list to remove Daecore's content while keeping your surrounding text.

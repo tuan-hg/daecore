@@ -144,35 +144,19 @@ class MarkdownSectionEngine:
                 rationale='Installed template matches; section content untouched.',
             )
 
-        # If installed hash deviates from the recorded INSTALLED_HASH,
-        # the user has edited the section — surface for resolution.
-        if (
-            recorded_installed_hash is not None
-            and recorded_installed_hash != current_inner_hash
-        ):
-            new_payload = self._replace_section(existing, span, marker_line, rendered_inner)
-            return MergePlan(
-                action=MergeAction.CUSTOMIZED,
-                target_path=Path('<unbound>'),
-                payload=new_payload,
-                diff_preview=render_diff(existing, new_payload),
-                rationale=(
-                    'Section content has been edited since install. '
-                    'Run `daecore setup --refresh-templates` for 3-way merge resolution.'
-                ),
-                metadata={
-                    'installed_hash_recorded': recorded_installed_hash,
-                    'installed_hash_current': current_inner_hash,
-                },
-            )
-
+        # Daecore maintains everything inside its markers: an edit there is
+        # replaced by the current rendering like any older template.
+        edited = recorded_installed_hash is not None and recorded_installed_hash != current_inner_hash
         new_payload = self._replace_section(existing, span, marker_line, rendered_inner)
         return MergePlan(
             action=MergeAction.STALE_REFRESH,
             target_path=Path('<unbound>'),
             payload=new_payload,
             diff_preview=render_diff(existing, new_payload),
-            rationale='Section at older template version; replacing in place.',
+            rationale=(
+                "Section edited inside Daecore's markers; restoring Daecore's content."
+                if edited else 'Section at older template version; replacing in place.'
+            ),
         )
 
     def apply(self, path: Path, plan: MergePlan, *, preimage: str | None) -> None:

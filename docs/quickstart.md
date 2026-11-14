@@ -193,7 +193,7 @@ inspection, synchronization and removal.
 
 | Task | Next step |
 |---|---|
-| Update a published installation | `daecore update`, then reconnect the agent if prompted. [Update behavior](usage.md#updating-and-customized-host-files) includes replacement of Daecore-managed host content. |
+| Update a published installation | `daecore update`, then reconnect the agent if prompted. [Update behavior](usage.md#updating-and-edited-host-files) includes replacement of Daecore-managed host content. |
 | Diagnose a problem | `daecore doctor`; follow its reported action. Doctor reports findings without repairing state. |
 | Remove Daecore | Preview with `daecore uninstall --dry-run`, then review the [removal and retained-memory rules](usage.md#uninstalling). |
 

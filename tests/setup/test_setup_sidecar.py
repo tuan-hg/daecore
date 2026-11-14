@@ -144,13 +144,13 @@ class SidecarBehaviorTests:
         assert not (target.with_name(target.name + '.new')).exists()
         outcome = report.outcomes[0]
         assert outcome.status == 'skipped'
-        assert 'customised' in (outcome.error or '').lower()
+        assert '--refresh-templates' in (outcome.error or '')
 
-    def test_force_overwrites_customized_when_skip_disabled(self, tmp_path):
+    def test_an_approved_refresh_overwrites_customized_when_skip_disabled(self, tmp_path):
         # `daecore update` passes exact ownership-derived hosts with
-        # `--yes --force`, which sets
+        # `--refresh-templates --yes`, which sets
         # skip_customized=False + sidecar_customized=False so a CUSTOMIZED
-        # Daecore-owned block is CONVERGED (overwritten to the template) rather
+        # (unmarked, colliding) block is CONVERGED (overwritten to the template) rather
         # than skipped or sidecar'd. This is the apply-layer behavior that makes
         # `update` self-heal template drift instead of deferring to a manual
         # `--refresh-templates`.

@@ -120,7 +120,6 @@ Use --guide to connect any other app that supports MCP.
 | `--skip STAGE` | Skip a stage and leave setup incomplete: models (prepare models), setup (configure agent apps), refresh (build workspace indexes), doctor (final checks); repeatable. Choices: `models`, `setup`, `refresh`, `doctor`. |
 | `--confirm-detected` | Import every newly detected agent-memory source |
 | `--force-virtualized-fs` | Accept the cloud-folder advisory; unsafe filesystems stay blocked |
-| `--force` | Replace Daecore-owned content shown in the plan, including customized sections |
 | `--refresh-templates` | Update Daecore's instructions and settings in your agent apps where they are out of date |
 | `--check` | Check whether Daecore's instructions and settings in your agent apps are current: exit 0 if they are, 1 if not |
 | `--yes` | Approve the resolved changes without prompting; does not select hosts |

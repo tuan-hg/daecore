@@ -117,7 +117,7 @@ def test_codex_template_renders_a_parseable_mcp_registration(monkeypatch, tmp_pa
 #
 # `approval_mode` used to be a static "approve" literal in the template that
 # docs told operators to hand-edit to "auto". `daecore update` runs setup's
-# force-converge (exact owned hosts plus `--yes --force`), which re-renders every
+# managed refresh (exact owned hosts plus `--yes`), which re-renders every
 # Daecore-owned block from scratch on every invocation, silently discarding
 # that hand-edit. These tests cover the fix: `approval_mode` is now a
 # Daecore-config value (`SetupConfig.codex_approval_mode`, `[setup.codex]
@@ -159,9 +159,9 @@ def test_codex_template_force_converge_preserves_persisted_auto_setting(
     tmp_path, monkeypatch,
 ):
     """The preservation guarantee: `daecore update` internally runs `setup
-    exact owned hosts with `--yes --force`, which re-renders the Codex block from scratch
+    exact owned hosts with `--yes`, which re-renders the Codex block from scratch
     on EVERY run. Simulate two independent `daecore setup` invocations (the
-    initial run, then the force-converge run `update` triggers) that both
+    initial run, then the managed refresh `update` triggers) that both
     load the SAME persisted daecore.toml from disk -- if the render path
     silently fell back to the "approve" default instead of reading the
     persisted config, the second run would revert the operator's choice,

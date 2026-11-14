@@ -549,7 +549,7 @@ def test_host_file_changes_require_a_new_session_and_current_files_remain_unprov
     ]
 
 
-def test_customized_host_content_is_preserved_and_withholds_readiness(corpus, install_commands):
+def test_an_edit_inside_daecore_instructions_is_restored(corpus, install_commands):
     from pathlib import Path
 
     _, first = apply(corpus, install_commands["commands"])
@@ -558,6 +558,26 @@ def test_customized_host_content_is_preserved_and_withholds_readiness(corpus, in
     original = target.read_text()
     changed = original.replace("Daecore is", "Daecore remains", 1)
     assert changed != original
+    target.write_text(changed)
+    _, result = apply(corpus, install_commands["commands"])
+    assert result.exit_code == 0
+    assert target.read_text() == original
+    assert result.host_activations[0].evidence_class != "customized_content_preserved"
+
+
+def test_unmarked_content_at_daecores_entry_is_preserved_and_withholds_readiness(
+    corpus, install_commands,
+):
+    from pathlib import Path
+
+    _, first = apply(corpus, install_commands["commands"])
+    assert first.exit_code == 0
+    target = Path.home() / ".codex" / "config.toml"
+    original = target.read_text()
+    sentinel = "# _daecore_owned: codex.mcp_servers.daecore@1\n"
+    assert sentinel in original and "startup_timeout_sec = 60" in original
+    changed = original.replace(sentinel, "", 1).replace(
+        "startup_timeout_sec = 60", "startup_timeout_sec = 90", 1)
     target.write_text(changed)
     _, result = apply(corpus, install_commands["commands"])
     assert result.exit_code == 4

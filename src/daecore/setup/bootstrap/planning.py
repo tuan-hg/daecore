@@ -82,10 +82,7 @@ def _install_setup_unmet_postconditions(
                 awaited.append(target)
             elif (
                 action is MergeAction.CUSTOMIZED
-                and not (
-                    setup_plan.options.refresh_templates
-                    or setup_plan.options.force
-                )
+                and not setup_plan.options.refresh_templates
             ):
                 preserved.append(target)
     return tuple(preserved), tuple(refused), tuple(awaited)
@@ -110,7 +107,6 @@ def _resolve_setup_plan(opts: InstallOptions, *, select_hosts=None) -> tuple[Any
                 hosts=opts.host,
                 plan_file=opts.plan_file,
                 yes=True,
-                force=opts.force,
                 refresh_templates=opts.refresh_templates,
                 check=False,
                 interactive=opts.interactive_host_selection,
@@ -178,9 +174,9 @@ def _print_install_plan(plan: InstallPlan) -> None:
         ('workspace repair', plan.refresh.detail if plan.refresh is not None else '(skipped)'),
         (
             'template policy',
-            'approve displayed managed replacements'
-            if plan.options.refresh_templates or plan.options.force
-            else 'preserve customized managed regions',
+            'restore marked content; approve displayed unmarked replacements'
+            if plan.options.refresh_templates
+            else 'restore marked content; keep unmarked content for review',
         ),
         ('postconditions', 'Daecore start, then MCP initialize/tools/health, then doctor'),
     ]

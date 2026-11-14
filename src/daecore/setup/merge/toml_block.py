@@ -119,10 +119,11 @@ class TomlBlockEngine:
                 rationale='Codex TOML already matches the current Daecore template.',
             )
 
-        # CUSTOMIZED detection: the recorded INSTALLED_HASH covers every owned
-        # block the install wrote, in sentinel order, so it still matches after
-        # the host reorders tables or a later template adds, renames or drops
-        # blocks. Only an edit inside an owned block changes it.
+        # Edit detection: the recorded INSTALLED_HASH covers every owned block
+        # the install wrote, in sentinel order, so it still matches after the
+        # host reorders tables or a later template adds, renames or drops
+        # blocks. Only an edit inside an owned block changes it, and Daecore
+        # maintains its owned blocks, so the current rendering replaces it.
         if (
             existing_marker is not None
             and existing_marker.installed_hash is not None
@@ -130,14 +131,11 @@ class TomlBlockEngine:
             and existing_marker.installed_hash != on_disk_hash
         ):
             return MergePlan(
-                action=MergeAction.CUSTOMIZED,
+                action=MergeAction.STALE_REFRESH,
                 target_path=Path('<unbound>'),
                 payload=new_text,
                 diff_preview=render_diff(existing_text, new_text),
-                rationale=(
-                    'Daecore-owned TOML blocks have been edited since install. '
-                    'Run `daecore setup --refresh-templates` to resolve (prompts first).'
-                ),
+                rationale="Daecore-owned TOML blocks were edited since install; restoring Daecore's content.",
             )
 
         if not existing_blocks:

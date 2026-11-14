@@ -40,7 +40,9 @@ def build_parser() -> argparse.ArgumentParser:
     Kept separate so `daecore.cli` can attach it to the top-level
     subparsers without circular imports.
     """
-    p = DesignedVerbParser(prog='daecore setup', **page('setup'))
+    # No abbreviations: a removed flag such as `--force` must fail, not quietly
+    # match the longer `--force-virtualized-fs` and accept its advisory.
+    p = DesignedVerbParser(prog='daecore setup', allow_abbrev=False, **page('setup'))
     selector = p.add_mutually_exclusive_group()
     selector.add_argument(
         '--host',
@@ -69,7 +71,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument('--force-virtualized-fs', action='store_true',
                    help='Accept the cloud-folder advisory; unsafe filesystems stay blocked')
     focused = p.add_mutually_exclusive_group()
-    p.add_argument('--force', action='store_true', help='Replace Daecore-owned content shown in the plan, including customized sections')
     focused.add_argument(
         '--refresh-templates',
         action='store_true',
@@ -91,12 +92,12 @@ def parse_args(argv: list[str] | None = None):
     """Validate the selected setup mode before operation admission."""
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.check and (args.force or args.yes):
-        parser.error('--check does not apply changes; omit --force and --yes')
+    if args.check and args.yes:
+        parser.error('--check does not apply changes; omit --yes')
     args.bootstrap = not any((args.accelerator, args.guide, args.check, args.refresh_templates))
     if not args.bootstrap and any((args.skip, args.confirm_detected, args.force_virtualized_fs)):
         parser.error('--skip, --confirm-detected and --force-virtualized-fs apply only to full setup')
-    if (args.accelerator or args.guide) and any((args.force, args.refresh_templates, args.check, args.yes)):
+    if (args.accelerator or args.guide) and any((args.refresh_templates, args.check, args.yes)):
         parser.error('--accelerator and --guide cannot be combined with host setup options')
     return args
 
@@ -139,7 +140,6 @@ def run(args) -> int:
         hosts=tuple(args.host or ()),
         plan_file=args.plan,
         yes=bool(args.yes),
-        force=bool(args.force),
         refresh_templates=bool(args.refresh_templates),
         check=bool(args.check),
         interactive=interactive,

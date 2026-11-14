@@ -228,8 +228,6 @@ def _install_retry_command(opts: InstallOptions, *, complete: bool = False) -> s
     argv = ['daecore', 'setup']
     for step in (() if complete else sorted(opts.skip)):
         argv.extend(['--skip', step])
-    if opts.force or opts.refresh_templates:
-        argv.append('--force')
     if opts.plan_file is None:
         for host in opts.host:
             argv.extend(['--host', host])
@@ -286,12 +284,6 @@ def _verify_install_readiness(
     skipped = [result.name for result in results if result.status == 'skipped']
     blocked = [result.name for result in results if result.status == 'blocked']
     if skipped:
-        from dataclasses import replace
-
-        completion = replace(opts, refresh_templates=opts.refresh_templates or any(
-            result.name == 'setup' and result.status == 'skipped' and result.note != '--skip flag'
-            for result in results
-        ))
         return InstallReadiness(
             'partial',
             False,
@@ -300,7 +292,7 @@ def _verify_install_readiness(
                 f'requested skips: {", ".join(skipped)}'
                 + (f'; blocked dependants: {", ".join(blocked)}' if blocked else '')
             ),
-            _install_retry_command(completion, complete=True),
+            _install_retry_command(opts, complete=True),
         )
     if blocked:
         return InstallReadiness(

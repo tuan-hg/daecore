@@ -113,14 +113,15 @@ def _run(
 def _refresh_host_configs(exe: str) -> int:
     """Converge Daecore-owned host blocks through ``exe``.
 
-    ``--force`` is safe here because setup rewrites only sentinel-owned blocks
-    and preserves surrounding user content; files without a Daecore marker are
-    not overwritten. Both no-install healing and post-install refresh use this
+    Setup restores whatever sits inside Daecore's markers and preserves
+    surrounding user content; ``--refresh-templates --yes`` also approves
+    replacing unmarked content that collides with Daecore's entries. Both
+    no-install healing and post-install refresh use this
     exact command so their ownership semantics cannot drift. Managed update is
     installation-wide: the host inventory resolves only user-owned targets.
     """
     return _run(
-        [exe, 'setup', '--refresh-templates', '--yes', '--force'],
+        [exe, 'setup', '--refresh-templates', '--yes'],
         check=False,
         quiet=True,
         env=update_currency.update_convergence_env(),
@@ -136,7 +137,7 @@ def _refresh_update_connections(exe: str) -> int:
             'fail', 'Agent connection update',
             detail=f'setup exited with code {rc}', stream=sys.stdout,
         )
-        term.fix_hint('daecore setup --refresh-templates --yes --force', stream=sys.stdout)
+        term.fix_hint('daecore setup --refresh-templates --yes', stream=sys.stdout)
     return rc
 
 

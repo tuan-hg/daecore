@@ -42,7 +42,6 @@ def run_from_args(args, *, commands: InstallCommands) -> int:
         return 2
     opts = InstallOptions(
         skip=frozenset(args.skip),
-        force=bool(args.force),
         yes=bool(args.yes),
         refresh_templates=bool(args.refresh_templates),
         host=tuple(args.host or ()),

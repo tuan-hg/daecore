@@ -20,7 +20,6 @@ class CliOptions:
     hosts: tuple[str, ...]
     plan_file: Path | None
     yes: bool
-    force: bool
     refresh_templates: bool
     check: bool
     interactive: bool

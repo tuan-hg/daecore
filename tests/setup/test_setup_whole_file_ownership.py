@@ -1,4 +1,4 @@
-"""Explicit replacement reaches engines that refuse unapproved edits.
+"""Daecore restores its own whole-file content, and only its own.
 
 The whole-file engine now owns exactly one managed target — the Cursor
 continuity hook script — so its ownership judgements are what stands between
@@ -25,18 +25,18 @@ _TEMPLATE = (
 )
 
 
-def test_force_authorizes_a_real_whole_file_engine_replacement(tmp_path):
-    """Executor approval must not weaken the engine's direct-call guard."""
+def test_an_ordinary_apply_restores_an_edited_owned_script(tmp_path):
+    """An edit inside a file Daecore's header owns is put back without any flag."""
     engine = WholeFileSentinelEngine('.js')
     target = tmp_path / 'daecore-continuity.js'
     engine.apply(target, engine.plan(None, _TEMPLATE, '1.0.0', template_hash='aa11bb22'), preimage=on_disk(target))
     edited = target.read_text(encoding='utf-8').replace('"managed"', '"operator edit"')
     target.write_text(edited, encoding='utf-8', newline='\n')
-    customized = engine.plan(edited, _TEMPLATE, '1.0.0', template_hash='aa11bb22')
-    assert customized.action is MergeAction.CUSTOMIZED
+    restored = engine.plan(edited, _TEMPLATE, '1.0.0', template_hash='aa11bb22')
+    assert restored.action is MergeAction.STALE_REFRESH
     item = PlanItem(
         target_path=target,
-        merge_plan=customized,
+        merge_plan=restored,
         engine=engine,
         template_text=_TEMPLATE,
         template_hash='aa11bb22',
@@ -44,9 +44,7 @@ def test_force_authorizes_a_real_whole_file_engine_replacement(tmp_path):
         expected_content_hash=hashlib.sha256(target.read_bytes()).hexdigest(),
     )
 
-    report = apply_plans(
-        [HostPlan('cursor', True, [item])], skip_customized=False, sidecar_customized=False,
-    )
+    report = apply_plans([HostPlan('cursor', True, [item])])
 
     landed = target.read_text(encoding='utf-8')
     assert report.failed == 0
@@ -55,9 +53,9 @@ def test_force_authorizes_a_real_whole_file_engine_replacement(tmp_path):
     assert 'operator edit' not in landed
 
 
-def test_a_file_owned_by_another_sentinel_is_never_force_replaced(tmp_path):
-    """`--force` widens approval for Daecore's own edited files; it must not
-    hand the engine somebody else's owned script."""
+def test_a_file_owned_by_another_sentinel_is_never_replaced(tmp_path):
+    """Restoring Daecore's own files must not hand the engine somebody else's
+    owned script, even under an approved refresh."""
     engine = WholeFileSentinelEngine('.js')
     target = tmp_path / 'daecore-continuity.js'
     foreign = "// _daecore_owned: someone.else@1\nrun();\n"

@@ -92,16 +92,18 @@ A file being written is not proof that a host has loaded it. Open a new host
 session and check its actual Daecore connection. Setup retains an adopted memory bundle's recovery marker
 until readiness is verified; failed finalization remains visible as a failure.
 
-## Customized host files
+## Edited host files
 
-Ordinary setup preserves customized managed content and reports what remains
-unfinished. `--force` explicitly permits replacing Daecore-owned content in
-that plan. It does not select more hosts or override unsafe/foreign-file refusals.
+Daecore maintains everything inside its markers: setup and update put its
+content back wherever it was edited there, so keep your own instructions and
+settings outside the markers. Content without a Daecore marker is never
+replaced unasked. When it collides with one of Daecore's entries, ordinary
+setup keeps it and reports that host as unfinished.
 
-Interactive `daecore setup --refresh-templates` shows differences and offers
+Interactive `daecore setup --refresh-templates` shows each difference and offers
 accept, decline, accept the rest, or quit. Unattended refresh with `--yes` has
-the same replacement meaning as accepting the rest: applicable customized
-content is replaced, not saved to a sidecar. Review or save your changes first.
+the same meaning as accepting the rest: colliding unmarked content is replaced,
+not saved to a sidecar. Review or save your changes first.
 
 `daecore update` refreshes already-managed host content with that replacement
 policy, without another per-file prompt. Newly detected hosts are not enrolled

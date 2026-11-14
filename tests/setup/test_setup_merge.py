@@ -55,14 +55,15 @@ class MarkdownSectionTests:
                          MD_TEMPLATE, '1.0.0', template_hash='aa11bb22')
         assert plan2.action == MergeAction.NOOP
 
-    def test_customized_detection_on_section_edit(self, tmp_path):
+    def test_an_edit_inside_the_section_is_restored(self, tmp_path):
         eng = MarkdownSectionEngine()
         plan = eng.plan(None, MD_TEMPLATE, '1.0.0', template_hash='aa11bb22')
         target = tmp_path / 'AGENTS.md'
         eng.apply(target, plan, preimage=on_disk(target))
         edited = target.read_text(encoding='utf-8').replace('intent table', 'USER EDIT')
         plan2 = eng.plan(edited, MD_TEMPLATE, '1.0.0', template_hash='aa11bb22')
-        assert plan2.action == MergeAction.CUSTOMIZED
+        assert plan2.action == MergeAction.STALE_REFRESH and plan2.is_writable
+        assert 'USER EDIT' not in plan2.payload and 'intent table' in plan2.payload
 
     def test_STALE_REFRESH_on_new_template_hash(self, tmp_path):
         eng = MarkdownSectionEngine()
@@ -260,7 +261,7 @@ class JsonPatchTests:
                          JSON_PATCH, '1.0.0', template_hash='aa11bb22')
         assert plan2.action == MergeAction.NOOP
 
-    def test_customized_on_owned_edit(self, tmp_path):
+    def test_an_edited_owned_entry_is_restored(self, tmp_path):
         eng = JsonPatchEngine()
         plan = eng.plan(None, JSON_PATCH, '1.0.0', template_hash='aa11bb22')
         target = tmp_path / 'settings.json'
@@ -269,7 +270,8 @@ class JsonPatchTests:
         doc['hooks']['SessionStart'][0]['hooks'][0]['command'] = 'node EDITED.js'
         edited = json.dumps(doc, indent=2)
         plan2 = eng.plan(edited, JSON_PATCH, '1.0.0', template_hash='aa11bb22')
-        assert plan2.action == MergeAction.CUSTOMIZED
+        assert plan2.action == MergeAction.STALE_REFRESH and plan2.is_writable
+        assert 'node EDITED.js' not in plan2.payload
 
     def test_unowned_array_neighbors_do_not_change_owned_plan(self, tmp_path):
         eng = JsonPatchEngine()
@@ -357,7 +359,7 @@ class JsonPatchTests:
             template_hash='h1',
         ).action == MergeAction.NOOP
 
-    def test_owned_entry_moved_to_wrong_event_is_customized(self, tmp_path):
+    def test_owned_entry_moved_to_wrong_event_is_restored(self, tmp_path):
         eng = JsonPatchEngine()
         target = tmp_path / 'settings.json'
         eng.apply(target, eng.plan(None, JSON_PATCH, '1.0.0', template_hash='h1'), preimage=on_disk(target))
@@ -371,9 +373,9 @@ class JsonPatchTests:
             '1.0.0',
             template_hash='h1',
         )
-        assert plan.action == MergeAction.CUSTOMIZED
+        assert plan.action == MergeAction.STALE_REFRESH
 
-    def test_missing_owned_entry_is_customized(self, tmp_path):
+    def test_missing_owned_entry_is_restored(self, tmp_path):
         eng = JsonPatchEngine()
         target = tmp_path / 'settings.json'
         eng.apply(target, eng.plan(None, JSON_PATCH, '1.0.0', template_hash='h1'), preimage=on_disk(target))
@@ -386,9 +388,9 @@ class JsonPatchTests:
             '1.0.0',
             template_hash='h1',
         )
-        assert plan.action == MergeAction.CUSTOMIZED
+        assert plan.action == MergeAction.STALE_REFRESH
 
-    def test_duplicate_owned_entry_is_customized(self, tmp_path):
+    def test_duplicate_owned_entry_is_restored(self, tmp_path):
         eng = JsonPatchEngine()
         target = tmp_path / 'settings.json'
         eng.apply(target, eng.plan(None, JSON_PATCH, '1.0.0', template_hash='h1'), preimage=on_disk(target))
@@ -403,9 +405,9 @@ class JsonPatchTests:
             '1.0.0',
             template_hash='h1',
         )
-        assert plan.action == MergeAction.CUSTOMIZED
+        assert plan.action == MergeAction.STALE_REFRESH
 
-    def test_owned_order_change_is_customized_and_payload_converges(self, tmp_path):
+    def test_owned_order_change_is_restored_and_payload_converges(self, tmp_path):
         eng = JsonPatchEngine()
         patches = json.loads(JSON_ORDERED_PATCH)['patches']
         first = patches[0]['value']
@@ -428,7 +430,7 @@ class JsonPatchTests:
             '1.0.0',
             template_hash='h1',
         )
-        assert plan.action == MergeAction.CUSTOMIZED
+        assert plan.action == MergeAction.STALE_REFRESH
         proposed_entries = json.loads(plan.payload)['hooks']['SessionStart']
         assert [entry.get('_daecore_owned') for entry in proposed_entries] == [
             'first@1',
@@ -1084,7 +1086,7 @@ class TomlBlockTests:
         eng.apply(target, eng.plan(None, TOML_TEMPLATE, '1.0.0', template_hash='aa11bb22'), preimage=on_disk(target))
         edited = target.read_text(encoding='utf-8').rstrip('\n') + '\n\nstartup_timeout_sec = 90\n'
         plan = eng.plan(edited, TOML_TEMPLATE, '1.0.0', template_hash='aa11bb22')
-        assert plan.action is MergeAction.CUSTOMIZED
+        assert plan.action is MergeAction.STALE_REFRESH
 
     @pytest.mark.parametrize('owned, stranded', [
         (
@@ -1189,17 +1191,17 @@ class TomlBlockTests:
                 None, bad_template, '1.0.0', template_hash='aa11bb22',
             )
 
-    def test_customized_still_respected_when_transport_intact(self, tmp_path):
-        """The heal path must NOT over-reach: when the base table (transport) is
-        present and only owned CONTENT was edited, that is genuine customization
-        — still CUSTOMIZED (respected), not force-healed."""
+    def test_an_owned_content_edit_with_transport_intact_is_restored(self, tmp_path):
+        """With the base table (transport) present and only owned content edited,
+        Daecore restores its own content: everything inside its markers is its own."""
         eng = TomlBlockEngine()
         plan = eng.plan(None, TOML_TEMPLATE_MULTI, '1.0.0', template_hash='aa11bb22')
         target = tmp_path / 'config.toml'
         eng.apply(target, plan, preimage=on_disk(target))
         edited = target.read_text(encoding='utf-8').replace("'7424'", "'9999'")
         plan2 = eng.plan(edited, TOML_TEMPLATE_MULTI, '1.0.0', template_hash='aa11bb22')
-        assert plan2.action == MergeAction.CUSTOMIZED
+        assert plan2.action == MergeAction.STALE_REFRESH and 'edited' in plan2.rationale
+        assert "'9999'" not in plan2.payload
 
     def test_prunes_retired_sentinel_marked_tool_blocks_only(self):
         """A SENTINEL-MARKED per-tool table an older template shipped but the
@@ -1387,7 +1389,7 @@ class WholeFileSentinelJsTests:
         assert plan2.payload is not None
         assert 'daecore-setup-template: v1.0.1 sha:NEWHASH1' in plan2.payload
 
-    def test_customized_on_body_edit(self, tmp_path):
+    def test_an_edited_body_is_restored(self, tmp_path):
         eng = WholeFileSentinelEngine('.js')
         plan = eng.plan(None, JS_TEMPLATE, '1.0.0', template_hash='aa11bb22')
         target = tmp_path / 'stop-daecore-write-nudge.js'
@@ -1396,16 +1398,12 @@ class WholeFileSentinelJsTests:
             "'use strict';\n", "'use strict';\n// USER EDIT INJECTED\n",
         )
         plan2 = eng.plan(edited, JS_TEMPLATE, '1.0.0', template_hash='aa11bb22')
-        assert plan2.action == MergeAction.CUSTOMIZED
-        # CUSTOMIZED carries payload (the new rendered template) so the CLI can
-        # offer a 3-way merge; but `is_writable` is False on CUSTOMIZED so the
-        # engine refuses to auto-apply.
-        assert plan2.payload is not None
-        assert plan2.is_writable is False
+        assert plan2.action == MergeAction.STALE_REFRESH and plan2.is_writable
+        assert 'USER EDIT INJECTED' not in plan2.payload
 
     @pytest.mark.parametrize('marks', ['\ufeff', '\ufeff\ufeff'], ids=['one-mark', 'two-marks'])
     @pytest.mark.parametrize('edited', [False, True], ids=['pristine', 'edited'])
-    def test_a_byte_order_mark_changes_neither_ownership_nor_customization(self, edited, marks):
+    def test_a_byte_order_mark_changes_neither_ownership_nor_edit_detection(self, edited, marks):
         eng = WholeFileSentinelEngine('.js')
         rendered = eng.plan(None, JS_TEMPLATE, '1.0.0', template_hash='aa11bb22').payload
         if edited:
@@ -1415,8 +1413,9 @@ class WholeFileSentinelJsTests:
         same = eng.plan(saved, JS_TEMPLATE, '1.0.0', template_hash='aa11bb22')
         later = eng.plan(saved, JS_TEMPLATE, '1.0.1', template_hash='NEWHASH1')
 
-        assert same.action == (MergeAction.CUSTOMIZED if edited else MergeAction.NOOP)
-        assert later.action == (MergeAction.CUSTOMIZED if edited else MergeAction.STALE_REFRESH)
+        assert same.action == (MergeAction.STALE_REFRESH if edited else MergeAction.NOOP)
+        assert later.action == MergeAction.STALE_REFRESH
+        assert ('edited' in later.rationale) is edited
 
     @pytest.mark.parametrize('separator', ['\u2028', '\u2029'], ids=['line-separator', 'paragraph-separator'])
     def test_code_after_a_marker_shaped_line_is_an_edit(self, separator):
@@ -1427,10 +1426,12 @@ class WholeFileSentinelJsTests:
         same = eng.plan(edited, JS_TEMPLATE, '1.0.0', template_hash='aa11bb22')
         later = eng.plan(edited, JS_TEMPLATE, '1.0.1', template_hash='NEWHASH1')
 
-        assert same.action == later.action == MergeAction.CUSTOMIZED
+        assert same.action == later.action == MergeAction.STALE_REFRESH
+        assert 'edited' in same.rationale and 'edited' in later.rationale
+        assert 'throw new Error' not in same.payload
 
     @pytest.mark.parametrize('edited', [False, True], ids=['unedited', 'edited'])
-    def test_an_owned_file_without_a_header_marker_is_never_overwritten_unasked(self, edited):
+    def test_an_owned_file_without_a_header_marker_is_restored(self, edited):
         eng = WholeFileSentinelEngine('.js')
         rendered = eng.plan(None, JS_TEMPLATE, '1.0.0', template_hash='aa11bb22').payload
         lines = rendered.splitlines(keepends=True)
@@ -1441,7 +1442,7 @@ class WholeFileSentinelJsTests:
 
         for version, template_hash in (('1.0.0', 'aa11bb22'), ('1.0.1', 'NEWHASH1')):
             plan = eng.plan(moved, JS_TEMPLATE, version, template_hash=template_hash)
-            assert plan.action == MergeAction.CUSTOMIZED and plan.is_writable is False
+            assert plan.action == MergeAction.STALE_REFRESH and plan.is_writable
 
     def test_a_template_saved_with_a_byte_order_mark_stamps_and_reads_back_unchanged(self):
         eng = WholeFileSentinelEngine('.js')
@@ -1641,7 +1642,7 @@ TOML_TEMPLATE_RENAMED = (
 ], ids=['renamed', 'removed'])
 def test_toml_block_changed_by_a_newer_template_refreshes_an_untouched_file(template, renamed_table):
     """A file the installing template wrote in full is refreshed when the current
-    template renames or removes a block; an edited block remains customized."""
+    template renames or removes a block, and an edited block is restored as well."""
     engine = TomlBlockEngine()
     installed = engine.plan(None, TOML_TEMPLATE_MULTI, '1.0.0', template_hash='aa11bb22').payload
 
@@ -1652,4 +1653,4 @@ def test_toml_block_changed_by_a_newer_template_refreshes_an_untouched_file(temp
     assert '[mcp_servers.daecore.env]' not in renamed.payload
 
     edited = installed.replace("DAECORE_DAEMON_PORT = '7424'", "DAECORE_DAEMON_PORT = '9999'")
-    assert engine.plan(edited, template, '1.0.0', template_hash='cc33dd44').action == MergeAction.CUSTOMIZED
+    assert engine.plan(edited, template, '1.0.0', template_hash='cc33dd44').action == MergeAction.STALE_REFRESH

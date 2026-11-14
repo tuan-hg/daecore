@@ -59,7 +59,6 @@ def test_refresh_host_configs_uses_the_same_selected_runtime_and_scope(proof) ->
             'setup',
             '--refresh-templates',
             '--yes',
-            '--force',
         ],
         check=False,
         quiet=True,

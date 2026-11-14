@@ -625,7 +625,7 @@ class CmdUpdateFlowTests:
         assert self._transition_calls == 1
         assert self._marker_writes == 1
         assert 'Updated' in output.getvalue()
-        assert any(c[-4:] == ['setup', '--refresh-templates', '--yes', '--force'] for c in calls), calls
+        assert any(c[-3:] == ['setup', '--refresh-templates', '--yes'] for c in calls), calls
 
     def test_update_that_adopts_a_prepared_runtime_reads_as_an_ordinary_update(self):
         # Reusing a runtime an earlier attempt prepared is internal; the screen says only that it updated.
@@ -803,7 +803,7 @@ class CmdUpdateFlowTests:
         # global probe runs even when update is launched from an unrelated dir.
         rc, calls = self._run_full()
         assert rc == 0
-        assert any(c[-4:] == ['setup', '--refresh-templates', '--yes', '--force'] for c in calls), calls
+        assert any(c[-3:] == ['setup', '--refresh-templates', '--yes'] for c in calls), calls
         assert len(self._requests) == 1
         assert not any('refresh' in c for c in calls)
 
@@ -815,7 +815,7 @@ class CmdUpdateFlowTests:
         # full re-embed. The latter was the 7m45s "host templates" regression.
         rc, calls = self._run_full()
         assert rc == 0
-        assert any(c[-4:] == ['setup', '--refresh-templates', '--yes', '--force'] for c in calls), calls
+        assert any(c[-3:] == ['setup', '--refresh-templates', '--yes'] for c in calls), calls
         assert not any(len(c) == 2 and c[1] == 'install' for c in calls), calls
 
     def test_host_refresh_failure_never_unwinds_the_committed_pair(self, capsys):
@@ -989,7 +989,7 @@ class CmdUpdateFlowTests:
             rc = up.cmd_update(self._args())
         assert rc == 0
         transition.assert_not_called()
-        assert any(c[-4:] == ['setup', '--refresh-templates', '--yes', '--force'] for c in calls), calls
+        assert any(c[-3:] == ['setup', '--refresh-templates', '--yes'] for c in calls), calls
         assert len(calls) == 1, calls   # the setup refresh only — no install pipeline
 
     def _run_models(self, *, step=0, running=True, restarted=True, mode='cpu', calls=None, stop_error=None, **args):

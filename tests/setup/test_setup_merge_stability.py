@@ -70,7 +70,7 @@ class JsonPatchHostStrippedSentinelTests:
     the in-band `_daecore_owned` markers from hook entries while keeping the
     top-level `_daecore_setup_*` stamps. Ownership judgements must therefore
     survive marker loss: a stripped-but-unmodified install is current, not
-    CUSTOMIZED, and must not trigger a rewrite the host would strip again."""
+    read as edited, and must not trigger a rewrite the host would strip again."""
 
     def _stripped_install(self, tmp_path, template=JSON_PATCH):
         eng = JsonPatchEngine()
@@ -107,7 +107,7 @@ class JsonPatchHostStrippedSentinelTests:
             _render_test_json(healed), JSON_PATCH, '1.0.0', template_hash='h1',
         ).action == MergeAction.NOOP
 
-    def test_stripped_entry_with_edited_content_is_still_customized(self, tmp_path):
+    def test_stripped_entry_with_edited_content_is_still_detected_and_restored(self, tmp_path):
         # Marker loss must not grant edit amnesty: the entry is located by
         # structural identity (script path), and its changed matcher is a
         # real user customisation.
@@ -116,7 +116,7 @@ class JsonPatchHostStrippedSentinelTests:
 
         plan = eng.plan(_render_test_json(doc), JSON_PATCH, '1.0.0', template_hash='h1')
 
-        assert plan.action == MergeAction.CUSTOMIZED
+        assert plan.action == MergeAction.STALE_REFRESH and 'restoring' in plan.rationale
 
     def test_stripped_duplicate_entry_is_one_time_stale(self, tmp_path):
         eng, doc = self._stripped_install(tmp_path)
@@ -154,7 +154,7 @@ class JsonPatchHostStrippedSentinelTests:
             template_hash='h1',
         ).action == MergeAction.NOOP
 
-    def test_stripped_owned_order_swap_is_still_customized(self, tmp_path):
+    def test_stripped_owned_order_swap_is_still_detected_and_restored(self, tmp_path):
         eng, doc = self._stripped_install(tmp_path, template=JSON_ORDERED_PATCH)
         entries = doc['hooks']['SessionStart']
         entries[0], entries[1] = entries[1], entries[0]
@@ -163,7 +163,7 @@ class JsonPatchHostStrippedSentinelTests:
             _render_test_json(doc), JSON_ORDERED_PATCH, '1.0.0', template_hash='h1',
         )
 
-        assert plan.action == MergeAction.CUSTOMIZED
+        assert plan.action == MergeAction.STALE_REFRESH and 'restoring' in plan.rationale
 
     def test_marker_stripping_never_causes_a_rewrite_loop(self, tmp_path):
         # apply → host strips → plan must settle at NOOP; a STALE_REFRESH

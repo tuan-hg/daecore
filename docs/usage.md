@@ -4,7 +4,7 @@ For installation and your first query, start with [quickstart](quickstart.md).
 The [CLI reference](reference/cli.md) lists command options, and the
 [MCP reference](reference/mcp-tools.md) describes the tools your agent can use.
 
-**On this page:** [Read tools](#choose-the-read-that-fits-the-question) · [Save](#search-and-save) · [Replies](#read-the-reply-before-continuing) · [Documents](#workspace-documents) · [Sync](#synchronization) · [Updates](#updating-and-customized-host-files)
+**On this page:** [Read tools](#choose-the-read-that-fits-the-question) · [Save](#search-and-save) · [Replies](#read-the-reply-before-continuing) · [Documents](#workspace-documents) · [Sync](#synchronization) · [Updates](#updating-and-edited-host-files)
 
 ## Choose the read that fits the question
 
@@ -388,7 +388,7 @@ If catch-up cannot finish, follow the reported action; use
 [indexing troubleshooting](troubleshooting.md#when-to-use-daecore-sync-refresh-and---cold)
 when the command calls for a repair.
 
-## Updating and customized host files
+## Updating and edited host files
 
 ```bash
 daecore update
@@ -420,8 +420,10 @@ daecore setup --refresh-templates
 
 `--check` reports drift without applying changes. Interactive refresh shows
 diffs and lets you accept, decline, accept the rest, or quit. With `--yes`, refresh
-replaces every applicable item in the resolved plan, including customizations.
-It does not save them as sidecar files. See [approval rules](reference/approvals.md#customized-host-files)
+replaces every applicable item in the resolved plan, including unmarked content
+that collides with Daecore's entries. Edits inside Daecore's markers need no
+approval: every setup run and update restores them.
+It does not save them as sidecar files. See [approval rules](reference/approvals.md#edited-host-files)
 and [host integrations](integrations/README.md#managed-files) for the boundaries.
 
 ## Uninstalling

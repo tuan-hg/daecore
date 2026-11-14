@@ -101,7 +101,7 @@ def test_setup_removes_what_only_the_record_names_and_keeps_the_users(wired, cap
     assert run_host_setup(['--check']) == 1
     assert record.record_path().read_bytes() == before
 
-    assert run_host_setup(['--refresh-templates', '--yes', '--force']) == 0
+    assert run_host_setup(['--refresh-templates', '--yes']) == 0
     assert json.loads(_settings(wired).read_text(encoding='utf-8')) == {
         'hooks': {'PreToolUse': [_USER_HOOK]}, 'theme': 'dark'}
     assert _recorded_paths() == current
@@ -112,7 +112,7 @@ def test_setup_removes_what_only_the_record_names_and_keeps_the_users(wired, cap
 def test_cleanup_alone_never_wires_a_host(wired):
     _record_settings(wired, {'hooks': {'PreToolUse': [_HOOK]}, **_STAMPS})
 
-    assert run_host_setup(['--refresh-templates', '--yes', '--force']) == 0
+    assert run_host_setup(['--refresh-templates', '--yes']) == 0
 
     # Cleanup does not opt into a host. Shared guidance is always installed.
     assert not _settings(wired).exists()
@@ -159,7 +159,7 @@ def test_a_host_the_inventory_dropped_is_cleaned_only_when_every_host_is_selecte
     pages = []
     monkeypatch.setattr(wizard, 'page', lambda _number, _title, details, **_kw: pages.extend(details))
     plan = SimpleNamespace(
-        options=SimpleNamespace(force=True, refresh_templates=True, skip=()),
+        options=SimpleNamespace(refresh_templates=True, skip=()),
         runtime_config=SimpleNamespace(config=SimpleNamespace(embedder_model='fixture', reranker_model='fixture')),
         accelerator=SimpleNamespace(label='CPU', notice=None),
         setup=SimpleNamespace(advisories=(), host_plans=plans, relay=SimpleNamespace(needs_write=False)),
@@ -175,7 +175,7 @@ def test_a_host_the_inventory_dropped_is_cleaned_only_when_every_host_is_selecte
     assert 'retired-relay' in path.read_text(encoding='utf-8')
     assert retired in record.read_record()
 
-    assert run_host_setup(['--refresh-templates', '--yes', '--force']) == 0
+    assert run_host_setup(['--refresh-templates', '--yes']) == 0
     assert json.loads(path.read_text(encoding='utf-8')) == {'mcpServers': {'other': {'command': 'keep'}}}
     assert retired not in record.read_record()
 
@@ -208,7 +208,7 @@ def _record_script(env, text):
 def test_setup_keeps_a_recorded_script_whose_ownership_line_does_not_name_its_owner(wired, text):
     path = _record_script(wired, text)
 
-    assert run_host_setup(['--refresh-templates', '--yes', '--force']) == 0
+    assert run_host_setup(['--refresh-templates', '--yes']) == 0
 
     assert path.read_bytes() == text.encode('utf-8')
 
@@ -227,7 +227,7 @@ def test_uninstall_keeps_a_recorded_script_whose_ownership_line_does_not_name_it
 def test_a_recorded_script_that_names_its_owner_is_removed_by_setup_and_uninstall(wired, newline):
     path = _record_script(wired, _OWNED_SCRIPT.replace('\n', newline))
 
-    assert run_host_setup(['--refresh-templates', '--yes', '--force']) == 0
+    assert run_host_setup(['--refresh-templates', '--yes']) == 0
     assert not path.exists()
     assert len(record.read_record()) == 8
     assert {target.host for target in record.read_record()} == {'shared'}
@@ -257,7 +257,7 @@ def test_setup_keeps_a_recorded_file_saved_after_its_removal_was_checked(wired, 
 
     monkeypatch.setattr(plan, 'require_setup_write_authority', save_then_authorize)
 
-    assert run_host_setup(['--refresh-templates', '--yes', '--force']) == 1
+    assert run_host_setup(['--refresh-templates', '--yes']) == 1
 
     assert path.read_bytes() == edited
     assert path in _recorded_paths()
@@ -281,7 +281,7 @@ def test_copilot_instructions_leave_the_users_own_file(wired, own_text):
         'copilot', earlier, RemovalSpec(kind='markdown-remove-section', md_section=CONSTITUTION_SECTION),
         'Daecore continuity section in Copilot user instructions')))
 
-    assert run_host_setup(['--refresh-templates', '--yes', '--force']) == 0
+    assert run_host_setup(['--refresh-templates', '--yes']) == 0
 
     assert current.is_file()
     if own_text:
@@ -342,13 +342,13 @@ def test_a_failed_compaction_keeps_every_target_recorded_and_fails_the_run(wired
         publish(targets)
 
     monkeypatch.setattr(record, 'write_record', second_fails)
-    assert run_host_setup(['--refresh-templates', '--yes', '--force']) == 1
+    assert run_host_setup(['--refresh-templates', '--yes']) == 1
     assert not _settings(wired).exists()
     # The record written before any host write still names the removed file.
     assert retired in record.read_record()
 
     monkeypatch.setattr(record, 'write_record', publish)
-    assert run_host_setup(['--refresh-templates', '--yes', '--force']) == 0
+    assert run_host_setup(['--refresh-templates', '--yes']) == 0
     assert retired not in record.read_record()
 
 

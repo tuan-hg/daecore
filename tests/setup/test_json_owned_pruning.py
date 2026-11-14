@@ -91,8 +91,8 @@ def test_key_identity_change_converges_without_losing_edit_detection(changed, ed
 
     plan = _plan(json.dumps(doc), [new], version='2', template_hash='new')
 
-    expected = MergeAction.CUSTOMIZED if edited else MergeAction.STALE_REFRESH
-    assert plan.action is expected
+    assert plan.action is MergeAction.STALE_REFRESH
+    assert ('restoring' in plan.rationale) is edited
     result = json.loads(plan.payload)
     if changed == 'path':
         assert 'daecore' not in result['mcpServers']
@@ -103,22 +103,23 @@ def test_key_identity_change_converges_without_losing_edit_detection(changed, ed
 
 
 @pytest.mark.parametrize('edited', [False, True])
-def test_retirement_preserves_customization_judgment_of_original(edited):
+def test_retirement_preserves_edit_detection_of_original(edited):
     current, retired = _key(), _array()
     doc = json.loads(_plan(None, [current, retired]).payload)
     if edited:
         doc['mcpServers']['daecore']['command'] = 'operator-edit'
     plan = _plan(json.dumps(doc), [current], version='2', template_hash='new')
-    assert plan.action is (MergeAction.CUSTOMIZED if edited else MergeAction.STALE_REFRESH)
+    assert plan.action is MergeAction.STALE_REFRESH
+    assert ('restoring' in plan.rationale) is edited
     assert json.loads(plan.payload)['hooks']['start'] == []
 
 
-def test_edit_confined_to_a_retired_entry_is_still_customized():
+def test_edit_confined_to_a_retired_entry_is_detected_and_restored():
     current, retired = _key(), _array()
     doc = json.loads(_plan(None, [current, retired]).payload)
     doc['hooks']['start'][0]['command'] = 'operator-edit'
     plan = _plan(json.dumps(doc), [current], version='2', template_hash='new')
-    assert plan.action is MergeAction.CUSTOMIZED
+    assert plan.action is MergeAction.STALE_REFRESH and 'restoring' in plan.rationale
     assert 'operator-edit' in plan.diff_preview
 
 
@@ -142,7 +143,7 @@ def test_new_array_under_a_retired_parent_does_not_repair_the_old_hash():
 
 @pytest.mark.parametrize('basis', [None, 3])
 @pytest.mark.parametrize('change', ['template', 'edit'])
-def test_an_unsupported_hash_basis_never_authorizes_replacing_owned_content(basis, change):
+def test_an_unsupported_hash_basis_still_restores_owned_content(basis, change):
     installed = _key(command='old')
     doc = json.loads(_plan(None, [installed]).payload)
     if basis is None:
@@ -155,7 +156,8 @@ def test_an_unsupported_hash_basis_never_authorizes_replacing_owned_content(basi
 
     plan = _plan(json.dumps(doc), [target], version='2', template_hash='new')
 
-    assert plan.action is MergeAction.CUSTOMIZED
+    assert plan.action is MergeAction.STALE_REFRESH
+    assert 'operator-edit' not in plan.payload
 
 
 def test_decoded_pointer_and_direct_array_membership_define_ownership():
@@ -172,7 +174,7 @@ def test_decoded_pointer_and_direct_array_membership_define_ownership():
 
 @pytest.mark.parametrize('stamps', [{}, {'_daecore_setup_version': '1'}])
 @pytest.mark.parametrize('marker', ['absent', '', None, []])
-def test_force_cannot_replace_an_unowned_key_collision(
+def test_an_approved_refresh_cannot_replace_an_unowned_key_collision(
     tmp_path, host_configuration_authority, stamps, marker,
 ):
     foreign = {'command': 'hand-rolled', 'args': []}
@@ -188,7 +190,7 @@ def test_force_cannot_replace_an_unowned_key_collision(
         template_hash='template', merge_plan=merge, expected_exists=True,
         expected_content_hash=hashlib.sha256(target.read_bytes()).hexdigest(),
     )
-    # Forced setup uses this exact executor path with customization skipping disabled.
+    # An approved refresh uses this exact executor path with customization skipping disabled.
     report = apply_plans([HostPlan('example', True, [item])], skip_customized=False)
     assert report.outcomes[0].status == 'skipped'
     assert target.read_text(encoding='utf-8') == before

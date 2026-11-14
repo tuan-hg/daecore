@@ -122,8 +122,8 @@ def apply_plans(
                             item=item,
                             status='skipped',
                             error=(
-                                'customised since install; re-run with '
-                                '--refresh-templates to resolve.'
+                                'unmarked content differs from Daecore\'s entry; re-run '
+                                'with --refresh-templates to review it.'
                             ),
                         )
                     )

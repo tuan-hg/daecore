@@ -219,8 +219,8 @@ class _JsonPlan:
                 target_path=Path('<unbound>'),
                 rationale=(
                     f'Existing unowned JSON key(s) {joined} conflict with the '
-                    'Daecore template; refusing to replace them. Force applies '
-                    'only to Daecore-owned content.'
+                    'Daecore template; refusing to replace them. Setup replaces '
+                    'only content Daecore owns.'
                 ),
             )
         return None
@@ -265,49 +265,44 @@ class _JsonPlan:
             action = MergeAction.MERGE_KEYS
             rationale = 'Daecore patches absent; inserting alongside existing entries.'
         elif recorded_hash_basis != SETUP_HASH_BASIS:
-            # A hash stamped under a missing or unknown basis proves nothing
-            # about the content it covers, so it never authorizes a rewrite.
+            # Daecore maintains the entries its stamps own, so a missing or
+            # unknown hash basis never blocks restoring them; it only means
+            # the difference cannot be told apart from an older template.
+            action = MergeAction.STALE_REFRESH
             if self.current_owned_projection == self.expected_owned_projection:
-                action = MergeAction.STALE_REFRESH
                 rationale = (
                     'Daecore ownership metadata names no supported hash basis, '
                     'but the owned entries match the current template; '
                     'refreshing metadata without treating the file as edited.'
                 )
             else:
-                action = MergeAction.CUSTOMIZED
                 rationale = (
                     'Daecore ownership metadata names no supported hash basis '
-                    'and the owned entries differ from the current template. '
-                    'Review the diff before approving a refresh; setup cannot '
-                    'safely infer whether the difference is an operator edit.'
+                    "and the owned entries differ from the current template; restoring Daecore's entries."
                 )
         elif (
             not isinstance(stamped_content_hash, str)
             or not isinstance(recorded_template_hash, str)
         ):
+            action = MergeAction.STALE_REFRESH
             if self.current_owned_projection == self.expected_owned_projection:
-                action = MergeAction.STALE_REFRESH
                 rationale = (
                     'Daecore ownership metadata is incomplete, but the owned '
                     'entries match the current template; repairing metadata.'
                 )
             else:
-                action = MergeAction.CUSTOMIZED
                 rationale = (
-                    'Daecore ownership metadata is incomplete and the owned '
-                    'entries differ from the current template. Setup cannot '
-                    'prove a safe replacement; review the diff first.'
+                    'Daecore ownership metadata is incomplete and the owned entries '
+                    "differ from the current template; restoring Daecore's entries."
                 )
         elif (
             stamped_content_hash != self.current_owned_hash
         ):
             if self.retired or self.current_owned_projection != self.expected_owned_projection:
-                action = MergeAction.CUSTOMIZED
+                action = MergeAction.STALE_REFRESH
                 rationale = (
                     'Daecore-owned entries changed after their installed '
-                    'content hash was recorded. Template-version churn does '
-                    'not waive that edit; review the diff before replacing it.'
+                    "content hash was recorded; restoring Daecore's entries."
                 )
             else:
                 action = MergeAction.STALE_REFRESH

@@ -57,7 +57,7 @@ def test_setup_dispatch_uses_the_selected_workflow_and_authority(monkeypatch, ar
 @pytest.mark.parametrize('argv', [
     ['install'], ['setup', '--check', '--skip', 'doctor'],
     ['setup', '--guide', '--confirm-detected'], ['setup', '--accelerator', 'cpu', '--host', 'codex'],
-    ['setup', '--check', '--refresh-templates'], ['setup', '--check', '--force'],
+    ['setup', '--check', '--refresh-templates'], ['setup', '--check', '--yes'],
 ])
 def test_retired_route_and_mixed_modes_refuse_before_admission(monkeypatch, argv):
     monkeypatch.setattr('daecore.operations.runtime.operation_scope', lambda *a, **kw: pytest.fail('invalid usage reached admission'))

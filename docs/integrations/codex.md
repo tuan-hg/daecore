@@ -27,14 +27,14 @@ choose its value on [the settings page](../configuring.md#installation-wide-tabl
 then run `daecore setup --host codex --refresh-templates` to apply it.
 
 Keep persistent choices in Daecore's settings rather than editing its managed
-Codex tables. A template refresh or `--force` lets setup replace customized
-tables with the configured policy. Update applies that policy without a separate
-per-file prompt. For tools that Daecore serves but does not manage an approval table for,
+Codex tables: setup and update put Daecore's tables back to the configured
+policy whenever they differ, without a separate per-file prompt. For tools that Daecore serves but does not manage an approval table for,
 Codex's own tables are preserved; tables for removed tools are removed.
 
-A matching unmarked Daecore server table can be adopted. A differing unmarked
-or customized table is reported for review. Other MCP server entries are
-preserved. See [customized-file approvals](../reference/approvals.md#customized-host-files).
+A matching unmarked Daecore server table can be adopted, and a differing
+unmarked one is reported for review; Daecore's own marked tables are restored.
+Other MCP server entries are preserved. See
+[edited host files](../reference/approvals.md#edited-host-files).
 
 ## Troubleshooting
 

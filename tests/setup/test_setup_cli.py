@@ -38,7 +38,6 @@ def _options(**overrides) -> cli.CliOptions:
         hosts=(),
         plan_file=None,
         yes=True,
-        force=False,
         refresh_templates=False,
         check=False,
         interactive=False,
@@ -84,11 +83,11 @@ def test_parser_accepts_every_supported_host_selector(host):
 def test_parser_accepts_the_full_supported_flag_surface(tmp_path):
     args = cli.build_parser().parse_args([
         '--plan', str(tmp_path / 'plan.yaml'),
-        '--yes', '--force', '--refresh-templates',
+        '--yes', '--refresh-templates',
     ])
 
     assert args.plan == tmp_path / 'plan.yaml'
-    assert (args.yes, args.force, args.refresh_templates) == (True, True, True)
+    assert (args.yes, args.refresh_templates) == (True, True)
     assert args.check is False
 
 
@@ -97,6 +96,7 @@ def test_parser_accepts_the_full_supported_flag_surface(tmp_path):
     ['--scope', 'project'],
     ['--project-root', '.'],
     ['--migrate'],
+    ['--force'],
     ['--dry-run'],
     ['--upgrade'],
     ['--host', 'all'],
@@ -243,7 +243,7 @@ def test_owned_refresh_does_not_onboard_an_unwired_host(wired):
     assert run_host_setup(['--host', 'codex', '--yes']) == 0
     assert not wired.claude_mcp.exists()
 
-    assert run_host_setup(['--refresh-templates', '--yes', '--force']) == 0
+    assert run_host_setup(['--refresh-templates', '--yes']) == 0
 
     assert not wired.claude_mcp.exists()
     assert not wired.cursor_mcp.exists()
@@ -292,15 +292,6 @@ def test_non_tty_run_without_yes_refuses_before_any_write(wired, monkeypatch):
     )
 
     rc = run_host_setup(['--host', 'claude'])
-
-    assert rc == 2
-    assert not wired.claude_mcp.exists()
-
-
-def test_force_does_not_replace_approval_in_a_non_tty(wired, monkeypatch):
-    _non_tty(monkeypatch)
-
-    rc = run_host_setup(['--host', 'claude', '--force'])
 
     assert rc == 2
     assert not wired.claude_mcp.exists()

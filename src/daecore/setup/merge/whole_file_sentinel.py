@@ -184,18 +184,18 @@ class WholeFileSentinelEngine:
                 rationale='Older Daecore template recorded; replacing file wholesale.',
             )
 
-        # Edited since install, or no header marker records what was installed,
-        # so nothing proves the body is untouched: only an approved refresh
-        # replaces it.
+        # Edited since install, or no header marker records what was installed.
+        # The ownership line makes the whole file Daecore's, and Daecore
+        # maintains what it owns, so the current rendering replaces it.
         return MergePlan(
-            action=MergeAction.CUSTOMIZED,
+            action=MergeAction.STALE_REFRESH,
             target_path=Path('<unbound>'),
             payload=rendered,
             diff_preview=render_diff(existing_text, rendered),
             rationale=(
-                ('File body has been edited since install. ' if marker is not None and marker.installed_hash
-                 else 'No installed-content hash in the file header proves the body unedited. ')
-                + 'Run `daecore setup --refresh-templates` to resolve (prompts first).'
+                ('File edited inside Daecore\'s ownership header. ' if marker is not None and marker.installed_hash
+                 else 'No installed-content hash in the file header records the body. ')
+                + "Restoring Daecore's content."
             ),
             metadata={
                 'installed_hash_recorded': marker.installed_hash if marker is not None else None,

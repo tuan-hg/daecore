@@ -61,7 +61,7 @@ def test_duplicate_target_plan_is_refused_before_first_write(
     target = tmp_path / 'config.json'
     target.write_text('original', encoding='utf-8')
     plan = ResolvedSetupPlan(
-        options=SimpleNamespace(refresh_templates=True, force=True),
+        options=SimpleNamespace(refresh_templates=True),
         host_plans=(HostPlan(
             host='test',
             enabled=True,

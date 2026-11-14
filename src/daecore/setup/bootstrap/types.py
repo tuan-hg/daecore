@@ -52,7 +52,6 @@ class InstallOptions:
     confirm_detected: bool = False
     plan_file: Path | None = None
     interactive_host_selection: bool = False
-    force: bool = False
 
 
 @dataclass
