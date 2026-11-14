@@ -112,6 +112,22 @@ def author_chain(record: MemoryRecord) -> list[dict[str, Any]]:
     return list((record.metadata or {}).get(AUTHORS_KEY) or [])
 
 
+def creation_attribution(events) -> dict[str, Any] | None:
+    """Who created a memory: the client and model of its earliest retained creation event.
+
+    ``events`` are the memory's own events in the order they were saved. An
+    unknown client or model stays null, and a memory with no creation event
+    has no answer. Page reads apply this same rule in SQL (``read_creators``).
+    """
+    from daecore.memory.records.contracts import MemoryEventType
+
+    for event in events:
+        if event.event_type is MemoryEventType.CREATED:
+            metadata = event.metadata or {}
+            return {'client': metadata.get('client'), 'model': metadata.get('model')}
+    return None
+
+
 __all__ = [
     'AUTHORS_CAP',
     'AUTHORS_KEY',
@@ -119,6 +135,7 @@ __all__ = [
     'MemoryAuthor',
     'assertion_provenance',
     'author_chain',
+    'creation_attribution',
     'reaffirm_provenance',
 ]
 

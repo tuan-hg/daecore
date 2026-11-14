@@ -76,6 +76,7 @@ def memory_packet(first_recorded=None):
                'record': produced['record'],
                'annotations': produced['annotations'],
                'events': produced['events'],
+               'created_by': produced['created_by'],
                'lifecycle': {'effective_tier': 'short', 'attention': 'active', 'credited_deliveries': 0},
                'read_facts': {'current': True, 'corrected': True,
                               'correction': correction_facts(record.id, [mem_ref('prior')], 'Fixed', at=_AT.isoformat())},
@@ -112,14 +113,15 @@ def passage_packet():
 def test_memory_default_is_closed_and_preserves_action_pointers():
     packet = memory_packet()
     before = copy.deepcopy(packet)
-    result = inspection_view(packet, include=frozenset(), extras=InspectionExtras(creator_client='Codex'))
+    result = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
     assert set(result) == {
         'tool', 'ok', 'outcome', 'duration_ms', 'notices', 'id', 'content', 'created_by', 'created_at',
         'memory_revision', 'recorded_at', 'time_basis',
         'tier', 'lifecycle', 'roles', 'citations', 'notes', 'current', 'correction', 'corrected', 'more',
     }
     assert result['content'] == 'The stored memory, in full.'
-    assert result['created_by'] == {'client': 'Codex'}
+    # The first creation event's author; the later reaffirmation's is not the creator.
+    assert result['created_by'] == {'client': 'Codex', 'model': 'model-a'}
     assert result['roles'] == ['decision']
     assert result['tier'] == 'short' and result['lifecycle'] == 'active'
     assert result['corrected'] is True and result['correction']['events'][0]['replaces'] == [mem_ref('prior')]
@@ -343,6 +345,8 @@ def test_unknown_and_retired_memory_facts_survive():
                   updated_at='2026-02-02', linked_memory_ids=[mem_ref('linked')])
     packet['inspection']['read_facts']['current'] = False
     packet['inspection']['read_facts']['correction']['replaced_by'] = mem_ref('next')
+    # No creation event was retained, so nobody is named as the creator.
+    del packet['inspection']['created_by']
     result = inspection_view(packet, include=frozenset(), extras=InspectionExtras(origin_workspaces=('alpha', 'beta')))
     assert result['roles'] is None and result['classification'] == 'pending'
     assert result['current'] is False and result['invalid_at'] == '2026-01-02T00:00:00Z'
@@ -410,8 +414,8 @@ def test_imported_view_uses_provider_without_inventing_owned_lifecycle_or_creato
     record = packet['inspection']['record']
     record.update(id=imp_ref(), origin='imported', metadata={'_daecore_source_kind': 'codex'})
     packet['inspection'].update(lane='mirrored_memory', lifecycle=None, lineage=None, delivered_queries=None,
-                                 read_facts={'current': True})
-    result = inspection_view(packet, include=frozenset(), extras=InspectionExtras(creator_client='wrong'))
+                                 read_facts={'current': True}, created_by={'client': 'wrong'})
+    result = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
     assert result['source_provider'] == 'codex'
     assert not {'created_by', 'tier', 'lifecycle', 'replaces', 'corrected'} & result.keys()
 
@@ -621,6 +625,6 @@ def test_cli_json_and_markdown_are_unchanged_after_mcp_projection():
     before_markdown = render_inspection_markdown(payload)
     pending = inspection_result(outcome='served', duration_ms=0, inspection=payload)
     inspection_view(pending.packet, include=frozenset(include_sections('inspect', payload['record']['id'])),
-                    extras=InspectionExtras(creator_client='Codex'))
+                    extras=InspectionExtras())
     assert json.dumps(payload, sort_keys=True) == before_json
     assert render_inspection_markdown(payload) == before_markdown

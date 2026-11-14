@@ -157,7 +157,6 @@ def inspect(
         RetrievalContractError,
         RetrievalRequest,
     )
-    from daecore.server.lifecycle import get_context
     from daecore.server.reads.execution import InspectionUnavailable, execute_inspection
     from daecore.server.reads.inspection import read_inspection_extras
     from daecore.server.reads.inspection_pages import InspectionPager
@@ -224,7 +223,7 @@ def inspect(
                 bodies_after=pager.bodies_after, bodies_limit=pager.bodies_limit,
             ).response.inspection or {}
             require_observed_revision((payload.get('record') or {}).get('memory_revision'), memory_revision)
-            extras = read_inspection_extras(payload, serving=get_context())
+            extras = read_inspection_extras(payload)
             hits = 1
     except MemoryRevisionError as exc:
         failure, field = (exc.code, str(exc)), exc.field

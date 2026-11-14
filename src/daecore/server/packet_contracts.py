@@ -647,6 +647,8 @@ class InspectionPayload(TypedDict, total=False):
     kind: str
     lane: str
     record: dict[str, Any]
+    # Who created an owned memory: client and model from its earliest creation event, unknown ones null.
+    created_by: dict[str, Any]
     occurrence: dict[str, Any]
     document: dict[str, Any]
     events: dict[str, Any]

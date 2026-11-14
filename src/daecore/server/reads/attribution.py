@@ -5,8 +5,10 @@ from typing import Any
 def read_creators(reader, record_ids: list[str]) -> dict[str, dict[str, Any]]:
     """Earliest retained creation attribution for each id in a query snapshot.
 
-    Missing events stay absent; unknown client/model values stay null. Errors
-    propagate so each caller retains its own read-failure policy.
+    The rule of ``creation_attribution``, read for a page of ids without
+    decoding their events. Missing events stay absent; unknown client/model
+    values stay null. Errors propagate so each caller retains its own
+    read-failure policy.
     """
     if not record_ids:
         return {}

@@ -12,6 +12,7 @@ from daecore.memory._inspection_contract import events_cursor
 from daecore.memory.citation_upkeep import citation_facts
 from daecore.memory.correction_dates import first_recorded_at
 from daecore.memory.correction_state import retirement_review
+from daecore.memory.records.authorship import creation_attribution
 from daecore.memory.records.continuity_provenance import (
     CONTINUITY_PROVENANCE_KEY,
     CONTINUITY_TRANSFER_SUBTYPE,
@@ -92,9 +93,11 @@ def inspect_memory(store, observation, view: MemoryView) -> dict[str, Any]:
     # Recall uses materialized labels and does not read these events.
     events = store.subject_events_for_record(record.id)
     state = None
+    creator = None
     if record.is_owned:
         state = derive_lifecycle(created_at=record.created_at, events=events, now=view.now)
         stamp_lifecycle(record, state)
+        creator = creation_attribution(events)
     payload: dict[str, Any] = {
         'kind': 'evidence_inspection',
         'id': record.id,
@@ -107,6 +110,8 @@ def inspect_memory(store, observation, view: MemoryView) -> dict[str, Any]:
         },
         'events': _events_payload(events, record.id, view),
     }
+    if creator is not None:
+        payload['created_by'] = creator
     consent = consent_state()
     read = MemoryRead(store, citations=view.citations, names=names,
                       admit=lambda item: record_is_consented(item, consent))

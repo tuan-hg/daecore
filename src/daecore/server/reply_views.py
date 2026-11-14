@@ -99,8 +99,6 @@ _FILE_HASHES = (('file_hash', CONTENT_HASH_KEY), ('piece_hash', CHUNK_HASH_KEY))
 class InspectionExtras:
     """Optional MCP enrichment. Only immutable, observed facts cross here: scalars and tuples of names."""
 
-    creator_client: str | None = None
-    creator_model: str | None = None
     # The inspected item's workspace, by public name.
     workspace: str | None = None
     # The workspaces that saved a memory's exact text, by public name, when more than one did.
@@ -210,8 +208,7 @@ def _authorship(payload: dict, record: dict, extras: InspectionExtras) -> dict:
     """Who wrote an owned memory and where it stands in its lifecycle; for imported memory, the tool it came from."""
     shown = {}
     if record['id'].startswith('mem_'):
-        creator = _known_creator({'client': extras.creator_client, 'model': extras.creator_model})
-        if creator:
+        if creator := _known_creator(payload.get('created_by') or {}):
             shown['created_by'] = creator
         lifecycle = payload.get('lifecycle') or {}
         if 'effective_tier' in lifecycle:
