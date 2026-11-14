@@ -121,7 +121,7 @@ def _success(tool, packet_type, view_type=None, *, reference=None, features):
     if 'notices' not in properties:
         notice = result_schema(packets.Notice)
         properties['notices'] = {'type': 'array', 'items': notice}
-    _remove(schema, [(key,) for key in (*INTERNAL_FIELDS, 'code', 'error', 'retryable', 'by', 'action')])
+    _remove(schema, [(key,) for key in (*INTERNAL_FIELDS, 'code', 'error', 'retryable', 'by', 'action', 'field')])
     for field in EMPTY_READ_LISTS.get(tool, ()):
         if field in schema['required']:
             schema['required'].remove(field)
@@ -186,7 +186,7 @@ def _failure(packet_type):
     schema = result_schema(packet_type)
     fields = schema['properties']
     error = {'type': 'object', 'additionalProperties': False,
-             'properties': {key: fields[key] for key in ('code', 'retryable', 'action', 'by')},
+             'properties': {key: fields[key] for key in ('code', 'field', 'retryable', 'action', 'by')},
              'required': ['code', 'message', 'retryable', 'action', 'by']}
     error['properties']['message'] = fields['error']
     schema['properties'] = {

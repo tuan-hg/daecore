@@ -496,7 +496,8 @@ class RecallSurfaceTests(unittest.TestCase):
         server, _ = configured_server(_BASIC_TOML)
         result = server_tools_recall.recall('   ', workspaces='all')
         self.assertTrue(result.is_error)
-        self.assertEqual(json.loads(_text(result))['error']['code'], 'invalid_request')
+        error = json.loads(_text(result))['error']
+        self.assertEqual((error['code'], error['field']), ('invalid_request', 'query'))
 
     def test_recall_rejects_an_unknown_focus_instead_of_silently_defaulting(self):
         # Silently substituting `general` would answer a question the caller

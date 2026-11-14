@@ -43,10 +43,11 @@ _ROW_DETAIL = ('owner', 'note_id', 'status', 'moved_to', 'path', 'form', 'writte
 class LinkReadError(RuntimeError):
     """A link read cannot be served as asked; ``code`` is stable."""
 
-    def __init__(self, code: str, message: str, *, retryable: bool = False) -> None:
+    def __init__(self, code: str, message: str, *, retryable: bool = False, field: str | None = None) -> None:
         super().__init__(message)
         self.code = code
         self.retryable = retryable
+        self.field = field
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,7 +261,7 @@ def inspect_links(reference: str, *, cursor: str | None, searcher, store, access
     try:
         page = decode_cursor(cursor, kind=INSPECTION_CURSOR, frozen_time=True)
     except PageError as exc:
-        raise LinkReadError(exc.code, str(exc)) from exc
+        raise LinkReadError(exc.code, str(exc), field=exc.field) from exc
     if page is not None and page['state'] != state:
         raise LinkReadError(
             'cursor_stale', 'workspace access, consent or the index changed; restart without a cursor',

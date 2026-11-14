@@ -86,11 +86,11 @@ def compile_request(tool: str, raw: Any, *, resolve_workspace, calendar: Calenda
     keys = vocabulary.REQUEST[tool]
     raw = {} if raw is None else raw
     if not isinstance(raw, dict):
-        raise PageError('invalid_request', 'query must be an object')
+        raise PageError('invalid_request', 'query must be an object', field='query')
     unknown = set(raw) - set(keys)
     if unknown:
         raise PageError('invalid_request', f'{tool} query takes {", ".join(keys)}; not '
-                        + ', '.join(sorted(map(str, unknown))))
+                        + ', '.join(sorted(map(str, unknown))), field='query')
     given = {key: raw[key] for key in keys if raw.get(key) is not None}
     compiled: dict[str, Any] = {'calendar': calendar or UTC_CALENDAR}
     # The optional parts of the answer: sections of a list, reports of a count.
@@ -99,11 +99,11 @@ def compile_request(tool: str, raw: Any, *, resolve_workspace, calendar: Calenda
             try:
                 compiled[key] = validate_include(tool, given.get(key), key=key)
             except IncludeError as exc:
-                raise PageError('invalid_request', str(exc)) from exc
+                raise PageError('invalid_request', str(exc), field=f'query.{key}') from exc
     compiled['where'] = compile_filters(given.get('where'), resolve_workspace=resolve_workspace, calendar=calendar)
     if 'from' in given:
         if given['from'] not in vocabulary.ROWS:
-            raise PageError('invalid_request', 'from must be one of ' + ', '.join(vocabulary.ROWS))
+            raise PageError('invalid_request', 'from must be one of ' + ', '.join(vocabulary.ROWS), field='query.from')
         compiled['rows'] = given['from']
     if 'order' in given:
         compiled.update(_order(given['order']))
@@ -132,12 +132,15 @@ def _check_link_rows(compiled: dict[str, Any]) -> None:
     record alone has no link to describe."""
     links = compiled['where'].links or ()
     if len(links) != 1:
-        raise PageError('invalid_request', 'from links lists the links of one condition: give where.links exactly one')
+        raise PageError('invalid_request', 'from links lists the links of one condition: give where.links exactly one',
+                        field='query.where.links')
     if not requires_a_link(links[0]):
         raise PageError('invalid_request', 'absent, or a range that zero meets, selects records without such a '
-                        'link, so they have no links to list; give a condition every selected record has a link of')
+                        'link, so they have no links to list; give a condition every selected record has a link of',
+                        field='query.where.links')
     if parts := sorted(compiled.get('include', frozenset()) - {'totals'}):
-        raise PageError('invalid_request', f'{", ".join(parts)} describe records; with from links, include takes totals')
+        raise PageError('invalid_request', f'{", ".join(parts)} describe records; with from links, include takes totals',
+                        field='query.include')
     group = compiled.get('group', ())
     if 'link_items' in group:
         raise PageError('invalid_group', 'link_items counts the items a record links; with from links each link is '
@@ -149,7 +152,7 @@ def _check_link_rows(compiled: dict[str, Any]) -> None:
                         'leave items and occurrences out')
     if compiled.get('measure') is not None or compiled.get('reports'):
         raise PageError('invalid_request', 'measure and reports describe records; with from links, count the links '
-                        'and group them')
+                        'and group them', field='query.measure' if compiled.get('measure') is not None else 'query.reports')
 
 
 def _order(raw: Any) -> dict[str, Any]:
@@ -160,7 +163,7 @@ def _order(raw: Any) -> dict[str, Any]:
             and isinstance(raw.get('desc', True), bool | None)):
         return {'by': raw['by'], 'desc': raw.get('desc') is not False}
     raise PageError('invalid_request', 'order must be one of ' + ', '.join(vocabulary.ORDERS) + ', or an object with by ('
-                    + ', '.join(vocabulary.NUMBERS) + ') and optionally desc, which is true unless given')
+                    + ', '.join(vocabulary.NUMBERS) + ') and optionally desc, which is true unless given', field='query.order')
 
 
 def _measure(raw: Any) -> tuple[str, str]:
@@ -168,7 +171,7 @@ def _measure(raw: Any) -> tuple[str, str]:
             and raw['of'] in vocabulary.NUMBERS):
         return raw['op'], raw['of']
     raise PageError('invalid_request', 'measure must be an object with op (' + ', '.join(vocabulary.MEASURES)
-                    + ') and of (' + ', '.join(vocabulary.NUMBERS) + ')')
+                    + ') and of (' + ', '.join(vocabulary.NUMBERS) + ')', field='query.measure')
 
 
 def _carrying(where: Filters, number: str, key: str) -> Filters:
@@ -177,7 +180,8 @@ def _carrying(where: Filters, number: str, key: str) -> Filters:
     narrowed = replace(where, id_prefix=tuple(kind for kind in where.id_prefix if kind in carriers))
     if not narrowed.lanes:
         raise PageError('invalid_request', f'{key} reads {number}, which only {" and ".join(carriers)} records '
-                        f'carry; name {" or ".join(carriers)} in id_prefix, without a condition that leaves it out')
+                        f'carry; name {" or ".join(carriers)} in id_prefix, without a condition that leaves it out',
+                        field=f'query.{key}')
     return narrowed
 
 

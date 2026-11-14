@@ -20,7 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from daecore.documents.locators import (
@@ -77,11 +77,13 @@ class CitationError(ValueError):
     ``memory_id`` names a memory the refusal is about, such as a retired one.
     """
 
-    def __init__(self, code: str, message: str, *, retryable: bool = False, memory_id: str | None = None) -> None:
+    def __init__(self, code: str, message: str, *, retryable: bool = False, memory_id: str | None = None,
+                 field: str | None = None) -> None:
         super().__init__(message)
         self.code = code
         self.retryable = retryable
         self.memory_id = memory_id
+        self.field = field
 
 
 class CitationRevisionConflict(CitationError):
@@ -105,6 +107,8 @@ class CitationInput:
     target_id: str
     source_quote: str | None = None
     target_quote: str | None = None
+    # Where the request wrote it, such as `citations[0]`; absent for a citation the server builds.
+    entry: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -155,13 +159,13 @@ def _normalize_quote(raw: object, *, name: str) -> str | None:
     if raw is None:
         return None
     if not isinstance(raw, str):
-        raise CitationError('invalid_request', f'{name} must be a string or null')
+        raise CitationError('invalid_request', f'{name} must be a string or null', field=name)
     if not raw.strip():
-        raise CitationError('invalid_request', f'{name} must not be empty')
+        raise CitationError('invalid_request', f'{name} must not be empty', field=name)
     if len(raw) > CITATION_QUOTE_MAX_CHARS:
         raise CitationError(
             'invalid_request',
-            f'{name} must be at most {CITATION_QUOTE_MAX_CHARS} characters',
+            f'{name} must be at most {CITATION_QUOTE_MAX_CHARS} characters', field=name,
         )
     return raw
 
@@ -174,7 +178,7 @@ def normalize_citation_inputs(raw: object, *, field: str = 'citations') -> tuple
     if raw is None:
         return ()
     if not isinstance(raw, list):
-        raise CitationError('invalid_request', f'{field} must be a list of citation objects')
+        raise CitationError('invalid_request', f'{field} must be a list of citation objects', field=field)
     if len(raw) > CITATION_DELTA_MAX:
         raise CitationError(
             'citation_limit',
@@ -184,16 +188,17 @@ def normalize_citation_inputs(raw: object, *, field: str = 'citations') -> tuple
     for index, item in enumerate(raw):
         entry = f'{field}[{index}]'
         if not isinstance(item, dict):
-            raise CitationError('invalid_request', f'{entry} must be a citation object')
+            raise CitationError('invalid_request', f'{entry} must be a citation object', field=entry)
         unknown = set(item) - _CITATION_INPUT_FIELDS
         if unknown:
             raise CitationError(
                 'invalid_request',
-                f'{entry} carries unknown field(s): ' + ', '.join(sorted(map(str, unknown))),
+                f'{entry} carries unknown field(s): ' + ', '.join(sorted(map(str, unknown))), field=entry,
             )
         target = item.get('target_id')
         if not isinstance(target, str) or not target.strip():
-            raise CitationError('invalid_request', f'{entry}.target_id must be a non-empty string')
+            raise CitationError('invalid_request', f'{entry}.target_id must be a non-empty string',
+                                field=f'{entry}.target_id')
         try:
             parsed = parse_lookup(target.strip())
         except EvidenceIdentityError as exc:
@@ -208,6 +213,7 @@ def normalize_citation_inputs(raw: object, *, field: str = 'citations') -> tuple
             target_id=parsed.text,
             source_quote=_normalize_quote(item.get('source_quote'), name=f'{entry}.source_quote'),
             target_quote=_normalize_quote(item.get('target_quote'), name=f'{entry}.target_quote'),
+            entry=entry,
         ))
     return tuple(inputs)
 
@@ -302,7 +308,7 @@ def _bind(
                 'and heading lines shown before a passage are not part of the text; quote the words '
                 'as the document writes them'
             )) from exc
-        raise CitationError(exc.code, str(exc)) from exc
+        raise CitationError(exc.code, str(exc), field=exc.field) from exc
     bound = CitationTarget(id=target.id, content=target.content, binding=locator.to_binding())
     return bound, list(locator.span) if locator.span is not None else None, locator.quote
 
@@ -376,7 +382,7 @@ def build_citation_entry(
         )
     except CitationError as exc:
         raise CitationError(exc.code, f'the citation of {target.id}: {exc}', retryable=exc.retryable,
-                            memory_id=exc.memory_id) from exc
+                            memory_id=exc.memory_id, field=exc.field) from exc
     return {
         'edge_id': edge_identity(source_id=source_record.id, source_incarnation_id=str(source_record.incarnation_id),
                                  target=bound, source_quote=source_quote, target_quote=target_quote),

@@ -432,7 +432,7 @@ def test_every_public_agent_mutation_adapter_honors_preflight_refusal(monkeypatc
 
     def refuse(action, **kwargs):
         calls.append((action.value, kwargs['store']))
-        return MemoryActionRefusal(action, 'invalid_request', 'the request is refused')
+        return MemoryActionRefusal(action, 'invalid_request', 'the request is refused', field='content')
 
     owner = {'remember': memory, 'annotate_memory': annotation}.get(name, correction)
     monkeypatch.setattr(owner, 'get_context', lambda: SimpleNamespace(memory_store=lambda: store))

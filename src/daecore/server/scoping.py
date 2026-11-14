@@ -146,18 +146,19 @@ def enabled_workspace_names(registry) -> tuple[str, ...]:
 def resolve_workspace_selection(workspaces='current', *, cwd=None) -> CorpusWorkspaceSelection:
     """Resolve exact public names; current/all never borrow another request's scope."""
 
+    from daecore.server.refusals import InvalidField
     from daecore.workspace.scope import display_label, named_workspaces
 
     if workspaces == 'current':
         return current_selection(resolve_request_workspace(cwd))
     if not (workspaces == 'all' or isinstance(workspaces, list | tuple) and workspaces
             and all(isinstance(name, str) and name.strip() for name in workspaces)):
-        raise ValueError("workspaces must be 'current', 'all', or a nonempty list of exact public names")
+        raise InvalidField('workspaces', "workspaces must be 'current', 'all', or a nonempty list of exact public names")
     registry = require_registry()
     if workspaces == 'all':
         return CorpusWorkspaceSelection.pinned(*(sorted(w.workspace_id for w in registry.serving_workspaces())))
     if len(set(workspaces)) != len(workspaces):
-        raise ValueError('workspace names must not repeat')
+        raise InvalidField('workspaces', 'workspace names must not repeat')
     ids = []
     # A refusal names the list position, never the text sent, and the names that would work.
     enabled = named_workspaces(enabled_workspace_names(registry))
@@ -167,13 +168,13 @@ def resolve_workspace_selection(workspaces='current', *, cwd=None) -> CorpusWork
                    if entry.display_name == name or display_label(entry, registry) == name]
         if len(matches) > 1:
             exact = named_workspaces(tuple(sorted(display_label(entry, registry) for entry in matches)))
-            raise ValueError(f'{field} names more than one workspace; use an exact public name: {exact}')
+            raise InvalidField(field, f'{field} names more than one workspace; use an exact public name: {exact}')
         if not matches:
-            raise ValueError(f'{field} names no workspace; enabled workspaces: {enabled}')
+            raise InvalidField(field, f'{field} names no workspace; enabled workspaces: {enabled}')
         if matches[0].disabled:
-            raise ValueError(f'{field} names a disabled workspace; enabled workspaces: {enabled}')
+            raise InvalidField(field, f'{field} names a disabled workspace; enabled workspaces: {enabled}')
         if matches[0].availability != 'available':
-            raise ValueError(f'{field} names a workspace that is unavailable or waiting for refresh')
+            raise InvalidField(field, f'{field} names a workspace that is unavailable or waiting for refresh')
         ids.append(matches[0].workspace_id)
     return CorpusWorkspaceSelection.pinned(*sorted(set(ids)))
 

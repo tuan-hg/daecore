@@ -21,7 +21,7 @@ from daecore.server.lifecycle import get_context
 from daecore.server.notices import tool_notice
 from daecore.server.packets import ExplorePacket, PendingToolResult, explore_packet, serialized_size
 from daecore.server.reads.link_walks import Direction
-from daecore.server.refusals import DOCTOR
+from daecore.server.refusals import DOCTOR, InvalidField
 from daecore.server.rendering import reply_view
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.server.tools._arguments import Workspaces
@@ -137,10 +137,11 @@ def explore_link(
 
     started = time.perf_counter()
 
-    def failed(code: str, message: str, *, retryable: bool = False, action: str | None = None, by: str | None = None):
+    def failed(code: str, message: str, *, retryable: bool = False, action: str | None = None,
+               by: str | None = None, field: str | None = None):
         return PendingToolResult(explore_packet(
             None, duration_ms=(time.perf_counter() - started) * 1000, code=code, error=message,
-            retryable=retryable, action=action, by=by,
+            retryable=retryable, action=action, by=by, field=field,
         ))
 
     try:
@@ -151,9 +152,9 @@ def explore_link(
             workspaces=access.workspaces,
         )
     except LinkReadError as exc:
-        return failed(exc.code, str(exc), retryable=exc.retryable)
-    except ValueError as exc:
-        return failed('invalid_request', str(exc))
+        return failed(exc.code, str(exc), retryable=exc.retryable, field=exc.field)
+    except InvalidField as exc:
+        return failed(exc.code, str(exc), field=exc.field)
     packet: ExplorePacket | None = None
     view = reply_view(workspaces, access.workspaces)
 
@@ -189,9 +190,10 @@ def explore_link(
     except WalkRootError as exc:
         return failed(exc.code, str(exc))
     except WalkRestart as exc:
-        return failed(exc.code, str(exc), retryable=exc.code in ('retrieval_changed', 'read_incomplete'))
+        return failed(exc.code, str(exc), retryable=exc.code in ('retrieval_changed', 'read_incomplete'),
+                      field=exc.field)
     except LinkReadError as exc:
-        return failed(exc.code, str(exc), retryable=exc.retryable)
+        return failed(exc.code, str(exc), retryable=exc.retryable, field=exc.field)
     except ReadPoolRetired as exc:
         return failed('retrieval_changed', str(exc), retryable=True)
     except ReadBudgetExceeded:

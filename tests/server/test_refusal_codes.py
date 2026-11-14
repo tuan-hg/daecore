@@ -144,8 +144,49 @@ def test_every_tool_leaves_an_unreadable_workspace_registry_to_the_operator(tool
             'error', 'workspace_registry_unavailable', 'operator', False), (name, body)
 
 
+def test_every_tool_names_the_argument_a_malformed_request_gets_wrong(tools):
+    store = serving_context().memory_store()
+    memory = store.remember('The cache holds 256 entries.').record
+    revision = store.observe(memory.id).memory_revision
+    calls = {
+        'query': lambda: tools['recall']('   '),
+        'focus': lambda: tools['recall']('cache size', focus='nope'),
+        'query.order': lambda: tools['browse'](query={'order': 'sideways'}),
+        'query.measure': lambda: tools['fetch_stats'](query={'measure': 'most'}),
+        'max_depth': lambda: tools['explore_link'](root=memory.id, max_depth=99),
+        'workspaces[0]': lambda: tools['explore_link'](root=memory.id, workspaces=['no-such-workspace']),
+        'targets': lambda: tools['correct_memory'](
+            operation='merge', targets=[{'id': memory.id, 'memory_revision': revision}],
+            correction_reason='Duplicates.', new_content='The cache holds 256 entries in total.', model=None),
+        'targets[0].memory_revision': lambda: tools['correct_memory'](
+            operation='retire', targets=[{'id': memory.id, 'memory_revision': 'not-a-token'}],
+            correction_reason='No longer true.', model=None),
+        'note_id': lambda: tools['annotate_memory'](id=memory.id, operation='edit', content='A note.', model=None,
+                                                    memory_revision=revision),
+        'citations_revision': lambda: tools['update_citations'](
+            id=memory.id, model=None, memory_revision=revision, citations_revision=' ', remove=['edge_' + '0' * 64]),
+        'readopt.retirement_revision': lambda: tools['remember'](
+            content='The cache holds 512 entries.', model=None,
+            readopt={'retirement_revision': 'not-a-token', 'correction_reason': 'It came back.'}),
+        'correction_id': lambda: tools['revert_correction'](correction_id=' ', model=None),
+    }
+    # An optional pinned read names its token too, in both inspection modes.
+    pinned = {'evidence': lambda: tools['inspect'](id=memory.id, memory_revision='not-a-token'),
+              'links': lambda: tools['inspect'](id=memory.id, links=True, memory_revision='not-a-token')}
+    named_pins = {mode: (error['code'], error.get('field'))
+                  for mode, call in pinned.items() for error in [_refusal(call())['error']]}
+    assert named_pins == dict.fromkeys(pinned, ('invalid_request', 'memory_revision'))
+    named = {}
+    for field, call in calls.items():
+        error = _refusal(call())['error']
+        named[field] = (error['code'], error.get('field'))
+    assert named == {field: ('invalid_request', field) for field in calls}
+
+
 def test_a_failure_whose_code_has_no_next_step_cannot_be_built():
     from daecore.server.packet_contracts import envelope
 
     with pytest.raises(ValueError, match='no recorded next step'):
         envelope('inspect', outcome='refused', ok=False, code='made_up_cause', duration_ms=0)
+    with pytest.raises(ValueError, match='names the argument at fault'):
+        envelope('inspect', outcome='refused', ok=False, code='invalid_request', duration_ms=0)

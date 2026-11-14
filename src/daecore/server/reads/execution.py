@@ -66,6 +66,8 @@ class RetrievalExecution:
     memory_context: dict[str, Any] | None = None
     corpus_selection: object | None = None
     stages: dict[str, Any] | None = None
+    # The request argument a refused search names; MCP recall shows it, the HTTP adapter does not.
+    failure_field: str | None = None
 
 
 class _SearchEnded(Exception):
@@ -88,12 +90,13 @@ class _SearchRun:
     selection_calendar: Calendar
     display_calendar: Calendar
 
-    def ended(self, *, code: str, error: str, retryable: bool = False) -> _SearchEnded:
+    def ended(self, *, code: str, error: str, retryable: bool = False, field: str | None = None) -> _SearchEnded:
         """The one way a search stops before it can reply with evidence."""
         return _SearchEnded(RetrievalExecution(
             request=self.request, query=self.query, operation_now=self.operation_now,
             response=RetrievalResponse.failure(self.request, mode='search', code=code, error=error,
                                                retryable=retryable),
+            failure_field=field,
         ))
 
     def query_too_long(self, exc: QueryWindowExceeded) -> _SearchEnded:
@@ -217,7 +220,8 @@ def _corpus_selection(run: _SearchRun):
         selection = resolve_workspace_selection(request.workspaces, cwd=request.cwd)
     except ValueError as exc:
         # An unreadable registry carries its own code and is Daecore's failure.
-        raise run.ended(code=getattr(exc, 'code', 'invalid_request'), error=str(exc)) from exc
+        raise run.ended(code=getattr(exc, 'code', 'invalid_request'), error=str(exc),
+                        field=getattr(exc, 'field', None)) from exc
     return selection if request.searches_corpus else None
 
 

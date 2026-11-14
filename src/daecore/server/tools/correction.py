@@ -21,6 +21,7 @@ from daecore.memory.records.contracts import CORRECTION_REASON_MAX
 from daecore.server.lifecycle import get_context
 from daecore.server.mutations import mutation_author
 from daecore.server.packets import CorrectionPacket, PendingToolResult, correction_packet
+from daecore.server.refusals import InvalidField
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.server.tools._arguments import (
     WORK_NAMING,
@@ -63,7 +64,7 @@ def _admit_citations(factory, raw, *, name: str):
     try:
         return normalize_citation_inputs(raw, field=name), None
     except CitationError as exc:
-        return None, failed(factory, exc.code, str(exc), refused=True)
+        return None, failed(factory, exc.code, str(exc), refused=True, field=exc.field)
 
 
 @mcp_tool_guard('correct_memory')
@@ -154,7 +155,7 @@ def correct_memory(
     packet = functools.partial(correction_packet, 'correct_memory')
     problem = _correction_shape_problem(operation, targets, new_content)
     if problem is not None:
-        return failed(packet, 'invalid_request', problem)
+        return failed(packet, problem.code, str(problem), field=problem.field)
     request, refusal = _admit_correction(packet, operation, targets, new_content, reason=correction_reason, model=model,
                                          citations=citations, ctx=ctx)
     if refusal is not None:
@@ -162,39 +163,40 @@ def correct_memory(
     return _apply(packet, operation, targets, request, new_content=new_content, replacement_revision=replacement_revision)
 
 
-def _correction_shape_problem(operation, targets, new_content) -> str | None:
+def _correction_shape_problem(operation, targets, new_content) -> InvalidField | None:
     """What this request's shape gets wrong, before anything is read: the number of targets, then their
     ids, then the new text."""
     return (_target_count_problem(operation, targets) or _target_ids_problem(targets)
             or _new_content_problem(operation, new_content))
 
 
-def _target_count_problem(operation, targets) -> str | None:
+def _target_count_problem(operation, targets) -> InvalidField | None:
     count = len(targets) if isinstance(targets, list) else 0
     if ((count >= 2) if operation == 'merge' else (count == 1)):
         return None
-    return ('merge takes two or more targets; replace or retire one.' if operation == 'merge'
-            else f'{operation} takes exactly one target; merge two or more duplicates.')
+    return InvalidField('targets', 'merge takes two or more targets; replace or retire one.' if operation == 'merge'
+                        else f'{operation} takes exactly one target; merge two or more duplicates.')
 
 
-def _target_ids_problem(targets) -> str | None:
+def _target_ids_problem(targets) -> InvalidField | None:
     named: dict[str, int] = {}
     for index, target in enumerate(targets):
         if not target.get('id') or not isinstance(target['id'], str):
-            return f'targets[{index}].id must be a non-empty string.'
+            return InvalidField(f'targets[{index}].id', f'targets[{index}].id must be a non-empty string.')
         # A repeat would drop one of its reviewed revisions unchecked.
         reference = target['id'].strip()
         if reference in named:
-            return f'targets[{index}].id repeats targets[{named[reference]}].id; name each memory once.'
+            return InvalidField(f'targets[{index}].id',
+                                f'targets[{index}].id repeats targets[{named[reference]}].id; name each memory once.')
         named[reference] = index
     return None
 
 
-def _new_content_problem(operation, new_content) -> str | None:
+def _new_content_problem(operation, new_content) -> InvalidField | None:
     if operation == 'retire' and new_content is not None:
-        return 'retire takes no new_content; replace the memory to give it new text.'
+        return InvalidField('new_content', 'retire takes no new_content; replace the memory to give it new text.')
     if operation != 'retire' and not (isinstance(new_content, str) and new_content.strip()):
-        return f'{operation} needs new_content, the body that takes over.'
+        return InvalidField('new_content', f'{operation} needs new_content, the body that takes over.')
     return None
 
 
@@ -211,7 +213,7 @@ def _admit_correction(packet, operation, targets, new_content, *, reason, model,
     try:
         require_reason(reason, merge=merge)
     except CorrectionRefused as refused:
-        return None, failed(packet, refused.code, str(refused), refused=refused.refused)
+        return None, failed(packet, refused.code, str(refused), refused=refused.refused, field=refused.field)
     model, refusal = admit_model(packet, model)
     if refusal is not None:
         return None, refusal
@@ -222,7 +224,7 @@ def _admit_correction(packet, operation, targets, new_content, *, reason, model,
     try:
         require_citable(citations, new_content, merge=merge)
     except CorrectionRefused as refused:
-        return None, failed(packet, refused.code, str(refused), refused=refused.refused)
+        return None, failed(packet, refused.code, str(refused), refused=refused.refused, field=refused.field)
     return CorrectionRequest(
         reason=reason, expected_revisions={target['id']: target['memory_revision'] for target in targets},
         author=mutation_author(ctx, model), citations=citations,
@@ -240,7 +242,8 @@ def _apply(packet, operation, targets, request, *, new_content, replacement_revi
         applied = apply_correction(store, operation, [target['id'] for target in targets], request,
                                    new_content=new_content, replacement_revision=replacement_revision)
     except CorrectionRefused as refusal:
-        return failed(packet, refusal.code, str(refusal), refused=refusal.refused, retirement=refusal.retirement)
+        return failed(packet, refusal.code, str(refusal), refused=refusal.refused, retirement=refusal.retirement,
+                      field=refusal.field)
     except (CitationError, MemoryWriteTimeError, CorrectionTargetChangedError, CorrectionIsolationError) as exc:
         return failed_from(packet, exc)
     winner = applied.winner_id
@@ -304,7 +307,7 @@ def revert_correction(
     """
     packet = functools.partial(correction_packet, 'revert_correction')
     if not correction_id or not isinstance(correction_id, str):
-        return failed(packet, 'invalid_request', "correction_id must be a non-empty string.")
+        return failed(packet, 'invalid_request', "correction_id must be a non-empty string.", field='correction_id')
     packet = functools.partial(packet, correction_id=correction_id)
     model, refusal = admit_model(packet, model)
     if refusal is not None:

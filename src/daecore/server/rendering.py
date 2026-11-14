@@ -296,8 +296,9 @@ def _item_workspace(item: dict, view: ReplyView) -> dict:
 
 def _failure(packet: dict, view: ReplyView) -> dict:
     """A refusal or error: its outcome, one error object and any next-step facts."""
-    error = {'code': packet['code'], 'message': packet['error'], 'retryable': packet['retryable'],
-             'action': packet['action'], 'by': packet['by']}
+    error = {'code': packet['code'], **({'field': packet['field']} if 'field' in packet else {}),
+             'message': packet['error'], 'retryable': packet['retryable'], 'action': packet['action'],
+             'by': packet['by']}
     body = {'duration_ms': packet['duration_ms'], 'outcome': packet['outcome'], 'error': error}
     body.update({key: packet[key] for key in FAILURE_DETAIL_FIELDS if packet.get(key)})
     if 'retirement' in body:

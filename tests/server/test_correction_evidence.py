@@ -195,7 +195,7 @@ def test_a_document_handle_cites_its_file_its_heading_or_a_records_file_whole(co
 
     # A records file keeps no document text, so it cannot be quoted.
     refused = _cite(store, target, [{'target_id': records, 'target_quote': '"id"'}])
-    assert (refused['ok'], refused['code']) == (False, 'invalid_request')
+    assert (refused['ok'], refused['code'], refused['field']) == (False, 'invalid_request', 'add[0].target_quote')
 
 
 @pytest.mark.usefixtures('generation_publication_authority')

@@ -58,9 +58,9 @@ _WAIT_POLL_SECONDS = 0.05
 
 
 class MutationRetryError(ValueError):
-    def __init__(self, code: str, message: str, *, retryable: bool = False):
+    def __init__(self, code: str, message: str, *, retryable: bool = False, field: str | None = None):
         super().__init__(message)
-        self.code, self.retryable = code, retryable
+        self.code, self.retryable, self.field = code, retryable, field
 
 
 def _now_ms() -> int:
@@ -269,7 +269,8 @@ class MutationInvocation:
                 'operation': self.operation, 'arguments': arguments, 'agent': agent, 'workspace': workspace_id,
             }).encode('utf-8')
         except (TypeError, ValueError) as exc:
-            raise MutationRetryError('invalid_request', 'Mutation arguments must be finite, valid UTF-8 JSON values.') from exc
+            raise MutationRetryError('invalid_request', 'Mutation arguments must be finite, valid UTF-8 JSON values.',
+                                     field='arguments') from exc
         self.request_digest = hmac.new(self.database._key, b'invocation-request-v1:' + encoded, hashlib.sha256).hexdigest()
         self.connection = None
         self.replay = None
@@ -423,10 +424,12 @@ class MutationInvocation:
             token = require_revision_token(value)
             prior = self._expected_revisions.get(record_id)
             if prior is not None and prior != token:
-                raise MemoryRevisionError('invalid_request', 'One target has conflicting reviewed-state tokens.')
+                raise MemoryRevisionError('invalid_request', 'One target has conflicting reviewed-state tokens.',
+                                          field='targets')
         absent = frozenset(absent)
         if (self._expected_revisions.keys() | revisions.keys()) & (self._expected_absent | absent):
-            raise MemoryRevisionError('invalid_request', 'One target is both reviewed and expected to be absent.')
+            raise MemoryRevisionError('invalid_request', 'One target is both reviewed and expected to be absent.',
+                                      field='targets')
         self._expected_revisions.update(revisions)
         self._expected_absent |= absent
 
@@ -451,6 +454,7 @@ class MutationInvocation:
                 if self._checked_revisions[record_id] != token:
                     raise MemoryRevisionError(
                         'invalid_request', 'A mutation cannot replace its checked preimage with another token.',
+                        field='targets',
                     )
             else:
                 unchecked[record_id] = token

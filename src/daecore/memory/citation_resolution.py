@@ -159,10 +159,17 @@ def _resolve_entries(
     consent = _consent_snapshot()
     mirrored_files = MirroredFiles()
     for item in inputs:
-        target = resolve_citation_target(
-            item.target_id, store=store, corpus_resolver=corpus_resolver, consent=consent, mirrored_files=mirrored_files,
-        )
-        entry = build(target=target, source_quote=item.source_quote, target_quote=item.target_quote)
+        try:
+            target = resolve_citation_target(
+                item.target_id, store=store, corpus_resolver=corpus_resolver, consent=consent,
+                mirrored_files=mirrored_files,
+            )
+            entry = build(target=target, source_quote=item.source_quote, target_quote=item.target_quote)
+        except CitationError as exc:
+            # A citation's own argument, such as its target_quote, is named where the request wrote it.
+            if exc.field is not None and item.entry is not None:
+                exc.field = f'{item.entry}.{exc.field}'
+            raise
         if entry['edge_id'] in seen:
             continue
         seen.add(entry['edge_id'])

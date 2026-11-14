@@ -284,7 +284,8 @@ class PendingToolResult:
                                 code=self.packet.get('code'), retryable=self.packet.get('retryable', False),
                                 error='The request was refused. Its details are no longer available for publication.',
                                 action='Inspect current state before changing the request.',
-                                by=self.packet.get('by'), duration_ms=self.packet['duration_ms'])
+                                by=self.packet.get('by'), field=self.packet.get('field'),
+                                duration_ms=self.packet['duration_ms'])
             if 'retry' in self.packet:
                 fallback['retry'] = {'replayed': self.packet['retry']['replayed'], 'result_availability': 'unavailable'}
         elif self.packet.get('ok') and 'retry' in self.packet:
@@ -309,14 +310,15 @@ class PendingToolResult:
 
 def inspection_result(*, outcome: str, duration_ms: float, ok: bool = True,
                       code: str | None = None, error: str | None = None, action: str | None = None,
-                      by: str | None = None, inspection: dict | None = None, notices=(), retryable: bool = False):
+                      by: str | None = None, field: str | None = None, inspection: dict | None = None, notices=(),
+                      retryable: bool = False):
     """One inspection package.
 
     A served record object carries its own ``id``; the envelope does not
     repeat it, and a failure never echoes what was asked.
     """
     packet = envelope('inspect', outcome=outcome, ok=ok, code=code, error=error,
-                      retryable=retryable, action=action, by=by, duration_ms=duration_ms)
+                      retryable=retryable, action=action, by=by, field=field, duration_ms=duration_ms)
     if notices:
         packet['notices'] = list(notices)
     if ok:

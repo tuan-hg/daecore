@@ -252,6 +252,7 @@ Successful outcomes are specific to each tool. A failed Daecore tool result has 
 `refused` when the request must change, or `error` when Daecore failed. Its
 `error` object carries `code`, `message`, `retryable`, `action` and `action_by`:
 `action` is the next step, and `action_by` names the agent or operator who takes it.
+An `invalid_request` also names the argument at fault in `field`.
 Follow those fields and any `notices`; an error does not establish an empty
 population or prove that an uncertain write did nothing. Connection and protocol
 errors can arrive without this object; retain their diagnostic details.

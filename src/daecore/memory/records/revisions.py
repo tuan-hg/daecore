@@ -36,9 +36,10 @@ class MemoryRevisionError(ValueError):
 
     retryable = False
 
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, *, field: str | None = None):
         super().__init__(message)
         self.code = code
+        self.field = field
 
 
 def require_revision_token(value: Any, *, field: str = 'memory_revision') -> str:
@@ -47,7 +48,7 @@ def require_revision_token(value: Any, *, field: str = 'memory_revision') -> str
         raise MemoryRevisionError(
             'invalid_request',
             f'{field} must be the exact token returned with the memory you reviewed; '
-            'inspect the memory and copy that token.',
+            'inspect the memory and copy that token.', field=field,
         )
     return value
 
@@ -58,7 +59,7 @@ def require_retirement_revision(value: Any) -> str:
         raise MemoryRevisionError(
             'invalid_request',
             'retirement_revision must be the exact token returned with the retirement you reviewed; '
-            'inspect the memory before deciding to readopt it.',
+            'inspect the memory before deciding to readopt it.', field='retirement_revision',
         )
     return value
 
@@ -83,7 +84,7 @@ def require_exact_revisions(record_ids, values) -> dict[str, str]:
         raise MemoryRevisionError(
             'invalid_request',
             'Supply exactly the reviewed target tokens this operation requires, with no missing or additional IDs. '
-            'Inspect those memories before deciding again.',
+            'Inspect those memories before deciding again.', field='targets',
         )
     return {record_id: require_revision_token(token) for record_id, token in values.items()}
 

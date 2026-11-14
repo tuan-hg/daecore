@@ -56,7 +56,12 @@ PROVENANCE_KEYS = frozenset({
 
 
 class RetrievalContractError(ValueError):
-    """The caller supplied or received a retrieval shape this runtime rejects."""
+    """The caller supplied or received a retrieval shape this runtime rejects. ``field`` names the request
+    argument at fault when a caller supplied it."""
+
+    def __init__(self, message: str, *, field: str | None = None) -> None:
+        super().__init__(message)
+        self.field = field
 
 
 def closed_keys(value: dict[str, Any], allowed: frozenset[str], *, field: str) -> None:
@@ -64,7 +69,7 @@ def closed_keys(value: dict[str, Any], allowed: frozenset[str], *, field: str) -
     unknown = set(value).difference(allowed)
     if unknown:
         raise RetrievalContractError(
-            f"unknown {field} field(s): " + ', '.join(sorted(map(str, unknown)))
+            f"unknown {field} field(s): " + ', '.join(sorted(map(str, unknown))), field=field,
         )
 
 
@@ -73,27 +78,27 @@ def exact_keys(value: dict[str, Any], expected: frozenset[str], *, field: str) -
     missing = expected.difference(value)
     if missing:
         raise RetrievalContractError(
-            f"missing {field} field(s): " + ', '.join(sorted(missing))
+            f"missing {field} field(s): " + ', '.join(sorted(missing)), field=field,
         )
 
 
 def integer(value: object, *, field: str, minimum: int = 0) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
-        raise RetrievalContractError(f'{field} must be an integer >= {minimum}')
+        raise RetrievalContractError(f'{field} must be an integer >= {minimum}', field=field)
     return value
 
 
 def require_object(value: object, *, field: str) -> None:
     if not isinstance(value, dict):
-        raise RetrievalContractError(f'{field} must be an object')
+        raise RetrievalContractError(f'{field} must be an object', field=field)
 
 
 def nullable_object(value: object, *, field: str) -> None:
     if value is not None and not isinstance(value, dict):
-        raise RetrievalContractError(f'{field} must be an object or null')
+        raise RetrievalContractError(f'{field} must be an object or null', field=field)
 
 
 def nullable_string(value: object, *, field: str) -> None:
     """Check a wire string without applying request-text normalization."""
     if value is not None and not isinstance(value, str):
-        raise RetrievalContractError(f'{field} must be a string or null')
+        raise RetrievalContractError(f'{field} must be a string or null', field=field)

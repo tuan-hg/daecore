@@ -75,9 +75,10 @@ class CorrectionRefused(Exception):
     A refusal over a retired target carries ``retirement``: how it was retired and what replaced it.
     """
 
-    def __init__(self, code: str, message: str, *, refused: bool = True, retirement: dict | None = None):
+    def __init__(self, code: str, message: str, *, refused: bool = True, retirement: dict | None = None,
+                 field: str | None = None):
         super().__init__(message)
-        self.code, self.refused, self.retirement = code, refused, retirement
+        self.code, self.refused, self.retirement, self.field = code, refused, retirement, field
 
 
 @dataclass(frozen=True)
@@ -100,30 +101,33 @@ def require_reason(reason, *, merge: bool) -> None:
     """Every correction says why; a caller may check this before reading anything else."""
     if not reason or not isinstance(reason, str):
         raise CorrectionRefused('invalid_request', 'correction_reason must be a non-empty string explaining the '
-                                + ('merge.' if merge else 'correction.'))
+                                + ('merge.' if merge else 'correction.'), field='correction_reason')
 
 
 def require_citable(citations, new_content, *, merge: bool) -> None:
     """Citations need a replacement body; a caller may check this before opening the store."""
     if not merge and citations and not (isinstance(new_content, str) and new_content.strip()):
         raise CorrectionRefused('invalid_request',
-                                'citations need new_content; a retire has no replacement body to cite from.')
+                                'citations need new_content; a retire has no replacement body to cite from.',
+                                field='citations')
 
 
 def require_shape(operation, target_count: int, new_content) -> None:
     """Each operation's own rules, so no caller can turn one into another."""
     if operation not in ('replace', 'retire', 'merge'):
-        raise CorrectionRefused('invalid_request', f'operation must be replace, retire or merge, not {operation!r}.')
+        raise CorrectionRefused('invalid_request', f'operation must be replace, retire or merge, not {operation!r}.',
+                                field='operation')
     if operation == 'retire':
         if new_content is not None:
             raise CorrectionRefused('invalid_request',
-                                    'retire takes no new_content; replace the memory to give it new text.')
+                                    'retire takes no new_content; replace the memory to give it new text.',
+                                    field='new_content')
     elif not (isinstance(new_content, str) and new_content.strip()):
-        raise CorrectionRefused('invalid_request', f'{operation} needs new_content.')
+        raise CorrectionRefused('invalid_request', f'{operation} needs new_content.', field='new_content')
     if operation == 'merge' and target_count < 2:
-        raise CorrectionRefused('invalid_request', 'merge takes two or more targets.')
+        raise CorrectionRefused('invalid_request', 'merge takes two or more targets.', field='targets')
     if operation != 'merge' and target_count != 1:
-        raise CorrectionRefused('invalid_request', f'{operation} takes exactly one target.')
+        raise CorrectionRefused('invalid_request', f'{operation} takes exactly one target.', field='targets')
 
 
 def replacement_content(new_content: str) -> str:
@@ -174,7 +178,7 @@ def check_correction(
         correction_reason=reason,
     )
     if isinstance(prepared, MemoryActionRefusal):
-        raise CorrectionRefused(prepared.code, prepared.message, retirement=prepared.retirement)
+        raise CorrectionRefused(prepared.code, prepared.message, retirement=prepared.retirement, field=prepared.field)
     target_ids = tuple(prepared.target_memory_ids)
     assert prepared.correction_reason is not None
 
@@ -195,7 +199,7 @@ def check_correction(
         try:
             content = replacement_content(prepared.content)
         except ValueError as exc:
-            raise CorrectionRefused('invalid_request', str(exc)) from exc
+            raise CorrectionRefused('invalid_request', str(exc), field='new_content') from exc
         if memory_id(content) in set(target_ids):
             raise CorrectionRefused('identical_content', (
                 'new_content is identical to one of the merge targets. Change it so the consolidated memory is '
@@ -219,15 +223,17 @@ def _reviewed_targets(store, target_ids, values, *, replacement_id=None, replace
     if not isinstance(values, Mapping):
         return require_exact_revisions(target_ids, values)  # raises the public refusal
     normalized = {}
-    for reference, token in values.items():
+    for index, (reference, token) in enumerate(values.items()):
         try:
             record_id = resolve_record_reference(store, reference, expected={EvidenceKind.MEMORY, EvidenceKind.IMPORTED},
                                                  operation='reviewed memory change')
         except (EvidenceIdentityError, TypeError) as exc:
-            raise MemoryRevisionError('invalid_request', 'A reviewed-state token names an invalid target.') from exc
+            raise MemoryRevisionError('invalid_request', 'A reviewed-state token names an invalid target.',
+                                      field=f'targets[{index}].id') from exc
         if record_id in normalized:
-            raise MemoryRevisionError('invalid_request', 'Provide each reviewed target exactly once.')
-        normalized[record_id] = token
+            raise MemoryRevisionError('invalid_request', 'Provide each reviewed target exactly once.',
+                                      field=f'targets[{index}].id')
+        normalized[record_id] = require_revision_token(token, field=f'targets[{index}].memory_revision')
     expected = require_exact_revisions(target_ids, normalized)
     absent = ()
     if replacement_id is not None:
@@ -244,7 +250,8 @@ def _reviewed_targets(store, target_ids, values, *, replacement_id=None, replace
                     'copy its memory_revision into replacement_revision before choosing to reuse it.',
                 ) from exc
     elif replacement_revision is not None:
-        raise MemoryRevisionError('invalid_request', 'A retirement has no replacement to review.')
+        raise MemoryRevisionError('invalid_request', 'A retirement has no replacement to review.',
+                                  field='replacement_revision')
     invocation = current_invocation(store.database)
     if invocation is None:
         raise RuntimeError('reviewed tool targets require the mutation transaction owner')

@@ -43,6 +43,7 @@ def _read_context(workspaces, ctx):
 
     from daecore.memory.consent import consent_state
     from daecore.server.reads.pagination import PageError
+    from daecore.server.refusals import InvalidField
     from daecore.server.scoping import WorkspaceRegistryUnavailable, require_registry
 
     cwd = extract_request_cwd(ctx)
@@ -50,8 +51,8 @@ def _read_context(workspaces, ctx):
         selection = resolve_workspace_selection(workspaces, cwd=cwd)
     except WorkspaceRegistryUnavailable as exc:
         raise PageError(exc.code, str(exc)) from exc
-    except ValueError as exc:
-        raise PageError('invalid_request', str(exc)) from exc
+    except InvalidField as exc:
+        raise PageError(exc.code, str(exc), field=exc.field) from exc
 
     def read_registry():
         try:
@@ -223,9 +224,10 @@ def browse(
     # One calendar resolves this request's dates and shows its times.
     calendar = process_calendar()
 
-    def failed(code: str, message: str):
+    def failed(code: str, message: str, field: str | None = None):
         return PendingToolResult(browse_packet(None, duration_ms=(time.perf_counter() - started) * 1000,
-                                              code=code, error=message, retryable=code in _RETRYABLE_CODES))
+                                              code=code, error=message, retryable=code in _RETRYABLE_CODES,
+                                              field=field))
 
     try:
         selection, policy_snapshot, resolve_workspace = _read_context(workspaces, ctx)
@@ -236,7 +238,7 @@ def browse(
             selection=selection, policy_snapshot=policy_snapshot, cursor=cursor,
         )
     except (PageError, FilterError, NameFileError) as exc:
-        return failed(exc.code, str(exc))
+        return failed(exc.code, str(exc), getattr(exc, 'field', None))
     except ReadBudgetExceeded:
         return failed('read_incomplete', 'the read deadline was reached before a page could start; retry')
     except (SchemaMismatchError, EmbedderMismatchError):
@@ -339,9 +341,10 @@ def fetch_stats(
 
     started = time.perf_counter()
 
-    def failed(code: str, message: str):
+    def failed(code: str, message: str, field: str | None = None):
         return PendingToolResult(stats_packet(None, duration_ms=(time.perf_counter() - started) * 1000,
-                                             code=code, error=message, retryable=code in _RETRYABLE_CODES))
+                                             code=code, error=message, retryable=code in _RETRYABLE_CODES,
+                                             field=field))
 
     try:
         selection, policy_snapshot, resolve_workspace = _read_context(workspaces, ctx)
@@ -356,7 +359,7 @@ def fetch_stats(
             selection=selection, policy_snapshot=policy_snapshot, cursor=cursor,
         )
     except (PageError, FilterError, NameFileError) as exc:
-        return failed(exc.code, str(exc))
+        return failed(exc.code, str(exc), getattr(exc, 'field', None))
     except ReadBudgetExceeded:
         return failed('read_incomplete', 'the read deadline was reached before counting could start; retry')
     except (SchemaMismatchError, EmbedderMismatchError):

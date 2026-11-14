@@ -43,15 +43,15 @@ _WHOLE_COVERAGE_NOTICES = frozenset({'corpus_workspace_unresolved', 'recall_limi
                                      'link_support_unavailable', 'later_records_excluded'})
 
 
-def _recall_error(code: str, message: str, *, started: float, retryable: bool = False):
+def _recall_error(code: str, message: str, *, started: float, retryable: bool = False, field: str | None = None):
     """A typed error package with ``isError`` set."""
     elapsed = (time.perf_counter() - started) * 1000
-    return PendingToolResult(recall_error_packet(code, message, retryable=retryable, duration_ms=elapsed))
+    return PendingToolResult(recall_error_packet(code, message, retryable=retryable, field=field, duration_ms=elapsed))
 
 
-def _invalid_request(message: str, *, started: float):
+def _invalid_request(message: str, *, field: str, started: float):
     """Local validation uses the same error package as execution failures."""
-    return _recall_error('invalid_request', message, started=started)
+    return _recall_error('invalid_request', message, field=field, started=started)
 
 
 def _date_notices(recorded_to: str | None, calendar) -> list[dict]:
@@ -215,14 +215,14 @@ def recall(
     try:
         query = validate_query(query)
     except ValueError as e:
-        return _invalid_request(str(e), started=t0)
+        return _invalid_request(str(e), field='query', started=t0)
     if focus is not None and not isinstance(focus, str):
-        return _invalid_request('focus must be a string or null', started=t0)
+        return _invalid_request('focus must be a string or null', field='focus', started=t0)
     # Omitted, null, empty and whitespace-only focus all mean the default;
     # any other text must name a known focus exactly.
     resolved_focus = (focus or '').strip().lower() or DEFAULT_FOCUS
     if resolved_focus not in FOCUS_VALUES:
-        return _invalid_request(f"focus must be one of {', '.join(sorted(FOCUS_VALUES))}", started=t0)
+        return _invalid_request(f"focus must be one of {', '.join(sorted(FOCUS_VALUES))}", field='focus', started=t0)
     # Compare the RESOLVED focus, not the raw argument. The routing report's
     # headline `focus_share` is built from this flag alone, and comparing raw
     # text gets it wrong in both directions: `"General"` and `" general "`
@@ -232,7 +232,7 @@ def recall(
     agent_runtime, agent_session = extract_agent_attribution(ctx)
     request_cwd = extract_request_cwd(ctx)
 
-    from daecore.retrieval.contracts import RetrievalRequest
+    from daecore.retrieval.contracts import RetrievalContractError, RetrievalRequest
     from daecore.server.reads.execution import execute_search
     from daecore.time_utils import calendar as process_calendar
 
@@ -240,14 +240,14 @@ def recall(
         request = RetrievalRequest.search(query, workspaces=workspaces, focus=resolved_focus,
                                           id_prefix=id_prefix, cwd=request_cwd,
                                           recorded_from=recorded_from, recorded_to=recorded_to)
-    except ValueError as e:
-        return _invalid_request(str(e), started=t0)
+    except RetrievalContractError as e:
+        return _invalid_request(str(e), field=e.field, started=t0)
     # One calendar selects this request's dates and shows its times.
     calendar = process_calendar()
     execution = execute_search(request, selection_calendar=calendar, display_calendar=calendar)
     if not execution.response.ok:
         return _recall_error(str(execution.response.code), str(execution.response.error), started=t0,
-                             retryable=bool(execution.response.retryable))
+                             retryable=bool(execution.response.retryable), field=execution.failure_field)
     query = execution.query or query
     bundle = execution.bundle
     if bundle is None:
@@ -413,9 +413,10 @@ def recent_context(
     # One calendar shows this request's times.
     calendar = process_calendar()
 
-    def failed(code: str, message: str):
+    def failed(code: str, message: str, field: str | None = None):
         return PendingToolResult(activity_packet(None, duration_ms=(time.perf_counter() - started) * 1000,
-                                           code=code, error=message, retryable=code in _RETRYABLE_CODES))
+                                           code=code, error=message, retryable=code in _RETRYABLE_CODES,
+                                           field=field))
 
     try:
         cwd = extract_request_cwd(ctx)
@@ -447,7 +448,7 @@ def recent_context(
             open_names_index=optional_support_index,
         )
     except PageError as exc:
-        return failed(exc.code, str(exc))
+        return failed(exc.code, str(exc), exc.field)
     except ActivityChanged as exc:
         return failed('activity_changed', str(exc))
     except ReadPoolRetired as exc:

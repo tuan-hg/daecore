@@ -34,6 +34,7 @@ def failed_from(factory, exc, **fields):
     from daecore.time_utils import calendar as process_calendar
 
     retryable = bool(getattr(exc, 'retryable', False))
+    fields.setdefault('field', getattr(exc, 'field', None))
     if exc.code == 'target_retired' and getattr(exc, 'memory_id', None) and fields.get('retirement') is None:
         fields['retirement'] = retirement_of(exc.memory_id)
     if exc.code == 'memory_changed' and isinstance(exc, CorrectionTargetChangedError):
@@ -47,7 +48,7 @@ def failed_from(factory, exc, **fields):
 
 def preflight_refusal(factory, refusal, **fields):
     return finish(factory, outcome='refused', code=refusal.code, error=refusal.message,
-                  retirement=refusal.retirement, **fields)
+                  retirement=refusal.retirement, field=refusal.field, **fields)
 
 
 def retirement_of(memory_id: str) -> dict | None:

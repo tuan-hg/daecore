@@ -51,9 +51,10 @@ REFIND_PASSAGE = 'find the passage again with recall or browse and cite the id i
 class LocatorError(ValueError):
     """Cited words cannot be placed in the document; ``code`` is stable."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, *, field: str | None = None) -> None:
         super().__init__(message)
         self.code = code
+        self.field = field
 
 
 @dataclass(frozen=True, slots=True)
@@ -430,7 +431,7 @@ def locate_records_file(
     if quote is not None:
         raise LocatorError(
             'invalid_request',
-            'a records file keeps no document text to quote; cite it without target_quote',
+            'a records file keeps no document text to quote; cite it without target_quote', field='target_quote',
         )
     return DocumentLocator(
         scope=scope, path=path, heading=None, quote=None, prefix=None, suffix=None,

@@ -216,13 +216,14 @@ def _revision_conflict(tool_name: str, exc, _calendar) -> dict:
     # Only this boundary, after invocation rollback, can describe the
     # attempt's effects. An earlier identical action may have succeeded.
     return envelope(tool_name, outcome='refused', ok=False, code=exc.code,
-                    error=f'{exc} This attempt changed no memory.', duration_ms=0.0)
+                    error=f'{exc} This attempt changed no memory.', field=getattr(exc, 'field', None),
+                    duration_ms=0.0)
 
 
 def _retry_refused(tool_name: str, exc, _calendar) -> dict:
     # A busy retry slot or a window that closed mid-call asks for the identical call again.
     return envelope(tool_name, outcome=exception_outcome(exc), ok=False, code=exc.code,
-                    error=str(exc), retryable=exc.retryable, duration_ms=0.0)
+                    error=str(exc), retryable=exc.retryable, field=getattr(exc, 'field', None), duration_ms=0.0)
 
 
 def _store_lock_failed(tool_name: str, exc, _calendar) -> dict:

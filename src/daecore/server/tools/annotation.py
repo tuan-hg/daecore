@@ -15,6 +15,7 @@ from daecore.memory.canonical.errors import MemoryStoreWriteError, MemoryWriteTi
 from daecore.server.lifecycle import get_context
 from daecore.server.mutations import mutation_author
 from daecore.server.packets import AnnotationPacket, annotation_packet
+from daecore.server.refusals import InvalidField
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.server.tools._arguments import (
     WORK_NAMING,
@@ -74,31 +75,36 @@ def _change_name_reviews(request: _NoteRequest):
                  memory_revision=request.memory_revision, still_flagged=len(result['still_flagged']))
 
 
-def _content_problem(operation, content) -> str | None:
+def _content_problem(operation, content) -> InvalidField | None:
     if operation == 'withdraw':
-        return None if content is None else "withdraw takes no content."
-    return None if content and isinstance(content, str) else "content must be a non-empty annotation."
+        return None if content is None else InvalidField('content', "withdraw takes no content.")
+    return None if content and isinstance(content, str) else InvalidField(
+        'content', "content must be a non-empty annotation.")
 
 
-def _references_problem(operation, references) -> str | None:
+def _references_problem(operation, references) -> InvalidField | None:
     if references is None:
-        return "acknowledge needs the flagged references it covers." if operation == 'acknowledge' else None
+        return InvalidField('references', "acknowledge needs the flagged references it covers.") \
+            if operation == 'acknowledge' else None
     if not (isinstance(references, list) and references
             and all(isinstance(reference, str) and reference for reference in references)):
-        return "references must list flagged code references as health or inspect shows them."
-    return "references applies only to acknowledge and withdraw." if operation in {'add', 'edit'} else None
+        return InvalidField('references', "references must list flagged code references as health or inspect shows them.")
+    return InvalidField('references', "references applies only to acknowledge and withdraw.") \
+        if operation in {'add', 'edit'} else None
 
 
-def _note_handle_problem(operation, note_id, note_revision, *, reviewing) -> str | None:
+def _note_handle_problem(operation, note_id, note_revision, *, reviewing) -> InvalidField | None:
     named = note_id is not None or note_revision is not None
+    field = 'note_id' if note_id is not None else 'note_revision'
     if reviewing and named:
-        return "an acknowledgment takes references, not a note_id or note_revision."
+        return InvalidField(field, "an acknowledgment takes references, not a note_id or note_revision.")
     if operation == 'add':
-        return "add takes no note_id or note_revision; use edit or withdraw." if named else None
-    complete = isinstance(note_id, str) and note_id.strip() and isinstance(note_revision, str) and note_revision.strip()
-    if reviewing or complete:
+        return InvalidField(field, "add takes no note_id or note_revision; use edit or withdraw.") if named else None
+    given_id = isinstance(note_id, str) and note_id.strip()
+    if reviewing or given_id and isinstance(note_revision, str) and note_revision.strip():
         return None
-    return f"{operation} needs the note's note_id and current note_revision."
+    return InvalidField('note_revision' if given_id else 'note_id',
+                        f"{operation} needs the note's note_id and current note_revision.")
 
 
 def _write_note(request: _NoteRequest):
@@ -139,12 +145,12 @@ def _write_note(request: _NoteRequest):
 
 
 def _annotation_request_problem(id, operation, content, references, note_id, note_revision, *,
-                                reviewing) -> str | None:
+                                reviewing) -> InvalidField | None:
     """What this request's shape gets wrong, before anything is read."""
     if not id or not isinstance(id, str):
-        return "id must be a non-empty string."
+        return InvalidField('id', "id must be a non-empty string.")
     if operation not in get_args(AnnotationOperation):
-        return "operation must be 'add', 'edit', 'withdraw', or 'acknowledge'."
+        return InvalidField('operation', "operation must be 'add', 'edit', 'withdraw', or 'acknowledge'.")
     return (_content_problem(operation, content) or _references_problem(operation, references)
             or _note_handle_problem(operation, note_id, note_revision, reviewing=reviewing))
 
@@ -257,7 +263,7 @@ def annotate_memory(
     problem = _annotation_request_problem(id, operation, content, references, note_id, note_revision,
                                           reviewing=reviewing)
     if problem is not None:
-        return failed(packet, 'invalid_request', problem)
+        return failed(packet, problem.code, str(problem), field=problem.field)
 
     model, refusal = admit_model(packet, model)
     if refusal is not None:

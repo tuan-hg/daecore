@@ -155,6 +155,17 @@ _STEPS: dict[str, NextStep] = {
 }
 
 
+class InvalidField(ValueError):
+    """A request argument that cannot be used as given. ``field`` names it as the refusal does, such as
+    ``targets[1].id`` or ``query.order``."""
+
+    code = 'invalid_request'
+
+    def __init__(self, field: str, message: str) -> None:
+        super().__init__(message)
+        self.field = field
+
+
 def next_step(code: str) -> NextStep:
     """The default next step for ``code``; a code without one is a failure no caller could act on."""
     try:
@@ -168,4 +179,4 @@ def failure_codes() -> frozenset[str]:
     return frozenset(_STEPS)
 
 
-__all__ = ['DOCTOR', 'Actor', 'NextStep', 'failure_codes', 'next_step']
+__all__ = ['DOCTOR', 'Actor', 'InvalidField', 'NextStep', 'failure_codes', 'next_step']

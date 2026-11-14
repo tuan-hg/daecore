@@ -93,16 +93,18 @@ class WalkRequest:
     workspaces: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        from daecore.server.refusals import InvalidField
+
         if not isinstance(self.root, str) or not self.root.strip():
-            raise ValueError('a walk starts from one id or workspace path')
+            raise InvalidField('root', 'a walk starts from one id or workspace path')
         if self.direction not in LINK_DIRECTIONS:
-            raise ValueError('direction must be out, in or both')
+            raise InvalidField('direction', 'direction must be out, in or both')
         if type(self.max_depth) is not int or not 1 <= self.max_depth <= DEPTH_MAX:
-            raise ValueError(f'max_depth must be 1 to {DEPTH_MAX}')
+            raise InvalidField('max_depth', f'max_depth must be 1 to {DEPTH_MAX}')
         if any(kind not in LINK_KINDS for kind in self.kinds):
-            raise ValueError('kinds must contain only ' + ', '.join(LINK_KINDS))
+            raise InvalidField('kinds', 'kinds must contain only ' + ', '.join(LINK_KINDS))
         if any(option != 'excerpts' for option in self.include):
-            raise ValueError('include accepts excerpts')
+            raise InvalidField('include', 'include accepts excerpts')
         object.__setattr__(self, 'kinds', tuple(kind for kind in LINK_KINDS if kind in self.kinds))
         object.__setattr__(self, 'include', ('excerpts',) if self.include else ())
 
@@ -229,9 +231,10 @@ class WalkRootError(ValueError):
 class WalkRestart(RuntimeError):
     """The walk cannot continue from this cursor and must start again."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, *, field: str | None = None) -> None:
         super().__init__(message)
         self.code = code
+        self.field = field
 
 
 class SnapshotRetired(RuntimeError):
@@ -491,7 +494,7 @@ def _resume(request: WalkRequest, cursor: str | None, *, cache, epoch: str, gene
     try:
         payload = decode_cursor(cursor, kind=CURSOR_KIND, frozen_time=True)
     except PageError as exc:
-        raise WalkRestart(exc.code, str(exc)) from exc
+        raise WalkRestart(exc.code, str(exc), field=exc.field) from exc
     if payload['request'] != request.digest:
         raise WalkRestart('invalid_cursor', 'the cursor belongs to a different walk; restart without it')
     walk_id, page = payload['after']

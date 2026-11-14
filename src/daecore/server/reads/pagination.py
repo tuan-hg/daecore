@@ -15,9 +15,12 @@ _KEY = secrets.token_bytes(32)
 
 
 class PageError(ValueError):
-    def __init__(self, code: str, message: str):
+    """A read cannot answer as asked; ``field`` names the request argument an invalid_request is about."""
+
+    def __init__(self, code: str, message: str, *, field: str | None = None):
         super().__init__(message)
         self.code = code
+        self.field = field
 
 
 def digest(value) -> str:

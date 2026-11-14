@@ -50,6 +50,8 @@ class MemoryActionRefusal:
     code: str
     message: str
     retirement: dict | None = None
+    # The request argument an invalid_request is about.
+    field: str | None = None
 
     def as_text(self) -> str:
         return f"REFUSED [{self.code}]: {self.message}"
@@ -74,8 +76,10 @@ def _refuse(
     action: MemoryActionIntent | None,
     code: str,
     message: str,
+    *,
+    field: str | None = None,
 ) -> MemoryActionRefusal:
-    return MemoryActionRefusal(action=action, code=code, message=message)
+    return MemoryActionRefusal(action=action, code=code, message=message, field=field)
 
 
 def _retired(action: MemoryActionIntent, store: Any, target: MemoryRecord) -> MemoryActionRefusal:
@@ -140,6 +144,7 @@ def _target_records(
             action,
             "invalid_request",
             "target memory ids must be a non-empty list of strings.",
+            field="id" if action is MemoryActionIntent.ANNOTATE else "targets",
         )
     # The namespace admits exactly the kinds the record-level rights matrix
     # can ever grant for this action: annotation is legitimate on an imported
@@ -172,6 +177,7 @@ def _target_records(
                 "invalid_request",
                 f"targets[{index}].id names the same memory as "
                 f"targets[{resolved_ids.index(canonical)}].id; name each memory once.",
+                field=f"targets[{index}].id",
             )
         resolved_ids.append(canonical)
     distinct = tuple(sorted(resolved_ids))
@@ -180,6 +186,7 @@ def _target_records(
             action,
             "invalid_request",
             f"{action.value} requires at least {minimum} distinct target(s).",
+            field="targets",
         )
     records: list[MemoryRecord] = []
     for target_id in distinct:
@@ -216,7 +223,7 @@ def _normalized_reason(
     try:
         return normalize_correction_reason(correction_reason), None
     except ValueError as exc:
-        return None, _refuse(action, "invalid_request", str(exc))
+        return None, _refuse(action, "invalid_request", str(exc), field="correction_reason")
 
 
 def prepare_memory_action(
@@ -240,7 +247,7 @@ def prepare_memory_action(
         try:
             normalized_content = validate_memory_content(content)
         except (TypeError, ValueError) as exc:
-            return _refuse(intent, "invalid_request", str(exc))
+            return _refuse(intent, "invalid_request", str(exc), field="content")
         producer_id = author.producer_id if author is not None else None
         workspace_id = author.workspace_id if author is not None else None
         if not isinstance(producer_id, str) or not producer_id.strip():
@@ -259,7 +266,7 @@ def prepare_memory_action(
 
     if intent is MemoryActionIntent.REVERT:
         if not isinstance(correction_id, str) or not correction_id.strip():
-            return _refuse(intent, "invalid_request", "correction_id must be a non-empty string.")
+            return _refuse(intent, "invalid_request", "correction_id must be a non-empty string.", field="correction_id")
         try:
             normalized_correction_id = resolve_correction_reference(
                 store, correction_id.strip(), operation='correction reversion',
@@ -321,12 +328,13 @@ def prepare_memory_action(
         normalized_content = None
         if content is not None:
             if not isinstance(content, str) or not content.strip():
-                return _refuse(intent, "invalid_request", "annotation content must be a non-empty string.")
+                return _refuse(intent, "invalid_request", "annotation content must be a non-empty string.",
+                               field="content")
             normalized_content = content.strip()
             if len(normalized_content) > ANNOTATION_CONTENT_MAX:
                 return _refuse(intent, "invalid_request",
                                f"the note is {len(normalized_content)} characters; a note holds at most "
-                               f"{ANNOTATION_CONTENT_MAX}.")
+                               f"{ANNOTATION_CONTENT_MAX}.", field="content")
         return PreparedMemoryAction(
             action=intent,
             content=normalized_content,
@@ -350,12 +358,14 @@ def prepare_memory_action(
     normalized_content: str | None = None
     if content is not None:
         if not isinstance(content, str) or not content.strip():
-            return _refuse(intent, "invalid_request", f"{intent.value} replacement content must be non-empty when provided.")
+            return _refuse(intent, "invalid_request",
+                           f"{intent.value} replacement content must be non-empty when provided.", field="new_content")
         # New text is kept exactly as given, as remember keeps it.
         normalized_content = content
     if intent is MemoryActionIntent.MERGE:
         if normalized_content is None:
-            return _refuse(intent, "invalid_request", "merge replacement content must be a non-empty string.")
+            return _refuse(intent, "invalid_request", "merge replacement content must be a non-empty string.",
+                           field="new_content")
 
     return PreparedMemoryAction(
         action=intent,

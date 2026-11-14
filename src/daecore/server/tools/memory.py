@@ -23,6 +23,7 @@ from daecore.server.packets import (
     memory_neighbors,
     remember_packet,
 )
+from daecore.server.refusals import InvalidField
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.server.tools._arguments import (
     WORK_NAMING,
@@ -42,6 +43,22 @@ from daecore.server.tools._mutation_replies import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _readoption(readopt):
+    """The retained retirement a remember call adopts again, or the readopt field it gets wrong."""
+    from daecore.memory.records.remember import ReadoptionIntent
+
+    if not isinstance(readopt, dict) or set(readopt) != {'retirement_revision', 'correction_reason'}:
+        raise InvalidField('readopt', 'readopt requires exactly retirement_revision and correction_reason')
+    try:
+        return ReadoptionIntent(**readopt)
+    except MemoryRevisionError as exc:
+        # The token is checked first, then the reason.
+        raise InvalidField('readopt.retirement_revision', str(exc)) from exc
+    except (TypeError, ValueError) as exc:
+        raise InvalidField('readopt.correction_reason', str(exc)) from exc
+
 
 @mcp_tool_guard('remember')
 def remember(
@@ -130,7 +147,7 @@ def remember(
         prepare_memory_action,
     )
     from daecore.memory.records.citations import CitationError, normalize_citation_inputs
-    from daecore.memory.records.remember import ReadoptionIntent, RememberWriteResult
+    from daecore.memory.records.remember import RememberWriteResult
     from daecore.memory.store import MemoryStoreWriteError
     from daecore.time_utils import calendar as process_calendar
 
@@ -141,7 +158,7 @@ def remember(
     try:
         requested_citations = normalize_citation_inputs(None if citations is None else list(citations))
     except CitationError as exc:
-        return failed(remember_packet, exc.code, str(exc))
+        return failed(remember_packet, exc.code, str(exc), field=exc.field)
     # Write provenance comes from the SAME per-request working directory the
     # transport stamps for recall. The daemon is a singleton serving concurrent
     # sessions from different checkouts; anything resolved outside this request
@@ -157,11 +174,10 @@ def remember(
     assert prepared.content is not None
 
     try:
-        intent = None
-        if readopt is not None:
-            if not isinstance(readopt, dict) or set(readopt) != {'retirement_revision', 'correction_reason'}:
-                raise ValueError('readopt requires exactly retirement_revision and correction_reason')
-            intent = ReadoptionIntent(**readopt)
+        intent = None if readopt is None else _readoption(readopt)
+    except InvalidField as exc:
+        return failed(remember_packet, exc.code, str(exc), field=exc.field)
+    try:
         outcome = store.remember(
             prepared.content,
             author=prepared.author,
@@ -172,15 +188,13 @@ def remember(
     except (CitationError, MemoryRetiredError, MemoryWriteTimeError) as exc:
         return failed_from(remember_packet, exc, retirement=getattr(exc, 'retirement', None))
     except MemoryRevisionError as exc:
-        return failed(remember_packet, exc.code, str(exc))
+        return failed(remember_packet, exc.code, str(exc), field=exc.field)
     except CorrectionError as exc:
         return failed(remember_packet, getattr(exc, 'code', 'readoption_ineligible'), str(exc))
     except MEMORY_STORE_ACQUISITION_ERRORS:
         raise
     except (MemoryStoreWriteError, OSError) as e:
         return failed(remember_packet, 'write_not_persisted', f'memory write was not persisted: {e}', refused=False)
-    except (TypeError, ValueError) as e:
-        return failed(remember_packet, 'invalid_request', str(e))
     # A writer that breaks its own contract is Daecore's failure, never the request's.
     if not isinstance(outcome, RememberWriteResult):
         raise TypeError("the memory writer did not return a typed result")
@@ -322,7 +336,7 @@ def update_citations(
     from daecore.memory.reference import resolve_record_reference
     from daecore.memory.store import MemoryStoreWriteError
     if not isinstance(id, str) or not id.strip():
-        return failed(citations_packet, 'invalid_request', 'id must be a non-empty memory id.')
+        return failed(citations_packet, 'invalid_request', 'id must be a non-empty memory id.', field='id')
     try:
         parsed = require_kind(id.strip(), EvidenceKind.MEMORY, operation='update_citations')
         memory_id = parsed.text if parsed.is_canonical else resolve_record_reference(
@@ -331,14 +345,15 @@ def update_citations(
     except EvidenceIdentityError as exc:
         return failed(citations_packet, exc.code, f'id: {exc}')
     if not isinstance(citations_revision, str) or not citations_revision.strip():
-        return failed(citations_packet, 'invalid_request', 'citations_revision must be the current token.')
+        return failed(citations_packet, 'invalid_request', 'citations_revision must be the current token.',
+                      field='citations_revision')
     declared, refusal = admit_model(citations_packet, model)
     if refusal is not None:
         return refusal
     try:
         additions = normalize_citation_inputs(add, field='add')
     except CitationError as exc:
-        return failed(citations_packet, exc.code, str(exc))
+        return failed(citations_packet, exc.code, str(exc), field=exc.field)
     removals: list[str] = []
     for index, edge in enumerate(remove or []):
         try:
@@ -361,7 +376,7 @@ def update_citations(
             [{key: value for key, value in change.items() if key != 'edge_id'} for change in edit or []], field='edit',
         )
     except CitationError as exc:
-        return failed(citations_packet, exc.code, str(exc))
+        return failed(citations_packet, exc.code, str(exc), field=exc.field)
     if len(additions) + len(removals) + len(changes) > CITATION_DELTA_MAX:
         return failed(citations_packet, 'citation_limit',
                       f'at most {CITATION_DELTA_MAX} additions, removals and edits per request.')

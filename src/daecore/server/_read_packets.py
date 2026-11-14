@@ -51,7 +51,7 @@ def _name_metadata(packet, source):
 
 
 def _browse_reply(page: dict | None, *, duration_ms: float, code: str | None = None, error: str | None = None,
-                  retryable: bool = False) -> BrowsePacket:
+                  retryable: bool = False, field: str | None = None) -> BrowsePacket:
     page = dict(page or {})
     items = list(page.get('items') or ())
     if code is not None:
@@ -62,7 +62,7 @@ def _browse_reply(page: dict | None, *, duration_ms: float, code: str | None = N
         outcome = 'degraded' if page.get('degradations') else 'served' if items or page.get('cursor') else 'empty'
     packet: BrowsePacket = {
         **envelope('browse', outcome=outcome, ok=code is None, code=code, error=error, retryable=retryable,
-                   duration_ms=duration_ms),
+                   field=field, duration_ms=duration_ms),
         'items': items, 'count': len(items), 'cursor': page.get('cursor'), 'order': page.get('order'),
     }
     if page.get('full_text') is not None:
@@ -89,9 +89,10 @@ def _within_browse_bound(packet: BrowsePacket, view: ReplyView | None) -> Browse
 
 
 def browse_packet(page: dict | None, *, duration_ms: float, code: str | None = None,
-                  error: str | None = None, retryable: bool = False, view: ReplyView | None = None) -> BrowsePacket:
+                  error: str | None = None, retryable: bool = False, field: str | None = None,
+                  view: ReplyView | None = None) -> BrowsePacket:
     return _within_browse_bound(
-        _browse_reply(page, duration_ms=duration_ms, code=code, error=error, retryable=retryable), view)
+        _browse_reply(page, duration_ms=duration_ms, code=code, error=error, retryable=retryable, field=field), view)
 
 
 def fitted_browse_packet(project: Callable[[int], dict], matches: int, *, duration_ms: float,
@@ -125,7 +126,8 @@ def _shorten_full_text(packet: BrowsePacket, view: ReplyView) -> None:
 
 
 def stats_packet(result: dict | None, *, duration_ms: float, code: str | None = None,
-                 error: str | None = None, retryable: bool = False, view: ReplyView | None = None) -> StatsPacket:
+                 error: str | None = None, retryable: bool = False, field: str | None = None,
+                 view: ReplyView | None = None) -> StatsPacket:
     result = dict(result or {})
     if code is not None:
         outcome = failure_outcome(code)
@@ -134,7 +136,7 @@ def stats_packet(result: dict | None, *, duration_ms: float, code: str | None = 
     else:
         outcome = 'served'
     packet: StatsPacket = envelope('fetch_stats', outcome=outcome, ok=code is None, code=code, error=error,
-                                   retryable=retryable, duration_ms=duration_ms)
+                                   retryable=retryable, field=field, duration_ms=duration_ms)
     for key in ('unit', 'snapshot', 'complete', 'reason', 'totals', 'measure', 'cursor', 'attribution',
                 'classification', 'citations', 'labels', 'links', 'groups'):
         if key in result:
@@ -195,7 +197,8 @@ def stats_packet(result: dict | None, *, duration_ms: float, code: str | None = 
 
 
 def explore_packet(page: dict | None, *, duration_ms: float, code: str | None = None, error: str | None = None,
-                   retryable: bool = False, action: str | None = None, by: str | None = None, notices=(),
+                   retryable: bool = False, action: str | None = None, by: str | None = None,
+                   field: str | None = None, notices=(),
                    first_page: bool = False, view: ReplyView | None = None, enforce_size: bool = True) -> ExplorePacket:
     """One walk page, or the refusal that replaced it.
 
@@ -204,7 +207,7 @@ def explore_packet(page: dict | None, *, duration_ms: float, code: str | None = 
     """
     if page is None:
         return envelope('explore_link', outcome=failure_outcome(code), ok=False, code=code, error=error,
-                        retryable=retryable, action=action, by=by, duration_ms=duration_ms)
+                        retryable=retryable, action=action, by=by, field=field, duration_ms=duration_ms)
     packet = {
         **envelope('explore_link', outcome='served', duration_ms=duration_ms),
         'root': page['root'], 'items': page['items'], 'links': page['links'],
@@ -258,7 +261,8 @@ def _activity_item(row: dict, calendar: Calendar) -> dict:
 
 
 def activity_packet(page: dict | None, *, duration_ms: float, code: str | None = None, error: str | None = None,
-                    retryable: bool = False, calendar: Calendar = UTC_CALENDAR) -> ActivityPacket:
+                    retryable: bool = False, field: str | None = None,
+                    calendar: Calendar = UTC_CALENDAR) -> ActivityPacket:
     """The recent_context reply, its activity times shown by ``calendar``."""
     page = dict(page or {})
     items = [_activity_item(row, calendar) for row in page.get('items') or ()]
@@ -268,7 +272,7 @@ def activity_packet(page: dict | None, *, duration_ms: float, code: str | None =
         outcome = 'degraded' if page.get('degradations') else 'served' if items else 'empty'
     return {
         **envelope('recent_context', outcome=outcome, ok=code is None, code=code, error=error, retryable=retryable,
-                   duration_ms=duration_ms),
+                   field=field, duration_ms=duration_ms),
         'items': items, 'count': len(items),
         **({'cursor': page['cursor']} if page.get('cursor') else {}),
         **({'notices': tool_notices(page['degradations'])} if page.get('degradations') else {}),

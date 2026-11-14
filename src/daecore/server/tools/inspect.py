@@ -17,7 +17,7 @@ from daecore import read_posture
 from daecore.memory.records.revisions import MemoryRevisionError, require_observed_revision
 from daecore.server.notices import tool_notices
 from daecore.server.packets import InspectionPacket, inspection_result
-from daecore.server.refusals import DOCTOR
+from daecore.server.refusals import DOCTOR, InvalidField
 from daecore.server.rendering import ReplyView, reply_view
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.server.tools._arguments import InspectSection, Workspaces
@@ -163,7 +163,7 @@ def inspect(
 
     def refused(error: str, action: str):
         result = inspection_result(outcome='refused', ok=False, code='invalid_request', error=error,
-                                   action=action, duration_ms=(time.perf_counter() - t0) * 1000)
+                                   action=action, field='include', duration_ms=(time.perf_counter() - t0) * 1000)
         result.audit = {'records_read': 0}
         return result
 
@@ -177,6 +177,7 @@ def inspect(
         return _inspect_links(id, cursor=cursor, workspaces=workspaces, ctx=ctx, started=t0,
                               memory_revision=memory_revision)
     failure = None
+    field = None
     retryable = False
     extras = None
 
@@ -185,7 +186,7 @@ def inspect(
         request = RetrievalRequest.inspect(id, include_bodies=pager.include_bodies, cursor=pager.events_cursor)
     except PageError as exc:
         request = None
-        failure = (exc.code, str(exc))
+        failure, field = (exc.code, str(exc)), exc.field
         hits = 0
     except RetrievalContractError as exc:
         request = None
@@ -203,7 +204,7 @@ def inspect(
             extras = read_inspection_extras(payload, serving=get_context())
             hits = 1
     except MemoryRevisionError as exc:
-        failure = (exc.code, str(exc))
+        failure, field = (exc.code, str(exc)), exc.field
         hits = 0
     except InspectionUnavailable as exc:
         failure = ('inspection_unavailable', str(exc))
@@ -244,13 +245,13 @@ def inspect(
         try:
             pager.pack(result)
         except PageError as exc:
-            failure = (exc.code, str(exc))
+            failure, field = (exc.code, str(exc)), exc.field
     if failure is not None:
         code, error = failure
         # Only a store that cannot serve the read, or a read that breaks its own
         # contract, is Daecore's failure.
         result = inspection_result(outcome='error' if code in _DAECORE_FAILURES else 'refused', ok=False,
-                                   code=code, error=error, duration_ms=elapsed_ms, retryable=retryable)
+                                   code=code, error=error, field=field, duration_ms=elapsed_ms, retryable=retryable)
     result.audit = {'records_read': hits}
     return result
 
@@ -272,13 +273,15 @@ def _inspect_links(reference, *, cursor, workspaces, ctx, started, memory_revisi
     page = None
     notices = []
     retryable = False
+    field = None
     try:
         access, notices = reader_access(workspaces, cwd=request_cwd(ctx))
     except LinkReadError as exc:
-        retryable = exc.retryable
+        retryable, field = exc.retryable, exc.field
         failure = ('error', exc.code, str(exc), None)
-    except ValueError as exc:
-        failure = ('refused', 'invalid_request', str(exc), None)
+    except InvalidField as exc:
+        failure = ('refused', exc.code, str(exc), None)
+        field = exc.field
     if failure is None:
         try:
             # The same kind gate as the evidence view, so a wrong-kind id is invalid in both.
@@ -292,9 +295,9 @@ def _inspect_links(reference, *, cursor, workspaces, ctx, started, memory_revisi
                                  store=get_context().memory_store(prepare=False), access=access)
             require_observed_revision(page['of'].get('memory_revision'), memory_revision)
         except MemoryRevisionError as exc:
-            failure = ('refused', exc.code, str(exc), None)
+            failure, field = ('refused', exc.code, str(exc), None), exc.field
         except LinkReadError as exc:
-            retryable = exc.retryable
+            retryable, field = exc.retryable, exc.field
             restart = exc.code in ('invalid_cursor', 'cursor_stale')
             failure = ('refused' if restart else 'error', exc.code, str(exc), None)
         except (WalkRootError, EvidenceIdentityError) as exc:
@@ -314,7 +317,7 @@ def _inspect_links(reference, *, cursor, workspaces, ctx, started, memory_revisi
         outcome, code, error, step = failure
         return inspection_result(outcome=outcome, ok=False, code=code, error=error,
                                  action=step.action if step else None, by=step.by if step else None,
-                                 duration_ms=elapsed_ms, notices=notices, retryable=retryable)
+                                 field=field, duration_ms=elapsed_ms, notices=notices, retryable=retryable)
     result = inspection_result(outcome='served', duration_ms=elapsed_ms, notices=notices, inspection={
         'kind': 'link_inspection', 'lane': 'links', 'links': page,
     })

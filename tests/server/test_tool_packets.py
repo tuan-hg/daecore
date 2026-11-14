@@ -110,9 +110,11 @@ def _checked(fn, result, *, tool: str) -> dict:
         assert body['outcome'] in ('refused', 'error')
         assert set(body) <= {'duration_ms', 'outcome', 'error', *FAILURE_DETAIL_FIELDS}, body
         error = body['error']
-        assert set(error) <= {'code', 'message', 'retryable', 'action', 'action_by'}, error
+        assert set(error) <= {'code', 'field', 'message', 'retryable', 'action', 'action_by'}, error
         assert error['code'] and error['message'] and isinstance(error['retryable'], bool)
         assert error['action_by'] in ('agent', 'operator')
+        # A malformed request names the argument at fault, and only it does.
+        assert ('field' in error) is (error['code'] == 'invalid_request'), error
     assert body['duration_ms'] == packet['duration_ms']
     assert list(body)[:2] == ['duration_ms', 'outcome']
     assert len(result.content) == 1 and result.content[0].type == 'text'
@@ -238,7 +240,6 @@ def test_remember_packets_on_every_branch(harness, monkeypatch):
         (StoreAccessBusyError('another process owns the store'), 'error', 'memory_store_busy', True, 'agent'),
         (MemoryStoreLockTimeout('writer lock timed out'), 'error', 'memory_store_busy', True, 'agent'),
         (MemoryStoreLockError(errno.EIO, 'lock failed'), 'error', 'memory_store_lock_failed', False, 'operator'),
-        (ValueError('not text'), 'refused', 'invalid_request', False, 'agent'),
     ):
         def failing(*_args, _exc=exc, **_kwargs):
             raise _exc
@@ -247,6 +248,13 @@ def test_remember_packets_on_every_branch(harness, monkeypatch):
                           tool='remember')
         assert (failed['outcome'], failed['code'], failed['retryable'], failed['by']) == (outcome, code, retryable, by)
         assert failed['error'] and 'id' not in failed
+
+    # A fault inside the writer is Daecore's own: it is never reported as a malformed request.
+    def faulty(*_args, **_kwargs):
+        raise ValueError('not text')
+    monkeypatch.setattr(store, 'remember', faulty)
+    with pytest.raises(ValueError, match='not text'):
+        harness['remember'](model='claude-test', content='a write that cannot land', ctx=None)
 
 
 def test_citation_packets_on_every_branch(harness):

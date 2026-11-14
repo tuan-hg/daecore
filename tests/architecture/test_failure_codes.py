@@ -1,9 +1,10 @@
 """Every code a tool's failure can carry has a recorded next step, and every recorded step has a code.
 
-A failed reply is built only for a code the next-step table holds, so a code
-raised on a path no test reaches would turn that refusal into a crash. This
-census reads the source rather than waiting for such a path to run, and also
-keeps the table free of steps for codes nothing raises.
+A failed reply is built only for a code the next-step table holds, and an
+invalid_request only with the argument it is about, so a code or field missing
+on a path no test reaches would turn that refusal into a crash. This census
+reads the source rather than waiting for such a path to run, and also keeps the
+table free of steps for codes nothing raises.
 """
 from __future__ import annotations
 
@@ -71,15 +72,20 @@ def _codes(node) -> list[str]:
     return []
 
 
-def _raised_codes() -> dict[str, set[str]]:
-    raised = defaultdict(set)
+def _reaching_nodes():
+    """Every syntax node, with its place, in the source a tool reply can come from."""
     for path in _census.source_python_files():
         relative = path.relative_to(_census.SRC).as_posix()
-        if not relative.startswith(_REACHING) or relative.startswith(_OWN_CLIENTS):
-            continue
-        for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'), filename=str(path))):
-            for code in _codes(node):
-                raised[code].add(f'{relative}:{node.lineno}')
+        if relative.startswith(_REACHING) and not relative.startswith(_OWN_CLIENTS):
+            for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'), filename=str(path))):
+                yield f'{relative}:{getattr(node, "lineno", 0)}', node
+
+
+def _raised_codes() -> dict[str, set[str]]:
+    raised = defaultdict(set)
+    for place, node in _reaching_nodes():
+        for code in _codes(node):
+            raised[code].add(place)
     return raised
 
 
@@ -93,3 +99,53 @@ def test_every_code_a_tool_failure_can_carry_has_a_next_step():
 
 def test_every_recorded_step_belongs_to_a_code_the_source_raises():
     assert not failure_codes() - _raised_codes().keys()
+
+
+def test_every_invalid_request_names_the_argument_it_is_about():
+    unnamed = sorted(place for place, node in _reaching_nodes()
+                     if isinstance(node, ast.Call) and 'invalid_request' in _codes(node)
+                     and 'field' not in {keyword.arg for keyword in node.keywords})
+    assert not unnamed, f'an invalid_request built without field=: {unnamed}'
+
+
+def _assigned(node):
+    """The names an assignment binds, with tuple targets unpacked."""
+    found = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
+    for target in found:
+        yield from (target.elts if isinstance(target, ast.Tuple) else [target])
+
+
+def _field_carriers() -> set[str]:
+    """The exception classes, with their subclasses, whose instances can name the argument at fault."""
+    bases, carriers = {}, set()
+    for _place, node in _reaching_nodes():
+        if isinstance(node, ast.ClassDef):
+            bases[node.name] = {_name(base) for base in node.bases}
+            if any(isinstance(target, ast.Attribute) and target.attr == 'field' and _name(target.value) == 'self'
+                   for inner in ast.walk(node) for target in _assigned(inner)):
+                carriers.add(node.name)
+    while grown := {name for name, parents in bases.items() if name not in carriers and parents & carriers}:
+        carriers |= grown
+    return carriers
+
+
+def test_a_handler_that_passes_on_a_failure_code_passes_on_its_field():
+    # failed_from takes the exception itself and carries its field.
+    carriers, dropped = _field_carriers(), []
+    for place, node in _reaching_nodes():
+        if not isinstance(node, ast.ExceptHandler) or node.name is None or node.type is None:
+            continue
+        caught = {_name(kind) for kind in (node.type.elts if isinstance(node.type, ast.Tuple) else [node.type])}
+        if not caught & carriers:
+            continue
+        inner = [sub for statement in node.body for sub in ast.walk(statement)]
+        read = {sub.attr for sub in inner if isinstance(sub, ast.Attribute) and _name(sub.value) == node.name}
+        # A handler for several kinds may look the field up, since not every kind it catches carries one.
+        read |= {'field' for sub in inner if isinstance(sub, ast.Call) and _name(sub.func) == 'getattr'
+                 and len(sub.args) > 1 and _name(sub.args[0]) == node.name
+                 and getattr(sub.args[1], 'value', None) == 'field'}
+        passed = any(isinstance(sub, ast.Call) and _name(sub.func) == 'failed_from'
+                     and any(_name(argument) == node.name for argument in sub.args) for sub in inner)
+        if 'code' in read and 'field' not in read and not passed:
+            dropped.append(place)
+    assert not dropped, f'a handler passes on a code but drops the argument it names: {dropped}'

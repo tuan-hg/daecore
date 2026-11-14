@@ -46,10 +46,11 @@ def _recall_metadata_size(packet: dict, view: ReplyView | None) -> int:
     return serialized_size(measured, view, automatic=False)
 
 
-def recall_error_packet(code: str, error: str, *, retryable: bool = False, duration_ms: float = 0.0) -> RecallPacket:
+def recall_error_packet(code: str, error: str, *, retryable: bool = False, field: str | None = None,
+                        duration_ms: float = 0.0) -> RecallPacket:
     return {
         **envelope('recall', outcome=failure_outcome(code), ok=False, code=code, error=error, retryable=retryable,
-                   duration_ms=duration_ms),
+                   field=field, duration_ms=duration_ms),
         'returned': 0, 'items': [], 'notices': [],
     }
 
