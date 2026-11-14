@@ -66,6 +66,18 @@ class SeedLauncherStatus:
     detail: str
 
 
+def _assigned_protocol(node: ast.stmt) -> int | None:
+    """The positive integer a statement assigns to ``LAUNCHER_PROTOCOL_VERSION``, or None."""
+    if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+        return None
+    target, value = node.targets[0], node.value
+    if not (isinstance(target, ast.Name) and target.id == 'LAUNCHER_PROTOCOL_VERSION'
+            and isinstance(value, ast.Constant)):
+        return None
+    number = value.value
+    return number if isinstance(number, int) and not isinstance(number, bool) and number > 0 else None
+
+
 def entry_protocol(path: Path) -> int | None:
     """Read the launcher's integer protocol without executing seed code."""
     try:
@@ -73,18 +85,9 @@ def entry_protocol(path: Path) -> int | None:
     except (OSError, SyntaxError, UnicodeError):
         return None
     for node in tree.body:
-        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
-            continue
-        target = node.targets[0]
-        if (
-            isinstance(target, ast.Name)
-            and target.id == 'LAUNCHER_PROTOCOL_VERSION'
-            and isinstance(node.value, ast.Constant)
-            and isinstance(node.value.value, int)
-            and not isinstance(node.value.value, bool)
-            and node.value.value > 0
-        ):
-            return node.value.value
+        protocol = _assigned_protocol(node)
+        if protocol is not None:
+            return protocol
     return None
 
 
@@ -112,6 +115,17 @@ def _expected_launcher_protocol() -> int:
     return value
 
 
+def _console_script(seed: Path) -> Path:
+    """The console wrapper an installer puts in a seed environment."""
+    return seed / ('Scripts/daecore.exe' if os.name == 'nt' else 'bin/daecore')
+
+
+def _launcher_runs_its_seed(seed: Path) -> bool:
+    """Whether the seed's own console wrapper runs the seed's own Python."""
+    owner, _current, _detail = launcher_seed_venv(_console_script(seed))
+    return owner is not None and owner.resolve() == seed
+
+
 def recorded_seed_venv(environ=None) -> Path | None:
     """Resolve a seed hint against its installer, wrapper and this runtime.
 
@@ -134,9 +148,7 @@ def recorded_seed_venv(environ=None) -> Path | None:
             if seed_manager(candidate) is None:
                 continue
             if running.resolve() != candidate:
-                launcher = candidate / ('Scripts/daecore.exe' if os.name == 'nt' else 'bin/daecore')
-                owner, _current, _detail = launcher_seed_venv(launcher)
-                if owner is None or owner.resolve() != candidate:
+                if not _launcher_runs_its_seed(candidate):
                     continue
                 if runtime_target_problem(running, home() / 'runtime') is not None:
                     continue
@@ -153,7 +165,7 @@ def seed_launcher_from_path(launcher: Path) -> Path | None:
     owner, current, _detail = launcher_seed_venv(launcher)
     if owner is None or not current or seed_manager(owner) is None:
         return None
-    script = owner / ('Scripts/daecore.exe' if os.name == 'nt' else 'bin/daecore')
+    script = _console_script(owner)
     return script if file_probe.path_is_file(script) else None
 
 
@@ -165,7 +177,7 @@ def launcher_conflict_hint() -> str | None:
     command = find_executable('daecore')
     if seed is None or command is None:
         return None
-    selected = seed / ('Scripts/daecore.exe' if os.name == 'nt' else 'bin/daecore')
+    selected = _console_script(seed)
     resolved = seed_launcher_from_path(Path(command)) or Path(command)
     if resolved.resolve() == selected.resolve():
         return None
@@ -194,7 +206,7 @@ def seed_launcher_executable(launcher_executable: str | Path | None) -> Path | N
     if launcher_executable is not None:
         return Path(launcher_executable)
     if (seed := recorded_seed_venv()) is not None:
-        return seed / ('Scripts/daecore.exe' if os.name == 'nt' else 'bin/daecore')
+        return _console_script(seed)
     return None
 
 
@@ -213,22 +225,29 @@ def inspect_seed_launcher(
         )
     seed, wrapper_current, detail = launcher_seed_venv(resolved)
     if launcher_executable is None and seed is not None:
-        try:
-            matches = seed.resolve() == resolved.parent.parent.resolve()
-        except (OSError, ValueError, RuntimeError) as exc:
-            return SeedLauncherStatus(
-                resolved, None, None, None, expected, wrapper_current, False,
-                f'launcher interpreter owner is unreadable: {exc}',
-            )
-        if not matches:
-            return SeedLauncherStatus(
-                resolved, None, None, None, expected, wrapper_current, False,
-                'launcher interpreter does not belong to the recorded tool seed',
-            )
+        problem = _owner_problem(seed, resolved)
+        if problem is not None:
+            seed, detail = None, problem
     if seed is None:
         return SeedLauncherStatus(
             resolved, None, None, None, expected, wrapper_current, False, detail,
         )
+    return _seed_status(resolved, seed, wrapper_current, expected)
+
+
+def _owner_problem(seed: Path, launcher: Path) -> str | None:
+    """Why the recorded seed's launcher does not run that seed's own Python, or None when it does."""
+    try:
+        matches = seed.resolve() == launcher.parent.parent.resolve()
+    except (OSError, ValueError, RuntimeError) as exc:
+        return f'launcher interpreter owner is unreadable: {exc}'
+    if not matches:
+        return 'launcher interpreter does not belong to the recorded tool seed'
+    return None
+
+
+def _seed_status(launcher: Path, seed: Path, wrapper_current: bool, expected: int) -> SeedLauncherStatus:
+    """Whether the seed's handoff module speaks at least the launcher protocol this runtime expects."""
     entry = entry_module_path(seed, require_existing=True)
     protocol = entry_protocol(entry) if entry is not None else None
     # A newer launcher stays current across a rollback, and an older one keeps
@@ -244,9 +263,7 @@ def inspect_seed_launcher(
         detail = f'launcher protocol {protocol} is older than {expected}; the next update refreshes it'
     else:
         detail = f'launcher protocol {protocol} is current'
-    return SeedLauncherStatus(
-        resolved, seed, entry, protocol, expected, wrapper_current, current, detail,
-    )
+    return SeedLauncherStatus(launcher, seed, entry, protocol, expected, wrapper_current, current, detail)
 
 
 _RUN_LAUNCHER = (
@@ -282,6 +299,49 @@ def check_launcher(source: Path, python: Path) -> None:
         )
 
 
+def _runtime_entry(target_runtime: Path) -> tuple[Path, int]:
+    """The managed runtime's handoff module and the launcher protocol it speaks."""
+    source = entry_module_path(target_runtime, require_existing=True)
+    if source is None:
+        raise RuntimeCustodyError(
+            f'the managed runtime at {target_runtime} has no _daecore_entry module'
+        )
+    expected = entry_protocol(source)
+    if expected is None:
+        raise RuntimeCustodyError(f'the managed launcher module at {source} is invalid')
+    return source, expected
+
+
+def _require_refreshable(before: SeedLauncherStatus) -> None:
+    """Refuse a seed that was not found, or whose console wrapper does not run the handoff module."""
+    if before.seed_venv is None:
+        raise RuntimeCustodyError(before.detail)
+    if not before.wrapper_current:
+        raise RuntimeCustodyError(
+            f'{before.detail}; the stable console wrapper does not target '
+            '_daecore_entry — reinstall the tool launcher once'
+        )
+
+
+def _install_entry(source: Path, seed_venv: Path) -> None:
+    """Copy the runtime's handoff module into the seed, once it has run on the seed's own Python."""
+    destination = entry_module_path(seed_venv, require_existing=False)
+    if destination is None:
+        raise RuntimeCustodyError(
+            f'could not locate site-packages in launcher seed {seed_venv}'
+        )
+    from daecore.operations.context import require_operation_authority
+    from daecore.operations.contract import Authority, Effect
+    from daecore.package_install import runtime_executable
+
+    check_launcher(source, runtime_executable(seed_venv, 'python'))
+    require_operation_authority(Authority.HOST_INTEGRATION, Effect.MUTATE)
+    if not atomic_copy_file(source, destination):
+        raise RuntimeCustodyError(
+            f'could not atomically refresh launcher module {destination}'
+        )
+
+
 def refresh_seed_launcher(
     target_runtime: Path,
     *,
@@ -296,42 +356,15 @@ def refresh_seed_launcher(
     is required immediately before the copy, which only follows a run of the new
     module on the seed's own Python. A newer launcher stays where it is.
     """
-    source = entry_module_path(target_runtime, require_existing=True)
-    if source is None:
-        raise RuntimeCustodyError(
-            f'the managed runtime at {target_runtime} has no _daecore_entry module'
-        )
-    expected = entry_protocol(source)
-    if expected is None:
-        raise RuntimeCustodyError(f'the managed launcher module at {source} is invalid')
+    source, expected = _runtime_entry(target_runtime)
     before = inspect_seed_launcher(
         launcher_executable=launcher_executable,
         expected_protocol=expected,
     )
-    if before.seed_venv is None:
-        raise RuntimeCustodyError(before.detail)
-    if not before.wrapper_current:
-        raise RuntimeCustodyError(
-            f'{before.detail}; the stable console wrapper does not target '
-            '_daecore_entry — reinstall the tool launcher once'
-        )
+    _require_refreshable(before)
     if before.protocol_version is not None and before.protocol_version > expected:
         return before
-    destination = entry_module_path(before.seed_venv, require_existing=False)
-    if destination is None:
-        raise RuntimeCustodyError(
-            f'could not locate site-packages in launcher seed {before.seed_venv}'
-        )
-    from daecore.operations.context import require_operation_authority
-    from daecore.operations.contract import Authority, Effect
-    from daecore.package_install import runtime_executable
-
-    check_launcher(source, runtime_executable(before.seed_venv, 'python'))
-    require_operation_authority(Authority.HOST_INTEGRATION, Effect.MUTATE)
-    if not atomic_copy_file(source, destination):
-        raise RuntimeCustodyError(
-            f'could not atomically refresh launcher module {destination}'
-        )
+    _install_entry(source, before.seed_venv)
     after = inspect_seed_launcher(
         launcher_executable=before.launcher_executable,
         expected_protocol=expected,

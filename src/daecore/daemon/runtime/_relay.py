@@ -85,6 +85,28 @@ _ANY_DESTINATION = object()
 """Sentinel: the publication does not care what the stable path holds."""
 
 
+def _approved_payload(source: Path, approved_sha256: str | None) -> bytes:
+    """The relay's bytes, read once, and refused when a plan approved other bytes."""
+    try:
+        payload = source.read_bytes()
+    except OSError as exc:
+        raise RuntimeCustodyError(f'the runtime relay is unreadable: {exc}') from exc
+    if approved_sha256 is not None and hashlib.sha256(payload).hexdigest() != approved_sha256:
+        raise RuntimeCustodyError(
+            f'the relay at {source} changed after the approved plan froze it'
+        )
+    return payload
+
+
+def _replacement_terms(expected_destination_sha256: object) -> dict:
+    """What the stable copy must hold for a publication to replace it: anything, nothing, or one digest."""
+    if expected_destination_sha256 is _ANY_DESTINATION:
+        return {}
+    if expected_destination_sha256 is None:
+        return {'overwrite': False}
+    return {'replaces': expected_destination_sha256}
+
+
 def _publish_relay(
     source: Path,
     *,
@@ -101,14 +123,7 @@ def _publish_relay(
     the new bytes are staged. Callers hold publication authority before
     resolving ``source``.
     """
-    try:
-        payload = source.read_bytes()
-    except OSError as exc:
-        raise RuntimeCustodyError(f'the runtime relay is unreadable: {exc}') from exc
-    if approved_sha256 is not None and hashlib.sha256(payload).hexdigest() != approved_sha256:
-        raise RuntimeCustodyError(
-            f'the relay at {source} changed after the approved plan froze it'
-        )
+    payload = _approved_payload(source, approved_sha256)
     dest = relay_script_path()
     try:
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -117,12 +132,7 @@ def _publish_relay(
             f'cannot prepare the stable relay destination: {exc}'
         ) from exc
     try:
-        if expected_destination_sha256 is _ANY_DESTINATION:
-            published = publish_bytes(dest, payload)
-        elif expected_destination_sha256 is None:
-            published = publish_bytes(dest, payload, overwrite=False)
-        else:
-            published = publish_bytes(dest, payload, replaces=expected_destination_sha256)
+        published = publish_bytes(dest, payload, **_replacement_terms(expected_destination_sha256))
     except PreimageChanged:
         published = False
     except OSError as exc:
