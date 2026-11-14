@@ -8,7 +8,7 @@ import stat
 from dataclasses import asdict
 from pathlib import Path
 
-from daecore import file_probe, home_activation
+from daecore import file_probe, home_pointer
 from daecore._atomic_file import publication_area
 from daecore.daemon.relocation import _backup as backup
 from daecore.daemon.relocation.state import (
@@ -143,8 +143,8 @@ def record_relocation_retirement(record: dict, retirement: dict) -> dict:
     return _save_source_backup(Path(record['source']), {**record, 'retirement': retirement})
 
 
-def reserve_source_backup(source: Path, target: Path, *, journal_id: str, activation, host_changes=()) -> dict:
-    """Record the independent original files before authorizing any cutover."""
+def reserve_source_backup(source: Path, target: Path, *, journal_id: str, host_changes=()) -> dict:
+    """Record the independent original files, and the location record as it stands, before any cutover."""
     from daecore.daemon.identity import runtime_fingerprint
     from daecore.paths import models_home
     from daecore.security.key_material import home_identity
@@ -154,6 +154,7 @@ def reserve_source_backup(source: Path, target: Path, *, journal_id: str, activa
     if file_probe.path_exists(source / RELOCATION_MARKER_NAME, follow_symlinks=False):
         raise RelocationStateError('the source already carries relocation authority')
     info = source.stat()
+    location = home_pointer.read_record()
     model = models_home().resolve()
     model_relative = model.relative_to(source).as_posix() if model.is_relative_to(source) else None
     record = {
@@ -161,7 +162,7 @@ def reserve_source_backup(source: Path, target: Path, *, journal_id: str, activa
         'source': str(source), 'target': str(target), 'journal_id': journal_id,
         'source_identity': [info.st_dev, info.st_ino],
         'payload_sha256': protected_payload_sha256(source, model_home_relative=model_relative),
-        'activation': home_activation.activation_plan_payload(activation) if activation is not None else None,
+        'location_before': location.decode('utf-8') if location is not None else None,
         'changes': [], 'external_leases': [], 'created_at': format_time(utc_now()),
         'target_identity': None, 'phase': 'prepared',
         'retained_target': None,
@@ -174,7 +175,7 @@ def reserve_source_backup(source: Path, target: Path, *, journal_id: str, activa
     }
     raw = canonical_json_bytes(backup.seal_record(record))
     if len(raw) > RELOCATION_BACKUP_METADATA_MAX_BYTES:
-        raise RelocationStateError('relocation activation backup exceeds its metadata budget; source and profiles are unchanged')
+        raise RelocationStateError('relocation backup exceeds its metadata budget; nothing was changed')
     return _save_source_backup(source, record, create=True)
 
 
@@ -274,6 +275,13 @@ def target_is_redundant(source: Path, target: Path, *, journal_id: str) -> bool:
         if value != original.get(entry.relative_path) and value != changed.get(entry.relative_path):
             return False
     return True
+
+
+def restore_location(record: dict) -> bool:
+    """Put back the location record this move replaced; see :func:`home_pointer.restore_record`."""
+    before = record['location_before']
+    return home_pointer.restore_record(before.encode('utf-8') if before is not None else None,
+                                       undoing=Path(record['target']))
 
 
 def reactivate_source(source: Path, *, journal_id: str) -> None:

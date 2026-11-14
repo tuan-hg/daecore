@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from daecore import home_pointer
 from daecore.daemon.runtime import (
     enroll_runtime,
     record_runtime_outcome,
@@ -15,7 +16,7 @@ from daecore.package_install import create_runtime, runtime_executable
 
 def test_runtime_relocation_keeps_each_selector_bound_to_its_copied_runtime(tmp_path, monkeypatch):
     source, target = tmp_path / 'source', tmp_path / 'target'
-    monkeypatch.setenv('DAECORE_HOME', str(source))
+    home_pointer.record_home(source)
     runtimes = {name: source / 'runtime' / f'daecore-{version}'
                 for name, version in (('current', 'new'), ('current.rollback', 'old'))}
     for name, runtime in runtimes.items():
@@ -34,7 +35,7 @@ def test_runtime_relocation_keeps_each_selector_bound_to_its_copied_runtime(tmp_
 
 def test_runtime_relocation_refuses_nonportable_layout_without_changing_it(tmp_path, monkeypatch):
     source = tmp_path / 'source'
-    monkeypatch.setenv('DAECORE_HOME', str(source))
+    home_pointer.record_home(source)
     runtime = source / 'runtime' / 'daecore-test'
     create_runtime(runtime, initialize=enroll_runtime)
     config = runtime / 'pyvenv.cfg'
@@ -51,7 +52,6 @@ def test_no_managed_runtime_needs_no_runtime_relocation(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
-@pytest.mark.usefixtures('isolated_home_profiles')
 @pytest.mark.parametrize('source_kind', ['local', 'artifact'])
 def test_payload_relocation_keeps_original_runtime_and_selects_the_copy(tmp_path, monkeypatch, source_kind):
     import subprocess
@@ -64,7 +64,7 @@ def test_payload_relocation_keeps_original_runtime_and_selects_the_copy(tmp_path
     from daecore.subprocesses import no_window_kwargs
 
     source, target = tmp_path / 'source', tmp_path / 'target'
-    monkeypatch.setenv('DAECORE_HOME', str(source))
+    home_pointer.record_home(source)
     runtime = source / 'runtime' / 'daecore-test'
     create_runtime(runtime, initialize=enroll_runtime)
     record_runtime_outcome(runtime, verified=True)
@@ -97,7 +97,6 @@ def test_payload_relocation_keeps_original_runtime_and_selects_the_copy(tmp_path
         assert pinned == 'True'
 
 
-@pytest.mark.usefixtures('isolated_home_profiles')
 def test_local_update_source_moves_even_when_the_recorded_runtime_is_external(tmp_path, monkeypatch):
     from daecore.daemon.relocation.coordinator import move_home_payload, plan_relocate_home
     from daecore.daemon.update.state import UpdateState, read_update_state, update_state_payload
@@ -106,7 +105,7 @@ def test_local_update_source_moves_even_when_the_recorded_runtime_is_external(tm
     origin = source / 'local-tree'
     origin.mkdir(parents=True)
     (origin / 'pyproject.toml').write_bytes(b'[project]\nname="local-source"\n')
-    monkeypatch.setenv('DAECORE_HOME', str(source))
+    home_pointer.record_home(source)
     state = UpdateState('local', '0.2.0', str(tmp_path / 'separate-seed'),
                         source_path=str(origin), source_hash='a' * 64, source_revision='b' * 40)
     (source / 'update-state.json').write_text(json.dumps(update_state_payload(state)), encoding='utf-8')
@@ -119,13 +118,12 @@ def test_local_update_source_moves_even_when_the_recorded_runtime_is_external(tm
     assert (Path(copied.source_path) / 'pyproject.toml').read_bytes() == (origin / 'pyproject.toml').read_bytes()
 
 
-@pytest.mark.usefixtures('isolated_home_profiles')
 def test_pending_update_refuses_relocation_before_creating_a_backup(tmp_path, monkeypatch):
     from daecore.daemon.relocation.coordinator import plan_relocate_home
 
     source = tmp_path / 'source'
     source.mkdir()
-    monkeypatch.setenv('DAECORE_HOME', str(source))
+    home_pointer.record_home(source)
     (source / 'pending-update-state.json').write_bytes(b'{}')
     plan = plan_relocate_home(source, tmp_path / 'target')
     assert not plan.allowed and 'unfinished update' in plan.reason
@@ -133,12 +131,11 @@ def test_pending_update_refuses_relocation_before_creating_a_backup(tmp_path, mo
 
 
 @pytest.mark.parametrize('unknown_content', [False, True])
-@pytest.mark.usefixtures('isolated_home_profiles')
 def test_relocation_omits_only_wholly_recognized_runtime_caches(tmp_path, monkeypatch, unknown_content):
     from daecore.daemon.relocation.coordinator import move_home_payload, plan_relocate_home
 
     source, target = tmp_path / 'source', tmp_path / 'target'
-    monkeypatch.setenv('DAECORE_HOME', str(source))
+    home_pointer.record_home(source)
     runtime = source / 'runtime/daecore-test'
     create_runtime(runtime, initialize=enroll_runtime)
     record_runtime_outcome(runtime, verified=True)
@@ -156,13 +153,12 @@ def test_relocation_omits_only_wholly_recognized_runtime_caches(tmp_path, monkey
     assert (cache / 'module.cpython-314.pyc').is_file()
 
 
-@pytest.mark.usefixtures('isolated_home_profiles')
 def test_relocation_leaves_the_package_cache_behind(tmp_path, monkeypatch):
     from daecore.daemon.relocation.coordinator import move_home_payload, plan_relocate_home
     from daecore.package_install import PACKAGE_CACHE_NAME
 
     source, target = tmp_path / 'source', tmp_path / 'target'
-    monkeypatch.setenv('DAECORE_HOME', str(source))
+    home_pointer.record_home(source)
     runtime = source / 'runtime/daecore-test'
     create_runtime(runtime, initialize=enroll_runtime)
     record_runtime_outcome(runtime, verified=True)
@@ -176,7 +172,6 @@ def test_relocation_leaves_the_package_cache_behind(tmp_path, monkeypatch):
     assert cached.is_file()
 
 
-@pytest.mark.usefixtures('isolated_home_profiles')
 def test_executing_original_can_import_after_copy_without_invalidating_recovery(tmp_path, monkeypatch):
     import subprocess
 
@@ -185,7 +180,7 @@ def test_executing_original_can_import_after_copy_without_invalidating_recovery(
     from daecore.subprocesses import no_window_kwargs
 
     source, target = tmp_path / 'source', tmp_path / 'target'
-    monkeypatch.setenv('DAECORE_HOME', str(source))
+    home_pointer.record_home(source)
     runtime = source / 'runtime/daecore-test'
     create_runtime(runtime, initialize=enroll_runtime)
     record_runtime_outcome(runtime, verified=True)
@@ -215,24 +210,27 @@ def test_executing_original_can_import_after_copy_without_invalidating_recovery(
         child.wait(timeout=10)
 
 
-@pytest.mark.parametrize('location', ['default', 'internal', 'external'])
-@pytest.mark.usefixtures('isolated_home_profiles')
+@pytest.mark.parametrize('location', ['default', 'external'])
 def test_model_ownership_follows_real_copied_runtime_and_survives_rollback(tmp_path, monkeypatch, location):
+    """Models in the home move with it; a model folder named elsewhere stays where it is.
+
+    A folder named explicitly inside the home is refused before any move, because the variable
+    would still name the old folder afterwards.
+    """
     import hashlib
     import sys
 
-    from daecore import home_activation
     from daecore.daemon.relocation.coordinator import move_home_payload, plan_relocate_home
     from daecore.inference.model.assets import ArtifactFile, ManagedBundle, stage_managed_bundle
     from daecore.inference.model.cache import inspect_model_cache, record_runtime_lease
     from daecore.paths import models_home
 
     source, target = tmp_path / 'source', tmp_path / 'target'
-    monkeypatch.setenv('DAECORE_HOME', str(source))
+    home_pointer.record_home(source)
     if location == 'default':
         monkeypatch.delenv('DAECORE_MODELS_HOME', raising=False)
     else:
-        monkeypatch.setenv('DAECORE_MODELS_HOME', str(source / 'assets' if location == 'internal' else tmp_path / 'shared'))
+        monkeypatch.setenv('DAECORE_MODELS_HOME', str(tmp_path / 'shared'))
     runtime = source / 'runtime/daecore-test'
     create_runtime(runtime, initialize=enroll_runtime)
     record_runtime_outcome(runtime, verified=True)
@@ -253,7 +251,7 @@ def test_model_ownership_follows_real_copied_runtime_and_survives_rollback(tmp_p
     moved = move_home_payload(plan)
     assert moved.moved, moved.detail
     copied_runtime = target / runtime.relative_to(source)
-    home_activation.bind_process_home(plan.activation)
+    home_pointer.record_home(target)
     leases = [json.loads(path.read_bytes()) for path in (models_home() / 'leases').glob('*.json')]
     assert {entry['runtime_path'] for entry in leases} == {str(runtime), str(copied_runtime)}
     assert original_lease.read_bytes() == original_bytes
@@ -271,7 +269,6 @@ def test_model_ownership_follows_real_copied_runtime_and_survives_rollback(tmp_p
     assert [json.loads(path.read_bytes()) for path in (models_home() / 'leases').glob('*.json')] == leases
 
 
-@pytest.mark.usefixtures('isolated_home_profiles')
 def test_copied_diagnostic_identity_changes_but_retention_evidence_does_not(tmp_path, monkeypatch):
     from daecore.daemon.relocation.coordinator import move_home_payload, plan_relocate_home
     from daecore.storage.index import diagnostics
@@ -279,7 +276,7 @@ def test_copied_diagnostic_identity_changes_but_retention_evidence_does_not(tmp_
 
     source, target = tmp_path / 'source', tmp_path / 'target'
     source.mkdir()
-    monkeypatch.setenv('DAECORE_HOME', str(source))
+    home_pointer.record_home(source)
     original = write_diagnostic(source / 'index.db', sidecars={'-wal': 'WAL diagnostic'})
     original_bytes = original.path.read_bytes()
     result = move_home_payload(plan_relocate_home(source, target))

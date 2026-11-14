@@ -8,23 +8,15 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore import home_pointer
 from daecore.daemon.relocation.coordinator import move_home_payload, plan_relocate_home
 from daecore.daemon.relocation.copy import read_source_backup, relocation_record_path
 from daecore.daemon.relocation.recovery import HOME_RELOCATION_RECOVERY_ADAPTER as ADAPTER
 from daecore.daemon.relocation.state import RELOCATION_MARKER_NAME, relocation_staging_path
-from daecore.home_activation import restore_activation
 from daecore.operations.recovery_contracts import OperationRecoveryError, OperationRecoveryRequest
 from daecore.storage.database import probe_path_safety
 
-pytestmark = pytest.mark.usefixtures('isolated_home_profiles')
 _JOURNAL_ID = 'a1b2c3d4e5f60718293a4b5c6d7e8f90'
-
-
-@pytest.fixture(autouse=True)
-def real_isolated_profile_restore(isolated_home_profiles, monkeypatch):
-    from daecore import home_activation
-
-    monkeypatch.setattr(home_activation, 'restore_activation', restore_activation)
 
 
 @pytest.fixture
@@ -66,7 +58,7 @@ def interrupted_move(tmp_path, monkeypatch):
     (source / 'memory' / 'records.jsonl').write_bytes(b'{"id":"r1"}\n')
     (source / 'operator-note').write_bytes(b'original')
     (source / 'empty-state').mkdir()
-    monkeypatch.setenv('DAECORE_HOME', str(source))
+    home_pointer.record_home(source)
     config, request = _request(source)
     moved = move_home_payload(plan_relocate_home(source, target), journal_id=_JOURNAL_ID)
     assert moved.moved, moved.detail
@@ -189,7 +181,7 @@ def test_interrupted_copy_keeps_complete_source_and_partial_staging(tmp_path, mo
     source, target = tmp_path / 'source', tmp_path / 'target'
     source.mkdir()
     (source / 'note').write_bytes(b'complete original')
-    monkeypatch.setenv('DAECORE_HOME', str(source))
+    home_pointer.record_home(source)
     config, request = _request(source)
 
     def fail_copy(_source, staging, **_kwargs):
@@ -213,7 +205,7 @@ def test_recovery_diagnostics_can_change_without_modifying_data_authority(interr
     from daecore.operations.trace import emit_operation_event
 
     config, source, _target, request = interrupted_move
-    monkeypatch.setenv('DAECORE_HOME', str(source))
+    home_pointer.record_home(source)
     before = ADAPTER.inspect(config, request)
     emit_operation_event('operation.started', relocate_authority)
     names = ('daemon.lock', 'daemon_events.jsonl', 'daemon_events.jsonl.1',

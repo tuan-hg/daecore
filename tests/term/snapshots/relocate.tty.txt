@@ -1,8 +1,4 @@
 Moving storage to D:\daecore
-  · Activation — DAECORE_HOME: (unset) -> D:\daecore
-  · Next shell
-    reopen your terminal before the next Daecore command so it reads
-    DAECORE_HOME=D:\daecore
 
 ✓ Complete · <t>
   Copied, verified and activated D:\daecore; previous copy removed

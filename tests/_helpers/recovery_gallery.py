@@ -117,7 +117,7 @@ def _relocation_observations(home, budget):
     environment = {'DAECORE_HOME': str(home), 'LOCALAPPDATA': str(home.parent / 'local-app-data'),
                    'XDG_STATE_HOME': str(home.parent / 'xdg-state')}
     with patch.dict(os.environ, environment):
-        reserve_source_backup(source, home, journal_id='f' * 32, activation=None)
+        reserve_source_backup(source, home, journal_id='f' * 32)
         seal_source_backup(source, journal_id='f' * 32)
         observed, _roots = observe_relocation_artifacts(budget)
     return tuple(item for item in observed if item.owner == 'relocation')

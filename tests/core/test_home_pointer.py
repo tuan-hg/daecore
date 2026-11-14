@@ -67,7 +67,7 @@ def test_a_variable_naming_another_folder_than_the_record_is_reported_with_both(
 
 def test_a_saved_variable_is_reported_even_against_the_default(tmp_path, monkeypatch):
     """A saved value outranks the record in every program, so it is never just a temporary override."""
-    monkeypatch.setattr(home_pointer, 'saved_override', lambda: str(tmp_path / 'saved'))
+    monkeypatch.setattr(home_pointer, 'saved_variable', lambda _name: str(tmp_path / 'saved'))
     assert home_pointer.inspect_location().disagreeing == (('saved', tmp_path / 'saved'),)
 
     home_pointer.record_home(tmp_path / 'saved')
@@ -84,3 +84,31 @@ def test_a_damaged_record_is_reported_and_left_alone(tmp_path, monkeypatch):
 
     assert location.recorded is None and str(pointer) in location.damaged
     assert pointer.read_bytes() == b'damaged'
+
+
+def test_an_undone_move_gets_its_exact_record_back(tmp_path):
+    home_pointer.record_home(tmp_path / 'before', journal='1' * 32)
+    before = home_pointer.read_record()
+
+    home_pointer.record_home(tmp_path / 'target', journal='2' * 32)
+    assert home_pointer.restore_record(before, undoing=tmp_path / 'target')
+
+    assert home_pointer.read_record() == before
+
+
+def test_an_undone_move_from_the_default_location_leaves_no_record(tmp_path):
+    assert home_pointer.read_record() is None
+    home_pointer.record_home(tmp_path / 'target')
+
+    assert home_pointer.restore_record(None, undoing=tmp_path / 'target')
+
+    assert home_pointer.read_record() is None
+
+
+def test_undoing_a_move_leaves_a_record_someone_else_wrote_since(tmp_path):
+    home_pointer.record_home(tmp_path / 'target')
+    home_pointer.record_home(tmp_path / 'third')
+
+    assert not home_pointer.restore_record(None, undoing=tmp_path / 'target')
+
+    assert home_location.daecore_home() == tmp_path / 'third'

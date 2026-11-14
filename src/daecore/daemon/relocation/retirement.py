@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 from pathlib import Path
 
 from daecore import file_probe, runtime_use
@@ -42,13 +41,13 @@ def _require_installation_owner(record: dict) -> None:
 
 
 def _dependencies(root: Path, record: dict) -> None:
-    from daecore.home_activation import read_activation
+    from daecore.home_pointer import HOME_ENV_VAR, saved_variable
     from daecore.paths import home
     from daecore.workspace.registry import load_registry
 
     _require_installation_owner(record)
     if home().resolve() == root.resolve() or (
-        (active := read_activation()) is not None and Path(os.path.expandvars(active)).expanduser().resolve() == root.resolve()
+        (saved := saved_variable(HOME_ENV_VAR)) is not None and Path(saved).expanduser().resolve() == root.resolve()
     ):
         raise WorkError('this copy is still selected as the active home')
     _require_runtime_independence(root)

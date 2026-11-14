@@ -3,11 +3,10 @@ from __future__ import annotations
 import pytest
 
 import daecore.storage.database as database
+from daecore import home_pointer
 from daecore.daemon.relocation import coordinator
 from daecore.operation_files import WorkArea
 from daecore.storage.database import FsSafetyVerdict
-
-pytestmark = pytest.mark.usefixtures("isolated_home_profiles")
 
 
 @pytest.fixture
@@ -75,7 +74,7 @@ def test_relocation_rechecks_work_after_planning_before_creating_a_backup(
 
 def test_empty_work_bookkeeping_survives_a_home_move(tmp_path, monkeypatch, safe_local_target):
     source, target = tmp_path / 'source', tmp_path / 'target'
-    monkeypatch.setenv('DAECORE_HOME', str(source))
+    home_pointer.record_home(source)
     area = WorkArea(source, root=tmp_path / 'export' / WorkArea._publication_name(source))
     with area.allocate('snapshot', reason='completed export') as group:
         group.payload.write_bytes(b'disposable')

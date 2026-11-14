@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore import runtime_use
+from daecore import home_pointer, runtime_use
 from daecore.daemon.runtime import enroll_runtime, record_runtime_outcome
 from daecore.package_install import create_runtime, runtime_executable
 from daecore.relay_support import runtime_selection
@@ -291,12 +291,11 @@ def test_runtime_is_pinned_before_base_or_venv_python_bootstraps(managed_runtime
             probe.run_python_probe('pass', python=executable)
 
 
-@pytest.mark.usefixtures('isolated_home_profiles')
 def test_relocated_runtime_starts_with_an_independent_process_gate(tmp_path, monkeypatch):
     from daecore.daemon.relocation import coordinator
 
     source, target = tmp_path / 'source', tmp_path / 'target'
-    monkeypatch.setenv('DAECORE_HOME', str(source))
+    home_pointer.record_home(source)
     root = make_managed_runtime(source)
     record_runtime_outcome(root, verified=True)
     plan = coordinator.plan_relocate_home(source, target)

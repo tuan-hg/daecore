@@ -1,4 +1,4 @@
-"""A home move killed after activation must recover its persistent settings too."""
+"""A home move killed after its new location was recorded must put the exact record back too."""
 from __future__ import annotations
 
 import textwrap
@@ -12,20 +12,23 @@ _DRIVER = textwrap.dedent('''
     import os
     import sys
     from pathlib import Path
-    from types import SimpleNamespace
 
-    from daecore import home_activation
+    from daecore import home_pointer
     from daecore.daemon.relocation import coordinator
     from daecore.daemon.automatic_recovery import attempt_automatic_maintenance_recovery
     from daecore.daemon.fence import OfflineMaintenanceFence
     from daecore.daemon.maintenance.manifest import read_maintenance_manifest
-    from daecore.relay_support import identity
+    from daecore.relay_support import home_location, identity
     from daecore.security import key_material
 
     source = Path(sys.argv[1])
     target = source.parent / 'target'
-    profiles = source.parent / 'profiles'
     action = sys.argv[2]
+    # A move starts from the recorded location, and every later process finds the home
+    # through that record: none of them sets the variable.
+    os.environ.pop('DAECORE_HOME')
+    if home_location.read_home_pointer() is None:
+        home_pointer.record_home(source, journal='0' * 32)
     if action == 'lose-evidence':
         from daecore.daemon.relocation.copy import relocation_record_path
 
@@ -34,8 +37,6 @@ _DRIVER = textwrap.dedent('''
     os.environ['DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK'] = '1'
     key_material.provisioning_order = tuple
     identity.tcp_alive = lambda *_a, **_k: False
-    Path.home = classmethod(lambda cls: profiles)
-    home_activation.os = SimpleNamespace(name='posix', access=os.access, W_OK=os.W_OK)
 
     if action == 'occupied-before-start':
         from daecore.daemon import fence as fence_module
@@ -105,13 +106,13 @@ _DRIVER = textwrap.dedent('''
         coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
         raise AssertionError('move never reached its fenced payload stage')
     if action == 'move':
-        def crash_after_activation(fence):
-            assert home_activation.read_activation() == str(target)
+        def crash_after_recording(fence):
+            assert home_location.read_home_pointer() == target
             os._exit(97)
 
-        OfflineMaintenanceFence.reopen = crash_after_activation
+        OfflineMaintenanceFence.reopen = crash_after_recording
         coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
-        raise AssertionError('move never reached activation')
+        raise AssertionError('move never recorded its new location')
     if action == 'restore-finalized':
         from daecore.daemon.relocation.recovery import HOME_RELOCATION_RECOVERY_ADAPTER
         real_finalize = HOME_RELOCATION_RECOVERY_ADAPTER.finalize
@@ -122,78 +123,58 @@ _DRIVER = textwrap.dedent('''
 
         HOME_RELOCATION_RECOVERY_ADAPTER.finalize = finalize_then_crash
     if action.startswith('restore-'):
-        real_restore = home_activation.restore_activation
+        from daecore.daemon.relocation import recovery
+        real_restore = recovery.restore_location
 
-        def interrupted_restore(plan):
+        def interrupted_restore(record):
             if action == 'restore-before':
                 os._exit(97)
             if action == 'restore-during':
                 from daecore import _atomic_file
-                real_write = _atomic_file.atomic_write_bytes
+                real_write = _atomic_file.publish_bytes
 
-                def write_then_crash(path, body):
-                    assert real_write(path, body)
+                def write_then_crash(path, body, **kwargs):
+                    assert real_write(path, body, **kwargs)
                     os._exit(97)
 
-                _atomic_file.atomic_write_bytes = write_then_crash
-            real_restore(plan)
+                _atomic_file.publish_bytes = write_then_crash
+            real_restore(record)
             if action == 'restore-after':
                 os._exit(97)
 
-        home_activation.restore_activation = interrupted_restore
-    os.environ['DAECORE_HOME'] = str(source if action.startswith('recover-original') else target)
+        recovery.restore_location = interrupted_restore
     recovered = attempt_automatic_maintenance_recovery(restart_daemon=False)
     print('RESULT ' + json.dumps({
         'recovered': recovered.recovered,
         'reason': recovered.reason,
-        'activation': home_activation.read_activation(),
+        'recorded': str(home_location.read_home_pointer()),
+        'journal': json.loads(home_pointer.read_record())['journal'],
         'barrier': read_maintenance_manifest() is not None,
-        'home': os.environ['DAECORE_HOME'],
     }))
 ''')
 
 
-@pytest.mark.parametrize('recovery_cut', [None, 'before', 'during', 'after', 'finalized', 'later-edit'])
-def test_crash_after_activation_restores_home_and_exact_profiles(tmp_path, recovery_cut):
+@pytest.mark.parametrize('recovery_cut', [None, 'before', 'during', 'after', 'finalized'])
+def test_crash_after_the_location_is_recorded_restores_the_home_and_the_exact_record(tmp_path, recovery_cut):
     source = tmp_path / 'source'
     source.mkdir()
     (source / 'operator-note').write_bytes(b'preserved content')
-    profiles = tmp_path / 'profiles'
-    profiles.mkdir()
-    before = b'# exact profile\r\nexport KEEP=yes\r\n'
-    for name in ('.bashrc', '.zshrc'):
-        (profiles / name).write_bytes(before)
 
-    assert_crashed(run_driver(_DRIVER, source, 'move'), 'home activated before reopen')
+    assert_crashed(run_driver(_DRIVER, source, 'move'), 'location recorded before reopen')
     assert (source / 'operator-note').read_bytes() == b'preserved content'
     assert (source / 'daecore.retired.json').is_file()
     assert (tmp_path / 'target' / 'operator-note').read_bytes() == b'preserved content'
-    assert all((profiles / name).read_bytes() != before for name in ('.bashrc', '.zshrc'))
 
-    if recovery_cut == 'later-edit':
-        profile = profiles / '.bashrc'
-        published = profile.read_bytes()
-        edited = published + b'# a later owner change\n'
-        profile.write_bytes(edited)
-        refused = result(run_driver(_DRIVER, source, 'recover'))
-        assert refused['recovered'] is False
-        assert refused['barrier'] is True
-        assert profile.read_bytes() == edited
-        assert (source / 'operator-note').read_bytes() == b'preserved content'
-        # The owner deliberately undoes their later edit; the next recovery
-        # may now restore the captured predecessor and complete normally.
-        profile.write_bytes(published)
-    elif recovery_cut is not None:
+    if recovery_cut is not None:
         assert_crashed(run_driver(_DRIVER, source, 'restore-' + recovery_cut),
-                       f'recovery interrupted {recovery_cut} activation restoration')
+                       f'recovery interrupted {recovery_cut} restoring the recorded location')
 
     recovered = result(run_driver(_DRIVER, source, 'recover'))
     assert recovered['recovered'], recovered['reason']
     assert recovered['barrier'] is False
-    assert recovered['home'] == str(source)
     assert (source / 'operator-note').read_bytes() == b'preserved content'
-    assert recovered['activation'] is None
-    assert all((profiles / name).read_bytes() == before for name in ('.bashrc', '.zshrc'))
+    # The record the move replaced is back, as it was: every program resolves the original home.
+    assert recovered['recorded'] == str(source) and recovered['journal'] == '0' * 32
 
 
 @pytest.mark.parametrize('recovery_deaths', [0, 1, 2])
@@ -201,7 +182,6 @@ def test_crash_before_payload_reopens_the_unchanged_home_without_a_backup(tmp_pa
     source = tmp_path / 'source'
     source.mkdir()
     (source / 'operator-note').write_bytes(b'unchanged')
-    (tmp_path / 'profiles').mkdir()
 
     assert_crashed(run_driver(_DRIVER, source, 'before-payload'), 'before payload mutation')
     assert not (source / 'daecore.retired.json').exists()
@@ -211,8 +191,7 @@ def test_crash_before_payload_reopens_the_unchanged_home_without_a_backup(tmp_pa
     recovered = result(run_driver(_DRIVER, source, 'recover-original'))
     assert recovered['recovered'], recovered['reason']
     assert recovered['barrier'] is False
-    assert recovered['activation'] is None
-    assert recovered['home'] == str(source)
+    assert recovered['recorded'] == str(source)
     assert (source / 'operator-note').read_bytes() == b'unchanged'
 
 
@@ -220,7 +199,6 @@ def test_a_target_occupied_before_the_move_is_refused_without_maintenance(tmp_pa
     source = tmp_path / 'source'
     source.mkdir()
     (source / 'operator-note').write_bytes(b'unchanged')
-    (tmp_path / 'profiles').mkdir()
     refused = result(run_driver(_DRIVER, source, 'occupied-before-start'))
     assert refused['moved'] is False and refused['detail']
     assert refused['barrier'] is False
@@ -234,7 +212,6 @@ def test_refused_relocation_recovers_without_a_backup_even_after_another_crash(t
     source = tmp_path / 'source'
     source.mkdir()
     (source / 'operator-note').write_bytes(b'unchanged')
-    (tmp_path / 'profiles').mkdir()
     assert_crashed(run_driver(
         _DRIVER, source, 'refuse-' + stage,
         crash_at='maintenance-selected-before-reopen' if stage == 'selected' else None,
@@ -244,19 +221,18 @@ def test_refused_relocation_recovers_without_a_backup_even_after_another_crash(t
     recovered = result(run_driver(_DRIVER, source, 'recover-original'))
     assert recovered['recovered'], recovered['reason']
     assert recovered['barrier'] is False
-    assert recovered['home'] == str(source)
+    assert recovered['recorded'] == str(source)
     assert (source / 'operator-note').read_bytes() == b'unchanged'
     assert (tmp_path / 'target' / 'foreign').read_bytes() == b'keep foreign data'
 
 
-def test_activated_relocation_with_missing_backup_evidence_stays_closed(tmp_path):
+def test_a_recorded_relocation_with_missing_backup_evidence_stays_closed(tmp_path):
     source = tmp_path / 'source'
     source.mkdir()
     (source / 'operator-note').write_bytes(b'keep')
-    (tmp_path / 'profiles').mkdir()
-    assert_crashed(run_driver(_DRIVER, source, 'move'), 'activated before reopen')
+    assert_crashed(run_driver(_DRIVER, source, 'move'), 'location recorded before reopen')
     recovered = result(run_driver(_DRIVER, source, 'lose-evidence'))
     assert recovered['recovered'] is False
     assert recovered['barrier'] is True
-    assert recovered['activation'] == str(tmp_path / 'target')
+    assert recovered['recorded'] == str(tmp_path / 'target')
     assert (tmp_path / 'target' / 'operator-note').read_bytes() == b'keep'

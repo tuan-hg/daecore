@@ -8,7 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
-from daecore import file_probe, home_activation
+from daecore import file_probe
 from daecore.daemon.relocation.copy import (
     protected_payload_sha256,
     reactivate_source,
@@ -17,6 +17,7 @@ from daecore.daemon.relocation.copy import (
     relocation_record_path,
     relocation_work_home,
     require_source_backup,
+    restore_location,
     target_is_redundant,
 )
 from daecore.daemon.relocation.state import (
@@ -114,12 +115,9 @@ class _HomeRelocationRecoveryAdapter:
         record = _record_for_journal(journal_id)
         root = Path(record['source']) if record is not None else home()
         # The source is never renamed or removed before completion. Binding
-        # it first keeps recovery diagnostics out of the retained target.
-        if record is not None and record['activation'] is not None:
-            activation = home_activation.activation_plan_from_payload(record['activation'], target=Path(record['target']))
-            home_activation.bind_process_home(activation, restore=True, source=root)
-        else:
-            os.environ['DAECORE_HOME'] = str(root)
+        # this process to it first keeps recovery diagnostics out of the
+        # retained target, whichever folder the location record names by now.
+        os.environ['DAECORE_HOME'] = str(root)
         return SimpleNamespace(repo_root=root, memory_root=root / 'memory', index_path=root / 'index.db')
 
     @staticmethod
@@ -145,7 +143,7 @@ class _HomeRelocationRecoveryAdapter:
             request=request, disposition='roll_back', resume_phase='rollback',
             expected_identity_sha256=installation_identity_sha256(current),
             artifact_sha256=_evidence(record, state),
-            reason='restore the unchanged source and activation; keep target files inert until their final users exit',
+            reason='restore the unchanged source and its recorded location; keep target files inert until their final users exit',
             runtime_copy_fingerprint=(current.runtime_fingerprint
                                       if current.runtime_fingerprint != record['runtime_fingerprint'] else None),
         )
@@ -166,7 +164,6 @@ class _HomeRelocationRecoveryAdapter:
             if _evidence(record, state) != plan.artifact_sha256:
                 raise OperationRecoveryError('relocation recovery evidence changed after adjudication')
             os.environ['DAECORE_HOME'] = str(source)
-            activation = record['activation']
             from daecore.setup.relocation import (
                 host_changes_from_payload,
                 publish_host_path_changes,
@@ -174,12 +171,7 @@ class _HomeRelocationRecoveryAdapter:
 
             publish_host_path_changes(host_changes_from_payload(record['host_changes']),
                                       owner_home=relocation_work_home(), restore=True)
-            if activation is not None:
-                operation_context.require(Authority.HOST_INTEGRATION, Effect.MUTATE)
-                home_activation.restore_activation(home_activation.activation_plan_from_payload(
-                    activation, target=Path(record['target'])))
-            elif home_activation.read_activation() == record['target']:
-                raise OperationRecoveryError('relocation lacks its original home activation evidence')
+            restore_location(record)
             if state['disposition'] in {'redundant', 'preserved'}:
                 path = Path(state['path'])
                 marker = path / RELOCATION_MARKER_NAME

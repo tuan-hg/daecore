@@ -2,7 +2,9 @@
 
 The fence owns daemon shutdown and admission. The payload mover preserves an
 inert backup, verifies staging and publishes a sealed receipt. The coordinator
-then verifies the destination, activates it, reopens and restores service.
+then verifies the destination, records it as Daecore's location, reopens and
+restores service. Recording the location is the whole activation: every
+Daecore program reads that record again each time it looks for the home.
 """
 from __future__ import annotations
 
@@ -13,7 +15,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
 
-from daecore import exception_text, file_probe, home_activation, term
+from daecore import exception_text, file_probe, home_pointer, term
 from daecore.daemon.relocation import state as relocation_state
 from daecore.daemon.relocation.copy import (
     apply_copy_changes,
@@ -38,11 +40,7 @@ from daecore.daemon.relocation.state import (
     relocation_staging_path,
 )
 from daecore.disk_capacity import CapacityAssessment
-from daecore.home_activation import (
-    ENV_VAR,
-    ActivationError,
-    ActivationPlan,
-)
+from daecore.home_pointer import HOME_ENV_VAR
 from daecore.paths import home as daecore_home
 from daecore.private_files import control_directory, create_private_directory
 from daecore.storage import database
@@ -58,7 +56,6 @@ class RelocatePlan:
     reason: str
     action_hint: str
     residual: RelocationResidual | None = None
-    activation: ActivationPlan | None = None
     host_changes: tuple = ()
     capacity: CapacityAssessment | None = field(default=None, compare=False)
 
@@ -76,18 +73,6 @@ class RelocatePlan:
             "action_hint": self.action_hint,
             "host_configuration_updates": [str(change.path) for change in self.host_changes],
             "capacity": self.capacity.to_dict() if self.capacity is not None else None,
-            "activation": (
-                None
-                if self.activation is None
-                else {
-                    "supported": self.activation.supported,
-                    "writable": self.activation.writable,
-                    "predecessor": self.activation.predecessor,
-                    "intended": self.activation.intended,
-                    "targets": list(self.activation.targets),
-                    "detail": self.activation.detail,
-                }
-            ),
         }
 
 
@@ -142,17 +127,48 @@ def _work_refusal(source: Path, target: Path, error: Exception) -> RelocatePlan:
     )
 
 
-def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
-    """Resolve the complete relocation plan, including destination activation.
+_MODELS_ENV_VAR = 'DAECORE_MODELS_HOME'
+_CLEAR_HERE = 'Remove it for this terminal (PowerShell: `Remove-Item Env:{name}`; other shells: `unset {name}`) and retry.'
+_CLEAR_SAVED = ("Remove it from your account's saved variables (PowerShell: "
+                "`[Environment]::SetEnvironmentVariable('{name}', $null, 'User')`), open a new terminal and retry.")
+_RECORD_FIRST = (' If Daecore lives in the folder it names and that folder is not recorded yet, run '
+                 '`daecore setup` once first.')
 
-    Moving data without repointing future processes is a stranded
-    installation, so a home that cannot be activated is refused here — before
-    anything is copied — rather than reported as a partial success.
+
+def _variable_refusal(source: Path) -> tuple[str, str] | None:
+    """Why a set variable stops the move, and how to clear it.
+
+    The move activates by recording the new folder, and ``DAECORE_HOME`` outranks that record
+    wherever it is set, so a program holding it would keep using the old folder. A model folder
+    named explicitly inside the home would likewise still point at the old folder afterwards.
+    """
+    if os.environ.get(HOME_ENV_VAR, '').strip():
+        return (f'{HOME_ENV_VAR} is set in this terminal, and it outranks the recorded location',
+                _CLEAR_HERE.format(name=HOME_ENV_VAR) + _RECORD_FIRST)
+    if home_pointer.saved_variable(HOME_ENV_VAR) is not None:
+        return (f'{HOME_ENV_VAR} is saved for your account, and it outranks the recorded location',
+                _CLEAR_SAVED.format(name=HOME_ENV_VAR) + _RECORD_FIRST)
+    for value, hint in ((os.environ.get(_MODELS_ENV_VAR), _CLEAR_HERE),
+                        (home_pointer.saved_variable(_MODELS_ENV_VAR), _CLEAR_SAVED)):
+        if value and value.strip() and Path(value.strip()).expanduser().resolve().is_relative_to(source.resolve()):
+            return (f'{_MODELS_ENV_VAR} names a folder inside the home being moved',
+                    hint.format(name=_MODELS_ENV_VAR) + ' Models inside the home then move with it.')
+    return None
+
+
+def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
+    """Resolve the complete relocation plan, refusing before anything is copied.
+
+    A move that some program would not follow is a stranded installation, so
+    a variable that outranks the recorded location refuses here.
     """
     from daecore.setup.merge.types import SetupError
 
     source = normalize_relocation_path(source)
     target = normalize_relocation_path(target)
+    refused = _variable_refusal(source)
+    if refused is not None:
+        return RelocatePlan(source, target, False, *refused)
     source_final = source.resolve(strict=False)
     target_final = target.resolve(strict=False)
     if (
@@ -246,30 +262,13 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
                 f"--to {target}` with the corrected path."
             ),
         )
-    activation = home_activation.plan_relocation_activation(source, target)
-    if activation.blocked:
-        return RelocatePlan(
-            source=source,
-            target=target,
-            allowed=False,
-            reason=(
-                "the destination cannot be activated for future processes: "
-                f"{activation.detail}"
-            ),
-            action_hint=(
-                "Daecore refuses to move a home it cannot repoint, because "
-                "the next shell would resolve a home that no longer exists. "
-                f"Make the persistent {ENV_VAR} setting writable and retry."
-            ),
-            activation=activation,
-        )
     try:
         from daecore.setup.relocation import plan_host_path_changes
 
         host_changes = plan_host_path_changes(source, target)
     except (OSError, RuntimeError, ValueError, SetupError) as exc:
         return RelocatePlan(source, target, False, f'host relocation could not be planned: {exc}',
-                            'Resolve the named host configuration before relocating.', activation=activation)
+                            'Resolve the named host configuration before relocating.')
     if capacity.sufficient is not True:
         shortfall, error = capacity.shortfall, capacity.error
         reason = (f'relocation needs {shortfall.required_bytes} additional bytes on {shortfall.path}; '
@@ -279,7 +278,7 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
         hint = ('Eligible cleanup is attempted only after approval; protected recovery files are kept.'
                 if shortfall is not None else 'Resolve the missing capacity information before relocating.')
         return RelocatePlan(source, target, False, reason, hint,
-                            residual=residual, activation=activation, host_changes=host_changes, capacity=capacity)
+                            residual=residual, host_changes=host_changes, capacity=capacity)
     if residual is not None:
         return RelocatePlan(
             source=source,
@@ -291,7 +290,6 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
             ),
             action_hint="The owned residual will be discarded and recopied.",
             residual=residual,
-            activation=activation,
             host_changes=host_changes,
             capacity=capacity,
         )
@@ -300,10 +298,7 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
         target=target,
         allowed=True,
         reason="target is local-only and available",
-        action_hint=(
-            f"{ENV_VAR} will be set to the target for future processes."
-        ),
-        activation=activation,
+        action_hint="Every Daecore program finds the new folder as soon as the move is recorded.",
         host_changes=host_changes,
         capacity=capacity,
     )
@@ -325,7 +320,7 @@ def move_home_payload(
     before_move: Callable[[], None] | None = None,
     journal_id: str | None = None,
 ) -> RelocateResult:
-    """Move ``source`` (a populated DAECORE_HOME) to ``target``.
+    """Move ``source`` (a populated Daecore home) to ``target``.
 
     Parameters
     ----------
@@ -394,8 +389,7 @@ def move_home_payload(
     move_journal_id = journal_id or uuid.uuid4().hex
     runtimes = relocation_runtimes(source)
     with control_directory(source.parent, trusted=True), control_directory(target.parent, create=True, trusted=True):
-        reserve_source_backup(source, target, journal_id=move_journal_id, activation=plan.activation,
-                              host_changes=plan.host_changes)
+        reserve_source_backup(source, target, journal_id=move_journal_id, host_changes=plan.host_changes)
         if before_move is not None:
             before_move()
         seal_source_backup(source, journal_id=move_journal_id)
@@ -453,7 +447,6 @@ def move_home_payload(
             target=target,
             journal_id=move_journal_id,
             payload_sha256=staged_payload_sha256,
-            set_env=True,
         )
         (target / "daecore.retired.json").unlink()
         invalidate_path(target)
@@ -464,9 +457,8 @@ def move_home_payload(
             apply_runtime_lease_copies(external, target=target)
         record_relocation_phase(source, journal_id=move_journal_id, phase='copied')
 
-        # Persisting the home authority belongs to the fenced coordinator, after
-        # the relocated identity verifies. This low-level primitive only records
-        # the intent in the receipt.
+        # Recording the new location belongs to the fenced coordinator, after
+        # the relocated identity verifies.
         detail = f"copied and verified {target}; source retained as the recovery copy at {source}"
         return RelocateResult(
             source=source,
@@ -511,7 +503,7 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
     current_home = normalize_relocation_path(daecore_home())
     if not relocation_paths_equal(source, current_home):
         raise RuntimeError(
-            "live relocation source must match the active DAECORE_HOME; "
+            "live relocation source must match the active Daecore home; "
             "use --dry-run to inspect an inactive source"
         )
     operation_type = "daecore.cli.store.relocate.apply"
@@ -592,59 +584,53 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
                 return result
 
             daemon_was_running = fence.daemon_was_running
-            # Rebind this coordinator before verification or event emission.
-            # Otherwise a post-move log write recreates the retired source home.
-            os.environ["DAECORE_HOME"] = str(target)
-            if result.plan is not None and result.plan.activation is not None:
-                home_activation.bind_process_home(result.plan.activation)
-            fence.daemon_was_running = False
-            fence.config = _relocation_identity_config(target)
             from daecore.daemon.candidate_checks import validate_runtime_candidate
+            from daecore.daemon.relocation.copy import (
+                read_relocation_record,
+                relocation_work_home,
+                restore_location,
+            )
             from daecore.relay_support.runtime_selection import select_runtime
+            from daecore.setup.relocation import publish_host_path_changes
 
-            selected = select_runtime(target)
-            if selected.target is not None:
-                validate_runtime_candidate(selected.target)
-            elif selected.managed:
-                raise RelocationStateError(f'the copied runtime cannot be selected: {selected.refusal()}')
-            # Activation is the second half of the same approved plan. It
-            # revalidates its own predecessor immediately before writing, so an
-            # authority someone else changed after approval refuses instead of
-            # being overwritten.
-            activation_plan = (
-                result.plan.activation if result.plan is not None else None
-            )
-            evidence = {
-                "schema_version": 1,
-                "operation_type": operation_type,
-                "journal_id": journal_id,
-                "outcome": "home-relocated",
-                "source_preimage_retained": result.backup is not None,
-                "superseded_relocation_journal_id": result.superseded_journal_id,
-                "activation_target": str(target),
-            }
-            from daecore.operations.recovery_contracts import operation_evidence_sha256
+            # Until the location is recorded, only this process resolves the target, through
+            # its own environment. Otherwise a log write during verification would land in the
+            # retired source home. The variable is dropped before any service is started, so
+            # nothing inherits an override that outranks the record.
+            os.environ[HOME_ENV_VAR] = str(target)
+            try:
+                fence.daemon_was_running = False
+                fence.config = _relocation_identity_config(target)
+                selected = select_runtime(target)
+                if selected.target is not None:
+                    validate_runtime_candidate(selected.target)
+                elif selected.managed:
+                    raise RelocationStateError(f'the copied runtime cannot be selected: {selected.refusal()}')
+                evidence = {
+                    "schema_version": 1,
+                    "operation_type": operation_type,
+                    "journal_id": journal_id,
+                    "outcome": "home-relocated",
+                    "source_preimage_retained": result.backup is not None,
+                    "superseded_relocation_journal_id": result.superseded_journal_id,
+                    "activation_target": str(target),
+                }
+                from daecore.operations.recovery_contracts import operation_evidence_sha256
 
-            # Verify the destination before publishing external activation.
-            # Host configuration may change after this proof; data may not.
-            fence.begin_verification(
-                select_captured=True,
-                operation_verification_sha256=operation_evidence_sha256(evidence),
-            )
-            activated = activation_plan is None
-            if activation_plan is not None:
+                # Verify the destination before recording it as the location.
+                # Host configuration may change after this proof; data may not.
+                fence.begin_verification(
+                    select_captured=True,
+                    operation_verification_sha256=operation_evidence_sha256(evidence),
+                )
                 try:
-                    from daecore.daemon.relocation.copy import relocation_work_home
-                    from daecore.setup.relocation import publish_host_path_changes
-
                     publish_host_path_changes(result.plan.host_changes, owner_home=relocation_work_home())
-                    home_activation.apply_activation(activation_plan)
-                    activated = True
-                except (ActivationError, SetupError, OSError) as exc:
+                    home_pointer.record_home(target, journal=journal_id)
+                except (SetupError, OSError, RuntimeError, ValueError) as exc:
                     # Returning while still VERIFYING makes the fence arm its
-                    # journal-bound rollback. No daemon serves an unactivated
-                    # destination, and the result keeps the physical truth:
-                    # the move did happen.
+                    # journal-bound rollback. No daemon serves a destination
+                    # that is not the recorded location, and the result keeps
+                    # the physical truth: the move did happen.
                     return replace(
                         result,
                         moved=True,
@@ -653,24 +639,28 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
                         activated=False,
                         recovery_required=True,
                         detail=(
-                            f"{result.detail}; the home moved but {ENV_VAR} "
-                            f"could not be persisted ({exc}). Daecore remains "
-                            "closed until the sealed relocation recovery runs."
+                            f"{result.detail}; the home moved but its new location could not be "
+                            f"recorded ({exc}). Daecore remains closed until the sealed relocation "
+                            "recovery runs."
                         ),
                     )
+            finally:
+                os.environ.pop(HOME_ENV_VAR, None)
             record_relocation_phase(source, journal_id=journal_id, phase='activated')
             try:
                 fence.reopen()
             except BaseException as exc:
-                if activation_plan is not None and activated:
-                    try:
-                        publish_host_path_changes(result.plan.host_changes, owner_home=relocation_work_home(), restore=True)
-                        home_activation.restore_activation(activation_plan)
-                    except (ActivationError, SetupError, OSError) as rollback_exc:
-                        raise ActivationError(
-                            'relocation could not reopen, and its persistent '
-                            f'activation could not be restored ({rollback_exc})'
-                        ) from exc
+                try:
+                    publish_host_path_changes(result.plan.host_changes, owner_home=relocation_work_home(), restore=True)
+                    record = read_relocation_record(journal_id)
+                    if record is None:
+                        raise RelocationStateError('the relocation record is gone')
+                    restore_location(record)
+                except (SetupError, OSError, RuntimeError, ValueError) as rollback_exc:
+                    raise RelocationStateError(
+                        'relocation could not reopen, and its recorded location '
+                        f'could not be restored ({rollback_exc})'
+                    ) from exc
                 raise
             daemon_restarted = False
             if daemon_was_running and not file_probe.path_is_file(target / "disabled"):
@@ -679,10 +669,8 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
                 result,
                 daemon_stopped=daemon_was_running,
                 daemon_restarted=daemon_restarted,
-                activated=activated,
+                activated=True,
             )
-        from daecore.daemon.relocation.copy import read_relocation_record
-
         try:
             record = read_relocation_record(journal_id)
             retirement = record['retirement'] if record is not None else None

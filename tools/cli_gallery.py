@@ -786,20 +786,21 @@ def disable():
 
 
 def relocate():
-    """`daecore relocate --to D:\\daecore --yes`: the plan, then the moved and activated home."""
+    """`daecore relocate --to D:\\daecore --yes`: the plan, then the moved home."""
     from daecore.cli.commands.relocate import _finish, _render_plan
     from daecore.daemon.relocation.coordinator import RelocatePlan, RelocateResult
     from daecore.disk_capacity import CapacityAssessment, VolumeCapacity
 
     source, target = Path(r'C:\Users\person\.daecore'), Path(r'D:\daecore')
     plan = RelocatePlan(source=source, target=target, allowed=True, reason='target is local-only and available',
-                        action_hint='daecore status', activation=SimpleNamespace(predecessor=None, intended=str(target)),
+                        action_hint='daecore status',
                         capacity=CapacityAssessment(volumes=(VolumeCapacity(Path('D:\\'), 2_400_000_000,
                                                                             182_000_000_000),)))
     with term.lifecycle(f'Moving storage to {target}', stream=sys.stdout) as flow:
         _render_plan(plan, flow)
-        flow.stage('apply', 'Applying relocation plan', detail='fencing, backing up, moving, verifying, activating')
-        with term.task('Moving DAECORE_HOME', stream=sys.stdout) as task:
+        flow.stage('apply', 'Applying relocation plan',
+                   detail='fencing, backing up, moving, verifying, recording the location')
+        with term.task("Moving Daecore's home", stream=sys.stdout) as task:
             task.stop('ok', detail=str(target))
         _finish(RelocateResult(source=source, target=target, moved=True, dry_run=False, activated=True,
                                daemon_restarted=True, plan=plan,

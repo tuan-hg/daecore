@@ -117,7 +117,6 @@ ALLOWED: dict[str, set[str]] = {
         "daemon",
         "doctor",
         "evidence_dates",  # Shared captured-date meanings and calendar display.
-        "home_activation",
         "memory",
         "package_build",
         "package_install",
@@ -147,7 +146,7 @@ ALLOWED: dict[str, set[str]] = {
         "(root)",  # The update proof names the package version and source it checks.
         "_atomic_file",
         "assurance",
-        "home_activation",  # Relocation binds persistent settings to its fence.
+        "home_pointer",  # Relocation records the moved home as the location.
         "memory",  # The classifier transition executes memory's owed-transition plan.
         "observability",
         "operations",

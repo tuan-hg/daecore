@@ -5,13 +5,11 @@ from pathlib import Path
 
 import pytest
 
+from daecore import home_pointer
 from daecore.daemon.relocation import coordinator
 from daecore.daemon.relocation import retirement as relocation_retirement
 from daecore.daemon.relocation.copy import read_relocation_record, relocation_work_home
-from daecore.home_activation import apply_activation, restore_activation
 from daecore.operation_files import WorkArea
-
-pytestmark = pytest.mark.usefixtures('isolated_home_profiles')
 
 
 def _collect():
@@ -24,7 +22,6 @@ def _collect():
 
 
 def _source_home(tmp_path, monkeypatch, *, source_name='source'):
-    from daecore import home_activation
     from daecore.relay_support import identity
     from daecore.security.key_material import home_identity
 
@@ -32,11 +29,9 @@ def _source_home(tmp_path, monkeypatch, *, source_name='source'):
     source.mkdir()
     (source / 'accepted').write_bytes(b'original accepted data')
     (source / 'disabled').touch()
-    monkeypatch.setenv('DAECORE_HOME', str(source))
+    home_pointer.record_home(source)
     home_identity(create=True, home=source)
     monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: False)
-    monkeypatch.setattr(home_activation, 'apply_activation', apply_activation)
-    monkeypatch.setattr(home_activation, 'restore_activation', restore_activation)
     return source
 
 
@@ -181,7 +176,7 @@ def test_missing_completion_proof_keeps_original_copy(tmp_path, monkeypatch):
     assert source.exists()
 
 
-@pytest.mark.parametrize('spelling', ['absolute', 'tilde', 'dot-segments', 'relative', 'empty', 'whitespace'])
+@pytest.mark.parametrize('spelling', ['absolute', 'tilde', 'dot-segments', 'relative'])
 @pytest.mark.parametrize('env_key', ['DAECORE_HOME', *(['daecore_home'] if os.name == 'nt' else [])])
 def test_host_home_override_keeps_the_copy_until_reconfigured(tmp_path, monkeypatch, spelling, env_key):
     import json
@@ -193,11 +188,9 @@ def test_host_home_override_keeps_the_copy_until_reconfigured(tmp_path, monkeypa
     monkeypatch.setenv('HOME', str(profile))
     monkeypatch.setenv('USERPROFILE', str(profile))
     profile.mkdir(parents=True, exist_ok=True)
-    source_name = '.daecore' if spelling in {'empty', 'whitespace'} else 'source'
-    source, target, journal = _move(profile, monkeypatch, source_name=source_name)
+    source, target, journal = _move(profile, monkeypatch)
     configured = {'absolute': str(source), 'tilde': '~/source',
-                  'dot-segments': str(source / '..' / 'source'), 'relative': 'source',
-                  'empty': '', 'whitespace': '   '}[spelling]
+                  'dot-segments': str(source / '..' / 'source'), 'relative': 'source'}[spelling]
     if spelling != 'relative':
         with monkeypatch.context() as launched:
             launched.setenv(env_key, configured)
@@ -386,15 +379,16 @@ def test_external_measurement_uses_only_recorded_locations(tmp_path, monkeypatch
     assert all(item.path != str(sibling) for item in observations)
 
 
-def test_external_observation_is_bounded_and_does_not_change_evidence(tmp_path, monkeypatch, isolated_home_profiles):
+def test_external_observation_is_bounded_and_does_not_change_evidence(tmp_path, monkeypatch):
     from daecore.artifact_observation import ObservationBudget
     from daecore.daemon.relocation.copy import relocation_record_path
 
-    (isolated_home_profiles / '.bashrc').write_bytes(b'#' + b'x' * (1024 * 1024))
     source, _target, journal = _move(tmp_path, monkeypatch)
     payload = relocation_record_path(journal) / 'payload'
+    # A record larger than an observation may read, whatever it holds.
+    with payload.open('r+b') as stream:
+        stream.truncate(1024 * 1024 + 1)
     original = payload.read_bytes()
-    assert len(original) > 1024 * 1024
     budget = ObservationBudget(seconds=10)
     observations, roots = relocation_retirement.observe_relocation_artifacts(budget)
     assert budget.issues
@@ -410,7 +404,7 @@ def test_interrupted_staging_is_included_in_external_footprint(tmp_path, monkeyp
     source, target = tmp_path / 'source', tmp_path / 'target'
     source.mkdir()
     (source / 'accepted').write_bytes(b'preserve')
-    monkeypatch.setenv('DAECORE_HOME', str(source))
+    home_pointer.record_home(source)
 
     def interrupted(_source, staging, **_kwargs):
         (staging / 'partial').write_bytes(b'partial copy')
@@ -450,7 +444,7 @@ def test_low_or_unknown_space_refuses_before_cutover(tmp_path, monkeypatch, avai
     source, target = tmp_path / 'source', tmp_path / 'target'
     source.mkdir()
     (source / 'accepted').write_bytes(b'original')
-    monkeypatch.setenv('DAECORE_HOME', str(source))
+    home_pointer.record_home(source)
 
     def free(_path):
         if available is None:
@@ -561,7 +555,7 @@ def test_copy_preflight_discloses_location_dependent_links(tmp_path, monkeypatch
         (source / 'link').symlink_to(link)
     except (OSError, NotImplementedError) as exc:
         pytest.skip(f'this host cannot create the required symbolic link: {exc}')
-    monkeypatch.setenv('DAECORE_HOME', str(source))
+    home_pointer.record_home(source)
     plan = coordinator.plan_relocate_home(source, target)
     assert plan.allowed is (kind in {'relative-internal', 'absolute-external'}), plan.reason
     if not plan.allowed:

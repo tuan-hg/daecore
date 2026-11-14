@@ -21,13 +21,45 @@ def record_home(home: Path, *, journal: str | None = None) -> None:
     The default location needs no record, so recording it removes one. ``journal`` names the
     relocation that moved the home, when one did.
     """
+    home = Path(home)
+    if _same_folder(home, home_location.default_home()):
+        _publish(None)
+        return
+    _publish(home_location.encode_home_pointer(home, journal=journal))
+    if home_location.read_home_pointer() != home:
+        raise OSError(f"the record of Daecore's location did not read back: {home_location.home_pointer_path()}")
+
+
+def read_record() -> bytes | None:
+    """The record's exact bytes, or ``None`` without one, for a move to put back if it is undone."""
+    from daecore.private_files import read_control_bytes
+
+    try:
+        return read_control_bytes(home_location.home_pointer_path(), max_bytes=home_location.HOME_POINTER_MAX_BYTES)
+    except FileNotFoundError:
+        return None
+
+
+def restore_record(before: bytes | None, *, undoing: Path) -> bool:
+    """Put back the record a move to ``undoing`` replaced, unless the location changed again since.
+
+    Returns whether the record was put back. A record naming some third folder belongs to whoever
+    wrote it and is left alone.
+    """
+    current = home_location.read_home_pointer()
+    if not _same_folder(current if current is not None else home_location.default_home(), Path(undoing)):
+        return False
+    _publish(before)
+    return True
+
+
+def _publish(record: bytes | None) -> None:
     from daecore._atomic_file import publish_bytes
     from daecore.operation_files import sync_parent
     from daecore.private_files import control_directory
 
-    home = Path(home)
     pointer = home_location.home_pointer_path()
-    if _same_folder(home, home_location.default_home()):
+    if record is None:
         try:
             pointer.unlink()
         except FileNotFoundError:
@@ -35,9 +67,7 @@ def record_home(home: Path, *, journal: str | None = None) -> None:
         sync_parent(pointer)
         return
     with control_directory(pointer.parent, create=True, trusted=True):
-        publish_bytes(pointer, home_location.encode_home_pointer(home, journal=journal))
-    if home_location.read_home_pointer() != home:
-        raise OSError(f"the record of Daecore's location did not read back: {pointer}")
+        publish_bytes(pointer, record)
 
 
 def record_override() -> Path | None:
@@ -53,8 +83,8 @@ def record_override() -> Path | None:
     return home
 
 
-def saved_override() -> str | None:
-    """``DAECORE_HOME`` as saved for this account, which outlives the terminal that set it.
+def saved_variable(name: str) -> str | None:
+    """A variable as saved for this account, which outlives the terminal that set it.
 
     Windows keeps per-user variables in the registry, and every new program inherits them. Other
     systems have no single place, so only the process's own value is known there.
@@ -65,7 +95,7 @@ def saved_override() -> str | None:
 
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, 'Environment') as key:
-            value, kind = winreg.QueryValueEx(key, HOME_ENV_VAR)
+            value, kind = winreg.QueryValueEx(key, name)
     except FileNotFoundError:
         return None
     if not isinstance(value, str) or not value.strip():
@@ -110,7 +140,7 @@ def inspect_location() -> HomeLocation:
     process = os.environ.get(HOME_ENV_VAR, '').strip()
     if process and pointed is not None and not _same_folder(Path(process).expanduser(), recorded):
         disagreeing.append(('process', Path(process).expanduser()))
-    saved = saved_override()
+    saved = saved_variable(HOME_ENV_VAR)
     if saved is not None and not _same_folder(Path(saved).expanduser(), recorded):
         disagreeing.append(('saved', Path(saved).expanduser()))
     return HomeLocation(pointer, recorded, None, tuple(disagreeing))

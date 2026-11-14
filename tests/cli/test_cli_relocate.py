@@ -5,39 +5,29 @@ from types import SimpleNamespace
 import pytest
 
 import daecore.cli.commands.relocate as relocate_command
-from daecore.home_activation import apply_activation
 from tests.term.shape import closing_verdicts
 
-pytestmark = pytest.mark.usefixtures("isolated_home_profiles")
 
-
-def test_relocation_keeps_the_plan_shown_before_approval(
-    tmp_path, monkeypatch, isolated_home_profiles,
-):
-    from daecore import approval, home_activation
+def test_relocation_keeps_the_plan_shown_before_approval(tmp_path, monkeypatch):
+    """What changed after the preview is never moved under the old approval."""
+    from daecore import approval, home_pointer
     from daecore.daemon.maintenance.manifest import read_maintenance_manifest
     from daecore.relay_support import identity
 
     source, target = tmp_path / 'source', tmp_path / 'target'
     source.mkdir()
     (source / 'operator-note').write_bytes(b'keep')
-    profiles = [isolated_home_profiles / name for name in ('.bashrc', '.zshrc')]
-    for profile in profiles:
-        profile.write_bytes(b'# before approval\n')
-    changed = (
-        b'# >>> daecore home >>>\nexport DAECORE_HOME=/chosen-after-preview\n'
-        b'# <<< daecore home <<<\n'
-    )
+    home_pointer.record_home(source)
+    before = home_pointer.read_record()
 
     def approve(**_kwargs):
-        for profile in profiles:
-            profile.write_bytes(changed)
+        # Another program saves the variable for the account while the preview is on screen.
+        monkeypatch.setattr(home_pointer, 'saved_variable',
+                            lambda name: str(tmp_path / 'chosen-after-preview') if name == 'DAECORE_HOME' else None)
         return approval.ApprovalDecision(approval.ApprovalStatus.APPROVED)
 
-    monkeypatch.setenv('DAECORE_HOME', str(source))
     monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: False)
     monkeypatch.setattr(approval, 'approve_binary', approve)
-    monkeypatch.setattr(home_activation, 'apply_activation', apply_activation)
     result = relocate_command.cmd_relocate_home(SimpleNamespace(
         to=str(target), dry_run=False, yes=False, json=False,
     ))
@@ -46,7 +36,22 @@ def test_relocation_keeps_the_plan_shown_before_approval(
     assert not target.exists()
     assert not (source / 'daecore.retired.json').exists()
     assert read_maintenance_manifest() is None
-    assert all(profile.read_bytes() == changed for profile in profiles)
+    assert home_pointer.read_record() == before
+
+
+def test_relocation_refuses_in_a_terminal_that_sets_the_home_variable(tmp_path, monkeypatch, capsys):
+    source, target = tmp_path / 'source', tmp_path / 'target'
+    source.mkdir()
+    monkeypatch.setenv('DAECORE_HOME', str(source))
+
+    result = relocate_command.cmd_relocate_home(SimpleNamespace(
+        to=str(target), dry_run=False, yes=True, json=False,
+    ))
+
+    captured = capsys.readouterr()
+    assert result == 1 and not target.exists()
+    assert 'DAECORE_HOME is set in this terminal' in captured.err
+    assert 'unset DAECORE_HOME' in captured.err
 
 
 @pytest.mark.parametrize('as_json', [True, False])
@@ -176,7 +181,7 @@ def test_relocate_dry_run_has_one_connected_lifecycle_verdict(
     assert sum(v.startswith("Complete —") for v in closing_verdicts(rendered)) == 1
 
 
-def test_relocate_live_move_renders_one_success_and_reports_activation(
+def test_relocate_live_move_renders_one_success(
     monkeypatch,
     tmp_path,
     capsys,
@@ -198,7 +203,7 @@ def test_relocate_live_move_renders_one_success_and_reports_activation(
         target=target,
         moved=True,
         dry_run=False,
-        detail=f"moved DAECORE_HOME to {target}",
+        detail=f"moved Daecore's home to {target}",
         activated=True,
     )
     monkeypatch.setattr(coordinator, "plan_relocate_home", lambda *_a: plan)

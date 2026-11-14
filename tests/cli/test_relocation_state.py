@@ -139,7 +139,6 @@ def test_marker_and_receipt_are_strictly_sealed(tmp_path: Path) -> None:
         target=target,
         journal_id=_JOURNAL_ID,
         payload_sha256=payload_sha256,
-        set_env=False,
     )
     assert read_final_receipt(target) == receipt
 

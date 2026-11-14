@@ -51,9 +51,7 @@ _RECEIPT_KEYS = frozenset(
         "target",
         "journal_id",
         "payload_sha256",
-        "set_env",
         "timestamp",
-        "instruction",
         "receipt_hash",
     }
 )
@@ -98,9 +96,7 @@ class RelocationReceipt:
     target: str
     journal_id: str
     payload_sha256: str
-    set_env: bool
     timestamp: str
-    instruction: str
     receipt_hash: str
 
     def as_dict(self) -> dict[str, Any]:
@@ -110,9 +106,7 @@ class RelocationReceipt:
             "target": self.target,
             "journal_id": self.journal_id,
             "payload_sha256": self.payload_sha256,
-            "set_env": self.set_env,
             "timestamp": self.timestamp,
-            "instruction": self.instruction,
             "receipt_hash": self.receipt_hash,
         }
 
@@ -299,12 +293,8 @@ def _receipt_from_dict(value: dict[str, Any]) -> RelocationReceipt:
         raise RelocationStateError("relocation receipt journal id is invalid")
     if not is_lower_hex(value["payload_sha256"], 64):
         raise RelocationStateError("relocation receipt payload hash is invalid")
-    if type(value["set_env"]) is not bool:
-        raise RelocationStateError("relocation receipt profile flag is invalid")
     if parse_time(value["timestamp"]) is None:
         raise RelocationStateError("relocation receipt timestamp is invalid")
-    if not is_unicode_scalar_text(value["instruction"]) or not value["instruction"]:
-        raise RelocationStateError("relocation receipt instruction is invalid")
     if not is_lower_hex(value["receipt_hash"], 64):
         raise RelocationStateError("relocation receipt hash is invalid")
     fields = {key: value[key] for key in _RECEIPT_KEYS if key != "receipt_hash"}
@@ -328,7 +318,6 @@ def publish_final_receipt(
     target: Path,
     journal_id: str,
     payload_sha256: str,
-    set_env: bool,
 ) -> RelocationReceipt:
     root = Path(root)
     _require_real_directory(root, label="relocation receipt")
@@ -339,14 +328,7 @@ def publish_final_receipt(
         "target": normalized_target,
         "journal_id": journal_id,
         "payload_sha256": payload_sha256,
-        "set_env": set_env,
         "timestamp": format_time(utc_now()),
-        "instruction": (
-            f"Set DAECORE_HOME={normalized_target} in the shell profile "
-            f'(Windows: `setx DAECORE_HOME "{normalized_target}"`; POSIX: '
-            f'append `export DAECORE_HOME="{normalized_target}"` to the shell '
-            "profile) so future sessions resolve the relocated home."
-        ),
     }
     record = _receipt_from_dict({**fields, "receipt_hash": _sealed_hash(fields)})
     if not atomic_write_bytes(

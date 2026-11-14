@@ -8,12 +8,10 @@ from types import SimpleNamespace
 import pytest
 
 import daecore.daemon.relocation.state as relocation_state
-import daecore.home_activation as home_activation
 import daecore.storage.database as database
+from daecore import home_pointer
 from daecore.daemon.relocation.coordinator import plan_relocate_home
-from daecore.home_activation import apply_activation, restore_activation
-
-pytestmark = pytest.mark.usefixtures("isolated_home_profiles")
+from daecore.relay_support import home_location
 
 
 def test_relocate_home_refuses_virtualized_target(tmp_path):
@@ -282,8 +280,8 @@ def test_payload_move_preserves_files_backup_and_sealed_receipt(tmp_path):
     marker_data = json.loads(result.marker.read_text(encoding="utf-8"))
     assert marker_data["source"] == str(source)
     assert marker_data["target"] == str(target)
-    assert marker_data["set_env"] is True
-    assert "DAECORE_HOME" in marker_data["instruction"]
+    # The record of the location is the activation; the receipt tells nobody to set a variable.
+    assert "DAECORE_HOME" not in json.dumps(marker_data)
     assert len(marker_data["receipt_hash"]) == 64
     assert not (target / "daecore.retired.json").exists()
     from daecore.daemon.relocation.state import relocation_staging_path
@@ -596,7 +594,7 @@ def test_fenced_relocation_moves_active_home_and_clears_barrier(
     source.mkdir()
     (source / "operator-note.txt").write_text("preserve\n", encoding="utf-8")
     target = tmp_path / "local" / "daecore"
-    monkeypatch.setenv("DAECORE_HOME", str(source))
+    home_pointer.record_home(source)
     monkeypatch.setattr(
         database,
         "probe_path_safety",
@@ -609,18 +607,14 @@ def test_fenced_relocation_moves_active_home_and_clears_barrier(
     )
     monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
 
-    activated: list[Path] = []
-    monkeypatch.setattr(
-        home_activation,
-        "apply_activation",
-        lambda plan: activated.append(plan.intended),
-    )
-
     result = coordinator.relocate_home(
         coordinator.plan_relocate_home(source, target),
     )
 
-    assert result.moved is True
+    assert result.moved is True and result.activated is True
+    # Every program finds the moved home through the record, and nothing inherits an override.
+    assert home_location.daecore_home() == target
+    assert "DAECORE_HOME" not in os.environ
     assert result.daemon_stopped is False
     assert result.daemon_restarted is False
     assert not source.exists()
@@ -632,14 +626,13 @@ def test_fenced_relocation_moves_active_home_and_clears_barrier(
     assert read_maintenance_manifest() is None
 
 
-def test_activation_failure_keeps_the_physical_move_truth_and_arms_recovery(
+def test_a_location_that_cannot_be_recorded_keeps_the_physical_move_truth_and_arms_recovery(
     monkeypatch,
     tmp_path,
 ):
     from daecore.daemon.maintenance.intent import read_maintenance_intent
     from daecore.daemon.maintenance.manifest import read_maintenance_manifest
     from daecore.daemon.relocation import coordinator
-    from daecore.home_activation import ActivationError
     from daecore.relay_support import identity
     from daecore.storage.database import FsSafetyVerdict
 
@@ -647,7 +640,7 @@ def test_activation_failure_keeps_the_physical_move_truth_and_arms_recovery(
     source.mkdir()
     (source / 'operator-note.txt').write_text('preserve\n', encoding='utf-8')
     target = tmp_path / 'target-home'
-    monkeypatch.setenv('DAECORE_HOME', str(source))
+    home_pointer.record_home(source)
     monkeypatch.setattr(
         database,
         'probe_path_safety',
@@ -655,9 +648,9 @@ def test_activation_failure_keeps_the_physical_move_truth_and_arms_recovery(
     )
     monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: False)
     monkeypatch.setattr(
-        home_activation,
-        'apply_activation',
-        lambda _plan: (_ for _ in ()).throw(ActivationError('profile refused')),
+        home_pointer,
+        'record_home',
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError('the control folder refused the write')),
     )
     original_body = (source / 'operator-note.txt').read_bytes()
 
@@ -667,6 +660,7 @@ def test_activation_failure_keeps_the_physical_move_truth_and_arms_recovery(
     assert result.activated is False
     assert result.recovery_required is True
     assert result.successful is False
+    assert home_location.daecore_home() == source
     assert (source / 'operator-note.txt').read_bytes() == original_body
     assert (source / 'daecore.retired.json').is_file()
     assert (target / 'operator-note.txt').is_file()
@@ -674,7 +668,7 @@ def test_activation_failure_keeps_the_physical_move_truth_and_arms_recovery(
     assert read_maintenance_manifest() is not None
 
 
-def test_fenced_relocation_does_not_activate_before_reopen_verifies(
+def test_fenced_relocation_records_nothing_before_the_moved_home_verifies(
     monkeypatch,
     tmp_path,
 ):
@@ -687,17 +681,12 @@ def test_fenced_relocation_does_not_activate_before_reopen_verifies(
     source.mkdir()
     (source / "records.jsonl").write_text("{}\n", encoding="utf-8")
     target = tmp_path / "target-home"
-    monkeypatch.setenv("DAECORE_HOME", str(source))
+    home_pointer.record_home(source)
+    before = home_pointer.read_record()
     monkeypatch.setattr(
         database,
         "probe_path_safety",
         lambda path: FsSafetyVerdict("safe", "ok", "local", path, False),
-    )
-    activations: list[Path] = []
-    monkeypatch.setattr(
-        home_activation,
-        "apply_activation",
-        lambda plan: activations.append(plan.intended) or True,
     )
 
     class FakeFence:
@@ -741,11 +730,12 @@ def test_fenced_relocation_does_not_activate_before_reopen_verifies(
     with pytest.raises(RuntimeError, match="verification failure"):
         coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
 
-    assert activations == []
+    assert home_pointer.read_record() == before
+    assert "DAECORE_HOME" not in os.environ
 
 
-def test_reopen_failure_restores_activation_and_keeps_recovery_closed(
-    tmp_path, monkeypatch, isolated_home_profiles,
+def test_reopen_failure_restores_the_recorded_location_and_keeps_recovery_closed(
+    tmp_path, monkeypatch,
 ):
     from daecore.daemon.fence import OfflineMaintenanceFence
     from daecore.daemon.maintenance.manifest import read_maintenance_manifest
@@ -757,30 +747,25 @@ def test_reopen_failure_restores_activation_and_keeps_recovery_closed(
     source.mkdir()
     (source / 'operator-note').write_bytes(b'preserve')
     target = tmp_path / 'target-home'
-    profiles = [isolated_home_profiles / name for name in ('.bashrc', '.zshrc')]
-    for profile in profiles:
-        profile.write_bytes(b'# exact preimage\r\nexport KEEP=yes\r\n')
-    before = [profile.read_bytes() for profile in profiles]
-    monkeypatch.setenv('DAECORE_HOME', str(source))
+    home_pointer.record_home(source, journal='0' * 32)
+    before = home_pointer.read_record()
     monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: False)
-    monkeypatch.setattr(home_activation, 'apply_activation', apply_activation)
-    monkeypatch.setattr(home_activation, 'restore_activation', restore_activation)
     real_reopen = OfflineMaintenanceFence.reopen
 
     def refuse_reopen(fence):
         assert fence.manifest.phase is MaintenancePhase.VERIFYING
-        assert home_activation.read_activation() == str(target)
-        raise RuntimeError('reopen failed after activation')
+        assert home_location.read_home_pointer() == target
+        raise RuntimeError('reopen failed after the location was recorded')
 
     monkeypatch.setattr(OfflineMaintenanceFence, 'reopen', refuse_reopen)
-    with pytest.raises(RuntimeError, match='reopen failed after activation'):
+    with pytest.raises(RuntimeError, match='reopen failed after the location was recorded'):
         coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
 
     assert database.probe_path_safety(source).rule == 'retired-marker'
     assert (source / 'operator-note').read_bytes() == b'preserve'
     assert (target / 'operator-note').read_bytes() == b'preserve'
-    assert [profile.read_bytes() for profile in profiles] == before
-    assert home_activation.read_activation() is None
+    # The exact record the move replaced is back, so no program follows a home that never reopened.
+    assert home_pointer.read_record() == before
     assert read_maintenance_manifest().phase is MaintenancePhase.RECOVERY_REQUIRED
 
     from daecore.daemon.automatic_recovery import attempt_automatic_maintenance_recovery
@@ -788,11 +773,11 @@ def test_reopen_failure_restores_activation_and_keeps_recovery_closed(
     monkeypatch.setattr(OfflineMaintenanceFence, 'reopen', real_reopen)
     recovered = attempt_automatic_maintenance_recovery(restart_daemon=False)
     assert recovered.recovered, recovered.reason
-    assert os.environ['DAECORE_HOME'] == str(source)
+    assert home_location.daecore_home() == source
     assert not target.exists()
     assert database.probe_path_safety(source).status == 'safe'
     assert (source / 'operator-note').read_bytes() == b'preserve'
-    assert [profile.read_bytes() for profile in profiles] == before
+    assert home_pointer.read_record() == before
     assert read_maintenance_manifest() is None
 
 
@@ -812,7 +797,7 @@ def test_fenced_relocation_rebinds_runtime_to_the_normalized_target(
     (source / "records.jsonl").write_text("{}\n", encoding="utf-8")
     target = Path("target-home")
     normalized_target = tmp_path / target
-    monkeypatch.setenv("DAECORE_HOME", str(source))
+    home_pointer.record_home(source)
     monkeypatch.setattr(
         database,
         "probe_path_safety",
@@ -862,23 +847,19 @@ def test_fenced_relocation_rebinds_runtime_to_the_normalized_target(
         ),
     )
 
-    activated: list[Path] = []
-    monkeypatch.setattr(
-        home_activation,
-        "apply_activation",
-        lambda plan: activated.append(plan.intended),
-    )
-
     result = coordinator.relocate_home(
         coordinator.plan_relocate_home(source, target),
     )
 
     assert result.target == normalized_target
+    # While the moved home verifies, only this process resolves it; afterwards the record does.
     assert observed == {
         "env": str(normalized_target),
         "config": normalized_target,
         "verify": (True, False),
     }
+    assert "DAECORE_HOME" not in os.environ
+    assert home_location.daecore_home() == normalized_target
 
 
 def test_relocate_moves_source_from_unsafe_named_path(monkeypatch, tmp_path):
@@ -907,23 +888,14 @@ def test_relocate_moves_source_from_unsafe_named_path(monkeypatch, tmp_path):
     assert (target / "records.jsonl").exists()
 
 
-def test_relocate_home_moves_data_without_activating(tmp_path, monkeypatch):
-    """The data move never writes activation state of its own.
+def test_relocate_home_moves_data_without_recording_the_location(tmp_path):
+    """The data move never records the new location itself.
 
-    Activation is applied once, by the fenced coordinator, after the moved
-    home reopens and verifies. A mover that also activated would repoint
-    future processes at a home that had not yet proved itself readable.
+    The fenced coordinator records it once, after the moved home verifies. A
+    mover that also recorded it would send every program to a home that had
+    not yet proved itself readable.
     """
     from daecore.daemon.relocation.coordinator import move_home_payload
-
-    fake_home = tmp_path / "fake-user-home"
-    fake_home.mkdir()
-    # Seed bashrc + zshrc so the test would catch a mistaken write.
-    bashrc = fake_home / ".bashrc"
-    zshrc = fake_home / ".zshrc"
-    bashrc.write_text("# bashrc\n", encoding="utf-8")
-    zshrc.write_text("# zshrc\n", encoding="utf-8")
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
 
     source = tmp_path / "source-home"
     source.mkdir()
@@ -937,10 +909,7 @@ def test_relocate_home_moves_data_without_activating(tmp_path, monkeypatch):
 
     assert result.moved is True
     assert result.activated is False
-
-    # Both profile files unchanged.
-    assert bashrc.read_text(encoding="utf-8") == "# bashrc\n"
-    assert zshrc.read_text(encoding="utf-8") == "# zshrc\n"
+    assert home_pointer.read_record() is None
 
 
 
@@ -1042,3 +1011,59 @@ def test_relocation_restart_uses_shared_spawn_and_readiness(monkeypatch, tmp_pat
     assert len(launched) == 1
     assert coordinator.restart_daemon(tmp_path / 'another-home') is False
     assert len(launched) == 1
+
+
+# --- A variable that outranks the recorded location stops the move ---
+
+
+def _movable(tmp_path, monkeypatch):
+    from daecore.storage.database import FsSafetyVerdict
+
+    source = tmp_path / 'source-home'
+    source.mkdir()
+    monkeypatch.setattr(database, 'probe_path_safety', lambda path: FsSafetyVerdict('safe', 'ok', 'local', path, False))
+    return source, tmp_path / 'target-home'
+
+
+def test_relocation_refuses_while_the_home_variable_is_set_and_says_how_to_clear_it(tmp_path, monkeypatch):
+    """A program holding DAECORE_HOME would keep using the old folder after the move."""
+    source, target = _movable(tmp_path, monkeypatch)
+    assert plan_relocate_home(source, target).allowed
+
+    monkeypatch.setenv('DAECORE_HOME', str(source))
+    plan = plan_relocate_home(source, target)
+
+    assert not plan.allowed and not plan.can_attempt()
+    assert 'DAECORE_HOME is set in this terminal' in plan.reason
+    assert 'Remove-Item Env:DAECORE_HOME' in plan.action_hint and 'unset DAECORE_HOME' in plan.action_hint
+    assert 'daecore setup' in plan.action_hint
+
+
+def test_relocation_refuses_while_the_home_variable_is_saved_for_the_account(tmp_path, monkeypatch):
+    source, target = _movable(tmp_path, monkeypatch)
+    monkeypatch.setattr(home_pointer, 'saved_variable',
+                        lambda name: str(tmp_path / 'saved') if name == 'DAECORE_HOME' else None)
+
+    plan = plan_relocate_home(source, target)
+
+    assert not plan.allowed
+    assert 'DAECORE_HOME is saved for your account' in plan.reason
+    assert "SetEnvironmentVariable('DAECORE_HOME'" in plan.action_hint
+
+
+@pytest.mark.parametrize('saved', [False, True])
+def test_relocation_refuses_a_model_folder_named_inside_the_moving_home(tmp_path, monkeypatch, saved):
+    """The variable would still name the old folder once the home had moved."""
+    source, target = _movable(tmp_path, monkeypatch)
+    monkeypatch.setenv('DAECORE_MODELS_HOME', str(tmp_path / 'models-elsewhere'))
+    assert plan_relocate_home(source, target).allowed
+
+    if saved:
+        monkeypatch.setattr(home_pointer, 'saved_variable',
+                            lambda name: str(source / 'models') if name == 'DAECORE_MODELS_HOME' else None)
+    else:
+        monkeypatch.setenv('DAECORE_MODELS_HOME', str(source / 'models'))
+    plan = plan_relocate_home(source, target)
+
+    assert not plan.allowed
+    assert 'DAECORE_MODELS_HOME names a folder inside the home being moved' in plan.reason

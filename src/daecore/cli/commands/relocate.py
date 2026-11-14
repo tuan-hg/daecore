@@ -10,7 +10,6 @@ from daecore.cli import data
 from daecore.daemon.relocation import coordinator
 from daecore.daemon.relocation.coordinator import RelocatePlan, RelocateResult
 from daecore.daemon.relocation.state import normalize_relocation_path
-from daecore.home_activation import ENV_VAR
 from daecore.paths import home as daecore_home
 
 
@@ -23,34 +22,22 @@ def _render_plan(plan: RelocatePlan, flow) -> None:
     )
     flow.stage(
         "preflight",
-        "Checking target filesystem and destination activation",
+        "Checking the target folder",
         detail=plan.reason,
     )
-    activation = plan.activation
     if plan.capacity is not None and plan.allowed:
         for capacity in plan.capacity.volumes:
             term.step('info', 'Disk space',
                       detail=f'{term.format_bytes(capacity.required_bytes)} peak additional · '
                              f'{term.format_bytes(capacity.free_bytes)} available on {capacity.path}', stream=sys.stdout)
-    if activation is not None:
-        term.step(
-            "info",
-            "Activation",
-            detail=(
-                f"{ENV_VAR}: "
-                f"{activation.predecessor or '(unset)'} -> {activation.intended}"
-            ),
-            persistent=True,
-            stream=sys.stdout,
-        )
 
 
 def cmd_relocate_home(args) -> int:
-    """Move the active Daecore home and activate the destination.
+    """Move the active Daecore home and record the destination as its location.
 
-    The move and the activation are one approved plan: relocation refuses
-    before touching data if it cannot repoint future processes, because a home
-    that moved without being activated is stranded rather than relocated.
+    The move and the record are one approved plan: every Daecore program reads
+    the record again each time it looks for the home, so open terminals and
+    assistant apps follow the move without a restart.
     """
     from daecore.approval import ApprovalStatus, approve_binary
 
@@ -141,10 +128,7 @@ def cmd_relocate_home(args) -> int:
             return exit_codes.FAILED
 
         decision = approve_binary(
-            prompt=(
-                f"Move the complete Daecore home to {plan.target} and set "
-                f"{ENV_VAR} for future processes?"
-            ),
+            prompt=f"Move the complete Daecore home to {plan.target}?",
             assume_yes=assume_yes,
             dry_run=dry_run,
         )
@@ -166,14 +150,14 @@ def cmd_relocate_home(args) -> int:
             detail=(
                 "dry-run"
                 if dry_run
-                else "fencing, backing up, moving, verifying, activating"
+                else "fencing, backing up, moving, verifying, recording the location"
             ),
         )
         try:
             if dry_run:
                 result = apply(plan)
             else:
-                with term.task("Moving DAECORE_HOME", stream=sys.stdout) as task:
+                with term.task("Moving Daecore's home", stream=sys.stdout) as task:
                     result = apply(plan)
                     task.stop(
                         "ok" if result.moved else "fail",
@@ -216,30 +200,16 @@ def _finish(result: RelocateResult, *, dry_run: bool, flow) -> int:
         detail=result.detail,
         stream=sys.stdout,
     )
-    term.step("info", ENV_VAR, detail=str(result.target), stream=sys.stdout)
+    term.step("info", "Home", detail=str(result.target), stream=sys.stdout)
     if result.marker:
         term.step("info", "Marker", detail=str(result.marker), stream=sys.stdout)
     if result.moved and not result.activated:
         term.step(
             "warn",
-            "Activation incomplete",
-            detail=(
-                f"the home moved but {ENV_VAR} was not persisted; set it "
-                "for your user and reopen your shell"
-            ),
+            "Location not recorded",
+            detail="the home moved but its new location was not recorded; Daecore stays closed until recovery runs",
             persistent=True,
             stream=sys.stderr,
-        )
-    elif succeeded and not dry_run:
-        term.step(
-            "info",
-            "Next shell",
-            detail=(
-                "reopen your terminal before the next Daecore command so "
-                f"it reads {ENV_VAR}={result.target}"
-            ),
-            persistent=True,
-            stream=sys.stdout,
         )
     flow.stage(
         "verify",
@@ -247,7 +217,7 @@ def _finish(result: RelocateResult, *, dry_run: bool, flow) -> int:
         detail=(
             "dry-run remained write-free"
             if dry_run
-            else f"moved={result.moved}; activated={result.activated}; "
+            else f"moved={result.moved}; location_recorded={result.activated}; "
             f"daemon_restarted={result.daemon_restarted}"
         ),
     )

@@ -4,7 +4,6 @@ from pathlib import Path
 
 import pytest
 
-from daecore.home_activation import apply_activation, restore_activation
 from daecore.setup.merge.types import SetupError
 from daecore.setup.relocation import (
     host_changes_from_payload,
@@ -91,9 +90,9 @@ def test_host_dependency_recognizes_whole_path_boundaries(tmp_path, monkeypatch,
 
 @pytest.mark.parametrize('later_edit', [False, True])
 def test_relocation_recovery_owns_partial_host_publication(
-    wired, tmp_path, monkeypatch, isolated_home_profiles, later_edit,
+    wired, tmp_path, monkeypatch, later_edit,
 ):
-    from daecore import home_activation
+    from daecore import home_pointer
     from daecore.daemon.automatic_recovery import attempt_automatic_maintenance_recovery
     from daecore.daemon.relocation.coordinator import plan_relocate_home, relocate_home
     from daecore.operation_files import WorkArea
@@ -101,12 +100,13 @@ def test_relocation_recovery_owns_partial_host_publication(
     from daecore.operations.runtime import operation_scope
     from daecore.relay_support import identity
 
-    monkeypatch.setattr(home_activation, 'apply_activation', apply_activation)
-    monkeypatch.setattr(home_activation, 'restore_activation', restore_activation)
     monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: False)
     with operation_scope('daecore.cli.setup', initiator=Initiator.CLI):
         assert run_host_setup(['--host', 'codex', '--yes']) == 0
     source, target = Path(os.environ['DAECORE_HOME']), tmp_path / 'destination'
+    # A move starts from the recorded location, never from a terminal that sets the variable.
+    home_pointer.record_home(source)
+    monkeypatch.delenv('DAECORE_HOME')
     (source / 'accepted').write_bytes(b'preserve accepted data')
     (source / 'disabled').touch()
     plan = plan_relocate_home(source, target)

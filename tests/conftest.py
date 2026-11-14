@@ -130,29 +130,6 @@ def _allow_deterministic_test_key(_daecore_env_isolation, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _fence_home_activation(monkeypatch):
-    """No test may write the developer's real persistent DAECORE_HOME.
-
-    Relocation activation writes user-scoped state outside any temporary
-    directory: the Windows per-user environment key, or the shell profiles
-    under ``Path.home()``. A test that reaches it repoints every future shell
-    at a pytest temp directory that is deleted moments later. The writers are
-    replaced with a loud failure rather than a no-op, so a test that means to
-    exercise activation must say so by patching it deliberately.
-    """
-    from daecore import home_activation
-
-    def _refuse(*_args, **_kwargs):
-        raise AssertionError(
-            'a test reached the real DAECORE_HOME activation writer. Patch '
-            'apply_activation/restore_activation in the test that needs it.'
-        )
-
-    monkeypatch.setattr(home_activation, 'apply_activation', _refuse)
-    monkeypatch.setattr(home_activation, 'restore_activation', _refuse)
-
-
-@pytest.fixture(autouse=True)
 def _no_saved_home_override(monkeypatch):
     """Status and Doctor compare the home with the account's saved ``DAECORE_HOME``.
 
@@ -160,23 +137,7 @@ def _no_saved_home_override(monkeypatch):
     """
     from daecore import home_pointer
 
-    monkeypatch.setattr(home_pointer, 'saved_override', lambda: None)
-
-
-@pytest.fixture
-def isolated_home_profiles(tmp_path, monkeypatch):
-    """Run real home-activation planning against temporary shell profiles."""
-    from types import SimpleNamespace
-
-    from daecore import home_activation
-
-    profile_home = tmp_path / 'profiles'
-    profile_home.mkdir()
-    monkeypatch.setattr(Path, 'home', classmethod(lambda cls: profile_home))
-    monkeypatch.setattr(home_activation, 'os', SimpleNamespace(
-        name='posix', access=os.access, W_OK=os.W_OK,
-    ))
-    return profile_home
+    monkeypatch.setattr(home_pointer, 'saved_variable', lambda _name: None)
 
 
 @pytest.fixture(autouse=True)

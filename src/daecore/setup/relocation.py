@@ -11,7 +11,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from daecore.file_read import read_bounded_regular
-from daecore.relay_support import home_location
 from daecore.setup.merge.types import MergeAction, SetupError, require_setup_write_authority
 from daecore.setup.record import declared_targets, read_record
 
@@ -56,8 +55,8 @@ def _mentions(body: bytes, root: Path, *, path: Path) -> bool:
                 raise ValueError('DAECORE_HOME is not a string')
             if value.strip() and not Path(value.strip()).expanduser().is_absolute():
                 raise ValueError('DAECORE_HOME is relative; its host launch directory cannot be established')
-            named = Path(value.strip()).expanduser() if value.strip() else home_location.default_home()
-            if named.resolve().is_relative_to(resolved_root):
+            # A blank value is no override: that host's relay follows the recorded location.
+            if value.strip() and Path(value.strip()).expanduser().resolve().is_relative_to(resolved_root):
                 return True
         if isinstance(value, dict):
             pending.extend(value.items())
