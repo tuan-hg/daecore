@@ -10,6 +10,7 @@ from daecore.memory.records.succession import TERMINAL_SUCCESSION, SuccessionEnd
 from daecore.retrieval import candidate_cache
 from daecore.server.reads import recent_context as activity
 from daecore.server.scoping import CorpusWorkspaceSelection
+from daecore.time_utils import sortable_time
 from tests._helpers.chunks import make_chunk, project_chunks
 from tests._helpers.records import commit_test_records, make_record, source_id_fixture
 from tests.server.test_recall_support import served as served
@@ -583,23 +584,157 @@ def test_a_continuation_reaches_older_changes_and_keeps_one_entry_per_file(recen
     assert guard >= 1, 'the population needed more than one page'
 
 
-def test_a_continuation_retires_when_the_activity_behind_it_changes(recent):
+def test_a_continuation_survives_new_activity_counts_it_and_ends_only_on_an_access_change(recent):
     searcher, database, policy, snapshot = recent
     for index in range(activity.ACTIVITY_LIMIT + 2):
         _source(searcher, f'doc-{index}.md', f'source body {index}', BASE + timedelta(minutes=index))
     first = snapshot()
-    assert first['cursor']
+    assert first['cursor'] and 'newer_changes' not in first
 
     commit_test_records(database, [_record('a memory written between pages', BASE + timedelta(hours=2))])
-    with pytest.raises(activity.PageError) as stale:
-        snapshot(cursor=first['cursor'])
-    assert stale.value.code == 'cursor_stale'
+    second = snapshot(cursor=first['cursor'])
+    # The second page continues where the first ended and counts the change it does not list.
+    assert [item['source_path'] for item in second['items']] == ['doc-1.md', 'doc-0.md']
+    assert second['newer_changes'] == 1 and second['cursor'] is None
     with pytest.raises(activity.PageError) as invalid:
         snapshot(cursor='not-a-cursor')
     assert invalid.value.code == 'invalid_cursor'
     with pytest.raises(activity.PageError) as wrong_scope:
         snapshot(selection=CorpusWorkspaceSelection.pinned('b'), cursor=first['cursor'])
     assert wrong_scope.value.code == 'invalid_cursor'
+    policy['consent'] = {'imported:codex': {'enabled': True, 'source_id': source_id_fixture()}}
+    with pytest.raises(activity.PageError) as access:
+        snapshot(cursor=first['cursor'])
+    assert access.value.code == 'cursor_stale'
+
+
+def test_every_change_is_listed_or_counted_and_none_twice_when_activity_lands_between_pages(recent):
+    from tests._helpers.annotations import make_annotation
+
+    searcher, database, _policy, snapshot = recent
+    plan = _source(searcher, 'docs/plan.md', 'The old plan.', BASE - timedelta(days=1))
+    _source(searcher, 'docs/notes.md', 'Older notes.', BASE - timedelta(days=2))
+    memories = [_record(f'memory {index}', BASE + timedelta(minutes=index)) for index in range(activity.ACTIVITY_LIMIT + 4)]
+    commit_test_records(database, memories)
+    first = snapshot()
+    shown_first = [item['reference'] for item in first['items']]
+    due = [memory.id for memory in reversed(memories[:4])]
+    assert len(shown_first) == activity.ACTIVITY_LIMIT and not set(due) & set(shown_first)
+
+    # Between the pages: a new memory, a note on a memory due on the next page, and an edit of a due document.
+    commit_test_records(database, [_record('a memory written between pages', BASE + timedelta(days=1))])
+    noted = memories[2]
+    noted.metadata['annotations'] = [make_annotation('Seen again.', at='2026-09-03T00:00:00Z')]
+    database.commit_correction([noted], [], enqueue_projection=False)
+    searcher.conn.execute('DELETE FROM chunks WHERE rowid=?', (plan,))
+    searcher.conn.commit()
+    _source(searcher, 'docs/plan.md', 'The new plan.', BASE + timedelta(days=3))
+
+    second = snapshot(cursor=first['cursor'])
+    shown_second = [item['reference'] for item in second['items']]
+    # What moved above the first page's point is counted there, not listed; nothing appears twice.
+    assert noted.id not in shown_second and not set(shown_first) & set(shown_second)
+    assert [item.get('source_path') for item in second['items'] if item['activity_kind'] == 'source_changed'] == [
+        'docs/notes.md']
+    assert second['newer_changes'] == 3
+    # Six were due; the noted memory and the edited document moved above the point and are counted instead.
+    assert len(shown_second) == 4
+
+
+def test_since_ends_the_listing_and_names_the_kinds_whose_history_begins_later(recent):
+    searcher, database, _policy, snapshot = recent
+    _source(searcher, 'docs/plan.md', 'The plan.', BASE + timedelta(days=5))
+    old, recent_memory = _record('an old memory', BASE), _record('a recent memory', BASE + timedelta(days=6))
+    commit_test_records(database, [old, recent_memory])
+
+    page = snapshot(since=sortable_time('2026-09-04T00:00:00Z'))
+    everything = snapshot(since=sortable_time('2026-08-01T00:00:00Z'))
+
+    assert [item['reference'] for item in page['items']][:1] == [recent_memory.id]
+    assert old.id not in [item['reference'] for item in page['items']] and page['cursor'] is None
+    # The listing reached `since`, so the span runs from it; memory history begins before it, documents after.
+    assert page['span']['from'] == sortable_time('2026-09-04T00:00:00Z')
+    assert page['history_starts'] == {'documents': sortable_time((BASE + timedelta(days=5)).isoformat())}
+    assert set(everything['history_starts']) == {'memory', 'documents'}
+    assert 'history_starts' not in snapshot()
+
+
+def test_a_document_stamped_before_the_first_page_but_published_after_it_is_counted(recent):
+    searcher, database, _policy, snapshot = recent
+    _source(searcher, 'docs/old.md', 'An old document.', BASE - timedelta(days=1))
+    memories = [_record(f'memory {index}', BASE + timedelta(minutes=index)) for index in range(activity.ACTIVITY_LIMIT + 2)]
+    commit_test_records(database, memories)
+    first = snapshot()
+
+    # An index build stamps its documents when it starts and publishes them when it ends: these
+    # started before the first page's newest memory, one even before where the page ended, and
+    # published after the first page was read.
+    _source(searcher, 'docs/late.md', 'Published late.', BASE + timedelta(minutes=10))
+    _source(searcher, 'docs/early.md', 'Published late, stamped earlier still.', BASE + timedelta(seconds=30))
+    second = snapshot(cursor=first['cursor'])
+
+    # Both are newer than every document the first page could see: counted, never listed.
+    assert [item.get('source_path') or item['reference'] for item in second['items']] == [
+        memories[1].id, memories[0].id, 'docs/old.md']
+    assert second['newer_changes'] == 2
+
+
+def test_a_memory_saved_after_the_first_page_with_an_earlier_time_is_counted_not_listed(recent):
+    searcher, database, _policy, snapshot = recent
+    old = _record('an old memory', BASE - timedelta(days=1))
+    commit_test_records(database, [old])
+    for index in range(activity.ACTIVITY_LIMIT + 2):
+        _source(searcher, f'doc-{index}.md', f'source body {index}', BASE + timedelta(minutes=index))
+    first = snapshot()
+
+    # Stamped below where the first page ended, as a clock set back would stamp it.
+    commit_test_records(database, [_record('a memory stamped early', BASE + timedelta(seconds=30))])
+    second = snapshot(cursor=first['cursor'])
+
+    assert [item.get('source_path') or item['reference'] for item in second['items']] == [
+        'doc-1.md', 'doc-0.md', old.id]
+    assert second['newer_changes'] == 1
+
+
+def test_history_start_reads_only_the_kinds_asked_for_and_consented(recent):
+    _searcher, database, policy, snapshot = recent
+    owned = _record('the oldest owned memory', BASE + timedelta(days=2))
+    imported = _record('an older import', BASE, origin='imported', origin_subtype='codex',
+                       metadata={'_daecore_source_path': 'notes/MEMORY.md'})
+    commit_test_records(database, [owned, imported])
+    policy['consent'] = {'imported:codex': {'enabled': True, 'source_id': source_id_fixture()}}
+    since = sortable_time((BASE + timedelta(days=1)).isoformat())
+    owned_start = {'memory': sortable_time((BASE + timedelta(days=2)).isoformat())}
+
+    # Owned memory alone begins after `since`, though an import is older.
+    assert snapshot(kinds=('mem_',), since=since)['history_starts'] == owned_start
+    assert 'history_starts' not in snapshot(since=since)
+    # An import whose source is disconnected is not this reader's history.
+    policy['consent'] = {'imported:codex': {'enabled': False}}
+    assert snapshot(since=since)['history_starts'] == owned_start
+
+
+def test_a_page_of_documents_read_without_since_is_not_reused_for_it(recent):
+    searcher, _database, _policy, snapshot = recent
+    _source(searcher, 'docs/new.md', 'A new document.', BASE + timedelta(days=5))
+    _source(searcher, 'docs/old.md', 'An old document.', BASE + timedelta(days=1))
+
+    unbounded = snapshot()
+    bounded = snapshot(since=sortable_time('2026-09-04T00:00:00Z'))
+
+    assert [item['source_path'] for item in unbounded['items']] == ['docs/new.md', 'docs/old.md']
+    assert [item['source_path'] for item in bounded['items']] == ['docs/new.md']
+
+
+def test_a_cursor_from_one_since_is_refused_with_another(recent):
+    searcher, _database, _policy, snapshot = recent
+    for index in range(activity.ACTIVITY_LIMIT + 2):
+        _source(searcher, f'doc-{index}.md', f'source body {index}', BASE + timedelta(minutes=index))
+    first = snapshot(since=sortable_time('2026-08-01T00:00:00Z'))
+
+    with pytest.raises(activity.PageError) as other:
+        snapshot(cursor=first['cursor'], since=sortable_time('2026-08-02T00:00:00Z'))
+    assert other.value.code == 'invalid_cursor' and 'since' in str(other.value)
 
 
 def test_a_representative_dropped_after_hydration_never_leaves_the_feed_silent(recent):
@@ -814,3 +949,39 @@ def test_a_workspace_disabled_during_the_read_asks_for_a_retry(served, monkeypat
     reply = rendered(tools['recent_context'](workspaces='all'))
 
     assert (reply['error']['code'], reply['error']['retryable']) == ('activity_changed', True), reply
+
+
+@pytest.mark.parametrize('since', ['yesterday', '2026-13-01', '2026-11-14T09:00:00'])
+def test_the_tool_refuses_a_since_that_is_neither_a_day_nor_a_time_with_its_offset(served, since):
+    from tests._helpers.replies import rendered
+
+    tools, _base, _store = served
+    refusal = rendered(tools['recent_context'](since=since))
+
+    assert (refusal['outcome'], refusal['error']['code'], refusal['error']['field']) == (
+        'refused', 'invalid_request', 'since')
+
+
+@pytest.mark.parametrize('since, starts', [('2000-01-01', '2000-01-01T00:00:00'),
+                                           ('2000-01-01T00:00:00+00:00', '2000-01-01')])
+def test_the_tool_takes_a_day_or_a_time_and_says_where_kept_history_begins(served, since, starts):
+    from typing import get_type_hints
+
+    from jsonschema import Draft202012Validator
+
+    from daecore.agent_use.features import AgentFeatures
+    from daecore.server.result_catalog import public_result_schema
+    from tests._helpers.evidence_ids import shown
+    from tests._helpers.replies import rendered
+
+    tools, _base, store = served
+    saved = store.remember('A decision saved after the day asked for.')
+    tool = tools['recent_context']
+
+    reply = rendered(tool(since=since, id_prefix=['mem_']))
+
+    Draft202012Validator(public_result_schema('recent_context', get_type_hints(tool)['return'],
+                                              AgentFeatures(classifier_installed=False))).validate(reply)
+    assert [item['id'] for item in reply['items']] == [shown(saved.record.id)]
+    # A day starts at its local midnight in the calendar replies are shown in.
+    assert set(reply['history_starts']) == {'memory'} and reply['span']['from'].startswith(starts)

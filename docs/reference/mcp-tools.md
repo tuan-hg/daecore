@@ -1925,14 +1925,24 @@ worked on this?". It is a task-driven call, not a session-start routine or
 a check after every message. Not for older material by topic (`browse`,
 ordered by date), relevance (`recall`) or one entry in full (`inspect`).
 
-Effective use: read the first page, then `inspect` the entries the task
-needs in full. Continue with `cursor` only while the dates shown do not
-reach back far enough; a short or empty page can still carry one.
+Effective use: pass `since` when you know when you last worked here, read
+the first page, then `inspect` the entries the task needs in full.
+Continue with `cursor` only while the dates shown do not reach back far
+enough; a short or empty page can still carry one.
 
 Reading the reply: a page covers the documents of the workspaces
 `workspaces` selects (the request's own by default, named in `workspace`)
 and owned or imported memory from every workspace, newest first, until
-twenty entries or the reply's 24,000 bytes are reached.
+twenty entries or the reply's 24,000 bytes are reached. `span` gives the
+times the listing has covered: `from` the oldest change reached, or
+`since` once the listing has reached it, `to` the newest change of the
+first page. That first page fixes the listing: later pages continue below
+it and list only what had changed by then, and count changes made since
+in `newer_changes` (up to 100); start again without the cursor to see
+them. A note withdrawn between pages can let its memory appear again.
+With `since` earlier than the
+history kept, `history_starts` names each kind (`memory`, `documents`)
+whose kept history begins later, and when.
 A document or imported file appears once however much of it changed;
 unchanged rebuilds and recall activity are not changes, and deleted, held
 or disabled material is left out. Each item has a short `id`,
@@ -1953,8 +1963,10 @@ memory entry's `memory_revision` goes straight into `correct_memory`,
 `annotate_memory` or `update_citations` when its `content` arrived whole;
 inspect a shortened one first.
 
-Refusals: `activity_changed` or a cursor error: start again without the
-cursor. A busy read is `retryable`: retry shortly. An unreadable entry
+Refusals: `activity_changed` or a cursor error (`cursor_stale` once
+workspace access or consent changed): start again without the cursor. A
+`since` that is neither a day nor a time with its offset is
+`invalid_request`. A busy read is `retryable`: retry shortly. An unreadable entry
 advances the page with a notice, and an unresolved workspace returns
 memory only with a `corpus_workspace_unresolved` notice. Read-only: no
 model runs and nothing earns lifecycle credit.
@@ -1987,6 +1999,10 @@ model runs and nothing earns lifecycle credit.
         "type": "string"
       },
       "type": "array"
+    },
+    "since": {
+      "description": "The oldest change to list: a local day as YYYY-MM-DD, from its start in your calendar, or a time with its offset, such as 2026-11-14T09:00:00-06:00. Omit for every change kept.",
+      "type": "string"
     },
     "workspaces": {
       "anyOf": [

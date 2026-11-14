@@ -48,12 +48,16 @@ def access_binding(policy) -> list:
     ]
 
 
-def encode_cursor(request, state, after, *, kind: str, now: str | None = None, totals: dict | None = None) -> str:
-    """``totals`` carries a listing's exact counts, which stay exact while ``state`` does."""
+def encode_cursor(request, state, after, *, kind: str, now: str | None = None, totals: dict | None = None,
+                  fixed_points: dict[str, str] | None = None) -> str:
+    """``totals`` carries a listing's exact counts, which stay exact while ``state`` does.
+    ``fixed_points`` maps each part of a listing to the sortable time it was fixed at."""
     payload = {'kind': kind, 'request': request, 'state': state, 'after': after,
                'process': hashlib.sha256(_KEY).hexdigest()[:16]}
     if now is not None:
         payload['now'] = now
+    if fixed_points is not None:
+        payload['fixed_points'] = fixed_points
     if totals is not None:
         payload['totals'] = totals
     body = json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()
@@ -67,9 +71,11 @@ def group_cursor(page: dict, delivered: int) -> str | None:
                          kind='stats_groups', now=page['now']) if after < page['total'] else None
 
 
-def decode_cursor(cursor: str | None, *, kind: str, frozen_time: bool = False,
+def decode_cursor(cursor: str | None, *, kind: str, frozen_time: bool = False, fixed_points: bool = False,
                   undated: bool = False, opaque_position: bool = False) -> dict | None:
     """Validate one tool's cursor, including its position and optional read instant.
+
+    ``fixed_points`` requires the nonempty map of sortable times ``encode_cursor`` was given.
 
     A frozen-time population may include records without recorded dates; those
     cursors use the caller's string sentinel instead of a dated position. A
@@ -86,7 +92,8 @@ def decode_cursor(cursor: str | None, *, kind: str, frozen_time: bool = False,
         raw = base64.b64decode(cursor + '=' * (-len(cursor) % 4), altchars=b'-_', validate=True)
         signature, body = raw[:32], raw[32:]
         payload = json.loads(body)
-        fields = {'kind', 'request', 'state', 'after', 'process'} | ({'now'} if frozen_time else set())
+        fields = ({'kind', 'request', 'state', 'after', 'process'} | ({'now'} if frozen_time else set())
+                  | ({'fixed_points'} if fixed_points else set()))
         if not isinstance(payload, dict) or set(payload) - {'totals'} != fields or payload['kind'] != kind:
             raise ValueError('invalid cursor fields')
         totals = payload.get('totals', {})
@@ -113,6 +120,12 @@ def decode_cursor(cursor: str | None, *, kind: str, frozen_time: bool = False,
                 raise ValueError('invalid cursor read instant')
         elif not opaque_position and not (undated and after[0] in UNDATED_POSITIONS) and sortable_time(after[0]) != after[0]:
             raise ValueError('invalid cursor time')
+        if fixed_points:
+            points = payload['fixed_points']
+            if not isinstance(points, dict) or not points or not all(
+                    isinstance(part, str) and isinstance(at, str) and at == sortable_time(at)
+                    for part, at in points.items()):
+                raise ValueError('invalid cursor fixed points')
         return payload
     except PageError:
         raise

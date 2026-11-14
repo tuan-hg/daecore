@@ -392,6 +392,28 @@ def recall(
     return result
 
 
+def _since_bound(since, calendar) -> str:
+    """The sortable UTC time `since` names: the start of a local day in ``calendar``, or a time with its offset."""
+    from daecore.server.refusals import InvalidField
+    from daecore.time_utils import civil_date, sortable_time, utc_instant
+
+    text = since.strip() if isinstance(since, str) else ''
+    if len(text) == len('YYYY-MM-DD'):
+        try:
+            day = civil_date(text)
+        except ValueError as exc:
+            raise InvalidField('since', f'since: {exc}') from None
+        start = calendar.select(day, None).hull
+        if start is None or start[0] is None:
+            raise InvalidField('since', 'since names a day that does not occur in your calendar')
+        return start[0]
+    instant = utc_instant(text)
+    if instant is None:
+        raise InvalidField('since', 'since must be a day as YYYY-MM-DD or a time with its offset, '
+                                    'such as 2026-11-14T09:00:00-06:00')
+    return sortable_time(instant)
+
+
 @mcp_tool_guard('recent_context', breach_check=True)
 def recent_context(
     id_prefix: Annotated[Sequence[ActivityPrefix], Field(description=(
@@ -399,6 +421,10 @@ def recent_context(
         'memory, `imp_` imported memory, `doc_` project documents.'
     ))] = ACTIVITY,
     workspaces: Workspaces = 'current',
+    since: Annotated[str | None, Field(description=(
+        'The oldest change to list: a local day as YYYY-MM-DD, from its start in your calendar, or a time with '
+        'its offset, such as 2026-11-14T09:00:00-06:00. Omit for every change kept.'
+    ))] = None,
     cursor: Annotated[str | None, Field(description=(
         'The `cursor` an earlier page returned, sent with the same arguments, for the next older changes. '
         'Omit to start from the newest.'
@@ -414,14 +440,24 @@ def recent_context(
     a check after every message. Not for older material by topic (`browse`,
     ordered by date), relevance (`recall`) or one entry in full (`inspect`).
 
-    Effective use: read the first page, then `inspect` the entries the task
-    needs in full. Continue with `cursor` only while the dates shown do not
-    reach back far enough; a short or empty page can still carry one.
+    Effective use: pass `since` when you know when you last worked here, read
+    the first page, then `inspect` the entries the task needs in full.
+    Continue with `cursor` only while the dates shown do not reach back far
+    enough; a short or empty page can still carry one.
 
     Reading the reply: a page covers the documents of the workspaces
     `workspaces` selects (the request's own by default, named in `workspace`)
     and owned or imported memory from every workspace, newest first, until
-    twenty entries or the reply's 24,000 bytes are reached.
+    twenty entries or the reply's 24,000 bytes are reached. `span` gives the
+    times the listing has covered: `from` the oldest change reached, or
+    `since` once the listing has reached it, `to` the newest change of the
+    first page. That first page fixes the listing: later pages continue below
+    it and list only what had changed by then, and count changes made since
+    in `newer_changes` (up to 100); start again without the cursor to see
+    them. A note withdrawn between pages can let its memory appear again.
+    With `since` earlier than the
+    history kept, `history_starts` names each kind (`memory`, `documents`)
+    whose kept history begins later, and when.
     A document or imported file appears once however much of it changed;
     unchanged rebuilds and recall activity are not changes, and deleted, held
     or disabled material is left out. Each item has a short `id`,
@@ -442,8 +478,10 @@ def recent_context(
     `annotate_memory` or `update_citations` when its `content` arrived whole;
     inspect a shortened one first.
 
-    Refusals: `activity_changed` or a cursor error: start again without the
-    cursor. A busy read is `retryable`: retry shortly. An unreadable entry
+    Refusals: `activity_changed` or a cursor error (`cursor_stale` once
+    workspace access or consent changed): start again without the cursor. A
+    `since` that is neither a day nor a time with its offset is
+    `invalid_request`. A busy read is `retryable`: retry shortly. An unreadable entry
     advances the page with a notice, and an unresolved workspace returns
     memory only with a `corpus_workspace_unresolved` notice. Read-only: no
     model runs and nothing earns lifecycle credit.
@@ -477,6 +515,7 @@ def recent_context(
                 or any(prefix not in ACTIVITY for prefix in id_prefix)):
             raise InvalidField('id_prefix', 'id_prefix must be a nonempty list of distinct mem_, imp_ and doc_')
         kinds = tuple(prefix for prefix in ACTIVITY if prefix in id_prefix)
+        oldest = None if since is None else _since_bound(since, calendar)
         cwd = extract_request_cwd(ctx)
         selection = resolve_workspace_selection(workspaces, cwd=cwd)
 
@@ -509,7 +548,7 @@ def recent_context(
             searcher=searcher,
             memory_database=store.database if store else None,
             selection=selection, policy_snapshot=policy_snapshot, cursor=cursor,
-            open_names_index=optional_support_index, kinds=kinds,
+            open_names_index=optional_support_index, kinds=kinds, since=oldest,
             fits=lambda candidate: activity_fits(candidate, calendar=calendar, view=view),
         )
     except (InvalidField, WorkspaceRegistryUnavailable) as exc:

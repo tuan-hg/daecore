@@ -714,5 +714,12 @@ class ActivityPacket(ToolPacket):
     next: NotRequired[list[NextCall]]
     items: list[ActivityItem]
     count: int
+    # The times the listing has covered: `from` the oldest change reached, or the `since` it reached, `to` the
+    # first page's newest change.
+    span: NotRequired[dict[str, str]]
+    # Changes made after the first page was read, which no later page lists; counted up to 100.
+    newer_changes: NotRequired[int]
+    # Asked for changes `since` a time, the lanes whose kept history begins later, with when it begins.
+    history_starts: NotRequired[dict[str, str]]
     cursor: NotRequired[str]
     notices: NotRequired[list[Notice]]

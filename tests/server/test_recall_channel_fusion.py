@@ -1079,8 +1079,8 @@ def test_recent_context_public_tool_uses_current_scope_and_never_runs_models(fus
     monkeypatch.setattr('daecore.server.response_write.prepare_return',
                         lambda *args, **kwargs: pytest.fail('activity must not issue relevance credit'))
     tool = recent_context
-    assert set(inspect.signature(tool).parameters) == {'id_prefix', 'workspaces', 'cursor', 'ctx'}, (
-        'the activity feed takes its kinds, its workspaces and a continuation, and nothing else')
+    assert set(inspect.signature(tool).parameters) == {'id_prefix', 'workspaces', 'since', 'cursor', 'ctx'}, (
+        'the activity feed takes its kinds, its workspaces, its oldest change and a continuation, and nothing else')
     before = serving_context().memory_store().database.record_revision()
     first = shown_packet(tool.__wrapped__(ctx=None).serialize(time.perf_counter()))
     assert first['ok'] is True

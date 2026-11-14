@@ -280,6 +280,17 @@ def activity_packet(page: dict | None, *, duration_ms: float, code: str | None =
         **envelope('recent_context', outcome=outcome, ok=code is None, code=code, error=error, retryable=retryable,
                    field=field, duration_ms=duration_ms),
         'items': items, 'count': len(items),
+        **({'span': {end: _shown(page['span'][end], calendar) for end in ('from', 'to')}} if page.get('span') else {}),
+        **({'newer_changes': page['newer_changes']} if page.get('newer_changes') is not None else {}),
+        **({'history_starts': {lane: _shown(start, calendar) for lane, start in page['history_starts'].items()}}
+           if page.get('history_starts') else {}),
         **({'cursor': page['cursor']} if page.get('cursor') else {}),
         **({'notices': tool_notices(page['degradations'])} if page.get('degradations') else {}),
     }
+
+
+def _shown(sortable: str, calendar: Calendar) -> str:
+    at = parse_time(sortable)
+    if at is None:
+        raise ValueError('chronology evidence requires its activity time')
+    return calendar.show(at)
