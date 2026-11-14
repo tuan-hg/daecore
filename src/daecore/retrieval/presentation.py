@@ -14,6 +14,9 @@ from daecore.classifier.labels import (
 from daecore.memory.read_facts import MemoryReadFacts
 from daecore.time_utils import Calendar
 
+# The longest heading path a recall item shows before cutting it.
+_HEADING_PATH_CHARS = 120
+
 
 class PresentedEvidence(MemoryReadFacts):
     rank: int
@@ -82,20 +85,18 @@ def present_evidence(item: dict, rank: int, focus: str, *, calendar: Calendar | 
         result['original_chars'] = item['original_length']
     result['workspace_id'] = item.get('workspace_id')
     # The excerpt starts at the passage's own words, so the file and heading
-    # path the parser framed it with are named here once.
-    for field, limit in (('source_path', 160), ('section_path', 120)):
-        value = item.get(field)
-        if value:
-            # A path is a locator: collapsing whitespace or adding an ellipsis
-            # can name a different file. Exact inspection retains the complete
-            # path when the compact recall label cannot fit.
-            value = str(value) if field == 'source_path' else ' '.join(str(value).split())
-            if len(value) > limit:
-                result['metadata_omitted'] = True
-                if field == 'source_path':
-                    continue
-                value = value[:limit - 1] + '…'
-            result[field] = value
+    # path the parser framed it with are named here once. The file path is a
+    # locator: collapsing its whitespace or cutting it can name a different
+    # file, so it is shown whole. A long heading path is cut with an ellipsis;
+    # exact inspection keeps the complete one.
+    if item.get('source_path'):
+        result['source_path'] = str(item['source_path'])
+    if item.get('section_path'):
+        heading = ' '.join(str(item['section_path']).split())
+        if len(heading) > _HEADING_PATH_CHARS:
+            result['metadata_omitted'] = True
+            heading = heading[:_HEADING_PATH_CHARS - 1] + '…'
+        result['section_path'] = heading
     if item.get('origin_workspace_ids'):
         result['origin_workspace_ids'] = list(item['origin_workspace_ids'])
     from daecore.evidence_dates import shown_date
@@ -106,12 +107,11 @@ def present_evidence(item: dict, rank: int, focus: str, *, calendar: Calendar | 
     return result
 
 
-# Removal order sacrifices connection and secondary labels before the primary
-# source citation.
-# Correction, support (including names), origin cues and dates are required
-# and never trimmed to fit.
+# Removal order: link summaries first, then the heading path. A passage's file
+# path is the locator a reader opens, so it is never removed; correction,
+# support (including names), origin cues and dates are required as well.
 # Note text fills spare room after evidence; its disclosure header is required.
-OPTIONAL_METADATA = ('file_links', 'links', 'section_path', 'source_path')
+OPTIONAL_METADATA = ('file_links', 'links', 'section_path')
 
 
 def focus_map(items: list[dict], focus: str) -> dict[str, list[int]]:

@@ -97,8 +97,8 @@ def test_required_correction_facts_outlive_the_optional_target_but_not_the_deliv
 
 def test_optional_presentation_overflow_preserves_every_selected_passage(monkeypatch):
     monkeypatch.setattr('daecore.server.packet_contracts.RECALL_METADATA_TARGET_BYTES', 5000)
+    # Owned memories have no file; the overflow is optional presentation: notes.
     items = [{'memory_id': mem_ref(str(i)), 'kind': 'owned_memory', 'text': f'exact evidence {i}',
-              'source_path': 'section/' * 19 + f'{i}.md',
               **note_facts([make_annotation('Additional context. ' * 10)])}
              for i in range(20)]
     packet = packaged(_bundle(items))

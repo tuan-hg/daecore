@@ -230,23 +230,50 @@ def test_final_shortening_disclosures_fit_the_metadata_budget(monkeypatch):
     assert bundle == before
 
 
+def _with_file_links(bundle):
+    # What recall's support step attaches to a passage: the connections of its file.
+    for atom in bundle['items']:
+        atom['presentation']['file_links'] = {'cites': 'both', 'points_to': 'out', 'mentions': 'in'}
+    return bundle
+
+
 def test_metadata_removal_can_restore_a_whole_passage_without_a_false_cut_marker(monkeypatch):
     from daecore.server import packets
 
-    item = _item(0, 'A complete piece of evidence. ' * 30)
-    item.update(source_path='docs/' + 'x' * 140 + '.md', section_path='# ' + 'y' * 116)
-    bundle = _compose([item])
+    items = [_item(number, f'A complete piece of evidence {number}. ' * 30) for number in range(3)]
+    for item in items:
+        item.update(source_path='docs/' + 'x' * 140 + '.md', section_path='# ' + 'y' * 116)
+    bundle = _with_file_links(_compose(items))
     whole = packets.recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle, duration_ms=0)
     metadata = {**whole, 'items': [{**row, 'content': ''} for row in whole['items']]}
-    # Just short of the whole reply: dropping both long paths frees more than the
-    # notice and the inspect call that state the omission cost.
+    # Just short of the whole reply: link summaries and heading paths free more than
+    # the notice and the inspect call that state the omission cost.
     monkeypatch.setattr(composer, 'RESPONSE_BUDGET_BYTES', packets.recall_delivery_size(whole) - 10)
     monkeypatch.setattr('daecore.server.packet_contracts.RECALL_METADATA_TARGET_BYTES',
                         packets.serialized_size(metadata) + packet_contracts.DURATION_RESERVE_BYTES)
     result = packaged(bundle)
     assert omission_statement(result) and fuller_reads(result) == [()]
-    assert result['items'][0]['content'] == item['text']
-    assert not {'shortened', 'original_chars'} & result['items'][0].keys()
+    assert [row['content'] for row in result['items']] == [item['text'] for item in items]
+    assert not any({'shortened', 'original_chars'} & row.keys() for row in result['items'])
+    assert [row['source_path'] for row in result['items']] == [item['source_path'] for item in items]
+
+
+def test_file_paths_stay_whole_when_they_alone_exceed_the_detail_target(monkeypatch):
+    """A file path is the locator a reader opens: past the detail target the target yields, never the path."""
+    items = [_item(number, f'Evidence {number}. ' * 40) for number in range(20)]
+    for number, item in enumerate(items):
+        # About the longest path Windows opens without long-path support.
+        item.update(source_path=f'docs/{"deep/" * 50}{number:02d}.md', section_path='# ' + 'y' * 116)
+    monkeypatch.setattr('daecore.server.packet_contracts.RECALL_METADATA_TARGET_BYTES', 3000)
+    assert sum(len(item['source_path']) for item in items) > 3000
+    packet = packaged(_with_file_links(_compose(items)))
+    assert [row['source_path'] for row in packet['items']] == [item['source_path'] for item in items]
+    # Everything optional goes first; no selected passage is lost, cut to nothing or refused.
+    assert not any({'file_links', 'links', 'section_path'} & row.keys() for row in packet['items'])
+    assert [row['id'] for row in packet['items']] == [shown(item['chunk_id']) for item in items]
+    assert all(row['content'] for row in packet['items'])
+    assert rendered_size(packet) <= composer.RESPONSE_BUDGET_BYTES
+    assert 'heading paths' in omission_statement(packet)
 
 
 def test_duplicate_identity_or_impossible_text_budget_refuses_the_packet(monkeypatch):

@@ -284,7 +284,7 @@ def _state_omissions(body: dict, items: list[dict], *, details_left_out: bool) -
     """
     parts = []
     if details_left_out or any(item.get('metadata_omitted') for item in items):
-        parts.append('links or paths of some results')
+        parts.append('links or heading paths of some results')
     if any(_notes_left_out(item) for item in items):
         parts.append('notes past a preview')
     notices = [notice for notice in body.get('notices') or () if notice.get('code') != 'metadata_omitted']

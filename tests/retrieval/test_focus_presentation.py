@@ -133,7 +133,8 @@ def test_optional_fields_are_absent_in_the_published_schema_and_value():
 def test_twenty_heavy_items_keep_evidence_and_one_reference_each_in_a_bounded_packet():
     items = [atom(i, 'procedure', 'constraint', 'trap') for i in range(20)]
     for item in items:
-        item.update(source_path='docs/' + 'long-name/' * 400, section_path='section/' * 400,
+        # A file path is never trimmed, so it is long but real; the heading path is the heavy part.
+        item.update(source_path='docs/' + 'long-name/' * 10, section_path='section/' * 400,
                     provenance=[{'id': corp_ref(str(j)), 'source_path': 'other/' * 300} for j in range(8)],
                     provenance_count=100_000)
     bundle = compose(items, 'procedure')
@@ -206,19 +207,16 @@ def test_passing_items_do_not_carry_a_false_quality_label():
                for item in packet['items'])
 
 
-@pytest.mark.parametrize('path', ['docs/two  spaces/\u0111\u01b0\u1eddng.md', 'x' * 160, 'x' * 161])
-def test_source_path_is_an_exact_locator_or_omitted(path):
+@pytest.mark.parametrize('path', ['docs/two  spaces/\u0111\u01b0\u1eddng.md', 'x' * 160, 'x' * 161, 'x' * 400])
+def test_source_path_is_an_exact_locator_at_any_length(path):
     source = atom(1)
     source['source_path'] = path
     packet = packaged(compose([source], 'general'))
     item = packet['items'][0]
     assert item['content'] == source['text']
-    if len(path) <= 160:
-        assert item['source_path'] == path
-    else:
-        assert 'source_path' not in item
-        assert item['metadata_omitted']
-        assert () in fuller_reads(packet)
+    # Collapsing its spaces or cutting it could name another file, so it is shown as stored.
+    assert item['source_path'] == path
+    assert 'metadata_omitted' not in item
     assert packet['evidence_policy'] == SOURCE_EVIDENCE_LINE
 
 
@@ -281,7 +279,8 @@ def test_a_tight_budget_keeps_both_saved_and_first_recorded_dates(monkeypatch, m
 def test_metadata_budget_counts_the_serialized_package_for_every_focus(focus):
     items = [atom(i, *FOCUS_VALUES[1:]) for i in range(20)]
     for item in items:
-        item.update(source_path='source/' * 200, section_path='section/' * 150)
+        # The heading path is what the fit can remove; a file path stays whole.
+        item.update(source_path='source/' * 10, section_path='section/' * 150)
     packet = packaged(compose(items, focus))
     assert [item['content'] for item in packet['items']] == [item['text'] for item in items]
     for item in packet['items']:
