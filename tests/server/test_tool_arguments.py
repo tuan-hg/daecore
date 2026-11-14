@@ -23,6 +23,7 @@ from daecore.memory.records.citations import _CITATION_INPUT_FIELDS
 from daecore.server import reply_contracts, tool_requests
 from daecore.server.reads import exact
 from daecore.server.tools._arguments import Workspaces
+from tests._helpers.memory_revisions import ABSENT_REVISION
 
 
 @with_config(ConfigDict(extra='forbid'))
@@ -207,12 +208,12 @@ def test_a_null_inside_a_query_reads_as_a_key_left_out(monkeypatch, tmp_path, to
     ('remember', {'content': 'A note.', 'model': None, 'citations': [{'target_id': 'mem_1', 'note': 'x'}]},
      'citations.0.note: Extra inputs are not permitted'),
     ('annotate_memory', {'id': 'mem_1', 'content': None, 'model': None, 'operation': 'remove',
-                         'memory_revision': 'mrv1_' + '0' * 64},
+                         'memory_revision': ABSENT_REVISION},
      "operation: Input should be 'add', 'edit', 'withdraw' or 'acknowledge'"),
     # Each target carries the revision it was reviewed at; none can be left out.
     ('correct_memory', {'operation': 'merge', 'correction_reason': 'Combine.', 'model': None,
                         'new_content': 'A combined claim.',
-                        'targets': [{'id': 'mem_1', 'memory_revision': 'mrv1_' + '0' * 64}, {'id': 'mem_2'}]},
+                        'targets': [{'id': 'mem_1', 'memory_revision': ABSENT_REVISION}, {'id': 'mem_2'}]},
      'targets.1.memory_revision: Field required'),
 ])
 def test_a_closed_value_or_object_is_refused_at_the_boundary(monkeypatch, tmp_path,

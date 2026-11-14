@@ -10,7 +10,11 @@ from typing import Any
 
 from daecore.memory.records.schema import MemoryRecord
 
-_TOKEN = re.compile(r'mrv1_[0-9a-f]{64}\Z')
+# A memory_revision is this prefix and this many lowercase hexadecimal digits. The prefix names the format,
+# so a token of any other format never matches.
+REVISION_PREFIX = 'mrv1_'
+REVISION_DIGITS = 64
+_TOKEN = re.compile(rf'{REVISION_PREFIX}[0-9a-f]{{{REVISION_DIGITS}}}\Z')
 _RETIREMENT_TOKEN = re.compile(r'rrv1_[0-9a-f]{64}\Z')
 _BOOKKEEPING_FIELDS = frozenset({
     'updated_at', 'dormant_at', 'auto_long_until', 'dormancy_basis_event_id',
@@ -118,4 +122,4 @@ def memory_revision(*, epoch: str, record_id: str, incarnation_id: str, state_re
         ['daecore-memory-revision-v1', epoch, record_id, incarnation_id, state_revision],
         ensure_ascii=False, separators=(',', ':'),
     ).encode('utf-8')
-    return 'mrv1_' + hashlib.sha256(encoded).hexdigest()
+    return REVISION_PREFIX + hashlib.sha256(encoded).hexdigest()[:REVISION_DIGITS]

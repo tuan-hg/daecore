@@ -17,6 +17,7 @@ from daecore.server.packets import envelope, reply_body
 from daecore.server.rendering import ReplyView
 from daecore.server.result_catalog import public_result_schema, result_catalog
 from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES
+from tests._helpers.memory_revisions import revision_token
 from tests.server.test_recall_support import served as served
 
 
@@ -108,7 +109,7 @@ def test_read_schemas_reject_incomplete_success_without_rejecting_explicit_unkno
         assert not validators['inspect'].is_valid(broken), field
     memory = {**empty, 'id': 'mem_0123456789abcdef', 'content': 'Exact saved wording.',
               'recorded_at': '2026-01-01T00:00:00Z', 'time_basis': 'recorded',
-              'state': 'current', 'created_at': '2026-01-01T00:00:00Z', 'memory_revision': 'mrv1_' + 'a' * 64,
+              'state': 'current', 'created_at': '2026-01-01T00:00:00Z', 'memory_revision': revision_token('a'),
               **({'labels': None} if installed else {})}
     validators['inspect'].validate(memory)
     for field in ('state', 'created_at', 'memory_revision', 'recorded_at', 'time_basis'):

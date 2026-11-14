@@ -17,6 +17,7 @@ from daecore.server.lifecycle import get_context
 from daecore.server.tools.admin import health
 from daecore.storage.index import chunk_projection, connections, generations, metadata, profiles
 from daecore.storage.index.model_policy import EMBED_DIM
+from tests._helpers.memory_revisions import ABSENT_REVISION
 from tests._helpers.serving_index import create_index
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
@@ -318,7 +319,7 @@ def test_health_reports_immediate_upkeep_under_its_visibility(indexed, monkeypat
     memories = []
     for number, status in enumerate(('moved', 'gone', 'changed') * 4, start=1):
         memory_id = 'mem_' + f'{number:02x}' * 32
-        repair = {'status': status, 'memory_id': memory_id, 'memory_revision': 'mrv1_' + '0' * 64,
+        repair = {'status': status, 'memory_id': memory_id, 'memory_revision': ABSENT_REVISION,
                   'edge_id': 'edge_' + f'{number:02x}' * 8, 'target_id': 'corp_' + '1' * 32,
                   'tool': 'update_citations', 'more': False, 'citations_revision': '2' * 32}
         memories.append({'id': memory_id, 'status': status, 'content': 'A cited claim.', 'repair': repair})

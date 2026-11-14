@@ -18,7 +18,7 @@ from daecore.memory.records.revisions import (
 )
 from daecore.memory.store import MemoryStore
 from daecore.time_utils import format_time
-from tests._helpers.memory_revisions import reviewed_revisions
+from tests._helpers.memory_revisions import reviewed_revisions, revision_token
 
 _AT = datetime(2026, 1, 2, tzinfo=UTC)
 
@@ -171,7 +171,7 @@ def test_semantic_comparison_preserves_json_types_and_unknown_metadata():
     assert semantic_state(first) == semantic_state(changed)
 
 
-@pytest.mark.parametrize('token', [None, '', 'mrv1_' + 'A' * 64, ' mrv1_' + 'a' * 64])
+@pytest.mark.parametrize('token', [None, '', revision_token('A'), ' ' + revision_token('a')])
 def test_invalid_revision_tokens_are_not_normalized_or_replaced(token):
     with pytest.raises(MemoryRevisionError, match='exact token') as raised:
         require_revision_token(token)

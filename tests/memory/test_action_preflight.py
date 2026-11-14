@@ -25,7 +25,7 @@ from daecore.memory.records.remember import RememberDisposition, RememberWriteRe
 from daecore.memory.store import MemoryStore
 from daecore.time_utils import utc_now as _utc_now
 from tests._helpers.evidence_ids import corp_ref, mem_ref
-from tests._helpers.memory_revisions import reviewed_revisions
+from tests._helpers.memory_revisions import ABSENT_REVISION, reviewed_revisions
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.memory_store import store_config
 
@@ -440,10 +440,10 @@ def test_every_public_agent_mutation_adapter_honors_preflight_refusal(monkeypatc
     monkeypatch.setattr(action_preflight, 'prepare_memory_action', refuse)
 
     if name == 'annotate_memory':
-        arguments = {**arguments, 'memory_revision': 'mrv1_' + '0' * 64}
+        arguments = {**arguments, 'memory_revision': ABSENT_REVISION}
     elif name.startswith('correct_memory'):
         references = [mem_ref('a'), mem_ref('b')] if name.endswith('merge') else [mem_ref('target')]
-        arguments = {**arguments, 'targets': [{'id': reference, 'memory_revision': 'mrv1_' + '0' * 64}
+        arguments = {**arguments, 'targets': [{'id': reference, 'memory_revision': ABSENT_REVISION}
                                               for reference in references]}
     result = inspect.unwrap(getattr(owner, name.split()[0]))(model='test-model', **arguments)
 

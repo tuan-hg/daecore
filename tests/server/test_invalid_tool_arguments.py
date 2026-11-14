@@ -27,6 +27,7 @@ from daecore.relay_support import protocol
 from daecore.relay_support.protocol import EPISODE_META_KEY
 from daecore.server import content_access, tool_requests
 from daecore.server.tool_codes import MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE
+from tests._helpers.memory_revisions import ABSENT_REVISION
 
 
 def _rows(home: Path) -> list[dict]:
@@ -94,7 +95,7 @@ def test_unknown_argument_refuses_before_the_tool_runs(armed, tmp_path, monkeypa
 
     with pytest.raises(MCPError) as caught:
         _invoke(armed, _ctx('correct_memory', {
-            'targets': [{'id': 'mem_' + 'a' * 64, 'memory_revision': 'mrv1_' + '0' * 64}],
+            'targets': [{'id': 'mem_' + 'a' * 64, 'memory_revision': ABSENT_REVISION}],
             'correction_reason': 'wrong',
             'corrected_content': 'the fix',
         }), call_next)
@@ -146,7 +147,7 @@ def test_known_arguments_dispatch_unchanged(armed, tmp_path, monkeypatch):
         return 'dispatched'
 
     result = _invoke(armed, _ctx('correct_memory', {
-        'operation': 'replace', 'targets': [{'id': 'mem_' + 'a' * 64, 'memory_revision': 'mrv1_' + '0' * 64}],
+        'operation': 'replace', 'targets': [{'id': 'mem_' + 'a' * 64, 'memory_revision': ABSENT_REVISION}],
         'correction_reason': 'why',
         'new_content': 'corrected',
     }), call_next)

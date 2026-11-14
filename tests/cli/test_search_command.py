@@ -122,7 +122,7 @@ def _search_response(request):
         request,
         items=[{
             'reference': 'mem_' + 'a' * 64,
-            'memory_revision': 'mrv1_' + '0' * 64,
+            'memory_revision': ABSENT_REVISION,
             'kind': 'owned_memory',
             'channel': 'memory',
             'rank': 1,
@@ -531,7 +531,7 @@ def test_card_bodies_wrap_to_six_lines_and_pipes_ignore_width(monkeypatch):
         response = _search_response(request)
         return replace(response, items=({**response.items[0], 'excerpt': body, 'original_length': len(body)},),
                        pending=({'reference': pending_reference, 'excerpt': 'Pending content.',
-                                 'memory_revision': 'mrv1_' + '0' * 64,
+                                 'memory_revision': ABSENT_REVISION,
                                  'recorded_at': '2026-10-22T02:52:00Z', 'time_basis': 'source_written'},))
     monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', execute)
     monkeypatch.setenv('NO_COLOR', '1')
@@ -618,7 +618,7 @@ def test_pending_unranked_memory_and_notices_precede_the_closing_count(monkeypat
     def execute(request, **_waits):
         response = _search_response(request)
         return replace(response, items=(), pending=({'reference': 'mem_'+'b'*64,
-                       'memory_revision': 'mrv1_' + '0' * 64,
+                       'memory_revision': ABSENT_REVISION,
                        'recorded_at': '2026-10-22T02:52:00Z', 'time_basis': 'recorded',
                        'excerpt': 'Saved but not searchable yet.'},),
                        selection={'policy': 'relevance-threshold', 'status': 'no_candidates',

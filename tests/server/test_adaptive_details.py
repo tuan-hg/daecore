@@ -10,6 +10,7 @@ import pytest
 from daecore.server import packets
 from daecore.server.rendering import ReplyView
 from tests._helpers.evidence_ids import shown
+from tests._helpers.memory_revisions import numbered_revision, revision_token
 from tests._helpers.replies import rendered
 from tests.retrieval.test_annotation_disclosure import _bundle, _item
 from tests.server.test_recall_support import served as served
@@ -23,7 +24,7 @@ def _read(packet, view=None, *, automatic=True):
 @pytest.mark.parametrize('text', ['ordinary evidence ', 'quoted "words" \\ 日本語 😀\n', '\x00\t"\\'])
 def test_automatic_notes_never_displace_evidence_or_change_tokens(text):
     items = [{**_item(index, ['qualification ' * 25] * 4), 'text': text * 1600,
-              'memory_revision': 'mrv1_' + f'{index:064x}'} for index in range(5)]
+              'memory_revision': numbered_revision(index)} for index in range(5)]
     bundle = _bundle(items)
     before = deepcopy(bundle)
     packet = packets.recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle, duration_ms=0)
@@ -83,7 +84,7 @@ def test_additional_references_recompute_collisions_without_rewriting_text_or_to
     full = correction_facts(identity, [*predecessors, collision], 'A retained decision.')
     core = correction_facts(identity, predecessors, 'A retained decision.')
     core.update(relationships_total=5, complete=False)
-    token = 'mrv1_' + 'b' * 64
+    token = revision_token('b')
     bundle = _bundle([{**_item(1, []), 'memory_id': identity, 'text': f'Quoted identifier: {identity}',
                        'memory_revision': token, 'corrected': True, 'correction': core,
                        'details': {'correction': full}}])

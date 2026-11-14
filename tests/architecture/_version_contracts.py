@@ -86,6 +86,12 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
+        kind='wire-protocol', compatibility='exact', disposition='current',
+        test_owner='tests/memory/test_revisions.py', rows={
+            'src/daecore/memory/records/revisions.py:REVISION_PREFIX': 'memory.revision-token',
+        },
+    ),
+    **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/daemon/test_runtime_cleanup.py', rows={
             'src/daecore/daemon/runtime_retirement.py:_RUNTIME_RETIREMENT_SCHEMA_VERSION': 'runtime.retirement-intent',
@@ -566,6 +572,7 @@ NON_CONTRACT_NAMED_VALUES: dict[str, str] = {
     'src/daecore/memory/canonical/_rows.py:_WITHDRAWAL_REVISION_KEY': 'field name for the count-snapshot withdrawal counter',
     'src/daecore/memory/canonical/store_schema.py:_CONTRACT_CHECK': 'SQL check expression',
     'src/daecore/memory/records/contracts.py:REVISION_TOKEN_WIDTH': 'token width',
+    'src/daecore/memory/records/revisions.py:REVISION_DIGITS': 'token width; the prefix names the format',
     'src/daecore/storage/index/search_atoms.py:_ADVANCE_SEARCH_REVISION': 'SQL mutation statement',
     'src/daecore/storage/index/search_atoms.py:_SCHEMA_CONTRACTS': 'schema object registry',
     'src/daecore/storage/index/document_schema.py:_CONTRACTS': 'schema object registry',

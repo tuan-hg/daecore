@@ -7,6 +7,7 @@ import pytest
 
 from daecore.memory.records.contracts import memory_id
 from tests._helpers.evidence_ids import shown
+from tests._helpers.memory_revisions import ABSENT_REVISION
 from tests._helpers.replies import rendered, shown_packet
 from tests.server.test_recall_support import served as served
 
@@ -150,7 +151,7 @@ def test_citation_recovery_honors_parent_state_even_when_the_delta_already_appli
 
     # A distinct request cannot use the citation-specific recovery path to
     # evade a parent check. Exact committed-request replay still succeeds.
-    wrong = rendered(tools['update_citations'](**{**arguments, 'memory_revision': 'mrv1_' + '0' * 64}))
+    wrong = rendered(tools['update_citations'](**{**arguments, 'memory_revision': ABSENT_REVISION}))
     assert wrong['error']['code'] == 'memory_changed'
     replay = rendered(tools['update_citations'](**arguments))
     assert replay['retry']['replayed'] and replay['memory_revision'] == result['memory_revision']

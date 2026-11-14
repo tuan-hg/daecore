@@ -1,11 +1,22 @@
 """Real read-before-write observations for mutation behavior fixtures."""
 from __future__ import annotations
 
-from daecore.memory.records.revisions import ObservedMemory
+from daecore.memory.records.revisions import REVISION_DIGITS, REVISION_PREFIX, ObservedMemory
+
+
+def revision_token(fill: str = '0') -> str:
+    """A token in the memory_revision format that no read issued: every digit is ``fill``."""
+    return REVISION_PREFIX + fill * REVISION_DIGITS
+
+
+def numbered_revision(index: int) -> str:
+    """A token in the memory_revision format that no read issued, distinct for each ``index``."""
+    return REVISION_PREFIX + f'{index:0{REVISION_DIGITS}x}'
+
 
 # A syntactically valid but deliberately nonexistent observation for tests
 # whose target itself is invalid or absent. Valid targets always use the store.
-ABSENT_REVISION = 'mrv1_' + '0' * 64
+ABSENT_REVISION = revision_token()
 
 
 def observation_fixture(record) -> ObservedMemory:

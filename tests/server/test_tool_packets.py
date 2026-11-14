@@ -22,9 +22,11 @@ from daecore.server.rendering import SOURCE_EVIDENCE_LINE, ReplyView
 from daecore.server.reply_contracts import FAILURE_DETAIL_FIELDS
 from tests._helpers.evidence_ids import corp_ref, imp_ref, mem_ref, shown, stored
 from tests._helpers.memory_revisions import (
+    ABSENT_REVISION,
     correction_arguments,
     reviewed_revisions,
     reviewed_targets,
+    revision_token,
     tool_revision_arguments,
 )
 from tests._helpers.replies import run_tool_inline, serialized
@@ -433,7 +435,7 @@ def test_correction_packets_on_every_branch(harness):
     assert invalid['error'] == 'targets[0].id must be a non-empty string.' and invalid['by'] == 'agent'
 
     missing = _checked(harness['correct_memory'], harness['correct_memory'](model='claude-test',
-        operation='retire', targets=[{'id': mem_ref('phantom'), 'memory_revision': 'mrv1_' + '0' * 64}], correction_reason='x',
+        operation='retire', targets=[{'id': mem_ref('phantom'), 'memory_revision': ABSENT_REVISION}], correction_reason='x',
     ), tool='correct_memory')
     assert (missing['outcome'], missing['code']) == ('refused', 'not_found')
     assert not {'targets', 'id'} & missing.keys(), 'a refusal never echoes the ids it was sent'
@@ -525,7 +527,7 @@ def test_annotation_packets_on_every_branch(harness):
 
     missing = _checked(harness['annotate_memory'], harness['annotate_memory'](model='claude-test',
         id=mem_ref('phantom'), content='context',
-        memory_revision='mrv1_' + '0' * 64,
+        memory_revision=ABSENT_REVISION,
     ), tool='annotate_memory')
     assert missing['ok'] is False and 'annotation_count' not in missing
 
@@ -711,7 +713,7 @@ def test_inspection_renders_exact_bodies_once_and_publishes_their_anchors(harnes
         payload['source_note'] = 'An indexed snapshot; use host tools to check the actual source.'
         payload[field].update(source_path='docs/two  spaces.md', workspace_root='C:/work/one')
     else:
-        payload[field].update(memory_revision='mrv1_' + 'a' * 64, created_at='2026-01-01T00:00:00Z')
+        payload[field].update(memory_revision=revision_token('a'), created_at='2026-01-01T00:00:00Z')
         payload['read_facts'] = {'current': True}
     payload[field]['title'] = related
     payload[field]['metadata'] = {'id': related, related: sibling}

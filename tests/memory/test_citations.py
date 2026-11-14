@@ -30,7 +30,7 @@ from daecore.memory.records.validation import RecordValidationError, validate_re
 from daecore.memory.store import MemoryStore
 from tests._helpers.document_targets import document_target
 from tests._helpers.evidence_ids import corp_ref, mem_ref
-from tests._helpers.memory_revisions import reviewed_revisions
+from tests._helpers.memory_revisions import ABSENT_REVISION, reviewed_revisions
 from tests._helpers.records import make_record
 
 
@@ -293,7 +293,7 @@ def test_update_citations_is_atomic_token_checked_and_replay_safe(tmp_path) -> N
     # Only a current owned body edits citations: an unknown one is not found.
     with pytest.raises(CitationError, match='is not a memory you can change') as absent:
         store.update_citations(mem_ref('absent'), citations_revision=token, add=(CitationInput(other.id),),
-            memory_revision='mrv1_' + '0' * 64,
+            memory_revision=ABSENT_REVISION,
         )
     assert absent.value.code == 'not_found'
 

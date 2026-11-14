@@ -153,12 +153,12 @@ class SupersedeValidationTests(_CorrectionToolCase):
         assert json.loads(result)['error']['message'] == 'targets[0].id must be a non-empty string.'
 
     def test_rejects_empty_reason(self):
-        result = _text(server_tools_correction.correct_memory(model='claude-test', operation='retire', targets=[{'id': mem_ref('x'), 'memory_revision': 'mrv1_' + '0' * 64}], correction_reason='',
+        result = _text(server_tools_correction.correct_memory(model='claude-test', operation='retire', targets=[{'id': mem_ref('x'), 'memory_revision': ABSENT_REVISION}], correction_reason='',
         ))
         assert 'correction_reason must be a non-empty string' in result
 
     def test_target_not_found(self):
-        result = _text(server_tools_correction.correct_memory(model='claude-test', operation='retire', targets=[{'id': mem_ref('phantom'), 'memory_revision': 'mrv1_' + '0' * 64}], correction_reason='x',
+        result = _text(server_tools_correction.correct_memory(model='claude-test', operation='retire', targets=[{'id': mem_ref('phantom'), 'memory_revision': ABSENT_REVISION}], correction_reason='x',
         ))
         assert '"not_found"' in result
         assert f"memory record {mem_ref('phantom')!r}" in result
@@ -171,7 +171,7 @@ class SupersedeValidationTests(_CorrectionToolCase):
                             lambda *_args, **_kwargs: pytest.fail('the correction reached the store'))
         result = json.loads(_text(server_tools_correction.correct_memory(
             model='claude-test', operation='retire', correction_reason='x',
-            targets=[{'id': mem_ref('x'), 'memory_revision': 'mrv1_' + '0' * 64}],
+            targets=[{'id': mem_ref('x'), 'memory_revision': ABSENT_REVISION}],
             citations=[{'target_id': mem_ref('y')}],
         )))
         assert result['error']['code'] == 'invalid_request'
@@ -709,7 +709,7 @@ class AnnotateToolTests(_CorrectionToolCase):
     def test_source_anchored_refused(self):
         result = _text(server_tools_annotation.annotate_memory(model='claude-test',
             id=corp_ref('canonical fact'),
-            memory_revision='mrv1_' + '0' * 64,
+            memory_revision=ABSENT_REVISION,
             content='x',
         ))
         assert json.loads(result)['outcome'] == 'refused'

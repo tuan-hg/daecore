@@ -26,6 +26,7 @@ from pathlib import Path
 import pytest
 
 from tests._helpers.daemon_boot_log import boot_log_on_failure
+from tests._helpers.memory_revisions import ABSENT_REVISION
 from tests._helpers.processes import PROCESS_START
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -166,7 +167,7 @@ class RealMcpImportTests:
             "try:\n"
             "    annotate.fn_metadata.arg_model.model_validate({"
             "'id': 'mem_' + 'a' * 64, 'content': 'note', "
-            "'model': None, 'memory_revision': 'mrv1_' + '0' * 64, 'annotation_class': 'confirmed'})\n"
+            f"'model': None, 'memory_revision': {ABSENT_REVISION!r}, 'annotation_class': 'confirmed'}})\n"
             "except ValidationError:\n"
             "    pass\n"
             "else:\n"

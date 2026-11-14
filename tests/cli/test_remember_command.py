@@ -19,6 +19,7 @@ from daecore.memory.records.remember import (
     RememberWriteResult,
 )
 from daecore.memory.store import MemoryStore
+from tests._helpers.memory_revisions import ABSENT_REVISION
 from tests._helpers.memory_store import store_config
 from tests._helpers.records import make_record
 
@@ -146,7 +147,7 @@ def test_human_and_json_render_the_same_typed_disposition_and_full_reference(
     disposition, human_label, capsys,
 ) -> None:
     record = make_record('typed remember rendering', origin_subtype='cli')
-    result = RememberWriteResult(record, disposition, memory_revision='mrv1_' + '0' * 64)
+    result = RememberWriteResult(record, disposition, memory_revision=ABSENT_REVISION)
 
     _render_human(result)
     human = capsys.readouterr().out
@@ -172,7 +173,7 @@ def test_human_and_json_render_the_same_typed_disposition_and_full_reference(
 def test_optional_similar_memory_hint_preserves_the_saved_identity(capsys) -> None:
     record = make_record('The newly saved body.')
     similar = make_record('An older, different body.')
-    result = RememberWriteResult(record, RememberDisposition.CREATED, memory_revision='mrv1_' + '0' * 64, similar_memory_id=similar.id)
+    result = RememberWriteResult(record, RememberDisposition.CREATED, memory_revision=ABSENT_REVISION, similar_memory_id=similar.id)
     _render_human(result)
     human = capsys.readouterr().out
     command._render_success(result, json_mode=True)
@@ -436,7 +437,7 @@ def test_a_saved_memory_names_its_workspace_as_people_know_it(monkeypatch, capsy
                         lambda: SimpleNamespace(workspaces=(atlas,), get={workspace_id: atlas}.get))
     record = make_record('named workspace', workspace_id=workspace_id, origin_subtype='cli')
 
-    _render_human(RememberWriteResult(record, RememberDisposition.CREATED, memory_revision='mrv1_' + '0' * 64))
+    _render_human(RememberWriteResult(record, RememberDisposition.CREATED, memory_revision=ABSENT_REVISION))
     human = capsys.readouterr().out
 
     # People read the workspace's name; its id stays in --json.
