@@ -23,6 +23,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any, TypeVar
 
 from mcp.shared.exceptions import MCPError
@@ -92,85 +93,14 @@ def mcp_tool_guard(
     def _decorate(fn: Callable[..., _T]) -> Callable[..., _T]:
         @functools.wraps(fn)
         def _wrapped(*args: Any, **kwargs: Any) -> _T:
+            # Imported before the call's clock starts, so loading the module never counts as the call's time.
             from daecore.server.packets import PendingToolResult
 
             request = _TOOL_REQUEST.get()
             started = request[0] if request is not None else time.perf_counter()
             with bind_timings(CallTimings(started)):
-                audit = tool_audit.current_call_audit()
-                if audit is not None:
-                    audit.ran = True
-                    audit.frozen = read_posture.active()
-                ctx = _extract_ctx(args, kwargs)
-                frozen = read_posture.current()
-                reply = None
-
-                @stage("reply")
-                def finalize(result):
-                    # Checking the packet and producing its one JSON body are the call's work too, so
-                    # the timed worker does them under the call's deadline, before its slot is released.
-                    nonlocal reply
-                    if isinstance(result, PendingToolResult):
-                        result.validate(fn)
-                        reply = result.serialize(started)
-                    return result
-
-                mutating = tool_name in write_audit_tools()
-                outcome = 'completed'
-                try:
-                    def execute():
-                        from daecore.memory.publication import current_stamp, preparation_scope
-
-                        serving = get_context()
-                        publication = (preparation_scope(serving.config(), serving.memory_store(prepare=False))
-                                       if tool_name != 'health' else nullcontext())
-                        with publication:
-                            if mutating:
-                                from daecore.server.mutations import run_memory_mutation
-
-                                result = run_memory_mutation(fn, args, kwargs, tool_name=tool_name, ctx=ctx)
-                            else:
-                                result = fn(*args, **kwargs)
-                            if isinstance(result, PendingToolResult):
-                                result.publication_stamp = current_stamp()
-                            return result
-
-                    result = run_mcp_tool(
-                        tool_name,
-                        ctx,
-                        execute,
-                        breach_check=breach_check,
-                        content_readiness=content_readiness,
-                        finalize=finalize,
-                    )
-                    if frozen is not None and isinstance(result, PendingToolResult):
-                        # The final live proof already ran in the timed worker. Never queue a second,
-                        # unbounded wait.
-                        frozen.admit(tool_name)
-                    try:
-                        outcome = tool_audit.result_outcome(result)
-                    except Exception:  # noqa: BLE001 - observability cannot alter a completed tool result
-                        outcome = 'outcome_unavailable'
-                except BaseException as exc:
-                    # Every refusal the runtime raises is an `MCPError`; its code
-                    # is what tells a throttled or fenced call from a failure.
-                    code = getattr(getattr(exc, 'error', None), 'code', None)
-                    outcome = f'error:{exception_text.type_name(exc)}' + (
-                        f':{code}' if code is not None else ''
-                    )
-                    if audit is not None:
-                        audit.failed(exc)
-                    raise
-                finally:
-                    tool_audit.record_call(tool_name, outcome, (time.perf_counter() - started) * 1000)
-                if not isinstance(result, PendingToolResult):
-                    return result
-                if audit is not None:
-                    # Only a reply that exists reports its packet's outcome.
-                    audit.outcome = result.packet['outcome']
-                    audit.code = None if result.packet['ok'] else result.packet.get('code')
-                    audit.facts.update(result.audit or {})
-                return reply
+                call = _GuardedCall(tool_name, fn, args, kwargs, started=started, pending_type=PendingToolResult)
+                return call.run(breach_check=breach_check, content_readiness=content_readiness)
 
         # Census marker: the public-tool guard test proves every registered
         # tool passes through this one guard (and so through its rate policy)
@@ -180,6 +110,105 @@ def mcp_tool_guard(
         return _wrapped
 
     return _decorate
+
+
+class _GuardedCall:
+    """One public tool call, from its audit record to the reply its client receives.
+
+    The request thread builds it, runs it through ``run_mcp_tool`` and records how it ended. The timed worker
+    calls ``execute`` and then ``finalize``, so the reply is prepared under the call's deadline.
+    """
+
+    def __init__(self, tool_name: str, fn: Callable[..., Any], args: tuple, kwargs: dict, *,
+                 started: float, pending_type: type) -> None:
+        self.tool_name = tool_name
+        self.fn, self.args, self.kwargs = fn, args, kwargs
+        self.started = started
+        self.pending_type = pending_type
+        self.audit = tool_audit.current_call_audit()
+        if self.audit is not None:
+            self.audit.ran = True
+            self.audit.frozen = read_posture.active()
+        self.ctx = _extract_ctx(args, kwargs)
+        self.frozen = read_posture.current()
+        self.reply = None
+        self.mutating = tool_name in write_audit_tools()
+
+    def run(self, *, breach_check: bool, content_readiness: bool) -> Any:
+        """Run the call under the tool deadline, record it once however it ends, and return its reply."""
+        try:
+            result = run_mcp_tool(
+                self.tool_name,
+                self.ctx,
+                self.execute,
+                breach_check=breach_check,
+                content_readiness=content_readiness,
+                finalize=self.finalize,
+            )
+            if self.frozen is not None and isinstance(result, self.pending_type):
+                # The final live proof already ran in the timed worker. Never queue a second,
+                # unbounded wait.
+                self.frozen.admit(self.tool_name)
+            outcome = _completed_outcome(result)
+        except BaseException as exc:
+            outcome = _failed_outcome(exc)
+            if self.audit is not None:
+                self.audit.failed(exc)
+            raise
+        finally:
+            tool_audit.record_call(self.tool_name, outcome, (time.perf_counter() - self.started) * 1000)
+        if not isinstance(result, self.pending_type):
+            return result
+        if self.audit is not None:
+            # Only a reply that exists reports its packet's outcome.
+            self.audit.outcome = result.packet['outcome']
+            self.audit.code = None if result.packet['ok'] else result.packet.get('code')
+            self.audit.facts.update(result.audit or {})
+        return self.reply
+
+    def execute(self) -> Any:
+        """The tool body, run by the timed worker inside the store's publication preparation."""
+        from daecore.memory.publication import current_stamp, preparation_scope
+
+        serving = get_context()
+        publication = (preparation_scope(serving.config(), serving.memory_store(prepare=False))
+                       if self.tool_name != 'health' else nullcontext())
+        with publication:
+            if self.mutating:
+                from daecore.server.mutations import run_memory_mutation
+
+                result = run_memory_mutation(self.fn, self.args, self.kwargs, tool_name=self.tool_name, ctx=self.ctx)
+            else:
+                result = self.fn(*self.args, **self.kwargs)
+            if isinstance(result, self.pending_type):
+                result.publication_stamp = current_stamp()
+            return result
+
+    @stage("reply")
+    def finalize(self, result: Any) -> Any:
+        """Check a pending packet and produce its one JSON body.
+
+        That is the call's work too, so the timed worker does it under the call's deadline, before its slot is
+        released.
+        """
+        if isinstance(result, self.pending_type):
+            result.validate(self.fn)
+            self.reply = result.serialize(self.started)
+        return result
+
+
+def _completed_outcome(result: Any) -> str:
+    try:
+        return tool_audit.result_outcome(result)
+    except Exception:  # noqa: BLE001 - observability cannot alter a completed tool result
+        return 'outcome_unavailable'
+
+
+def _failed_outcome(exc: BaseException) -> str:
+    # Every refusal the runtime raises is an `MCPError`; its code
+    # is what tells a throttled or fenced call from a failure.
+    code = getattr(getattr(exc, 'error', None), 'code', None)
+    return f'error:{exception_text.type_name(exc)}' + (f':{code}' if code is not None else '')
 
 
 def _enforce_public_tool_rate_limit(tool_name: str, ctx: Any | None) -> None:
@@ -213,18 +242,8 @@ def run_mcp_tool[T](
     prewait = _TOOL_REQUEST.get()
     timeout_sec = prewait[1] if prewait is not None else protocol.TOOL_TIMEOUT_SEC
     deadline_started = prewait[0] if prewait is not None else time.perf_counter()
-    if frozen is None and content_readiness and prewait is None:
-        # Recall-class only: park on the readiness completion event BEFORE
-        # taking a timed-worker slot, so warm-up waits never occupy the
-        # slots the rest of the tool surface needs. The wait still consumes
-        # this call's one deadline: the relay sizes its HTTP timeout from the
-        # same published cap, so a second full execution budget would let the
-        # relay give up while the daemon later completed the call.
-        content_access.wait_content_path_ready(timeout_sec)
-    elif frozen is None and tool_name == 'remember' and prewait is None:
-        content_access.wait_similarity_ready(
-            max(0.0, timeout_sec - (time.perf_counter() - deadline_started)),
-        )
+    if frozen is None and prewait is None:
+        _wait_until_ready(tool_name, content_readiness, timeout_sec, deadline_started)
 
     serving = get_context()
     from daecore.agent_use.features import bind_features, current_features
@@ -232,40 +251,81 @@ def run_mcp_tool[T](
     features = current_features()
     client_id = tool_audit.client_id(ctx)
     call = _TimedExecution(tool_name, client_id, deadline_started, timeout_sec, check_wait=serving.check_wait)
+    work = _ToolWork(call, fn, finalize, serving, call_audit, presentation=functools.partial(bind_features, features),
+                     breach_check=breach_check, content_readiness=content_readiness)
+    return _settled(call, work.run if frozen is not None else work.admit_and_run, frozen=frozen, writes=writes)
 
-    def _run_body() -> T:
+
+def _wait_until_ready(tool_name: str, content_readiness: bool, timeout_sec: float, deadline_started: float) -> None:
+    """Wait, before taking a timed-worker slot, for what the tool's body needs to be ready."""
+    if content_readiness:
+        # Recall-class only: park on the readiness completion event BEFORE
+        # taking a timed-worker slot, so warm-up waits never occupy the
+        # slots the rest of the tool surface needs. The wait still consumes
+        # this call's one deadline: the relay sizes its HTTP timeout from the
+        # same published cap, so a second full execution budget would let the
+        # relay give up while the daemon later completed the call.
+        content_access.wait_content_path_ready(timeout_sec)
+    elif tool_name == 'remember':
+        content_access.wait_similarity_ready(
+            max(0.0, timeout_sec - (time.perf_counter() - deadline_started)),
+        )
+
+
+@dataclass(frozen=True)
+class _ToolWork:
+    """What the timed worker runs for one call: its admission and gates, then the body and its reply.
+
+    The gates run in this order: the serving lease, operation admission, the inference deadline, the pause
+    check (``background_mutation_unit``, which health skips), content access, and the body. A frozen read
+    runs only the body, inside the snapshot's own worker.
+    """
+
+    call: _TimedExecution
+    fn: Callable[[], Any]
+    finalize: Callable[[Any], Any] | None
+    serving: Any
+    call_audit: Any
+    presentation: Callable[[], Any]
+    breach_check: bool
+    content_readiness: bool
+
+    def run(self) -> Any:
+        """The body and, for a body that finished in time, its reply."""
         # Admission, lazy imports and worker scheduling precede execution.
-        call.begin_execution()
+        self.call.begin_execution()
         # Native worker threads do not inherit request ContextVars. Carry only
         # the selected presentation contract; worker admission owns authority.
         # The frozen-read worker uses this same body and must reset it too.
-        with bind_features(features):
-            result = fn()
-            if finalize is None:
+        with self.presentation():
+            result = self.fn()
+            if self.finalize is None:
                 return result
-            call.check_complete()
-            return finalize(result)
+            self.call.check_complete()
+            return self.finalize(result)
 
-    def _run_guarded() -> T:
+    def admit_and_run(self) -> Any:
+        """Pass the gates in order, then run the body."""
         from daecore.inference.execution import inference_request
         from daecore.operations.contract import Initiator
         from daecore.operations.errors import OperationRefusedError
         from daecore.operations.registry import MCP_ENTRYPOINT_OPERATION_TYPES
         from daecore.operations.runtime import operation_scope
 
+        tool_name = self.call.name
         operation_type = MCP_ENTRYPOINT_OPERATION_TYPES.get(
             tool_name,
             f'daecore.mcp.unknown.{tool_name}',
         )
         try:
-            admission_timeout = max(0.0, deadline_started + timeout_sec - time.perf_counter())
-            with (serving.request(), operation_scope(operation_type, initiator=Initiator.MCP,
-                                                    timeout_sec=admission_timeout),
-                  inference_request(deadline=deadline_started + timeout_sec)):
-                if call_audit is not None and read_posture.active():
-                    call_audit.frozen = True
+            admission_timeout = max(0.0, self.call.deadline - time.perf_counter())
+            with (self.serving.request(), operation_scope(operation_type, initiator=Initiator.MCP,
+                                                         timeout_sec=admission_timeout),
+                  inference_request(deadline=self.call.deadline)):
+                if self.call_audit is not None and read_posture.active():
+                    self.call_audit.frozen = True
                 if tool_name == 'health':
-                    return _run_body()
+                    return self.run()
 
                 from daecore.daemon.quiescence import (
                     background_mutation_unit,
@@ -275,26 +335,29 @@ def run_mcp_tool[T](
                     if not admitted:
                         raise _mcp_admission_refused_error()
                     content_access.check_content_access(
-                        tool_name, breach_check=breach_check, content_readiness=content_readiness,
+                        tool_name, breach_check=self.breach_check, content_readiness=self.content_readiness,
                     )
-                    return _run_body()
+                    return self.run()
         except OperationRefusedError as exc:
-            call.check_admission_refusal(exc)
+            self.call.check_admission_refusal(exc)
             raise _operation_refusal_error(exc) from exc
 
+
+def _settled[T](call: _TimedExecution, work: Callable[[], T], *, frozen: Any, writes: bool) -> T:
+    """Start the worker and wait for it, turning what it raised into the error its client can act on."""
     try:
         try:
-            call.start(_run_body if frozen is not None else _run_guarded, frozen=frozen)
+            call.start(work, frozen=frozen)
             return call.result()
         except Exception as exc:
             if isinstance(exc, MCPError):
                 raise
-            known_error = content_access.content_error(tool_name, client_id, exc)
+            known_error = content_access.content_error(call.name, call.client_id, exc)
             if known_error is not None:
                 raise known_error from exc
             raise
     except RequestDeadlineExceeded as exc:
-        raise _timeout_error(tool_name, client_id, exc.timeout_sec, exc.elapsed_ms,
+        raise _timeout_error(call.name, call.client_id, exc.timeout_sec, exc.elapsed_ms,
                              writes=writes and not call.execution_prevented) from None
 
 
