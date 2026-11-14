@@ -7,6 +7,7 @@ source and erasing a memory both remove the citations made to them.
 from __future__ import annotations
 
 import hashlib
+import json
 from contextlib import closing
 from dataclasses import replace
 from types import SimpleNamespace
@@ -128,3 +129,16 @@ def test_the_citing_memory_can_be_corrected(cited, operation):
                                            model=MODEL, **arguments)
     assert not result.is_error, rendered(result)
     assert not cited.store.get(cited.citer.id).is_current
+
+
+def test_a_replacement_that_carries_the_dead_citation_never_names_the_withdrawn_import(cited):
+    """Its result would name a record the store no longer holds, so the reply and its retry give the outcome only."""
+    call = dict(correction_arguments(cited.citer.id), operation='replace', model=MODEL,
+                correction_reason='The cited import was withdrawn.',
+                new_content='The installer log sits beside the binary; the import that said so is gone.')
+    for replayed in (False, True):
+        result = cited.tools['correct_memory'](**call)
+        reply = rendered(result)
+        assert not result.is_error and reply['outcome'] == 'replaced', reply
+        assert reply['retry'] == {'replayed': replayed, 'result_availability': 'unavailable'}
+        assert shown(cited.imported.id) not in json.dumps(reply)

@@ -250,6 +250,8 @@ def test_citation_removal_recovery_after_response_cache_expires_requires_review(
     monkeypatch.setattr('time.time_ns', lambda: (NOW_MS + RETRY_WINDOW_MS + 1) * 1_000_000)
     refused = call(manager, 'update_citations', **arguments)
     assert (refused['outcome'], refused['code']) == ('refused', 'memory_changed')
+    # The earlier identical call did change the memory, so the refusal speaks for this attempt only.
+    assert refused['error'].endswith('This attempt changed no memory.')
     assert counts(store) == before
     # The old citation token still identifies the applied delta. A fresh
     # parent observation permits recovery, without silently repeating it.
@@ -430,6 +432,58 @@ def test_uncertain_commit_error_guides_an_identical_retry_without_claiming_failu
     replay = call(manager, 'remember', content=BODY, model=None)
     assert replay['ok'] and replay['retry']['replayed'] and replay['outcome'] == 'created'
     assert counts(store) == before
+
+
+def test_a_cancellation_interrupted_after_its_decision_is_saved_asks_for_the_identical_call(harness, monkeypatch):
+    manager, store = harness
+    first = store.remember(BODY).record
+    replaced = call(manager, 'correct_memory', operation='replace', targets=reviewed_targets(store, [first.id]),
+                    correction_reason='The limit changed.', model=None,
+                    new_content='The corrected retry budget is bounded by elapsed time.')
+    arguments = dict(correction_id=replaced['correction_id'], model=None)
+
+    def interrupt(name):
+        if name == 'correction-cancel-intent-committed':
+            raise OSError('interrupted after the decision was saved')
+
+    with monkeypatch.context() as interruption:
+        interruption.setattr('daecore.testing.crashpoints.crashpoint', interrupt)
+        pending = call(manager, 'revert_correction', **arguments)
+    assert not pending['ok'] and (pending['code'], pending['by']) == ('correction_recovery_pending', 'agent')
+    # The decision is kept and finishes on its own, so the agent repeats the call; nothing asks the operator yet.
+    assert pending['retryable'] and pending['action'].startswith('Retry the identical cancellation')
+    finished = call(manager, 'revert_correction', **arguments)
+    assert finished['ok'] and finished['outcome'] == 'reverted', finished
+    assert store.get(first.id).is_current
+
+
+def test_a_write_that_finds_erasure_recovery_owed_changes_nothing_and_asks_for_the_identical_call(
+        harness, monkeypatch):
+    from daecore.memory import publication
+
+    manager, store = harness
+    before = counts(store)
+    current_generation, checks = publication.exclusion_generation, 0
+
+    def owed_once_the_call_began(*args, **kwargs):
+        # The call's own first check passes; an erasure decided since then meets the write at the store.
+        nonlocal checks
+        checks += 1
+        if checks > 1:
+            raise RuntimeError('the canonical view and exclusion authority need recovery')
+        return current_generation(*args, **kwargs)
+
+    with monkeypatch.context() as owed:
+        owed.setattr(publication, 'exclusion_generation', owed_once_the_call_began)
+        refused = call(manager, 'remember', content=BODY, model=None)
+    assert checks == 2
+    # The write never started, so the reply must not read as a commit whose outcome is unknown.
+    assert not refused['ok'] and refused['code'] == 'memory_recovery_required', refused
+    assert refused['retryable'] and 'this attempt changed no memory' in refused['error']
+    assert refused['action'].startswith('Retry the identical call after recovery')
+    assert counts(store) == before
+    saved = call(manager, 'remember', content=BODY, model=None)
+    assert saved['ok'] and saved['outcome'] == 'created' and not saved['retry']['replayed']
 
 
 def test_a_call_still_running_when_its_hour_ends_asks_for_the_identical_call_again(harness, monkeypatch):
