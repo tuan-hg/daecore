@@ -321,7 +321,7 @@ def test_health_reports_immediate_upkeep_under_its_visibility(indexed, monkeypat
         memory_id = 'mem_' + f'{number:02x}' * 32
         repair = {'status': status, 'memory_id': memory_id, 'memory_revision': ABSENT_REVISION,
                   'edge_id': 'edge_' + f'{number:02x}' * 8, 'target_id': 'corp_' + '1' * 32,
-                  'tool': 'update_citations', 'more': False, 'citations_revision': '2' * 32}
+                  'tool': 'update_citations', 'more': False}
         memories.append({'id': memory_id, 'status': status, 'content': 'A cited claim.', 'repair': repair})
 
     def count(store_conn, index_conn, *, scopes, roots, consent, flagged=None, observe=None):
@@ -397,7 +397,7 @@ def test_a_recheck_entry_is_enough_to_repair_its_citation(indexed):
     # The memory's note count travels with its repair; inspect shows the note.
     assert entry['annotations'] == {'total': 1, 'items': [], 'hint': MORE_NOTES_HINT}
     result = update_citations(id=entry['memory_id'], memory_revision=entry['memory_revision'],
-                              citations_revision=entry['citations_revision'], remove=[entry['edge_id']],
+                              remove=[entry['edge_id']],
                               model='claude-test')
     packet = json.loads('\n'.join(item.text for item in result.content if getattr(item, 'text', None)))
     assert packet['outcome'] == 'updated', packet

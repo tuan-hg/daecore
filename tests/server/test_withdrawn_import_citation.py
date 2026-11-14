@@ -113,7 +113,7 @@ def test_the_citing_memory_inspects_whole_and_names_the_repair(cited):
 def test_the_dead_citation_can_be_removed(cited):
     whole = rendered(cited.tools['inspect'](id=cited.citer.id, workspaces='all'))
     result = cited.tools['update_citations'](
-        id=cited.citer.id, citations_revision=whole['citations_revision'], model=MODEL,
+        id=cited.citer.id, model=MODEL,
         memory_revision=whole['memory_revision'], remove=[whole['support']['edge_id']])
     assert not result.is_error, rendered(result)
     assert cited.store.get(cited.citer.id).citations == []

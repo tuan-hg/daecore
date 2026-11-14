@@ -265,18 +265,17 @@ def test_citation_packets_on_every_branch(harness):
         model='claude-test', content='the index rebuild takes eight minutes', ctx=None), tool='remember')
     other = _checked(harness['remember'], harness['remember'](
         model='claude-test', content='the rebuild runs nightly', ctx=None), tool='remember')
-    assert 'citations_revision' in evidence, 'every owned write returns its citation token'
+    assert evidence['memory_revision'], 'every owned write returns the token its next edit needs'
 
     cited = _checked(harness['remember'], harness['remember'](
         model='claude-test', content='deploys must rebuild the index first',
         citations=[{'target_id': evidence['id'], 'target_quote': 'eight minutes'}], ctx=None), tool='remember')
-    assert cited['outcome'] == 'created' and cited['citations_revision']
+    assert cited['outcome'] == 'created' and cited['memory_revision']
     record = store.get(stored(store, cited['id']))
     # Storage keeps the canonical reference the shortened one named.
     assert [c['target_id'] for c in record.citations] == [stored(store, evidence['id'])]
-    assert record.citations_revision == cited['citations_revision']
     inspected = _checked(harness['inspect'], harness['inspect'](id=cited['id']), tool='inspect')
-    assert inspected['inspection']['record']['citations_revision'] == cited['citations_revision']
+    assert inspected['inspection']['record']['memory_revision'] == cited['memory_revision']
     assert [c['target_id'] for c in inspected['inspection']['record']['citations']] == [evidence['id']]
 
     # Unusable evidence refuses the whole write before any effect.
@@ -292,52 +291,51 @@ def test_citation_packets_on_every_branch(harness):
     assert len(store.list_records()) == population
 
     edge = inspected['inspection']['record']['citations'][0]['edge_id']
-    change = dict(id=cited['id'], citations_revision=cited['citations_revision'], model='claude-test',
+    change = dict(id=cited['id'], model='claude-test',
                   memory_revision=cited['memory_revision'],
                   add=[{'target_id': other['id']}], remove=[edge], ctx=None)
     updated = _checked(harness['update_citations'], harness['update_citations'](**change), tool='update_citations')
     assert updated['outcome'] == 'updated' and updated['id'] == cited['id']
     assert updated['removed'] == [edge] and len(updated['added']) == 1 and updated['reasserted'] == []
-    assert updated['citations_revision'] != cited['citations_revision']
+    assert updated['memory_revision'] != cited['memory_revision']
     assert [c['target_id'] for c in store.get(stored(store, cited['id'])).citations] == [stored(store, other['id'])]
 
     replay = _checked(harness['update_citations'], harness['update_citations'](**change), tool='update_citations')
     assert replay['retry']['replayed'] and replay['outcome'] == updated['outcome']
-    assert replay['citations_revision'] == updated['citations_revision']
+    assert replay['memory_revision'] == updated['memory_revision']
     assert replay['added'] == updated['added'] and replay['removed'] == updated['removed']
-    already_applied = _checked(harness['update_citations'], harness['update_citations'](
+    # Another agent repeating the change on a fresh read finds it in force:
+    # the citation it removes is gone, so the request is refused unwritten.
+    repeated = _checked(harness['update_citations'], harness['update_citations'](
         **dict(change, model='claude-other', memory_revision=updated['memory_revision'])), tool='update_citations')
-    assert already_applied['outcome'] == 'already_applied' and not already_applied['retry']['replayed']
-    assert already_applied['added'] == [] and already_applied['removed'] == []
+    assert (repeated['outcome'], repeated['code']) == ('refused', 'citation_edge_unknown'), repeated
 
-    stale = _checked(harness['update_citations'], harness['update_citations'](
-        **dict(change, add=[{'target_id': evidence['id']}], remove=None)), tool='update_citations')
-    # The refusal names the token to use now, never the one the caller sent.
-    assert updated['citations_revision'] in stale['error'] and change['citations_revision'] not in stale['error']
+    # Every refusal below holds the token the update consumed.
     for kwargs, outcome, code in (
-        (dict(change, add=[{'target_id': evidence['id']}], remove=None), 'refused', 'citations_revision_stale'),
-        (dict(change, citations_revision=updated['citations_revision'], add=None, remove=None), 'refused', 'empty_request'),
-        (dict(change, citations_revision=updated['citations_revision'], add=None, remove=['not-an-edge']), 'refused', 'invalid_id'),
+        (dict(change, add=[{'target_id': evidence['id']}], remove=None), 'refused', 'memory_changed'),
+        (dict(change, add=None, remove=None), 'refused', 'empty_request'),
+        (dict(change, add=None, remove=['not-an-edge']), 'refused', 'invalid_id'),
         (dict(change, model='   '), 'refused', 'invalid_model'),
         (dict(change, id=''), 'refused', 'invalid_request'),
-        (dict(change, id=mem_ref('phantom'), citations_revision=updated['citations_revision']), 'refused', 'not_found'),
+        (dict(change, id=mem_ref('phantom')), 'refused', 'not_found'),
     ):
         packet = _checked(harness['update_citations'], harness['update_citations'](**kwargs), tool='update_citations')
         assert (packet['outcome'], packet['code']) == (outcome, code), packet
-        assert not {'citations_revision', 'id'} & packet.keys()
-    assert store.get(stored(store, cited['id'])).citations_revision == updated['citations_revision']
+        assert not {'memory_revision', 'id'} & packet.keys()
+    assert store.observe(stored(store, cited['id'])).memory_revision == updated['memory_revision']
 
 
 def test_responses_name_references_by_short_forms_that_stay_unambiguous():
     from daecore.evidence_identity import EvidenceKind
     from daecore.server.packets import shortened_references
     from tests._helpers.evidence_ids import colliding_refs, corr_ref
+    from tests._helpers.memory_revisions import revision_token
 
     # Two memories that read alike for sixteen characters are lengthened until they differ.
     first, second = colliding_refs(EvidenceKind.MEMORY, '0123456789abcdef', '1', '2')
-    solo, correction, token = mem_ref('solo'), corr_ref('operation'), 'a' * 64
+    solo, correction, token = mem_ref('solo'), corr_ref('operation'), revision_token('a')
     packet = {
-        'id': solo, 'retired': [first, second], 'correction_id': correction, 'citations_revision': token,
+        'id': solo, 'retired': [first, second], 'correction_id': correction, 'memory_revision': token,
         'content': first, 'expanded_bodies': {solo: solo}, 'root': 'docs/guide.md',
         'links': [{'from': first, 'to': solo, 'owner': 'body', 'moved_to': solo, 'written': second}],
         'source_path': solo, 'section_path': first, 'heading': [first, second], 'title': first,
@@ -350,7 +348,7 @@ def test_responses_name_references_by_short_forms_that_stay_unambiguous():
     assert displayed['id'] == shown(solo) and displayed['correction_id'] == shown(correction)
     assert displayed['retired'] == [first[:len('mem_') + 17], second[:len('mem_') + 17]]
     # Evidence text and revision tokens are never rewritten; a body's key is a reference.
-    assert displayed['content'] == first and displayed['citations_revision'] == token
+    assert displayed['content'] == first and displayed['memory_revision'] == token
     assert displayed['expanded_bodies'] == {shown(solo): solo} and displayed['root'] == 'docs/guide.md'
     # A link's owner is the word for the text it is written in, never a reference.
     assert displayed['links'] == [{'from': first[:len('mem_') + 17], 'to': shown(solo),
@@ -421,8 +419,6 @@ def test_correction_citation_packets(harness):
 
 
 def test_correction_packets_on_every_branch(harness):
-    from daecore.memory.records.citations import citations_revision_for
-
     store = serving_context().memory_store()
     first = store.remember('Staff portal is on port 3001.').record
     second = store.remember('Staff portal is on port 3002.').record
@@ -454,7 +450,7 @@ def test_correction_packets_on_every_branch(harness):
     ), tool='correct_memory')
     assert retired['outcome'] == 'retired' and not store.get(first.id).is_current
     assert retired['correction_id'].startswith('corr_') and retired['retired'] == [shown(first.id)]
-    assert not {'id', 'reference', 'mode', 'citations_revision'} & retired.keys(), 'a retirement makes no memory'
+    assert not {'id', 'reference', 'mode', 'memory_revision'} & retired.keys(), 'a retirement makes no memory'
 
     again = _checked(harness['correct_memory'], harness['correct_memory'](model='claude-test',
         operation='retire', correction_reason='twice',
@@ -481,8 +477,8 @@ def test_correction_packets_on_every_branch(harness):
         tool='correct_memory')
     assert replaced['outcome'] == 'replaced' and replaced['id'].startswith('mem_')
     assert replaced['id'] != shown(first.id) and replaced['retired'] == [shown(first.id)]
-    # The new memory's citation token, so update_citations needs no inspect first.
-    assert replaced['citations_revision'] == citations_revision_for(store.get(stored(store, replaced['id'])))
+    # The new memory's edit token, so update_citations needs no inspect first.
+    assert replaced['memory_revision'] == store.observe(stored(store, replaced['id'])).memory_revision
 
     lonely = _checked(harness['correct_memory'], harness['correct_memory'](model='claude-test',
         operation='merge', new_content='one', correction_reason='x',
@@ -498,7 +494,7 @@ def test_correction_packets_on_every_branch(harness):
     ), tool='correct_memory')
     assert merged['outcome'] == 'merged' and merged['retired'] == sorted(map(shown, [second.id, third.id]))
     assert merged['id'].startswith('mem_') and merged['correction_id'].startswith('corr_')
-    assert merged['citations_revision'] == citations_revision_for(store.get(stored(store, merged['id'])))
+    assert merged['memory_revision'] == store.observe(stored(store, merged['id'])).memory_revision
 
     merged_record_id = stored(store, merged['id'])
     merge_reverted = _checked(harness['revert_correction'], harness['revert_correction'](model='claude-test',
@@ -537,12 +533,12 @@ def test_annotation_packets_on_every_branch(harness):
     ),
         tool='annotate_memory')
     assert noted['outcome'] == 'annotated' and noted['id'] == shown(record.id)
-    assert set(noted) == ENVELOPE | {'id', 'memory_revision', 'note_id', 'note_revision', 'active_notes', 'retry'}
+    assert set(noted) == ENVELOPE | {'id', 'memory_revision', 'note_id', 'active_notes', 'retry'}
     assert noted['active_notes'] == 1
     notes = serving_context().memory_store().get(record.id).metadata['annotations']
     assert len(notes) == 1 and notes[0]['content'] == 'Verified against the cluster inventory on 2026-09-09.'
     # A note id is short already and shown whole, as annotate_memory takes it.
-    assert (notes[0]['note_id'], notes[0]['revision']) == (noted['note_id'], noted['note_revision'])
+    assert notes[0]['note_id'] == noted['note_id']
 
     again = _checked(harness['annotate_memory'], harness['annotate_memory'](model='claude-other',
         id=record.id, content='Verified against the cluster inventory on 2026-09-09.',
@@ -554,22 +550,24 @@ def test_annotation_packets_on_every_branch(harness):
 
     edited = _checked(harness['annotate_memory'], harness['annotate_memory'](
         model='claude-test', id=record.id, operation='edit', content='Verified: the inventory lists no GPU nodes.',
-        note_id=noted['note_id'], note_revision=noted['note_revision'],
+        note_id=noted['note_id'],
         **tool_revision_arguments(record.id),
     ), tool='annotate_memory')
-    assert edited['outcome'] == 'edited' and edited['note_revision'] != noted['note_revision']
+    assert edited['outcome'] == 'edited' and edited['note_id'] == noted['note_id']
     assert edited['active_notes'] == 1, 'an edit reuses the note\'s slot'
     (note,) = serving_context().memory_store().get(record.id).metadata['annotations']
     assert note['content'] == 'Verified: the inventory lists no GPU nodes.'
 
+    # The edit consumed the token the note was added under.
+    stale = _checked(harness['annotate_memory'], harness['annotate_memory'](
+        model='claude-test', id=record.id, operation='edit', content='x', note_id=noted['note_id'],
+        memory_revision=noted['memory_revision'],
+    ), tool='annotate_memory')
+    assert (stale['outcome'], stale['code']) == ('refused', 'memory_changed'), stale
     for kwargs, outcome, code in (
-        (dict(operation='edit', content='x', note_id=noted['note_id'],
-              note_revision=noted['note_revision']), 'refused', 'annotation_revision_stale'),
-        (dict(operation='edit', content='x', note_id='note_' + 'f' * 16,
-              note_revision=edited['note_revision']), 'refused', 'annotation_unknown'),
+        (dict(operation='edit', content='x', note_id='note_' + 'f' * 16), 'refused', 'annotation_unknown'),
         (dict(operation='edit', content='x'), 'refused', 'invalid_request'),
-        (dict(operation='withdraw', content='x', note_id=noted['note_id'],
-              note_revision=edited['note_revision']), 'refused', 'invalid_request'),
+        (dict(operation='withdraw', content='x', note_id=noted['note_id']), 'refused', 'invalid_request'),
         (dict(operation='retitle', content='x'), 'refused', 'invalid_request'),
         (dict(content='x', note_id=noted['note_id']), 'refused', 'invalid_request'),
     ):
@@ -581,12 +579,11 @@ def test_annotation_packets_on_every_branch(harness):
 
     withdrawn = _checked(harness['annotate_memory'], harness['annotate_memory'](
         model='claude-test', id=record.id, operation='withdraw', content=None,
-        note_id=noted['note_id'], note_revision=edited['note_revision'],
+        note_id=noted['note_id'],
         **tool_revision_arguments(record.id),
     ),
         tool='annotate_memory')
     assert withdrawn['outcome'] == 'withdrawn' and withdrawn['note_id'] == noted['note_id']
-    assert 'note_revision' not in withdrawn, 'a withdrawn note has no version to name'
     assert withdrawn['active_notes'] == 0
     assert 'annotations' not in serving_context().memory_store().get(record.id).metadata
 
@@ -839,7 +836,7 @@ def test_correction_recall_excludes_stale_index_entries_and_revert_restores_them
 
         if later_note:
             (written,) = store.get(winner.id).metadata['annotations']
-            dated = {'content': note, 'at': calendar().show(parse_time(written['at']))}
+            dated = {'note_id': written['note_id'], 'content': note, 'at': calendar().show(parse_time(written['at']))}
             assert presented['annotations'] == {'total': 1, 'items': [dated]}
         event = presented['correction']['events'][0]
         assert sorted(event['replaces']) == sorted(shown(record.id) for record in originals)

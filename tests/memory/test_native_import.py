@@ -1261,7 +1261,7 @@ def test_resync_deletes_notes_when_the_body_changed(tmp_path, monkeypatch):
     for operation in (edit_annotation, withdraw_annotation):
         arguments = {'content': 'Must not return.'} if operation is edit_annotation else {}
         with pytest.raises(AnnotationError) as refused:
-            operation(store, rebuilt.id, note_id=added['note_id'], note_revision=added['note_revision'],
+            operation(store, rebuilt.id, note_id=added['note_id'],
                       **arguments, expected_revisions=reviewed_revisions(store, rebuilt.id))
         assert refused.value.code == 'annotation_unknown'
         assert (store.get(rebuilt.id).to_dict(), store.database.event_count()) == before

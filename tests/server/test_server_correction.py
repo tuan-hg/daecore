@@ -219,7 +219,7 @@ class CitationCarryOverTests(_CorrectionToolCase):
 
     def test_a_citation_added_after_review_refuses_the_correction_without_losing_that_work(self, monkeypatch):
         """A correction cannot incorporate independently authored support the caller never reviewed."""
-        from daecore.memory.records.citations import CitationInput, citations_revision_for
+        from daecore.memory.records.citations import CitationInput
         from daecore.memory.store import MemoryStore
 
         store = self._fresh_store()
@@ -232,7 +232,7 @@ class CitationCarryOverTests(_CorrectionToolCase):
             # Another writer cites the target after the tool's checks, before the mint takes the lock.
             if kwargs.get('_pending_winner_for') == target.id:
                 writer = self._fresh_store()
-                writer.update_citations(target.id, citations_revision=citations_revision_for(writer.get(target.id)),
+                writer.update_citations(target.id,
                                         add=(CitationInput(late.id),),
                     memory_revision=writer.observe(target.id).memory_revision,
                 )
@@ -595,7 +595,7 @@ class AnnotateToolTests(_CorrectionToolCase):
         )))
         assert refused['error']['code'] == 'annotation_capacity'
         assert len(refused['notes']) == ANNOTATIONS_CAP
-        assert all(set(note) == {'note_id', 'note_revision'} for note in refused['notes'])
+        assert all(set(note) == {'note_id'} for note in refused['notes'])
 
         withdrawn = json.loads(_text(server_tools_annotation.annotate_memory(model='claude-test',
             id=rec.id, operation='withdraw', content=None, **refused['notes'][0],
@@ -692,7 +692,7 @@ class AnnotateToolTests(_CorrectionToolCase):
 
         edited = json.loads(_text(server_tools_annotation.annotate_memory(
             model='claude-test', id=rec.id, operation='edit', content='checked in deployment again',
-            note_id=entry['note_id'], note_revision=entry['revision'],
+            note_id=entry['note_id'],
             **tool_revision_arguments(rec.id),
         )))
         current = self._fresh_store().get(rec.id).metadata['annotations'][0]
@@ -700,7 +700,7 @@ class AnnotateToolTests(_CorrectionToolCase):
         assert current['note_id'] == entry['note_id'] and current['content'] == 'checked in deployment again'
         withdrawn = json.loads(_text(server_tools_annotation.annotate_memory(
             model='claude-test', id=rec.id, operation='withdraw', content=None,
-            note_id=entry['note_id'], note_revision=current['revision'],
+            note_id=entry['note_id'],
             **tool_revision_arguments(rec.id),
         )))
         assert withdrawn['outcome'] == 'withdrawn'

@@ -426,7 +426,6 @@ def test_recall_serves_a_fresh_memory_without_running_the_classifier(monkeypatch
 @pytest.mark.usefixtures('canonical_store_authority')
 def test_a_clock_behind_retained_state_is_an_operator_error_that_writes_nothing(operation):
     from daecore.memory.correction import supersede_record
-    from daecore.memory.records.citations import citations_revision_for
     from daecore.server.tools import annotation, correction
 
     store = get_context().memory_store()
@@ -440,7 +439,7 @@ def test_a_clock_behind_retained_state_is_an_operator_error_that_writes_nothing(
         tool, kwargs = annotation.annotate_memory, {**kwargs, 'id': target.id, 'content': 'A note.'}
     elif operation == 'citations':
         tool, kwargs = memory.update_citations, {**kwargs, 'id': target.id,
-            'citations_revision': citations_revision_for(target), 'add': [{'target_id': peer.id}]}
+            'add': [{'target_id': peer.id}]}
     elif operation in {'replace', 'merge'}:
         tool, kwargs = correction.correct_memory, {**kwargs, 'operation': operation,
             **correction_arguments([target.id, peer.id] if operation == 'merge' else target.id),

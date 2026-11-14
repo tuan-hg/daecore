@@ -52,19 +52,18 @@ instructions name it, or null when nothing names it. `memory_revision`
 (required): the token of the memory you reviewed. `operation` (default
 `add`): `add`, `edit`, `withdraw` or `acknowledge`. `content` (required
 for `add`, `edit` and `acknowledge`, omitted for `withdraw`): the note or
-the reason, at most 512 characters. `note_id` and `note_revision`
-(required for `edit` and for `withdraw` of a note): the note's handles,
-as inspect's `notes` or your last result show them. `references`
+the reason, at most 512 characters. `note_id` (required for `edit` and
+for `withdraw` of a note): the note's id, as a note preview, inspect's
+`notes` or your last result show it. `references`
 (required to `acknowledge` or to `withdraw` an acknowledgment): the
 flagged ones.
 
 Reading the reply: `outcome` is `annotated`, `edited`, `withdrawn`,
 `acknowledged` or `unchanged` (a note with the same text, or no change),
-with the memory's short `id`, the note's `note_id`, unless withdrawn its
-new `note_revision`, and `active_notes`; an acknowledgment or its
-withdrawal instead counts the references `still_flagged` and leaves
-`memory_revision` unchanged. Notes leave the memory's body,
-lifecycle, tier and ranking unchanged; recall shows a
+with the memory's short `id`, the note's `note_id` and `active_notes`;
+an acknowledgment or its withdrawal instead counts the references
+`still_flagged` and leaves `memory_revision` unchanged. Notes leave the
+memory's body, lifecycle, tier and ranking unchanged; recall shows a
 bounded preview and inspect every note. An identical retry within an hour
 replays the committed result (`retry.replayed`); an acknowledgment or its
 withdrawal sets the references' state and runs again instead.
@@ -72,11 +71,11 @@ withdrawal sets the references' state and runs again instead.
 Refusals: an unknown memory (`not_found`) or a `corp_` passage
 (`invalid_id`): use an owned or imported memory id a read tool returned;
 a passage changes at its source.
-Four notes (`annotation_capacity`): the refusal lists them in `notes`
-with their handles; edit one, or withdraw one before adding. A note
-changed since you read it (`annotation_revision_stale`) or a changed
-memory (`memory_changed`): inspect again and decide again. An unknown
-note (`annotation_unknown`): copy its `note_id` from inspect's `notes`.
+Four notes (`annotation_capacity`): the refusal lists their `note_id`s
+in `notes`; edit one, or withdraw one before adding. A memory or note
+changed since you read it (`memory_changed`): inspect again and decide
+again. An unknown note (`annotation_unknown`): copy its `note_id` from
+inspect's `notes`.
 References neither flagged nor acknowledged now
 (`code_references_not_flagged`) or unknown while scan coverage is
 (`code_references_unavailable`): the refusal lists them in `references`;
@@ -114,11 +113,7 @@ inspect with include ["code_references"] again.
       "description": "Required: the model making this change, as your request, session or instructions name it. A display name such as \"Claude Opus 5.5\" counts; case, spaces, dots and dashes do not matter. Pass null only when nothing names it, never a guess from the host name, a default setting or another agent. A supported host may attach call-bound model evidence; both are kept as provenance, never treated as verified identity."
     },
     "note_id": {
-      "description": "For edit and withdraw: the note's `note_id`, as inspect's `notes` or its last result shows it.",
-      "type": "string"
-    },
-    "note_revision": {
-      "description": "For edit and withdraw: the note's full `note_revision`, as inspect's `notes` or its last result shows it.",
+      "description": "For edit and withdraw: the note's `note_id`, as a note preview, inspect's `notes` or its last result shows it.",
       "type": "string"
     },
     "operation": {
@@ -742,12 +737,12 @@ citations: remove unwanted ones with `update_citations`.
 
 Reading the reply: `outcome` is `replaced`, `retired` or `merged`, with
 `correction_id` (what `revert_correction` takes), the `retired` targets
-and, with a replacement, its short `id`, `memory_revision` and
-`citations_revision`. `citations_dropped` names stale citations, any
-citing a target and any past the limit; `notes_left` counts the notes
-left on targets. `referrers` shows up to five current citations or
-mentions of retired targets. An identical retry within an
-hour replays the committed result (`retry.replayed`).
+and, with a replacement, its short `id` and `memory_revision`.
+`citations_dropped` names stale citations, any citing a target and any
+past the limit; `notes_left` counts the notes left on targets.
+`referrers` shows up to five current citations or mentions of retired
+targets. An identical retry within an hour replays the committed result
+(`retry.replayed`).
 
 Refusals: a retired target (`target_retired`): `retirement` says how
 and names its current replacement when one exists; correct that one. An
@@ -1704,9 +1699,9 @@ links only: `current`, `all` or workspace names.
 
 Reading the reply: a retained memory returns its whole body even when
 retired, with origin, dates, citations, active notes and, for
-owned memory, tier and lifecycle. Copy `memory_revision` into edits; notes
-also need `note_id` and `note_revision`, and citations
-`citations_revision`. `current` describes retained state, not truth.
+owned memory, tier and lifecycle. Copy `memory_revision` into edits; a
+note edit also names its `note_id`. `current` describes retained state,
+not truth.
 `correction` separates the immediate `replaced_by` from the resolved
 `current_id`, and its events carry each correction's id and reason.
 `support` names known citation problems and their repair route, or says
@@ -2060,10 +2055,10 @@ to make exact retired wording current again, with its
 `retirement_revision` and a new `correction_reason`.
 
 Reading the reply: `outcome` is `created`, `reaffirmed` (an exact current
-repeat) or `readopted`, with the short `id`, `memory_revision` and
-`citations_revision` that later edits take. Readoption adds
-`adoption_event_id`: an audit handle, not an undo target. `outgoing_links`
-lists up to five citations and written links; mentions are not evidence.
+repeat) or `readopted`, with the short `id` and the `memory_revision`
+that later edits take. Readoption adds `adoption_event_id`: an audit
+handle, not an undo target. `outgoing_links` lists up to five citations
+and written links; mentions are not evidence.
 New memories list up to three owned `related_memories` with their
 similarity, never imported memory or documents; one with notes carries
 `annotations` counting them, read with `inspect`.
@@ -2263,8 +2258,8 @@ mention stay; removing one retracts only the link.
 
 Arguments: `id` (required): the current owned `mem_` memory; the short
 form or a unique prefix of at least 8 characters works. `memory_revision`
-and `citations_revision` (both required): the full tokens the memory's
-last read or write returned; a `support` repair block carries both.
+(required): the full token the memory's last read or write returned; a
+`support` repair block carries it.
 `model` (required): the model making the change, as your request, session
 or instructions name it, or null when nothing names it. `add` (default
 none): up to 32 citation objects: a `target_id` a read tool returned, an
@@ -2276,18 +2271,14 @@ memory's citations with its new `target_id` and optional quotes, as `add`
 takes them.
 
 Reading the reply: `outcome` is `updated`, with the new full
-`citations_revision`, the `edge_` ids `added`, `removed` and
-`reasserted`, and `edited`, which pairs each edited citation's old id
-(`from`) with its id now (`to`, the same when renewed); or
-`already_applied` when a lost response's change is still in force and the
-memory token is current. An identical retry within an hour replays the
-committed result (`retry.replayed`).
+`memory_revision`, the `edge_` ids `added`, `removed` and `reasserted`,
+and `edited`, which pairs each edited citation's old id (`from`) with its
+id now (`to`, the same when renewed). An identical retry within an hour
+replays the committed result (`retry.replayed`).
 
 Refusals: no `add`, `remove` or `edit` (`empty_request`): name a change.
 An `edge_id` that is not one of this memory's citations
-(`citation_edge_unknown`): copy it from inspect. Another
-change came first (`citations_revision_stale`): the message names the
-current token; inspect what changed, then decide again. A changed memory
+(`citation_edge_unknown`): copy it from inspect. A changed memory
 (`memory_changed`): read it again before deciding. A retired memory
 (`target_retired`): `retirement` names its replacement; change that one.
 Imported memory (`authority_denied`): its evidence changes at its source.
@@ -2324,10 +2315,6 @@ text or repeated in it: fix the quote.
         "type": "object"
       },
       "type": "array"
-    },
-    "citations_revision": {
-      "description": "The full token inspect or the memory's last write returned for its current citation set.",
-      "type": "string"
     },
     "edit": {
       "description": "This memory's citations to change in place, up to 32 objects: `edge_id`, one of its citations as inspect or a `support` block shows it, with its new `target_id` and optional `source_quote` and `target_quote`, read as in `add`. An unchanged citation is renewed; a changed one is replaced under a new edge id.",
@@ -2384,7 +2371,6 @@ text or repeated in it: fix the quote.
   },
   "required": [
     "id",
-    "citations_revision",
     "model",
     "memory_revision"
   ],

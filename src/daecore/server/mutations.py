@@ -40,9 +40,9 @@ from daecore.server.scoping import resolve_request_workspace
 # requires an explicit disclosure decision.
 _OUTCOME_FIELDS = frozenset({
     'removed_count',
-    'tool', 'ok', 'outcome', 'id', 'citations_revision', 'added', 'removed', 'reasserted', 'edited',
+    'tool', 'ok', 'outcome', 'id', 'added', 'removed', 'reasserted', 'edited',
     'correction_id', 'retired', 'restored', 'citations_removed', 'citations_carried', 'citations_dropped',
-    'note_id', 'note_revision', 'active_notes', 'notes_left',
+    'note_id', 'active_notes', 'notes_left',
     # A count only: flagged names are fragments of the memory's text.
     'still_flagged',
     'memory_revision', 'memory_revisions',
@@ -145,9 +145,14 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
 
 
 def _replayed_packet(tool_name: str, saved: dict, store, calendar) -> dict:
-    """The reply an identical earlier call left in the replay ledger, with its neighbors as they read now."""
+    """The reply an identical earlier call left in the replay ledger, with its neighbors as they read now.
+
+    It returns only the fields the ledger discloses now, so a reply saved
+    before an update retired one of its fields still replays.
+    """
     packet = envelope(tool_name, outcome=saved['outcome'], duration_ms=0.0)
-    packet.update({key: value for key, value in saved.items() if key not in packet and key != '_authoring_notices'})
+    packet.update({key: value for key, value in saved.items()
+                   if key not in packet and (key in _OUTCOME_FIELDS or key == 'neighbors')})
     if packet.get('neighbors'):
         # The ledger keeps neighbors by id; show those still current as they read now.
         from daecore.memory.policy import may_earn_lifecycle_events

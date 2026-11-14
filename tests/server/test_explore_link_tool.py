@@ -506,14 +506,12 @@ def test_inspection_lists_every_link_around_an_item_followed_or_not(tool):
     packet = _links(tool, record.id)
     assert packet['ok'] and packet['inspection']['lane'] == 'links'
     page = packet['inspection']['links']
-    from daecore.memory.records.citations import citations_revision_for
 
     stored = tool.store.get(record.id)
     from daecore.time_utils import format_time
 
     assert page['of'] == {'id': shown(record.id), 'kind': 'memory',
                           'memory_revision': tool.store.observe(record.id).memory_revision,
-                          'citations_revision': citations_revision_for(stored),
                           'recorded_at': format_time(stored.created_at), 'time_basis': 'recorded'}
     assert page['continuation'] is None
     rows = {(row['kind'], row.get('item'), row.get('status'), row.get('reason')) for row in page['items']}
@@ -530,7 +528,7 @@ def test_inspection_lists_every_link_around_an_item_followed_or_not(tool):
     # One read prepared the repair: drop the stale citation by its edge id.
     (stale,) = [row for row in page['items'] if row.get('status') == 'gone']
     repaired = shown_packet(tool.update_citations(
-        id=page['of']['id'], citations_revision=page['of']['citations_revision'], model='test-model',
+        id=page['of']['id'], model='test-model',
         remove=[stale['edge_id']],
         memory_revision=page['of']['memory_revision'],
     ))
@@ -813,7 +811,6 @@ def test_link_inspection_refuses_wrong_kind_ids_and_reads_retired_roots(tool):
 
     assert retired['ok']
     assert retired['inspection']['links']['of']['id'] == shown(memory)
-    assert 'citations_revision' not in retired['inspection']['links']['of']
     assert any(row['kind'] == 'cites' and row['direction'] == 'out'
                for row in retired['inspection']['links']['items'])
 

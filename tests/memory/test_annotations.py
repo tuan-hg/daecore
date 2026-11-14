@@ -15,6 +15,7 @@ from daecore.memory.records.annotations import (
 )
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.contracts import ANNOTATIONS_CAP, is_note_id, note_revision
+from daecore.memory.records.revisions import MemoryRevisionError
 from daecore.memory.records.validation import RecordValidationError, validate_record
 from tests._helpers.annotations import make_annotation
 from tests._helpers.evidence_ids import mem_ref
@@ -66,10 +67,10 @@ def test_note_and_correction_writes_do_not_scan_unrelated_records(store, monkeyp
     peer = store.remember('Another old statement.', now=NOW).record
     monkeypatch.setattr(store.database, 'read_records', lambda: pytest.fail('a bounded correction scanned the store'))
     note = annotate_record(store, parent.id, content='A note.', now=NOW, expected_revisions=reviewed_revisions(store, parent.id))
-    edited = edit_annotation(store, parent.id, note_id=note['note_id'], note_revision=note['note_revision'],
+    edit_annotation(store, parent.id, note_id=note['note_id'],
                              content='An edited note.', now=NOW,
                              expected_revisions=reviewed_revisions(store, parent.id))
-    withdraw_annotation(store, parent.id, note_id=note['note_id'], note_revision=edited['note_revision'], now=NOW,
+    withdraw_annotation(store, parent.id, note_id=note['note_id'], now=NOW,
                         expected_revisions=reviewed_revisions(store, parent.id))
     correction = supersede_record(store, parent.id, CorrectionRequest(
         reason='Replace.', now=NOW, expected_revisions=reviewed_revisions(store, parent.id, winner=winner),
@@ -99,7 +100,7 @@ def test_a_note_is_current_state_named_by_its_own_id(store) -> None:
     (note,) = active_annotations(store.get(target.id))
     assert is_note_id(note['note_id']) and note['note_id'] == result['note_id']
     assert (note['client'], note['model'], note['at']) == ('codex', 'claude-test', '2026-09-17T00:00:01Z')
-    assert note['revision'] == result['note_revision'] == note_revision(
+    assert note['revision'] == note_revision(
         note_id=note['note_id'], content=note['content'], client='codex', model='claude-test', at=note['at'])
     assert set(note) == {'note_id', 'revision', 'content', 'client', 'model', 'at'}
     assert _event_types(store, target.id) == events_before, 'no event records a note'
@@ -141,21 +142,22 @@ def test_an_identical_note_is_unchanged_and_an_addition_at_capacity_is_refused(s
             expected_revisions=reviewed_revisions(store, target.id),
         )
     assert refused.value.code == 'annotation_capacity'
-    assert refused.value.notes == [{'note_id': note['note_id'], 'note_revision': note['revision']} for note in before]
+    assert refused.value.notes == [{'note_id': note['note_id']} for note in before]
     assert active_annotations(store.get(target.id)) == before and len(store.list_events()) == events_before
     assert annotate_record(store, target.id, content='note 3', now=NOW + timedelta(minutes=2),
         expected_revisions=reviewed_revisions(store, target.id),
     )['outcome'] == 'unchanged'
 
 
-def test_unchanged_notes_check_the_revision_without_writing(store):
+def test_unchanged_notes_check_the_memory_revision_without_writing(store):
     target = store.remember('An annotated memory.', now=NOW).record
     first = annotate_record(store, target.id, content='Original note.', now=NOW,
         expected_revisions=reviewed_revisions(store, target.id),
     )
-    edited = edit_annotation(
-        store, target.id, note_id=first['note_id'], note_revision=first['note_revision'], content='Current note.',
-        now=NOW, expected_revisions=reviewed_revisions(store, target.id),
+    before_edit = reviewed_revisions(store, target.id)
+    edit_annotation(
+        store, target.id, note_id=first['note_id'], content='Current note.',
+        now=NOW, expected_revisions=before_edit,
     )
     connection = store.database._connection()
     changes = connection.total_changes
@@ -166,15 +168,16 @@ def test_unchanged_notes_check_the_revision_without_writing(store):
             expected_revisions=reviewed_revisions(store, target.id),
         )['outcome'] == 'unchanged'
         assert edit_annotation(
-            store, target.id, note_id=first['note_id'], note_revision=edited['note_revision'],
+            store, target.id, note_id=first['note_id'],
             content='Current note.', now=NOW, expected_revisions=reviewed_revisions(store, target.id),
         )['outcome'] == 'unchanged'
-        with pytest.raises(AnnotationError) as stale:
+        # The same text under a token read before the edit is still refused.
+        with pytest.raises(MemoryRevisionError) as stale:
             edit_annotation(
-                store, target.id, note_id=first['note_id'], note_revision=first['note_revision'],
-                content='Current note.', now=NOW, expected_revisions=reviewed_revisions(store, target.id),
+                store, target.id, note_id=first['note_id'],
+                content='Current note.', now=NOW, expected_revisions=before_edit,
             )
-        assert stale.value.code == 'annotation_revision_stale'
+        assert stale.value.code == 'memory_changed'
     finally:
         connection.set_trace_callback(None)
     assert connection.total_changes == changes
@@ -184,42 +187,45 @@ def test_unchanged_notes_check_the_revision_without_writing(store):
 def test_an_edit_overwrites_and_a_withdrawal_deletes_without_history(store) -> None:
     target = store.remember('the pool size is ten', now=NOW).record
     events_before = _event_types(store, target.id)
+    reviewed = reviewed_revisions(store, target.id)
     added = annotate_record(
         store, target.id, content='Confirmed by the load measurement.', author=MemoryAuthor(client='codex', model='claude-test'),
-        now=NOW + timedelta(seconds=1), expected_revisions=reviewed_revisions(store, target.id),
+        now=NOW + timedelta(seconds=1), expected_revisions=reviewed,
     )
-    note_id, revision = added['note_id'], added['note_revision']
+    note_id = added['note_id']
+    (first,) = active_annotations(store.get(target.id))
 
-    with pytest.raises(AnnotationError) as stale:
-        edit_annotation(store, target.id, note_id=note_id, note_revision='f' * 32, content='x',
-                        now=NOW + timedelta(seconds=2), expected_revisions=reviewed_revisions(store, target.id))
-    assert stale.value.code == 'annotation_revision_stale'
+    # The note is part of the memory's state: a token read before it was added is stale.
+    with pytest.raises(MemoryRevisionError) as stale:
+        edit_annotation(store, target.id, note_id=note_id, content='x',
+                        now=NOW + timedelta(seconds=2), expected_revisions=reviewed)
+    assert stale.value.code == 'memory_changed'
     with pytest.raises(AnnotationError) as unknown:
-        edit_annotation(store, target.id, note_id='note_' + 'a' * 16, note_revision=revision, content='x',
+        edit_annotation(store, target.id, note_id='note_' + 'a' * 16, content='x',
                         now=NOW + timedelta(seconds=2), expected_revisions=reviewed_revisions(store, target.id))
     assert unknown.value.code == 'annotation_unknown'
 
     edited = edit_annotation(
-        store, target.id, note_id=note_id, note_revision=revision, content='Confirmed twice by the load measurement.',
+        store, target.id, note_id=note_id, content='Confirmed twice by the load measurement.',
         author=MemoryAuthor(client='gpt', model='gpt-test'), now=NOW + timedelta(seconds=3),
         expected_revisions=reviewed_revisions(store, target.id),
     )
-    assert edited['outcome'] == 'edited' and edited['note_id'] == note_id and edited['note_revision'] != revision
+    assert edited['outcome'] == 'edited' and edited['note_id'] == note_id
     (note,) = active_annotations(store.get(target.id))
     assert note['content'] == 'Confirmed twice by the load measurement.'
     assert (note['client'], note['model'], note['at']) == ('gpt', 'gpt-test', '2026-09-17T00:00:03Z'), \
         'the editor becomes the writer'
-    assert note['revision'] == edited['note_revision']
+    assert note['revision'] != first['revision'], 'the edit gives the note a new revision'
 
     withdrawn = withdraw_annotation(
-        store, target.id, note_id=note_id, note_revision=edited['note_revision'], now=NOW + timedelta(seconds=4),
+        store, target.id, note_id=note_id, now=NOW + timedelta(seconds=4),
         expected_revisions=reviewed_revisions(store, target.id),
     )
     assert withdrawn['outcome'] == 'withdrawn' and withdrawn['annotation_count'] == 0
-    assert (withdrawn['note_id'], withdrawn['note_revision']) == (note_id, None)
+    assert withdrawn['note_id'] == note_id
     assert 'annotations' not in store.get(target.id).metadata
     with pytest.raises(AnnotationError) as twice:
-        withdraw_annotation(store, target.id, note_id=note_id, note_revision=edited['note_revision'],
+        withdraw_annotation(store, target.id, note_id=note_id,
                             now=NOW + timedelta(seconds=5), expected_revisions=reviewed_revisions(store, target.id))
     assert twice.value.code == 'annotation_unknown'
     assert _event_types(store, target.id) == events_before, 'no event keeps a note version'

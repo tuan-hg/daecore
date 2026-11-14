@@ -17,7 +17,6 @@ from daecore.memory.canonical.errors import (
     MemoryStoreWriteError,
 )
 from daecore.memory.canonical.retry_outcomes import MUTATION_TOOLS, RETRY_WINDOW_MS, TOOL_OPERATIONS
-from daecore.memory.records.citations import citations_revision_for
 from daecore.memory.store import MemoryStore
 from daecore.server.lifecycle import get_context
 from daecore.server.refusals import next_step
@@ -70,7 +69,7 @@ def mutation_arguments(manager, store, case):
         'correct_memory merge': {'operation': 'merge', 'targets': reviewed_targets(store, [first.id, second.id]),
                                  'correction_reason': 'One coherent constraint.',
                                  'new_content': 'Both retry count and elapsed time constrain background workers.'},
-        'update_citations': {'id': first.id, 'citations_revision': citations_revision_for(first),
+        'update_citations': {'id': first.id,
                              'memory_revision': store.observe(first.id).memory_revision,
                              'add': [{'target_id': second.id}]},
     }
@@ -255,7 +254,7 @@ def test_a_citation_edit_reports_and_replays_each_change(harness):
     new = store.remember('A newer measured latency bound.').record
     record = store.remember('A supported claim.', citations=(CitationInput(old.id),)).record
     edge = record.citations[0]['edge_id']
-    arguments = dict(id=record.id, citations_revision=citations_revision_for(record),
+    arguments = dict(id=record.id,
                      memory_revision=store.observe(record.id).memory_revision, model=None,
                      edit=[{'edge_id': edge, 'target_id': new.id}])
     changed = call(manager, 'update_citations', **arguments)
@@ -268,14 +267,14 @@ def test_a_citation_edit_reports_and_replays_each_change(harness):
 
 
 @pytest.mark.parametrize('short', [False, True], ids=['full-id', 'displayed-id'])
-def test_citation_removal_recovery_after_response_cache_expires_requires_review(harness, monkeypatch, short):
+def test_citation_removal_retried_after_the_response_cache_expires_needs_a_new_read(harness, monkeypatch, short):
     from daecore.memory.records.citations import CitationInput
 
     manager, store = harness
     evidence = store.remember('A measured latency bound.').record
     record = store.remember('A supported claim.', citations=(CitationInput(evidence.id),)).record
     edge = record.citations[0]['edge_id']
-    arguments = dict(id=shown(record.id), citations_revision=citations_revision_for(record),
+    arguments = dict(id=shown(record.id),
                      memory_revision=store.observe(record.id).memory_revision,
                      remove=[shown(edge) if short else edge], model=None)
     changed = call(manager, 'update_citations', **arguments)
@@ -287,26 +286,31 @@ def test_citation_removal_recovery_after_response_cache_expires_requires_review(
     # The earlier identical call did change the memory, so the refusal speaks for this attempt only.
     assert refused['error'].endswith('This attempt changed no memory.')
     assert counts(store) == before
-    # The old citation token still identifies the applied delta. A fresh
-    # parent observation permits recovery, without silently repeating it.
+    # A fresh read shows the removal in force: repeating it names a citation
+    # the memory no longer holds, and nothing is written.
     reviewed = store.observe(record.id)
-    replay = call(manager, 'update_citations', **dict(arguments, memory_revision=reviewed.memory_revision))
-    assert replay['outcome'] == 'already_applied' and not replay['retry']['replayed'], replay
-    assert replay['citations_revision'] == changed['citations_revision']
+    assert reviewed.record.citations == []
+    again = call(manager, 'update_citations', **dict(arguments, memory_revision=reviewed.memory_revision))
+    assert (again['outcome'], again['code']) == ('refused', 'citation_edge_unknown'), again
     assert counts(store) == before
 
-    # Re-adding the citation is a later decision. The old removal must not
-    # undo it or claim that removal is still the current change.
-    restored = call(manager, 'update_citations', id=shown(record.id),
-                    memory_revision=store.observe(record.id).memory_revision,
-                    citations_revision=changed['citations_revision'], add=[{'target_id': shown(evidence.id)}], model=None)
-    assert restored['ok'], restored
-    before = counts(store)
-    monkeypatch.setattr('time.time_ns', lambda: (NOW_MS + 2 * RETRY_WINDOW_MS + 2) * 1_000_000)
-    refused = call(manager, 'update_citations', **arguments)
-    assert (refused['outcome'], refused['code']) == ('refused', 'citations_revision_stale')
-    assert counts(store) == before
-    assert [entry['edge_id'] for entry in store.get(record.id).citations] == [edge]
+
+def test_a_reply_saved_with_a_since_retired_field_replays_without_it(harness):
+    """A saved reply outlives an update by up to an hour; its replay returns what the ledger discloses now."""
+    manager, store = harness
+    arguments = dict(content='A decision saved just before an update.', model=None)
+    saved = call(manager, 'remember', **arguments)
+    connection = store.database._connection()
+    ((digest, result_json),) = connection.execute(
+        'SELECT request_digest, result_json FROM mutation_invocations').fetchall()
+    # Replies to a save carried this field before the one-token change.
+    earlier = {**json.loads(result_json), 'citations_revision': '0' * 32}
+    connection.execute('UPDATE mutation_invocations SET result_json=? WHERE request_digest=?',
+                       (json.dumps(earlier), digest))
+    connection.commit()
+    replayed = call(manager, 'remember', **arguments)
+    assert replayed['retry']['replayed'] and replayed['id'] == saved['id']
+    assert 'citations_revision' not in replayed
 
 
 @pytest.mark.parametrize('content', ['\ud800', float('nan')])

@@ -121,7 +121,7 @@ def _citation(entry: dict) -> dict:
 
 
 # A note's references, named as annotate_memory takes them.
-_NOTE_FIELDS = (('note_id', 'note_id'), ('revision', 'note_revision'), ('content', 'content'), ('at', 'at'))
+_NOTE_FIELDS = (('note_id', 'note_id'), ('content', 'content'), ('at', 'at'))
 
 
 def _note(note: dict) -> dict:
@@ -216,12 +216,11 @@ def _memory_state(record: dict) -> dict:
 
 
 def _citations_and_bodies(payload: dict, record: dict, include: frozenset[str]) -> dict:
-    """The memory's citations and their revision token, and the revisions and dates of the bodies shown."""
+    """The memory's citations, and the revisions and dates of the bodies shown."""
     shown = {}
     citations = record.get('citations', [])
     if citations:
         shown['citations'] = [_citation(entry) for entry in citations]
-    shown.update(_non_null(record, ('citations_revision',)))
     expanded = payload.get('expanded_bodies', {})
     for key in ('memory_revisions', 'body_dates'):
         if 'bodies' in include and payload.get(key):

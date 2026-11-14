@@ -19,7 +19,6 @@ from .packet_contracts import (
 
 
 def remember_packet(*, memory_id: str | None = None, memory_revision: str | None = None,
-                    citations_revision: str | None = None,
                     adoption_event_id: str | None = None,
                     notices=(), neighbors=(), **status) -> RememberPacket:
     packet = envelope('remember', **status)
@@ -27,8 +26,6 @@ def remember_packet(*, memory_id: str | None = None, memory_revision: str | None
         packet['id'] = memory_id
     if memory_revision is not None:
         packet['memory_revision'] = memory_revision
-    if citations_revision is not None:
-        packet['citations_revision'] = citations_revision
     if adoption_event_id is not None:
         packet['adoption_event_id'] = adoption_event_id
     if neighbors:
@@ -68,7 +65,7 @@ def memory_neighbors(records, closeness=(), *, calendar: Calendar | None = None)
 
 
 def correction_packet(tool: str, *, correction_id: str | None = None, target_ids=(),
-                      memory_id: str | None = None, citations_revision: str | None = None, restored=(),
+                      memory_id: str | None = None, restored=(),
                       retired=(), citations_removed=(), notes_left=None, notices=(), carried=None,
                       memory_revisions=None, removed_count=None, **status) -> CorrectionPacket:
     packet = envelope(tool, **status)
@@ -82,8 +79,6 @@ def correction_packet(tool: str, *, correction_id: str | None = None, target_ids
             packet['memory_revision'] = revisions.pop(memory_id)
         if revisions:
             packet['memory_revisions'] = revisions
-    if citations_revision is not None:
-        packet['citations_revision'] = citations_revision
     if packet['ok'] and packet['outcome'] in {'retired', 'replaced', 'merged'}:
         packet['retired'] = list(target_ids)
         if notes_left:
@@ -105,15 +100,12 @@ def correction_packet(tool: str, *, correction_id: str | None = None, target_ids
 
 
 def citations_packet(*, memory_id: str | None = None, memory_revision: str | None = None,
-                     citations_revision: str | None = None,
                      added=(), removed=(), reasserted=(), edited=(), notices=(), **status) -> CitationsPacket:
     packet = envelope('update_citations', **status)
     if memory_id is not None and packet['ok']:
         packet['id'] = memory_id
     if memory_revision is not None:
         packet['memory_revision'] = memory_revision
-    if citations_revision is not None:
-        packet['citations_revision'] = citations_revision
     if packet['ok']:
         packet['added'] = list(added)
         packet['removed'] = list(removed)
@@ -124,8 +116,7 @@ def citations_packet(*, memory_id: str | None = None, memory_revision: str | Non
     return packet
 
 
-def annotation_packet(*, memory_id: str | None = None, note_id: str | None = None,
-                      note_revision: str | None = None, active_notes: int | None = None,
+def annotation_packet(*, memory_id: str | None = None, note_id: str | None = None, active_notes: int | None = None,
                       memory_revision: str | None = None, notes=(), references=None, still_flagged=None,
                       **status) -> AnnotationPacket:
     packet = envelope('annotate_memory', **status)
@@ -139,8 +130,6 @@ def annotation_packet(*, memory_id: str | None = None, note_id: str | None = Non
         packet['memory_revision'] = memory_revision
     if note_id is not None:
         packet['note_id'] = note_id
-    if note_revision is not None:
-        packet['note_revision'] = note_revision
     if active_notes is not None:
         packet['active_notes'] = active_notes
     if notes:

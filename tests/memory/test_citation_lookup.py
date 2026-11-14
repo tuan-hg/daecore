@@ -354,7 +354,7 @@ def test_erasure_scrubs_citation_selectors_and_cleans_deleted_owners(store):
     assert conn.execute('SELECT COUNT(*) FROM canonical_citations').fetchone()[0] == 0
     # Erasing a retired citer deletes its rows through the record delete trigger.
     survivor = store.get(survivor.id)
-    store.update_citations(survivor.id, citations_revision=survivor.citations_revision,
+    store.update_citations(survivor.id,
                            add=(_cite('docs/deploy.md'),), corpus_resolver=_resolve,
         memory_revision=store.observe(survivor.id).memory_revision,
     )

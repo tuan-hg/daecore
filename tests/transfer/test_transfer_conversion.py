@@ -403,6 +403,7 @@ def test_notes_on_native_memory_cross_as_current_state(homes) -> None:
     )
     kept = homes.annotate_source_record(first, 'Checked against the ledger spec.')
     homes.annotate_source_record(second, 'The reworded copy came from an old export.')
+    (written,) = homes.read_store(homes.source, homes.source_user)['records'][first].metadata[ANNOTATIONS_KEY]
     homes.prepare_destination()
 
     outcome, sent = homes.receive()
@@ -414,7 +415,7 @@ def test_notes_on_native_memory_cross_as_current_state(homes) -> None:
     # The winner's own note still describes the canonical body and crosses
     # unchanged; the loser's note described different words, so it is gone.
     (note,) = destination['records'][target].metadata[ANNOTATIONS_KEY]
-    assert (note['note_id'], note['revision']) == (kept['note_id'], kept['note_revision'])
+    assert (note['note_id'], note['revision']) == (kept['note_id'], written['revision'])
     assert note['content'] == 'Checked against the ledger spec.'
     assert (note['client'], note['model']) == ('test-runtime', None)
 
@@ -1319,11 +1320,10 @@ def test_edited_and_withdrawn_notes_cross_as_they_stand(homes) -> None:
     seeded = homes.seed_source()
     (first,) = homes.add_native_records([DECIMAL_NOTE], seeded=seeded)
     kept = homes.annotate_source_record(first, 'First draft of the note.')
-    edited = homes.revise_source_note(
-        first, note_id=kept['note_id'], revision=kept['note_revision'], content='Second draft of the note.',
-    )
+    homes.revise_source_note(first, note_id=kept['note_id'], content='Second draft of the note.')
     gone = homes.annotate_source_record(first, 'A note the operator withdrew.')
-    homes.revise_source_note(first, note_id=gone['note_id'], revision=gone['note_revision'])
+    homes.revise_source_note(first, note_id=gone['note_id'])
+    (edited,) = homes.read_store(homes.source, homes.source_user)['records'][first].metadata[ANNOTATIONS_KEY]
     homes.prepare_destination()
 
     outcome, sent = homes.receive()
@@ -1334,7 +1334,7 @@ def test_edited_and_withdrawn_notes_cross_as_they_stand(homes) -> None:
     destination = homes.read_store(homes.destination, DESTINATION_USER)
     live = destination['records'][target].metadata[ANNOTATIONS_KEY]
     assert [(item['note_id'], item['content'], item['revision']) for item in live] == [
-        (kept['note_id'], 'Second draft of the note.', edited['note_revision']),
+        (kept['note_id'], 'Second draft of the note.', edited['revision']),
     ]
     assert 'A note the operator withdrew.' not in json.dumps([event.to_dict() for event in destination['event_list']])
 
@@ -1610,7 +1610,7 @@ def test_a_retracted_citation_history_follows_the_record_into_its_owned_identity
                 record = store.get(citing_id)
                 (old_entry,) = record.citations
                 store.update_citations(
-                    citing_id, citations_revision=record.citations_revision, remove=(old_entry['edge_id'],),
+                    citing_id, remove=(old_entry['edge_id'],),
                     memory_revision=store.observe(citing_id).memory_revision,
                 )
         finally:

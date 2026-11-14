@@ -543,7 +543,7 @@ def test_a_memory_whose_links_wait_for_the_index_counts_pending_both_ways(world,
     assert record.id in _items(_walk(conn, store, usage, direction='in'))
     # The note changes; the index has not caught up with it yet.
     edit_annotation(
-        store, record.id, note_id=note['note_id'], note_revision=note['note_revision'],
+        store, record.id, note_id=note['note_id'],
         content='The usage notes cover it.',
         expected_revisions=reviewed_revisions(store, record.id),
     )
@@ -587,7 +587,7 @@ def test_imported_local_annotation_links_follow_consent_and_current_revision(wor
     with pytest.raises(WalkRootError):
         _walk(conn, store, record.id, direction='out', consent=other_source)
     edit_annotation(
-        store, record.id, note_id=note['note_id'], note_revision=note['note_revision'],
+        store, record.id, note_id=note['note_id'],
         content='No longer a link.',
         expected_revisions=reviewed_revisions(store, record.id),
     )

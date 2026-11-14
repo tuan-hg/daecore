@@ -144,7 +144,7 @@ only names, write the id as a mention: a citation to a retired memory reads
 `gone`, and the correction itself records the replacement.
 
 When `support` flags a citation, check the source. Its repair details name the
-citation's edge id and the memory's `citations_revision` for `update_citations`.
+citation's edge id and the memory's `memory_revision` for `update_citations`.
 Edit a citation in place, by its edge id with the target and quotes it should
 have now; an unchanged edit renews it. A citation can also be removed without a
 replacement. Correct the memory when its claim is wrong.
@@ -153,10 +153,11 @@ A note carries no citations: it points at a memory, passage or document by
 writing its id, a mention, and evidence for the claim belongs in the memory's
 own citations. A note is there or gone. Editing overwrites its text and
 withdrawing deletes it; neither keeps the earlier text. A note shows who last
-wrote it and when, and `note_id` with `note_revision` names it for an edit or a
-withdrawal. Notes stay on a retired memory and return with it when the
-correction is reverted. On imported memory, a note survives a heading change and
-is deleted when its passage's words change or the passage goes.
+wrote it and when, and its `note_id`, which recall and browse previews also show,
+names it for an edit or a withdrawal. Notes stay on a retired memory and return
+with it when the correction is reverted. On imported memory, a note survives a
+heading change and is deleted when its passage's words change or the passage
+goes.
 Save replies summarize outgoing links; correction replies list current
 referrers, with an inspection route for more. These summaries follow the write
 and cannot undo it; an unavailable summary is reported separately.

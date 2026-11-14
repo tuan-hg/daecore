@@ -182,8 +182,10 @@ def test_attached_notes_keep_their_text_in_every_focus(focus):
                 **note_facts([{'content': note, 'note_id': f'note_{index:016d}',
                                'at': f'2026-09-0{index + 1}T00:00:00Z'} for index, note in enumerate(notes)]))
     packet = packaged(compose([item], focus))
-    shown = {'total': 2, 'items': [{'content': notes[1], 'at': '2026-09-02T00:00:00Z'},
-                                   {'content': notes[0], 'at': '2026-09-01T00:00:00Z'}]}
+    shown = {'total': 2, 'items': [
+        {'note_id': 'note_0000000000000001', 'content': notes[1], 'at': '2026-09-02T00:00:00Z'},
+        {'note_id': 'note_0000000000000000', 'content': notes[0], 'at': '2026-09-01T00:00:00Z'},
+    ]}
     assert packet['items'][0]['annotations'] == shown, 'latest change first, whole notes only'
     assert packet['items'][0]['content'] == item['text']
     assert 'correction' not in packet['items'][0]

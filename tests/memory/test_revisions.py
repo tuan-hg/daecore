@@ -128,7 +128,7 @@ def test_returning_to_the_same_authored_state_does_not_restore_an_old_token(stor
     def note_cycle(content):
         added = annotate_record(store, record.id, content=content,
                                 expected_revisions=reviewed_revisions(store, record.id))
-        withdraw_annotation(store, record.id, note_id=added['note_id'], note_revision=added['note_revision'],
+        withdraw_annotation(store, record.id, note_id=added['note_id'],
                             expected_revisions=reviewed_revisions(store, record.id))
 
     note_cycle('Establish the empty retained note set.')

@@ -215,7 +215,7 @@ def test_body_support_can_be_removed_with_the_returned_token_and_no_replacement(
     repair = _recall(tools['recall'])['items'][0]['support']
     result = shown_packet(tools[repair['tool']](id=repair['memory_id'], model='test-model',
         memory_revision=repair['memory_revision'],
-        citations_revision=repair['citations_revision'], remove=[repair['edge_id']]))
+        remove=[repair['edge_id']]))
     assert result['ok'], result
     assert store.get(memory).citations == []
 
@@ -364,10 +364,8 @@ def test_recall_reads_cached_document_support_in_one_batch(served, monkeypatch):
     assert [(item['id'], item['support']['status']) for item in packet['items']] == [(shown(memory), 'gone')]
     repair = packet['items'][0]['support']
     record = store.get(memory)
-    from daecore.memory.records.citations import citations_revision_for
-
     assert repair['edge_id'] == shown(record.citations[0]['edge_id'])
-    assert repair['citations_revision'] == citations_revision_for(record)
+    assert repair['memory_revision'] == store.observe(memory).memory_revision
     assert repair['more'] is True
     reads = [sql for sql in statements if 'FROM citation_statuses' in sql]
     assert len(reads) == 1, f'{len(reads)} status queries for one recalled memory with 32 citations'
@@ -455,7 +453,7 @@ def test_recall_does_not_hint_at_links_in_an_older_annotation_revision(served):
         conn.commit()
     assert _links_of(_recall(recall), memory) == {'points_to': 'out'}
     [note] = store.get(memory).metadata['annotations']
-    edit_annotation(store, memory, note_id=note['note_id'], note_revision=note['revision'],
+    edit_annotation(store, memory, note_id=note['note_id'],
                     content='The installer observation is still useful.',
         expected_revisions=reviewed_revisions(store, memory),
     )
@@ -463,7 +461,6 @@ def test_recall_does_not_hint_at_links_in_an_older_annotation_revision(served):
 
 
 def test_a_probably_moved_citation_stays_flagged_until_it_is_cited_again(served):
-    from daecore.memory.records.citations import citations_revision_for
     from daecore.storage.index.document_writers import delete_document
 
     tools, base, store = served
@@ -483,7 +480,7 @@ def test_a_probably_moved_citation_stays_flagged_until_it_is_cited_again(served)
         assert item['support']['status'] == 'moved'
     record = store.get(memory)
     store.update_citations(
-        memory, citations_revision=citations_revision_for(record), remove=(record.citations[0]['edge_id'],),
+        memory, remove=(record.citations[0]['edge_id'],),
         add=(CitationInput(moved_id, target_quote='Run the installer twice.'),),
         corpus_resolver=lambda reference: document_target(
             reference, GUIDE, scope=WS, path='docs/archive/guide.md',

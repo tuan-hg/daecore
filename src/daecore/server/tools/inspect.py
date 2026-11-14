@@ -106,9 +106,9 @@ def inspect(
 
     Reading the reply: a retained memory returns its whole body even when
     retired, with origin, dates, citations, active notes and, for
-    owned memory, tier and lifecycle. Copy `memory_revision` into edits; notes
-    also need `note_id` and `note_revision`, and citations
-    `citations_revision`. `current` describes retained state, not truth.
+    owned memory, tier and lifecycle. Copy `memory_revision` into edits; a
+    note edit also names its `note_id`. `current` describes retained state,
+    not truth.
     `correction` separates the immediate `replaced_by` from the resolved
     `current_id`, and its events carry each correction's id and reason.
     `support` names known citation problems and their repair route, or says

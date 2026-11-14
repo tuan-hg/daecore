@@ -143,7 +143,7 @@ def test_a_settled_decision_is_saved_found_whole_and_needs_nothing_more(world):
     async def scenario(call):
         saved = await call('remember', **arguments)
         assert (saved['outcome'], saved['id']) == ('created', shown(stored(world.store, saved['id'])))
-        assert len(saved['citations_revision']) == 32
+        assert saved['memory_revision'] == world.store.observe(stored(world.store, saved['id'])).memory_revision
         _project(world, saved['id'])
 
         found = await call('recall', query='Why is the cache rebuilt nightly?', workspaces='all')
@@ -194,9 +194,10 @@ def test_one_recalled_memory_leads_to_its_evidence_trail_and_back(world):
             ('cites', 'in', saved['id']), ('points_to', 'out', shown(document_id(WS, 'docs/restore.md')))]
         assert listed['inspection']['links']['cursor'] is None
 
-        # The full record names the token a citation change needs.
+        # The full record names the token its next edit needs.
         detail = await call('inspect', id=memory['id'])
-        assert detail['content'] == DECISION and detail['citations_revision'] == saved['citations_revision']
+        assert detail['content'] == DECISION
+        assert detail['memory_revision'] == world.store.observe(stored(world.store, saved['id'])).memory_revision
 
     _run(scenario, SCENARIO_TOOLS['evidence trail'])
 
@@ -217,23 +218,23 @@ def test_changed_evidence_is_re_cited_and_a_note_records_what_it_needs(world):
 
         detail = await call('inspect', id=memory['id'])
         (edge,) = [citation['edge_id'] for citation in detail['citations']]
-        recited = await call('update_citations', id=memory['id'], model=MODEL, citations_revision=saved['citations_revision'],
+        recited = await call('update_citations', id=memory['id'], model=MODEL,
                              memory_revision=detail['memory_revision'],
                              remove=[edge], add=[{'target_id': shown(GUIDE_ID),
                                                  'target_quote': 'Restores must finish within sixty minutes.'}])
         assert recited['outcome'] == 'updated' and recited['removed'] == [edge] and len(recited['added']) == 1
-        assert recited['citations_revision'] != saved['citations_revision']
+        assert recited['memory_revision'] != detail['memory_revision']
 
-        # A second change on the old token is refused; the stated recovery
-        # (inspect for the current token, decide again) goes through.
-        late = await call('update_citations', id=memory['id'], model=MODEL, citations_revision=saved['citations_revision'],
-                          memory_revision=recited['memory_revision'],
+        # A second change on the token the first consumed is refused; the stated
+        # recovery (inspect for the current token, decide again) goes through.
+        late = await call('update_citations', id=memory['id'], model=MODEL,
+                          memory_revision=detail['memory_revision'],
                           add=[{'target_id': shown(GUIDE_ID)}])
-        assert late['code'] == 'citations_revision_stale'
+        assert late['code'] == 'memory_changed'
         current = await call('inspect', id=memory['id'])
-        assert current['citations_revision'] == recited['citations_revision']
+        assert current['memory_revision'] == recited['memory_revision']
         retried = await call('update_citations', id=memory['id'], model=MODEL,
-                             citations_revision=current['citations_revision'], memory_revision=current['memory_revision'],
+                             memory_revision=current['memory_revision'],
                              add=[{'target_id': shown(GUIDE_ID)}])
         assert retried['outcome'] == 'updated'
 
@@ -245,24 +246,22 @@ def test_changed_evidence_is_re_cited_and_a_note_records_what_it_needs(world):
         edited = await call('annotate_memory', id=memory['id'], model=MODEL, operation='edit',
                             memory_revision=noted['memory_revision'],
                             note_id=noted['note_id'],
-                            note_revision=noted['note_revision'],
                             content='The restore window includes verification, starting with release 4.')
-        assert edited['outcome'] == 'edited' and edited['note_revision'] != noted['note_revision']
+        assert edited['outcome'] == 'edited' and edited['note_id'] == noted['note_id']
         stale = await call('annotate_memory', id=memory['id'], model=MODEL, operation='withdraw',
-                           memory_revision=edited['memory_revision'],
-                           content=None, note_id=noted['note_id'],
-                           note_revision=noted['note_revision'])
-        assert stale['code'] == 'annotation_revision_stale'
+                           memory_revision=noted['memory_revision'],
+                           content=None, note_id=noted['note_id'])
+        assert stale['code'] == 'memory_changed'
         # Follow the refusal's recovery through inspection, using the actual
         # response field names rather than keeping the successful edit's token.
         detail = await call('inspect', id=memory['id'])
         (active_note,) = detail['notes']
-        assert active_note['note_revision'] == edited['note_revision']
+        assert active_note['note_id'] == noted['note_id']
+        assert active_note['content'] == 'The restore window includes verification, starting with release 4.'
         withdrawn = await call('annotate_memory', id=memory['id'], model=MODEL, operation='withdraw',
                                memory_revision=detail['memory_revision'],
-                               content=None, note_id=active_note['note_id'],
-                               note_revision=active_note['note_revision'])
-        assert withdrawn['outcome'] == 'withdrawn' and 'note_revision' not in withdrawn
+                               content=None, note_id=active_note['note_id'])
+        assert withdrawn['outcome'] == 'withdrawn'
         assert world.store.get(stored(world.store, memory['id'])).content == DECISION
 
     _run(scenario, SCENARIO_TOOLS['changed evidence'])
@@ -401,7 +400,7 @@ def test_twelve_mixed_calls_match_serial_calls_with_workers_and_readers_full(wor
         if isinstance(value, dict):
             return {key: stable(item) for key, item in value.items() if key not in {
                 'duration_ms', 'recorded_at', 'observed_at', 'created_at',
-                'memory_revision', 'citations_revision',
+                'memory_revision',
             }}
         return [stable(item) for item in value] if isinstance(value, list) else value
 

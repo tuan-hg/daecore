@@ -50,14 +50,6 @@ def _carried(result):
     return (result['citations_carried'], result['citations_dropped']) if 'citations_carried' in result else None
 
 
-def _citations_revision(store, memory_id: str | None) -> str | None:
-    """A new memory's citation token, so update_citations needs no read first."""
-    from daecore.memory.records.citations import citations_revision_for
-
-    record = store.get(memory_id) if memory_id else None
-    return citations_revision_for(record) if record is not None else None
-
-
 def _admit_citations(factory, raw, *, name: str):
     """Normalize one citation list before any side effect; a bad value refuses."""
     from daecore.memory.records.citations import CitationError, normalize_citation_inputs
@@ -130,12 +122,12 @@ def correct_memory(
 
     Reading the reply: `outcome` is `replaced`, `retired` or `merged`, with
     `correction_id` (what `revert_correction` takes), the `retired` targets
-    and, with a replacement, its short `id`, `memory_revision` and
-    `citations_revision`. `citations_dropped` names stale citations, any
-    citing a target and any past the limit; `notes_left` counts the notes
-    left on targets. `referrers` shows up to five current citations or
-    mentions of retired targets. An identical retry within an
-    hour replays the committed result (`retry.replayed`).
+    and, with a replacement, its short `id` and `memory_revision`.
+    `citations_dropped` names stale citations, any citing a target and any
+    past the limit; `notes_left` counts the notes left on targets.
+    `referrers` shows up to five current citations or mentions of retired
+    targets. An identical retry within an hour replays the committed result
+    (`retry.replayed`).
 
     Refusals: a retired target (`target_retired`): `retirement` says how
     and names its current replacement when one exists; correct that one. An
@@ -258,8 +250,7 @@ def _apply(packet, operation, targets, request, *, new_content, replacement_revi
     winner = applied.winner_id
     return finish(packet, outcome=applied.outcome, correction_id=applied.result['correction_id'],
                   target_ids=applied.target_ids, memory_id=winner, notes_left=applied.result['notes_left'],
-                  memory_revisions=applied.result['memory_revisions'],
-                  citations_revision=_citations_revision(store, winner), carried=_carried(applied.result))
+                  memory_revisions=applied.result['memory_revisions'], carried=_carried(applied.result))
 
 
 @mcp_tool_guard('revert_correction')

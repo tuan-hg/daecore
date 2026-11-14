@@ -238,7 +238,7 @@ def test_delivery_does_not_block_reopening_undo_or_lose_earned_credit(store):
 @pytest.mark.parametrize('independent', [False, True])
 def test_undo_of_a_citation_refresh_restores_its_prior_locator_unless_reasserted(store, independent):
     from daecore.documents.identity import document_id
-    from daecore.memory.records.citations import CitationInput, citations_revision_for
+    from daecore.memory.records.citations import CitationInput
     from tests._helpers.document_targets import document_target
 
     reference = document_id('ws-docs', 'docs/notes.md')
@@ -255,7 +255,7 @@ def test_undo_of_a_citation_refresh_restores_its_prior_locator_unless_reasserted
     assert updated.citations[0]['edge_id'] == old_entry['edge_id']
     assert updated.citations[0]['target_binding'] != old_entry['target_binding']
     if independent:
-        store.update_citations(winner.id, add=(citation,), citations_revision=citations_revision_for(updated),
+        store.update_citations(winner.id, add=(citation,),
                                memory_revision=store.observe(winner.id).memory_revision,
                                corpus_resolver=corpus.get, now=NOW)
 

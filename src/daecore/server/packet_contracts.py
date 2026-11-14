@@ -573,7 +573,6 @@ class LinkSummary(TypedDict):
 
 class RememberPacket(MutationPacket):
     id: NotRequired[str]
-    citations_revision: NotRequired[str]
     neighbors: NotRequired[list[MemoryNeighbor]]
     outgoing: NotRequired[LinkSummary]
     adoption_event_id: NotRequired[str]
@@ -585,7 +584,6 @@ CitationChange = TypedDict('CitationChange', {'from': str, 'to': str})
 
 class CitationsPacket(MutationPacket):
     id: NotRequired[str]
-    citations_revision: NotRequired[str]
     added: NotRequired[list[str]]
     removed: NotRequired[list[str]]
     reasserted: NotRequired[list[str]]
@@ -594,7 +592,6 @@ class CitationsPacket(MutationPacket):
 
 class CorrectionPacket(MutationPacket):
     id: NotRequired[str]
-    citations_revision: NotRequired[str]
     correction_id: NotRequired[str]
     retired: NotRequired[list[str]]
     notes_left: NotRequired[dict[str, int]]
@@ -608,13 +605,11 @@ class CorrectionPacket(MutationPacket):
 
 class NoteHandle(TypedDict):
     note_id: str
-    note_revision: str
 
 
 class AnnotationPacket(MutationPacket):
     id: NotRequired[str]
     note_id: NotRequired[str]
-    note_revision: NotRequired[str]
     active_notes: NotRequired[int]
     # A full memory's notes, on the refusal that names them.
     notes: NotRequired[list[NoteHandle]]

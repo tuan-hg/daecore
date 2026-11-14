@@ -164,11 +164,11 @@ def test_a_saved_retry_outcome_from_before_this_contract_replays_in_the_new_shap
     # What the replay ledger held for an update_citations call, rebuilt the way
     # the mutation boundary rebuilds it, including lists saved while empty.
     replay = {**envelope('update_citations', outcome='updated', duration_ms=0.0), 'id': 'mem_1',
-              'citations_revision': 'rev', 'added': ['edge_1'], 'removed': [], 'reasserted': [],
+              'added': ['edge_1'], 'removed': [], 'reasserted': [],
               'retry': {'replayed': True, 'result_availability': 'unchanged'}}
 
     assert json.loads(reply_body(replay)) == {
-        'duration_ms': 0.0, 'outcome': 'updated', 'id': 'mem_1', 'citations_revision': 'rev', 'added': ['edge_1'],
+        'duration_ms': 0.0, 'outcome': 'updated', 'id': 'mem_1', 'added': ['edge_1'],
         'retry': {'replayed': True, 'result_availability': 'unchanged'},
     }
 

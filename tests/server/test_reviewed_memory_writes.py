@@ -48,7 +48,7 @@ def test_a_token_in_an_earlier_format_is_refused_by_name_before_anything_is_read
     never_saved = mem_ref('never-saved')
     arguments = {
         'annotate_memory': dict(id=never_saved, content='A note.', memory_revision=EARLIER_FORMAT),
-        'update_citations': dict(id=shown(never_saved), memory_revision=EARLIER_FORMAT, citations_revision='0' * 32,
+        'update_citations': dict(id=shown(never_saved), memory_revision=EARLIER_FORMAT,
                                  add=[{'target_id': kept.record.id}]),
         'retire': dict(operation='retire', correction_reason='No longer true.',
                        targets=[{'id': never_saved, 'memory_revision': EARLIER_FORMAT}]),
@@ -172,27 +172,27 @@ def test_replay_preserves_original_handle_and_reports_its_new_publication_state(
     assert replay['memory_revision'] != observed.memory_revision
 
 
-def test_citation_recovery_honors_parent_state_even_when_the_delta_already_applied(served):
-    from daecore.memory.records.citations import citations_revision_for
+def test_a_citation_change_needs_the_reviewed_state_and_replays_only_the_identical_call(served):
 
     tools, _base, store = served
     parent = store.remember('A claim with independently saved evidence.')
     evidence = store.remember('The evidence for that claim.')
     arguments = dict(id=parent.record.id, memory_revision=parent.memory_revision,
-                     citations_revision=citations_revision_for(parent.record),
                      add=[{'target_id': evidence.record.id}], model=None)
     result = rendered(tools['update_citations'](**arguments))
     assert result['outcome'] == 'updated'
     count = len(store.list_events())
 
-    # A distinct request cannot use the citation-specific recovery path to
-    # evade a parent check. Exact committed-request replay still succeeds.
+    # A distinct request is held to the reviewed state; the identical
+    # committed request replays without writing again.
     wrong = rendered(tools['update_citations'](**{**arguments, 'memory_revision': ABSENT_REVISION}))
     assert wrong['error']['code'] == 'memory_changed'
     replay = rendered(tools['update_citations'](**arguments))
     assert replay['retry']['replayed'] and replay['memory_revision'] == result['memory_revision']
-
-    current = shown_packet(tools['update_citations'](**{**arguments, 'memory_revision': result['memory_revision']}))
-    assert current['outcome'] == 'already_applied' and not current['retry']['replayed']
-    assert current['memory_revision'] == result['memory_revision']
     assert len(store.list_events()) == count
+
+    # On a fresh read, citing the same evidence again renews that citation as a new change.
+    current = shown_packet(tools['update_citations'](**{**arguments, 'memory_revision': result['memory_revision']}))
+    assert current['outcome'] == 'updated' and not current['retry']['replayed']
+    assert current['added'] == [] and len(current['reasserted']) == 1
+    assert current['memory_revision'] != result['memory_revision']

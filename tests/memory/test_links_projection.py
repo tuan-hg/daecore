@@ -19,7 +19,7 @@ from daecore.memory.annotation_writes import annotate_record
 from daecore.memory.correction import supersede_record
 from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.projection_outbox import OutboxDrainer
-from daecore.memory.records.citations import CitationInput, citations_revision_for
+from daecore.memory.records.citations import CitationInput
 from daecore.memory.store import MemoryStore
 from daecore.storage.index import connections, model_policy
 from daecore.storage.index.document_writers import IndexedDocument, write_document
@@ -104,7 +104,7 @@ def test_a_citation_change_refreshes_the_links_without_projecting_the_text_again
     row, statuses, revision = _index_state(index, record.id)
     assert statuses == []
     store.update_citations(
-        record.id, citations_revision=citations_revision_for(record),
+        record.id,
         add=(CitationInput(GUIDE_ID, target_quote='Run the installer twice.'),), corpus_resolver=_resolve,
         memory_revision=store.observe(record.id).memory_revision,
     )
@@ -133,7 +133,7 @@ def test_a_note_brings_its_links_and_a_memory_citation_moves_the_links_revision(
     assert all(found is not None for found in links.values()) and any(links.values())
     # A citation of another memory has no row of its own in the index.
     store.update_citations(
-        record.id, citations_revision=citations_revision_for(current), add=(CitationInput(cited.id),),
+        record.id, add=(CitationInput(cited.id),),
         memory_revision=store.observe(record.id).memory_revision,
     )
     drainer.drain_once()
@@ -181,7 +181,7 @@ def test_a_note_edit_during_refresh_is_pending_until_its_own_refresh(world):
     refresh = drainer.project_links
 
     def edit_after_read(old_record):
-        edit_annotation(store, record.id, note_id=note['note_id'], note_revision=note['revision'],
+        edit_annotation(store, record.id, note_id=note['note_id'],
                         content='See [[New guide]].',
             expected_revisions=reviewed_revisions(store, record.id),
         )
@@ -203,7 +203,7 @@ def test_a_note_edit_during_refresh_is_pending_until_its_own_refresh(world):
         assert [link.target for link in links['body']] == ['ops/runbook.md']
         assert [link.target for link in links[note['note_id']]] == ['New guide']
     (edited,) = current.metadata['annotations']
-    withdraw_annotation(store, record.id, note_id=edited['note_id'], note_revision=edited['revision'],
+    withdraw_annotation(store, record.id, note_id=edited['note_id'],
         expected_revisions=reviewed_revisions(store, record.id),
     )
     assert drainer.drain_once() == 1
@@ -228,9 +228,8 @@ def test_canonical_link_revision_follows_committed_links_not_projection_or_label
     )
     annotated = store.database.links_revision(())
     assert annotated > before
-    current = store.get(record.id)
     store.update_citations(
-        record.id, citations_revision=citations_revision_for(current), add=(CitationInput(GUIDE_ID),),
+        record.id, add=(CitationInput(GUIDE_ID),),
         corpus_resolver=_resolve,
         memory_revision=store.observe(record.id).memory_revision,
     )

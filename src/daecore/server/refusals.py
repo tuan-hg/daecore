@@ -97,14 +97,13 @@ _STEPS: dict[str, NextStep] = {
                                     'action.', _AGENT),
     # Notes and acknowledgments.
     'annotation_capacity': NextStep('Edit one of the notes the error lists, or withdraw one before adding.', _AGENT),
-    'annotation_revision_stale': NextStep('Inspect the memory\'s notes again, then decide again.', _AGENT),
     'annotation_unknown': NextStep('Copy the note\'s note_id from inspect\'s notes.', _AGENT),
     'code_references_not_flagged': NextStep('Inspect the memory with include ["code_references"] for the references '
                                             'flagged now.', _AGENT),
     'code_references_unavailable': NextStep('Retry after the next code scan completes.', _AGENT),
     # Citations.
-    'citation_edge_unknown': NextStep('Copy the citation\'s edge_ id from inspect.', _AGENT),
-    'citations_revision_stale': NextStep('Inspect the memory\'s citations again, then decide again.', _AGENT),
+    'citation_edge_unknown': NextStep('Inspect the memory and copy an edge_ id from its citations; one it no '
+                                      'longer lists was already removed.', _AGENT),
     'citation_limit': NextStep('Split the call, or remove citations first: a memory holds at most 32.', _AGENT),
     'empty_request': NextStep('Name at least one change: add, remove or edit.', _AGENT),
     'quote_not_found': NextStep(_QUOTE, _AGENT),

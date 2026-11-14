@@ -5,7 +5,6 @@ from contextlib import closing
 
 import pytest
 
-from daecore.memory.records.citations import citations_revision_for
 from daecore.server.lifecycle import get_context
 from daecore.server.tools import correction, memory
 from daecore.storage.index import chunk_projection, connections
@@ -30,7 +29,7 @@ def correction_store(tmp_path):
 def _cite(store, record, citations):
     """Add citations to one memory through the real tool, after reading its tokens."""
     return shown_packet(memory.update_citations(
-        record.id, citations_revision=citations_revision_for(store.get(record.id)), model='claude-test',
+        record.id, model='claude-test',
         add=citations, **tool_revision_arguments(record.id),
     ))
 

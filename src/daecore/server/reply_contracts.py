@@ -337,7 +337,6 @@ class MemoryInspectionView(_EvidenceView, MemoryDecisionFacts, total=False):
     origin_details: dict[str, Any]
     linked_memory_ids: list[str]
     citations: list[dict[str, Any]]
-    citations_revision: str
     notes: list[dict[str, Any]]
     events: dict[str, Any]
     delivered_queries: dict[str, Any]

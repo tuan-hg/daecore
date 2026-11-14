@@ -121,10 +121,10 @@ def remember(
     `retirement_revision` and a new `correction_reason`.
 
     Reading the reply: `outcome` is `created`, `reaffirmed` (an exact current
-    repeat) or `readopted`, with the short `id`, `memory_revision` and
-    `citations_revision` that later edits take. Readoption adds
-    `adoption_event_id`: an audit handle, not an undo target. `outgoing_links`
-    lists up to five citations and written links; mentions are not evidence.
+    repeat) or `readopted`, with the short `id` and the `memory_revision`
+    that later edits take. Readoption adds `adoption_event_id`: an audit
+    handle, not an undo target. `outgoing_links` lists up to five citations
+    and written links; mentions are not evidence.
     New memories list up to three owned `related_memories` with their
     similarity, never imported memory or documents; one with notes carries
     `annotations` counting them, read with `inspect`.
@@ -241,12 +241,9 @@ def _remember_result(outcome, *, calendar, notices=()):
     if outcome.workspace_id is None and not memory_only_home():
         notices.append({'code': 'workspace_unattributed', 'message':
                         'Saved without workspace attribution; the request directory is not registered.'})
-    from daecore.memory.records.citations import citations_revision_for
-
     return PendingToolResult(remember_packet(
         outcome=outcome.disposition.value, duration_ms=0,
         memory_id=stored.id, memory_revision=outcome.memory_revision,
-        citations_revision=citations_revision_for(stored) if stored.is_owned else None,
         adoption_event_id=outcome.adoption_event_id,
         notices=notices, neighbors=memory_neighbors(outcome.neighbors, outcome.neighbor_closeness, calendar=calendar),
     ))
@@ -257,9 +254,6 @@ def update_citations(
     id: Annotated[str, Field(description=(
         'The current owned `mem_` memory to change; the short form shown or a unique prefix of at least 8 '
         'characters works.'
-    ))],
-    citations_revision: Annotated[str, Field(description=(
-        "The full token inspect or the memory's last write returned for its current citation set."
     ))],
     model: Model,
     memory_revision: MemoryRevision,
@@ -291,8 +285,8 @@ def update_citations(
 
     Arguments: `id` (required): the current owned `mem_` memory; the short
     form or a unique prefix of at least 8 characters works. `memory_revision`
-    and `citations_revision` (both required): the full tokens the memory's
-    last read or write returned; a `support` repair block carries both.
+    (required): the full token the memory's last read or write returned; a
+    `support` repair block carries it.
     `model` (required): the model making the change, as your request, session
     or instructions name it, or null when nothing names it. `add` (default
     none): up to 32 citation objects: a `target_id` a read tool returned, an
@@ -304,18 +298,14 @@ def update_citations(
     takes them.
 
     Reading the reply: `outcome` is `updated`, with the new full
-    `citations_revision`, the `edge_` ids `added`, `removed` and
-    `reasserted`, and `edited`, which pairs each edited citation's old id
-    (`from`) with its id now (`to`, the same when renewed); or
-    `already_applied` when a lost response's change is still in force and the
-    memory token is current. An identical retry within an hour replays the
-    committed result (`retry.replayed`).
+    `memory_revision`, the `edge_` ids `added`, `removed` and `reasserted`,
+    and `edited`, which pairs each edited citation's old id (`from`) with its
+    id now (`to`, the same when renewed). An identical retry within an hour
+    replays the committed result (`retry.replayed`).
 
     Refusals: no `add`, `remove` or `edit` (`empty_request`): name a change.
     An `edge_id` that is not one of this memory's citations
-    (`citation_edge_unknown`): copy it from inspect. Another
-    change came first (`citations_revision_stale`): the message names the
-    current token; inspect what changed, then decide again. A changed memory
+    (`citation_edge_unknown`): copy it from inspect. A changed memory
     (`memory_changed`): read it again before deciding. A retired memory
     (`target_retired`): `retirement` names its replacement; change that one.
     Imported memory (`authority_denied`): its evidence changes at its source.
@@ -347,9 +337,6 @@ def update_citations(
         )
     except EvidenceIdentityError as exc:
         return failed(citations_packet, exc.code, f'id: {exc}')
-    if not isinstance(citations_revision, str) or not citations_revision.strip():
-        return failed(citations_packet, 'invalid_request', 'citations_revision must be the current token.',
-                      field='citations_revision')
     declared, refusal = admit_model(citations_packet, model)
     if refusal is not None:
         return refusal
@@ -361,8 +348,8 @@ def update_citations(
     for index, edge in enumerate(remove or []):
         try:
             parsed = require_kind(str(edge).strip(), EvidenceKind.EDGE, operation='update_citations')
-            # Resolve under the writer lock and revision check. A lost
-            # response may name a citation the proven earlier change removed.
+            # Resolved under the writer lock, against the citation set the
+            # reviewed memory_revision names.
             removals.append(parsed.text)
         except EvidenceIdentityError as exc:
             return failed(citations_packet, exc.code, f'remove[{index}]: {exc}')
@@ -386,7 +373,7 @@ def update_citations(
     store = get_context().memory_store()
     try:
         result = store.update_citations(
-            memory_id, citations_revision=citations_revision.strip(), memory_revision=memory_revision,
+            memory_id, memory_revision=memory_revision,
             add=additions, remove=tuple(removals), edit=tuple(zip(replaced, changes, strict=True)),
             corpus_resolver=corpus_citation_resolver((*additions, *changes)),
             author=mutation_author(ctx, declared),
@@ -400,6 +387,6 @@ def update_citations(
     return PendingToolResult(citations_packet(
         outcome=result['outcome'], duration_ms=0, memory_id=memory_id,
         memory_revision=result['memory_revision'],
-        citations_revision=result['revision'], added=result['added'], removed=result['removed'],
+        added=result['added'], removed=result['removed'],
         reasserted=result['reasserted'], edited=result['edited'],
     ))

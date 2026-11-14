@@ -18,6 +18,7 @@ MORE_NOTES_HINT = 'Not all notes shown; inspect for every note.'
 
 
 class NotePreview(TypedDict):
+    note_id: str
     content: str
     at: str
 

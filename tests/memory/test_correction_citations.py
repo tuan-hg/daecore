@@ -19,7 +19,6 @@ from daecore.memory.records.citations import (
     CitationError,
     CitationInput,
     CitationRevertConflict,
-    citations_revision_for,
     record_citations,
     reduce_citations,
 )
@@ -435,7 +434,7 @@ def test_a_reused_winner_is_cited_only_inside_the_correction_and_revert_removes_
 
     # An independent later edit is not the correction's work.
     store.update_citations(
-        existing.id, citations_revision=citations_revision_for(reused), add=(CitationInput(c.id),),
+        existing.id, add=(CitationInput(c.id),),
         now=NOW + timedelta(seconds=2),
         memory_revision=store.observe(existing.id).memory_revision,
     )
@@ -464,17 +463,17 @@ def test_a_later_independent_reassertion_keeps_the_edge_through_revert(store) ->
             expected_revisions=reviewed_revisions(store, target.id, winner=existing, winner_created=False),
         ), replacement=Replacement(existing),
     )
-    token = citations_revision_for(store.get(existing.id))
     reasserted = store.update_citations(
-        existing.id, citations_revision=token, add=(CitationInput(b.id),), now=NOW + timedelta(seconds=2),
+        existing.id, add=(CitationInput(b.id),), now=NOW + timedelta(seconds=2),
         memory_revision=store.observe(existing.id).memory_revision,
     )
     assert reasserted['outcome'] == 'updated' and reasserted['added'] == [] and len(reasserted['reasserted']) == 1
+    chain = store.get(existing.id).citations_revision
 
     reverted = revert_correction(store, correction['correction_id'], now=NOW + timedelta(seconds=3))
 
     assert reverted['citations_removed'] == [] and _targets(store.get(existing.id)) == [b.id]
-    assert store.get(existing.id).citations_revision == reasserted['revision'], 'nothing was written to the winner'
+    assert store.get(existing.id).citations_revision == chain, 'nothing was written to the winner'
 
 
 def test_revert_removes_only_the_document_citations_its_correction_added(store) -> None:

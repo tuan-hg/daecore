@@ -46,7 +46,6 @@ class _NoteRequest:
     memory_revision: str
     content: str | None
     note_id: str | None
-    note_revision: str | None
     references: list[str] | None
 
 
@@ -94,18 +93,14 @@ def _references_problem(operation, references) -> InvalidField | None:
         if operation in {'add', 'edit'} else None
 
 
-def _note_handle_problem(operation, note_id, note_revision, *, reviewing) -> InvalidField | None:
-    named = note_id is not None or note_revision is not None
-    field = 'note_id' if note_id is not None else 'note_revision'
-    if reviewing and named:
-        return InvalidField(field, "an acknowledgment takes references, not a note_id or note_revision.")
+def _note_handle_problem(operation, note_id, *, reviewing) -> InvalidField | None:
+    if reviewing and note_id is not None:
+        return InvalidField('note_id', 'an acknowledgment takes references, not a note_id.')
     if operation == 'add':
-        return InvalidField(field, "add takes no note_id or note_revision; use edit or withdraw.") if named else None
-    given_id = isinstance(note_id, str) and note_id.strip()
-    if reviewing or given_id and isinstance(note_revision, str) and note_revision.strip():
+        return InvalidField('note_id', 'add takes no note_id; use edit or withdraw.') if note_id is not None else None
+    if reviewing or isinstance(note_id, str) and note_id.strip():
         return None
-    return InvalidField('note_revision' if given_id else 'note_id',
-                        f"{operation} needs the note's note_id and current note_revision.")
+    return InvalidField('note_id', f"{operation} needs the note's note_id.")
 
 
 def _write_note(request: _NoteRequest):
@@ -120,18 +115,17 @@ def _write_note(request: _NoteRequest):
 
     store, memory_id, operation = request.store, request.memory_id, request.operation
     content, author, expected = request.content, request.author, {memory_id: request.memory_revision}
-    note_id, note_revision = request.note_id, request.note_revision
+    note_id = request.note_id
     try:
         if operation == 'add':
             result = annotate_record(store, memory_id, content=content, author=author, expected_revisions=expected)
         elif operation == 'edit':
             result = edit_annotation(
-                store, memory_id, note_id=note_id.strip(), note_revision=note_revision.strip(),
-                content=content, author=author, expected_revisions=expected,
+                store, memory_id, note_id=note_id.strip(), content=content, author=author,
+                expected_revisions=expected,
             )
         else:
-            result = withdraw_annotation(store, memory_id, note_id=note_id.strip(),
-                                         note_revision=note_revision.strip(), expected_revisions=expected)
+            result = withdraw_annotation(store, memory_id, note_id=note_id.strip(), expected_revisions=expected)
     except (AnnotationError, MemoryWriteTimeError) as exc:
         return failed_from(request.packet, exc, notes=getattr(exc, 'notes', ()))
     except MEMORY_STORE_ACQUISITION_ERRORS:
@@ -141,11 +135,10 @@ def _write_note(request: _NoteRequest):
     return finish(request.packet, outcome=result['outcome'],
                  memory_revision=result['memory_revisions'][memory_id],
                  note_id=result['note_id'],
-                 note_revision=result['note_revision'],
                  active_notes=result['annotation_count'])
 
 
-def _annotation_request_problem(id, memory_revision, operation, content, references, note_id, note_revision, *,
+def _annotation_request_problem(id, memory_revision, operation, content, references, note_id, *,
                                 reviewing) -> InvalidField | None:
     """What this request's shape gets wrong, before anything is read."""
     if not id or not isinstance(id, str):
@@ -154,7 +147,7 @@ def _annotation_request_problem(id, memory_revision, operation, content, referen
         return InvalidField('operation', "operation must be 'add', 'edit', 'withdraw', or 'acknowledge'.")
     return (revision_problem(memory_revision, 'memory_revision') or _content_problem(operation, content)
             or _references_problem(operation, references)
-            or _note_handle_problem(operation, note_id, note_revision, reviewing=reviewing))
+            or _note_handle_problem(operation, note_id, reviewing=reviewing))
 
 
 @mcp_tool_guard('annotate_memory')
@@ -174,10 +167,7 @@ def annotate_memory(
         '`add` (default), `edit`, `withdraw` or `acknowledge`.'
     ))] = 'add',
     note_id: Annotated[str | None, Field(description=(
-        "For edit and withdraw: the note's `note_id`, as inspect's `notes` or its last result shows it."
-    ))] = None,
-    note_revision: Annotated[str | None, Field(description=(
-        "For edit and withdraw: the note's full `note_revision`, as inspect's `notes` or its last result "
+        "For edit and withdraw: the note's `note_id`, as a note preview, inspect's `notes` or its last result "
         "shows it."
     ))] = None,
     references: Annotated[list[str] | None, Field(description=(
@@ -223,19 +213,18 @@ def annotate_memory(
     (required): the token of the memory you reviewed. `operation` (default
     `add`): `add`, `edit`, `withdraw` or `acknowledge`. `content` (required
     for `add`, `edit` and `acknowledge`, omitted for `withdraw`): the note or
-    the reason, at most 512 characters. `note_id` and `note_revision`
-    (required for `edit` and for `withdraw` of a note): the note's handles,
-    as inspect's `notes` or your last result show them. `references`
+    the reason, at most 512 characters. `note_id` (required for `edit` and
+    for `withdraw` of a note): the note's id, as a note preview, inspect's
+    `notes` or your last result show it. `references`
     (required to `acknowledge` or to `withdraw` an acknowledgment): the
     flagged ones.
 
     Reading the reply: `outcome` is `annotated`, `edited`, `withdrawn`,
     `acknowledged` or `unchanged` (a note with the same text, or no change),
-    with the memory's short `id`, the note's `note_id`, unless withdrawn its
-    new `note_revision`, and `active_notes`; an acknowledgment or its
-    withdrawal instead counts the references `still_flagged` and leaves
-    `memory_revision` unchanged. Notes leave the memory's body,
-    lifecycle, tier and ranking unchanged; recall shows a
+    with the memory's short `id`, the note's `note_id` and `active_notes`;
+    an acknowledgment or its withdrawal instead counts the references
+    `still_flagged` and leaves `memory_revision` unchanged. Notes leave the
+    memory's body, lifecycle, tier and ranking unchanged; recall shows a
     bounded preview and inspect every note. An identical retry within an hour
     replays the committed result (`retry.replayed`); an acknowledgment or its
     withdrawal sets the references' state and runs again instead.
@@ -243,11 +232,11 @@ def annotate_memory(
     Refusals: an unknown memory (`not_found`) or a `corp_` passage
     (`invalid_id`): use an owned or imported memory id a read tool returned;
     a passage changes at its source.
-    Four notes (`annotation_capacity`): the refusal lists them in `notes`
-    with their handles; edit one, or withdraw one before adding. A note
-    changed since you read it (`annotation_revision_stale`) or a changed
-    memory (`memory_changed`): inspect again and decide again. An unknown
-    note (`annotation_unknown`): copy its `note_id` from inspect's `notes`.
+    Four notes (`annotation_capacity`): the refusal lists their `note_id`s
+    in `notes`; edit one, or withdraw one before adding. A memory or note
+    changed since you read it (`memory_changed`): inspect again and decide
+    again. An unknown note (`annotation_unknown`): copy its `note_id` from
+    inspect's `notes`.
     References neither flagged nor acknowledged now
     (`code_references_not_flagged`) or unknown while scan coverage is
     (`code_references_unavailable`): the refusal lists them in `references`;
@@ -263,7 +252,7 @@ def annotate_memory(
     packet = annotation_packet
     reviewing = operation == 'acknowledge' or (operation == 'withdraw' and references is not None)
     problem = _annotation_request_problem(id, memory_revision, operation, content, references, note_id,
-                                          note_revision, reviewing=reviewing)
+                                          reviewing=reviewing)
     if problem is not None:
         return failed(packet, problem.code, str(problem), field=problem.field)
 
@@ -286,5 +275,5 @@ def annotate_memory(
 
     request = _NoteRequest(packet, store, target_memory_id, mutation_author(ctx, model), operation,
                            memory_revision=memory_revision, content=note_content, note_id=note_id,
-                           note_revision=note_revision, references=references)
+                           references=references)
     return _change_name_reviews(request) if reviewing else _write_note(request)

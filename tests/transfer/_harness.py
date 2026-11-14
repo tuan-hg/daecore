@@ -764,7 +764,6 @@ class TransferHomes:
         record_id: str,
         *,
         note_id: str,
-        revision: str,
         content: str | None = None,
     ) -> dict[str, Any]:
         """Edit one source note through the real verb, or withdraw it when ``content`` is None."""
@@ -778,11 +777,11 @@ class TransferHomes:
                 with canonical_mutation():
                     if content is None:
                         return withdraw_annotation(
-                            store, record_id, note_id=note_id, note_revision=revision,
+                            store, record_id, note_id=note_id,
                             expected_revisions=reviewed_revisions(store, record_id),
                         )
                     return edit_annotation(
-                        store, record_id, note_id=note_id, note_revision=revision, content=content,
+                        store, record_id, note_id=note_id, content=content,
                         author=MemoryAuthor(client='test-runtime'), expected_revisions=reviewed_revisions(store, record_id),
                     )
             finally:

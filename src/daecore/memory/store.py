@@ -701,7 +701,6 @@ class MemoryStore:
         self,
         record_id: str,
         *,
-        citations_revision: str,
         memory_revision: str,
         add: tuple[Any, ...] = (),
         remove: tuple[str, ...] = (),
@@ -712,6 +711,6 @@ class MemoryStore:
     ) -> dict[str, Any]:
         """Edit one current owned memory's citations; see ``memory/citation_updates.py``."""
         return update_citations(
-            self, record_id, citations_revision=citations_revision, memory_revision=memory_revision, add=add,
+            self, record_id, memory_revision=memory_revision, add=add,
             remove=remove, edit=edit, corpus_resolver=corpus_resolver, author=author, now=now,
         )

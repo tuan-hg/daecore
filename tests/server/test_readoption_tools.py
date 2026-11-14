@@ -39,7 +39,6 @@ def test_refusal_and_inspection_offer_the_same_token_and_identical_retry_replays
     assert result['id'] == shown(original.id)
     assert result['adoption_event_id'].startswith('evt_')
     assert result['memory_revision'] != refusal['retirement']['memory_revision']
-    assert 'citations_revision' in result
     events = store.list_events()
     replay = rendered(tools['remember'](**arguments))
     assert replay['outcome'] == 'readopted' and replay['retry']['replayed']

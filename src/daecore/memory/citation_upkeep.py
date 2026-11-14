@@ -19,7 +19,7 @@ from daecore.memory.records.annotations import (
     annotation_previews,
     note_preview_block,
 )
-from daecore.memory.records.citations import citations_revision_for, cites_document
+from daecore.memory.records.citations import cites_document
 from daecore.request_deadline import check_read_budget, read_budget
 
 if TYPE_CHECKING:
@@ -48,7 +48,6 @@ class CitationRepair(TypedDict):
     target_id: str
     tool: Literal['update_citations']
     more: bool
-    citations_revision: str
     unchecked: NotRequired[bool]
 
 
@@ -169,7 +168,7 @@ def citation_repair(observation, entry, status: str, *, more: bool = False) -> C
         'status': status, 'memory_id': record.id, 'edge_id': entry['edge_id'],
         'memory_revision': observation.memory_revision,
         'target_id': entry['target_id'], 'more': more,
-        'tool': 'update_citations', 'citations_revision': citations_revision_for(record),
+        'tool': 'update_citations',
     }
 
 

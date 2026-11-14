@@ -286,7 +286,7 @@ def test_future_dated_memory_can_be_changed_and_replayed_across_two_transfers(ho
                        if event.event_type.value == 'arrived')
         changed_at = arrival.created_at + timedelta(microseconds=1)
         edited = edit_annotation(store, original.id, note_id=note['note_id'],
-                                 note_revision=note['note_revision'], content='The local qualification.',
+                                 content='The local qualification.',
                                  now=changed_at,
             expected_revisions=reviewed_revisions(store, original.id),
         )

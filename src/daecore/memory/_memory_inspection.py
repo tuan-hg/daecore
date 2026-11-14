@@ -11,7 +11,6 @@ from daecore.classifier.labels import label_payload
 from daecore.memory._inspection_contract import events_cursor
 from daecore.memory.correction_dates import first_recorded_at
 from daecore.memory.correction_state import retirement_review
-from daecore.memory.records.citations import citations_revision_for
 from daecore.memory.records.continuity_provenance import (
     CONTINUITY_PROVENANCE_KEY,
     CONTINUITY_TRANSFER_SUBTYPE,
@@ -126,7 +125,6 @@ def _record_payload(record: MemoryRecord, *, show=None) -> dict[str, Any]:
         'linked_memory_ids': list(record.linked_memory_ids),
         'provenance': dict(record.evidence),
         'citations': [dict(entry) for entry in record.citations],
-        'citations_revision': citations_revision_for(record) if record.is_owned else None,
         'metadata': {key: value for key, value in record.metadata.items()
                      if key != ANNOTATIONS_KEY},
         'continuity': _continuity_payload(record, show=show),

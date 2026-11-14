@@ -83,7 +83,7 @@ def test_reference_owners_survive_rebuild_and_independent_citation_edits(tmp_pat
 
     from daecore.memory.annotation_writes import annotate_record
     from daecore.memory.correction import supersede_record
-    from daecore.memory.records.citations import CitationInput, citations_revision_for
+    from daecore.memory.records.citations import CitationInput
     from daecore.memory.store import MemoryStore
 
     with closing(MemoryStore(store_config(tmp_path), encryption_key=b'o' * 32)) as store:
@@ -117,7 +117,7 @@ def test_reference_owners_survive_rebuild_and_independent_citation_edits(tmp_pat
         assert {tuple(row) for row in conn.execute(sql)} == written
 
         source = store.get(source.id)
-        store.update_citations(source.id, citations_revision=citations_revision_for(source),
+        store.update_citations(source.id,
                                remove=(source.citations[0]['edge_id'],),
             memory_revision=store.observe(source.id).memory_revision,
         )

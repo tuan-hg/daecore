@@ -157,7 +157,7 @@ def detail_units(packet: dict, view: ReplyView, body: dict):
             for number, note in enumerate(detail.get('notes', ())[shown_notes:], start=shown_notes):
                 def add_note(result, target=target, note=note):
                     block = target(result)['annotations']
-                    block['items'].append({'content': note['content'], 'at': note['at']})
+                    block['items'].append({'note_id': note['note_id'], 'content': note['content'], 'at': note['at']})
                     _note_header(block)
                 units.append(DetailUnit(0, identity, add_note, round=number))
         if correction := detail.get('correction'):

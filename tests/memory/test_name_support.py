@@ -381,7 +381,7 @@ def test_name_only_and_combined_support_keep_citation_repair_requirements(observ
                                  missing_names=names(observed, source.id))
     assert unresolved['status'] == 'unresolved' and unresolved['code_references']['total'] == 1
     assert validate_result(unresolved, MemorySupport, label='support') == unresolved
-    for field in ('edge_id', 'memory_revision', 'citations_revision', 'target_id', 'tool'):
+    for field in ('edge_id', 'memory_revision', 'target_id', 'tool'):
         malformed = {key: value for key, value in combined.items() if key != field}
         with pytest.raises(ValueError):
             validate_result(malformed, MemorySupport, label='support')

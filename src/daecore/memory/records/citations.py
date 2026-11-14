@@ -86,13 +86,6 @@ class CitationError(ValueError):
         self.field = field
 
 
-class CitationRevisionConflict(CitationError):
-    """The caller's revision token no longer names the current citation set."""
-
-    def __init__(self, message: str) -> None:
-        super().__init__('citations_revision_stale', message)
-
-
 class CitationRevertConflict(CitationError):
     """A correction's citation delta has no safe inverse in the retained history."""
 
@@ -801,52 +794,6 @@ def correction_citation_inverse(record: Any, events: list[Any], *, effect_ids: f
     return _CitationHistory(events, str(record.incarnation_id)).inverse(record, effect_ids)
 
 
-def citation_deltas_from(events: list[Any], *, previous_revision: str) -> list[Any]:
-    """The retained citation changes that advanced from one token.
-
-    A token that advanced nothing can never prove a lost response applied,
-    so a caller holding one can be refused before its targets are resolved.
-    """
-
-    return [
-        event for event in events
-        if event.event_type is MemoryEventType.CITATIONS_CHANGED
-        and (event.metadata or {}).get('previous_revision') == previous_revision
-    ]
-
-
-def already_applied(
-    deltas: list[Any],
-    *,
-    added_entries: list[dict[str, Any]],
-    current_entries: list[dict[str, Any]],
-    removed: list[str],
-) -> str | None:
-    """Prove an identical head delta, including its current endpoint bindings.
-
-    The caller also requires the returned token to be the current revision.
-    A stable edge identity alone cannot prove a newly resolved corpus locator
-    was the one stored by an earlier request.
-    """
-    current = {entry['edge_id']: entry for entry in current_entries}
-    if any(entry['edge_id'] not in current or not _same_assertion(entry, current[entry['edge_id']])
-           for entry in added_entries):
-        return None
-    added_edge_ids = {entry['edge_id'] for entry in added_entries}
-    for event in deltas:
-        metadata = event.metadata or {}
-        applied_added = [
-            entry.get('edge_id') for entry in metadata.get('added') or []
-            if isinstance(entry, dict)
-        ] + list(metadata.get('reasserted') or [])
-        if set(applied_added) == added_edge_ids and sorted(
-            metadata.get('removed') or []
-        ) == sorted(removed):
-            token = metadata.get('revision')
-            return token if is_revision_token(token) else None
-    return None
-
-
 __all__ = [
     'CITATIONS_PER_RECORD_MAX',
     'CITATION_DELTA_MAX',
@@ -858,12 +805,9 @@ __all__ = [
     'CitationError',
     'CitationInput',
     'CitationRevertConflict',
-    'CitationRevisionConflict',
     'CitationTarget',
     'DocumentTarget',
-    'already_applied',
     'build_citation_entry',
-    'citation_deltas_from',
     'citations_match',
     'citations_revision_for',
     'cites_document',

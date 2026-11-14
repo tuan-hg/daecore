@@ -243,7 +243,6 @@ def _host_ctx(*, meta=None, **report):
 @pytest.mark.parametrize('operation', [*MUTATORS, 'correct_memory merge'])
 @pytest.mark.parametrize('host_evidence', [False, True])
 def test_each_mutator_persists_resolved_evidence_and_unknown_notices(tools, operation, host_evidence):
-    from daecore.memory.records.citations import citations_revision_for
     from daecore.memory.records.schema import MemoryEvent
 
     store = serving_context().memory_store()
@@ -259,7 +258,7 @@ def test_each_mutator_persists_resolved_evidence_and_unknown_notices(tools, oper
         'correct_memory merge': {'operation': 'merge', 'new_content': 'One queue constraint.',
                                  **correction_arguments([first.id, second.id]),
                                  'correction_reason': 'Combine supporting observations.'},
-        'update_citations': {'id': first.id, 'citations_revision': citations_revision_for(first),
+        'update_citations': {'id': first.id,
                              **tool_revision_arguments(first.id),
                              'add': [{'target_id': second.id}]},
     }

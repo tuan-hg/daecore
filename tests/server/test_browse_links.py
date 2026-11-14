@@ -14,7 +14,6 @@ from daecore.memory.correction import supersede_record
 from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.records.citations import (
     CitationInput,
-    citations_revision_for,
 )
 from daecore.memory.records.coordinates import Origin
 from daecore.server.lifecycle import get_context as serving_context
@@ -113,7 +112,7 @@ def test_metadata_read_never_mixes_a_citation_change_between_its_snapshots(serve
     def add_citation():
         with operation_scope(INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initiator=Initiator.INTERNAL):
             served.store.update_citations(
-                memory, citations_revision=citations_revision_for(served.store.get(memory)),
+                memory,
                 memory_revision=served.store.observe(memory).memory_revision,
                 add=(CitationInput(document_id(WS, 'docs/guide.md')),), corpus_resolver=_resolve,
             )
@@ -196,11 +195,11 @@ def test_removed_citations_and_edited_notes_do_not_match_old_index_links(served)
     assert _listed(served, {'kind': 'cites', 'status': ['current']}) == {cited}
     assert _listed(served, {'kind': 'points_to'}) == {noted}
     record = served.store.get(cited)
-    served.store.update_citations(cited, citations_revision=citations_revision_for(record),
+    served.store.update_citations(cited,
                                  memory_revision=served.store.observe(cited).memory_revision,
                                  remove=(record.citations[0]['edge_id'],))
     note = served.store.get(noted).metadata['annotations'][0]
-    edit_annotation(served.store, noted, note_id=note['note_id'], note_revision=note['revision'],
+    edit_annotation(served.store, noted, note_id=note['note_id'],
                     content='The note no longer links anywhere.',
         expected_revisions=reviewed_revisions(served.store, noted),
     )
@@ -220,7 +219,7 @@ def test_incoming_filter_ignores_an_edited_notes_stale_projection(served, absent
     _project(served, source)
     assert target in _listed(served, {'kind': 'mentions', 'direction': 'in'})
     note = served.store.get(source).metadata['annotations'][0]
-    edit_annotation(served.store, source, note_id=note['note_id'], note_revision=note['revision'],
+    edit_annotation(served.store, source, note_id=note['note_id'],
                     content='The note no longer refers to that target.',
                     expected_revisions=reviewed_revisions(served.store, source))
     selected = _listed(served, {'kind': 'mentions', 'direction': 'in', 'absent': absent})
@@ -285,7 +284,7 @@ def test_reasserted_citation_is_pending_until_its_new_binding_is_projected(serve
     assert _listed(served, {'kind': 'cites', 'status': ['changed']}) == {cited}
     before = served.store.get(cited).citations[0]['edge_id']
     served.store.update_citations(
-        cited, citations_revision=citations_revision_for(served.store.get(cited)),
+        cited,
         memory_revision=served.store.observe(cited).memory_revision,
         add=(CitationInput(document_id(WS, path), target_quote=QUOTES[path]),),
         corpus_resolver=lambda reference: document_target(
@@ -385,7 +384,7 @@ def test_the_links_report_reads_text_saved_since_the_index_last_caught_up(served
     assert _call(served.stats, query=query, workspaces='all')['links']['written'] == written
     # An edit leaves the index holding the note's earlier revision, which no longer counts.
     note = served.store.get(memory).metadata['annotations'][0]
-    edit_annotation(served.store, memory, note_id=note['note_id'], note_revision=note['revision'],
+    edit_annotation(served.store, memory, note_id=note['note_id'],
                     content='Then read [the moving note](docs/moving.md).',
                     expected_revisions=reviewed_revisions(served.store, memory))
     assert _call(served.stats, query=query, workspaces='all')['links']['written'] == written

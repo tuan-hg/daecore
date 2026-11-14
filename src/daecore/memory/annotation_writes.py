@@ -68,17 +68,11 @@ def _annotation_target(get_record: Callable[[str], MemoryRecord | None], target_
     return target
 
 
-def _active_note(target: MemoryRecord, note_id: str, *, revision: str) -> tuple[list[dict[str, Any]], int, dict[str, Any]]:
-    """Locate one note by its id and check its revision."""
+def _active_note(target: MemoryRecord, note_id: str) -> tuple[list[dict[str, Any]], int, dict[str, Any]]:
+    """Locate one active note by its id; the memory's revision already proves it is the note reviewed."""
     active = active_annotations(target)
     for index, entry in enumerate(active):
         if entry['note_id'] == note_id:
-            if entry['revision'] != revision:
-                raise AnnotationError(
-                    'annotation_revision_stale',
-                    f'note {note_id} on {target.id} has changed; inspect the memory for the '
-                    "note's current text and revision, then decide again",
-                )
             return active, index, entry
     raise AnnotationError('annotation_unknown', f'{note_id} is not a note of {target.id}')
 
@@ -88,7 +82,6 @@ def _note_result(target: MemoryRecord, outcome: str, entry: dict[str, Any] | Non
         'target_id': target.id,
         'outcome': outcome,
         'note_id': entry['note_id'] if entry else None,
-        'note_revision': entry['revision'] if entry else None,
         'annotation_count': active_count,
     }
 
@@ -99,7 +92,7 @@ def _require_annotation_room(target: MemoryRecord, active: list[dict[str, Any]])
             'annotation_capacity',
             f'{target.id} carries {len(active)} notes, the most a memory holds; '
             'edit or withdraw one of the notes listed before adding another',
-            notes=[{'note_id': entry['note_id'], 'note_revision': entry['revision']} for entry in active],
+            notes=[{'note_id': entry['note_id']} for entry in active],
         )
 
 
@@ -151,22 +144,21 @@ def edit_annotation(
     target_id: str,
     *,
     note_id: str,
-    note_revision: str,
     content: str,
     expected_revisions: dict[str, str],
     author: MemoryAuthor = UNATTRIBUTED,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Overwrite one note's text under its revision; the earlier text is gone.
+    """Overwrite one note's text; the earlier text is gone.
 
-    A stale revision refuses without change. The editor becomes the note's
-    writer, and the note keeps its id.
+    A memory changed since it was read refuses without change. The editor
+    becomes the note's writer, and the note keeps its id.
     """
     content = _note_content(content)
 
     def _mutate(get_record, now):
         target = _annotation_target(get_record, target_id)
-        active, index, current = _active_note(target, note_id, revision=note_revision)
+        active, index, current = _active_note(target, note_id)
         if current['content'] == content:
             return [], _note_result(target, 'unchanged', current, len(active)), []
         entry = build_note_entry(note_id=current['note_id'], content=content, at=now, author=author)
@@ -185,20 +177,17 @@ def withdraw_annotation(
     target_id: str,
     *,
     note_id: str,
-    note_revision: str,
     expected_revisions: dict[str, str],
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Delete one note under its revision; nothing of it is retained."""
+    """Delete one note; nothing of it is retained."""
 
     def _mutate(get_record, now):
         target = _annotation_target(get_record, target_id)
-        active, index, current = _active_note(target, note_id, revision=note_revision)
+        active, index, current = _active_note(target, note_id)
         del active[index]
         _set_active_annotations(target, active)
-        # A deleted note has no revision left to hand back.
-        withdrawn = {'note_id': current['note_id'], 'revision': None}
-        return [], _note_result(target, 'withdrawn', withdrawn, len(active)), [target]
+        return [], _note_result(target, 'withdrawn', current, len(active)), [target]
 
     return commit_under_lock(
         store, _mutate, now=now, enqueue_projection=False,

@@ -116,7 +116,7 @@ def test_memory_default_is_closed_and_preserves_action_pointers():
     assert set(result) == {
         'tool', 'ok', 'outcome', 'duration_ms', 'notices', 'id', 'content', 'created_by', 'created_at',
         'memory_revision', 'recorded_at', 'time_basis',
-        'tier', 'lifecycle', 'roles', 'citations', 'citations_revision', 'notes', 'current', 'correction', 'corrected', 'more',
+        'tier', 'lifecycle', 'roles', 'citations', 'notes', 'current', 'correction', 'corrected', 'more',
     }
     assert result['content'] == 'The stored memory, in full.'
     assert result['created_by'] == {'client': 'Codex'}
@@ -124,9 +124,8 @@ def test_memory_default_is_closed_and_preserves_action_pointers():
     assert result['tier'] == 'short' and result['lifecycle'] == 'active'
     assert result['corrected'] is True and result['correction']['events'][0]['replaces'] == [mem_ref('prior')]
     note = result['notes'][0]
-    # Named as annotate_memory takes them, so an edit copies them as shown.
-    stored = packet['inspection']['annotations']['active'][0]
-    assert (note['note_id'], note['note_revision']) == (NOTE_ID, stored['revision'])
+    # Named as annotate_memory takes it, so an edit copies it as shown.
+    assert note['note_id'] == NOTE_ID
     assert note['written_by'] == {'client': 'Claude Code'} and note['content'] == 'Exact note.'
     assert 'created_by' not in note
     assert 'target_binding' not in result['citations'][0] and 'source_quote' not in result['citations'][0]
@@ -410,7 +409,6 @@ def test_imported_view_uses_provider_without_inventing_owned_lifecycle_or_creato
     packet = memory_packet()
     record = packet['inspection']['record']
     record.update(id=imp_ref(), origin='imported', metadata={'_daecore_source_kind': 'codex'})
-    record['citations_revision'] = None
     packet['inspection'].update(lane='mirrored_memory', lifecycle=None, lineage=None, delivered_queries=None,
                                  read_facts={'current': True})
     result = inspection_view(packet, include=frozenset(), extras=InspectionExtras(creator_client='wrong'))

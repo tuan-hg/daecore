@@ -37,15 +37,19 @@ def _blocks(packet) -> list[dict]:
 def test_all_short_notes_fit_in_latest_change_order_with_an_exact_total():
     packet = packaged(_bundle([_item(1, ['first', 'second', 'third'])]))
     (block,) = _blocks(packet)
-    assert block == {'total': 3, 'items': [{'content': 'third', 'at': '2026-09-03T00:00:00Z'},
-                                           {'content': 'second', 'at': '2026-09-02T00:00:00Z'},
-                                           {'content': 'first', 'at': '2026-09-01T00:00:00Z'}]}
+    # Each note is named by its id, which annotate_memory takes to edit or withdraw it.
+    assert block == {'total': 3, 'items': [
+        {'note_id': 'note_0000000000000002', 'content': 'third', 'at': '2026-09-03T00:00:00Z'},
+        {'note_id': 'note_0000000000000001', 'content': 'second', 'at': '2026-09-02T00:00:00Z'},
+        {'note_id': 'note_0000000000000000', 'content': 'first', 'at': '2026-09-01T00:00:00Z'},
+    ]}
     assert 'metadata_omitted' not in packet and 'inspection_hint' not in packet
 
     packet = packaged(_bundle([_item(1, ['only one'])]))
     (block,) = _blocks(packet)
-    assert block == {'total': 1, 'items': [{'content': 'only one', 'at': '2026-09-01T00:00:00Z'}]}, \
-        'nothing omitted, no hint'
+    assert block == {'total': 1, 'items': [
+        {'note_id': 'note_0000000000000000', 'content': 'only one', 'at': '2026-09-01T00:00:00Z'},
+    ]}, 'nothing omitted, no hint'
     assert 'annotations' not in packaged(_bundle([_item(1, [])]))['items'][0]
 
 
@@ -61,7 +65,8 @@ def test_note_text_is_bounded_by_whole_notes_never_fragments(monkeypatch):
     monkeypatch.setattr('daecore.server.packet_contracts.RECALL_METADATA_TARGET_BYTES', rendered_size(baseline) + 650)
     packet = packaged(bundle)
     (block,) = _blocks(packet)
-    assert block['items'] == [{'content': long_note, 'at': '2026-09-02T00:00:00Z'}]
+    assert block['items'] == [{'note_id': 'note_0000000000000001', 'content': long_note,
+                               'at': '2026-09-02T00:00:00Z'}]
     assert block['total'] == 2 and block['hint'] == MORE_NOTES_HINT
 
     monkeypatch.setattr('daecore.server.packet_contracts.RECALL_METADATA_TARGET_BYTES', rendered_size(baseline) + 100)

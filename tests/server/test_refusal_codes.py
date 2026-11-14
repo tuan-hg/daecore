@@ -59,7 +59,7 @@ def _id_calls(tools, reference):
             operation='retire', targets=[{'id': reference, 'memory_revision': ABSENT_REVISION}],
             correction_reason='No longer true.', model=None),
         'update_citations': lambda: tools['update_citations'](
-            id=reference, model=None, memory_revision=ABSENT_REVISION, citations_revision='0' * 32,
+            id=reference, model=None, memory_revision=ABSENT_REVISION,
             remove=['edge_' + '0' * 64]),
     }
 
@@ -95,7 +95,7 @@ def test_every_write_refuses_a_retired_memory_as_retired_and_says_what_replaced_
             operation='retire', targets=[{'id': old.id, 'memory_revision': revision}],
             correction_reason='No longer true.', model=None),
         'update_citations': lambda: tools['update_citations'](
-            id=old.id, model=None, memory_revision=revision, citations_revision='0' * 32,
+            id=old.id, model=None, memory_revision=revision,
             remove=['edge_' + '0' * 64]),
         'remember': lambda: tools['remember'](content='The proxy moved in March.', model=None,
                                               citations=[{'target_id': old.id}]),
@@ -109,7 +109,6 @@ def test_every_write_refuses_a_retired_memory_as_retired_and_says_what_replaced_
 
 def test_every_tool_names_a_passage_id_the_index_does_not_hold_as_not_found(tools):
     # A reindex deletes the passages it replaces, so a gone passage's id is indistinguishable from a mistyped one.
-    from daecore.memory.records.citations import citations_revision_for
 
     reference = corp_ref('never-indexed')
     store = serving_context().memory_store()
@@ -122,7 +121,7 @@ def test_every_tool_names_a_passage_id_the_index_does_not_hold_as_not_found(tool
                                               citations=[{'target_id': reference}]),
         'update_citations': lambda: tools['update_citations'](
             id=memory.id, model=None, memory_revision=revision,
-            citations_revision=citations_revision_for(store.get(memory.id)), add=[{'target_id': reference}]),
+            add=[{'target_id': reference}]),
     }
     codes = {name: _refusal(call())['error']['code'] for name, call in calls.items()}
     assert codes == dict.fromkeys(codes, 'not_found')
@@ -163,8 +162,6 @@ def test_every_tool_names_the_argument_a_malformed_request_gets_wrong(tools):
             correction_reason='No longer true.', model=None),
         'note_id': lambda: tools['annotate_memory'](id=memory.id, operation='edit', content='A note.', model=None,
                                                     memory_revision=revision),
-        'citations_revision': lambda: tools['update_citations'](
-            id=memory.id, model=None, memory_revision=revision, citations_revision=' ', remove=['edge_' + '0' * 64]),
         'readopt.retirement_revision': lambda: tools['remember'](
             content='The cache holds 512 entries.', model=None,
             readopt={'retirement_revision': 'not-a-token', 'correction_reason': 'It came back.'}),
