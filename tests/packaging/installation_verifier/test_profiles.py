@@ -1535,7 +1535,7 @@ def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
             return runner.Outcome(
                 command=("python", "-c"),
                 returncode=0,
-                stdout="UPDATE-HANDOFF-OK\n",
+                stdout='{"runtime_update_protocol": 1}\n',
                 stderr="",
                 duration_ms=1.0,
             )

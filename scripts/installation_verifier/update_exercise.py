@@ -1,6 +1,7 @@
 """Promote a supported baseline to the candidate and prove state continuity."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from installation_verifier import (
@@ -228,16 +229,23 @@ def _seed_update_baseline(
     return managed if _baseline_daemon_ready(drive, managed) else None
 
 
+def _answered_protocol(answer: str) -> object:
+    """The update protocol a runtime's ``update-protocol`` entry printed, or None when it printed no such answer."""
+    try:
+        value = json.loads(answer)
+    except ValueError:
+        return None
+    return value.get('runtime_update_protocol') if isinstance(value, dict) else None
+
+
 def _baseline_supports_update(drive: runner.Runner) -> bool:
     capability = drive.run("update", "--help", timeout=120)
     source_update = capability.ok and "--source" in (
         capability.stdout + capability.stderr
     )
+    # Asked through the baseline's own entry, as an updating release asks it, so no module of it is named.
     handoff = (
-        drive.probe_python(
-            "from daecore.daemon.update_transaction import PROTOCOL_VERSION; "
-            "print('UPDATE-HANDOFF-OK' if PROTOCOL_VERSION == 1 else 'UNSUPPORTED')",
-        )
+        drive.probe_python("import sys; from daecore.entry import main; sys.exit(main(['update-protocol']))")
         if source_update
         else None
     )
@@ -245,7 +253,7 @@ def _baseline_supports_update(drive: runner.Runner) -> bool:
         source_update
         and handoff is not None
         and handoff.ok
-        and handoff.stdout.strip() == 'UPDATE-HANDOFF-OK'
+        and _answered_protocol(handoff.stdout) == 1
     )
     return runner.check(
         drive, "baseline_update_capability", supported,

@@ -552,3 +552,32 @@ def test_frozen_source_keeps_the_repeat_update_independent_of_checkout_edits(tmp
     archive.write_bytes(archive.read_bytes() + b'changed')
     with pytest.raises(ValueError, match="failed its custody verification"):
         equivalence.freeze_source_archive(manifest, tmp_path / "tampered")
+
+
+@pytest.mark.parametrize(('answer', 'supported'), [
+    ('{"runtime_update_protocol": 1}\n', True),
+    ('{"runtime_update_protocol": 2}\n', False),
+    ('[1]\n', False),
+    ('', False),
+])
+def test_a_baseline_is_supported_only_when_its_entry_answers_the_current_update_protocol(answer, supported):
+    from installation_verifier import runner, update_exercise
+    from installation_verifier.receipt import STATUS_FAILED, STATUS_PASSED
+
+    asked, recorded = [], []
+
+    class Drive:
+        def run(self, *args, **_options):
+            return runner.Outcome(('daecore', *args), 0, 'usage: daecore update [--source PATH]', '', 1.0)
+
+        def probe_python(self, script, **_options):
+            asked.append(script)
+            return runner.Outcome(('python', '-c'), 0, answer, '', 1.0)
+
+        def record(self, name, *, status, **_evidence):
+            recorded.append((name, status))
+
+    assert update_exercise._baseline_supports_update(Drive()) is supported
+    # The baseline is asked through its entry, never by one of its module paths.
+    assert asked == ["import sys; from daecore.entry import main; sys.exit(main(['update-protocol']))"]
+    assert recorded == [('baseline_update_capability', STATUS_PASSED if supported else STATUS_FAILED)]
