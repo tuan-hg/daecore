@@ -108,8 +108,9 @@ def test_seed_hint_needs_pipx_wrapper_and_runtime_evidence(tmp_path, monkeypatch
     elif fault == 'runtime':
         executable = tmp_path / 'unrelated/Scripts/python.exe'
     else:
-        raw = 'relative-seed'
-        executable = tmp_path / 'unrelated/Scripts/python.exe'
+        # A relative hint is refused even when it names a seed with every other piece of evidence.
+        monkeypatch.chdir(seed.parent)
+        raw = seed.name
     with patch.object(sys, 'executable', str(executable)):
         assert runtime.recorded_seed_venv({runtime.SEED_ENV_VAR: raw}) is None
         assert runtime.detect_seed_drift({runtime.SEED_ENV_VAR: raw}, active_version='1.0.0') is None

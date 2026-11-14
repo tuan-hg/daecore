@@ -220,6 +220,37 @@ class StableRelayPublicationTests:
         assert stable.read_bytes() == b'# new relay body\n'
         assert [p for p in stable.parent.iterdir() if p != stable] == []
 
+    def test_a_relay_that_cannot_be_read_is_refused(self, monkeypatch, tmp_path):
+        """A relay another process holds locked is a custody refusal, not a raw OS error."""
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        candidate = tmp_path / 'runtime' / 'daecore-0.2.0'
+        relay = _runtime_with_relay(candidate, b'# relay v2\n')
+        read_bytes = Path.read_bytes
+
+        def locked(path):
+            if path == relay:
+                raise PermissionError(13, 'the file is locked by another process', str(path))
+            return read_bytes(path)
+
+        monkeypatch.setattr(Path, 'read_bytes', locked)
+
+        with pytest.raises(runtime.RuntimeCustodyError, match='the runtime relay is unreadable'):
+            runtime.publish_relay(candidate)
+
+        assert not relay_script_path().exists()
+
+    def test_a_file_where_the_relay_folder_belongs_is_refused(self, monkeypatch, tmp_path):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        candidate = tmp_path / 'runtime' / 'daecore-0.2.0'
+        _runtime_with_relay(candidate, b'# relay v2\n')
+        folder = relay_script_path().parent
+        folder.write_bytes(b'not a folder\n')
+
+        with pytest.raises(runtime.RuntimeCustodyError, match='cannot prepare the stable relay destination'):
+            runtime.publish_relay(candidate)
+
+        assert folder.read_bytes() == b'not a folder\n'
+
 
 class SelectedRelayPublicationTests:
     """Setup publishes only the bytes its approved plan froze."""
@@ -399,6 +430,56 @@ class SeedLauncherTests:
 
         assert seed_entry.read_text(encoding='utf-8').startswith('LAUNCHER_PROTOCOL_VERSION = 1')
 
+    def test_authority_is_asked_for_only_after_the_trial_run(self, tmp_path, monkeypatch):
+        """Authority is required just before the copy, so a launcher that fails its trial run never asks."""
+        from daecore.operations import context
+        from daecore.operations.contract import Authority, Effect
+
+        asked = []
+        require = context.require_operation_authority
+
+        def recording(*args):
+            asked.append(args)
+            return require(*args)
+
+        monkeypatch.setattr(context, 'require_operation_authority', recording)
+        seed = tmp_path / 'seed'
+        target = tmp_path / 'runtime' / 'daecore-2'
+        _entry_module(_site(seed), 1)
+        target_entry = _entry_module(_site(target), 2)
+        target_entry.write_text(target_entry.read_text(encoding='utf-8') + 'import no_such_module\n', encoding='utf-8')
+        launcher = _console_wrapper(tmp_path / 'daecore.exe', seed)
+
+        with pytest.raises(runtime.RuntimeCustodyError, match='the old one stays'):
+            runtime.refresh_seed_launcher(target, launcher_executable=launcher)
+        assert asked == []
+
+        _entry_module(target_entry.parent, 2)
+        runtime.refresh_seed_launcher(target, launcher_executable=launcher)
+        assert asked == [(Authority.HOST_INTEGRATION, Effect.MUTATE)]
+
+    def test_a_refresh_whose_copy_reads_back_older_fails(self, tmp_path, monkeypatch):
+        """The copy is read back: when the runtime's module changes just before it is copied, the seed ends up
+        older than the runtime promised, and the refresh fails instead of reporting success."""
+        from daecore.operations import context
+
+        seed = tmp_path / 'seed'
+        target = tmp_path / 'runtime' / 'daecore-2'
+        _entry_module(_site(seed), 1)
+        target_site = _site(target)
+        _entry_module(target_site, 2)
+        launcher = _console_wrapper(tmp_path / 'daecore.exe', seed)
+        require = context.require_operation_authority
+
+        def module_changes_before_the_copy(*args):
+            _entry_module(target_site, 1)
+            return require(*args)
+
+        monkeypatch.setattr(context, 'require_operation_authority', module_changes_before_the_copy)
+
+        with pytest.raises(runtime.RuntimeCustodyError, match='launcher verification failed'):
+            runtime.refresh_seed_launcher(target, launcher_executable=launcher)
+
     def test_publish_refreshes_the_target_protocol_even_when_the_seed_is_current(
         self, tmp_path, monkeypatch,
     ):
@@ -575,6 +656,41 @@ class SeedLauncherTests:
 
         assert status.current is False
         assert 'older than 2' in status.detail
+
+    def test_a_launcher_at_the_expected_protocol_is_current(self, tmp_path):
+        seed = tmp_path / 'seed'
+        _entry_module(_site(seed), 2)
+        launcher = _console_wrapper(tmp_path / 'daecore.exe', seed)
+
+        status = runtime.inspect_seed_launcher(launcher_executable=launcher, expected_protocol=2)
+
+        assert status.current is True
+        assert status.detail == 'launcher protocol 2 is current'
+
+    def test_a_seed_without_its_entry_module_is_reported_missing(self, tmp_path):
+        seed = tmp_path / 'seed'
+        _site(seed)
+        launcher = _console_wrapper(tmp_path / 'daecore.exe', seed)
+
+        status = runtime.inspect_seed_launcher(launcher_executable=launcher, expected_protocol=2)
+
+        assert status.seed_venv == seed and status.entry_path is None
+        assert status.current is False
+        assert 'entry module is missing' in status.detail
+
+    @pytest.mark.parametrize(('body', 'protocol'), [
+        ('ANOTHER_SETTING = 9\nLAUNCHER_PROTOCOL_VERSION = 2\n', 2),
+        ('LAUNCHER_PROTOCOL_VERSION = ALIAS = 9\n', None),
+    ], ids=['another-constant-first', 'chained-assignment'])
+    def test_the_protocol_is_read_only_from_its_own_plain_assignment(self, tmp_path, body, protocol):
+        """Only a plain ``LAUNCHER_PROTOCOL_VERSION = N``, the form the runtime writes, states the protocol."""
+        seed = tmp_path / 'seed'
+        (_site(seed) / '_daecore_entry.py').write_text(body + 'def main():\n    pass\n', encoding='utf-8')
+        launcher = _console_wrapper(tmp_path / 'daecore.exe', seed)
+
+        status = runtime.inspect_seed_launcher(launcher_executable=launcher, expected_protocol=2)
+
+        assert status.protocol_version == protocol
 
     @pytest.mark.parametrize('separator', [b'', b'\nintervening-content\n'])
     def test_distlib_parser_requires_only_line_endings_before_the_zip(self, tmp_path, separator):
