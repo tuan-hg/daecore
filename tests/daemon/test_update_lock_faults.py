@@ -9,6 +9,7 @@ import pytest
 from daecore._exclusive_lock import ExecutionQueueLockError, OperationAdmissionLockError
 from daecore.daemon import fence as fence_module
 from daecore.daemon.maintenance.status import read_maintenance_status
+from daecore.daemon.update import convergence as update_convergence
 from daecore.daemon.update import journal as update_journal
 from daecore.daemon.update import transaction
 from tests.daemon.test_update_transaction import installation as _installation_fixture
@@ -48,7 +49,7 @@ def test_a_lock_fault_during_the_update_shows_its_repair_and_writes_no_crash_log
     def fail(*_args, **_kwargs):
         raise RuntimeError('model preparation failed') from fault
 
-    monkeypatch.setattr(transaction, '_converge', fail)
+    monkeypatch.setattr(update_convergence, 'converge', fail)
     transaction._execute(installation.payload, installation.directory)
     lines = [line.strip() for line in capsys.readouterr().out.splitlines()]
     assert any(line.endswith(fault.problem) for line in lines)

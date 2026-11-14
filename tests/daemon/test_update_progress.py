@@ -20,9 +20,9 @@ def test_consoleless_nul_dispatch_cannot_allocate_a_console(tmp_path, monkeypatc
 
     from daecore import term
     from daecore.daemon import runtime_switch
+    from daecore.daemon.update import dispatch as update_dispatch
     from daecore.daemon.update import journal as update_journal
     from daecore.daemon.update import ownership as update_ownership
-    from daecore.daemon.update import transaction as tx
     from daecore.operations import runtime
 
     request = {'id': 'test', 'candidate': str(tmp_path), 'home': str(tmp_path)}
@@ -39,7 +39,7 @@ def test_consoleless_nul_dispatch_cannot_allocate_a_console(tmp_path, monkeypatc
         child.setattr(sys, 'stdout', output)
         child.setattr(sys, 'stderr', output)
         child.setattr(sys, 'stdin', None)
-        outcome = tx.dispatch(update_lock=SimpleNamespace(is_held=True, path=tmp_path / 'update.lock'))
+        outcome = update_dispatch.dispatch(update_lock=SimpleNamespace(is_held=True, path=tmp_path / 'update.lock'))
         assert outcome.status == 'restoration-failed'
         assert run.call_args.kwargs['creationflags'] == subprocess.CREATE_NO_WINDOW
         assert run.call_args.kwargs['stdin'] == subprocess.DEVNULL
@@ -74,6 +74,7 @@ from unittest.mock import patch
 from daecore.daemon.update import journal as update_journal
 from daecore.daemon.update import protocol as update_protocol
 from daecore.daemon.update import transaction as tx
+from daecore.daemon.update import dispatch as update_dispatch
 directory = Path(sys.argv[1])
 request = {'id': 'test', 'candidate': str(directory), 'home': str(directory)}
 run = subprocess.run
@@ -85,7 +86,7 @@ with patch.object(update_journal, 'read_request', return_value=(request, directo
      patch('daecore.daemon.runtime_switch.candidate_exe', return_value=sys.executable), \
      patch('daecore.operations.runtime.yield_operation_admission', contextlib.nullcontext), \
      patch.object(subprocess, 'run', worker):
-    result = tx.dispatch(update_lock=SimpleNamespace(is_held=True, path=directory/'update.lock'))
+    result = update_dispatch.dispatch(update_lock=SimpleNamespace(is_held=True, path=directory/'update.lock'))
     assert result.status == 'committed', result
 print('parent-receipt-verified', flush=True)
 '''
@@ -158,9 +159,9 @@ def test_successful_exit_without_receipt_cannot_become_success(tmp_path, monkeyp
 
     from daecore import term
     from daecore.daemon import runtime_switch
+    from daecore.daemon.update import dispatch as update_dispatch
     from daecore.daemon.update import journal as update_journal
     from daecore.daemon.update import ownership as update_ownership
-    from daecore.daemon.update import transaction as tx
     from daecore.operations import runtime
 
     request = {'id': 'test', 'candidate': str(tmp_path), 'home': str(tmp_path)}
@@ -181,7 +182,7 @@ def test_successful_exit_without_receipt_cannot_become_success(tmp_path, monkeyp
     with TemporaryFile() as output, monkeypatch.context() as child:
         child.setattr(sys, 'stdout', output)
         child.setattr(sys, 'stderr', output)
-        outcome = tx.dispatch(update_lock=SimpleNamespace(is_held=True, path=tmp_path/'update.lock'))
+        outcome = update_dispatch.dispatch(update_lock=SimpleNamespace(is_held=True, path=tmp_path/'update.lock'))
         assert outcome.status == 'restoration-failed'
         if os.name == 'nt' and not has_console:
             assert calls[0]['creationflags'] == subprocess.CREATE_NO_WINDOW

@@ -136,15 +136,15 @@ class TestCandidateStaging:
 
     @pytest.mark.parametrize('reused', [False, True])
     def test_staging_leaves_live_state_to_one_candidate_dispatch(self, monkeypatch, reused):
+        from daecore.daemon.update import dispatch as update_dispatch
         from daecore.daemon.update import journal as update_journal
-        from daecore.daemon.update import transaction as update_transaction
 
         old = _make_runtime_dir('daecore-1.0.0')
         _write_pointer_for_test(old)
         _write_cpu_record(old)
         previous = execution_profile.load_state_strict()
         calls = []
-        monkeypatch.setattr(update_transaction, 'verify_protocol', lambda candidate: calls.append('protocol'))
+        monkeypatch.setattr(update_dispatch, 'verify_protocol', lambda candidate: calls.append('protocol'))
         def prepare(request, candidate, **kwargs):
             assert runtime.current_target() == old
             assert execution_profile.load_state_strict() == previous
@@ -156,7 +156,7 @@ class TestCandidateStaging:
             calls.append('dispatch')
             return runtime_switch.ActivationOutcome('committed', 'candidate proof', target_dir=_runtime_root() / 'daecore-9.9.9')
         monkeypatch.setattr(update_journal, 'prepare_request', prepare)
-        monkeypatch.setattr(update_transaction, 'dispatch', dispatch)
+        monkeypatch.setattr(update_dispatch, 'dispatch', dispatch)
         if reused:
             _make_runtime_dir('daecore-9.9.9')
         outcome = _run(_request(), _Seams())
@@ -167,8 +167,8 @@ class TestCandidateStaging:
 
     @pytest.mark.parametrize('defect', ['version', 'provenance', 'protocol'])
     def test_invalid_candidate_cannot_publish_a_request(self, monkeypatch, defect):
+        from daecore.daemon.update import dispatch as update_dispatch
         from daecore.daemon.update import journal as update_journal
-        from daecore.daemon.update import transaction as update_transaction
 
         old = _make_runtime_dir('daecore-1.0.0')
         _write_pointer_for_test(old)
@@ -182,7 +182,7 @@ class TestCandidateStaging:
         def protocol(candidate):
             if defect == 'protocol':
                 raise RuntimeError('candidate protocol is unsupported')
-        monkeypatch.setattr(update_transaction, 'verify_protocol', protocol)
+        monkeypatch.setattr(update_dispatch, 'verify_protocol', protocol)
         monkeypatch.setattr(update_journal, 'prepare_request', lambda *a, **kw: pytest.fail('invalid candidate was authorized'))
         result = activation.run_update_transition(request, seams=seam)
         assert result.status == 'failed'
@@ -234,8 +234,8 @@ def _write_pointer_for_test(target: Path) -> None:
 @pytest.mark.parametrize('kind', ['text', 'symlink'])
 @pytest.mark.parametrize('state', ['current', 'missing', 'self', 'foreign'])
 def test_runtime_pointer_classification_preserves_valid_links(kind, state, tmp_path, monkeypatch):
+    from daecore.daemon.update import dispatch as update_dispatch
     from daecore.daemon.update import journal as update_journal
-    from daecore.daemon.update import transaction as update_transaction
 
     root = _runtime_root()
     pointer = root / 'current'
@@ -252,9 +252,9 @@ def test_runtime_pointer_classification_preserves_valid_links(kind, state, tmp_p
             if os.name == 'nt' and getattr(exc, 'winerror', None) == 1314:
                 pytest.skip('this Windows account lacks symbolic-link permission; macOS runs this case')
             raise
-    monkeypatch.setattr(update_transaction, 'verify_protocol', lambda candidate: None)
+    monkeypatch.setattr(update_dispatch, 'verify_protocol', lambda candidate: None)
     monkeypatch.setattr(update_journal, 'prepare_request', lambda *a, **k: 'a' * 32)
-    monkeypatch.setattr(update_transaction, 'dispatch', lambda **k:
+    monkeypatch.setattr(update_dispatch, 'dispatch', lambda **k:
                         runtime_switch.ActivationOutcome('committed', 'candidate proof', target_dir=root / 'daecore-9.9.9'))
     seams = _Seams()
     result = _run(_request(), seams)
@@ -268,17 +268,17 @@ def test_runtime_pointer_classification_preserves_valid_links(kind, state, tmp_p
 
 @pytest.mark.skipif(os.name != 'nt', reason='extended-length spellings exist only on Windows')
 def test_an_extended_length_spelling_of_the_current_runtime_is_not_foreign(monkeypatch):
+    from daecore.daemon.update import dispatch as update_dispatch
     from daecore.daemon.update import journal as update_journal
-    from daecore.daemon.update import transaction as update_transaction
 
     root = _runtime_root()
     target = root / 'daecore-1.0.0'
     target.mkdir()
     # A Windows symbolic link reads back in this spelling.
     (root / 'current').write_text('\\\\?\\' + str(target.resolve()), encoding='utf-8')
-    monkeypatch.setattr(update_transaction, 'verify_protocol', lambda candidate: None)
+    monkeypatch.setattr(update_dispatch, 'verify_protocol', lambda candidate: None)
     monkeypatch.setattr(update_journal, 'prepare_request', lambda *a, **k: 'a' * 32)
-    monkeypatch.setattr(update_transaction, 'dispatch', lambda **k:
+    monkeypatch.setattr(update_dispatch, 'dispatch', lambda **k:
                         runtime_switch.ActivationOutcome('committed', 'candidate proof', target_dir=root / 'daecore-9.9.9'))
     seams = _Seams()
     assert _run(_request(), seams).status == 'committed'

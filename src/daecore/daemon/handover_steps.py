@@ -42,10 +42,10 @@ def activate(source_path: str | None = None, source_hash: str | None = None) -> 
 def finish_update() -> None:
     """Finish the interrupted update, or say why it still needs attention."""
     from daecore import term
+    from daecore.daemon.update import dispatch as update_dispatch
     from daecore.daemon.update import journal as update_journal
-    from daecore.daemon.update import transaction as update_transaction
 
-    outcome = update_transaction.recover_pending()
+    outcome = update_dispatch.recover_pending()
     if outcome is None:
         return
     if outcome.status not in update_journal.RESOLVED_RECOVERY:

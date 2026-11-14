@@ -11,6 +11,7 @@ import pytest
 
 from daecore import paths
 from daecore.daemon.update import journal as update_journal
+from daecore.daemon.update import protocol as update_protocol
 from daecore.daemon.update import transaction as update_transaction
 from daecore.daemon.update.ownership import update_lock_path
 from daecore.held_lock import acquire_held_lock
@@ -35,7 +36,7 @@ def test_update_child_accepts_live_parent_before_checking_request(tmp_path, defe
     home = paths.home()
     home.mkdir(parents=True, exist_ok=True)
     update_journal.active_path().write_text(json.dumps({
-        'schema': update_transaction.PROTOCOL_VERSION,
+        'schema': update_protocol.PROTOCOL_VERSION,
         'id': 'f' * 32, 'request_sha256': '0' * 64,
     }), encoding='utf-8')
     arguments = [

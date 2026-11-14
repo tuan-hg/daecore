@@ -9,8 +9,8 @@ import pytest
 
 from daecore import __version__, entry
 from daecore.daemon import candidate_checks, handover_steps, release_notices, runtime
+from daecore.daemon.update import dispatch as update_dispatch
 from daecore.daemon.update import state as update_state
-from daecore.daemon.update import transaction as update_transaction
 from daecore.paths import home
 from daecore.setup import uninstall_execution
 from tests._helpers.runtime_targets import make_runtime_target
@@ -73,7 +73,7 @@ def test_a_purge_warns_about_a_private_python_it_could_not_finish_removing(monke
 
 
 def test_finishing_an_update_with_nothing_interrupted_is_quiet(monkeypatch, capsys):
-    monkeypatch.setattr(update_transaction, 'recover_pending', lambda: None)
+    monkeypatch.setattr(update_dispatch, 'recover_pending', lambda: None)
     assert entry.main(['finish-update']) == 0
     assert capsys.readouterr().out == ''
 
@@ -81,7 +81,7 @@ def test_finishing_an_update_with_nothing_interrupted_is_quiet(monkeypatch, caps
 @pytest.mark.parametrize(('status', 'code'), [('committed', 0), ('failed-restored', 0), ('restoration-failed', 1)])
 def test_finishing_an_update_reports_how_it_ended(monkeypatch, capsys, status, code):
     outcome = SimpleNamespace(status=status, detail='the recorded outcome')
-    monkeypatch.setattr(update_transaction, 'recover_pending', lambda: outcome)
+    monkeypatch.setattr(update_dispatch, 'recover_pending', lambda: outcome)
     assert entry.main(['finish-update']) == code
     captured = capsys.readouterr()
     assert 'the recorded outcome' in (captured.err if code else captured.out)

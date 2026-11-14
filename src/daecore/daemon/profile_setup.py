@@ -11,9 +11,9 @@ from pathlib import Path
 from daecore import term
 from daecore.daemon import activation, runtime, runtime_change, runtime_install
 from daecore.daemon.runtime.packages import capture_packages
+from daecore.daemon.update import dispatch as update_dispatch
 from daecore.daemon.update import ownership as update_ownership
 from daecore.daemon.update import state as update_state
-from daecore.daemon.update import transaction as update_transaction
 
 
 def configure_accelerator(mode: str, *, expected_profile: str | None = None,
@@ -51,7 +51,7 @@ def _configure(mode, lock, flow, *, expected_profile=None, requested_source='exp
     from daecore.package_install import install_runtime, runtime_executable
     from daecore.paths import home
 
-    blocked = update_transaction.unresolved_recovery(lock)
+    blocked = update_dispatch.unresolved_recovery(lock)
     if blocked is not None:
         raise RuntimeError(f'earlier runtime change still requires recovery: {blocked}')
     resolution = profile.resolve_requested(mode)

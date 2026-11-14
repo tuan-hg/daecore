@@ -139,9 +139,9 @@ def test_update_yields_shared_admission_to_its_candidate_owner(
 ):
     from types import SimpleNamespace
 
+    from daecore.daemon.update import dispatch as update_dispatch
     from daecore.daemon.update import journal as update_journal
     from daecore.daemon.update import protocol as update_protocol
-    from daecore.daemon.update import transaction
 
     payload = {
         'id': 'a' * 32, 'candidate': str(tmp_path / 'candidate'),
@@ -157,19 +157,19 @@ def test_update_yields_shared_admission_to_its_candidate_owner(
         assert lease is not None, 'candidate waited on its own parent'
         entered.append(True)
         lease.release()
-        assert kwargs['stdout'] is transaction.sys.stdout
-        assert kwargs['stderr'] is transaction.sys.stderr
+        assert kwargs['stdout'] is sys.stdout
+        assert kwargs['stderr'] is sys.stderr
         update_protocol.write_record(tmp_path / 'result.json', {
             'id': payload['id'], 'request_sha256': update_protocol.digest(payload),
             'status': 'committed', 'detail': 'verified', 'daemon_restarted': False,
         })
         return SimpleNamespace(returncode=0, stdout='', stderr='')
-    monkeypatch.setattr(transaction.runtime_use.subprocess, 'run', child)
+    monkeypatch.setattr(update_dispatch.runtime_use.subprocess, 'run', child)
     lock = update_ownership.acquire_update_lock(update_ownership.update_lock_path())
     assert lock is not None
     try:
         with operation_scope('daecore.cli.update', initiator=Initiator.CLI):
-            assert transaction.dispatch(update_lock=lock, restart_service=restart_service).status == 'committed'
+            assert update_dispatch.dispatch(update_lock=lock, restart_service=restart_service).status == 'committed'
     finally:
         lock.release()
     assert entered == [True]
@@ -180,9 +180,9 @@ def test_serve_dispatches_update_recovery_without_a_parent_admission_lease(
 ):
     from types import SimpleNamespace
 
+    from daecore.daemon.update import dispatch as update_dispatch
     from daecore.daemon.update import journal as update_journal
     from daecore.daemon.update import protocol as update_protocol
-    from daecore.daemon.update import transaction
     from daecore.operations.contract import Authority, Effect
     from daecore.operations.errors import OperationAuthorityError
 
@@ -215,12 +215,12 @@ def test_serve_dispatches_update_recovery_without_a_parent_admission_lease(
         })
         return SimpleNamespace(returncode=0)
 
-    monkeypatch.setattr(transaction.runtime_use.subprocess, 'run', child)
+    monkeypatch.setattr(update_dispatch.runtime_use.subprocess, 'run', child)
     lock = update_ownership.acquire_update_lock(update_ownership.update_lock_path())
     assert lock is not None
     try:
         with operation_scope('daecore.cli.serve', initiator=Initiator.CLI) as parent:
-            outcome = transaction.dispatch(update_lock=lock, restart_service=False)
+            outcome = update_dispatch.dispatch(update_lock=lock, restart_service=False)
             assert outcome.status == 'committed'
             assert parent.active
             assert not parent.has_admission_lease

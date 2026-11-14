@@ -26,6 +26,8 @@ from pathlib import Path
 from daecore.daemon import identity, runtime
 from daecore.daemon.update import journal as update_journal
 from daecore.daemon.update import transaction as tx
+from daecore.daemon.update import convergence as update_convergence
+from daecore.daemon.update import dispatch as update_dispatch
 from daecore.inference import accelerator
 from daecore.security import key_material
 identity.installed_payload_sha256 = lambda _: 'a' * 64
@@ -42,7 +44,7 @@ original_read = update_journal.read_request
 update_journal.read_request = lambda journal_id=None, **kw: original_read(journal_id, executing=False)
 request, directory = update_journal.read_request()
 if sys.argv[1] == 'fail':
-    tx._converge_data = lambda *a: (_ for _ in ()).throw(RuntimeError('candidate migration failed'))
+    update_convergence._converge_data = lambda *a: (_ for _ in ()).throw(RuntimeError('candidate migration failed'))
 if sys.argv[1] == 'stuck-after-reopening':
     from daecore.daemon.update import completion as update_completion
     import os
@@ -70,7 +72,7 @@ if sys.argv[1] == 'recovery-lock-briefly':
     raise SystemExit(0)
 if sys.argv[1] == 'hold-in-fence':
     import time
-    tx._converge_data = lambda *a: time.sleep(120)
+    update_convergence._converge_data = lambda *a: time.sleep(120)
 if sys.argv[1] == 'accepted-write':
     from tests._helpers.memory_state import seed_installed_memory
     record_id = seed_installed_memory('Record after reopening chose Postgres for the ledger.')
@@ -377,7 +379,7 @@ def test_a_recovery_holds_the_update_lock_as_every_candidate_expects(installatio
     """A candidate of any release accepts its parent only through an ordinary update lock record."""
     import os
 
-    from daecore.daemon.update import transaction as update_transaction
+    from daecore.daemon.update import dispatch as update_dispatch
     from daecore.daemon.update.ownership import recovery_holds_update_lock, update_owner_is_live
     from daecore.lifecycle_gate import process_start_identity
 
@@ -387,8 +389,8 @@ def test_a_recovery_holds_the_update_lock_as_every_candidate_expects(installatio
         seen.append((update_owner_is_live(os.getpid(), process_start_identity(os.getpid())),
                      recovery_holds_update_lock()))
 
-    monkeypatch.setattr(update_transaction, "dispatch", dispatch)
-    update_transaction.recover_pending()
+    monkeypatch.setattr(update_dispatch, "dispatch", dispatch)
+    update_dispatch.recover_pending()
 
     assert seen == [(True, True)]
     assert not recovery_holds_update_lock()

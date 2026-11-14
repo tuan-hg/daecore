@@ -201,9 +201,9 @@ def cmd_update(args) -> int:
         if sys.stdout.isatty():
             checking = preflight.enter_context(term.ChildFlow(stream=sys.stdout))
             checking.stage('preflight', 'Checking the installed version and update requirements')
-        from daecore.daemon.update import transaction as update_transaction
+        from daecore.daemon.update import dispatch as update_dispatch
 
-        blocked = update_transaction.unresolved_recovery(update_lock)
+        blocked = update_dispatch.unresolved_recovery(update_lock)
         if blocked is not None:
             term.step('fail', 'Update recovery', detail=blocked, stream=sys.stderr)
             return exit_codes.FAILED

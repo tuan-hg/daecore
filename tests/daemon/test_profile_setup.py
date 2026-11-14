@@ -9,8 +9,8 @@ import pytest
 
 from daecore.daemon import profile_setup as setup
 from daecore.daemon import release_notices, runtime_change, runtime_retirement
+from daecore.daemon.update import dispatch as update_dispatch
 from daecore.daemon.update import state as update_state
-from daecore.daemon.update import transaction as update_transaction
 from daecore.inference import profile
 from daecore.operations.registry import descriptor_for, operation_type_for_cli
 from daecore.setup.cli import parse_args
@@ -75,7 +75,7 @@ def environment(tmp_path, monkeypatch):
     monkeypatch.setattr(setup.runtime, 'current_target', lambda: current[0])
     monkeypatch.setattr(setup.update_state, 'read_update_state', lambda: receipt[0])
     monkeypatch.setattr(setup.update_state, 'read_pending_update_state', lambda: None)
-    monkeypatch.setattr(update_transaction, 'recover_pending', lambda **kw: None)
+    monkeypatch.setattr(update_dispatch, 'recover_pending', lambda **kw: None)
     monkeypatch.setattr(runtime_retirement, 'durable_pending_target', lambda: None)
     monkeypatch.setattr(profile, 'load_state_strict', lambda: None)
     monkeypatch.setattr(profile, 'resolve_requested', lambda mode: SimpleNamespace(profile=profile.FLOOR_PROFILE))
@@ -120,7 +120,7 @@ def test_same_release_uses_transaction_and_reports_recovery(environment, monkeyp
 
 
 def test_pending_recovery_failure_prevents_a_fresh_candidate(environment, monkeypatch, capsys):
-    monkeypatch.setattr(update_transaction, 'recover_pending',
+    monkeypatch.setattr(update_dispatch, 'recover_pending',
                         lambda **kw: SimpleNamespace(status='restoration-failed', detail='still fenced'))
     monkeypatch.setattr(setup, 'capture_packages', lambda *a: pytest.fail('must finish recovery first'))
     assert setup.configure_accelerator('cpu') == 1

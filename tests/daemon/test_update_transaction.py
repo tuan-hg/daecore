@@ -15,9 +15,13 @@ from daecore import reconcile
 from daecore.daemon import runtime
 from daecore.daemon.maintenance.status import read_maintenance_status
 from daecore.daemon.update import artifacts as update_artifacts
+from daecore.daemon.update import convergence as update_convergence
+from daecore.daemon.update import dispatch as update_dispatch
 from daecore.daemon.update import journal as update_journal
 from daecore.daemon.update import model_evidence, transaction
+from daecore.daemon.update import preimage as update_preimage
 from daecore.daemon.update import protocol as update_protocol
+from daecore.daemon.update import rollback as update_rollback
 from daecore.daemon.update import state as update_state
 from daecore.inference import profile
 from daecore.inference.accelerator import runtime_install_plan
@@ -49,7 +53,7 @@ def test_worker_keeps_the_forwarded_terminal_encoding(installation, monkeypatch,
     output = io.TextIOWrapper(io.BytesIO(), encoding=encoding)
     monkeypatch.setattr(sys, 'stdout', output)
     with acquire_held_lock(update_lock_path(installation.home)) as lock:
-        result = transaction.dispatch(update_lock=lock, journal_id=installation.payload['id'])
+        result = update_dispatch.dispatch(update_lock=lock, journal_id=installation.payload['id'])
     assert result.status == 'restoration-failed'
     assert samples == [('verified · café' + os.linesep).encode(encoding)]
 
@@ -401,7 +405,7 @@ def test_completed_results_keep_the_last_five_and_exclude_active_readers(install
     # Deliberately move the clock backwards. Each completed publication still
     # receives a later order than the verified receipts already on disk.
     monkeypatch.setattr(time, 'time_ns', lambda: 1)
-    scandir = transaction.os.scandir
+    scandir = os.scandir
 
     def no_rescan(path):
         if _scans(path, item.directory.parent):
@@ -409,7 +413,7 @@ def test_completed_results_keep_the_last_five_and_exclude_active_readers(install
         return scandir(path)
 
     with monkeypatch.context() as steady:
-        steady.setattr(transaction.os, 'scandir', no_rescan)
+        steady.setattr(os, 'scandir', no_rescan)
         for index in range(6):
             journal_id = update_journal.prepare_request(request, item.candidate)
             payload, directory = update_journal.read_request(journal_id)
@@ -419,7 +423,7 @@ def test_completed_results_keep_the_last_five_and_exclude_active_readers(install
                     def refuse(*_args, **_kwargs):
                         raise RuntimeError('migration refused before reopening')
 
-                    attempt.setattr(transaction, '_converge_data', refuse)
+                    attempt.setattr(update_convergence, '_converge_data', refuse)
                 transaction._execute(payload, directory)
             result = json.loads((directory / 'result.json').read_bytes())
             assert result['status'] == ('failed-restored' if rollback else 'committed')
@@ -461,7 +465,7 @@ def test_actual_allocation_contention_cannot_revoke_update_completion(installati
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 
     item = installation
-    verify = transaction._verify_candidate
+    verify = update_convergence.verify_candidate
     started = []
 
     with contextlib.ExitStack() as held, monkeypatch.context() as fault:
@@ -472,7 +476,7 @@ def test_actual_allocation_contention_cannot_revoke_update_completion(installati
                 started.append(time.monotonic())
             return result
 
-        fault.setattr(transaction, '_verify_candidate', contended)
+        fault.setattr(update_convergence, 'verify_candidate', contended)
         transaction._execute(item.payload, item.directory)
         elapsed = time.monotonic() - started[0]
     result = json.loads((item.directory / 'result.json').read_bytes())
@@ -493,7 +497,7 @@ def test_failed_order_bootstrap_still_publishes_a_protected_success(installation
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 
     item = installation
-    scandir = transaction.os.scandir
+    scandir = os.scandir
 
     def unavailable(path):
         if _scans(path, item.directory.parent):
@@ -501,7 +505,7 @@ def test_failed_order_bootstrap_still_publishes_a_protected_success(installation
         return scandir(path)
 
     with monkeypatch.context() as fault:
-        fault.setattr(transaction.os, 'scandir', unavailable)
+        fault.setattr(os, 'scandir', unavailable)
         transaction._execute(item.payload, item.directory)
     result = json.loads((item.directory / 'result.json').read_bytes())
     assert result['status'] == 'committed'
@@ -586,13 +590,13 @@ def test_preimage_cleanup_failure_keeps_a_verified_outcome_and_retries(installat
     item = installation
     rename = Path.rename
     if rollback:
-        converge = transaction._converge
+        converge = update_convergence.converge
 
         def fail_after_changes(*args, **kwargs):
             converge(*args, **kwargs)
             raise RuntimeError('candidate validation failed')
 
-        monkeypatch.setattr(transaction, '_converge', fail_after_changes)
+        monkeypatch.setattr(update_convergence, 'converge', fail_after_changes)
 
     def busy(path, target):
         if path == item.directory / 'preimage':
@@ -755,7 +759,7 @@ def test_a_refused_folder_stops_the_update_with_its_path_and_fix(installation, m
     def refuse(*_args, **_kwargs):
         raise ControlCustodyError('control path has untrusted write access', managed, 'write')
 
-    monkeypatch.setattr(transaction, '_converge', refuse)
+    monkeypatch.setattr(update_convergence, 'converge', refuse)
     transaction._execute(installation.payload, installation.directory)
     lines = [line.strip() for line in capsys.readouterr().out.splitlines()]
     assert any(line.endswith("Another account can change files in Daecore's model folder") for line in lines)
@@ -768,7 +772,7 @@ def test_a_worker_failure_keeps_its_traceback_in_the_crash_log(installation, mon
     def fail(*_args, **_kwargs):
         raise RuntimeError('convergence broke')
 
-    monkeypatch.setattr(transaction, '_converge', fail)
+    monkeypatch.setattr(update_convergence, 'converge', fail)
     transaction._execute(installation.payload, installation.directory)
     log = (installation.home / 'cli-crash.log').read_text(encoding='utf-8')
     assert 'RuntimeError: convergence broke | command: update' in log
@@ -822,7 +826,7 @@ def test_a_normal_update_plans_its_data_once_and_reads_the_plan_back_once(instal
 def test_candidate_verification_rejects_a_later_configuration_save(installation, monkeypatch):
     item = installation
     active = item.home / 'daecore.toml'
-    verify = transaction._verify_candidate
+    verify = update_convergence.verify_candidate
     checked = []
 
     def inspect(config, journal, *, check_data=True, **kwargs):
@@ -839,7 +843,7 @@ def test_candidate_verification_rejects_a_later_configuration_save(installation,
                 active.write_bytes(original)
         return verify(config, journal, check_data=check_data, **kwargs)
 
-    monkeypatch.setattr(transaction, '_verify_candidate', inspect)
+    monkeypatch.setattr(update_convergence, 'verify_candidate', inspect)
     transaction._execute(item.payload, item.directory)
     assert checked == [True]
 
@@ -850,7 +854,7 @@ def test_current_package_data_convergence_probes_before_handoff(installation, mo
 
     item = installation
     order, requests = [], []
-    monkeypatch.setattr(transaction, 'verify_protocol', lambda candidate: order.append('protocol'))
+    monkeypatch.setattr(update_dispatch, 'verify_protocol', lambda candidate: order.append('protocol'))
 
     def prepare(request, candidate):
         order.append('request')
@@ -864,7 +868,7 @@ def test_current_package_data_convergence_probes_before_handoff(installation, mo
         return ActivationOutcome('committed', 'verified')
 
     monkeypatch.setattr(update_journal, 'prepare_request', prepare)
-    monkeypatch.setattr(transaction, 'dispatch', dispatch)
+    monkeypatch.setattr(update_dispatch, 'dispatch', dispatch)
     result = update_reconcile.converge_data_migrations(
         candidate_exe(item.old),
         [update_reconcile.ReconcileAction('schema', ('refresh', '--all'))],
@@ -881,7 +885,7 @@ def test_clean_failure_restores_predecessor_and_never_reports_success(installati
     def fail(*args):
         raise RuntimeError("injected projection failure")
 
-    monkeypatch.setattr(transaction, "_converge_data", fail)
+    monkeypatch.setattr(update_convergence, "_converge_data", fail)
     transaction._execute(item.payload, item.directory)
     state = update_journal.read_state(item.directory)
     assert state["rolled_back"] and state["decided"]
@@ -1149,12 +1153,12 @@ def _die_while_entering(item):
     from daecore.operations.registry import policy_binding_for
     from tests.daemon._recovery_support import maintenance_lease
 
-    lease = maintenance_lease(transaction.OPERATION)
+    lease = maintenance_lease(update_protocol.OPERATION)
     intent = begin_maintenance_intent(lease=lease)
     begin_maintenance_manifest(
         lease=lease, intent=intent,
-        operation_journal_kind=transaction.JOURNAL_KIND, operation_journal_id=item.payload['id'],
-        daemon_was_running=True, operation_binding=policy_binding_for(transaction.OPERATION),
+        operation_journal_kind=update_protocol.JOURNAL_KIND, operation_journal_id=item.payload['id'],
+        daemon_was_running=True, operation_binding=policy_binding_for(update_protocol.OPERATION),
     )
     lease.release()
 
@@ -1218,7 +1222,7 @@ def test_a_refused_pause_after_a_died_entry_leaves_no_pending_update(installatio
     assert started == [True]
     result = json.loads((item.directory / 'result.json').read_text())
     assert result['status'] == 'failed' and result['daemon_restarted'] is False
-    assert update_journal.read_state(item.directory) == {'schema': transaction.PROTOCOL_VERSION, 'decision': 'forward'}
+    assert update_journal.read_state(item.directory) == {'schema': update_protocol.PROTOCOL_VERSION, 'decision': 'forward'}
     assert not read_maintenance_status().active
     assert not update_journal.active_path().exists()
 
@@ -1262,10 +1266,10 @@ def test_protocol_probe_executes_installed_bytes_even_from_a_shadow_checkout(tmp
         capture_output=True,
         text=True,
         timeout=30,
-        env=transaction._child_environment(),
+        env=update_dispatch._child_environment(),
     )
     assert exposed.returncode != 0 and "shadow checkout executed" in exposed.stderr
-    transaction.verify_protocol(candidate)
+    update_dispatch.verify_protocol(candidate)
 
 
 @pytest.mark.parametrize(
@@ -1285,7 +1289,7 @@ def test_daemon_completion_honors_intent_without_reversing_decided_data(
 
     item = installation
     item.payload["restart_daemon"] = restart
-    capture = transaction._capture_preimage
+    capture = update_preimage.capture
 
     def previous_daemon(config, journal, fence, *, next_phase):
         capture(config, journal, fence, next_phase=next_phase)
@@ -1293,15 +1297,14 @@ def test_daemon_completion_honors_intent_without_reversing_decided_data(
         # checkpoint, mutation, decision and reopen sequence.
         journal.record(daemon_was_running=True)
 
-    monkeypatch.setattr(transaction, "_capture_preimage", previous_daemon)
+    monkeypatch.setattr(update_preimage, "capture", previous_daemon)
     monkeypatch.setattr(
         "daecore.daemon.spawn_guard.user_disabled_spawn_refusal",
         lambda: "disabled" if disabled else None,
     )
     if rollback:
         monkeypatch.setattr(
-            transaction,
-            "_converge_data",
+            update_convergence, "_converge_data",
             lambda *args: (_ for _ in ()).throw(RuntimeError("migration refused")),
         )
     starts = []
@@ -1366,10 +1369,10 @@ def test_completed_update_never_replays_a_checkpoint_after_new_writes(installati
     accepted_id = seed_installed_memory("Record accepted after reopening chose Postgres for the ledger.")
     before = read_installed_memory(accepted_id).to_dict()
     monkeypatch.setattr(
-        transaction, "_converge", lambda *args, **kwargs: pytest.fail("replayed committed update")
+        update_convergence, "converge", lambda *args, **kwargs: pytest.fail("replayed committed update")
     )
     monkeypatch.setattr(
-        transaction, "_rollback", lambda *args: pytest.fail("restored historical checkpoint")
+        update_rollback, "roll_back", lambda *args: pytest.fail("restored historical checkpoint")
     )
     # _execute consumes a validated request; restore only its dispatch marker.
     update_protocol.write_record(
@@ -1699,8 +1702,7 @@ def test_failed_first_adoption_restores_an_absent_profile(installation, monkeypa
         profile.remove_state()
     monkeypatch.setattr("daecore.inference.hardware.detect_runtime_mode", lambda python: "cpu")
     monkeypatch.setattr(
-        transaction,
-        "_converge_data",
+        update_convergence, "_converge_data",
         lambda *args: (_ for _ in ()).throw(RuntimeError("migration refused")),
     )
     transaction._execute(item.payload, item.directory)
@@ -1774,13 +1776,13 @@ def test_update_rebuilds_an_index_owing_new_stamps_without_losing_source_content
     served = pointer.read_pointer(config.index_path).generation
     assert plan_current(config)
     if fail_after_convergence:
-        original = transaction._converge_data
+        original = update_convergence._converge_data
 
         def fail(*args):
             original(*args)
             raise RuntimeError("failure after the index rebuild")
 
-        monkeypatch.setattr(transaction, "_converge_data", fail)
+        monkeypatch.setattr(update_convergence, "_converge_data", fail)
     transaction._execute(item.payload, item.directory)
     if fail_after_convergence:
         # The update's checkpoint restores the predecessor with its runtime:
@@ -1815,8 +1817,7 @@ def test_lost_profile_publication_cannot_pass_readback(installation, monkeypatch
     monkeypatch.setattr(profile, "restore_record", lost)
     if failed_write == "rollback":
         monkeypatch.setattr(
-            transaction,
-            "_converge_data",
+            update_convergence, "_converge_data",
             lambda *args: (_ for _ in ()).throw(RuntimeError("projection failed")),
         )
         with pytest.raises(RuntimeError, match="predecessor profile did not read back"):
@@ -1836,7 +1837,7 @@ def test_worker_failure_keeps_traceback_in_the_log_despite_retired_debug_env(ins
     def fail(*args):
         return {}['missing']
 
-    monkeypatch.setattr(transaction, '_converge_data', fail)
+    monkeypatch.setattr(update_convergence, '_converge_data', fail)
     if debug:
         monkeypatch.setenv('DAECORE_DEBUG', '1')
     else:

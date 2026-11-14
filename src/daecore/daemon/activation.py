@@ -299,10 +299,10 @@ def run_update_transition(
     update_lock=None,
 ) -> runtime_switch.ActivationOutcome:
     """Stage only, then let the exact candidate own fenced activation and data."""
+    from daecore.daemon.update import dispatch as update_dispatch
     from daecore.daemon.update import journal as update_journal
     from daecore.daemon.update import ownership as update_ownership
     from daecore.daemon.update import state as update_state
-    from daecore.daemon.update import transaction as update_transaction
     from daecore.daemon.version_policy import is_downgrade, same_public_version
 
     notify = _guarded_notify(notify or _noop_notify)
@@ -315,7 +315,7 @@ def run_update_transition(
         if not lock.is_held or not _paths_match(str(lock.path), update_ownership.update_lock_path()):
             return runtime_switch.ActivationOutcome('refused-state', 'the supplied update lock is not held')
         if file_probe.path_exists(update_journal.active_path()):
-            return update_transaction.recover_pending(update_lock=lock)
+            return update_dispatch.recover_pending(update_lock=lock)
         with _transition_authority():
             from daecore.inference.profile import load_state_strict
 
@@ -340,7 +340,7 @@ def run_update_transition(
                 provenance = update_state.update_state_from_payload(request.new_update_state)
                 if not _paths_match(provenance.runtime_target, candidate) or not same_public_version(provenance.installed_version, version):
                     raise RuntimeError('candidate provenance does not match its installed payload')
-                update_transaction.verify_protocol(candidate)
+                update_dispatch.verify_protocol(candidate)
 
             notify('stage', 'Installing the updated runtime', 'the current installation stays available')
             staged = resolved.install(
@@ -354,7 +354,7 @@ def run_update_transition(
                 wheels=request.wheels,
             )
         notify('stage', 'Starting the update', 'progress follows below')
-        outcome = update_transaction.dispatch(update_lock=lock, journal_id=journal_id)
+        outcome = update_dispatch.dispatch(update_lock=lock, journal_id=journal_id)
         return replace(outcome, reused_existing=staged.reused_existing)
     except Exception as exc:  # noqa: BLE001 - every failure becomes the update's reported outcome
         from daecore.term import reason

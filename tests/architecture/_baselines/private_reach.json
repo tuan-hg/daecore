@@ -61,14 +61,14 @@
  "daecore.daemon.spawn_guard": [
   "_wait_for_successor_bind"
  ],
+ "daecore.daemon.update.convergence": [
+  "_converge_data"
+ ],
+ "daecore.daemon.update.dispatch": [
+  "_child_environment"
+ ],
  "daecore.daemon.update.transaction": [
-  "_capture_preimage",
-  "_child_environment",
-  "_converge",
-  "_converge_data",
-  "_execute",
-  "_rollback",
-  "_verify_candidate"
+  "_execute"
  ],
  "daecore.daemon_process.serve": [
   "_check_singleton",

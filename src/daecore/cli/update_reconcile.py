@@ -135,9 +135,9 @@ def converge_data_migrations(
         return True, None
     from types import SimpleNamespace
 
+    from daecore.daemon.update import dispatch as update_dispatch
     from daecore.daemon.update import journal as update_journal
     from daecore.daemon.update import state as update_state
-    from daecore.daemon.update import transaction as update_transaction
     from daecore.inference import profile
 
     candidate = Path(new_exe).resolve().parent.parent
@@ -151,9 +151,9 @@ def converge_data_migrations(
         restart_daemon=True,
         new_update_state=update_state.update_state_payload(receipt),
     )
-    update_transaction.verify_protocol(candidate)
+    update_dispatch.verify_protocol(candidate)
     journal_id = update_journal.prepare_request(request, candidate)
-    outcome = update_transaction.dispatch(update_lock=update_lock, journal_id=journal_id)
+    outcome = update_dispatch.dispatch(update_lock=update_lock, journal_id=journal_id)
     return outcome.status == 'committed', None if outcome.status == 'committed' else outcome.detail
 
 

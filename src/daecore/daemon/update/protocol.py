@@ -10,6 +10,10 @@ from daecore import _atomic_file, paths
 from daecore.runtime_contracts import SUPPORTED_ACCELERATOR_MODES
 
 PROTOCOL_VERSION = 1
+
+#: The operation an update runs as and the kind of its maintenance journal; recovery finds an update by both.
+OPERATION = "daecore.internal.runtime.update"
+JOURNAL_KIND = "runtime-update-v1"
 REQUEST_KEYS = frozenset(
     {
         "schema",

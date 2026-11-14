@@ -110,7 +110,7 @@ def test_boot_update_recovery_defers_service_start_to_its_caller(monkeypatch):
         lambda: SimpleNamespace(operation_journal_kind='runtime-update-v1', operation_type='update'),
     )
     monkeypatch.setattr(
-        'daecore.daemon.update.transaction.recover_pending',
+        'daecore.daemon.update.dispatch.recover_pending',
         lambda *, restart_service: calls.append(restart_service)
         or SimpleNamespace(status='committed', detail='verified'),
     )
