@@ -1452,8 +1452,9 @@ def test_an_over_budget_response_preserves_note_disclosure_or_refuses(harness, p
 
     store = serving_context().memory_store()
     record = store.remember('the anchor retry budget is three').record
+    note = 'Checked on the cluster after the retry change went out. ' * 8
     noted = _checked(harness['annotate_memory'], harness['annotate_memory'](
-        model='claude-test', id=record.id, content='Checked on the cluster.',
+        model='claude-test', id=record.id, content=note,
         **tool_revision_arguments(record.id),
     ), tool='annotate_memory')
     assert noted['outcome'] == 'annotated'
@@ -1474,10 +1475,12 @@ def test_an_over_budget_response_preserves_note_disclosure_or_refuses(harness, p
         for field in OPTIONAL_METADATA:
             entry.pop(field, None)
     stripped['metadata_omitted'] = True
-    # An omission header can cost more than a short note; do not assume that
-    # removing a block predicts the final rendered metadata size. This soft
-    # target leaves no allowance for optional previews, while required facts stay.
-    monkeypatch.setattr('daecore.server.packet_contracts.RECALL_METADATA_TARGET_BYTES', 0)
+    # A note is evidence: it leaves only once the passages have no text left to give. This bound is
+    # past what dropping every passage would free, and the note is longer than its omission costs.
+    passages = sum(len(entry['content'].encode()) for entry in full['items'])
+    assert len(note) > passages + 400
+    monkeypatch.setattr('daecore.retrieval.context_composer.RESPONSE_BUDGET_BYTES',
+                        packets.recall_delivery_size(full) - passages - 1)
 
     result = harness['recall']('anchor', workspaces='all')
     trimmed = _checked(harness['recall'], result, tool='recall')

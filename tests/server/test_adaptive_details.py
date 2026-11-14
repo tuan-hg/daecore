@@ -149,3 +149,20 @@ def test_browse_completes_selected_short_bodies_without_duplicate_full_text(serv
     assert 'shortened' not in item and 'full_text' not in reply
     assert 'full_text' not in reply.get('more', [])
     assert 'details' not in item
+
+
+def test_a_refused_detail_ends_its_kind_only_where_order_is_asked():
+    from daecore.server.reply_contracts import DetailUnit, admit_details
+
+    def add(name):
+        return lambda body: body['shown'].append(name)
+
+    def fits(body):
+        return 'large' not in body['shown']
+
+    units = [DetailUnit(0, 'first', add('large')), DetailUnit(0, 'second', add('small')),
+             DetailUnit(1, 'first', add('other'))]
+    # By default an item whose detail does not fit is passed over; the items after it still gain theirs.
+    assert admit_details({'shown': []}, units, fits=fits)['shown'] == ['small', 'other']
+    # Asked to keep order, the first refusal ends that kind of detail, and other kinds still follow.
+    assert admit_details({'shown': []}, units, fits=fits, in_order=(0,))['shown'] == ['other']

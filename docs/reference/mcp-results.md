@@ -95,10 +95,15 @@ Every reply that shows a memory with notes carries `annotations` with their `tot
 and a memory without notes carries none; `annotations.hint` appears while some
 notes are not shown, and `inspect` lists every note. When a reply has space, it can
 add whole notes (recall, browse and `explore_link`), compact correction context,
-origin labels, selected browse text or nearby source context. Recall preserves its
-established allocation for evidence and note previews before admitting extras. Explicitly requested
+origin labels, selected browse text or nearby source context. Explicitly requested
 sections keep priority. Automatic additions do not change ranking, selected IDs,
 saved text or edit tokens.
+
+Recall treats the notes it shows as evidence, inside the same size limit as the
+passages. Each memory starts with a preview of up to two whole notes. When a reply
+is too large, notes on results 11 to 20 are left out first and passages are
+shortened next; a note on one of the first ten results is left out only when no
+passage text remains to shorten. A note is shown whole or not at all.
 
 `more` lists available sections that were omitted; it is not a set of object-key
 counts. Follow it where the tool takes optional parts: `include` on `inspect`,

@@ -95,40 +95,43 @@ def test_required_correction_facts_outlive_the_optional_target_but_not_the_deliv
     assert bundle == before
 
 
-def test_optional_presentation_overflow_preserves_every_selected_passage(monkeypatch):
+def test_notes_past_the_detail_target_cost_no_passage_and_no_note(monkeypatch):
     monkeypatch.setattr('daecore.server.packet_contracts.RECALL_METADATA_TARGET_BYTES', 5000)
-    # Owned memories have no file; the overflow is optional presentation: notes.
     items = [{'memory_id': mem_ref(str(i)), 'kind': 'owned_memory', 'text': f'exact evidence {i}',
               **note_facts([make_annotation('Additional context. ' * 10)])}
              for i in range(20)]
     packet = packaged(_bundle(items))
     assert [item['content'] for item in packet['items']] == [item['text'] for item in items]
     assert [item['rank'] for item in packet['items']] == list(range(1, 21))
-    assert all(item['annotations']['total'] == 1 for item in packet['items'])
-    assert 'notes' in omission_statement(packet)
+    notes = [note['content'] for item in packet['items'] for note in item['annotations']['items']]
+    assert notes == ['Additional context. ' * 10] * 20
+    assert omission_statement(packet) is None
+    # The target bounds what an item says besides its passage and the notes it shows.
     for item in packet['items']:
         item['content'] = ''
+    assert rendered_size(packet) > 5000
+    for item in packet['items']:
+        item['annotations'] = {'total': 1}
     assert rendered_size(packet) <= 5000
 
 
-def test_note_text_is_dropped_before_source_labels_without_changing_evidence():
+def test_more_notes_join_in_rounds_by_rank_until_the_reply_is_full():
+    # Quotes, backslashes and line breaks take the most bytes a note can inside the delivered reply.
     items = [{'memory_id': mem_ref(str(i)), 'text': f'Exact body {i}.',
               'source_path': f'source-{i}.md',
               **note_facts([{'content': '\\"\n' * 170, 'note_id': f'note_{i:08x}{n:08x}',
                              'at': f'2026-09-{n + 1:02d}T00:00:00Z'} for n in range(4)])}
-             for i in range(3)]
+             for i in range(10)]
     packet = packaged(_bundle(items))
     assert 'notes' in omission_statement(packet)
-    # Note text goes first, but the disclosure header never leaves.
+    # Each memory's preview is one whole note; the rest join a round at a time while the reply has
+    # room, and the disclosure header never leaves.
     assert all(item['annotations']['total'] == 4 for item in packet['items'])
     assert all(item['annotations']['hint'] == MORE_NOTES_HINT for item in packet['items'])
     shown = [len(item['annotations']['items']) for item in packet['items']]
-    assert 0 < sum(shown) < 12 and max(shown) - min(shown) <= 1
+    assert 10 < sum(shown) < 40 and max(shown) - min(shown) <= 1 and shown == sorted(shown, reverse=True)
     assert [item['source_path'] for item in packet['items']] == [item['source_path'] for item in items]
     assert [item['content'] for item in packet['items']] == [item['text'] for item in items]
-    for item in packet['items']:
-        item['content'] = ''
-    assert len(json.dumps(packet, ensure_ascii=False)) <= 8000
 
 
 @pytest.mark.parametrize('state', ['single', 'reason-erased', 'partial-merge', 'whole-merge'])

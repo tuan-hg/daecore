@@ -214,15 +214,18 @@ def seed_note_previews(packet: dict, view: ReplyView) -> None:
             item['annotations'] = shown['annotations']
 
 
-def trim_note_preview(packet: dict) -> bool:
-    """Retain baseline metadata-pressure behavior and every omission header."""
-    for item in reversed(packet['items']):
+def trim_note_preview(items: list[dict]) -> dict | None:
+    """Drop and return the last shown note of the lowest-ranked item in ``items`` that shows one.
+
+    A note is shown whole or not at all; its block's count and hint stay, so the reply still says notes exist.
+    """
+    for item in reversed(items):
         block = item.get('annotations')
-        if block and block['items']:
-            block['items'].pop()
+        if block and block.get('items'):
+            note = block['items'].pop()
             _note_header(block)
-            return True
-    return False
+            return note
+    return None
 
 
 def _note_header(block: dict) -> None:

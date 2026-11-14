@@ -119,11 +119,33 @@ def reply_body(packet: dict, view: ReplyView | None = None, *, fields: tuple[str
     body = final_disclosure(render(packet, view), packet)
     units = detail_units(packet, view, body) if automatic else []
     if units:
-        body = admit_details(body, units, fits=_DetailBudget(packet, view).fits)
+        # Recall ranks its results, so a note one result was refused is not followed by a lower result's.
+        body = admit_details(body, units, fits=_DetailBudget(packet, view).fits,
+                             in_order=_NOTE_UNITS if packet['tool'] == 'recall' else ())
     body = shortened_references(body, view.reference_aliases)
     if fields is not None:
         body = {key: body[key] for key in fields if key in body}
     return json.dumps(public_names(body, packet['tool']), ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+
+
+# The priority `detail_units` gives a note.
+_NOTE_UNITS = (0,)
+
+
+def recall_details(body: dict) -> dict:
+    """What recall's detail cap measures: each item without its passage text or the notes it shows.
+
+    Passage text and shown notes are evidence, which the whole reply budget bounds;
+    the cap bounds everything else an item says about itself, the count of its notes included.
+    """
+    def details(item):
+        shown = {**item, 'content': ''}
+        if item.get('annotations'):
+            shown['annotations'] = {key: value for key, value in item['annotations'].items() if key != 'items'}
+        return shown
+
+    return {**body, **{field: [details(item) for item in body[field]] for field in ('items', 'pending')
+                       if field in body}}
 
 
 class _DetailBudget:
@@ -150,10 +172,8 @@ class _DetailBudget:
         if size + 32 > self.budget:
             return False
         if self.packet['tool'] == 'recall':
-            for field in ('items', 'pending'):
-                if field in measured:
-                    measured[field] = [{**item, 'content': ''} for item in measured[field]]
-            return len(json.dumps(measured, ensure_ascii=False, separators=(',', ':')).encode('utf-8')) + 32 <= limits.RECALL_METADATA_TARGET_BYTES
+            details = json.dumps(recall_details(measured), ensure_ascii=False, separators=(',', ':'))
+            return len(details.encode('utf-8')) + 32 <= limits.RECALL_METADATA_TARGET_BYTES
         return True
 
 
@@ -197,6 +217,13 @@ def _delivery_content_size(text: str) -> int:
     # occupied by the empty inner string's escaped quotes and outer quotes.
     inner = json.dumps(text, ensure_ascii=False)
     return len(json.dumps(inner, ensure_ascii=False).encode('utf-8')) - 6
+
+
+def _delivery_note_size(note: dict) -> int:
+    """The most bytes a delivered reply can lose with ``note``: its entry and what frames it."""
+    entry = json.dumps(note, ensure_ascii=False, separators=(',', ':'))
+    # Its separating comma, or the escaped `,"items":[]` a memory's only shown note leaves with.
+    return len(json.dumps(entry, ensure_ascii=False).encode('utf-8')) - 2 + 13
 
 
 def _rendered_text_bytes(text: str) -> int:

@@ -5,8 +5,7 @@ generator enforce those declarations; rendering never reads storage to choose de
 """
 from __future__ import annotations
 
-import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import lru_cache
@@ -236,46 +235,55 @@ class DetailUnit:
     round: int = 0
 
 
-def admit_details(required: dict, units: Sequence[DetailUnit], *, fits: Callable[[dict], bool]) -> dict:
+def admit_details(required: dict, units: Sequence[DetailUnit], *, fits: Callable[[dict], bool],
+                  in_order: Collection[int] = ()) -> dict:
     """Try whole units in stable rounds without displacing any required evidence.
 
     Each item's units form a prefix within a priority: an oversized earlier
-    unit cannot make a later one look as though nothing preceded it.
+    unit cannot make a later one look as though nothing preceded it. A
+    priority named in ``in_order`` is admitted strictly in the order of its
+    units: the first that does not fit ends it, so no later item gains what
+    an earlier one was refused.
     """
     selected = required
     if not units or not fits(required):
         return selected
     for priority in sorted({unit.priority for unit in units}):
         blocked = set()
+        ended = False
         for turn in sorted({unit.round for unit in units if unit.priority == priority}):
             streams = {}
             for unit in units:
                 if unit.priority == priority and unit.round == turn and unit.item not in blocked:
                     streams.setdefault(unit.item, []).append(unit)
-            while streams:
+            while streams and not ended:
                 for identity in tuple(streams):
                     stream = streams[identity]
                     candidate = deepcopy(selected)
                     stream.pop(0).apply(candidate)
                     if fits(candidate):
                         selected = candidate
+                    elif priority in in_order:
+                        ended = True
+                        break
                     else:
                         blocked.add(identity)
                         stream.clear()
                     if not stream:
                         del streams[identity]
+            if ended:
+                break
     return selected
 
 
 def baseline_notes_fit(body: dict) -> bool:
-    """Preserve recall's established preview allocation before fitting evidence.
+    """Recall's note preview: at most two notes and 512 characters for each memory.
 
-    Additional notes use the same admission algorithm after that allocation:
-    these limits protect the old minimum, not a ceiling on a small reply.
+    The reply's evidence budget, not a limit of its own, bounds how many previews a reply keeps. More
+    notes join a reply with spare room through the same admission: this is a floor, not a ceiling.
     """
-    blocks = [item['annotations']['items'] for item in body.get('items', ()) if item.get('annotations')]
-    return (all(len(notes) <= 2 and sum(len(note['content']) for note in notes) <= 512 for notes in blocks)
-            and sum(len(json.dumps(notes, ensure_ascii=False)) for notes in blocks if notes) <= 2048)
+    blocks = [item['annotations'].get('items') or [] for item in body.get('items', ()) if item.get('annotations')]
+    return all(len(notes) <= 2 and sum(len(note['content']) for note in notes) <= 512 for notes in blocks)
 
 
 @lru_cache(maxsize=32)
