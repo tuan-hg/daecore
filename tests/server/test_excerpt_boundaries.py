@@ -73,10 +73,10 @@ def test_activity_packet_does_not_recut_a_word_at_its_character_limit():
     body = 'longwordxx ' * 100
     packet = activity_packet({'items': with_recording_dates([
         {'reference': mem_ref('activity'), 'activity_at': '2026-10-21T00:00:00Z',
-         'activity_kind': 'created', 'excerpt': body}])}, duration_ms=0)
+         'activity_kind': 'created', 'text': body}])}, duration_ms=0)
     item = packet['items'][0]
     assert len(item['content']) <= 800 and item['content'].endswith('longwordxx')
-    assert item['shortened'] is True
+    assert (item['shortened'], item['original_chars']) == (True, len(body))
 
 
 @pytest.mark.parametrize('body', ['x' * 2_000, '漢' * 2_000, 'a\u0301' * 2_000])

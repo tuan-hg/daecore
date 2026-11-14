@@ -1195,7 +1195,7 @@ def test_recent_context_packets_on_every_branch(harness, monkeypatch):
             'origin': 'authored', 'origin_subtype': None, 'workspace_id': None, 'source_path': None,
             'activity_at': '2026-09-09T00:00:00.000000Z', 'activity_kind': 'created',
             'recorded_at': '2026-09-09T00:00:00.000000Z', 'time_basis': 'recorded',
-            'excerpt': 'a recent decision', 'truncated': False}
+            'text': 'a recent decision'}
     outcomes = {'page': {'items': [item], 'degradations': []}}
 
     def fake_snapshot(**_kwargs):

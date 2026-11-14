@@ -14,7 +14,7 @@ from daecore.memory.citation_upkeep import CitationBacklog, CitationFacts, Citat
 from daecore.memory.name_state import FileNameMatch
 from daecore.memory.name_support import NamesDetails, NamesHealth
 from daecore.memory.read_facts import MemoryReadFacts
-from daecore.memory.records.annotations import NoteDisclosure
+from daecore.memory.records.annotations import NoteDisclosure, NotePreview
 from daecore.retrieval.presentation import (
     PresentedEvidence,
 )
@@ -684,9 +684,10 @@ class InspectionPacket(ToolPacket):
 
 
 class ActivityItem(MemoryReadFacts):
-    """One recent change. A memory change carries its words in ``content``, an
-    annotated memory its newest note, and a retirement its ``reason``; a
-    changed document carries its ``title`` and heading ``outline`` instead."""
+    """One recent change. A memory change carries the opening of its words in
+    ``content``, a note entry that note in ``note`` beside them, and a
+    retirement its ``reason`` instead; a changed document is its ``doc_`` id,
+    path and ``title``. A shortened ``content`` states its ``original_chars``."""
 
     id: str
     recorded_at: str | None
@@ -697,9 +698,9 @@ class ActivityItem(MemoryReadFacts):
     reason: NotRequired[str]
     content: NotRequired[str]
     shortened: NotRequired[bool]
+    original_chars: NotRequired[int]
+    note: NotRequired[NotePreview]
     title: NotRequired[str]
-    outline: NotRequired[list[str]]
-    outline_omitted: NotRequired[int]
     origin: NotRequired[str | None]
     origin_subtype: NotRequired[str | None]
     source_path: NotRequired[str | None]

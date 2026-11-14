@@ -39,8 +39,8 @@ def test_every_view_counts_a_memorys_notes_and_no_count_means_none(served):
             continue
         shown = [note['content'] for note in block.get('items', ())]
         if name == 'recent_context':
-            # Its content is the newest note; the count says two more exist.
-            assert item['content'] == notes[-1] and shown == [], item
+            # Its note field is the newest note; the count says two more exist.
+            assert item['note']['content'] == notes[-1] and shown == [], item
             assert block['hint'] == MORE_NOTES_HINT
         else:
             # Note text where the view reads, with the hint exactly while some are left out.

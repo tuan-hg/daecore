@@ -64,14 +64,14 @@ def _record(text, at, **kwargs):
     return make_record(text, created_at=at, updated_at=at, **kwargs)
 
 
-def test_a_changed_document_shows_its_title_and_bounded_outline_not_a_passage(recent, monkeypatch):
+def test_a_changed_document_is_its_id_path_and_title_not_a_passage(recent):
     import hashlib
 
+    from daecore.documents.identity import document_id
     from daecore.documents.outline import outline_document
     from daecore.storage.index.document_writers import IndexedDocument, write_document
 
     searcher, _, _, snapshot = recent
-    monkeypatch.setattr(activity, 'OUTLINE_ENTRIES', 3)
     guide = '# Cache guide\n\nIntro.\n\n## Rebuilds\n\nNightly.\n\n## Restores\n\nHourly.\n\n### Checks\n\nx\n\n## Limits\n\ny\n'
     write_document(searcher.conn, IndexedDocument(
         workspace_id='a', source_path='docs/cache.md', corpus_state='live',
@@ -79,14 +79,23 @@ def test_a_changed_document_shows_its_title_and_bounded_outline_not_a_passage(re
     ))
     _source(searcher, 'docs/cache.md', 'Nightly rebuild passage text.', BASE)
     _source(searcher, 'notes.txt', 'A plain text file has no headings.', BASE - timedelta(hours=1))
+    section = '## Only a section\n\nNo top heading here.\n'
+    write_document(searcher.conn, IndexedDocument(
+        workspace_id='a', source_path='docs/section.md', corpus_state='live',
+        input_sha256=hashlib.sha256(section.encode()).hexdigest(), outline=outline_document(section, markdown=True),
+    ))
+    _source(searcher, 'docs/section.md', 'No top heading here.', BASE - timedelta(hours=2))
     items = snapshot()['items']
-    document, plain = items
-    assert document['source_path'] == 'docs/cache.md' and document['activity_kind'] == 'source_changed'
-    assert document['title'] == 'Cache guide'
-    assert document['outline'] == ['# Cache guide', '## Rebuilds', '## Restores']
-    assert document['outline_omitted'] == 2
-    assert not {'excerpt', 'truncated', 'source_uid'} & (document.keys() | plain.keys())
-    assert plain['source_path'] == 'notes.txt' and not {'title', 'outline'} & plain.keys()
+    document, plain, untitled = items
+    # A document whose first heading is not the top level has no title.
+    assert untitled['source_path'] == 'docs/section.md' and 'title' not in untitled
+    assert (document['reference'], document['source_path']) == (document_id('a', 'docs/cache.md'), 'docs/cache.md')
+    assert (document['activity_kind'], document['title']) == ('source_changed', 'Cache guide')
+    # Neither a passage's words nor its id stand for the document.
+    assert not {'text', 'outline', 'source_uid'} & (document.keys() | plain.keys())
+    assert all(not item['reference'].startswith('corp_') for item in items)
+    assert (plain['reference'], plain['source_path']) == (document_id('a', 'notes.txt'), 'notes.txt')
+    assert 'title' not in plain
 
 
 def test_an_added_or_edited_note_shows_its_memory_with_that_note_and_a_withdrawal_none(recent):
@@ -100,18 +109,20 @@ def test_an_added_or_edited_note_shows_its_memory_with_that_note_and_a_withdrawa
     record.metadata['annotations'] = [note]
     database.commit_correction([record], [], enqueue_projection=False)
     (item,) = snapshot()['items']
-    assert (item['reference'], item['activity_kind'], item['excerpt']) == (record.id, 'annotated', note['content'])
-    assert item['activity_at'] == '2026-09-01T01:00:00.000000Z' and body not in str(item)
+    # The note is shown in its own field, beside the memory it was left on.
+    assert (item['reference'], item['activity_kind'], item['text']) == (record.id, 'annotated', body)
+    assert item['note'] == {'note_id': note['note_id'], 'content': note['content'], 'at': note['at']}
+    assert item['activity_at'] == '2026-09-01T01:00:00.000000Z'
     edited = make_annotation('Confirmed again.', note_id=note['note_id'], at='2026-09-01T02:00:00Z')
     record.metadata['annotations'] = [edited]
     database.commit_correction([record], [], enqueue_projection=False)
     (item,) = snapshot()['items']
-    assert (item['activity_at'], item['excerpt']) == ('2026-09-01T02:00:00.000000Z', 'Confirmed again.')
+    assert (item['activity_at'], item['note']['content']) == ('2026-09-01T02:00:00.000000Z', 'Confirmed again.')
     record.metadata['annotations'] = []
     database.commit_correction([record], [], enqueue_projection=False)
     (item,) = snapshot()['items']
-    assert (item['activity_kind'], item['excerpt']) == ('created', body)
-    assert 'Confirmed again.' not in str(item)
+    assert (item['activity_kind'], item['text']) == ('created', body)
+    assert 'note' not in item and 'Confirmed again.' not in str(item)
 
 
 def test_a_memory_appears_once_at_its_newest_change_whether_note_or_event(recent):
@@ -134,7 +145,8 @@ def test_a_memory_appears_once_at_its_newest_change_whether_note_or_event(recent
     head.metadata['annotations'] = [*head.metadata['annotations'], make_annotation('Noted after the merge.', at='2026-09-04T00:00:00Z')]
     database.commit_correction([head], [], enqueue_projection=False)
     (item,) = snapshot()['items']
-    assert (item['reference'], item['activity_kind'], item['excerpt']) == (head.id, 'annotated', 'Noted after the merge.')
+    assert (item['reference'], item['activity_kind'], item['note']['content']) == (
+        head.id, 'annotated', 'Noted after the merge.')
 
 
 def test_a_noted_imported_section_represents_its_file_once_across_pages(recent):
@@ -153,7 +165,7 @@ def test_a_noted_imported_section_represents_its_file_once_across_pages(recent):
     second = snapshot(cursor=first['cursor'])
     assert not second['cursor']
     seen = first['items'] + second['items']
-    assert [(item['reference'], item['activity_kind'], item['excerpt']) for item in seen
+    assert [(item['reference'], item['activity_kind'], item['note']['content']) for item in seen
             if item.get('source_path') == 'notes/MEMORY.md'] == [(sections[0].id, 'annotated', 'Noted on the oldest section.')]
     assert len(seen) == 13 and len({item['reference'] for item in seen}) == 13
     assert [item['activity_at'] for item in seen] == sorted((item['activity_at'] for item in seen), reverse=True)
@@ -178,17 +190,21 @@ def test_observed_source_changes_collapse_and_merge_with_global_memory(recent):
     assert result['degradations'] == []
 
 
-def test_ten_logical_entries_and_bounded_bodies(recent):
+def test_ten_logical_entries_and_bounded_bodies_that_state_their_length(recent):
+    from daecore.server.packets import activity_packet
+
     _, database, _, snapshot = recent
     records = [_record(f'activity {i} ' + 'x' * 1000, BASE + timedelta(minutes=i)) for i in range(13)]
     commit_test_records(database, records)
-    items = snapshot()['items']
-    assert [item['reference'] for item in items] == [record.id for record in reversed(records[-10:])]
+    page = snapshot()
+    assert [item['reference'] for item in page['items']] == [record.id for record in reversed(records[-10:])]
+    items = activity_packet(page, duration_ms=0)['items']
     # The next unbroken word is longer than the allowance and no word ends near
     # the bound, so the opening keeps the part that fits rather than dropping it.
-    assert [item['excerpt'] for item in items] == [(f'activity {i} ' + 'x' * 1000)[:800] for i in range(12, 2, -1)]
-    assert all(len(item['excerpt']) <= 800 and item['truncated'] for item in items)
-    assert all(not {'text', 'content', 'score', 'rank'} & item.keys() for item in items)
+    assert [item['content'] for item in items] == [(f'activity {i} ' + 'x' * 1000)[:800] for i in range(12, 2, -1)]
+    assert all(item['shortened'] and item['original_chars'] == len(f'activity {i} ' + 'x' * 1000)
+               for i, item in zip(range(12, 2, -1), items, strict=True))
+    assert all(not {'text', 'excerpt', 'score', 'rank'} & item.keys() for item in items)
 
 
 def test_merge_into_existing_head_uses_transition_time_once(recent):
@@ -262,9 +278,11 @@ def test_held_or_unreadable_memory_cannot_hide_healthy_source_activity(recent):
     assert result['degradations'] == ['memory_record_unreadable']
 
 
-def test_unreadable_activity_is_bounded_and_advances_to_older_records(recent, monkeypatch):
+@pytest.mark.parametrize('shared_time', [False, True], ids=['distinct-times', 'one-time'])
+def test_unreadable_activity_is_bounded_and_advances_to_older_records(recent, monkeypatch, shared_time):
     _, database, _, snapshot = recent
-    damaged = [_record(f'damaged activity {i}', BASE + timedelta(minutes=i)) for i in range(25)]
+    # Sharing one time, the omitted positions must still resume after the right record.
+    damaged = [_record(f'damaged activity {i}', BASE + timedelta(minutes=0 if shared_time else i)) for i in range(25)]
     healthy = _record('older healthy activity', BASE - timedelta(days=1))
     commit_test_records(database, [healthy, *damaged])
     writer = database._connection()
@@ -448,11 +466,11 @@ def test_snapshot_bodies_are_reused_until_a_watermark_moves(recent):
     second = snapshot()
     assert second == first
     assert candidate_cache.ACTIVITY_BODIES.snapshot()['hits'] == before['hits'] + 1
-    second['items'][0]['excerpt'] = 'mutated by a caller'
+    second['items'][0]['text'] = 'mutated by a caller'
     assert snapshot() == first
     commit_test_records(database, [_record('new memory activity', BASE + timedelta(hours=2))])
     third = snapshot()
-    assert third != first and third['items'][0]['excerpt'] == 'new memory activity'
+    assert third != first and third['items'][0]['text'] == 'new memory activity'
     assert candidate_cache.ACTIVITY_BODIES.snapshot()['misses'] == before['misses'], 'memory activity never invalidates the corpus page'
     _source(searcher, 'later.md', 'source moved the watermark', BASE + timedelta(hours=3))
     fourth = snapshot()
@@ -479,7 +497,7 @@ def test_a_record_that_becomes_unreadable_after_a_cached_read_is_reported(recent
     record = _record('readable at first', BASE + timedelta(hours=1))
     commit_test_records(database, [record])
     healthy = snapshot()
-    assert healthy['degradations'] == [] and healthy['items'][0]['excerpt'] == 'readable at first'
+    assert healthy['degradations'] == [] and healthy['items'][0]['text'] == 'readable at first'
     writer = database._connection()
     writer.execute("UPDATE records SET payload='{}' WHERE id=?", (record.id,))
     writer.commit()
@@ -552,7 +570,7 @@ def test_a_continuation_reaches_older_changes_and_keeps_one_entry_per_file(recen
 
     references = [item['reference'] for item in seen]
     assert len(references) == len(set(references)), 'no entry is reported twice'
-    assert sum(1 for item in seen if item['kind'] == 'source_projection'
+    assert sum(1 for item in seen if item.get('origin') == 'imported'
                and item.get('source_path') == 'notes/MEMORY.md') == 1, 'one imported file, one entry'
     assert len([item for item in seen if item['activity_kind'] == 'source_changed']) == 12
     assert [item['activity_at'] for item in seen] == sorted(

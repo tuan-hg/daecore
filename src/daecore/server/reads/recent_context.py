@@ -11,7 +11,6 @@ from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreInteg
 from daecore.memory.canonical.query_projection import padded_time_sql, succession_join_sql
 from daecore.memory.policy import canonical_selection_sql, memory_context_filter_reason
 from daecore.memory.records.annotations import (
-    active_annotations,
     annotation_previews,
     note_preview_block,
 )
@@ -29,11 +28,9 @@ from daecore.server.reads.pagination import (
 from daecore.time_utils import sortable_time
 
 ACTIVITY_LIMIT = 10
-EXCERPT_CHARS = 800
-# A changed document is named by its headings, not by an excerpt of whichever
-# passage happens to come first: git shows the exact change.
-OUTLINE_ENTRIES = 12
-OUTLINE_TITLE_CHARS = 80
+# A changed document is named by its id, path and title, never by an excerpt
+# of one of its passages: git shows the exact change.
+TITLE_CHARS = 80
 # Only corpus pages are cached. Canonical memory and its access policy are
 # checked on every call. The searcher owns and retires all cached pages.
 
@@ -42,36 +39,20 @@ class ActivityChanged(RuntimeError):
     """Activity or its access policy changed before the response was ready."""
 
 
-def _outline(conn, workspace_id: str, source_path: str) -> dict:
-    """A changed document's title and bounded heading outline, from the index."""
-    from daecore.documents.identity import document_id
-
-    document = document_id(workspace_id, source_path)
-    headings = conn.execute(
+def _title(conn, document: str) -> dict:
+    """A changed document's title: its first heading when that heading is the top level."""
+    heading = conn.execute(
         'SELECT level, title FROM document_outline WHERE document_id=? AND level>0 AND title IS NOT NULL '
-        'ORDER BY ordinal LIMIT ?', (document, OUTLINE_ENTRIES + 1),
-    ).fetchall()
-    if not headings:
+        'ORDER BY ordinal LIMIT 1', (document,),
+    ).fetchone()
+    if heading is None or heading['level'] != 1:
         return {}
-    shown = {}
-    titles = [' '.join(row['title'].split()) for row in headings[:OUTLINE_ENTRIES]]
-    openings = [bounded_prefix(title, OUTLINE_TITLE_CHARS) for title in titles]
-    if headings[0]['level'] == 1:
-        shown['title'] = openings[0]
-    shown['outline'] = ['#' * row['level'] + ' ' + title
-                        for row, title in zip(headings, openings, strict=False)]
-    if openings != titles:
-        shown['truncated'] = True
-    if len(headings) > OUTLINE_ENTRIES:
-        total = conn.execute(
-            'SELECT count(*) FROM document_outline WHERE document_id=? AND level>0 AND title IS NOT NULL',
-            (document,),
-        ).fetchone()[0]
-        shown['outline_omitted'] = int(total) - OUTLINE_ENTRIES
-    return shown
+    return {'title': bounded_prefix(' '.join(heading['title'].split()), TITLE_CHARS)}
 
 
 def _corpus_activity(conn, workspace_ids, after):
+    from daecore.documents.identity import document_id
+
     rows = []
     # Each workspace uses its chronological index. A source contributes its
     # first eligible passage, found through its source/ordinal index, so one
@@ -102,11 +83,16 @@ def _corpus_activity(conn, workspace_ids, after):
             (*allowed.parameters, *resume_params, ACTIVITY_LIMIT + 1),
         ).fetchall())
     rows.sort(key=lambda row: (row['activity_at'], row['id']), reverse=True)
-    return [{'reference': row['id'], 'source_path': row['source_path'], 'workspace_id': row['workspace_id'],
-             'recorded_at': row['recorded_at'], 'time_basis': row['time_basis'],
-             'activity_at': row['activity_at'], 'activity_kind': 'source_changed', 'kind': 'source_projection',
-             **_outline(conn, row['workspace_id'], row['source_path'])}
-            for row in rows[:ACTIVITY_LIMIT + 1]]
+    entries = []
+    for row in rows[:ACTIVITY_LIMIT + 1]:
+        document = document_id(row['workspace_id'], row['source_path'])
+        # A document is shown by its id; its place in the feed stays its first passage's, as the query resumes.
+        entries.append({'reference': document, 'position': [row['activity_at'], row['id']],
+                        'source_path': row['source_path'], 'workspace_id': row['workspace_id'],
+                        'recorded_at': row['recorded_at'], 'time_basis': row['time_basis'],
+                        'activity_at': row['activity_at'], 'activity_kind': 'source_changed',
+                        **_title(conn, document)})
+    return entries
 
 
 def _memory_activity(reader, consent, after, *, memory_read):
@@ -218,7 +204,8 @@ def _memory_activity(reader, consent, after, *, memory_read):
             # The imported-file representative is chosen before hydration.
             # An unreadable position must advance the page without scanning
             # more bodies to fill it or exposing the omitted record's detail.
-            omitted = {'reference': row['id'], 'activity_at': row['activity_at'], '_omitted': True}
+            position = [row['activity_at'], row['id']]
+            omitted = {'reference': row['id'], 'position': position, '_omitted': True}
             try:
                 observation = reader.observe_record(row['id'])
                 record = observation.record if observation is not None else None
@@ -236,7 +223,8 @@ def _memory_activity(reader, consent, after, *, memory_read):
                 stale = True
                 items.append(omitted)
                 continue
-            reason = None
+            reason, note = None, None
+            text = unframed_text(record.content, mirrored_header_length(record))
             if retired:
                 event = conn.execute('SELECT reason FROM events WHERE rowid=?', (row['event_rowid'],)).fetchone()
                 if event is None or not isinstance(event[0], str):
@@ -245,28 +233,24 @@ def _memory_activity(reader, consent, after, *, memory_read):
                     continue
                 reason, text = event[0], None
             elif row['activity_kind'] == 'annotated':
-                # An annotated memory shows its newest note rather than its body.
-                notes = active_annotations(record)
+                # A note entry shows that note beside the opening of its memory.
+                notes = annotation_previews(record)
                 if not notes:
                     stale = True
                     items.append(omitted)
                     continue
-                text = max(notes, key=lambda note: (sortable_time(note['at']), note['note_id']))['content']
-            else:
-                text = unframed_text(record.content, mirrored_header_length(record))
-            opening = bounded_prefix(text, EXCERPT_CHARS) if text is not None else None
+                note = max(notes, key=lambda preview: (sortable_time(preview['at']), preview['note_id']))
             source_path = None
             if not record.is_owned:
                 source_path = (record.metadata or {}).get('_daecore_source_path')
             facts = memory_read.facts(observation)
-            if row['activity_kind'] == 'annotated':
-                # The entry's content is its newest note, which counts as shown.
-                facts['annotations'] = note_preview_block(annotation_previews(record), shown=1)
-            items.append({'reference': record.id,
+            if note is not None:
+                # The entry shows its newest note, which counts as shown.
+                facts['annotations'] = note_preview_block(notes, shown=1)
+            items.append({'reference': record.id, 'position': position,
                           **memory_date(record.origin, record.created_at, record.metadata),
                           **facts,
                           'memory_revision': observation.memory_revision,
-                          'kind': 'owned_memory' if record.is_owned else 'source_projection',
                           'origin': record.origin.value, 'origin_subtype': record.origin_subtype,
                           'workspace_id': record.workspace_id,
                           'source_path': source_path,
@@ -274,7 +258,8 @@ def _memory_activity(reader, consent, after, *, memory_read):
                               'corrected': 'replaced', 'retired': 'retired_outright',
                           }.get(row['activity_kind'], row['activity_kind']),
                           **({'reason': reason} if retired else {}),
-                          **({} if text is None else {'excerpt': opening, 'truncated': opening != text})})
+                          **({} if note is None else {'note': note}),
+                          **({} if text is None else {'text': text})})
         return items, unreadable, stale
     finally:
         if cursor is not None:
@@ -363,10 +348,9 @@ def recent_context_snapshot(*, searcher, memory_database, selection, policy_snap
                 raise ActivityChanged('activity access changed; retry the request')
     except (MemoryQueryChanged, RetrievalStateChanged) as exc:
         raise ActivityChanged('activity changed; retry the request') from exc
-    ordered = sorted([dict(item) for item in corpus] + memory,
-                     key=lambda item: (item['activity_at'], item['reference']), reverse=True)
+    ordered = sorted([dict(item) for item in corpus] + memory, key=lambda item: tuple(item['position']), reverse=True)
     positions = ordered[:ACTIVITY_LIMIT]
-    continuation = (encode_cursor(request, state, (positions[-1]['activity_at'], positions[-1]['reference']), kind="recent_context")
+    continuation = (encode_cursor(request, state, tuple(positions[-1]['position']), kind="recent_context")
                     if len(ordered) > ACTIVITY_LIMIT else None)
     items = [item for item in positions if not item.get('_omitted')]
     return {'items': items, 'cursor': continuation, 'degradations': degradations}

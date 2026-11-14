@@ -419,16 +419,20 @@ def recent_context(
     or disabled material is left out. Each item has a short `id`,
     `activity_at` and an `activity_kind` such as `source_changed`, `created`,
     `imported`, `annotated`, `replaced`, `merged` or `retired_outright`. A memory
-    change carries a bounded `content` excerpt (`shortened` when cut); an
-    `annotated` memory, whose note was added or edited, carries that note
-    instead of its own words, and a withdrawn note leaves no entry. A
-    retirement carries its time and `reason` without the retired claim. A
-    changed document carries its `title` and heading `outline` instead; git
-    shows the exact change.
+    change carries the opening of its words in `content`; one cut short is
+    `shortened` and states its `original_chars`. An `annotated` memory, whose
+    note was added or edited, carries that `note` beside its opening, and a
+    withdrawn note leaves no entry. A retirement carries its time and `reason`
+    without the retired claim. A changed document is its `doc_` id,
+    `source_path` and `title`, which `inspect` opens; git shows the exact
+    change.
     Every item keeps `recorded_at` and `time_basis` for its content, separately
     from `activity_at`. Memory items keep their correction, support and origin cues,
     and one with notes carries `annotations`: their `total` and, while some
-    are not shown, a `hint`; an `annotated` entry's content is its newest note.
+    are not shown, a `hint`; an `annotated` entry's `note` counts as shown. A
+    memory entry's `memory_revision` goes straight into `correct_memory`,
+    `annotate_memory` or `update_citations` when its `content` arrived whole;
+    inspect a shortened one first.
 
     Refusals: `activity_changed` or a cursor error: start again without the
     cursor. A busy read is `retryable`: retry shortly. An unreadable entry

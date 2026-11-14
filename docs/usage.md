@@ -231,9 +231,11 @@ describe indexed support, not verified truth. While a forget is due but not
 yet applied, both leave citations out rather than read memory it will erase.
 
 `recent_context` is for a task that needs recent changes, not a session-start
-routine. A memory retired without replacement appears as `retired` with its
-time and reason, without repeating the withdrawn claim. It is a change feed,
-not the topic history that browse provides.
+routine. A memory retired without replacement appears as `retired_outright`
+with its time and reason, without repeating the withdrawn claim. A new or
+edited note appears beside the opening of its memory, and a changed document as
+its `doc_` id, path and title. It is a change feed, not the topic history that
+browse provides.
 
 ## Search and save
 

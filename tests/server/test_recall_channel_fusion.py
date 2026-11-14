@@ -1085,7 +1085,7 @@ def test_recent_context_public_tool_uses_current_scope_and_never_runs_models(fus
     first = shown_packet(tool.__wrapped__(ctx=None).serialize(time.perf_counter()))
     assert first['ok'] is True
     assert len(first['items']) == 10
-    assert {item['workspace_id'] for item in first['items'] if item['id'].startswith('corp_')} == {'ws-test'}
+    assert {item['workspace_id'] for item in first['items'] if item['id'].startswith('doc_')} == {'ws-test'}
     second = shown_packet(tool.__wrapped__(ctx=None).serialize(time.perf_counter()))
     assert {k: v for k, v in second.items() if k != 'duration_ms'} == {k: v for k, v in first.items() if k != 'duration_ms'}
     assert reranker.calls == []

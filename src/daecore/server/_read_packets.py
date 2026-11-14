@@ -242,22 +242,21 @@ def _activity_item(row: dict, calendar: Calendar) -> dict:
     if not isinstance(identity, str) or not identity:
         raise ValueError('chronology evidence requires its record id')
     item = {'id': identity, **{key: row[key] for key in ActivityItem.__annotations__
-                               if key not in {'id', 'content', 'shortened'} and row.get(key) is not None}}
+                               if key not in {'id', 'content', 'shortened', 'original_chars'}
+                               and row.get(key) is not None}}
     item.update(recorded_at=row['recorded_at'], time_basis=row['time_basis'])
     at = parse_time(item.get('activity_at'))
     if at is None:
         raise ValueError('chronology evidence requires its activity time')
     item['activity_at'] = calendar.show(at)
-    text = row.get('excerpt')
-    if row.get('truncated'):
-        item['shortened'] = True
+    text = row.get('text')
     if text is None:
         return item
     if not isinstance(text, str):
         raise ValueError('chronology evidence must be text')
     item['content'] = bounded_prefix(text, limits.CHRONOLOGY_EXCERPT_CHARS)
     if item['content'] != text:
-        item['shortened'] = True
+        item.update(shortened=True, original_chars=len(text))
     return item
 
 
