@@ -341,6 +341,25 @@ def test_forget_at_publication_discards_each_completed_read(frozen_world, monkey
 
 
 @pytest.mark.parametrize('tool', ['recall', 'browse', 'browse_words', 'inspect', 'health'])
+def test_a_view_that_expires_as_the_reply_returns_discards_it(frozen_world, monkeypatch, tool):
+    """The request thread admits a finished reply once more, so a view that expires while the worker hands the
+    reply back never publishes it."""
+    from daecore.server import tool_runtime
+
+    world = frozen_world
+    run = tool_runtime.run_mcp_tool
+
+    def expiring_on_return(*args, **kwargs):
+        result = run(*args, **kwargs)
+        world.clock[0] = world.at + timedelta(hours=1)
+        return result
+
+    monkeypatch.setattr(tool_runtime, 'run_mcp_tool', expiring_on_return)
+    with pytest.raises(MCPError, match='updating'):
+        world.view.call(_tool(tool), **arguments(world, tool))
+
+
+@pytest.mark.parametrize('tool', ['recall', 'browse', 'browse_words', 'inspect', 'health'])
 def test_privacy_loss_during_serialization_discards_each_reply(frozen_world, monkeypatch, tool):
     from daecore.security.lock_state import clear_locked, set_locked
     from daecore.server.packets import PendingToolResult
@@ -471,6 +490,33 @@ def test_a_deferred_call_audit_keeps_its_frozen_posture(frozen_world, monkeypatc
         reply = frozen_world.view.call('health')
     assert not read_posture.active()
     emit_call_audit(audit, None, result=reply, failure=None, duration_ms=1, registered=True)
+    assert writes == []
+
+
+def test_a_call_admitted_for_observation_only_writes_no_audit_row(monkeypatch):
+    """Admission can grant a call only an observation read, as an update's read window does. The worker marks
+    the call's audit then, so its row stays unwritten after the window closes."""
+    from contextlib import contextmanager
+
+    from daecore.observability import event_log
+    from daecore.operations import runtime as operations
+    from daecore.server.tool_audit import call_audit, emit_call_audit
+    from daecore.server.tool_runtime import mcp_tool_guard
+
+    scope = operations.operation_scope
+    writes = []
+
+    @contextmanager
+    def observation_only(operation_type, **options):
+        with scope(operation_type, **options) as granted, read_posture.observation_read(True):
+            yield granted
+
+    monkeypatch.setattr(event_log, 'append_mcp_event', lambda *_a, **_kw: writes.append('audit'))
+    monkeypatch.setattr(operations, 'operation_scope', observation_only)
+    with call_audit('health', {}) as audit:
+        assert mcp_tool_guard('health')(lambda: 'healthy')() == 'healthy'
+    assert not read_posture.active()
+    emit_call_audit(audit, None, result=None, failure=None, duration_ms=1, registered=True)
     assert writes == []
 
 

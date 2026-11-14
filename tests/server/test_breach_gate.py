@@ -69,3 +69,32 @@ def test_unavailable_integrity_module_preserves_the_structured_refusal(monkeypat
         wrapped()
     assert caught.value.data['breach_gate_undecidable'] is True
     assert caught.value.data['reason'] == 'ImportError'
+
+
+def test_a_paused_call_is_refused_before_any_content_gate_runs(monkeypatch, tmp_path):
+    """Content gates run only inside an admitted unit, so a paused call is refused as paused, never as a breach."""
+    from contextlib import contextmanager
+
+    from daecore.daemon import quiescence
+    from daecore.relay_support import protocol
+    from daecore.server import content_access
+
+    check = content_access.check_content_access
+    checked = []
+
+    @contextmanager
+    def paused(_name):
+        yield False
+
+    def recording(tool_name, **gates):
+        checked.append(tool_name)
+        return check(tool_name, **gates)
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    BreachWatcher(tmp_path).record_page_integrity_failure('storage_breach_detected')
+    monkeypatch.setattr(quiescence, 'background_mutation_unit', paused)
+    monkeypatch.setattr(content_access, 'check_content_access', recording)
+    with pytest.raises(MCPError) as caught:
+        mcp_tool_guard('recall', breach_check=True)(lambda: pytest.fail('a paused call ran'))()
+    assert caught.value.code == protocol.MCP_TOOL_MAINTENANCE_ERROR_CODE
+    assert checked == []

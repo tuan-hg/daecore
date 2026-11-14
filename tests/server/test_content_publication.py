@@ -17,8 +17,11 @@ from daecore.memory.store import MemoryStore
 from daecore.server.http.middleware import RequestSpanASGI
 from daecore.server.publication import PUBLICATION_META_KEY, issue_ticket
 from tests._helpers.memory_revisions import reviewed_revisions
+from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.memory_store import store_config
+from tests._helpers.records import make_record
 from tests.server._stdio import exchange
+from tests.server.test_recall_support import served as served
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 _AT = datetime(2026, 10, 26, 12, tzinfo=UTC)
@@ -191,3 +194,13 @@ def test_fragmented_http_and_get_sse_check_the_result_ticket_before_any_content(
     assert b'content-length' not in dict(sent[0]['headers'])
     payload = body.decode().split('data: ', 1)[1].strip() if sse else body
     assert json.loads(payload)['result']['content'][0]['text'] == replacement
+
+
+def test_a_served_read_carries_the_ticket_the_boundary_checks(served):
+    """The guard stamps a read with the publication it was prepared under. Without that ticket, the boundary
+    could not withhold a reply whose content changed before it was written."""
+    tools, _base, store = served
+    record = make_record('The relay copy is published before each runtime switch.')
+    set_exact_record_state(store, [record])
+    result = tools['inspect'](id=record.id, workspaces='all')
+    assert result.meta and result.meta.get(PUBLICATION_META_KEY)

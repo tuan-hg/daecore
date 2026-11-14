@@ -198,6 +198,28 @@ class ServerWrapperTests:
         close_serving()
         assert run_mcp_tool('recall', None, lambda: 'new serving lifetime') == 'new serving lifetime'
 
+    def test_the_rate_limit_refuses_before_a_frozen_view_admits_the_call(self, monkeypatch, tmp_path):
+        """The rate policy is the first gate: a capped call never reaches a frozen view's admission."""
+        from daecore import read_posture
+        from daecore.server.lifecycle import close_serving, get_context
+        from daecore.server.tool_runtime import run_mcp_tool
+
+        admitted = []
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        monkeypatch.setattr(server_rate_limit, 'CALLS_PER_MINUTE', 1)
+        close_serving()
+        try:
+            assert run_mcp_tool('recall', None, lambda: 'ok') == 'ok'
+            # A frozen view serves in place of the live context, with the same rate limiter.
+            view = SimpleNamespace(admit=admitted.append, tool_limits=get_context().tool_limits)
+            monkeypatch.setattr(read_posture, 'current', lambda: view)
+            with pytest.raises(server_rate_limit.MCPError) as refused:
+                run_mcp_tool('recall', None, lambda: pytest.fail('a capped call ran'))
+            assert refused.value.code == server_rate_limit.RATE_LIMIT_ERROR_CODE
+            assert admitted == []
+        finally:
+            close_serving()
+
     def test_the_guard_enforces_the_fixed_cap(self):
         limits = server_rate_limit.MCPRateLimiter()
 

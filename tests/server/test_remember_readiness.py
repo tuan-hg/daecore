@@ -338,6 +338,31 @@ def test_similarity_wait_and_body_share_the_original_deadline(warming, monkeypat
         release.set()
 
 
+def test_the_similarity_wait_gets_only_what_is_left_of_the_deadline(monkeypatch):
+    """The wait spends the call's one deadline: it is given what is left of it, never a fresh full budget."""
+    clock, waits = [100.0], []
+
+    class Waited(Exception):
+        pass
+
+    def tick():
+        # Each reading of the clock is a millisecond later than the one before.
+        clock[0] += .001
+        return clock[0]
+
+    def wait_ready(remaining):
+        waits.append(remaining)
+        raise Waited
+
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 0.1)
+    monkeypatch.setattr(tool_runtime, 'time', SimpleNamespace(perf_counter=tick))
+    monkeypatch.setattr(content_access, 'wait_similarity_ready', wait_ready)
+    with pytest.raises(Waited):
+        tool_runtime.run_mcp_tool('remember', None, lambda: pytest.fail('the body ran before the wait'))
+    assert len(waits) == 1
+    assert 0 < waits[0] < 0.1
+
+
 @pytest.mark.parametrize('mode', ['direct', 'async'])
 def test_disabled_hints_never_wait_for_a_query_encoder(warming, monkeypatch, mode):
     from dataclasses import replace
