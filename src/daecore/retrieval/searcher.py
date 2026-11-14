@@ -239,8 +239,12 @@ class SemanticSearcher:
             raise
 
     @contextmanager
-    def _query_reader(self):
-        """Lease one reader generation and clear thread ownership on every exit."""
+    def _query_reader(self, *, wait: bool = True):
+        """Lease one reader generation and clear thread ownership on every exit.
+
+        With ``wait`` false, a pool whose readers are all lent out raises
+        ReadPoolBusy instead of waiting.
+        """
         from daecore.storage.database import ReadPoolRetired
         from daecore.storage.index.payloads import payloads
 
@@ -250,7 +254,7 @@ class SemanticSearcher:
         if readers is None:
             raise FileNotFoundError('the search index has not been built')
         try:
-            with readers.acquire() as connection, payloads(connection).lease():
+            with readers.acquire(wait=wait) as connection, payloads(connection).lease():
                 try:
                     yield readers, connection
                 finally:
@@ -275,6 +279,23 @@ class SemanticSearcher:
             # releases the read snapshot, before the pool receives the handle.
             if any(row[1] == 'canonical_memory' for row in connection.execute('PRAGMA database_list')):
                 connection.execute('DETACH DATABASE canonical_memory')
+
+    @contextmanager
+    def exact_snapshot(self):
+        """One read snapshot of this generation for exact reads that need no search revision.
+
+        It borrows a pooled reader, which skips opening the encrypted index
+        again, and never waits for one: searches keep the readers they need.
+        A thread already inside a query snapshot shares that one, so its
+        reader stays bound to the query. Raises ReadPoolBusy when every
+        reader is lent out, and RetrievalStateChanged when this searcher
+        closed or reloaded before a reader was lent.
+        """
+        if getattr(self._query_connections, 'connection', None) is not None:
+            yield self.conn
+            return
+        with self._query_reader(wait=False) as (_readers, connection), self._reader_transaction(connection):
+            yield connection
 
     @contextmanager
     def read_snapshot(self, *, workspace_ids=None, include_memory=True, include_vectors=True, frozen=False):

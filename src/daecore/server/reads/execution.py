@@ -738,8 +738,8 @@ def _source_readers(kind: EvidenceKind, readers: ExitStack) -> _InspectionReader
     """The published index, with the store only for a passage's optional labels.
 
     Never construct a searcher here. Its first-access path may start a
-    rebuild. Inspection opens only the already-published generation through
-    the read-only boundary.
+    rebuild. Inspection reads only the already-published generation: through
+    a reader an open searcher lends, or the read-only boundary.
     """
     index = readers.enter_context(get_context().inspection_index())
     if index is None and kind is EvidenceKind.DOCUMENT:

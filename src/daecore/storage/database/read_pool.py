@@ -15,6 +15,10 @@ class ReadPoolRetired(RuntimeError):
     """The requested generation no longer admits readers."""
 
 
+class ReadPoolBusy(RuntimeError):
+    """Every reader is lent out, and the caller asked not to wait for one."""
+
+
 class ReadPool:
     """Reuse validated handles; never share an active transaction or close it early."""
 
@@ -29,9 +33,12 @@ class ReadPool:
         self._closed = False
 
     @contextmanager
-    def acquire(self):
+    def acquire(self, *, wait: bool = True):
+        """Lend one reader; with ``wait`` false, raise ReadPoolBusy instead of waiting for one to return."""
         with stage('reader_wait'), self._lock:
             while not self._closed and self._active >= self._capacity:
+                if not wait:
+                    raise ReadPoolBusy('every reader is in use')
                 wait_condition(self._lock)
             if self._closed:
                 raise ReadPoolRetired('the reader generation retired; retry the request')

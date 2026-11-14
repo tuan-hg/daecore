@@ -231,20 +231,45 @@ class ServingContext:
 
     @contextmanager
     def inspection_index(self):
-        """Hold one existing index snapshot, never starting a model or rebuild."""
+        """Hold one existing index snapshot, never starting a model or rebuild.
+
+        A searcher already serving the published generation lends one of its
+        idle readers. Otherwise, when every reader is busy with searches, or
+        when that searcher closes before lending one, the published generation
+        is opened read-only for this read alone, so this read never waits on
+        searches.
+        """
+        from contextlib import ExitStack
+
+        from daecore.retrieval.searcher import RetrievalStateChanged
+        from daecore.storage.database import ReadPoolBusy, ReadPoolRetired
         from daecore.storage.index import connections
         from daecore.storage.index.generations import index_exists
 
         base = self.config().index_path
-        if not index_exists(base):
-            yield None
-            return
-        connection = connections.open_db_readonly(base, allow_wal=True)
-        try:
-            connection.execute('BEGIN')
+        with ExitStack() as stack:
+            connection = None
+            if (searcher := self._open_searcher_of(base)) is not None:
+                try:
+                    connection = stack.enter_context(searcher.exact_snapshot())
+                except (RetrievalStateChanged, ReadPoolRetired, ReadPoolBusy):
+                    connection = None  # Busy with searches, or reloaded meanwhile: this read opens its own.
+            if connection is None:
+                if not index_exists(base):
+                    yield None
+                    return
+                connection = connections.open_db_readonly(base, allow_wal=True)
+                stack.callback(connection.close)
+                connection.execute('BEGIN')
             yield connection
-        finally:
-            connection.close()
+
+    def _open_searcher_of(self, base) -> SemanticSearcher | None:
+        """The searcher already open on the generation ``base`` publishes now, if any; never opens or closes one."""
+        from daecore.storage.index.generations import generation_token
+
+        with self._singleton_lock:
+            searcher, token = self._searcher, self._searcher_generation_token
+        return searcher if searcher is not None and token == generation_token(base) else None
 
     @contextmanager
     def frozen_resources(self, view):

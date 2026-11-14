@@ -163,10 +163,10 @@ def test_generation_retirement_during_reader_acquisition_is_retryable(monkeypatc
     acquire = ReadPool.acquire
 
     @contextmanager
-    def blocked_acquire(pool):
+    def blocked_acquire(pool, *, wait=True):
         entered.set()
         assert release.wait(5)
-        with acquire(pool) as connection:
+        with acquire(pool, wait=wait) as connection:
             yield connection
 
     with lifecycle.ServingContext(_config(base)) as serving, ThreadPoolExecutor(1) as workers:
