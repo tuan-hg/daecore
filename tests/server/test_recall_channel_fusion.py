@@ -576,15 +576,23 @@ def test_a_failing_suggestion_is_not_counted_as_reduced_coverage(fused_recall, m
     assert empty['outcome'] == 'empty' and states == ['empty']
 
 
-def test_a_confident_recall_at_its_limit_offers_the_exact_search(fused_recall, monkeypatch):
+def test_a_confident_recall_past_its_limit_reads_on_by_cursor_and_then_offers_the_exact_search(
+        fused_recall, monkeypatch):
     from daecore.retrieval.prefix_selection import MAX_SELECTED
 
     srv, reranker = fused_recall(memory=MAX_SELECTED + 4)
     _qualify_test_reranker(srv, reranker, monkeypatch)
     served = json.loads(_text(server_tools_recall.recall('passage memory')))
     assert len(served['items']) == MAX_SELECTED
-    (search,) = [call for call in served['next'] if call['tool'] == 'browse']
-    assert search['reason'].startswith('Recall shows only its best 20 results. '), 'more may match'
+    # More results cleared the bar than a reply holds: the cursor reads them, from the store as it is now.
+    assert not [call for call in served.get('next', ()) if call['tool'] == 'browse']
+    last = json.loads(_text(server_tools_recall.recall('passage memory', cursor=served['cursor'])))
+    assert last['items'] and [item['rank'] for item in last['items']] == list(
+        range(MAX_SELECTED + 1, MAX_SELECTED + 1 + len(last['items'])))
+    assert not {item['id'] for item in last['items']} & {item['id'] for item in served['items']}
+    assert 'cursor' not in last
+    (search,) = [call for call in last['next'] if call['tool'] == 'browse']
+    assert search['reason'].startswith('No ranked result is left to show. '), 'more may match'
 
 
 def test_mcp_marks_below_threshold_fill_separately(fused_recall, monkeypatch):

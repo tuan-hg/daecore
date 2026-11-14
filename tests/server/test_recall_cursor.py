@@ -1,0 +1,229 @@
+"""A recall's cursor reads on through the results its search ranked at or above the bar."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from daecore.server.lifecycle import get_context as serving_context
+from daecore.server.reads import recall_pages
+from daecore.server.reads.continuations import ContinuationCache
+from tests._helpers.evidence_ids import corp_ref, mem_ref, shown
+from tests.server.test_recall_call_log import _facts, _ranked
+from tests.server.test_recall_embedder_degradation import recall_boundary as recall_boundary
+from tests.server.test_recall_support import served as served
+
+QUESTION = 'deployment rollback'
+# The module's own check, kept so a test can put it back over the fixture's stand-in.
+_INDEX_CHECK = recall_pages.indexed_passages
+# Long enough that a result past the whole ranks is cut to its excerpt.
+PASSAGE = 'Source passage {rank}. ' + 'Roll the deployment back before the index rebuild. ' * 20
+
+
+@pytest.fixture
+def ask(recall_boundary, monkeypatch):  # noqa: F811 - imported fixture
+    """Recall over source passages, with every ranked passage still indexed unless a test says otherwise."""
+    tool, _seen = recall_boundary
+    monkeypatch.setattr(recall_pages, 'indexed_passages', lambda _scope, ids: set(ids))
+
+    def call(question=QUESTION, **arguments):
+        return json.loads(tool(question, id_prefix=['corp_'], ctx=None, **arguments))
+
+    call.tool = tool
+    return call
+
+
+def _notice(reply: dict, code: str) -> dict | None:
+    return next((notice for notice in reply.get('notices', ()) if notice['code'] == code), None)
+
+
+def _ids(reply: dict) -> list[str]:
+    return [item['id'] for item in reply['items']]
+
+
+def test_a_cursor_reads_every_result_that_cleared_the_bar_once_and_in_order(ask, monkeypatch):
+    _ranked(monkeypatch, [2.] * 45 + [0.] * 5, text=PASSAGE)
+    first = ask()
+    assert [item['rank'] for item in first['items']] == list(range(1, 21))
+    assert '25 additional ranked candidate(s) met the relevance threshold: pass `cursor`' in _notice(
+        first, 'recall_limit_reached')['message']
+    # While the cursor reads on, the exact search is not offered in its place.
+    assert not [call for call in first.get('next', ()) if call['tool'] == 'browse']
+
+    second = ask(cursor=first['cursor'])
+    assert [item['rank'] for item in second['items']] == list(range(21, 41))
+    # Every result past the whole ranks is an excerpt of its passage.
+    assert all(item['shortened'] and len(item['content'].encode()) <= 500
+               and PASSAGE.format(rank=item['rank'] - 1).startswith(item['content']) for item in second['items'])
+    assert second['cursor'] != first['cursor'] and _notice(second, 'ranked_results_exhausted') is None
+
+    third = ask(cursor=second['cursor'])
+    assert [item['rank'] for item in third['items']] == list(range(41, 46))
+    assert 'cursor' not in third and _notice(third, 'ranked_results_exhausted')
+    (search,) = [call for call in third['next'] if call['tool'] == 'browse']
+    assert search['reason'].startswith('No ranked result is left to show. ')
+    # The three pages are the forty-five qualifying passages, none twice and none below the bar.
+    assert [*_ids(first), *_ids(second), *_ids(third)] == [shown(corp_ref(str(rank))) for rank in range(45)]
+    # The last page used nothing up either: sent again, its cursor reads that page again.
+    assert ask(cursor=second['cursor'])['items'] == third['items']
+
+
+def test_a_cursor_reads_its_page_again_until_15_minutes_after_its_last_page(ask, monkeypatch):
+    now = [0.]
+    monkeypatch.setattr(serving_context(), 'continuations', ContinuationCache(clock=lambda: now[0]))
+    _ranked(monkeypatch, [2.] * 50)
+    first = ask()
+    # Every ranked candidate qualified, so more may qualify than were ranked.
+    assert 'At least 30 additional ranked candidate(s)' in _notice(first, 'recall_limit_reached')['message']
+
+    other = ask('another question', cursor=first['cursor'])
+    assert (other['outcome'], other['error']['code']) == ('refused', 'invalid_cursor')
+
+    second = ask(cursor=first['cursor'])
+    assert len(second['items']) == 20
+    # A page changes nothing held, so a reply that never arrived costs nothing: the cursor reads it again.
+    again = ask(cursor=first['cursor'])
+    assert (again['items'], again['cursor']) == (second['items'], second['cursor'])
+
+    # Each page read keeps the results for another 15 minutes.
+    now[0] = 600
+    assert ask(cursor=second['cursor'])['items']
+    now[0] = 1400
+    assert ask(cursor=second['cursor'])['items']
+    now[0] = 2301
+    expired = ask(cursor=second['cursor'])
+    assert expired['error']['code'] == 'cursor_expired'
+    assert 'again' in expired['error']['message']
+
+
+def test_a_result_that_no_longer_holds_is_left_out_and_counted_and_the_page_still_fills(ask, monkeypatch):
+    _ranked(monkeypatch, [2.] * 45)
+    gone = {corp_ref(str(rank)) for rank in (20, 25, 44)}
+    monkeypatch.setattr(recall_pages, 'indexed_passages', lambda _scope, ids: set(ids) - gone)
+    first = ask()
+    second = ask(cursor=first['cursor'])
+    # Two of the next results are gone, so the page reads two further on to fill, and numbers what it shows.
+    assert _notice(second, 'ranked_results_left_out')['count'] == 2
+    assert [item['rank'] for item in second['items']] == list(range(21, 41))
+    assert _ids(second) == [shown(corp_ref(str(rank))) for rank in range(21, 42) if rank != 25]
+    third = ask(cursor=second['cursor'])
+    assert _ids(third) == [shown(corp_ref('42')), shown(corp_ref('43'))]
+    assert _notice(third, 'ranked_results_left_out')['count'] == 1
+    assert 'cursor' not in third
+
+
+def test_a_last_page_with_nothing_left_says_so_instead_of_keeping_an_empty_cursor(ask, monkeypatch):
+    _ranked(monkeypatch, [2.] * 23)
+    first = ask()
+    monkeypatch.setattr(recall_pages, 'indexed_passages', lambda _scope, _ids: set())
+    last = ask(cursor=first['cursor'])
+    assert last['outcome'] == 'empty' and last['returned'] == 0 and 'cursor' not in last
+    assert _notice(last, 'ranked_results_left_out')['count'] == 3 and _notice(last, 'ranked_results_exhausted')
+
+
+def test_a_search_within_its_limit_keeps_nothing_and_a_cursor_page_is_no_search(ask, monkeypatch):
+    from daecore.observability import rolling
+
+    _ranked(monkeypatch, [2.] * 20 + [0.] * 5)
+    assert 'cursor' not in ask() and len(serving_context().continuations) == 0
+
+    _ranked(monkeypatch, [2.] * 25)
+    first = ask()
+    searches = len(rolling.RECALLS.entries())
+    facts = _facts(ask.tool, QUESTION, id_prefix=['corp_'], cursor=first['cursor'])
+    # The page is a call with its own row, and no search for the operator's recall window.
+    assert (facts['records_read'], facts['selection'], facts['degraded']) == (5, 'confident', False)
+    assert len(rolling.RECALLS.entries()) == searches
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_a_page_reads_each_held_result_as_it_stands_now(served):  # noqa: F811 - imported fixture
+    """Against a real store and index: a retired memory and a passage no longer indexed are left out,
+    and a memory noted since the search is shown with its note and its current revision."""
+    from contextlib import closing
+
+    from daecore.retrieval.context_composer import context_items
+    from daecore.retrieval.contracts import RetrievalRequest
+    from daecore.retrieval.prefix_selection import SELECTOR_POLICY
+    from daecore.server.reads import execution as read_execution
+    from daecore.server.scoping import resolve_workspace_selection
+    from daecore.storage.index import chunk_projection, connections
+    from tests._helpers.chunks import make_chunk, project_chunks
+    from tests._helpers.memory_revisions import reviewed_targets, tool_revision_arguments
+    from tests.server import test_recall_support as support
+
+    tools, base, store = served
+    kept, noted, retired, reworded = (support._remember(store, base, text) for text in (
+        'The installer runs twice.', 'The installer guide is short.', 'The installer has no flags of its own.',
+        'The installer needs a restart.'))
+    with closing(connections.open_db(base)) as conn:
+        for passage in project_chunks([
+            make_chunk('Run the installer twice before an upgrade.', source_path='docs/guide.md', section_path='# Guide'),
+            make_chunk('Keep the installer logs for a week.', source_path='docs/guide.md', section_path='# Guide > ## Logs'),
+        ]):
+            chunk_projection.insert_chunk(conn, chunk=passage, embedding=[1., 0., 0.], now_epoch=0)
+        conn.commit()
+    search = RetrievalRequest.search('installer', workspaces='all')
+    ranked = read_execution.execute_search(search)
+    # The search's own candidates, held as a tail would hold them.
+    tail = [{**item, 'usefulness_probability': .9, 'selection_confident': True}
+            for item in context_items(ranked.corpus_results, ranked.memory_context)]
+    passages = [item['chunk_id'] for item in tail if item['channel'] == 'corpus']
+    # Two held results that match nothing now: one whose text is not what was ranked, and a memory since erased.
+    tail = [{**item, 'text': 'Other words were ranked.'} if item.get('memory_id') == reworded else item for item in tail]
+    tail.append({**next(item for item in tail if item.get('memory_id') == kept),
+                 'memory_id': mem_ref('erased since the search')})
+    assert {item['memory_id'] for item in tail[:-1] if item['channel'] != 'corpus'} == {kept, noted, retired, reworded}
+    assert len(passages) == 2
+    cache = ContinuationCache()
+    selection = {'policy': SELECTOR_POLICY, 'status': 'confident', 'depth': len(tail),
+                 'calibration_id': 'a' * 64, 'estimated_precision': .9}
+    held = recall_pages.first_page(search, tail, selection=selection, ranking=None, cache=cache)
+    held.keep()
+    before = {item['memory_id']: item['memory_revision'] for item in tail if item['channel'] != 'corpus'}
+
+    assert support.shown_packet(tools['annotate_memory'](
+        model='test-model', id=noted, content='Checked against the release.', **tool_revision_arguments(noted)))['ok']
+    assert support.shown_packet(tools['correct_memory'](
+        operation='retire', targets=reviewed_targets(store, [retired]), model='test-model',
+        correction_reason='The claim is obsolete.'))['ok']
+    # Indexing a changed file removes the passages it replaces.
+    with closing(connections.open_db(base)) as conn:
+        conn.execute('DELETE FROM chunks WHERE id = ?', (passages[0],))
+        conn.commit()
+
+    scope = resolve_workspace_selection('all')
+    page = recall_pages.next_page(search, held.cursor, scope=scope, cache=cache)
+    assert len({item.get('memory_id') or item['chunk_id'] for item in page.selected}) == len(page.selected)
+    shown_now = {item.get('memory_id') or item['chunk_id']: item for item in page.selected}
+    assert set(shown_now) == {kept, noted, passages[1]}
+    assert shown_now[kept]['memory_revision'] == before[kept]
+    assert shown_now[noted]['memory_revision'] != before[noted]
+    assert [note['content'] for note in shown_now[noted]['annotations_summary']] == ['Checked against the release.']
+    assert {item['chunk_id'] for item in page.selected if item['channel'] == 'corpus'} == {passages[1]}
+    assert (page.left_out, len(page.selected), page.cursor) == (4, 3, None)
+    assert page.first_rank == 21 and page.selection['depth'] == len(page.selected)
+
+
+def test_a_check_that_cannot_run_refuses_the_page_and_leaves_the_cursor_usable(ask, monkeypatch):
+    from daecore.server.reads import execution as read_execution
+    from daecore.server.scoping import CorpusWorkspaceSelection
+
+    _ranked(monkeypatch, [2.] * 25)
+    first = ask()
+    # With no index or registry to ask, nothing is known about a passage: that is a refusal, never
+    # "no longer indexed".
+    monkeypatch.setattr(recall_pages, 'indexed_passages', _INDEX_CHECK)
+    with monkeypatch.context() as broken:
+        broken.setattr(serving_context(), 'query_searcher', lambda: None)
+        refused = ask(cursor=first['cursor'])
+    assert (refused['outcome'], refused['error']['code']) == ('error', 'retrieval_changed')
+    with monkeypatch.context() as broken:
+        # The selection `current` resolves to when the workspace registry cannot be read.
+        broken.setattr(read_execution, 'resolve_workspace_selection',
+                       lambda *_args, **_kwargs: CorpusWorkspaceSelection.unresolved('registry_unreadable'))
+        refused = ask(cursor=first['cursor'])
+    assert refused['error']['code'] == 'workspace_registry_unavailable'
+    # Nothing held changed, so the same cursor reads the page once both answer again.
+    monkeypatch.setattr(recall_pages, 'indexed_passages', lambda _scope, ids: set(ids))
+    assert [item['rank'] for item in ask(cursor=first['cursor'])['items']] == list(range(21, 26))

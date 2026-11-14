@@ -53,6 +53,9 @@ _MESSAGES = {
         'Some citation checks could not finish. Independently known support warnings remain visible; '
         'a missing warning does not establish that support is current.'
     ),
+    'ranked_results_exhausted': (
+        'No ranked result is left to show. More that match may exist: for every match of its words, browse them.'
+    ),
 }
 
 
@@ -67,7 +70,10 @@ def _enabled_workspace_names() -> tuple[str, ...] | None:
     return None if registry is None else enabled_workspace_names(registry)
 
 
-def tool_notice(code: str, *, reason=None, count=None, display_name=None, limit=None) -> dict:
+def tool_notice(code: str, *, reason=None, count=None, display_name=None, limit=None,
+                at_least: bool = False, continued: bool = False) -> dict:
+    """One notice. For a reached recall limit, ``at_least`` says every candidate ranked qualified, so
+    the count is a floor, and ``continued`` that the reply's cursor reads the results it counts."""
     if code == 'corpus_workspace_unresolved':
         from daecore.workspace.scope import unresolved_notice
 
@@ -78,10 +84,14 @@ def tool_notice(code: str, *, reason=None, count=None, display_name=None, limit=
     elif code == 'recall_limit_reached':
         from daecore.retrieval.prefix_selection import MAX_SELECTED
 
-        tail = (f'{count} additional ranked candidate(s) met the relevance threshold and were omitted. '
-                if count else 'More relevant context may exist outside this result set. ')
+        more = f"{'At least ' if at_least else ''}{count} additional ranked candidate(s) met the relevance threshold"
+        tail = ('More relevant context may exist outside this result set. ' if not count else
+                f'{more}: pass `cursor` with the same arguments to read them. ' if continued else
+                f'{more} and were omitted. ')
         message = (f'Recall reached its {MAX_SELECTED if limit is None else limit}-result limit. {tail}'
                    'For every match of its words, browse them; to narrow, add a date range or kinds.')
+    elif code == 'ranked_results_left_out':
+        message = (f'{count} ranked result(s) are no longer current or readable and were left out.')
     else:
         from daecore.inference.execution import accelerator_message
 

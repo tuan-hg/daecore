@@ -105,6 +105,22 @@ is too large, notes on results 11 to 20 are left out first and passages are
 shortened next; a note on one of the first ten results is left out only when no
 passage text remains to shorten. A note is shown whole or not at all.
 
+Recall returns at most twenty results. When more ranked results met the relevance
+threshold, the reply carries `cursor` and its `recall_limit_reached` notice counts
+them ("at least" when every ranked candidate qualified). Sending the cursor back with
+the same arguments returns the next ones, ranked from 21 and each an excerpt; no
+search runs again. Each held result is checked as it stands at that moment: a memory
+is read again, so its revision and notes are current, and a passage must still be
+indexed in a workspace the request reads. A memory that was retired or is no longer
+readable, or a passage no longer indexed there, is left out and counted in a
+`ranked_results_left_out` notice, and the page fills from the results after it. The
+last page carries `ranked_results_exhausted` and no cursor. Reading a page changes
+nothing that is held, so a cursor sent again, for example after a lost reply, reads
+its page again. The running service holds the results for 15 minutes after their last
+page, or less when many newer results are held; after that the cursor is refused as
+`cursor_expired`, and after a restart of the service as `cursor_stale`. While an
+update runs, a cursor is refused with the update's retryable refusal.
+
 `more` lists available sections that were omitted; it is not a set of object-key
 counts. Follow it where the tool takes optional parts: `include` on `inspect`,
 `include` inside the `browse` query and `reports` inside the `fetch_stats` query.

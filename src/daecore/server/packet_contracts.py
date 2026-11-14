@@ -147,6 +147,8 @@ class RecallPacket(ToolPacket):
     pending: NotRequired[list[PendingEvidence]]
     # Internal: optional metadata was left out to fit; the reply states it as a notice.
     metadata_omitted: NotRequired[bool]
+    # Continues to the ranked results at or above the relevance bar that this reply leaves out.
+    continuation: NotRequired[str]
     next: NotRequired[list[NextCall]]
 
 

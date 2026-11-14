@@ -28,6 +28,7 @@ from daecore.server.reads.degradation import (
 )
 from daecore.server.reads.recall import search_channels
 from daecore.server.scoping import (
+    WorkspaceRegistryUnavailable,
     load_registry_or_none,
     require_registry,
     resolve_workspace_selection,
@@ -68,6 +69,8 @@ class RetrievalExecution:
     stages: dict[str, Any] | None = None
     # Candidates at or above the bar that the result limit left out; None when the limit did not bind.
     omitted_qualifying: int | None = None
+    # MCP recall's hold on the ranked results past this reply: the cursor to show and the step that keeps it.
+    page: Any = None
     # The request argument a refused search names; MCP recall shows it, the HTTP adapter does not.
     failure_field: str | None = None
 
@@ -91,6 +94,8 @@ class _SearchRun:
     result_limit: int
     selection_calendar: Calendar
     display_calendar: Calendar
+    # Where a reply's unshown qualifying results are kept for a cursor; None keeps none.
+    continuations: Any = None
 
     def ended(self, *, code: str, error: str, retryable: bool = False, field: str | None = None) -> _SearchEnded:
         """The one way a search stops before it can reply with evidence."""
@@ -141,12 +146,14 @@ class _RankedChannels:
 def execute_search(
     request: RetrievalRequest, *, bounded: bool = True,
     result_limit: int = MAX_SELECTED, selection_calendar: Calendar | None = None,
-    display_calendar: Calendar | None = None,
+    display_calendar: Calendar | None = None, continuations=None,
 ) -> RetrievalExecution:
     """Run one current-state relevance request through the fused authority.
 
     ``selection_calendar`` resolves the request's dates and ``display_calendar``
-    shows the reply's times; each is UTC unless the caller passes one.
+    shows the reply's times; each is UTC unless the caller passes one. With
+    ``continuations``, the qualifying results past the limit are held there
+    for a cursor.
     """
     from daecore.inference.execution import inference_request
 
@@ -159,12 +166,60 @@ def execute_search(
             request=request, query=validate_query(request.query or ''),
             operation_now=read_posture.content_time(utc_now), bounded=bounded,
             result_limit=result_limit, selection_calendar=selection_calendar or UTC_CALENDAR,
-            display_calendar=display_calendar or UTC_CALENDAR,
+            display_calendar=display_calendar or UTC_CALENDAR, continuations=continuations,
         )
         try:
             return _search(run)
         except _SearchEnded as ended:
             return ended.execution
+
+
+def continue_search(request: RetrievalRequest, cursor: str, *, continuations,
+                    display_calendar: Calendar | None = None) -> RetrievalExecution:
+    """Read the next page of the results an earlier search ranked and held.
+
+    No search runs and nothing is ranked again: each held result is checked
+    as it stands now, and one that no longer holds is left out and counted.
+    """
+    from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreReadError
+    from daecore.retrieval.searcher import RetrievalStateChanged
+    from daecore.server.reads.continuations import CursorRestart
+    from daecore.server.reads.recall_pages import next_page
+    from daecore.storage.database import ReadPoolRetired
+
+    if request.mode != 'search':
+        raise ValueError('continue_search requires search mode')
+    run = _SearchRun(
+        request=request, query=validate_query(request.query or ''),
+        operation_now=read_posture.content_time(utc_now), bounded=True, result_limit=MAX_SELECTED,
+        selection_calendar=UTC_CALENDAR, display_calendar=display_calendar or UTC_CALENDAR,
+    )
+    try:
+        selection = _corpus_selection(run)
+        try:
+            page = next_page(request, cursor, scope=selection, cache=continuations)
+        except CursorRestart as exc:
+            raise run.ended(code=exc.code, error=str(exc), field=exc.field) from exc
+        # A page changes nothing kept, so after either refusal the same cursor reads this page again.
+        except WorkspaceRegistryUnavailable as exc:
+            raise run.ended(code=exc.code, error=str(exc)) from exc
+        except (MemoryQueryChanged, MemoryStoreReadError, RetrievalStateChanged, ReadPoolRetired) as exc:
+            raise run.ended(code='retrieval_changed', retryable=True,
+                            error='Evidence changed during this request; retry with the same cursor.') from exc
+        memory_context = _no_memory(attempted=bool(request.memory_prefixes))
+        bundle = _composed_bundle(run, page.selected, page.selection, memory_context, first_rank=page.first_rank)
+        items = _public_items(bundle)
+        response = RetrievalResponse.success_search(
+            request, items=items, ranking=page.ranking,
+            channels=SearchFaults().channels(items, corpus_attempted=selection is not None and bool(
+                selection.workspace_ids), memory_context=memory_context),
+            selection=page.selection, pending=[], notices=[],
+        )
+        return RetrievalExecution(request=request, response=response, query=run.query,
+                                  operation_now=run.operation_now, bundle=bundle, corpus_results=[],
+                                  memory_context=memory_context, corpus_selection=selection, stages={}, page=page)
+    except _SearchEnded as ended:
+        return ended.execution
 
 
 def _search(run: _SearchRun) -> RetrievalExecution:
@@ -181,19 +236,26 @@ def _search(run: _SearchRun) -> RetrievalExecution:
                           memory_index=ranked.memory_index_fault, rerank=ranked.rerank_fault())
     query_embedding = query_pairs[0][1]
     memory_context = _memory_context(run, ranked, query_embedding=query_embedding, dates=dates)
-    prefix, calibration_error = _selected_evidence(run, ranked, memory_context, faults)
-    bundle = _composed_bundle(run, prefix, memory_context)
+    prefix, calibration_error, tail, pool_qualified = _selected_evidence(run, ranked, memory_context, faults)
+    bundle = _composed_bundle(run, prefix.items, prefix.metadata(), memory_context)
     items = _public_items(bundle)
+    ranking = _ranking_identity(config, items=items, ranked=ranked, faults=faults, memory_context=memory_context,
+                                query_embedding=query_embedding)
+    page = None
+    if run.continuations is not None:
+        from daecore.server.reads.recall_pages import first_page
+
+        page = first_page(run.request, tail, selection=prefix.metadata(), ranking=ranking, cache=run.continuations)
     response = RetrievalResponse.success_search(
         run.request,
         items=items,
-        ranking=_ranking_identity(config, items=items, ranked=ranked, faults=faults, memory_context=memory_context,
-                                  query_embedding=query_embedding),
+        ranking=ranking,
         channels=faults.channels(items, corpus_attempted=corpus_attempted, memory_context=memory_context),
         selection=prefix.metadata(),
         pending=_pending_items(bundle),
         notices=_search_notices(run, faults, memory_context, prefix, calibration_error=calibration_error,
-                                selection=selection),
+                                selection=selection, at_least=pool_qualified,
+                                continued=page is not None and page.cursor is not None),
     )
     return RetrievalExecution(
         request=run.request,
@@ -206,6 +268,7 @@ def _search(run: _SearchRun) -> RetrievalExecution:
         corpus_selection=selection,
         stages=dict(getattr(ranked.corpus, 'stages', None) or {}),
         omitted_qualifying=prefix.omitted_qualifying,
+        page=page,
     )
 
 
@@ -397,7 +460,9 @@ def _prepared_memory(run: _SearchRun, store, ranked: _RankedChannels, *, dates: 
 
 
 def _selected_evidence(run: _SearchRun, ranked: _RankedChannels, memory_context: dict[str, Any], faults: SearchFaults):
-    """The qualifying prefix of the candidates, and why calibration was refused, if it was."""
+    """The qualifying prefix of the candidates, why calibration was refused, if it was, the
+    qualifying candidates the limit left out, in their ranked order, and whether every candidate of a
+    full ranking qualified, so that more may qualify than were ranked."""
     from daecore.retrieval.context_composer import context_items
     from daecore.retrieval.prefix_selection import (
         CalibrationRejectedError,
@@ -411,8 +476,9 @@ def _selected_evidence(run: _SearchRun, ranked: _RankedChannels, memory_context:
         calibration = registered_calibration(binding)
     except CalibrationRejectedError as exc:
         calibration, calibration_error = None, str(exc)
+    candidates = context_items(ranked.corpus, memory_context)
     prefix = select_prefix(
-        context_items(ranked.corpus, memory_context),
+        candidates,
         calibration=calibration, calibration_error=calibration_error,
         binding=binding,
         limit=run.result_limit,
@@ -422,17 +488,25 @@ def _selected_evidence(run: _SearchRun, ranked: _RankedChannels, memory_context:
         # matching alone found the candidates.
         lexical_only=faults.embedder is not None,
     )
-    return prefix, calibration_error
+    # The selector counted them; they follow its limit in the order it read.
+    tail = [{**item, 'usefulness_probability': calibration.probability(item['rerank_score']),
+             'selection_confident': True}
+            for item in candidates[run.result_limit:run.result_limit + (prefix.omitted_qualifying or 0)]]
+    from daecore.retrieval.channel_fusion import RERANK_MAX
+
+    pool_qualified = len(candidates) >= RERANK_MAX and run.result_limit + len(tail) >= len(candidates)
+    return prefix, calibration_error, tail, pool_qualified
 
 
-def _composed_bundle(run: _SearchRun, prefix, memory_context: dict[str, Any]) -> dict[str, Any]:
+def _composed_bundle(run: _SearchRun, selected, selection: dict[str, Any], memory_context: dict[str, Any], *,
+                     first_rank: int = 1) -> dict[str, Any]:
     from daecore.retrieval.context_composer import CompositionBudgetExceeded, compose_context_bundle
 
     try:
         return compose_context_bundle(
-            run.query, prefix.items, selection=prefix.metadata(), memory_context=memory_context,
+            run.query, selected, selection=selection, memory_context=memory_context,
             focus=run.request.focus, bounded=run.bounded, calendar=run.display_calendar,
-            labels=_selected_labels(prefix.items),
+            labels=_selected_labels(selected), first_rank=first_rank,
         )
     except CompositionBudgetExceeded as exc:
         raise run.ended(code='composition_failed',
@@ -446,13 +520,14 @@ def _pending_items(bundle: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _search_notices(run: _SearchRun, faults: SearchFaults, memory_context: dict[str, Any], prefix, *,
-                    calibration_error: str | None, selection) -> list[dict[str, Any]]:
+                    calibration_error: str | None, selection, at_least: bool, continued: bool) -> list[dict[str, Any]]:
     from daecore.inference.execution import request_budget
     from daecore.server.notices import tool_notice
 
     notices = faults.notices(memory_context)
     if prefix.omitted_qualifying is not None:
-        notices.append(tool_notice('recall_limit_reached', count=prefix.omitted_qualifying, limit=run.result_limit))
+        notices.append(tool_notice('recall_limit_reached', count=prefix.omitted_qualifying, limit=run.result_limit,
+                                   at_least=at_least, continued=continued))
     budget = request_budget()
     for failure in budget.failures if budget is not None else ():
         notice = tool_notice(failure.code, reason='Available evidence is returned with reduced retrieval quality.')

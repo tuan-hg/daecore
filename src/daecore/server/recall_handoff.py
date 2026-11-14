@@ -40,6 +40,7 @@ _LEADS = {
     'low_confidence': 'No result reached the relevance threshold.',
     'unconfirmed': 'Relevance is unconfirmed.',
     'full': 'Recall shows only its best 20 results.',
+    'exhausted': 'No ranked result is left to show.',
 }
 
 
@@ -136,8 +137,9 @@ def recall_next(query: str, *, workspaces: str | list[str], id_prefix: tuple[str
     """The exact-search call for a recall that fell short, or None without a usable term.
 
     ``state`` says what the recall delivered: nothing, items below the
-    relevance threshold, items whose relevance could not be confirmed, or a
-    full set of results that more may follow.
+    relevance threshold, items whose relevance could not be confirmed, a
+    full set of results that more may follow, or the last of the ranked
+    results a cursor read.
     """
     from daecore.read_vocabulary import MEMORY, WHERE, field
 

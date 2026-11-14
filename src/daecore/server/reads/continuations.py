@@ -1,10 +1,11 @@
 """The state a serving process keeps so a cursor can continue a read.
 
-A read that cannot rebuild its next page from the cursor alone keeps that
-page's starting point here: a link walk its pending expansions, a recall the
-ranked results it has not shown yet. The cursor names the kept state and the
-page it follows. The state lives only in this process, for a bounded time and
-size; a cursor whose state is gone restarts the read.
+A read that cannot rebuild its next page from the cursor alone keeps what it
+needs here: a link walk its pending expansions, page by page, and a recall the
+ranked results past its first reply, unchanged while they are kept. The cursor
+names the kept state and where its next page starts. The state lives only in
+this process, for a bounded time and size; a cursor whose state is gone
+restarts the read.
 """
 from __future__ import annotations
 
@@ -27,10 +28,10 @@ class CursorRestart(RuntimeError):
 
 
 class Continuation(Protocol):
-    """One read's kept state: its name, the page it last served and when it was last used."""
+    """One read's kept state: its name and when it was last used. A state that
+    advances page by page also has the ``page`` it last served."""
 
     id: str
-    page: int
     used: float
 
     def copy(self) -> Self: ...
@@ -63,9 +64,9 @@ def retained_size(state) -> int:
 
 class ContinuationCache[State: Continuation]:
     """The reads a serving process can continue: at most ``entries`` of them and
-    ``max_bytes`` of state, each for ``lifetime`` seconds after its last page.
-    The least recently used is evicted first; a cursor naming evicted or
-    expired state restarts its read."""
+    ``max_bytes`` of state, each for ``lifetime`` seconds after it was last read
+    or kept. The least recently used is evicted first; a cursor naming evicted
+    or expired state restarts its read."""
 
     def __init__(
         self,
@@ -83,22 +84,31 @@ class ContinuationCache[State: Continuation]:
         self._lock = threading.Lock()
 
     def take(self, state_id: str) -> State | None:
-        """A copy of one read's state, or None when it was evicted or expired."""
+        """A copy of one read's state, or None when it was evicted or expired.
+
+        Reading a state is using it: its lifetime starts again and it becomes
+        the last to be evicted.
+        """
         with self._lock:
             self._expire()
             saved = self._states.get(state_id)
-            return saved[0].copy() if saved is not None else None
+            if saved is None:
+                return None
+            saved[0].used = self._clock()
+            self._states.move_to_end(state_id)
+            return saved[0].copy()
 
     def can_retain(self, size: int) -> bool:
         """Whether one read's state fits, before a response promises a continuation."""
         return self._limit > 0 and size <= self._max_bytes
 
     def publish(self, state: State, *, previous_page: int | None, retained_bytes: int) -> None:
-        """Advance a cursor once, including its last page, after the read succeeds.
+        """Keep a read's state, or advance it once, including its last page, after the read succeeds.
 
-        Concurrent reads may start from one page; only the first to publish
-        advances it. A loser must not overwrite the winner's continuation or
-        disclose a second page with a different starting point.
+        With ``previous_page``, the state advances page by page: concurrent
+        reads may start from one page, and only the first to publish advances
+        it. A loser must not overwrite the winner's continuation or disclose a
+        second page with a different starting point.
         """
         with self._lock:
             self._expire()

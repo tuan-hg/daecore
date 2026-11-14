@@ -54,12 +54,13 @@ def recall_error_packet(code: str, error: str, *, retryable: bool = False, field
 @stage('reply')
 def recall_packet(*, response, bundle: dict, duration_ms: float, index_building: bool = False, notices=(),
                   next_calls=(), view: ReplyView | None = None,
-                  calendar: Calendar | None = None) -> RecallPacket:
+                  calendar: Calendar | None = None, cursor: str | None = None) -> RecallPacket:
     """Only agent-useful facts; diagnostics remain with the execution/health owners.
 
     ``next_calls`` are recall's own suggestions, which lead the reply's
-    ``next`` list. Both bounds are fitted to the reply ``view`` renders,
-    since that is what the agent receives, with note dates shown by ``calendar``.
+    ``next`` list. ``cursor`` continues to the ranked results this reply
+    leaves out. Both bounds are fitted to the reply ``view`` renders, since
+    that is what the agent receives, with note dates shown by ``calendar``.
     """
     from daecore.server.notices import tool_notice
 
@@ -92,6 +93,8 @@ def recall_packet(*, response, bundle: dict, duration_ms: float, index_building:
                 if not item.get('excerpt_exact', True) else {})}, clock)
             for item in bundle['pending']
         ]
+    if cursor is not None:
+        packet['continuation'] = cursor
     if next_calls:
         packet['next'] = list(next_calls)
     return _RecallFitter(packet, bundle, view).fit()
@@ -169,7 +172,7 @@ def _fit_evidence(packet: dict, delivered: list[tuple[dict, dict]], previews: li
     from ``previews``. The composer packed the passages to the full bound, so
     whatever the metadata and the notes take is given back in this order:
 
-    1. notes on the results below the whole ranks, lowest rank first;
+    1. notes on the results ranked below the whole ones, lowest rank first;
     2. passage text, shortened from the lowest ranks as the composer packs;
     3. notes on the whole ranks, lowest rank first, once passage text has
        no more to give.
@@ -189,6 +192,9 @@ def _fit_evidence(packet: dict, delivered: list[tuple[dict, dict]], previews: li
     from daecore.server.rendering import trim_note_preview
 
     items = [item for _atom, item in delivered]
+    # By rank, not position: a later page of one ranking holds no whole rank.
+    whole = [item for item in items if item['rank'] <= WHOLE_RANKS]
+    later = [item for item in items if item['rank'] > WHOLE_RANKS]
     for item, preview in zip(items, previews, strict=True):
         if preview is not None:
             item['annotations'] = deepcopy(preview)
@@ -215,7 +221,7 @@ def _fit_evidence(packet: dict, delivered: list[tuple[dict, dict]], previews: li
         # A dropped note frees at most its own size, so the reply is measured
         # again only once the notes dropped could have made room.
         freed = 0
-        while freed < over and (note := trim_note_preview(items[WHOLE_RANKS:])) is not None:
+        while freed < over and (note := trim_note_preview(later)) is not None:
             freed += _delivery_note_size(note)
         if freed:
             continue
@@ -225,7 +231,7 @@ def _fit_evidence(packet: dict, delivered: list[tuple[dict, dict]], previews: li
                 raise CompositionBudgetExceeded('required recall metadata exceeds the response budget')
             fit_excerpts(passages, evidence - over, content_size=_delivery_content_size)
         except CompositionBudgetExceeded:
-            if trim_note_preview(items[:WHOLE_RANKS]) is None:
+            if trim_note_preview(whole) is None:
                 raise
             # A failed fit leaves some passages already shortened.
             passages = composed()

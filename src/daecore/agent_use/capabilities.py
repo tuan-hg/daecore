@@ -630,8 +630,9 @@ def render_compact_capability_summary(snapshot: AdoptionSnapshot) -> str:
 # They only speed an agent up: hosts may cut or skip the instruction block, so
 # every step here is also taught by the description of the tool it names.
 COMMON_ROUTES = (
-    "Prior decisions, reasons or lessons: `recall` one question; `inspect` any `shortened` item before "
-    "relying on or editing it; if recall misses exact terms or returns a full 20, `browse` the key words.",
+    "Prior decisions, reasons or lessons: `recall` one question and pass back any `cursor` for more; "
+    "`inspect` any `shortened` item before relying on or editing it; if recall misses exact terms, `browse` "
+    "the key words.",
     'Every record holding given words or an identifier: `browse` with query {"where": {"contains": "..."}, '
     '"include": ["totals"]}; past about 60, narrow by date or workspace; follow `cursor` until none returns.',
     'What another host or model recorded: `browse` with query {"where": {"created_by": {"client": "..."}}} or '

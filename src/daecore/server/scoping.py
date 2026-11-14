@@ -114,12 +114,15 @@ class WorkspaceRegistryUnavailable(ValueError):
 
     code = 'workspace_registry_unavailable'
 
+    def __init__(self, message: str = 'the workspace registry could not be read; run `daecore doctor`') -> None:
+        super().__init__(message)
+
 
 def require_registry():
     """The workspace registry, for a read that cannot answer without it."""
     registry = load_registry_or_none()
     if registry is None:
-        raise WorkspaceRegistryUnavailable('the workspace registry could not be read; run `daecore doctor`')
+        raise WorkspaceRegistryUnavailable()
     return registry
 
 

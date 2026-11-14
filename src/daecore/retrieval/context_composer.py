@@ -376,9 +376,9 @@ def passage_body(passage: dict) -> str:
     return unframed_text(text, validate_header_length(text, passage.get('header_length') or 0))
 
 
-def _pack_passages(items: list[dict], budget: int | None) -> list[dict]:
+def _pack_passages(items: list[dict], budget: int | None, first_rank: int) -> list[dict]:
     prepared = []
-    for rank, item in enumerate(items, 1):
+    for rank, item in enumerate(items, first_rank):
         body = passage_body(item)
         excerpt = body if budget is None or rank <= WHOLE_RANKS else _bounded_prefix(body, TAIL_EXCERPT_BYTES)
         prepared.append({**item, 'excerpt': excerpt, 'original_length': len(body), 'excerpt_exact': excerpt == body})
@@ -392,7 +392,7 @@ def compose_context_bundle(
     query: str, selected: list[dict] | tuple[dict, ...], *,
     selection: dict, memory_context: dict | None = None,
     focus: str = DEFAULT_FOCUS, bounded: bool = True, calendar: Calendar | None = None,
-    labels: Mapping[bytes, Any] | None = None,
+    labels: Mapping[bytes, Any] | None = None, first_rank: int = 1,
 ) -> dict[str, Any]:
     """Render all selected identities in input order, without choosing evidence.
 
@@ -400,7 +400,9 @@ def compose_context_bundle(
     passages, with the same identities, order and presentation metadata.
     ``calendar`` shows the items' times. ``labels`` maps input fingerprints to
     the classifier's stored labels; they describe the selected items and
-    never change which are selected or their order.
+    never change which are selected or their order. ``first_rank`` is the rank
+    of the first item: a later page of one ranking continues its numbers, so
+    its items are excerpts as every rank past the whole ones is.
     """
     from daecore.retrieval.prefix_selection import MAX_SELECTED
 
@@ -412,11 +414,11 @@ def compose_context_bundle(
     if any(not identity for identity in identities) or len(set(identities)) != len(identities):
         raise ValueError('selected evidence identities must be present and unique')
     budget = RESPONSE_BUDGET_BYTES if bounded else None
-    delivered = _pack_passages(list(selected), budget)
+    delivered = _pack_passages(list(selected), budget, first_rank)
     if identities != [item.get('search_text_id') or item.get('memory_id') or item.get('chunk_id')
                       for item in delivered]:
         raise RuntimeError('composition changed selected evidence identities or order')
-    for rank, atom in enumerate(delivered, 1):
+    for rank, atom in enumerate(delivered, first_rank):
         atom['rank'] = rank
         for key in ('text', 'content', 'header_length'):
             atom.pop(key, None)

@@ -402,6 +402,24 @@ def test_disallowed_tools_are_refused_without_a_mutation_or_queue(frozen_world, 
             world.view.call(tool)
 
 
+def test_a_recall_cursor_gets_the_update_refusal_and_is_left_as_it_was(frozen_world):
+    """Reading on would advance what a cursor holds, and a read during an update changes nothing."""
+    from daecore.retrieval.contracts import RetrievalRequest
+    from daecore.server.reads import recall_pages
+
+    world = frozen_world
+    held = world.serving.continuations
+    question = RetrievalRequest.search('cache', workspaces='all')
+    # Before the update began, a recall held one qualifying passage past its first twenty.
+    page = recall_pages.first_page(question, [{'channel': 'corpus', 'chunk_id': world.chunk_id}],
+                                   selection={'status': 'confident'}, ranking=None, cache=held)
+    page.keep()
+    with pytest.raises(MCPError, match='updating'):
+        world.view.call('recall', **arguments(world, 'recall'), cursor=page.cursor)
+    # Nothing was advanced or dropped: the same cursor still reads the page it named.
+    assert recall_pages.next_page(question, page.cursor, scope=None, cache=held).first_rank == 21
+
+
 def test_snapshot_keeps_memory_body_and_index_passage_after_live_changes(frozen_world):
     from dataclasses import replace
 

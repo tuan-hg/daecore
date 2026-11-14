@@ -17,8 +17,10 @@ def _facts(tool, *args, **kwargs) -> dict:
     return audit.facts
 
 
-def _ranked(monkeypatch, scores: list[float], *, stages: dict | None = None) -> None:
-    """Serve one source passage per reranker score, under a calibration that reads a score as its probability."""
+def _ranked(monkeypatch, scores: list[float], *, stages: dict | None = None,
+            text: str = 'Source passage {rank}.') -> None:
+    """Serve one source passage per reranker score, under a calibration that maps a higher score to a higher
+    probability; ``text`` writes each passage from its position."""
     from daecore.retrieval.prefix_selection import Calibration, CalibrationBinding
     from daecore.server.reads.recall import RecallCorpusResults
 
@@ -26,7 +28,7 @@ def _ranked(monkeypatch, scores: list[float], *, stages: dict | None = None) -> 
     calibration = Calibration(binding=binding, data_sha256='d' * 64, coefficients=(1., 0.))
     rows = [with_recording_date({
         'id': corp_ref(str(rank)), 'chunk_id': corp_ref(str(rank)), 'title': 'Rollback runbook',
-        'source_path': 'docs/runbook.md', 'text': f'Source passage {rank}.', 'score': score,
+        'source_path': 'docs/runbook.md', 'text': text.format(rank=rank), 'score': score,
         'rerank_score': score, 'fused_rank': rank + 1, 'origin': 'declared', 'corpus_state': 'live',
     }) for rank, score in enumerate(scores)]
     results = RecallCorpusResults(rows, calibration_binding=binding, stages=stages)
