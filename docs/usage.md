@@ -158,7 +158,12 @@ only names, write the id as a mention: a citation to a retired memory reads
 `gone`, and the correction itself records the replacement.
 
 When `support` flags a citation, check the source. Its repair details name the
-citation's edge id and the memory's `memory_revision` for `update_citations`.
+citation's edge id, the file it cites (`target_path`, with `moved_to` when that
+file probably moved) and the memory's `memory_revision` for `update_citations`.
+`inspect` states the same on each of a memory's citations: `status` unless the
+citation is current, `target_path` and `moved_to`. A repair block cuts a path
+longer than 160 bytes and marks it `target_path_truncated` or
+`moved_to_truncated`; `inspect` shows the path whole.
 Edit a citation in place, by its edge id with the target and quotes it should
 have now; an unchanged edit renews it. A citation can also be removed without a
 replacement. Correct the memory when its claim is wrong.
@@ -203,8 +208,8 @@ the references no registered workspace ever held, which are never a problem.
 `health` and `daecore memory health` count visible current citations whose
 support is changed, gone or probably moved. Pending evaluation is separate.
 `health` gives the first five memories holding them, worst first, each with the
-repair its worst citation needs: the citation, the repair tool and its revision
-tokens. `daecore memory health -v` lists every one. These counts
+repair its worst citation needs: the citation, its file, the repair tool and its
+revision tokens. `daecore memory health -v` lists every one. These counts
 describe indexed support, not verified truth. While a forget is due but not
 yet applied, both leave citations out rather than read memory it will erase.
 

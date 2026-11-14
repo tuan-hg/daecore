@@ -182,7 +182,7 @@ def health(
     citations needing rechecking (`gone`, `changed` or probably `moved`;
     `pending` is not yet judged), and `recheck` lists the first five memories
     holding them, worst first, each with the repair its worst citation needs:
-    the citation, the repair tool and its revision tokens, as recall's
+    the citation, its file, the repair tool and its revision tokens, as recall's
     `support` shows them. A memory in `recheck` or `code_references.review` that has
     notes carries `annotations` counting them; `inspect` shows them. A block
     that could not be read is left out rather than guessed, and a count that

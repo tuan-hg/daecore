@@ -76,19 +76,23 @@ class RecallHint:
 
     def _citations_out(self, records) -> None:
         """Each memory's support flag, and whether it cites evidence a walk could follow."""
-        from daecore.memory.citation_upkeep import read_citation
+        from daecore.memory.citation_upkeep import citation_judgments, read_citation
         from daecore.memory.records.citations import record_citations
         from daecore.memory.support import memory_support
 
         view, admit = self.view, self.access.admit
         view.prefetch(entry for record in records for _owner, entry in record_citations(record))
         for record in records:
+            judgments = citation_judgments(record.citations, view, self._record, admit)
             # Recall carries no name-change signal; browse, inspect and health show it for upkeep.
-            repair = memory_support(self.observe(record.id), view, self._record, admit)
+            repair = memory_support(self.observe(record.id), judgments)
             if repair is not None:
                 self.flags[record.id] = repair
-            if any(read_citation(entry, view, self._record, admit, need_target=True).followable
-                   for _owner, entry in record_citations(record)):
+            # A citation the index has not judged yet needs its target looked up; one whose judgment
+            # failed is read again, so the failure reaches the caller as it did before this pass was shared.
+            if any(judgment.followable or judgment.status in ('pending', 'unavailable') and read_citation(
+                    entry, view, self._record, admit, need_target=True).followable
+                   for entry, judgment in zip(record.citations, judgments, strict=True)):
                 self._connect(record.id, 'cites', 'out')
 
     def _citations_in(self, records, documents) -> None:

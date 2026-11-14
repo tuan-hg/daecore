@@ -39,9 +39,34 @@ class CitationJudgment:
         condition is known. Walks, recall's hint and post-write summaries agree."""
         return bool(self.target_held) and self.status not in ('unresolved', 'unavailable', 'pending')
 
+    @property
+    def moved_to(self) -> str | None:
+        """Where the cited file was found when it is no longer at the path the citation names."""
+        return self.reading.path if self.reading is not None and self.reading.moved else None
+
+
+class CitationFacts(TypedDict, total=False):
+    """What a reader learns about one citation beyond its target and quotes."""
+
+    # Absent while the citation is current.
+    status: str
+    # The file a citation into a document or an imported note names, as the citation stores it.
+    target_path: str
+    # Where that file probably moved; only re-citing confirms it.
+    moved_to: str
+
+
+# A repair block rides on every flagged item of a bounded reply, so each path it carries is cut to this many
+# bytes; `inspect` shows the citation's paths whole.
+REPAIR_PATH_BYTES = 160
+
 
 class CitationRepair(TypedDict):
     status: LinkProblem
+    target_path: NotRequired[str]
+    target_path_truncated: NotRequired[Literal[True]]
+    moved_to: NotRequired[str]
+    moved_to_truncated: NotRequired[Literal[True]]
     memory_id: str
     memory_revision: str
     edge_id: str
@@ -125,11 +150,6 @@ def read_citation(entry, view, record_for, admit, *, fresh: bool = False,
                            str(cited.correction_revision_identity) else 'changed', target_held=True)
 
 
-def citation_state(entry, view, record_for, admit) -> str:
-    """The cached condition when a caller needs no document navigation facts."""
-    return read_citation(entry, view, record_for, admit).status
-
-
 def citation_record_reader(store_conn, consent, *, references=None):
     """Resolve each nearby memory once, without retaining a whole population.
 
@@ -162,50 +182,76 @@ def citation_record_reader(store_conn, consent, *, references=None):
     return record_for
 
 
-def citation_repair(observation, entry, status: str, *, more: bool = False) -> CitationRepair:
-    """Bind the repair to the body citation it names."""
+def citation_facts(entry, status: str, moved_to: str | None = None) -> CitationFacts:
+    """One citation's condition unless current, the file it names and where that file probably moved.
+
+    Every view of a citation and every repair block states these the same way.
+    """
+    facts: CitationFacts = {}
+    if status != 'current':
+        facts['status'] = status
+    if cites_document(entry):
+        facts['target_path'] = entry['target_binding']['path']
+    if moved_to:
+        facts['moved_to'] = moved_to
+    return facts
+
+
+def citation_repair(observation, entry, status: str, *, moved_to: str | None = None,
+                    more: bool = False) -> CitationRepair:
+    """Bind the repair to the body citation it names, its paths cut to ``REPAIR_PATH_BYTES``."""
+    from daecore.memory.name_support import shorten_field
+
     record = observation.record
+    facts = citation_facts(entry, status, moved_to)
+    for field in ('target_path', 'moved_to'):
+        if field in facts:
+            shorten_field(facts, field, REPAIR_PATH_BYTES)
     return {
-        'status': status, 'memory_id': record.id, 'edge_id': entry['edge_id'],
+        **facts, 'memory_id': record.id, 'edge_id': entry['edge_id'],
         'memory_revision': observation.memory_revision,
         'target_id': entry['target_id'], 'tool': 'update_citations', **({'more': True} if more else {}),
     }
 
 
-def citation_states(entries, view, record_for, admit) -> list[str]:
-    """Judge each retained citation without losing independent known results."""
+def citation_judgments(entries, view, record_for, admit, *, fresh: bool = False) -> list[CitationJudgment]:
+    """Judge each retained citation without losing independent known results.
+
+    The index's last judgment serves unless ``fresh`` asks for one made now,
+    as for a retired memory, whose citations the index keeps no judgment of.
+    """
     entries = tuple(entries)
     documents = [entry for entry in entries if cites_document(entry)]
-    if documents and view is not None:
+    if documents and view is not None and not fresh:
         try:
             view.prefetch(documents)
         except Exception:  # noqa: BLE001 -- preserve independent canonical judgments
             view = None
-    states = []
+    judgments = []
     for entry in entries:
         try:
-            state = citation_state(entry, view, record_for, admit)
+            judgment = read_citation(entry, view, record_for, admit, fresh=fresh)
         except Exception:  # noqa: BLE001 -- one unavailable target cannot hide other known problems
-            state = 'unavailable'
-        states.append(state)
-    return states
+            judgment = CitationJudgment('unavailable')
+        judgments.append(judgment)
+    return judgments
 
 
-def citation_support(observation, view, record_for, admit) -> CitationSupport | None:
-    """Known trouble and unavailable judgments, without claiming live verification."""
+def citation_support(observation, judgments) -> CitationSupport | None:
+    """Known trouble and unavailable judgments, without claiming live verification.
+
+    ``judgments`` are the memory's citations as ``citation_judgments`` read them.
+    """
     found = []
     unavailable = False
-    record = observation.record
-    entries = record.citations
-    states = citation_states(entries, view, record_for, admit)
-    for entry, state in zip(entries, states, strict=True):
-        unavailable |= state == 'unavailable'
-        if state in SUPPORT_PRIORITY:
-            found.append((SUPPORT_PRIORITY.index(state), entry, state))
+    for entry, judgment in zip(observation.record.citations, judgments, strict=True):
+        unavailable |= judgment.status == 'unavailable'
+        if judgment.status in SUPPORT_PRIORITY:
+            found.append((SUPPORT_PRIORITY.index(judgment.status), entry, judgment))
     if not found:
         return {'status': 'unavailable'} if unavailable else None
-    _, entry, state = min(found, key=lambda item: item[0])
-    repair = citation_repair(observation, entry, state, more=len(found) > 1)
+    _, entry, judgment = min(found, key=lambda item: item[0])
+    repair = citation_repair(observation, entry, judgment.status, moved_to=judgment.moved_to, more=len(found) > 1)
     if unavailable:
         repair['unchecked'] = True
     return repair
@@ -248,23 +294,25 @@ def citation_backlog(store_conn, index_conn, *, scopes, roots, consent,
                     if str(entry['target_id']).startswith(('mem_', 'imp_'))
                 ])
                 for reference, _owner, entry in batch:
-                    state = citation_state(entry, view, record_for, lambda _record: True)
+                    judgment = read_citation(entry, view, record_for, lambda _record: True)
+                    state = judgment.status
                     if state == 'unavailable':
                         continue
                     counts[state] += 1
                     counts['checked'] += int(state != 'pending')
                     counts['needs_rechecking'] += int(state in SUPPORT_PRIORITY)
                     if state in SUPPORT_PRIORITY:
-                        body_problems.setdefault(reference, []).append((state, entry))
+                        body_problems.setdefault(reference, []).append((state, entry, judgment.moved_to))
         if flagged is not None:
             for reference, found in body_problems.items():
                 observation = observe(reference)
                 if observation is None:
                     continue
                 record = records[reference]
-                worst, entry = min(found, key=lambda item: SUPPORT_PRIORITY.index(item[0]))
+                worst, entry, moved_to = min(found, key=lambda item: SUPPORT_PRIORITY.index(item[0]))
                 item = {'id': record.id, 'status': worst, 'content': record.content,
-                        'repair': citation_repair(observation, entry, worst, more=len(found) > 1)}
+                        'repair': citation_repair(observation, entry, worst, moved_to=moved_to,
+                                                  more=len(found) > 1)}
                 if (notes := note_preview_block(annotation_previews(observation.record))) is not None:
                     item['annotations'] = notes
                 flagged.append(item)

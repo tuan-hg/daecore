@@ -22,9 +22,12 @@ class NamesOnlySupport(TypedDict):
 MemorySupport = CitationRepairSupport | CitationUncheckedSupport | NamesOnlySupport
 
 
-def memory_support(observation, citations, record_for, admit, *, missing_names=()) -> MemorySupport | None:
-    """Compose independent citation and code reference evidence without changing ranking."""
-    support = citation_support(observation, citations, record_for, admit)
+def memory_support(observation, judgments, *, missing_names=()) -> MemorySupport | None:
+    """Compose independent citation and code reference evidence without changing ranking.
+
+    ``judgments`` are the memory's citations as ``citation_judgments`` read them.
+    """
+    support = citation_support(observation, judgments)
     names = names_preview(missing_names, observation.record.id)
     return {**(support or {}), 'code_references': names} if names is not None else support
 

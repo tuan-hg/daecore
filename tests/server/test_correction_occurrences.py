@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 from daecore.memory.annotation_writes import annotate_record
-from daecore.memory.citation_upkeep import citation_state
+from daecore.memory.citation_upkeep import read_citation
 from daecore.memory.correction_state import resolve_successor
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.citations import CitationInput
@@ -40,7 +40,7 @@ def _return_to_retained(tools, store):
     assert first['ok'], first
     retired = store.observe(original.id)
     replacement = store.get(memory_id('Use port 3002.'))
-    assert citation_state(citing.citations[0], None, store.get, lambda _record: True) == 'gone'
+    assert read_citation(citing.citations[0], None, store.get, lambda _record: True).status == 'gone'
     second = _replace(tools, store, replacement.id, original.content, 'Choose the earlier port again.')
     assert second['ok'], second
     return original, replacement, citing, retired, first, second
@@ -58,7 +58,7 @@ def test_reopening_keeps_dated_context_and_restores_unchanged_citation_resolutio
     assert current.record.content == original.content and current.record.created_at == original.created_at
     assert current.record.metadata['annotations'] == original.metadata['annotations']
     assert current.record.citations == original.citations
-    assert citation_state(citing.citations[0], None, store.get, lambda _record: True) == 'current'
+    assert read_citation(citing.citations[0], None, store.get, lambda _record: True).status == 'current'
     assert first['correction_id'] != second['correction_id']
     assert second['id'] == shown(original.id) and current.memory_revision != retired.memory_revision
     assert store.database.correction_events(stored(store, first['correction_id']))
@@ -82,7 +82,7 @@ def test_undo_of_reopening_restores_prior_states_without_deleting_either_record(
     assert restored.record.dormancy_basis_event_id == retired.record.dormancy_basis_event_id
     assert restored.memory_revision != retired.memory_revision
     assert store.get(replacement.id).is_current
-    assert citation_state(citing.citations[0], None, store.get, lambda _record: True) == 'gone'
+    assert read_citation(citing.citations[0], None, store.get, lambda _record: True).status == 'gone'
 
 
 def test_reopening_requires_the_current_endpoint_not_an_unrelated_target(served):

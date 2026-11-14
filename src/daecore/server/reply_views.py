@@ -135,8 +135,9 @@ def inspection_roles(payload: dict) -> list[str] | None:
     return evidence_roles(payload.get('record') or payload.get('occurrence') or {})
 
 
-def _citation(entry: dict) -> dict:
-    return _non_null(entry, _CITATION_FIELDS)
+def _citation(entry: dict, facts: dict) -> dict:
+    """One citation: what it cites, then ``facts`` (its condition unless current, its file and any move), then its quotes."""
+    return {**_non_null(entry, _CITATION_FIELDS[:2]), **facts, **_non_null(entry, _CITATION_FIELDS[2:])}
 
 
 # A note's references, named as annotate_memory takes them.
@@ -250,7 +251,8 @@ def _citations_and_bodies(payload: dict, record: dict, include: frozenset[str]) 
     shown = {}
     citations = record.get('citations', [])
     if citations:
-        shown['citations'] = [_citation(entry) for entry in citations]
+        facts = payload.get('citation_facts') or {}
+        shown['citations'] = [_citation(entry, facts.get(entry['edge_id'], {})) for entry in citations]
     expanded = payload.get('expanded_bodies', {})
     for key in ('memory_revisions', 'body_dates'):
         if 'bodies' in include and payload.get(key):

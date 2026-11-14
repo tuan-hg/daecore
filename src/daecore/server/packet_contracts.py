@@ -10,7 +10,7 @@ from daecore.link_contract import (
     LinkResolution,
     LinkSide,
 )
-from daecore.memory.citation_upkeep import CitationBacklog, CitationRepair
+from daecore.memory.citation_upkeep import CitationBacklog, CitationFacts, CitationRepair
 from daecore.memory.name_state import FileNameMatch
 from daecore.memory.name_support import NamesDetails, NamesHealth
 from daecore.memory.read_facts import MemoryReadFacts
@@ -659,6 +659,8 @@ class InspectionPayload(TypedDict, total=False):
     source_note: str
     # An imported memory's file, heading path, place among its file's pieces and neighbours.
     piece: dict[str, Any]
+    # By citation id: a citation's condition unless current, the file it names and where that file moved.
+    citation_facts: dict[str, CitationFacts]
     expanded_bodies: dict[str, str]
     body_dates: dict[str, ContentDate]
     other_wording: bool

@@ -149,6 +149,7 @@ class MemoryRead:
         self._records = {}
         self._successors = {}
         self._lineage_sizes = {}
+        self._judgments = {}
 
     def successor(self, record):
         """The existing exact successor proof, reused within this snapshot."""
@@ -169,6 +170,21 @@ class MemoryRead:
             self._records[identity] = (record if record is not None and not record.pending_winner_for
                                        and self.admit(record) else None)
         return self._records[identity]
+
+    def citation_judgments(self, record, *, fresh: bool = False):
+        """The condition of each of ``record``'s citations, judged once in this snapshot.
+
+        The index's last judgment serves a current memory, so its ``support``
+        and every view of its citations agree; ``fresh`` judges now, as a
+        retired memory needs, since the index keeps no judgment of its citations.
+        """
+        from daecore.memory.citation_upkeep import citation_judgments
+
+        key = record.id, fresh
+        if key not in self._judgments:
+            self._judgments[key] = citation_judgments(record.citations, self.citations, self.record, self.admit,
+                                                      fresh=fresh)
+        return self._judgments[key]
 
     def facts(self, observation) -> dict[str, Any]:
         from daecore.memory.support import memory_support
@@ -201,7 +217,7 @@ class MemoryRead:
             latest = self.reader.latest_transition_for_record(record.id)
             if latest is not None and latest[1].event_type is MemoryEventType.READOPTED:
                 facts['adoption'] = adoption_fact(latest[1])
-        support = memory_support(observation, self.citations, self.record, self.admit,
+        support = memory_support(observation, self.citation_judgments(record),
                                  missing_names=self.names.missing(record) if self.names is not None else ())
         if support is not None:
             facts['support'] = support

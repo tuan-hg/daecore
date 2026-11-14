@@ -104,6 +104,8 @@ def inspect(
     `count` and the `previous_id` and `next_id` pieces.
     `correction` separates the immediate `replaced_by` from the resolved
     `current_id`, and its events carry each correction's id and reason.
+    A citation shows `status` unless it is current, the file it cites
+    (`target_path`) and `moved_to` when that file probably moved.
     `support` names known citation problems and their repair route, or says
     the lookup was unavailable. `support.code_references` warns of written
     file, function or flag names gone missing; ["code_references"] gives

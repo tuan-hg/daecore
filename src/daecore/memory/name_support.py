@@ -364,7 +364,8 @@ def _encoded_size(value):
     return len(json.dumps(inner, ensure_ascii=False).encode('utf-8'))
 
 
-def _shorten(item, field, limit):
+def shorten_field(item, field, limit):
+    """Cut ``item[field]`` to ``limit`` bytes as a reply encodes it, and mark the cut with ``<field>_truncated``."""
     text = item[field]
     if _encoded_size(text) - 6 <= limit:
         return
@@ -380,11 +381,11 @@ def names_preview(missing, record_id: str) -> NamesSupport | None:
     for name in missing[:NAMES_PREVIEW_LIMIT]:
         workspaces = [_workspace(item) for item in name.workspaces[:2]]
         for workspace in workspaces:
-            _shorten(workspace, 'workspace', 48)
+            shorten_field(workspace, 'workspace', 48)
             if 'moved_to' in workspace:
-                _shorten(workspace, 'moved_to', 80)
+                shorten_field(workspace, 'moved_to', 80)
         item = {'reference': name.name, 'workspaces': workspaces}
-        _shorten(item, 'reference', 64)
+        shorten_field(item, 'reference', 64)
         if len(workspaces) < len(name.workspaces):
             item['workspaces_total'] = len(name.workspaces)
         items.append(item)

@@ -183,7 +183,8 @@ def recall(
     and why, `older_history` that more lies further back; `annotations` (only
     with notes): `total`, dated `items` shown, `hint` if some are cut.
     `support` flags a citation whose source `changed`, is `gone` or probably
-    `moved`, with its edge id, repair tool and tokens (`more`: further flags;
+    `moved`, with its edge id, its file (`target_path`, `moved_to`), repair
+    tool and tokens (`more`: further flags;
     `unavailable`: support could not be checked): check the source, then
     repair the citation or correct the claim. This never changes ranking or
     proves the claim wrong; check current code before correcting.

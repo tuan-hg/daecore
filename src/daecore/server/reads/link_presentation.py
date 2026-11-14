@@ -78,7 +78,10 @@ class ItemPresentation:
         if status not in SUPPORT_PRIORITY or record is None or not record.is_current:
             return None
         found = next((entry for entry in record.citations if entry['edge_id'] == link.detail.get('edge')), None)
-        return citation_repair(self._items.observations[record.id], found, status) if found is not None else None
+        if found is None:
+            return None
+        return citation_repair(self._items.observations[record.id], found, status,
+                               moved_to=link.detail.get('moved_to'))
 
     def describe(self, item: str, kind: str) -> dict[str, Any]:
         """One item as the inspection view names it: its id and kind, for a

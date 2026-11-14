@@ -352,6 +352,7 @@ def test_preview_bounds_bytes_without_losing_counts_dates_or_exact_details(obser
 
 
 def test_name_only_and_combined_support_keep_citation_repair_requirements(observed):
+    from daecore.memory.citation_upkeep import citation_judgments
     from daecore.memory.records.citations import CitationInput
     from daecore.memory.support import MemorySupport, memory_support
     from daecore.server.reply_contracts import result_schema, validate_result
@@ -367,17 +368,20 @@ def test_name_only_and_combined_support_keep_citation_repair_requirements(observ
     def admitted(record):
         return record.is_owned
 
-    plain = memory_support(store.observe(observed.record.id), None, store.get, admitted,
-                           missing_names=names(observed))
+    def support(record_id, admit=admitted, **options):
+        observation = store.observe(record_id)
+        judgments = citation_judgments(observation.record.citations, None, store.get, admit)
+        return memory_support(observation, judgments, **options)
+
+    plain = support(observed.record.id, missing_names=names(observed))
     assert set(plain) == {'code_references'}
     assert validate_result(plain, MemorySupport, label='support') == plain
-    combined = memory_support(store.observe(source.id), None, store.get, admitted, missing_names=names(observed, source.id))
+    combined = support(source.id, missing_names=names(observed, source.id))
     assert combined['status'] == 'gone' and combined['code_references']['status'] == 'gone'
     assert validate_result(combined, MemorySupport, label='support') == combined
-    legacy = memory_support(store.observe(source.id), None, store.get, admitted)
+    legacy = support(source.id)
     assert 'code_references' not in legacy and validate_result(legacy, MemorySupport, label='support') == legacy
-    unresolved = memory_support(store.observe(source.id), None, store.get, lambda record: False,
-                                 missing_names=names(observed, source.id))
+    unresolved = support(source.id, admit=lambda record: False, missing_names=names(observed, source.id))
     assert unresolved['status'] == 'unresolved' and unresolved['code_references']['total'] == 1
     assert validate_result(unresolved, MemorySupport, label='support') == unresolved
     for field in ('edge_id', 'memory_revision', 'target_id', 'tool'):

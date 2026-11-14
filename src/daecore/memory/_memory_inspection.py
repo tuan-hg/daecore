@@ -9,6 +9,7 @@ from typing import Any
 from daecore.classifier.inputs import input_digest, memory_input
 from daecore.classifier.labels import label_payload
 from daecore.memory._inspection_contract import events_cursor
+from daecore.memory.citation_upkeep import citation_facts
 from daecore.memory.correction_dates import first_recorded_at
 from daecore.memory.correction_state import retirement_review
 from daecore.memory.records.continuity_provenance import (
@@ -110,6 +111,13 @@ def inspect_memory(store, observation, view: MemoryView) -> dict[str, Any]:
     read = MemoryRead(store, citations=view.citations, names=names,
                       admit=lambda item: record_is_consented(item, consent))
     payload['read_facts'] = read.facts(observation)
+    # A current memory's citations as the index last judged them, which `support` reads too; a retired
+    # memory's as they read now.
+    judged = zip(record.citations, read.citation_judgments(record, fresh=not record.is_current), strict=True)
+    stated = {entry['edge_id']: facts for entry, judgment in judged
+              if (facts := citation_facts(entry, judgment.status, judgment.moved_to))}
+    if stated:
+        payload['citation_facts'] = stated
     if view.reads('code_references'):
         payload['code_references'] = read.names_details(record)
     payload['read_state'] = [observation.memory_revision]

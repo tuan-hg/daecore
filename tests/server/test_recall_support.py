@@ -24,7 +24,7 @@ from tests._helpers.memory_revisions import (
     reviewed_revisions,
     reviewed_targets,
 )
-from tests._helpers.replies import internal_packet, shown_packet
+from tests._helpers.replies import internal_packet, rendered, shown_packet
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -492,6 +492,166 @@ def test_a_probably_moved_citation_stays_flagged_until_it_is_cited_again(served)
         conn.commit()
     (item,) = _recall(recall)['items']
     assert 'support' not in item
+
+
+def _move_guide(base):
+    """The guide leaves its path and the same text appears under ``docs/archive``."""
+    from daecore.storage.index.document_writers import delete_document
+
+    with closing(connections.open_db(base)) as conn:
+        delete_document(conn, WS, 'docs/guide.md')
+        write_document(conn, IndexedDocument(
+            workspace_id=WS, source_path='docs/archive/guide.md', corpus_state='live',
+            input_sha256=hashlib.sha256(GUIDE.encode()).hexdigest(), outline=outline_document(GUIDE, markdown=True),
+        ))
+        conn.commit()
+
+
+def test_every_view_states_a_citation_and_its_repair_the_same_way(served):
+    tools, base, store = served
+    memory = _remember(store, base, 'The installer runs twice.',
+                       CitationInput(GUIDE_ID, target_quote='Run the installer twice.'))
+
+    def inspect(**arguments):
+        return rendered(tools['inspect'](id=memory, **arguments))
+
+    # A current citation says only which file it cites.
+    (entry,) = inspect()['citations']
+    assert entry['target_path'] == 'docs/guide.md' and not {'status', 'moved_to'} & entry.keys()
+
+    _move_guide(base)
+    facts = {'status': 'moved', 'target_path': 'docs/guide.md', 'moved_to': 'docs/archive/guide.md'}
+    view = inspect()
+    (entry,) = view['citations']
+    assert facts.items() <= entry.items()
+    (row,) = [row for row in inspect(links=True, workspaces='all')['items'] if row['kind'] == 'cites']
+    (flagged,) = rendered(tools['health']())['citations']['recheck']
+    repairs = {'recall': _recall(tools['recall'])['items'][0]['support'], 'inspect': view['support'],
+               'link row': row['repair'], 'health': flagged}
+    for place, repair in repairs.items():
+        assert facts.items() <= repair.items(), place
+        assert repair['edge_id'] == entry['edge_id'] and repair['tool'] == 'update_citations', place
+
+
+def test_a_changed_citation_and_one_of_a_memory_state_only_what_applies(served):
+    tools, base, store = served
+    cited = _remember(store, base, 'The installer writes a log.')
+    memory = _remember(store, base, 'The installer guide is short and logs.',
+                       CitationInput(GUIDE_ID), CitationInput(cited))
+    _write(base, GUIDE.replace('Keep the logs.', 'Keep the logs for a week.'))
+
+    view = rendered(tools['inspect'](id=memory))
+
+    document, other = view['citations']
+    assert (document['status'], document['target_path']) == ('changed', 'docs/guide.md')
+    assert 'moved_to' not in document
+    # A citation of a memory names no file, and a current one no status.
+    assert not {'status', 'target_path', 'moved_to'} & other.keys()
+    assert view['support']['status'] == 'changed' and view['support']['target_path'] == 'docs/guide.md'
+    assert 'moved_to' not in view['support']
+
+
+def test_a_retired_memory_shows_its_citations_as_they_read_now(served):
+    """The index keeps no judgment of a retired memory's citations, so its view judges them when read."""
+    tools, base, store = served
+    memory = _remember(store, base, 'The installer runs twice.',
+                       CitationInput(GUIDE_ID, target_quote='Run the installer twice.'))
+    result = shown_packet(tools['correct_memory'](
+        operation='retire', correction_reason='No longer how the installer works.', model='test-model',
+        **correction_arguments(memory),
+    ))
+    assert result['ok'], result
+    with closing(connections.open_db(base)) as conn:
+        assert index_projection.remove_record(conn, memory)
+        conn.commit()
+    _move_guide(base)
+
+    view = rendered(tools['inspect'](id=memory))
+
+    (entry,) = view['citations']
+    assert (entry['status'], entry['moved_to']) == ('moved', 'docs/archive/guide.md')
+    # The repair flag still reads the index's judgments, which hold none for a retired memory.
+    assert 'support' not in view
+
+
+def test_a_citation_the_index_has_not_judged_yet_is_still_a_link_to_follow(served):
+    _tools, _base, store = served
+    # Saved, and its links not yet projected: the index holds no judgment of the citation.
+    unjudged = store.remember('The installer runs twice.', corpus_resolver=_resolve, citations=(
+        CitationInput(GUIDE_ID, target_quote='Run the installer twice.'),)).record
+
+    flags, found = _support([unjudged.id], store)
+
+    assert flags == {} and found == {unjudged.id: {'cites': 'out'}}
+
+
+def test_long_paths_are_cut_in_repair_blocks_and_whole_on_the_citation(served):
+    """A repair block rides on every flagged item, so the paths it carries stay bounded."""
+    from daecore.memory.citation_upkeep import REPAIR_PATH_BYTES
+    from daecore.storage.index.document_writers import delete_document
+
+    tools, base, store = served
+    old, new = (f'docs/{name * 60}.md' for name in ('old', 'new'))
+    # Its own text: a second file with the guide's text would leave the move ambiguous.
+    text = GUIDE + '\nRead the long guide first.\n'
+
+    def write(conn, path):
+        write_document(conn, IndexedDocument(
+            workspace_id=WS, source_path=path, corpus_state='live',
+            input_sha256=hashlib.sha256(text.encode()).hexdigest(), outline=outline_document(text, markdown=True),
+        ))
+
+    with closing(connections.open_db(base)) as conn:
+        write(conn, old)
+        conn.commit()
+    cited = document_id(WS, old)
+    memories = []
+    for number in range(20):
+        record = store.remember(
+            f'Installer note {number} relies on the long guide.',
+            citations=(CitationInput(cited, target_quote='Run the installer twice.'),),
+            corpus_resolver=lambda reference: document_target(reference, text, scope=WS, path=old),
+        ).record
+        with closing(connections.open_db(base)) as conn:
+            index_projection.project_record(conn, store.get(record.id), [1., 0., 0.])
+            conn.commit()
+        memories.append(record.id)
+    with closing(connections.open_db(base)) as conn:
+        delete_document(conn, WS, old)
+        write(conn, new)
+        conn.commit()
+
+    packet = _recall(tools['recall'])
+
+    assert packet['ok'] and packet['items']
+    for item in packet['items']:
+        repair = item['support']
+        assert repair['status'] == 'moved' and repair['target_path_truncated'] and repair['moved_to_truncated']
+        assert old.startswith(repair['target_path'][:-1]) and new.startswith(repair['moved_to'][:-1])
+        assert all(len(repair[field].encode()) <= REPAIR_PATH_BYTES for field in ('target_path', 'moved_to'))
+    (entry,) = rendered(tools['inspect'](id=memories[0]))['citations']
+    assert (entry['target_path'], entry['moved_to']) == (old, new)
+
+
+def test_a_citation_whose_judgment_fails_fails_the_link_hint_too(served, monkeypatch):
+    """A citation that cannot be read must not be skipped in favour of a later one a walk would stop before."""
+    from daecore.storage.index.citation_reading import IndexCitationView
+
+    _tools, base, store = served
+    memory = _remember(store, base, 'The installer guide runs twice and is short.',
+                       CitationInput(GUIDE_ID, target_quote='Run the installer twice.'), CitationInput(GUIDE_ID))
+    broken = store.get(memory).citations[0]['edge_id']
+    read_cached = IndexCitationView.cached
+
+    def cached(self, binding, *, quote, edge_id):
+        if edge_id == broken:
+            raise TypeError('the cached judgment is unreadable')
+        return read_cached(self, binding, quote=quote, edge_id=edge_id)
+
+    monkeypatch.setattr(IndexCitationView, 'cached', cached)
+
+    with pytest.raises(TypeError, match='unreadable'):
+        _support([memory], store)
 
 
 def test_each_item_names_its_own_followable_connections(served):

@@ -1598,7 +1598,7 @@ not a fresh inference test. `citations` counts current memory
 citations needing rechecking (`gone`, `changed` or probably `moved`;
 `pending` is not yet judged), and `recheck` lists the first five memories
 holding them, worst first, each with the repair its worst citation needs:
-the citation, the repair tool and its revision tokens, as recall's
+the citation, its file, the repair tool and its revision tokens, as recall's
 `support` shows them. A memory in `recheck` or `code_references.review` that has
 notes carries `annotations` counting them; `inspect` shows them. A block
 that could not be read is left out rather than guessed, and a count that
@@ -1659,6 +1659,8 @@ not truth. An imported memory names its `source_path` and
 `count` and the `previous_id` and `next_id` pieces.
 `correction` separates the immediate `replaced_by` from the resolved
 `current_id`, and its events carry each correction's id and reason.
+A citation shows `status` unless it is current, the file it cites
+(`target_path`) and `moved_to` when that file probably moved.
 `support` names known citation problems and their repair route, or says
 the lookup was unavailable. `support.code_references` warns of written
 file, function or flag names gone missing; ["code_references"] gives
@@ -1802,7 +1804,8 @@ a passage's own or document date, else `first_indexed`. A replacement keeps
 and why, `older_history` that more lies further back; `annotations` (only
 with notes): `total`, dated `items` shown, `hint` if some are cut.
 `support` flags a citation whose source `changed`, is `gone` or probably
-`moved`, with its edge id, repair tool and tokens (`more`: further flags;
+`moved`, with its edge id, its file (`target_path`, `moved_to`), repair
+tool and tokens (`more`: further flags;
 `unavailable`: support could not be checked): check the source, then
 repair the citation or correct the claim. This never changes ranking or
 proves the claim wrong; check current code before correcting.
