@@ -42,7 +42,7 @@ def outgoing_links(record, conn, snapshot, access):
     from itertools import islice
 
     found = list(islice(rows(), SUMMARY_ITEMS + 1))
-    return {'items': found[:SUMMARY_ITEMS], 'more': len(found) > SUMMARY_ITEMS,
+    return {'items': found[:SUMMARY_ITEMS], **({'more': True} if len(found) > SUMMARY_ITEMS else {}),
             'hint': 'inspect(id, links=true) lists both directions.'}
 
 
@@ -100,7 +100,8 @@ def current_referrers(targets, conn, snapshot, access):
                 break
         if more:
             break
-    return {'items': found[:SUMMARY_ITEMS], 'more': more, 'pending': pending,
+    return {'items': found[:SUMMARY_ITEMS], **({'more': True} if more else {}),
+            **({'pending': True} if pending else {}),
             'hint': 'inspect each retired id with links=true; mentions are not citations.'}
 
 

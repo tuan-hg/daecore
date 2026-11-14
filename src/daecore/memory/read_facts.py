@@ -41,14 +41,16 @@ class CorrectionGroup(TypedDict):
 
 
 class CorrectionSummary(TypedDict):
-    scope: Literal['direct']
-    resolution: Literal['current', 'retired', 'unavailable', 'cycle', 'limit_reached']
+    # A reply leaves out what a reader already knows: the fixed scope, a
+    # resolution of `current`, and counts equal to what it shows.
+    scope: NotRequired[Literal['direct']]
+    resolution: NotRequired[Literal['current', 'retired', 'unavailable', 'cycle', 'limit_reached']]
     replaced_by: NotRequired[str]
     current_id: NotRequired[str]
     events: list[CorrectionGroup]
-    events_total: int | None
-    relationships_shown: int
-    relationships_total: int | None
+    events_total: NotRequired[int | None]
+    relationships_shown: NotRequired[int]
+    relationships_total: NotRequired[int | None]
     older_history: NotRequired[bool]
     links_without_history: NotRequired[list[CorrectionRoute]]
 

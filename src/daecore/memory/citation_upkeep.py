@@ -47,7 +47,8 @@ class CitationRepair(TypedDict):
     edge_id: str
     target_id: str
     tool: Literal['update_citations']
-    more: bool
+    # Present only when the memory has further flagged citations.
+    more: NotRequired[Literal[True]]
     unchecked: NotRequired[bool]
 
 
@@ -167,8 +168,7 @@ def citation_repair(observation, entry, status: str, *, more: bool = False) -> C
     return {
         'status': status, 'memory_id': record.id, 'edge_id': entry['edge_id'],
         'memory_revision': observation.memory_revision,
-        'target_id': entry['target_id'], 'more': more,
-        'tool': 'update_citations',
+        'target_id': entry['target_id'], 'tool': 'update_citations', **({'more': True} if more else {}),
     }
 
 

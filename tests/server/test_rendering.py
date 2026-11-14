@@ -173,13 +173,38 @@ def test_a_saved_retry_outcome_from_before_this_contract_replays_in_the_new_shap
     }
 
 
+def test_a_correction_block_leaves_out_only_what_a_reader_already_knows():
+    from daecore.server.rendering import final_disclosure
+    from tests._helpers.evidence_ids import corr_ref, mem_ref
+
+    winner, earlier = mem_ref('winner'), mem_ref('earlier')
+    event = {'correction_id': corr_ref('winner'), 'operation': 'replace', 'at': '2026-09-12T00:00:00Z',
+             'reason': 'The limit changed.', 'replaces': [earlier], 'replacement': winner}
+    known = {'scope': 'direct', 'resolution': 'current', 'events': [event], 'events_total': 1,
+             'relationships_shown': 1, 'relationships_total': 1}
+    saved = copy.deepcopy(known)
+    body = {'items': [{'id': winner, 'corrected': True, 'correction': known}]}
+    lean = final_disclosure(body, {'tool': 'browse', 'ok': True})['items'][0]['correction']
+    assert lean == {'events': [{key: value for key, value in event.items() if key != 'replacement'}]}
+    assert known == saved, 'the saved facts are not rewritten'
+    # What a reader cannot infer stays: another resolution, partial counts, another replacement.
+    partial = {**known, 'resolution': 'retired', 'events_total': 3, 'relationships_total': 5,
+               'events': [{**event, 'replacement': mem_ref('other')}]}
+    body = {'items': [{'id': winner, 'corrected': True, 'correction': partial}]}
+    shown = final_disclosure(body, {'tool': 'browse', 'ok': True})['items'][0]['correction']
+    assert {key: shown[key] for key in ('resolution', 'events_total', 'relationships_shown', 'relationships_total')} == {
+        'resolution': 'retired', 'events_total': 3, 'relationships_shown': 1, 'relationships_total': 5}
+    assert shown['events'][0]['replacement'] == mem_ref('other') and 'scope' not in shown
+
+
 def test_empty_lists_leave_only_where_their_absence_reads_the_same():
     empty = {**envelope('recall', outcome='empty', duration_ms=1.0), 'returned': 0, 'items': [], 'notices': []}
     browse = _served('browse', items=[], count=0)
     stats = _served('fetch_stats', totals={'records': 0}, groups={})
 
-    assert not {'items', 'notices'} & render(empty).keys()
-    assert render(browse) == {'duration_ms': 12.5, 'outcome': 'served', 'count': 0}
+    # A read's main list stays, even empty; an empty notice list says nothing.
+    assert render(empty)['items'] == [] and 'notices' not in render(empty)
+    assert render(browse) == {'duration_ms': 12.5, 'outcome': 'served', 'items': [], 'count': 0}
     assert render(stats)['groups'] == {}
 def test_graph_tuple_references_keep_their_names_across_pages_without_shortening_quotes():
     from daecore.server.packets import shortened_references

@@ -545,10 +545,35 @@ def test_a_failing_browse_suggestion_leaves_the_composed_evidence_whole(fused_re
     monkeypatch.setattr(recall_handoff, 'recall_next', broken)
     without = json.loads(_text(server_tools_recall.recall('passage memory')))
     assert 'next' not in without
+    # The step that could not run is named; everything else is the same reply.
+    named = [notice for notice in without['notices'] if notice['code'] == 'search_suggestion_unavailable']
+    assert len(named) == 1
+    without['notices'].remove(named[0])
+    if not without['notices']:
+        del without['notices']
     assert ({key: value for key, value in without.items() if key != 'duration_ms'}
             == {key: value for key, value in served.items() if key not in {'duration_ms', 'next'}})
     assert [record.getMessage() for record in caplog.records
             if record.name == server_tools_recall.__name__] == ['recall next call could not be built']
+
+
+def test_a_failing_suggestion_is_not_counted_as_reduced_coverage(fused_recall, monkeypatch):
+    from daecore.server import recall_handoff
+
+    fused_recall()
+    states = []
+    monkeypatch.setattr('daecore.observability.rolling.record_recall',
+                        lambda **fields: states.append(fields['state']))
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError('tokenizer unavailable')
+
+    monkeypatch.setattr(recall_handoff, 'recall_next', broken)
+    # An empty period still offers the exact search, so the suggestion is built and fails.
+    empty = json.loads(_text(server_tools_recall.recall('passage memory', recorded_to='2000-01-01')))
+    assert 'search_suggestion_unavailable' in [notice['code'] for notice in empty['notices']]
+    # A suggestion is not evidence: the operator's recall window records the search as it ran.
+    assert empty['outcome'] == 'empty' and states == ['empty']
 
 
 def test_a_confident_recall_at_its_limit_offers_the_exact_search(fused_recall, monkeypatch):

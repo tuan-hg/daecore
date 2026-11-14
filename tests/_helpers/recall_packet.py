@@ -48,6 +48,12 @@ def fuller_reads(reply: dict) -> list[tuple[str, ...]]:
     return [tuple(call['arguments'].get('include', ())) for call in reply.get('next', ()) if call['tool'] == 'inspect']
 
 
+def omission_statement(reply: dict) -> str | None:
+    """The notice saying what a recall left out to fit its reply, if it left anything out."""
+    return next((notice['message'] for notice in reply.get('notices', ()) if notice['code'] == 'metadata_omitted'),
+                None)
+
+
 def rendered_size(reply: dict) -> int:
     """UTF-8 bytes of an already rendered reply, written as the serializer writes it."""
     return len(json.dumps(reply, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode('utf-8'))

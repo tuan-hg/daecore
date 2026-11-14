@@ -10,7 +10,12 @@ from daecore.memory.records.annotations import MORE_NOTES_HINT
 from daecore.retrieval import context_composer as composer
 from daecore.server import packets
 from tests._helpers.evidence_ids import mem_ref
-from tests._helpers.recall_packet import packaged, rendered_size, with_recording_dates
+from tests._helpers.recall_packet import (
+    omission_statement,
+    packaged,
+    rendered_size,
+    with_recording_dates,
+)
 
 
 def _bundle(items):
@@ -72,7 +77,7 @@ def test_note_text_is_bounded_by_whole_notes_never_fragments(monkeypatch):
     monkeypatch.setattr('daecore.server.packet_contracts.RECALL_METADATA_TARGET_BYTES', rendered_size(baseline) + 100)
     packet = packaged(_bundle([_item(1, [long_note])]))
     (block,) = _blocks(packet)
-    assert block == {'total': 1, 'items': [], 'hint': MORE_NOTES_HINT}, 'a note is shown whole or not at all'
+    assert block == {'total': 1, 'hint': MORE_NOTES_HINT}, 'a note is shown whole or not at all'
 
 
 def test_response_wide_note_budget_is_admitted_round_robin_and_the_header_always_survives():
@@ -83,11 +88,11 @@ def test_response_wide_note_budget_is_admitted_round_robin_and_the_header_always
     assert len(blocks) == 12 and all(block['total'] == 2 for block in blocks)
     metadata = {**packet, 'items': [{**item, 'content': ''} for item in packet['items']]}
     assert rendered_size(metadata) <= packets.RECALL_METADATA_TARGET_BYTES
-    shown = [len(block['items']) for block in blocks]
+    shown = [len(block.get('items', ())) for block in blocks]
     assert max(shown) - min(shown) <= 1, 'one note per memory per pass, in result order'
     assert shown[0] >= shown[-1] and sum(shown) >= 1
-    assert all(block['hint'] == MORE_NOTES_HINT for block in blocks if block['total'] > len(block['items']))
-    assert all('hint' not in block for block in blocks if block['total'] == len(block['items']))
+    assert all(block['hint'] == MORE_NOTES_HINT for block in blocks if block['total'] > len(block.get('items', ())))
+    assert all('hint' not in block for block in blocks if block['total'] == len(block.get('items', ())))
 
 
 def test_note_dates_are_measured_as_the_widest_offset_shows_them():
@@ -101,7 +106,7 @@ def test_note_dates_are_measured_as_the_widest_offset_shows_them():
     note = 'n' * 461
     packet = packaged(_bundle([_item(index, [note, note]) for index in range(12)]), calendar=wide)
     blocks = _blocks(packet)
-    assert {entry['at'][-9:] for block in blocks for entry in block['items']} == {'-05:00:21'}
+    assert {entry['at'][-9:] for block in blocks for entry in block.get('items', ())} == {'-05:00:21'}
     metadata = {**packet, 'items': [{**item, 'content': ''} for item in packet['items']]}
     assert rendered_size(metadata) <= packets.RECALL_METADATA_TARGET_BYTES
 
@@ -109,7 +114,7 @@ def test_note_dates_are_measured_as_the_widest_offset_shows_them():
 def test_packet_budget_trims_note_text_before_labels_and_never_the_disclosure():
     items = [{**_item(index, ['m' * 300] * 4), 'source_path': f'docs/source-{index}.md'} for index in range(12)]
     packet = packaged(_bundle(items))
-    assert packet['metadata_omitted'] is True
+    assert 'notes' in omission_statement(packet)
     for item in packet['items']:
         assert item['annotations']['total'] == 4 and item['annotations']['hint'] == MORE_NOTES_HINT
         assert item['source_path'].startswith('docs/source-')
@@ -121,7 +126,7 @@ def test_packet_budget_trims_note_text_before_labels_and_never_the_disclosure():
 def test_required_note_headers_survive_an_exhausted_preview_budget(monkeypatch):
     monkeypatch.setattr('daecore.server.packet_contracts.RECALL_METADATA_TARGET_BYTES', 20)
     packet = packaged(_bundle([_item(1, ['retained note'])]))
-    assert packet['items'][0]['annotations'] == {'total': 1, 'items': [], 'hint': MORE_NOTES_HINT}
+    assert packet['items'][0]['annotations'] == {'total': 1, 'hint': MORE_NOTES_HINT}
     assert packet['items'][0]['content'] == 'Exact body 1.'
 
     # Only the complete response limit may refuse mandatory disclosure.

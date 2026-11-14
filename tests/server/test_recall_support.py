@@ -238,7 +238,7 @@ def test_a_save_summarizes_its_committed_mentions_before_projection(served):
     assert result['outgoing']['items'] == [
         {'kind': 'mentions', 'target_id': shown(target.id), 'owner': 'body', 'form': 'mention'},
     ]
-    assert result['outgoing']['more'] is False
+    assert 'more' not in result['outgoing']
 
 
 def test_correction_referrers_are_bounded_recomputed_on_replay_and_pageable(served):
@@ -269,7 +269,7 @@ def test_correction_referrers_are_bounded_recomputed_on_replay_and_pageable(serv
     replay = shown_packet(tools['correct_memory'](**arguments))
     assert replay['ok'] and replay['retry']['replayed'], replay
     assert [row['memory_id'] for row in replay['referrers']['items']] == [shown(new)]
-    assert replay['referrers']['more'] is False
+    assert 'more' not in replay['referrers']
 
 
 def test_a_referrer_names_the_text_its_link_is_written_in(served):

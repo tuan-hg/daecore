@@ -145,6 +145,7 @@ class RecallPacket(ToolPacket):
     items: list[EvidenceItem]
     notices: list[Notice]
     pending: NotRequired[list[PendingEvidence]]
+    # Internal: optional metadata was left out to fit; the reply states it as a notice.
     metadata_omitted: NotRequired[bool]
     next: NotRequired[list[NextCall]]
 
@@ -566,8 +567,9 @@ class LinkSummaryItem(TypedDict):
 
 class LinkSummary(TypedDict):
     items: list[LinkSummaryItem]
-    more: bool
-    pending: NotRequired[bool]
+    # Present only when true: more links than `items`, or some still unconfirmed.
+    more: NotRequired[Literal[True]]
+    pending: NotRequired[Literal[True]]
     hint: str
 
 

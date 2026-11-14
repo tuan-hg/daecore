@@ -50,9 +50,10 @@ def test_reused_winner_keeps_the_same_correction_after_later_activity(served):
             assert item.get('state', 'current') == 'current' and item['lineage_members'] == 2
             assert 'correction' not in item and item['annotations'] == {'total': 1}
             continue
-        assert item['state'] == 'current', name
+        # Recall serves only current memory, so it leaves the state out.
+        assert item.get('state', 'current') == 'current' and (name != 'recall' or 'state' not in item), name
         summary = item['correction']
-        assert summary['resolution'] == 'current' and summary['scope'] == 'direct', name
+        assert not {'resolution', 'scope'} & summary.keys(), name
         assert summary['events'][0]['correction_id'] == shown(correction['correction_id']), name
         assert summary['events'][0]['reason'] == 'The retry requirement changed.', name
         assert summary['events'][0]['replaces'] == [shown(original.id)], name
@@ -211,8 +212,7 @@ def test_more_names_component_history_without_claiming_a_direct_relationship_cou
         ), replacement=Replacement(store.get(after.id)))
     default = rendered(tools['inspect'](id=c.id))
     assert isinstance(default['more'], list) and 'lineage' in default['more']
-    assert default['correction']['scope'] == 'direct'
-    assert default['correction']['relationships_total'] == 1
+    assert not {'scope', 'relationships_total'} & default['correction'].keys()
     history = rendered(tools['inspect'](id=c.id, include=['lineage']))
     assert history['lineage']['relationships_total'] == 2
     assert 'lineage' not in history.get('more', [])

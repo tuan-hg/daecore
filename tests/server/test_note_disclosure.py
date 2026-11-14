@@ -37,7 +37,7 @@ def test_every_view_counts_a_memorys_notes_and_no_count_means_none(served):
         if name == 'explore_link':
             assert block == {'total': 3}
             continue
-        shown = [note['content'] for note in block['items']]
+        shown = [note['content'] for note in block.get('items', ())]
         if name == 'recent_context':
             # Its content is the newest note; the count says two more exist.
             assert item['content'] == notes[-1] and shown == [], item

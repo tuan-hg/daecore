@@ -23,7 +23,8 @@ from daecore.server.next_calls import NextCall
 from daecore.server.packet_contracts import LinkRowItem
 
 ENVELOPE_FIELDS = ('tool', 'ok', 'outcome', 'duration_ms', 'code', 'error', 'retryable', 'notices')
-INTERNAL_FIELDS = ('tool', 'ok')
+# Packet fields no reply shows: recall states `metadata_omitted` as a notice instead.
+INTERNAL_FIELDS = ('tool', 'ok', 'metadata_omitted')
 # A failed reply keeps next-action facts, never an empty successful result.
 FAILURE_DETAIL_FIELDS = ('notices', 'notes', 'references', 'retirement')
 # Stored-text lanes receive the evidence boundary and public workspace names.
@@ -31,7 +32,8 @@ EVIDENCE_FIELDS = {'recall': ('items', 'pending'), 'recent_context': ('items',),
                    'explore_link': ('items',), 'remember': ('neighbors',)}  # internal names
 # Only lists whose absence means empty are omitted. Write-list omission remains
 # derived from the operation registry, including saved outcomes from older calls.
-EMPTY_READ_LISTS = {tool: ('items', 'notices') for tool in ('recall', 'recent_context', 'explore_link', 'browse')}
+# A read's main list stays even when empty; an empty notice list says nothing.
+EMPTY_READ_LISTS = {tool: ('notices',) for tool in ('recall', 'recent_context', 'explore_link', 'browse')}
 # Retained data, including arbitrary user metadata. Its keys and values stay
 # exact even when they reuse a navigation field's name or a renamed key.
 RETAINED_FIELDS = frozenset({'metadata', 'provenance', 'target_binding', 'revision_identity'})

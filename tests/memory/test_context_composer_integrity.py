@@ -15,7 +15,13 @@ from tests._helpers.annotations import make_annotation
 from tests._helpers.evidence_ids import corr_ref, mem_ref, shown
 from tests._helpers.memory_revisions import ABSENT_REVISION
 from tests._helpers.read_facts import correction_facts, uncorrected_facts
-from tests._helpers.recall_packet import fuller_reads, packaged, rendered_size, with_recording_dates
+from tests._helpers.recall_packet import (
+    fuller_reads,
+    omission_statement,
+    packaged,
+    rendered_size,
+    with_recording_dates,
+)
 from tests._helpers.records import make_record
 
 
@@ -99,7 +105,7 @@ def test_optional_presentation_overflow_preserves_every_selected_passage(monkeyp
     assert [item['content'] for item in packet['items']] == [item['text'] for item in items]
     assert [item['rank'] for item in packet['items']] == list(range(1, 21))
     assert all(item['annotations']['total'] == 1 for item in packet['items'])
-    assert packet['metadata_omitted']
+    assert 'notes' in omission_statement(packet)
     for item in packet['items']:
         item['content'] = ''
     assert rendered_size(packet) <= 5000
@@ -112,7 +118,7 @@ def test_note_text_is_dropped_before_source_labels_without_changing_evidence():
                              'at': f'2026-09-{n + 1:02d}T00:00:00Z'} for n in range(4)])}
              for i in range(3)]
     packet = packaged(_bundle(items))
-    assert packet['metadata_omitted'] is True
+    assert 'notes' in omission_statement(packet)
     # Note text goes first, but the disclosure header never leaves.
     assert all(item['annotations']['total'] == 4 for item in packet['items'])
     assert all(item['annotations']['hint'] == MORE_NOTES_HINT for item in packet['items'])

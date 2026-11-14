@@ -131,8 +131,8 @@ def test_small_correction_context_expands_without_fetching_component_history(ser
     winner, predecessors = _family(store, [f'Earlier installer decision {number}.' for number in range(8)])
     reply = rendered(tools['inspect'](id=winner.id))
     correction = reply['correction']
-    assert correction['scope'] == 'direct'
-    assert correction['relationships_shown'] == correction['relationships_total'] == 8
+    # Every relationship is shown, so neither the fixed scope nor equal counts are repeated.
+    assert not {'scope', 'relationships_shown', 'relationships_total'} & correction.keys()
     assert set(correction['events'][0]['replaces']) == {shown(prior.id) for prior in predecessors}
     assert 'lineage' not in reply and 'lineage' in reply['more']
     assert 'details' not in reply and 'bodies' not in reply

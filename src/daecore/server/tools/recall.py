@@ -40,7 +40,8 @@ _RETRYABLE_CODES = frozenset({'cursor_stale', 'retrieval_changed', 'activity_cha
 # coverage, which the operator's recall window counts as degraded; the agent's
 # outcome says only whether evidence came back.
 _WHOLE_COVERAGE_NOTICES = frozenset({'corpus_workspace_unresolved', 'recall_limit_reached',
-                                     'link_support_unavailable', 'later_records_excluded'})
+                                     'link_support_unavailable', 'later_records_excluded',
+                                     'search_suggestion_unavailable'})
 
 
 def _recall_error(code: str, message: str, *, started: float, retryable: bool = False, field: str | None = None):
@@ -284,6 +285,10 @@ def recall(
         if not read_posture.active():
             logging.getLogger(__name__).exception('recall next call could not be built')
         browse_words = None
+        # A step that could not run is named, never left to look like a settled result.
+        from daecore.server.notices import tool_notice
+
+        support_notices = [*support_notices, tool_notice('search_suggestion_unavailable')]
     try:
         packet = recall_packet(
             response=execution.response, bundle=bundle,

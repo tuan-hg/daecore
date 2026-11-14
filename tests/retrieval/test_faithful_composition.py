@@ -14,7 +14,13 @@ from daecore.server import packet_contracts
 from tests._helpers.evidence_ids import corp_ref, mem_ref, shown
 from tests._helpers.memory_revisions import ABSENT_REVISION
 from tests._helpers.read_facts import uncorrected_facts
-from tests._helpers.recall_packet import fuller_reads, packaged, rendered_size, with_recording_dates
+from tests._helpers.recall_packet import (
+    fuller_reads,
+    omission_statement,
+    packaged,
+    rendered_size,
+    with_recording_dates,
+)
 
 
 def _item(index, text):
@@ -214,7 +220,7 @@ def test_final_shortening_disclosures_fit_the_metadata_budget(monkeypatch):
     metadata = {**packet, 'items': [{**item, 'content': ''} for item in packet['items']]}
     assert rendered_size(metadata) <= packet_contracts.RECALL_METADATA_TARGET_BYTES
     assert rendered_size(packet) <= composer.RESPONSE_BUDGET_BYTES
-    assert packet['metadata_omitted'] and fuller_reads(packet) == [()]
+    assert omission_statement(packet) and fuller_reads(packet) == [()]
     assert [item['id'] for item in packet['items']] == [shown(item['chunk_id']) for item in items]
     for original, presented in zip(items, packet['items'], strict=True):
         assert presented['content'] and original['text'].startswith(presented['content'])
@@ -232,11 +238,13 @@ def test_metadata_removal_can_restore_a_whole_passage_without_a_false_cut_marker
     bundle = _compose([item])
     whole = packets.recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle, duration_ms=0)
     metadata = {**whole, 'items': [{**row, 'content': ''} for row in whole['items']]}
-    monkeypatch.setattr(composer, 'RESPONSE_BUDGET_BYTES', packets.recall_delivery_size(whole) - 50)
+    # Just short of the whole reply: dropping both long paths frees more than the
+    # notice and the inspect call that state the omission cost.
+    monkeypatch.setattr(composer, 'RESPONSE_BUDGET_BYTES', packets.recall_delivery_size(whole) - 10)
     monkeypatch.setattr('daecore.server.packet_contracts.RECALL_METADATA_TARGET_BYTES',
                         packets.serialized_size(metadata) + packet_contracts.DURATION_RESERVE_BYTES)
     result = packaged(bundle)
-    assert result['metadata_omitted'] and fuller_reads(result) == [()]
+    assert omission_statement(result) and fuller_reads(result) == [()]
     assert result['items'][0]['content'] == item['text']
     assert not {'shortened', 'original_chars'} & result['items'][0].keys()
 
@@ -298,7 +306,8 @@ def test_twenty_memory_passages_do_not_overflow_from_repeated_framing(monkeypatc
     packet = packaged(bundle)
     # One call per kind of omission, however many results carry it.
     assert fuller_reads(packet) == [('lineage', 'bodies'), ()]
-    assert [item['original_chars'] for item in packet['items']] == [len(item['text']) for item in items]
+    for presented, source in zip(packet['items'], items, strict=True):
+        assert presented['content'] == source['text'] or presented['original_chars'] == len(source['text'])
 
 
 def test_packet_refuses_lost_or_reordered_selected_evidence(monkeypatch):

@@ -27,12 +27,13 @@ class NoteDisclosure(TypedDict):
     """One memory's notes as every reply that shows the memory discloses them.
 
     ``total`` counts its active notes and ``items`` holds the notes shown,
-    latest change first. ``hint`` appears exactly while some are not shown.
-    A memory without notes carries no disclosure, so its absence means none.
+    latest change first; a reply leaves an empty ``items`` out. ``hint``
+    appears exactly while some are not shown. A memory without notes carries
+    no disclosure, so its absence means none.
     """
 
     total: int
-    items: list[NotePreview]
+    items: NotRequired[list[NotePreview]]
     hint: NotRequired[str]
 
 

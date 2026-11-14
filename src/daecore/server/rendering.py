@@ -157,7 +157,8 @@ def detail_units(packet: dict, view: ReplyView, body: dict):
             for number, note in enumerate(detail.get('notes', ())[shown_notes:], start=shown_notes):
                 def add_note(result, target=target, note=note):
                     block = target(result)['annotations']
-                    block['items'].append({'note_id': note['note_id'], 'content': note['content'], 'at': note['at']})
+                    block.setdefault('items', []).append(
+                        {'note_id': note['note_id'], 'content': note['content'], 'at': note['at']})
                     _note_header(block)
                 units.append(DetailUnit(0, identity, add_note, round=number))
         if correction := detail.get('correction'):
@@ -241,6 +242,60 @@ def _remove_more(result: dict, section: str) -> None:
 _ITEM_READS = frozenset({'recall', 'browse', 'recent_context', 'explore_link'})
 
 
+def _lean_correction(correction: dict, item_id) -> dict:
+    """A correction block without what a reader already knows: its fixed scope, a resolution of
+    `current`, counts equal to what it shows, and a replacement naming the item itself."""
+    lean = {key: value for key, value in correction.items() if key != 'scope'}
+    if lean.get('resolution') == 'current':
+        del lean['resolution']
+    events = [{key: value for key, value in event.items() if not (key == 'replacement' and value == item_id)}
+              for event in lean.get('events') or ()]
+    if 'events' in lean:
+        lean['events'] = events
+    if lean.get('events_total') == len(events):
+        del lean['events_total']
+    if 'relationships_total' in lean and lean['relationships_total'] == lean.get('relationships_shown'):
+        del lean['relationships_total']
+        lean.pop('relationships_shown', None)
+    return lean
+
+
+def _lean(item: dict, *, always_current: bool = False) -> None:
+    """Leave out of one shown item what a reader already knows, on copies of its blocks."""
+    if item.get('correction'):
+        item['correction'] = _lean_correction(item['correction'], item.get('id'))
+    notes = item.get('annotations')
+    if notes is not None and 'items' in notes and not notes['items']:
+        item['annotations'] = {key: value for key, value in notes.items() if key != 'items'}
+    if always_current and item.get('current') is True:
+        # Recall serves only current memory, so its state says nothing.
+        del item['current']
+
+
+def _notes_left_out(item: dict) -> bool:
+    # A note block carries its hint exactly while some notes are not shown.
+    return bool((item.get('annotations') or {}).get('hint'))
+
+
+def _state_omissions(body: dict, items: list[dict], *, details_left_out: bool) -> None:
+    """One notice saying what recall left out to fit its reply, in place of a bare flag.
+
+    It names only what is missing; the reply's `next` says how to read it.
+    """
+    parts = []
+    if details_left_out or any(item.get('metadata_omitted') for item in items):
+        parts.append('links or paths of some results')
+    if any(_notes_left_out(item) for item in items):
+        parts.append('notes past a preview')
+    notices = [notice for notice in body.get('notices') or () if notice.get('code') != 'metadata_omitted']
+    if parts:
+        notices.append({'code': 'metadata_omitted', 'message': 'Left out to fit: ' + '; '.join(parts) + '.'})
+    if notices:
+        body['notices'] = notices
+    else:
+        body.pop('notices', None)
+
+
 def final_disclosure(body: dict, packet: dict) -> dict:
     """Keep omissions and suggested calls truthful after each candidate without altering saved facts."""
     from daecore.server.next_calls import item_next, items_next
@@ -248,18 +303,19 @@ def final_disclosure(body: dict, packet: dict) -> dict:
     tool = packet['tool']
     if not packet['ok']:
         return body
-    if tool == 'recall':
-        omitted = any(item.get('annotations', {}).get('total', 0) >
-                      len(item.get('annotations', {}).get('items', ())) for item in body.get('items', ()))
-        if omitted:
-            body['metadata_omitted'] = True
-        elif not packet.get('metadata_omitted'):
-            body.pop('metadata_omitted', None)
     if tool in _ITEM_READS:
+        for field in ('items', 'pending'):
+            for item in body.get(field) or ():
+                if isinstance(item, dict):
+                    _lean(item, always_current=tool == 'recall')
         items = [item for field in ('items', 'pending', 'full_text') for item in body.get(field) or ()
                  if isinstance(item, dict)]
-        calls = items_next(items, first=packet.get('next') or (), left_out=bool(body.get('metadata_omitted')))
+        left_out = bool(packet.get('metadata_omitted'))
+        if tool == 'recall':
+            _state_omissions(body, items, details_left_out=left_out)
+        calls = items_next(items, first=packet.get('next') or (), left_out=left_out)
     elif tool == 'inspect' and str(body.get('id', '')).startswith(('mem_', 'imp_')):
+        _lean(body)
         calls = item_next(body, shown=body.keys())
     else:
         return body

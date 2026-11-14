@@ -299,7 +299,7 @@ def _backlog(*, current=0, gone=0, changed=0, moved=0, unresolved=0, pending=0, 
 
 
 # What an agent needs to repair the citation without reading the memory first.
-_REPAIR_KEYS = {'status', 'memory_id', 'memory_revision', 'edge_id', 'target_id', 'tool', 'more'}
+_REPAIR_KEYS = {'status', 'memory_id', 'memory_revision', 'edge_id', 'target_id', 'tool'}
 
 
 def _citations(packet=None):
@@ -321,7 +321,7 @@ def test_health_reports_immediate_upkeep_under_its_visibility(indexed, monkeypat
         memory_id = 'mem_' + f'{number:02x}' * 32
         repair = {'status': status, 'memory_id': memory_id, 'memory_revision': ABSENT_REVISION,
                   'edge_id': 'edge_' + f'{number:02x}' * 8, 'target_id': 'corp_' + '1' * 32,
-                  'tool': 'update_citations', 'more': False}
+                  'tool': 'update_citations'}
         memories.append({'id': memory_id, 'status': status, 'content': 'A cited claim.', 'repair': repair})
 
     def count(store_conn, index_conn, *, scopes, roots, consent, flagged=None, observe=None):
