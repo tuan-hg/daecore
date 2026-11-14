@@ -34,8 +34,8 @@ PROCEDURE_SENTENCES: tuple[str, ...] = (
     "When a new question could benefit from prior decisions, constraints, or "
     "lessons, recall relevant Daecore evidence before proceeding, even if "
     "confident; reuse evidence already available.",
-    "Once settled, store each durable decision or reusable finding in Daecore "
-    "with its reason, one entry per insight, while working.",
+    "Once settled, store each durable decision or reusable finding in Daecore, "
+    "using its tools, with its reason, one entry per insight, while working.",
     "Correct recalled evidence when needed: replace or retire wrong owned "
     "memory, merge true duplicates, annotate a still-correct memory, undo a "
     "mistaken correction, or repair its source within existing authority; "
@@ -80,16 +80,16 @@ the whole.
   and one related query justified by a known prerequisite or consequence;
   then report the gap, what was checked and any index degradation. This limit
   bounds rephrasing a search, not finishing an exhaustive listing.
-- Once settled, store each durable decision or reusable finding in Daecore
-  with its reason, one entry per insight, while working. Proposals still being
-  weighed stay in the conversation, and the progress, status and next steps
-  of work in hand stay in its own record, such as files, version control or
-  a plan document: memory is not a task log. Act promptly on an explicit
-  request to save, on the decisions and open questions that work continuing
-  in another session will need, and on a genuine correction; being in the
-  current conversation does not make information unworthy of durable memory.
-  Act on evidence already available, retrieving only for a material gap;
-  Daecore checks exact repeats and target eligibility.
+- Once settled, store each durable decision or reusable finding in Daecore,
+  using its tools, with its reason, one entry per insight, while working.
+  Proposals still being weighed stay in the conversation, and the progress,
+  status and next steps of work in hand stay in its own record, such as files,
+  version control or a plan document: memory is not a task log. Act promptly
+  on an explicit request to save, on the decisions and open questions that
+  work continuing in another session will need, and on a genuine correction;
+  being in the current conversation does not make information unworthy of
+  durable memory. Act on evidence already available, retrieving only for a
+  material gap; Daecore checks exact repeats and target eligibility.
 - Correct recalled evidence when needed: replace or retire wrong owned
   memory, merge true duplicates, annotate a still-correct memory, undo a
   mistaken correction, or repair its source within existing authority; never
@@ -119,9 +119,10 @@ the whole.
 - Continuity claims stay honest: nothing was retrieved, remembered or
   corrected unless a Daecore tool result shows it, and a missing result means
   the evidence was not consulted, not that it does not exist.
-- When Daecore's tools are unavailable in this session, live continuity is
-  unavailable; this notice is not cached evidence, so do not imply that
-  retrieval or orientation occurred.
+- A Daecore tool that the host lists but has not loaded yet is still
+  available: load it when the work needs it. When Daecore's tools are
+  unavailable in this session, live continuity is unavailable; this notice is
+  not cached evidence, so do not imply that retrieval or orientation occurred.
 """
 
 

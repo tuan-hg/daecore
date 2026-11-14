@@ -62,7 +62,11 @@ def test_constitution_states_the_required_relationship() -> None:
     assert "as new problems arise throughout the work" in flat
     assert "before asking the user to reconstruct past decisions" in flat
     assert "Once settled, store each durable decision or reusable finding" in flat
-    assert "in Daecore with its reason, one entry per insight" in flat
+    # Saving into Daecore goes through its tools; nothing else counts as a save.
+    assert "in Daecore, using its tools, with its reason, one entry per insight" in flat
+    # A host that lists a tool without loading it has not made Daecore unavailable.
+    assert "A Daecore tool that the host lists but has not loaded yet is still available" in flat
+    assert "load it when the work needs it" in flat
     assert "find and correct the memories that describe it in the same turn" in flat
     assert "Correct recalled evidence when needed" in flat
     assert "replace or retire wrong owned memory" in flat
