@@ -67,8 +67,13 @@ class RequestDeadline:
 _CURRENT: ContextVar[RequestDeadline | None] = ContextVar('request_deadline', default=None)
 
 # Leave time to detach results, validate them and encode the reply before the
-# tool's hard deadline. Direct read callers receive the same total allowance.
-READ_REPLY_RESERVE = 3.0
+# tool's hard deadline: a read stops and a wait ends this long before it.
+# Direct read callers receive the same total allowance.
+REPLY_RESERVE = 3.0
+
+
+def _less_reply_reserve(remaining: float) -> float:
+    return max(0.0, remaining - REPLY_RESERVE)
 
 
 class ReadBudgetExceeded(BaseException):
@@ -82,7 +87,7 @@ class ReadBudget:
         self.clock = clock
         self.request = current_deadline()
         remaining = self.request.remaining() if self.request is not None else DIRECT_REQUEST_SECONDS
-        self.stop = clock() + max(0.0, remaining - READ_REPLY_RESERVE)
+        self.stop = clock() + _less_reply_reserve(remaining)
 
     def remaining(self) -> float:
         return max(0.0, self.stop - self.clock())
@@ -132,6 +137,16 @@ def bind_deadline(deadline: RequestDeadline | None):
 
 def current_deadline() -> RequestDeadline | None:
     return _CURRENT.get()
+
+
+def wait_allowance() -> float | None:
+    """How long a wait inside the current call may last, or None outside a call.
+
+    A wait in a call ends with the call's deadline, less the reply reserve,
+    so no step refuses on a shorter clock of its own.
+    """
+    deadline = current_deadline()
+    return None if deadline is None else _less_reply_reserve(deadline.remaining())
 
 
 def wait_condition(condition) -> None:

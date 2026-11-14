@@ -402,7 +402,7 @@ def execute_due_forgets(
             reconcile_erasure_publication(config, store=store)
         with ExitStack() as resources:
             try:
-                resources.enter_context(exclusive_publication(timeout_seconds=store.lock_timeout_seconds))
+                resources.enter_context(exclusive_publication(timeout_seconds=store.lock_wait_seconds()))
             except TimeoutError as exc:
                 raise ForgetError('content publication is busy; retry permanent erasure') from exc
             with store._locked():
@@ -496,7 +496,7 @@ def reconcile_erasure_publication(
     try:
         with ExitStack() as resources:
             try:
-                resources.enter_context(exclusive_publication(timeout_seconds=store.lock_timeout_seconds))
+                resources.enter_context(exclusive_publication(timeout_seconds=store.lock_wait_seconds()))
             except TimeoutError as exc:
                 raise CorrectionIsolationError('Content publication is busy; retry exclusion recovery.',
                                                unavailable=True, retryable=True) from exc

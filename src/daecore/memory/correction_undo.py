@@ -528,9 +528,8 @@ def revert_correction(
     prepared = _read_correction(store, correction_id)
     closing_winner = prepared.winner_disposition in {WinnerDisposition.CREATED, WinnerDisposition.REOPENED_RETIRED}
     invocation = current_invocation(store.database)
-    at = now or utc_now()
     with ExitStack() as resources:
-        publication = exclusive_publication(timeout_seconds=store.lock_timeout_seconds)
+        publication = exclusive_publication(timeout_seconds=store.lock_wait_seconds())
         try:
             if invocation is None:
                 resources.enter_context(publication)
@@ -542,6 +541,8 @@ def revert_correction(
         proof = dependency_scope(store) if closing_winner else nullcontext((None, None))
         source_references, deadline = resources.enter_context(proof)
         with store._locked():
+            # Taken only now: a write that lands while this waits must precede it.
+            at = now or utc_now()
             authority_resource = ErasureAuthority.open(store._access_home, key_config=store.authority_config, create=True)
             authority = (resources.enter_context(authority_resource) if invocation is None
                          else invocation.retain_before_write(authority_resource))

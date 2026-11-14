@@ -215,6 +215,82 @@ def test_remember_times_out_when_store_lock_is_unavailable(tmp_path) -> None:
         store.close()
 
 
+def test_a_write_in_a_call_waits_for_the_store_lock_as_long_as_the_call_allows(tmp_path) -> None:
+    """Outside a call the configured limit ends this wait; inside one, only the call's deadline does."""
+    import time
+
+    from daecore.request_deadline import REPLY_RESERVE, RequestDeadline, bind_deadline
+
+    config = store_config(tmp_path)
+    config.lock_timeout_seconds = 0.01
+    config.lock_retry_interval_seconds = 0.001
+    store = MemoryStore(config)
+    real = store._acquire_file_lock_nonblocking
+    released_at = time.monotonic() + 0.2  # another process holds the store lock this long
+    try:
+        with mock.patch.object(store, '_acquire_file_lock_nonblocking',
+                               side_effect=lambda handle: time.monotonic() >= released_at and real(handle)):
+            with bind_deadline(RequestDeadline(time.perf_counter(), REPLY_RESERVE + 5.0)):
+                record = store.remember('Saved once the other writer let go of the store.').record
+        assert time.monotonic() >= released_at
+        assert store.get(record.id) is not None
+    finally:
+        store.close()
+
+
+def test_a_write_whose_call_has_no_time_left_refuses_at_once_while_the_store_is_held(tmp_path) -> None:
+    """An in-process holder once made a write wait without end; the call's deadline now ends the wait."""
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    from daecore.memory.canonical.access_lock import StoreAccessBusyError
+    from daecore.request_deadline import REPLY_RESERVE, RequestDeadline, bind_deadline
+
+    with _store(tmp_path) as store:
+        held, release = threading.Event(), threading.Event()
+
+        def hold():
+            with store._locked():
+                held.set()
+                release.wait(10)
+
+        def write_with_no_time_left():
+            with bind_deadline(RequestDeadline(time.perf_counter(), REPLY_RESERVE)):
+                return store.remember('A write the busy store refuses.')
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            holder = pool.submit(hold)
+            assert held.wait(5)
+            try:
+                started = time.monotonic()
+                with pytest.raises((MemoryStoreLockTimeout, StoreAccessBusyError)):
+                    pool.submit(write_with_no_time_left).result(timeout=5)
+                assert time.monotonic() - started < 1
+            finally:
+                release.set()
+            holder.result(timeout=5)
+        assert store.list_records(include_inactive=True) == []
+
+
+def test_a_write_whose_call_has_no_time_left_still_takes_a_free_store(tmp_path) -> None:
+    """A spent allowance ends waiting, not trying: each lock is tried once before a write refuses."""
+    import time
+
+    from daecore.request_deadline import (
+        REPLY_RESERVE,
+        RequestDeadline,
+        bind_deadline,
+        wait_allowance,
+    )
+
+    with _store(tmp_path) as store:
+        with bind_deadline(RequestDeadline(time.perf_counter(), REPLY_RESERVE)):
+            assert wait_allowance() == 0.0
+            record = store.remember('Saved although the call has no time left to wait.').record
+        assert store.get(record.id) is not None
+
+
 def test_a_store_lock_fault_is_reported_at_once_and_saves_nothing(tmp_path, monkeypatch) -> None:
     import errno
     import importlib

@@ -55,6 +55,29 @@ def test_undo_keeps_a_note_added_after_the_winner_arrived_from_another_clock(sto
     assert store.get(b.id) is not None
 
 
+def test_a_write_that_lands_while_undo_waits_its_turn_does_not_date_the_undo_before_it(store, monkeypatch):
+    """Undo may wait for publication as long as its call allows; its time is taken once it holds the store."""
+    from contextlib import contextmanager
+
+    from daecore.memory import publication
+    from daecore.memory.annotation_writes import annotate_record
+
+    a, _b, correction = _replace(store)
+    real = publication.exclusive_publication
+
+    @contextmanager
+    def busy_publication(**kwargs):
+        # Another writer adds a note to the retired memory while the undo waits.
+        annotate_record(store, a.id, content='Written while the undo waited.',
+                        expected_revisions=reviewed_revisions(store, a.id))
+        with real(**kwargs):
+            yield
+
+    monkeypatch.setattr(publication, 'exclusive_publication', busy_publication)
+    revert_correction(store, correction)
+    assert store.get(a.id).is_current
+
+
 def test_undo_removes_created_instance_but_allows_a_new_intentional_save(store):
     a, b, correction = _replace(store)
     result = revert_correction(store, correction, now=_AT + timedelta(seconds=1))

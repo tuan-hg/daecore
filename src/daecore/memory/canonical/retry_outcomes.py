@@ -50,10 +50,7 @@ _ACTIVE: ContextVar[MutationInvocation | None] = ContextVar('memory_mutation_inv
 _LEASE_STRIPES = 64
 _PRUNE_BATCH = 256
 RETRY_SLOT_WAIT_SECONDS = 5.0
-"""The longest a request waits for another holder of its retry slot."""
-_EXECUTION_RESERVE_SECONDS = 10.0
-"""What the rest of the request may still need after the wait: the write it
-may run itself, and its response."""
+"""The longest a request outside a tool call waits for another holder of its retry slot."""
 _WAIT_POLL_SECONDS = 0.05
 
 
@@ -74,15 +71,12 @@ def _delete_invocations(connection, selection: str, parameters=()) -> None:
 
 
 def _slot_wait_seconds() -> float:
-    """How long this request may wait for its retry slot: never past the
-    request's deadline less the execution reserve."""
-    from daecore.inference.execution import request_budget
+    """How long this request may wait for its retry slot: in a tool call, as
+    long as the call allows; an identical holder's result is then replayed."""
+    from daecore.request_deadline import wait_allowance
 
-    budget = request_budget()
-    if budget is None or budget.deadline is None:
-        return RETRY_SLOT_WAIT_SECONDS
-    remaining = budget.deadline - time.perf_counter() - _EXECUTION_RESERVE_SECONDS
-    return max(0.0, min(RETRY_SLOT_WAIT_SECONDS, remaining))
+    allowance = wait_allowance()
+    return RETRY_SLOT_WAIT_SECONDS if allowance is None else allowance
 
 
 def _enter_slot(resources: ExitStack, path) -> None:

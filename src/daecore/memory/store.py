@@ -39,6 +39,7 @@ from daecore.operations.context import current_operation_context
 from daecore.operations.contract import Authority, Effect
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import domain_authority_scope
+from daecore.request_deadline import wait_allowance
 
 _DIRECT_STORE_MUTATION = INTERNAL_OPERATION_TYPES["canonical-store-mutation"]
 
@@ -368,7 +369,13 @@ class MemoryStore:
         landing in a window where nothing preserves it. The store lock then
         serializes mutations against each other. Reversing the order between
         two callers would deadlock them.
+
+        Inside a tool call the three waits share one deadline, the call's
+        own less its reply reserve; outside one, each has its own limit.
         """
+        allowance = wait_allowance()
+        if allowance is not None:
+            timeout_seconds = allowance if timeout_seconds is None else min(timeout_seconds, allowance)
         deadline = None if timeout_seconds is None else time.monotonic() + timeout_seconds
 
         def remaining():
@@ -387,6 +394,11 @@ class MemoryStore:
         ):
             with self._locked_store(timeout_seconds=remaining()):
                 yield
+
+    def lock_wait_seconds(self) -> float:
+        """How long one lock wait may last: the call's allowance inside a tool call, else the configured limit."""
+        allowance = wait_allowance()
+        return self.lock_timeout_seconds if allowance is None else allowance
 
     @contextmanager
     def _locked_store(self, *, timeout_seconds: float | None = None):

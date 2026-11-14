@@ -205,23 +205,26 @@ def test_a_slot_still_held_after_the_wait_is_refused_as_retryable(store, monkeyp
     assert census(store) == (0, 0, 0)
 
 
-@pytest.mark.parametrize(('deadline_seconds', 'minimum_wait'), [(8.0, 0.0), (10.2, 0.15)])
-def test_the_wait_leaves_time_for_execution_and_the_response(store, deadline_seconds, minimum_wait):
-    """Use only the time beyond the execution reserve, including no wait
-    when the request already has less time than that reserve."""
-    from daecore.inference.execution import inference_request
+@pytest.mark.parametrize('allowance', [0.0, 0.3])
+def test_in_a_call_the_wait_lasts_as_long_as_the_call_allows(store, monkeypatch, allowance):
+    """The fixed bound applies outside a call; inside one, the wait ends with the
+    call's deadline less the reply reserve, at once when nothing is left."""
+    from daecore.request_deadline import REPLY_RESERVE, RequestDeadline, bind_deadline
 
-    def remember_by(deadline_seconds):
-        with inference_request(deadline=time.perf_counter() + deadline_seconds):
+    monkeypatch.setattr('daecore.memory.canonical.retry_outcomes.RETRY_SLOT_WAIT_SECONDS', 0.05)
+
+    def remember_within(allowance):
+        with bind_deadline(RequestDeadline(time.perf_counter(), REPLY_RESERVE + allowance)):
             return admitted(remember, store)
 
     with MutationInvocation(store, 'remember', {'content': BODY}, agent='claude-code'):
         with ThreadPoolExecutor(max_workers=1) as pool:
             started = time.perf_counter()
             with pytest.raises(MutationRetryError) as refused:
-                pool.submit(remember_by, deadline_seconds).result(timeout=5)
-            assert minimum_wait <= time.perf_counter() - started < 1.0
+                pool.submit(remember_within, allowance).result(timeout=5)
+            waited = time.perf_counter() - started
     assert refused.value.code == 'mutation_in_progress'
+    assert (waited < 0.25) if allowance == 0.0 else (0.25 <= waited < 1.0), waited
 
 
 def remember_elsewhere(store):

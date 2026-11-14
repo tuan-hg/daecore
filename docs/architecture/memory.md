@@ -75,7 +75,8 @@ its history events, citation changes supplied with the save, and the durable
 follow-up work are committed together. Rechecking state inside that boundary
 prevents an earlier similarity check from deciding a later write against stale
 records. If persistence fails, the tool reports that failure rather than
-claiming a save. A busy store can instead return a retryable result.
+claiming a save. A write waits for a busy store as long as its call allows
+and only then returns a retryable result.
 
 A successful save does not promise that the record is already in the ranked
 search results. The save queues its search publication, bound to the specific
