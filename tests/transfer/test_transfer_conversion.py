@@ -1442,7 +1442,8 @@ def test_carried_native_citation_never_binds_a_same_keyed_destination_file(homes
     from daecore.memory.consent import consent_state
     from daecore.memory.records.citations import CitationInput
     from daecore.memory.store import MemoryStore
-    from daecore.server.reads.link_walks import ContinuationCache, WalkRequest
+    from daecore.server.reads.continuations import ContinuationCache
+    from daecore.server.reads.link_walks import WalkRequest
     from daecore.server.reads.links import explore_page, link_access, recall_support
     from daecore.storage.index import connections as _connections
     from daecore.storage.index import model_policy

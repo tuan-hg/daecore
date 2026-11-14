@@ -118,7 +118,7 @@ _STEPS: dict[str, NextStep] = {
     # Reads.
     'invalid_cursor': NextStep(_RESTART, _AGENT),
     'cursor_stale': NextStep(_RESTART, _AGENT),
-    'walk_expired': NextStep(_RESTART, _AGENT),
+    'cursor_expired': NextStep(_RESTART, _AGENT),
     'path_changed': NextStep(_RESTART, _AGENT),
     'scope_changed': NextStep(_RESTART, _AGENT),
     'generation_retired': NextStep(_RESTART, _AGENT),

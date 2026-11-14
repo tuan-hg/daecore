@@ -23,14 +23,13 @@ from daecore.memory.policy import consented_source_ids, indexed_memory_selection
 from daecore.memory.records.citations import CitationInput
 from daecore.memory.records.coordinates import Origin
 from daecore.memory.store import MemoryStore
+from daecore.server.reads.continuations import ContinuationCache, CursorRestart
 from daecore.server.reads.link_graph import IndexGraph
 from daecore.server.reads.link_walks import (
     PAGE_LIMITS,
-    ContinuationCache,
     PageLimits,
     Reached,
     WalkRequest,
-    WalkRestart,
     WalkRootError,
     walk_page,
 )
@@ -826,14 +825,14 @@ def test_continuation_never_uses_an_unavailable_earlier_step_as_evidence(tmp_pat
             assert [item.item for item in continued.items] == [leaf.id]
             assert continued.links_changed and continued.status == 'complete'
             return
-        with pytest.raises(WalkRestart) as restart:
+        with pytest.raises(CursorRestart) as restart:
             walk_page(request, cursor=first.cursor, open_graph=open_graph, epoch='e', generation='g', cache=cache)
         assert restart.value.code == 'path_changed'
         # The invalid cursor is discarded; restoring an older state cannot
         # make this partially visited walk appear complete.
-        with pytest.raises(WalkRestart) as expired:
+        with pytest.raises(CursorRestart) as expired:
             walk_page(request, cursor=first.cursor, open_graph=open_graph, epoch='e', generation='g', cache=cache)
-        assert expired.value.code == 'walk_expired'
+        assert expired.value.code == 'cursor_expired'
 
 
 def test_an_imported_memory_follows_only_the_links_inside_its_own_passage(tmp_path, monkeypatch):

@@ -12,8 +12,9 @@ from daecore.memory.index_projection import project_record
 from daecore.memory.policy import consented_source_ids, indexed_memory_selection
 from daecore.memory.records.coordinates import Origin
 from daecore.memory.store import MemoryStore
+from daecore.server.reads.continuations import ContinuationCache
 from daecore.server.reads.link_graph import IndexGraph
-from daecore.server.reads.link_walks import ContinuationCache, PageLimits, WalkRequest, walk_page
+from daecore.server.reads.link_walks import PageLimits, WalkRequest, walk_page
 from daecore.storage.index import chunk_projection, connections, model_policy
 from daecore.storage.index.document_writers import IndexedDocument, write_document
 from tests._helpers.chunks import make_chunk, project_chunks

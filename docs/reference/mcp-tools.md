@@ -895,7 +895,7 @@ selected workspaces; browse with named_file finds memories naming it.
 For ambiguous_name, narrow the workspace or give a longer path; for
 ambiguous_id, give a longer id. For invalid_id, not_found or stale_id,
 use an id a read tool returned. Restart without the cursor after
-cursor_stale, invalid_cursor, walk_expired or path_changed.
+cursor_stale, invalid_cursor, cursor_expired or path_changed.
 retrieval_changed and read_incomplete are retryable.
 ```
 

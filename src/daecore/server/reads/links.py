@@ -17,9 +17,9 @@ from typing import Any
 
 from daecore.request_deadline import ReadBudgetExceeded, read_budget
 from daecore.server.notices import tool_notice
+from daecore.server.reads.continuations import ContinuationCache
 from daecore.server.reads.link_graph import IndexGraph, restore_position
 from daecore.server.reads.link_walks import (
-    ContinuationCache,
     SnapshotRetired,
     Step,
     WalkPage,

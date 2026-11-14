@@ -24,13 +24,11 @@ from __future__ import annotations
 
 import json
 import secrets
-import sys
-import threading
 import time
-from collections import Counter, OrderedDict
+from collections import Counter
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
-from dataclasses import dataclass, field, fields, is_dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal, Protocol
 
 from daecore import read_posture
@@ -49,6 +47,7 @@ from daecore.request_deadline import (
     current_read_budget,
     read_budget,
 )
+from daecore.server.reads.continuations import ContinuationCache, CursorRestart, retained_size
 from daecore.server.reads.pagination import PageError, decode_cursor, digest, encode_cursor
 
 DEPTH_MAX = 3
@@ -228,15 +227,6 @@ class WalkRootError(ValueError):
         self.code = code
 
 
-class WalkRestart(RuntimeError):
-    """The walk cannot continue from this cursor and must start again."""
-
-    def __init__(self, code: str, message: str, *, field: str | None = None) -> None:
-        super().__init__(message)
-        self.code = code
-        self.field = field
-
-
 class SnapshotRetired(RuntimeError):
     """The read snapshot a page used was retired while it read; the page runs again."""
 
@@ -275,30 +265,6 @@ class _Walk:
     aliases: dict[str, str] = field(default_factory=dict)
     used: float = 0.0
 
-    def size(self) -> int:
-        """Count retained objects, including graph positions and their text.
-
-        State consists of dataclasses, containers and scalar values. Shared
-        objects count once within a walk; walks are charged independently.
-        This bounds retained state, not temporary page reads or allocator RSS.
-        """
-        seen: set[int] = set()
-
-        def count(value) -> int:
-            if id(value) in seen:
-                return 0
-            seen.add(id(value))
-            size = sys.getsizeof(value)
-            if is_dataclass(value):
-                size += sum(count(getattr(value, member.name)) for member in fields(value))
-            elif isinstance(value, Mapping):
-                size += sum(count(key) + count(item) for key, item in value.items())
-            elif isinstance(value, tuple | list | set | frozenset):
-                size += sum(count(item) for item in value)
-            return size
-
-        return count(self)
-
     def copy(self) -> _Walk:
         return replace(
             self,
@@ -309,83 +275,6 @@ class _Walk:
             seen=set(self.seen), counted=set(self.counted), levels=self.levels.copy(), counts=self.counts.copy(),
             aliases=dict(self.aliases),
         )
-
-
-class ContinuationCache:
-    """The walks a serving process can continue: at most ``walks`` of them and
-    ``max_bytes`` of state, each for ``lifetime`` seconds after its last page.
-    The least recently used walk is evicted first; a cursor naming an evicted
-    or expired walk restarts it."""
-
-    def __init__(
-        self,
-        *,
-        walks: int = 32,
-        max_bytes: int = 8 << 20,
-        lifetime: float = 900.0,
-        clock: Callable[[], float] = time.monotonic,
-    ) -> None:
-        self._walks: OrderedDict[str, tuple[_Walk, int]] = OrderedDict()
-        self._limit = walks
-        self._max_bytes = max_bytes
-        self._lifetime = lifetime
-        self._clock = clock
-        self._lock = threading.Lock()
-
-    def take(self, walk_id: str) -> _Walk | None:
-        """A copy of one walk's state, or None when it was evicted or expired."""
-        with self._lock:
-            self._expire()
-            saved = self._walks.get(walk_id)
-            return saved[0].copy() if saved is not None else None
-
-    def can_retain(self, size: int) -> bool:
-        """Whether one walk fits, before a response promises a continuation."""
-        return self._limit > 0 and size <= self._max_bytes
-
-    def publish(self, walk: _Walk, *, previous_page: int | None, retained_bytes: int) -> None:
-        """Advance a cursor once, including its last page, after the read succeeds.
-
-        Concurrent reads may start from one page; only the first to publish
-        advances it. A loser must not overwrite the winner's continuation or
-        disclose a second page with a different frontier.
-        """
-        with self._lock:
-            self._expire()
-            if previous_page is not None:
-                current = self._walks.get(walk.id)
-                if current is None:
-                    raise WalkRestart('walk_expired', 'the walk is no longer available; restart without a cursor')
-                if current[0].page != previous_page:
-                    raise WalkRestart('cursor_stale', 'the cursor has already advanced; restart without it')
-            if not retained_bytes:
-                self._walks.pop(walk.id, None)
-                return
-            walk.used = self._clock()
-            self._walks[walk.id] = (walk, retained_bytes)
-            self._walks.move_to_end(walk.id)
-            self._expire()
-            while len(self._walks) > self._limit or (
-                sum(size for _, size in self._walks.values()) > self._max_bytes
-            ):
-                self._walks.popitem(last=False)
-
-    def discard(self, walk_id: str, *, page: int) -> None:
-        """Discard only the version this failed reader observed."""
-        with self._lock:
-            current = self._walks.get(walk_id)
-            if current is not None and current[0].page == page:
-                del self._walks[walk_id]
-
-    def __len__(self) -> int:
-        with self._lock:
-            self._expire()
-            return len(self._walks)
-
-    def _expire(self) -> None:
-        now = self._clock()
-        for walk_id in [key for key, (walk, _) in self._walks.items() if now - walk.used > self._lifetime]:
-            del self._walks[walk_id]
 
 
 @dataclass(frozen=True, slots=True)
@@ -464,10 +353,10 @@ def walk_page(
                 break
             except SnapshotRetired:
                 if attempt:
-                    raise WalkRestart('retrieval_changed', 'the index kept changing while the page was read; retry') from None
+                    raise CursorRestart('retrieval_changed', 'the index kept changing while the page was read; retry') from None
             except ReadBudgetExceeded:
-                raise WalkRestart('read_incomplete', 'the read deadline was reached before a page could start; retry') from None
-            except WalkRestart:
+                raise CursorRestart('read_incomplete', 'the read deadline was reached before a page could start; retry') from None
+            except CursorRestart:
                 if walk is not None:
                     cache.discard(walk.id, page=walk.page)
                 raise
@@ -477,7 +366,7 @@ def walk_page(
             measure_page(page)
         state.aliases = dict(page.aliases)
         # Count the exact retained names after rendering, outside the cache lock.
-        retained_bytes = state.size() if page.status == 'partial' else 0
+        retained_bytes = retained_size(state) if page.status == 'partial' else 0
         if retained_bytes and not cache.can_retain(retained_bytes):
             page = replace(page, status='limit_reached', cursor=None)
             retained_bytes = 0
@@ -494,21 +383,21 @@ def _resume(request: WalkRequest, cursor: str | None, *, cache, epoch: str, gene
     try:
         payload = decode_cursor(cursor, kind=CURSOR_KIND, frozen_time=True)
     except PageError as exc:
-        raise WalkRestart(exc.code, str(exc), field=exc.field) from exc
+        raise CursorRestart(exc.code, str(exc), field=exc.field) from exc
     if payload['request'] != request.digest:
-        raise WalkRestart('invalid_cursor', 'the cursor belongs to a different walk; restart without it')
+        raise CursorRestart('invalid_cursor', 'the cursor belongs to a different walk; restart without it')
     walk_id, page = payload['after']
     walk = cache.take(walk_id)
     if walk is None:
-        raise WalkRestart('walk_expired', 'the walk expired or was evicted; restart without a cursor')
+        raise CursorRestart('cursor_expired', 'the walk expired or was evicted; restart without a cursor')
     if walk.epoch != epoch:
         cache.discard(walk_id, page=walk.page)
-        raise WalkRestart('scope_changed', 'workspace access or consent changed; restart without a cursor')
+        raise CursorRestart('scope_changed', 'workspace access or consent changed; restart without a cursor')
     if walk.generation != generation:
         cache.discard(walk_id, page=walk.page)
-        raise WalkRestart('generation_retired', 'the index was rebuilt; restart without a cursor')
+        raise CursorRestart('generation_retired', 'the index was rebuilt; restart without a cursor')
     if str(walk.page) != page:
-        raise WalkRestart('cursor_stale', 'the cursor is not the latest page of this walk; restart without it')
+        raise CursorRestart('cursor_stale', 'the cursor is not the latest page of this walk; restart without it')
     return walk
 
 
@@ -654,7 +543,7 @@ class _Page:
             try:
                 self.graph.root(item)
             except WalkRootError:
-                raise WalkRestart('path_changed', 'evidence used by this walk is no longer available; restart without a cursor') from None
+                raise CursorRestart('path_changed', 'evidence used by this walk is no longer available; restart without a cursor') from None
             self.checked.add(item)
 
     def _walk(self) -> Status:
@@ -847,7 +736,6 @@ __all__ = [
     'DEPTH_MAX',
     'PAGE_LIMITS',
     'WALK_LIMITS',
-    'ContinuationCache',
     'Expanded',
     'Link',
     'PageLimits',
@@ -858,7 +746,6 @@ __all__ = [
     'WalkLimits',
     'WalkPage',
     'WalkRequest',
-    'WalkRestart',
     'WalkRootError',
     'read_instant',
     'walk_page',

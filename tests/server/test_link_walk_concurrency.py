@@ -10,12 +10,11 @@ import pytest
 
 from daecore.documents.identity import document_id
 from daecore.documents.outline import outline_document
+from daecore.server.reads.continuations import ContinuationCache, CursorRestart
 from daecore.server.reads.link_graph import IndexGraph
 from daecore.server.reads.link_walks import (
-    ContinuationCache,
     PageLimits,
     WalkRequest,
-    WalkRestart,
     walk_page,
 )
 from daecore.storage.index import connections, pointer
@@ -76,7 +75,7 @@ def _pages(path, *, between, generation=lambda: 'g'):
                 REQUEST, cursor=cursor, open_graph=graph, epoch='e', generation=generation(), cache=cache,
                 limits=PageLimits(items=20),
             )
-        except WalkRestart as restart:
+        except CursorRestart as restart:
             restarts.append(restart.code)
             break
         pages.append(page)

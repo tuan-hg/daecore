@@ -7,8 +7,8 @@ from contextlib import contextmanager, nullcontext
 
 import pytest
 
+from daecore.server.reads.continuations import ContinuationCache, CursorRestart
 from daecore.server.reads.link_walks import (
-    ContinuationCache,
     Expanded,
     Link,
     PageLimits,
@@ -16,7 +16,6 @@ from daecore.server.reads.link_walks import (
     Step,
     WalkLimits,
     WalkRequest,
-    WalkRestart,
     WalkRootError,
     walk_page,
 )
@@ -259,13 +258,13 @@ def test_the_cursor_continues_only_its_own_walk_at_its_latest_page(partial):
     graph, request, cache, first = partial
     second = _page(graph, request, cursor=first.cursor, cache=cache)
     assert second.page == 2 and not {item.item for item in second.items} & {item.item for item in first.items}
-    with pytest.raises(WalkRestart) as stale:
+    with pytest.raises(CursorRestart) as stale:
         _page(graph, request, cursor=first.cursor, cache=cache)
     assert stale.value.code == 'cursor_stale'
-    with pytest.raises(WalkRestart) as other:
+    with pytest.raises(CursorRestart) as other:
         _page(graph, WalkRequest('root', max_depth=3), cursor=second.cursor, cache=cache)
     assert other.value.code == 'invalid_cursor'
-    with pytest.raises(WalkRestart) as forged:
+    with pytest.raises(CursorRestart) as forged:
         _page(graph, request, cursor=second.cursor[:-4] + 'AAAA', cache=cache)
     assert forged.value.code == 'invalid_cursor'
 
@@ -276,30 +275,30 @@ def test_the_cursor_continues_only_its_own_walk_at_its_latest_page(partial):
 ])
 def test_a_changed_scope_or_retired_generation_restarts_the_walk(partial, change, code):
     graph, request, cache, first = partial
-    with pytest.raises(WalkRestart) as restart:
+    with pytest.raises(CursorRestart) as restart:
         _page(graph, request, cursor=first.cursor, cache=cache, **change)
     assert restart.value.code == code
     # The walk is gone: even the original access cannot continue it.
-    with pytest.raises(WalkRestart):
+    with pytest.raises(CursorRestart):
         _page(graph, request, cursor=first.cursor, cache=cache)
 
 
 def test_an_expired_or_evicted_walk_restarts():
     now = [0.0]
-    cache = ContinuationCache(walks=1, lifetime=900, clock=lambda: now[0])
+    cache = ContinuationCache(entries=1, lifetime=900, clock=lambda: now[0])
     graph = Graph(_star(60))
     request = WalkRequest('root')
     first = _page(graph, request, cache=cache)
     now[0] = 901
-    with pytest.raises(WalkRestart) as expired:
+    with pytest.raises(CursorRestart) as expired:
         _page(graph, request, cursor=first.cursor, cache=cache)
-    assert expired.value.code == 'walk_expired'
+    assert expired.value.code == 'cursor_expired'
     older = _page(graph, request, cache=cache)
     # A cache of one walk evicts the older walk for the newer.
     _page(graph, request, cache=cache)
-    with pytest.raises(WalkRestart) as evicted:
+    with pytest.raises(CursorRestart) as evicted:
         _page(graph, request, cursor=older.cursor, cache=cache)
-    assert evicted.value.code == 'walk_expired'
+    assert evicted.value.code == 'cursor_expired'
     assert len(cache) == 1
 
 
@@ -326,9 +325,9 @@ def test_the_cache_counts_saved_text_and_stops_a_walk_that_cannot_fit(heading_ch
         assert first.status == 'partial' and first.cursor and len(cache) == 1
         second = _page(graph, request, cache=cache, limits=PageLimits(examined=1))
         assert second.status == 'partial' and len(cache) == 1
-        with pytest.raises(WalkRestart) as expired:
+        with pytest.raises(CursorRestart) as expired:
             _page(graph, request, cursor=first.cursor, cache=cache)
-        assert expired.value.code == 'walk_expired'
+        assert expired.value.code == 'cursor_expired'
         assert _page(graph, request, cursor=second.cursor, cache=cache).status == 'complete'
 
 
@@ -356,7 +355,7 @@ def test_a_scoped_link_keeps_its_exact_target_as_a_required_witness():
     assert first.items[-1].path == ('root', 'peer'), 'naming the exact target does not traverse it'
     del graph.edges['document']
     graph.revision += 1
-    with pytest.raises(WalkRestart) as restart:
+    with pytest.raises(CursorRestart) as restart:
         _page(graph, request, cursor=first.cursor, cache=cache)
     assert restart.value.code == 'path_changed'
 
@@ -375,7 +374,7 @@ def test_a_retired_snapshot_reads_the_page_again_and_twice_restarts(partial, whe
         if fail and when == 'closing':
             raise SnapshotRetired()
 
-    with pytest.raises(WalkRestart) as busy:
+    with pytest.raises(CursorRestart) as busy:
         walk_page(
             request, cursor=first.cursor, open_graph=lambda: flaky(True), epoch='e', generation='g', cache=cache,
             limits=PageLimits(items=20),
@@ -476,10 +475,10 @@ def test_concurrent_uses_of_one_cursor_cannot_publish_two_next_pages(targets):
         for job in jobs:
             try:
                 results.append(job.result(timeout=15))
-            except WalkRestart as exc:
+            except CursorRestart as exc:
                 refusals.append(exc.code)
     assert len(results) == 1 and len(refusals) == 1
-    assert refusals[0] in ('cursor_stale', 'walk_expired')
+    assert refusals[0] in ('cursor_stale', 'cursor_expired')
     assert results[0].page == 2
 
 
@@ -503,7 +502,7 @@ def test_failed_older_request_cannot_discard_a_newer_continuation(partial):
             second = _page(graph, request, cursor=first.cursor, cache=cache)
         finally:
             release.set()
-        with pytest.raises(WalkRestart) as restart:
+        with pytest.raises(CursorRestart) as restart:
             failed.result(timeout=10)
         assert restart.value.code == 'path_changed'
     third = _page(graph, request, cursor=second.cursor, cache=cache)
@@ -582,6 +581,6 @@ def test_an_oversized_continuation_keeps_its_results_and_consumes_only_an_accept
     page = _page(graph, request, cursor=first.cursor, cache=cache, limits=PageLimits(examined=1))
     assert page.status == 'limit_reached' and page.cursor is None
     assert page.page == 2 and [item.item for item in page.items] == ['next'] and len(cache) == 0
-    with pytest.raises(WalkRestart) as expired:
+    with pytest.raises(CursorRestart) as expired:
         _page(graph, request, cursor=first.cursor, cache=cache)
-    assert expired.value.code == 'walk_expired'
+    assert expired.value.code == 'cursor_expired'

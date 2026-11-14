@@ -128,10 +128,11 @@ def explore_link(
     For ambiguous_name, narrow the workspace or give a longer path; for
     ambiguous_id, give a longer id. For invalid_id, not_found or stale_id,
     use an id a read tool returned. Restart without the cursor after
-    cursor_stale, invalid_cursor, walk_expired or path_changed.
+    cursor_stale, invalid_cursor, cursor_expired or path_changed.
     retrieval_changed and read_incomplete are retryable.
     """
-    from daecore.server.reads.link_walks import WalkRequest, WalkRestart, WalkRootError
+    from daecore.server.reads.continuations import CursorRestart
+    from daecore.server.reads.link_walks import WalkRequest, WalkRootError
     from daecore.server.reads.links import LinkReadError, explore_page, reader_access
     from daecore.storage.database import ReadPoolRetired
 
@@ -181,7 +182,7 @@ def explore_link(
     try:
         searcher, store = _lanes()
         page = explore_page(
-            request, cursor=cursor, searcher=searcher, store=store, access=access, cache=get_context().link_walks,
+            request, cursor=cursor, searcher=searcher, store=store, access=access, cache=get_context().continuations,
             validate_page=prepare, measure_page=measure,
         )
     except PacketRefused:
@@ -189,7 +190,7 @@ def explore_link(
         return PendingToolResult(packet)
     except WalkRootError as exc:
         return failed(exc.code, str(exc))
-    except WalkRestart as exc:
+    except CursorRestart as exc:
         return failed(exc.code, str(exc), retryable=exc.code in ('retrieval_changed', 'read_incomplete'),
                       field=exc.field)
     except LinkReadError as exc:

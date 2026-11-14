@@ -817,10 +817,10 @@ def test_link_inspection_refuses_wrong_kind_ids_and_reads_retired_roots(tool):
 
 def test_a_busy_index_says_retry_rather_than_restart(tool, monkeypatch):
     from daecore.server.reads import links
-    from daecore.server.reads.link_walks import WalkRestart
+    from daecore.server.reads.continuations import CursorRestart
 
     def busy(*_args, **_kwargs):
-        raise WalkRestart('retrieval_changed', 'the index kept changing while the page was read; retry')
+        raise CursorRestart('retrieval_changed', 'the index kept changing while the page was read; retry')
 
     monkeypatch.setattr(links, 'explore_page', busy)
 
