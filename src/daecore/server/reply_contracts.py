@@ -9,7 +9,7 @@ from collections.abc import Callable, Collection, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any, Literal, TypedDict, get_args
+from typing import Any, Literal, NotRequired, TypedDict, get_args
 
 from daecore.agent_use.features import AgentFeatures, current_features
 from daecore.classifier.agent_contract import CLASSIFIER_ONLY_SECTIONS
@@ -320,7 +320,8 @@ def result_schema(schema) -> dict:
 
 class _EvidenceView(TypedDict):
     id: str
-    content: str
+    # Left out on request, and on a memory's later pages.
+    content: NotRequired[str]
     roles: list[str] | None
     recorded_at: str | None
     time_basis: str
@@ -384,10 +385,11 @@ class DocumentInspectionView(TypedDict):
     time_basis: str
     source_path: str
     section_path: str
-    content: str
-    offset_chars: int
+    # A page without its text, on request, has none of these three.
+    content: NotRequired[str]
+    offset_chars: NotRequired[int]
     original_chars: int
-    shortened: bool
+    shortened: NotRequired[bool]
 
 
 class DocumentPageView(DocumentInspectionView, total=False):

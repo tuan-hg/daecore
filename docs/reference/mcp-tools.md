@@ -1650,8 +1650,8 @@ dated in `body_dates`. Items keep `recorded_at` and `time_basis`.
 links=true lists every held link, followed or not, with status, reasons
 and repairs; `explore_link` walks resolved links up to 3 hops.
 
-Reading the reply: a retained memory returns its whole body even when
-retired, with origin, dates, citations, active notes and, for
+Reading the reply: a retained memory's first page returns its whole body
+even when retired, with origin, dates, citations, active notes and, for
 owned memory, tier and lifecycle. Copy `memory_revision` into edits; a
 note edit also names its `note_id`. `current` describes retained state,
 not truth.
@@ -1694,6 +1694,11 @@ lifecycle credit.
 {
   "additionalProperties": false,
   "properties": {
+    "body": {
+      "default": true,
+      "description": "Show the item's own text; false leaves it out. A memory's text comes on its first page only.",
+      "type": "boolean"
+    },
     "cursor": {
       "description": "The preceding reply's cursor; with links: true, links.cursor. Keep id and include unchanged. Omit to start. Events, lineage, bodies and code_references share one cursor; finished sections do not restart.",
       "type": "string"

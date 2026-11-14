@@ -46,7 +46,13 @@ _MIRRORED_HISTORY = {
 
 @dataclass(frozen=True, slots=True)
 class MemoryView:
-    """What one memory inspection shows, and as of when."""
+    """What one memory inspection shows, and as of when.
+
+    ``sections`` names the sections read in full; None reads every one, as the
+    CLI does. A section left out keeps only its count, which says whether it
+    holds anything. With ``bodies_limit`` the other wording is read one page at
+    a time: at most that many bodies, in id order after ``bodies_after``.
+    """
 
     contract: str | None
     classifier_installed: bool
@@ -59,6 +65,12 @@ class MemoryView:
     lineage_after: int | None = None
     citations: Any = None
     names_factory: Callable | None = None
+    sections: frozenset[str] | None = None
+    bodies_after: str = ''
+    bodies_limit: int | None = None
+
+    def reads(self, section: str) -> bool:
+        return self.sections is None or section in self.sections
 
 
 def _time_text(value) -> str | None:
@@ -96,7 +108,8 @@ def inspect_memory(store, observation, view: MemoryView) -> dict[str, Any]:
     read = MemoryRead(store, citations=view.citations, names=names,
                       admit=lambda item: record_is_consented(item, consent))
     payload['read_facts'] = read.facts(observation)
-    payload['code_references'] = read.names_details(record)
+    if view.reads('code_references'):
+        payload['code_references'] = read.names_details(record)
     payload['read_state'] = [observation.memory_revision]
     payload['annotations'] = _annotations_payload(record)
     payload.update(_owned_history(store, observation, read=read, state=state, view=view)
@@ -163,10 +176,12 @@ def _annotations_payload(record: MemoryRecord) -> dict[str, Any]:
 
 
 def _events_payload(events, memory_id: str, view: MemoryView) -> dict[str, Any]:
-    """Typed events in durable append order, including received history."""
+    """Typed events in durable append order, including received history, or their count alone."""
     rows = events if view.classifier_installed else [
         event for event in events if event.event_type not in {'classified', 'restamped'}
     ]
+    if not view.reads('events'):
+        return {'total': len(rows)}
     limit = max(1, min(int(view.events_limit), _EVENTS_PAGE_MAX))
     offset = max(0, int(view.events_offset))
     page = rows[offset:offset + limit]
@@ -188,7 +203,8 @@ def _owned_history(store, observation, *, read, state, view: MemoryView) -> dict
     record = observation.record
     history = _retirement_sections(store, observation)
     history['lifecycle'] = _lifecycle_payload(record, now=view.now, state=state)
-    history['delivered_queries'] = _delivered_queries_payload(store, record.id, limit=view.delivered_limit)
+    history['delivered_queries'] = _delivered_queries_payload(
+        store, record.id, limit=view.delivered_limit, rows=view.reads('delivered_queries'))
     if 'retirement' in history and not _shows_successor(store, record, read):
         history['retirement'].pop('replaced_by', None)
     if view.lineage_after is not None:
@@ -198,7 +214,7 @@ def _owned_history(store, observation, *, read, state, view: MemoryView) -> dict
         history['lineage'] = lineage
     # Asked of the walk ``bodies`` reads, so the offer cannot differ from what it returns.
     if view.include_bodies:
-        history.update(_chain_bodies(store, record, read))
+        history.update(_chain_bodies(store, record, read, after=view.bodies_after, limit=view.bodies_limit))
         history['other_wording'] = bool(history['expanded_bodies'])
     else:
         history['other_wording'] = next(_chain_observations(store, record, read), None) is not None
@@ -223,24 +239,32 @@ def _shows_successor(store, record: MemoryRecord, read) -> bool:
             and read.admit(successor.record) and not successor.record.pending_winner_for)
 
 
-def _chain_observations(store, record: MemoryRecord, read):
+def _chain_observations(store, record: MemoryRecord, read, *, after: str = '', limit: int | None = None):
     """Every other memory in ``record``'s correction history this read may show.
 
     The chain is lineage's, so a step shows here exactly when lineage shows it.
+    With ``limit``, only that many, in id order after ``after``.
     """
-    for identity in store.correction_chain(record.id):
+    identities = store.correction_chain(record.id)
+    if limit is not None:
+        identities = sorted(identity for identity in identities if identity > after)
+    shown = 0
+    for identity in identities:
         observed = store.observe_record(identity)
         if observed is not None and read.admit(observed.record):
             yield observed
+            shown += 1
+            if shown == limit:
+                return
 
 
-def _chain_bodies(store, record: MemoryRecord, read) -> dict[str, Any]:
+def _chain_bodies(store, record: MemoryRecord, read, *, after: str = '', limit: int | None = None) -> dict[str, Any]:
     """The exact wording of that history.
 
     Bodies stay exact for correction and audit diffing. The CLI reads them
-    whole; the MCP adapter pages this fresh set by body identity.
+    whole; the MCP adapter reads one page at a time by body identity.
     """
-    related = list(_chain_observations(store, record, read))
+    related = list(_chain_observations(store, record, read, after=after, limit=limit))
     return {
         'expanded_bodies': {observed.record.id: observed.record.content for observed in related},
         'body_dates': {
@@ -252,8 +276,8 @@ def _chain_bodies(store, record: MemoryRecord, read) -> dict[str, Any]:
     }
 
 
-def _delivered_queries_payload(store, memory_id: str, *, limit: int) -> dict[str, Any]:
-    """Bounded newest delivered queries plus their exact retained count.
+def _delivered_queries_payload(store, memory_id: str, *, limit: int, rows: bool = True) -> dict[str, Any]:
+    """Bounded newest delivered queries plus their exact retained count, or the count alone.
 
     An occurrence proves the daemon completed its response write, not that
     the host received or used it. ``lifecycle_credit`` marks the top-ten
@@ -264,17 +288,19 @@ def _delivered_queries_payload(store, memory_id: str, *, limit: int) -> dict[str
     reader = getattr(store, 'query_occurrences_for_record', None)
     if not callable(reader):
         return empty
+    counter = getattr(store, 'query_occurrence_count_for_record', None)
     try:
-        rows = reader(memory_id, limit=limit)
-        counter = getattr(store, 'query_occurrence_count_for_record', None)
-        total = int(counter(memory_id)) if callable(counter) else len(rows)
+        if not rows and callable(counter):
+            return {'total': int(counter(memory_id))}
+        found = reader(memory_id, limit=limit)
+        total = int(counter(memory_id)) if callable(counter) else len(found)
     except Exception:  # noqa: BLE001 — inspection degrades, never breaks
         return {**empty, 'unavailable': True}
     return {
         'total': total,
-        'returned': len(rows),
-        'truncated': total > len(rows),
-        'rows': rows,
+        'returned': len(found),
+        'truncated': total > len(found),
+        'rows': found,
     }
 
 

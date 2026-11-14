@@ -128,7 +128,10 @@ memory in a correction history, earlier or later, request `include: ["bodies"]`.
 Related bodies page whole, with an
 oversized body alone; if `events` is requested too, one continuation advances
 both sections without restarting the finished one. Concurrent additions to the
-related bodies may require a restart to see them all.
+related bodies may require a restart to see them all. A memory's own text comes
+on its first page only, and `body: false` leaves an item's text out of any reply
+when a follow-up needs only its other facts; a document read that way gives its
+length and has no next page.
 
 Exact document and passage inspection checks enabled-workspace access and import
 consent; it does not narrow a known id to the request's current workspace.

@@ -523,3 +523,99 @@ def test_a_page_of_a_long_document_never_renders_more_text_than_fits(served, mon
     page = rendered(tools['inspect'](id=reference))
     assert page['outcome'] == 'served' and page['shortened'] is True
     assert max(tried) <= inspection_pages.INSPECTION_BUDGET_BYTES
+
+
+def _without(reply, *keys):
+    return {key: value for key, value in reply.items() if key not in {'duration_ms', *keys}}
+
+
+def test_a_memory_shows_its_own_text_on_its_first_page_only_and_never_when_left_out(served):
+    tools, _base, store = served
+    winner, _targets = _family(store, [f'Prior statement {index}.' for index in range(41)])
+    (first, _), (later, _) = _pages(tools['inspect'], winner.id, include=['bodies'])
+    assert first['content'] == winner.content and 'content' not in later
+    assert later['memory_revision'] == first['memory_revision'] and len(later['bodies']) == 9
+
+    whole = rendered(tools['inspect'](id=winner.id))
+    left_out = rendered(tools['inspect'](id=winner.id, body=False))
+    # Only the text goes; every fact about the memory stays.
+    assert _without(left_out) == _without(whole, 'content')
+    refused = rendered(tools['inspect'](id=winner.id, links=True, body=False))
+    assert (refused['outcome'], refused['error']['code'], refused['error']['field']) == (
+        'refused', 'invalid_request', 'body')
+
+
+def test_a_passage_or_document_without_its_text_keeps_every_other_fact(served):
+    from daecore.storage.index import chunk_projection
+    from tests._helpers.chunks import make_chunk, project_chunks
+
+    tools, base, _store = served
+    with closing(connections.open_db(base)) as conn:
+        chunk, = project_chunks([make_chunk('A passage read without its words.', source_path='docs/item.md')])
+        rowid = chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1., 0., 0.], now_epoch=0)
+        passage = conn.execute('SELECT id FROM chunks WHERE rowid=?', (rowid,)).fetchone()[0]
+        conn.commit()
+    whole = rendered(tools['inspect'](id=passage, include=['occurrence']))
+    assert _without(rendered(tools['inspect'](id=passage, include=['occurrence'], body=False))) == _without(
+        whole, 'content')
+
+    text = '# Long\n' + 'plain words for paging\n' * 5_000
+    document = rendered(tools['inspect'](id=_write(base, text), body=False))
+    # A document's page is its text: without it the reply gives its length, and no next page.
+    assert document['original_chars'] == len(text) and document['source_path'] == 'docs/read.md'
+    assert not {'content', 'offset_chars', 'shortened', 'cursor'} & set(document)
+
+
+def test_a_document_too_large_to_describe_within_a_reply_is_refused_with_or_without_its_text(served):
+    tools, base, _store = served
+    # A heading whose title alone is larger than a reply.
+    title = 'Heading ' * 3_125 + 'end'
+    _write(base, f'# {title}\nShort text.\n')
+    reference = heading_id('ws-test', 'docs/read.md', (title,), 0)
+    for body in (True, False):
+        refused = rendered(tools['inspect'](id=reference, body=body))
+        assert refused['error']['code'] == 'document_text_unavailable', (body, refused)
+
+
+def test_a_page_of_other_wording_reads_only_the_bodies_it_can_show(served, monkeypatch):
+    from daecore.server.reads.inspection_pages import INSPECTION_BODY_LIMIT
+
+    tools, _base, store = served
+    winner, targets = _family(store, [f'Prior statement {index}.' for index in range(41)])
+    # A read's pooled reader is the store database's own kind.
+    database = type(store.database)
+    observed = []
+    observe = database.observe_record
+
+    def counted(reader, record_id):
+        observed.append(record_id)
+        return observe(reader, record_id)
+
+    monkeypatch.setattr(database, 'observe_record', counted)
+    related = {record.id for record in targets}
+    shown, reads = {}, []
+    for page, _ in _pages(tools['inspect'], winner.id, include=['bodies']):
+        shown.update(page['bodies'])
+        reads.append(sum(identity in related for identity in observed))
+        observed.clear()
+    # Each page reads one body more than it holds, to know whether more remain.
+    assert reads == [INSPECTION_BODY_LIMIT + 1, 9]
+    assert len(shown) == len(related)
+
+
+@pytest.mark.parametrize('include', [
+    [], ['events'], ['delivered_queries', 'lifecycle_details', 'hashes', 'provenance'], ['lineage', 'bodies'],
+    ['events', 'delivered_queries', 'lineage', 'lifecycle_details', 'hashes', 'bodies', 'provenance',
+     'code_references'],
+])
+def test_reading_only_the_sections_asked_for_changes_no_reply(served, monkeypatch, include):
+    from daecore.server.reads import execution as read_execution
+
+    tools, _base, store = served
+    winner, _targets = _family(store, [f'Prior statement {index}.' for index in range(41)])
+    lean = [_without(page) for page, _ in _pages(tools['inspect'], winner.id, include=include)]
+    read = read_execution.execute_inspection
+    # The same pages, with every section read in full.
+    monkeypatch.setattr(read_execution, 'execute_inspection',
+                        lambda request, *, sections=None, **options: read(request, **options))
+    assert [_without(page) for page, _ in _pages(tools['inspect'], winner.id, include=include)] == lean

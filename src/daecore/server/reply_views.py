@@ -151,10 +151,11 @@ def _events(section: dict, *, citations: list[dict]) -> dict:
     return {**section, 'rows': rows}
 
 
-def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtras, calendar) -> dict:
+def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtras, calendar, body: bool) -> dict:
     """A memory's default view, its fields added in the order a reader meets them, then the sections asked for."""
     record = payload['record']
-    view = {**_non_null(record, ('id', 'memory_revision', 'content', 'created_at')),
+    view = {**_non_null(record, ('id', 'memory_revision', 'content', 'created_at') if body else (
+                'id', 'memory_revision', 'created_at')),
             'recorded_at': record['recorded_at'], 'time_basis': record['time_basis'],
             **origin_detail(extras.origin_workspaces, full='provenance' in include),
             'roles': inspection_roles(payload)}
@@ -249,19 +250,21 @@ def _memory_sections(payload: dict, record: dict, extras: InspectionExtras) -> t
         'bodies': payload.get('expanded_bodies'), 'provenance': provenance,
         'code_references': payload.get('code_references'),
     }
+    # A section read only for its count holds what that count says.
     availability = {
-        'events': bool(events and events.get('rows')),
-        'delivered_queries': bool((payload.get('delivered_queries') or {}).get('rows')),
+        'events': bool((payload.get('events') or {}).get('total')),
+        'delivered_queries': bool((payload.get('delivered_queries') or {}).get('total')),
         'bodies': bool(payload.get('other_wording')),
         'lineage': bool(payload.get('read_facts', {}).get('correction') or lineage),
-        'code_references': bool((payload.get('code_references') or {}).get('total')),
+        # The default view's support counts the missing names this section details.
+        'code_references': bool((payload.get('read_facts', {}).get('support') or {}).get('code_references')),
     }
     return sections, availability
 
 
-def _passage_view(payload: dict, include: frozenset[str], extras: InspectionExtras) -> dict:
+def _passage_view(payload: dict, include: frozenset[str], extras: InspectionExtras, body: bool) -> dict:
     occurrence = payload['occurrence']
-    view = _non_null(occurrence, ('id', 'content'))
+    view = _non_null(occurrence, ('id', 'content') if body else ('id',))
     view.update(recorded_at=occurrence['recorded_at'], time_basis=occurrence['time_basis'])
     if extras.workspace is not None:
         view['workspace'] = extras.workspace
@@ -293,9 +296,11 @@ def _passage_view(payload: dict, include: frozenset[str], extras: InspectionExtr
     return view
 
 
-def inspection_view(packet: dict, *, include: frozenset[str], extras: InspectionExtras, calendar=None) -> dict:
+def inspection_view(packet: dict, *, include: frozenset[str], extras: InspectionExtras, calendar=None,
+                    body: bool = True) -> dict:
     """The inspection's default view with the sections included, the times Daecore wrote shown by
-    ``calendar`` (UTC by default) once the duplicate checks have compared their stored values."""
+    ``calendar`` (UTC by default) once the duplicate checks have compared their stored values.
+    Without ``body`` the item's own text is left out."""
     calendar = calendar or UTC_CALENDAR
     if not packet['ok']:
         return deepcopy(packet)
@@ -304,17 +309,20 @@ def inspection_view(packet: dict, *, include: frozenset[str], extras: Inspection
         return deepcopy(packet)
     if 'document' in payload:
         document = payload['document']
-        view = _non_null(document, ('id', 'source_path', 'section_path', 'source_document', 'content',
-                                    'offset_chars', 'original_chars', 'shortened', 'recorded_at', 'time_basis'))
+        shown = ('id', 'source_path', 'section_path', 'source_document', 'content', 'offset_chars',
+                 'original_chars', 'shortened', 'recorded_at', 'time_basis')
+        if not body:
+            shown = tuple(name for name in shown if name not in ('content', 'offset_chars', 'shortened'))
+        view = _non_null(document, shown)
         if extras.workspace is not None:
             view['workspace'] = extras.workspace
         if payload.get('continuation'):
             view['continuation'] = payload['continuation']
         return _result(packet, shown_times(view, (('recorded_at',),), calendar), DocumentPageView)
     if 'record' in payload:
-        return _result(packet, shown_times(_memory_view(payload, include, extras, calendar), _SHOWN_TIMES, calendar),
-                       MemoryInspectionView)
-    return _result(packet, shown_times(_passage_view(payload, include, extras), _SHOWN_TIMES, calendar),
+        return _result(packet, shown_times(_memory_view(payload, include, extras, calendar, body), _SHOWN_TIMES,
+                                           calendar), MemoryInspectionView)
+    return _result(packet, shown_times(_passage_view(payload, include, extras, body), _SHOWN_TIMES, calendar),
                    PassageInspectionView)
 
 

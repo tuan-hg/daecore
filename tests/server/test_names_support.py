@@ -498,3 +498,31 @@ def test_acknowledged_names_page_after_missing_ones_within_the_budget(served):
             break
         page = rendered(tools['inspect'](id=record.id, include=['code_references'], cursor=page['cursor']))
     assert missing == expected[50:] and acknowledged == expected[:50] and pages > 2
+
+
+def test_inspect_judges_each_name_once_and_details_only_what_it_shows(served, monkeypatch):
+    from daecore.memory import name_support
+
+    tools, _, _ = served
+    record = remember(served, 'The installer uses `OldInstaller` and `old.py`.')
+    flag(served)
+    calls = {'assess': 0, 'details': 0}
+    assess, details = name_support.NameSupportRead.assess, name_support.names_details
+
+    def assessed(reader, *args, **kwargs):
+        calls['assess'] += 1
+        return assess(reader, *args, **kwargs)
+
+    def detailed(*args, **kwargs):
+        calls['details'] += 1
+        return details(*args, **kwargs)
+
+    monkeypatch.setattr(name_support.NameSupportRead, 'assess', assessed)
+    monkeypatch.setattr(name_support, 'names_details', detailed)
+    default = rendered(tools['inspect'](id=record.id))
+    # The warning counts the names; their details wait until asked for, and are still offered.
+    assert default['support']['code_references']['total'] == 2 and 'code_references' in default['more']
+    assert calls == {'assess': 1, 'details': 0}
+    calls.update(assess=0, details=0)
+    inspected = rendered(tools['inspect'](id=record.id, include=['code_references']))
+    assert inspected['code_references']['total'] == 2 and calls == {'assess': 1, 'details': 1}

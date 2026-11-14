@@ -56,6 +56,8 @@ class InspectionOptions:
     shortened references, so hidden evidence cannot be read or cause ambiguity.
     ``show`` renders the times named in its sentences; every time field keeps
     its stored form, which enrichment and duplicate checks compare.
+    ``sections``, ``bodies_after`` and ``bodies_limit`` bound what a memory
+    read covers, as :class:`MemoryView` describes; the defaults read it all.
     """
 
     include_bodies: bool = False
@@ -67,6 +69,9 @@ class InspectionOptions:
     lineage_after: int | None = None
     citations: Any = None
     names_factory: Callable | None = None
+    sections: frozenset[str] | None = None
+    bodies_after: str = ''
+    bodies_limit: int | None = None
 
 
 _NO_OPTIONS = InspectionOptions()
@@ -142,6 +147,9 @@ def _memory_view(page: dict[str, Any], options: InspectionOptions) -> MemoryView
         lineage_after=options.lineage_after,
         citations=options.citations,
         names_factory=options.names_factory,
+        sections=options.sections,
+        bodies_after=options.bodies_after,
+        bodies_limit=options.bodies_limit,
     )
 
 

@@ -376,11 +376,11 @@ def test_a_readopted_memory_shows_its_adoption():
 @pytest.mark.parametrize('total', [0, 1])
 def test_code_references_are_offered_only_when_a_name_has_gone_missing(total):
     packet = memory_packet()
-    missing = {'reference': 'old_function', 'kinds': ['function'], 'workspaces': [{
-        'workspace': 'alpha', 'missing_since': '2026-01-01T00:00:00Z', 'missing_basis': 'scan',
-        'first_seen': '2025-12-01T00:00:00Z', 'first_seen_basis': 'scan', 'last_seen': '2025-12-31T00:00:00Z',
-        'checked_at': '2026-01-02T00:00:00Z'}]}
-    packet['inspection']['code_references'] = {'items': [missing] if total else [], 'total': total}
+    if total:
+        # The read's support warning counts the missing names whose details the section holds.
+        packet['inspection']['read_facts']['support'] = {'code_references': {'status': 'gone', 'total': 1, 'items': [{
+            'reference': 'old_function', 'workspaces': [
+                {'workspace': 'alpha', 'missing_since': '2026-01-01T00:00:00Z', 'missing_basis': 'scan'}]}]}}
     result = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
     assert ('code_references' in result['more']) is bool(total)
     assert 'code_references' not in result

@@ -156,6 +156,7 @@ class NameSupportRead:
         self.events, self.histories, self.reviews, self.targets = {}, {}, {}, {}
         # Per record: names whose current disappearance a reader acknowledged.
         self.acknowledged = {}
+        self._missing = {}
         self._settled = None
         if index is None or not boot_id or not self.entries:
             return
@@ -195,7 +196,12 @@ class NameSupportRead:
             self.targets.update(self.reader.name_assertion_targets(batch))
 
     def missing(self, record) -> tuple[MissingName, ...]:
-        return self.assess(record).gone if self.complete else ()
+        """The record's names missing everywhere, assessed once per record in this read."""
+        if not self.complete:
+            return ()
+        if record.id not in self._missing:
+            self._missing[record.id] = self.assess(record).gone
+        return self._missing[record.id]
 
     def _settled_scans(self) -> bool:
         """Whether the check of every current scan reached its end, so stored names are complete.

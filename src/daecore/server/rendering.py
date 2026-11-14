@@ -44,9 +44,11 @@ class ReplyView:
     beside the shared inspection payload, and ``calendar`` the request's
     calendar, which shows the times Daecore wrote in it. ``publication_ticket``
     preserves the final metadata framing after the read context closes.
+    ``body`` is whether an inspection shows the item's own text.
     """
 
     include: frozenset[str] = frozenset()
+    body: bool = True
     workspace: tuple[str, str] | None = None
     workspace_names: Mapping[str, str] | None = None
     inspection: Any = None
@@ -403,7 +405,7 @@ def _projected(packet: dict, view: ReplyView) -> dict:
 
     if tool == 'inspect':
         return inspection_view(packet, include=view.include, extras=view.inspection or InspectionExtras(),
-                               calendar=view.calendar)
+                               calendar=view.calendar, body=view.body)
     if tool == 'fetch_stats':
         return stats_view(packet, include=view.include, workspace_names=view.workspace_names or {})
     return browse_view(packet, include=view.include,

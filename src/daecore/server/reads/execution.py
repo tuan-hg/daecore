@@ -767,11 +767,15 @@ def _visible_evidence(kind: EvidenceKind, index) -> dict | None:
     return None
 
 
-def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: int | None = None) -> RetrievalExecution:
+def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: int | None = None,
+                       sections: frozenset[str] | None = None, bodies_after: str = '',
+                       bodies_limit: int | None = None) -> RetrievalExecution:
     """Resolve one exact typed reference without models, logs, or mutation.
 
     ``show`` renders the times the inspection's sentences name; an MCP reply
-    passes its calendar's, and the HTTP protocol keeps stored text.
+    passes its calendar's, and the HTTP protocol keeps stored text. An MCP
+    page names the ``sections`` it shows and the bodies it can hold; the
+    defaults read everything.
     """
     if request.mode != 'inspect':
         raise ValueError('execute_inspection requires inspect mode')
@@ -804,6 +808,9 @@ def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: i
                     show=show,
                     classifier_installed=features.classifier_installed if features is not None else None,
                     lineage_after=lineage_after,
+                    sections=sections,
+                    bodies_after=bodies_after,
+                    bodies_limit=bodies_limit,
                     citations=opened.citations,
                     names_factory=lambda reader: current_name_support(reader, opened.names_index),
                     selections=_visible_evidence(kind, opened.index),

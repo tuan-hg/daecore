@@ -2,7 +2,9 @@
 
 Bodies are whole records, with one oversized body allowed alone. Documents
 are exact character slices fitted to the complete rendered reply. A single
-cursor advances only the sections that still have something to read.
+cursor advances only the sections that still have something to read. A
+memory's own text comes on its first page only, and on none when the caller
+leaves it out; a document without its text has no next page.
 """
 from __future__ import annotations
 
@@ -13,13 +15,15 @@ INSPECTION_BUDGET_BYTES = 24_000
 INSPECTION_BODY_LIMIT = 32
 _MEMORY = 'inspection'
 _DOCUMENT = 'inspection_document'
+_NO_ROOM = 'the document metadata leaves no room for text; inspect a returned passage'
 
 
 class InspectionPager:
     """The requested sections and their positions, before and after one read."""
 
-    def __init__(self, reference: str, sections: frozenset[str], cursor: str | None):
+    def __init__(self, reference: str, sections: frozenset[str], cursor: str | None, *, body: bool = True):
         self.sections = sections
+        self.body = body
         self.document = isinstance(reference, str) and reference.strip().startswith('doc_')
         self.page = decode_cursor(cursor, kind=_DOCUMENT if self.document else _MEMORY, opaque_position=True)
         self.active = sections & {'events', 'bodies', 'lineage', 'code_references'}
@@ -46,6 +50,21 @@ class InspectionPager:
     @property
     def include_bodies(self) -> bool:
         return 'bodies' in self.active
+
+    @property
+    def shows_body(self) -> bool:
+        """Whether the reply shows the item's own text: a document page is its text."""
+        return self.body if self.document else self.body and self.page is None
+
+    @property
+    def bodies_after(self) -> str:
+        """The last related body an earlier page delivered."""
+        return self.page['after'].get('bodies', '') if self.page is not None and not self.document else ''
+
+    @property
+    def bodies_limit(self) -> int | None:
+        """A page reads one body more than it can hold, to know whether more remain."""
+        return INSPECTION_BODY_LIMIT + 1 if self.include_bodies else None
 
     @property
     def lineage_after(self) -> int | None:
@@ -86,14 +105,23 @@ class InspectionPager:
             raise PageError('invalid_cursor', 'the document offset is outside its text')
         document.update(offset_chars=offset, original_chars=len(content))
 
+        def fits():
+            # Serialization stamps the final duration; leave room for its digits.
+            return serialized_size(result.packet, result.view, automatic=False) + 16 <= INSPECTION_BUDGET_BYTES
+
+        if not self.body:
+            # Without its text a reply is the document's facts alone, and those must fit too.
+            if not fits():
+                raise PageError('document_text_unavailable', _NO_ROOM)
+            return
+
         def take(end):
             document.update(content=content[offset:end], shortened=offset != 0 or end != len(content))
             if end < len(content):
                 payload['continuation'] = encode_cursor(request, state, end, kind=_DOCUMENT)
             else:
                 payload.pop('continuation', None)
-            # Serialization stamps the final duration; leave room for its digits.
-            return serialized_size(result.packet, result.view, automatic=False) + 16 <= INSPECTION_BUDGET_BYTES
+            return fits()
 
         # Every character takes at least one rendered byte, so no page holds more
         # characters than its byte budget; nothing longer is worth rendering.
@@ -108,7 +136,7 @@ class InspectionPager:
             else:
                 high = middle - 1
         if low == offset or not take(low):
-            raise PageError('document_text_unavailable', 'the document metadata leaves no room for text; inspect a returned passage')
+            raise PageError('document_text_unavailable', _NO_ROOM)
 
     def _memory_page(self, result, payload):
         record = payload['record']
@@ -153,9 +181,9 @@ class InspectionPager:
             continuation()
             return
         # The signed outer cursor already binds this memory, its incarnation and the
-        # sections, so the bodies position is just the last body id it delivered.
-        after = self.page['after']['bodies'] if self.page is not None else ''
-        bodies = [(key, text) for key, text in sorted(payload.pop('expanded_bodies').items()) if key > after]
+        # sections, so the bodies position is just the last body id it delivered;
+        # the read returned only the bodies after it.
+        bodies = sorted(payload.pop('expanded_bodies').items())
         # The root body and other requested sections retain their existing
         # contract. Measure the bodies and continuation after the same rendering
         # and reference shortening as the complete compact reply.

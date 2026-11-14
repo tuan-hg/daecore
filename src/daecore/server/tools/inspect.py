@@ -62,6 +62,9 @@ def inspect(
         'Omit to start. Events, lineage, bodies and code_references share one cursor; finished sections do not '
         'restart.'
     ))] = None,
+    body: Annotated[bool, Field(description=(
+        "Show the item's own text; false leaves it out. A memory's text comes on its first page only."
+    ))] = True,
     links: Annotated[bool, Field(description=(
         "List the item's connections instead of its evidence, up to 32 per page with each citation's status; "
         'retired roots and targets are ordinary items.'
@@ -91,8 +94,8 @@ def inspect(
     links=true lists every held link, followed or not, with status, reasons
     and repairs; `explore_link` walks resolved links up to 3 hops.
 
-    Reading the reply: a retained memory returns its whole body even when
-    retired, with origin, dates, citations, active notes and, for
+    Reading the reply: a retained memory's first page returns its whole body
+    even when retired, with origin, dates, citations, active notes and, for
     owned memory, tier and lifecycle. Copy `memory_revision` into edits; a
     note edit also names its `note_id`. `current` describes retained state,
     not truth.
@@ -148,9 +151,9 @@ def inspect(
     from daecore.server.scoping import WorkspaceRegistryUnavailable
     t0 = time.perf_counter()
 
-    def refused(error: str, action: str):
+    def refused(error: str, action: str, field: str = 'include'):
         result = inspection_result(outcome='refused', ok=False, code='invalid_request', error=error,
-                                   action=action, field='include', duration_ms=(time.perf_counter() - t0) * 1000)
+                                   action=action, field=field, duration_ms=(time.perf_counter() - t0) * 1000)
         result.audit = {'records_read': 0}
         return result
 
@@ -161,6 +164,8 @@ def inspect(
     if links:
         if include:
             return refused('include does not apply with links: true', 'leave include empty for the link view')
+        if not body:
+            return refused('body does not apply with links: true', 'leave body out for the link view', 'body')
         return _inspect_links(id, cursor=cursor, workspaces=workspaces, ctx=ctx, started=t0,
                               memory_revision=memory_revision)
     failure = None
@@ -169,7 +174,7 @@ def inspect(
     extras = None
 
     try:
-        pager = InspectionPager(id, sections, cursor)
+        pager = InspectionPager(id, sections, cursor, body=body)
         request = RetrievalRequest.inspect(id, include_bodies=pager.include_bodies, cursor=pager.events_cursor)
     except PageError as exc:
         request = None
@@ -185,7 +190,8 @@ def inspect(
 
             calendar = process_calendar()
             payload = execute_inspection(
-                request, show=calendar.show, lineage_after=pager.lineage_after,
+                request, show=calendar.show, lineage_after=pager.lineage_after, sections=sections,
+                bodies_after=pager.bodies_after, bodies_limit=pager.bodies_limit,
             ).response.inspection or {}
             require_observed_revision((payload.get('record') or {}).get('memory_revision'), memory_revision)
             extras = read_inspection_extras(payload, serving=get_context())
@@ -228,7 +234,7 @@ def inspect(
             notices.append('source_context_unavailable')
         result = inspection_result(outcome='served', duration_ms=elapsed_ms, inspection=payload,
                                    notices=tool_notices(notices))
-        result.view = ReplyView(include=sections, inspection=extras, calendar=calendar)
+        result.view = ReplyView(include=sections, body=pager.shows_body, inspection=extras, calendar=calendar)
         try:
             pager.pack(result)
         except PageError as exc:

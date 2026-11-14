@@ -43,7 +43,7 @@ def test_inspect_reports_its_read_count_for_the_audit(monkeypatch) -> None:
     monkeypatch.setattr(
         read_execution,
         'execute_inspection',
-        lambda _request, *, show=None, lineage_after=None: SimpleNamespace(
+        lambda _request, **_options: SimpleNamespace(
             response=SimpleNamespace(inspection={'id': identity, 'kind': 'evidence_inspection',
                                                  'lane': 'owned_memory',
                                                  'record': with_recording_date({'id': identity, 'content': 'A memory.'})}),
@@ -74,7 +74,7 @@ def test_an_inspection_that_breaks_its_own_contract_is_daecores_error(monkeypatc
     from daecore.server.reads import execution as read_execution
     from daecore.server.tools import inspect as inspect_tools
 
-    def broken(_request, *, show=None, lineage_after=None):
+    def broken(_request, **_options):
         raise RetrievalContractError('inspection payload lacks its record')
 
     monkeypatch.setattr(read_execution, 'execute_inspection', broken)
@@ -95,7 +95,7 @@ def test_inspect_returns_a_bounded_invalid_id_result(monkeypatch) -> None:
     monkeypatch.setattr(
         read_execution,
         'execute_inspection',
-        lambda _request, *, show=None, lineage_after=None: (_ for _ in ()).throw(
+        lambda _request, **_options: (_ for _ in ()).throw(
             AssertionError('invalid input must not execute inspection'),
         ),
     )
@@ -117,8 +117,9 @@ def test_inspect_returns_a_bounded_invalid_id_result(monkeypatch) -> None:
 
 @pytest.mark.usefixtures('canonical_store_authority')
 def test_unreadable_delivery_history_is_reported_not_shown_as_empty(served, monkeypatch):  # noqa: F811
-    """The default view leaves delivery history out, so a failed read must
-    say so: an unread history is unknown, not empty."""
+    """The default view leaves delivery history out and reads only how many
+    there were, so a failed count must say so: an unread history is unknown,
+    not empty. The deliveries themselves are read only when asked for."""
     tools, _base, store = served
     memory = store.remember('A memory whose delivery history is read on inspection.').record
 
@@ -128,15 +129,40 @@ def test_unreadable_delivery_history_is_reported_not_shown_as_empty(served, monk
     def unreadable(*_args, **_kwargs):
         raise OSError('delivery history is unreadable')
 
-    monkeypatch.setattr(type(store.database), 'query_occurrences_for_record', unreadable)
-    failed = rendered(tools['inspect'](id=memory.id))
-    included = rendered(tools['inspect'](id=memory.id, include=['delivered_queries']))
+    def without_timing(reply):
+        return {key: value for key, value in reply.items() if key not in {'notices', 'duration_ms'}}
 
-    assert [notice['code'] for notice in failed['notices']] == ['delivered_queries_unavailable']
-    assert {key: value for key, value in failed.items() if key not in {'notices', 'duration_ms'}} == {
-        key: value for key, value in empty.items() if key != 'duration_ms'}
+    database = type(store.database)
+    monkeypatch.setattr(database, 'query_occurrences_for_record', unreadable)
+    unaffected = rendered(tools['inspect'](id=memory.id))
+    assert 'notices' not in unaffected and without_timing(unaffected) == without_timing(empty)
+    included = rendered(tools['inspect'](id=memory.id, include=['delivered_queries']))
     assert included['delivered_queries']['unavailable'] is True
     assert [notice['code'] for notice in included['notices']] == ['delivered_queries_unavailable']
+
+    monkeypatch.setattr(database, 'query_occurrence_count_for_record', unreadable)
+    failed = rendered(tools['inspect'](id=memory.id))
+    assert [notice['code'] for notice in failed['notices']] == ['delivered_queries_unavailable']
+    assert without_timing(failed) == without_timing(empty)
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_a_delivered_memory_offers_its_delivery_history_from_the_count_alone(served):  # noqa: F811
+    from daecore.time_utils import format_time, utc_now
+
+    tools, _base, store = served
+    memory = store.remember('A memory one recall reply delivered.').record
+    at = utc_now()
+    store.record_return(
+        response_id='resp_delivered', now=at,
+        occurrence={'schema_version': 1, 'occurrence_id': 'occ_delivered', 'created_at': format_time(at)},
+        links=[{'memory_id': memory.id, 'revision_identity': memory.correction_revision_identity,
+                'incarnation_id': memory.incarnation_id, 'kind': 'owned_memory', 'final_rank': 1,
+                'score_kind': 'hybrid_fused', 'lifecycle_credit': True}],
+    )
+    assert 'delivered_queries' in rendered(tools['inspect'](id=memory.id))['more']
+    history = rendered(tools['inspect'](id=memory.id, include=['delivered_queries']))['delivered_queries']
+    assert (history['total'], len(history['rows'])) == (1, 1)
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
