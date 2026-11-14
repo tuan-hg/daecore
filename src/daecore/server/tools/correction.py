@@ -30,6 +30,7 @@ from daecore.server.tools._arguments import (
     CorrectionTarget,
     Model,
     ReplacementRevision,
+    revision_problem,
 )
 from daecore.server.tools._evidence import (
     corpus_citation_resolver,
@@ -153,7 +154,7 @@ def correct_memory(
     text, or retire instead.
     """
     packet = functools.partial(correction_packet, 'correct_memory')
-    problem = _correction_shape_problem(operation, targets, new_content)
+    problem = _correction_shape_problem(operation, targets, new_content, replacement_revision)
     if problem is not None:
         return failed(packet, problem.code, str(problem), field=problem.field)
     request, refusal = _admit_correction(packet, operation, targets, new_content, reason=correction_reason, model=model,
@@ -163,10 +164,11 @@ def correct_memory(
     return _apply(packet, operation, targets, request, new_content=new_content, replacement_revision=replacement_revision)
 
 
-def _correction_shape_problem(operation, targets, new_content) -> InvalidField | None:
+def _correction_shape_problem(operation, targets, new_content, replacement_revision) -> InvalidField | None:
     """What this request's shape gets wrong, before anything is read: the number of targets, then their
-    ids, then the new text."""
+    ids, then the reviewed tokens, then the new text."""
     return (_target_count_problem(operation, targets) or _target_ids_problem(targets)
+            or _revision_tokens_problem(targets, replacement_revision)
             or _new_content_problem(operation, new_content))
 
 
@@ -190,6 +192,13 @@ def _target_ids_problem(targets) -> InvalidField | None:
                                 f'targets[{index}].id repeats targets[{named[reference]}].id; name each memory once.')
         named[reference] = index
     return None
+
+
+def _revision_tokens_problem(targets, replacement_revision) -> InvalidField | None:
+    for index, target in enumerate(targets):
+        if problem := revision_problem(target.get('memory_revision'), f'targets[{index}].memory_revision'):
+            return problem
+    return revision_problem(replacement_revision, 'replacement_revision') if replacement_revision is not None else None
 
 
 def _new_content_problem(operation, new_content) -> InvalidField | None:

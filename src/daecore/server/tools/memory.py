@@ -33,6 +33,7 @@ from daecore.server.tools._arguments import (
     MemoryRevision,
     Model,
     Readopt,
+    revision_problem,
 )
 from daecore.server.tools._evidence import corpus_citation_resolver
 from daecore.server.tools._mutation_replies import (
@@ -337,6 +338,8 @@ def update_citations(
     from daecore.memory.store import MemoryStoreWriteError
     if not isinstance(id, str) or not id.strip():
         return failed(citations_packet, 'invalid_request', 'id must be a non-empty memory id.', field='id')
+    if (problem := revision_problem(memory_revision, 'memory_revision')) is not None:
+        return failed(citations_packet, problem.code, str(problem), field=problem.field)
     try:
         parsed = require_kind(id.strip(), EvidenceKind.MEMORY, operation='update_citations')
         memory_id = parsed.text if parsed.is_canonical else resolve_record_reference(

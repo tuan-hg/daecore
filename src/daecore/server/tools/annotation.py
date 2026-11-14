@@ -22,6 +22,7 @@ from daecore.server.tools._arguments import (
     AnnotationOperation,
     MemoryRevision,
     Model,
+    revision_problem,
 )
 from daecore.server.tools._mutation_replies import (
     admit_model,
@@ -144,14 +145,15 @@ def _write_note(request: _NoteRequest):
                  active_notes=result['annotation_count'])
 
 
-def _annotation_request_problem(id, operation, content, references, note_id, note_revision, *,
+def _annotation_request_problem(id, memory_revision, operation, content, references, note_id, note_revision, *,
                                 reviewing) -> InvalidField | None:
     """What this request's shape gets wrong, before anything is read."""
     if not id or not isinstance(id, str):
         return InvalidField('id', "id must be a non-empty string.")
     if operation not in get_args(AnnotationOperation):
         return InvalidField('operation', "operation must be 'add', 'edit', 'withdraw', or 'acknowledge'.")
-    return (_content_problem(operation, content) or _references_problem(operation, references)
+    return (revision_problem(memory_revision, 'memory_revision') or _content_problem(operation, content)
+            or _references_problem(operation, references)
             or _note_handle_problem(operation, note_id, note_revision, reviewing=reviewing))
 
 
@@ -260,8 +262,8 @@ def annotate_memory(
 
     packet = annotation_packet
     reviewing = operation == 'acknowledge' or (operation == 'withdraw' and references is not None)
-    problem = _annotation_request_problem(id, operation, content, references, note_id, note_revision,
-                                          reviewing=reviewing)
+    problem = _annotation_request_problem(id, memory_revision, operation, content, references, note_id,
+                                          note_revision, reviewing=reviewing)
     if problem is not None:
         return failed(packet, problem.code, str(problem), field=problem.field)
 

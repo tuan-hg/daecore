@@ -235,20 +235,22 @@ def _reviewed_targets(store, target_ids, values, *, replacement_id=None, replace
                                       field=f'targets[{index}].id')
         normalized[record_id] = require_revision_token(token, field=f'targets[{index}].memory_revision')
     expected = require_exact_revisions(target_ids, normalized)
+    if replacement_revision is not None:
+        # A malformed token is refused as such before the replacement is looked up.
+        replacement_revision = require_revision_token(replacement_revision, field='replacement_revision')
     absent = ()
     if replacement_id is not None:
         if store.get(replacement_id) is None:
             if replacement_revision is not None:
                 raise MemoryRevisionError('memory_changed', 'The reviewed replacement is unavailable; inspect it again.')
             absent = (replacement_id,)
+        elif replacement_revision is None:
+            raise MemoryRevisionError(
+                'replacement_revision_required', f'Replacement {replacement_id} already exists. Inspect it and '
+                'copy its memory_revision into replacement_revision before choosing to reuse it.',
+            )
         else:
-            try:
-                expected[replacement_id] = require_revision_token(replacement_revision, field='replacement_revision')
-            except MemoryRevisionError as exc:
-                raise MemoryRevisionError(
-                    'replacement_revision_required', f'Replacement {replacement_id} already exists. Inspect it and '
-                    'copy its memory_revision into replacement_revision before choosing to reuse it.',
-                ) from exc
+            expected[replacement_id] = replacement_revision
     elif replacement_revision is not None:
         raise MemoryRevisionError('invalid_request', 'A retirement has no replacement to review.',
                                   field='replacement_revision')

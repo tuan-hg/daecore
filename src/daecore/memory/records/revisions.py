@@ -12,8 +12,8 @@ from daecore.memory.records.schema import MemoryRecord
 
 # A memory_revision is this prefix and this many lowercase hexadecimal digits. The prefix names the format,
 # so a token of any other format never matches.
-REVISION_PREFIX = 'mrv1_'
-REVISION_DIGITS = 64
+REVISION_PREFIX = 'mrv2_'
+REVISION_DIGITS = 32
 _TOKEN = re.compile(rf'{REVISION_PREFIX}[0-9a-f]{{{REVISION_DIGITS}}}\Z')
 _RETIREMENT_TOKEN = re.compile(r'rrv1_[0-9a-f]{64}\Z')
 _BOOKKEEPING_FIELDS = frozenset({
@@ -117,7 +117,11 @@ def semantic_state(payload: dict[str, Any]) -> str:
 
 
 def memory_revision(*, epoch: str, record_id: str, incarnation_id: str, state_revision: int) -> str:
-    """Bind an installation publication and a particular saved instance/state."""
+    """Bind an installation publication and a particular saved instance/state.
+
+    The token keeps the digest's first 128 bits: far more than two states
+    need to stay apart, and short enough to copy into every edit.
+    """
     encoded = json.dumps(
         ['daecore-memory-revision-v1', epoch, record_id, incarnation_id, state_revision],
         ensure_ascii=False, separators=(',', ':'),

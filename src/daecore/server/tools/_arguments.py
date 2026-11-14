@@ -31,6 +31,7 @@ from daecore.link_contract import CitationStatus as CitationStatus
 from daecore.link_contract import LinkDirection as LinkDirection
 from daecore.memory.records.contracts import CORRECTION_REASON_MAX
 from daecore.server import reply_contracts
+from daecore.server.refusals import InvalidField
 from daecore.server.tool_inventory import KEEP_NULL
 
 # A null that matches records whose attribution is unknown.
@@ -204,6 +205,21 @@ MemoryRevision = Annotated[str, Field(description=(
 ))]
 
 
+def revision_problem(value: object, field: str) -> InvalidField | None:
+    """A reviewed-state token that is not one a read issued, named by ``field``.
+
+    Part of a request's shape: a tool checks it before reading anything, so a
+    token in an earlier format is refused the same way whatever the memory's state.
+    """
+    from daecore.memory.records.revisions import MemoryRevisionError, require_revision_token
+
+    try:
+        require_revision_token(value, field=field)
+    except MemoryRevisionError as exc:
+        return InvalidField(exc.field or field, str(exc))
+    return None
+
+
 @with_config(ConfigDict(extra='forbid'))
 class CorrectionTarget(TypedDict):
     id: Annotated[str, Field(description=(
@@ -260,5 +276,5 @@ __all__ = [
     'ContributionFilter', 'IdPrefix',
     'InspectSection', 'LinkDirection', 'LinksFilter', 'Model',
     'MemoryRevision', 'ReadWorkspaces', 'Readopt', 'ReplacementRevision', 'StatsQuery', 'Workspaces',
-    'conditions_type', 'query_type',
+    'conditions_type', 'query_type', 'revision_problem',
 ]

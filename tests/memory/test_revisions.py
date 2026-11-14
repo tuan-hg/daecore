@@ -1,6 +1,8 @@
 """Reviewed-state handles follow authored state, not delivery bookkeeping."""
 from __future__ import annotations
 
+import hashlib
+import re
 from contextlib import closing
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
@@ -13,6 +15,7 @@ from daecore.memory.correction import revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.records.revisions import (
     MemoryRevisionError,
+    memory_revision,
     require_revision_token,
     semantic_state,
 )
@@ -175,4 +178,18 @@ def test_semantic_comparison_preserves_json_types_and_unknown_metadata():
 def test_invalid_revision_tokens_are_not_normalized_or_replaced(token):
     with pytest.raises(MemoryRevisionError, match='exact token') as raised:
         require_revision_token(token)
+    assert raised.value.code == 'invalid_request'
+
+
+def test_a_token_is_its_format_prefix_and_128_bits_in_hexadecimal():
+    token = memory_revision(epoch='epoch', record_id='mem_x', incarnation_id='inc_x', state_revision=1)
+    assert re.fullmatch(r'mrv2_[0-9a-f]{32}', token)
+    assert require_revision_token(token) == token
+
+
+def test_a_token_from_before_the_format_change_is_refused_and_says_to_read_again():
+    # The earlier format, as a session that read before the update still holds it.
+    earlier = 'mrv1_' + hashlib.sha256(b'a state read before the update').hexdigest()
+    with pytest.raises(MemoryRevisionError, match='inspect the memory and copy that token') as raised:
+        require_revision_token(earlier)
     assert raised.value.code == 'invalid_request'

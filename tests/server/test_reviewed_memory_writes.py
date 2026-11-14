@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from daecore.memory.records.contracts import memory_id
-from tests._helpers.evidence_ids import shown
+from tests._helpers.evidence_ids import mem_ref, shown
 from tests._helpers.memory_revisions import ABSENT_REVISION
 from tests._helpers.replies import rendered, shown_packet
 from tests.server.test_recall_support import served as served
@@ -26,6 +26,42 @@ def test_a_changed_parent_refuses_without_authoring_a_note(served):
     assert reply['error']['code'] == 'memory_changed'
     assert len(store.list_events()) == before
     assert store.observe(saved.record.id).memory_revision == changed.memory_revision
+
+
+# The format before the one memory_revision has now; a read never issues it again.
+EARLIER_FORMAT = 'mrv1_' + '0' * 64
+
+
+@pytest.mark.parametrize('call,field', [
+    ('annotate_memory', 'memory_revision'),
+    ('update_citations', 'memory_revision'),
+    ('retire', 'targets[0].memory_revision'),
+    ('reuse', 'replacement_revision'),
+    ('replace', 'replacement_revision'),
+])
+def test_a_token_in_an_earlier_format_is_refused_by_name_before_anything_is_read(served, call, field):
+    """The refusal names the argument whether the memory exists, is current or was never saved."""
+    tools, _base, store = served
+    kept = store.remember('A memory a correction targets.')
+    existing = store.remember('A memory a replacement could reuse.')
+    target = [{'id': kept.record.id, 'memory_revision': kept.memory_revision}]
+    never_saved = mem_ref('never-saved')
+    arguments = {
+        'annotate_memory': dict(id=never_saved, content='A note.', memory_revision=EARLIER_FORMAT),
+        'update_citations': dict(id=shown(never_saved), memory_revision=EARLIER_FORMAT, citations_revision='0' * 32,
+                                 add=[{'target_id': kept.record.id}]),
+        'retire': dict(operation='retire', correction_reason='No longer true.',
+                       targets=[{'id': never_saved, 'memory_revision': EARLIER_FORMAT}]),
+        'reuse': dict(operation='replace', correction_reason='Superseded.', targets=target,
+                      new_content=existing.record.content, replacement_revision=EARLIER_FORMAT),
+        'replace': dict(operation='replace', correction_reason='Superseded.', targets=target,
+                        new_content='A replacement nobody saved.', replacement_revision=EARLIER_FORMAT),
+    }[call]
+    tool = call if call in tools else 'correct_memory'
+    before = len(store.list_events())
+    reply = rendered(tools[tool](model=None, **arguments))
+    assert (reply['error']['code'], reply['error']['field']) == ('invalid_request', field), reply
+    assert len(store.list_events()) == before
 
 
 def test_a_reused_winner_checks_the_reviewed_preimage_before_its_own_staging(served):
