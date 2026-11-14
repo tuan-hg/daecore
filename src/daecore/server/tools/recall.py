@@ -191,7 +191,9 @@ def recall(
     `cites`, `points_to` and `mentions`, `file_links` the links in a passage's file.
     `workspace` and `origin_workspaces` name origins, not where an item
     applies. `relevance` or `below_relevance_threshold` marks a weak match;
-    `next` names an exact `browse` search after a weak match or a full 20.
+    `next` suggests calls, each with a `reason`: an exact `browse` search
+    after a weak match or a full 20, `inspect` for results marked corrected
+    or shortened.
     `pending` marks a memory saved moments ago and not yet searchable. An
     empty result does not prove absence.
 
@@ -272,7 +274,7 @@ def recall(
     settled = status in ('confident', 'reranker_not_configured')
     full = len(bundle['items']) >= MAX_SELECTED
     try:
-        next_step = (None if settled and bundle['items'] and not full else recall_next(
+        browse_words = (None if settled and bundle['items'] and not full else recall_next(
             query, workspaces=workspaces, id_prefix=request.id_prefix,
             recorded_from=recorded_from, recorded_to=recorded_to,
             state=('empty' if not bundle['items'] else 'full' if settled else
@@ -280,15 +282,15 @@ def recall(
         ))
     except Exception:  # noqa: BLE001 - the composed evidence stands without its optional suggestion
         if not read_posture.active():
-            logging.getLogger(__name__).exception('recall next step could not be built')
-        next_step = None
+            logging.getLogger(__name__).exception('recall next call could not be built')
+        browse_words = None
     try:
         packet = recall_packet(
             response=execution.response, bundle=bundle,
             index_building=not bundle['items'] and get_context().index_build_in_progress(),
             duration_ms=(time.perf_counter() - t0) * 1000,
             notices=[*support_notices, *_date_notices(recorded_to, calendar)],
-            next_step=next_step, view=view, calendar=calendar,
+            next_calls=[browse_words] if browse_words is not None else [], view=view, calendar=calendar,
         )
     except CompositionBudgetExceeded:
         return _recall_error('composition_failed', 'Required recall notices exceed the response budget.', started=t0)

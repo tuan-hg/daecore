@@ -42,9 +42,9 @@ topic's saved versions, use these arguments:
 The default order is `newest_first` and the default memory state is `current`.
 Retired revisions show `retired_at` and, when present, `replaced_by`. Continue with
 the returned `cursor` and unchanged options, even after a short or empty page.
-If a cursor is stale, restart without it. An empty listing's `next` suggests
-applicable changes to the query; it is not evidence that no relevant information
-exists.
+If a cursor is stale, restart without it. A listing that ends empty carries a
+`no_match` notice suggesting applicable changes to the query; it is not evidence
+that no relevant information exists.
 
 Use `fetch_stats` for counting and grouping; its `query` takes the same `where`.
 If a listing also needs its total size, add `"include": ["totals"]` to the
@@ -52,8 +52,10 @@ If a listing also needs its total size, add `"include": ["totals"]` to the
 the count did not finish, not an estimate.
 
 A question in words belongs to semantic `recall`; literal text belongs in
-`where.contains` on `browse` and `fetch_stats`. Recall's `next` can suggest a listing that keeps
-the date bounds, record kinds and workspace selection. That listing requires
+`where.contains` on `browse` and `fetch_stats`. Read replies end with `next`, up to
+three calls to make next, each with its `reason`; an entry that serves several
+items leaves their `id` out for you to add. Recall's first entry can be a listing
+that keeps the date bounds, record kinds and workspace selection. That listing requires
 the chosen words, not the meaning of the question. An empty result is not proof
 of absence. Broaden workspace selection only for a reason in the task.
 
@@ -171,8 +173,8 @@ qualify. Unknown coverage, such as an interrupted scan or unavailable
 workspace, cannot establish absence. Scans run hourly while Daecore is
 running, so a warning can arrive later than 24 hours.
 
-Check the current code before deciding the claim is outdated. Use the warning's
-`details` call, or `inspect` with `include: ["code_references"]`, for exact references and all
+Check the current code before deciding the claim is outdated. Use `inspect` with
+`include: ["code_references"]`, as the reply's `next` suggests, for exact references and all
 workspace details; follow its cursor when present. Explicit truncation flags
 mark shortened previews. A correction clears the warning and starts new
 observations for its replacement; a note alone does not. The warning changes

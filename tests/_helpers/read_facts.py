@@ -26,5 +26,4 @@ def correction_facts(reference, predecessors, reason, *, at='2026-09-12T00:00:00
         'events': [{'correction_id': corr_ref(reference), 'operation': 'merge' if len(predecessors) > 1 else 'replace',
                     'at': at, 'reason': reason, 'replaces': predecessors, 'replacement': reference}],
         'events_total': 1, 'relationships_shown': len(predecessors), 'relationships_total': len(predecessors),
-        'history': {'tool': 'inspect', 'id': reference, 'include': ['lineage', 'bodies']},
     }

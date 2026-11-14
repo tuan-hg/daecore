@@ -29,6 +29,7 @@ from tests._helpers.memory_revisions import (
     revision_token,
     tool_revision_arguments,
 )
+from tests._helpers.recall_packet import fuller_reads
 from tests._helpers.replies import run_tool_inline, serialized
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
@@ -842,7 +843,8 @@ def test_correction_recall_excludes_stale_index_entries_and_revert_restores_them
         assert sorted(event['replaces']) == sorted(shown(record.id) for record in originals)
         assert event['reason'] == reason and event['correction_id'] == changed['correction_id']
         assert presented['correction']['relationships_shown'] == presented['correction']['relationships_total']
-        assert 'replace earlier memories' in packet['inspection_hint']
+        # The rendered reply, not the packet, carries the calls a reader makes next.
+        assert ('lineage', 'bodies') in fuller_reads(json.loads(_text(result)))
     assert logged[-1]['inspection_hint_reasons'] == (['correction_lineage'] if winner else [])
 
     reverted = _checked(harness['revert_correction'], harness['revert_correction'](model='claude-test',
@@ -905,7 +907,7 @@ def test_recall_packets_on_every_branch(stubbed_recall, monkeypatch):
     assert list(served).index('returned') < list(served).index('items')
     assert _text(result).count(channels['rows'][0]['text']) == 1
     # The passage arrived whole: no pointer suggests a call it does not need.
-    assert 'inspect(id)' not in _text(result) and 'inspection_hint' not in served
+    assert not fuller_reads(json.loads(_text(result)))
 
     channels['rows'] = []
     result = harness['recall']('nothing here', ctx=None)
@@ -1477,13 +1479,14 @@ def test_an_over_budget_response_preserves_note_disclosure_or_refuses(harness, p
     # target leaves no allowance for optional previews, while required facts stay.
     monkeypatch.setattr('daecore.server.packet_contracts.RECALL_METADATA_TARGET_BYTES', 0)
 
-    trimmed = _checked(harness['recall'], harness['recall']('anchor', workspaces='all'), tool='recall')
+    result = harness['recall']('anchor', workspaces='all')
+    trimmed = _checked(harness['recall'], result, tool='recall')
 
     assert trimmed['ok'] is True
     (item,) = [entry for entry in trimmed['items'] if entry['id'] == shown(record.id)]
     assert item['annotations']['total'] == 1
     assert not item['annotations'].get('items')
-    assert trimmed['inspection_hint']
+    assert () in fuller_reads(json.loads(_text(result)))
 
     monkeypatch.setattr('daecore.retrieval.context_composer.RESPONSE_BUDGET_BYTES',
                         packets.recall_delivery_size(stripped) + 20)

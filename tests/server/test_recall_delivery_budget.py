@@ -9,7 +9,7 @@ import pytest
 from daecore.retrieval.context_composer import RESPONSE_BUDGET_BYTES, compose_context_bundle
 from daecore.server.packets import PendingToolResult, recall_delivery_size, recall_packet
 from tests._helpers.evidence_ids import corp_ref, shown
-from tests._helpers.recall_packet import with_recording_date, with_recording_dates
+from tests._helpers.recall_packet import fuller_reads, with_recording_date, with_recording_dates
 
 
 @pytest.mark.parametrize('unit', [
@@ -49,7 +49,7 @@ def test_twenty_selected_passages_fit_the_actual_escaped_sdk_envelope(unit):
         assert row['content'] and original['text'].startswith(row['content'])
         assert row['shortened'] and row['original_chars'] == len(original['text'])
         assert row['source_path'] == original['source_path'] and row['section_path'] == 'Evidence'
-    assert 'inspect(id)' in body['inspection_hint']
+    assert fuller_reads(body) == [()]
     assert atoms == originals and bundle == before
 
 
@@ -94,7 +94,7 @@ def test_elapsed_time_does_not_change_returned_evidence():
     assert bundle == before
 
 
-def test_a_maximal_next_line_comes_out_of_the_evidence_never_past_the_bound():
+def test_a_maximal_browse_suggestion_comes_out_of_the_evidence_never_past_the_bound():
     from daecore.server.recall_handoff import recall_next
 
     atoms = with_recording_dates([dict(chunk_id=corp_ref(str(i)), text=f'BEGIN_{i:02d} ' + 'unconfirmed evidence words ' * 300,
@@ -102,17 +102,17 @@ def test_a_maximal_next_line_comes_out_of_the_evidence_never_past_the_bound():
              for i in range(20)])
     bundle = compose_context_bundle('query', atoms, selection={'status': 'low_confidence_best_available',
                                                                'depth': 20})
-    line = recall_next(' '.join(f'setting_{i:02d}.limit_name' for i in range(40)),
-                       workspaces=['alpha-docs', 'beta-notes'], id_prefix=['corp_'])
-    packet = recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle, duration_ms=0, next_step=line)
+    search = recall_next(' '.join(f'setting_{i:02d}.limit_name' for i in range(40)),
+                         workspaces=['alpha-docs', 'beta-notes'], id_prefix=['corp_'])
+    packet = recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle, duration_ms=0, next_calls=[search])
     result = PendingToolResult(packet)
     result.validate(recall_packet)
     sdk_result = result.serialize(time.perf_counter())
 
     assert len(sdk_result.model_dump_json(by_alias=True, exclude_none=True).encode()) <= RESPONSE_BUDGET_BYTES
     body = json.loads(sdk_result.content[0].text)
-    assert body['next'] == line and len(line) > 300
-    assert body['returned'] == len(body['items']) == 20, 'the line takes room from the excerpts, not the results'
+    assert body['next'][0] == search and len(json.dumps(search)) > 300
+    assert body['returned'] == len(body['items']) == 20, 'the call takes room from the excerpts, not the results'
 
 
 @pytest.mark.parametrize('unit', ['plain_name_', '界', '\\"\n\t'])

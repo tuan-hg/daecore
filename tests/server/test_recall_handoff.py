@@ -1,7 +1,6 @@
 """Recall's handoff to exact search names one valid browse call in the request's own scope."""
 from __future__ import annotations
 
-import json
 import re
 
 import pytest
@@ -9,17 +8,17 @@ import pytest
 from daecore.server.recall_handoff import recall_next
 from daecore.storage.index.text_match import QueryLimits, TextMatcher, compile_query
 
-_LINE = re.compile(r"(?:Nothing matched by relevance|No result reached the relevance threshold|Relevance is "
-                   r"unconfirmed)\. browse\(query=(\{.*?\})(?:, workspaces=(.+))?\) lists records whose "
-                   r"text contains all these words\. Browse cannot apply the question's meaning as a filter; "
-                   r"an empty result is not proof\.")
+_REASON = re.compile(r"(?:Nothing matched by relevance|No result reached the relevance threshold|Relevance is "
+                     r"unconfirmed|Recall shows only its best 20 results)\. This lists records whose text "
+                     r"contains all these words; it cannot apply the question's meaning, so an empty result "
+                     r"is not proof\.")
 
 
-def _browse_arguments(line: str) -> dict:
-    """The arguments the `next` line hands to browse, read back as an agent would."""
-    match = _LINE.fullmatch(line)
-    assert match, line
-    return {'query': json.loads(match[1]), **({'workspaces': json.loads(match[2])} if match[2] else {})}
+def _browse_arguments(call: dict) -> dict:
+    """The arguments the `next` entry hands to browse, with the reason that says what it can show."""
+    assert set(call) == {'tool', 'arguments', 'reason'} and call['tool'] == 'browse', call
+    assert _REASON.fullmatch(call['reason']), call['reason']
+    return call['arguments']
 
 
 def _contains(query: str) -> str:
@@ -44,8 +43,9 @@ def test_identifiers_and_distinctive_spellings_lead_the_search():
     ('unconfirmed', 'Relevance is unconfirmed.'),
     ('full', 'Recall shows only its best 20 results.'),
 ])
-def test_the_line_says_what_the_recall_delivered(state, lead):
-    assert recall_next('retry budget', workspaces='current', id_prefix=None, state=state).startswith(lead + ' ')
+def test_the_reason_says_what_the_recall_delivered(state, lead):
+    call = recall_next('retry budget', workspaces='current', id_prefix=None, state=state)
+    assert call['reason'].startswith(lead + ' ') and _browse_arguments(call)
 
 
 def test_the_search_keeps_the_request_date_bounds():
@@ -111,8 +111,10 @@ def test_a_query_without_a_topic_term_names_no_search():
 
 
 def test_handoff_names_a_listing_and_discloses_the_lost_semantic_constraint():
-    line = recall_next('Which BM25 regressions were caused by MemoryStore?', workspaces='current',
+    call = recall_next('Which BM25 regressions were caused by MemoryStore?', workspaces='current',
                        id_prefix=('mem_',), recorded_from='2026-09-01', recorded_to='2026-09-30')
-    assert 'lists' in line and 'meaning' in line
-    assert 'recorded_from' in line and '2026-09-01' in line and 'recorded_to' in line and '2026-09-30' in line
-    assert 'count' not in line and line.endswith('an empty result is not proof.')
+    assert 'lists' in call['reason'] and 'meaning' in call['reason']
+    assert _browse_arguments(call)['query']['where'] == {
+        'contains': 'BM25 MemoryStore', 'match': 'all', 'id_prefix': ['mem_'],
+        'recorded_from': '2026-09-01', 'recorded_to': '2026-09-30'}
+    assert 'count' not in call['reason'] and call['reason'].endswith('an empty result is not proof.')

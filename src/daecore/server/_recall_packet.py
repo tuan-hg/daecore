@@ -57,13 +57,13 @@ def recall_error_packet(code: str, error: str, *, retryable: bool = False, field
 
 @stage('reply')
 def recall_packet(*, response, bundle: dict, duration_ms: float, index_building: bool = False, notices=(),
-                  next_step: str | None = None, view: ReplyView | None = None,
+                  next_calls=(), view: ReplyView | None = None,
                   calendar: Calendar | None = None) -> RecallPacket:
     """Only agent-useful facts; diagnostics remain with the execution/health owners.
 
-    ``next_step`` is the reply's ``next`` line, required metadata like a
-    notice. Both bounds are fitted to the reply ``view`` renders, since that
-    is what the agent receives, with note dates shown by ``calendar``.
+    ``next_calls`` are recall's own suggestions, which lead the reply's
+    ``next`` list. Both bounds are fitted to the reply ``view`` renders,
+    since that is what the agent receives, with note dates shown by ``calendar``.
     """
     from daecore.server.notices import tool_notice
 
@@ -74,7 +74,6 @@ def recall_packet(*, response, bundle: dict, duration_ms: float, index_building:
 
     clock = calendar or view.calendar or UTC_CALENDAR
     items = [_recall_item(atom, clock) for atom in bundle['items']]
-    notes_omitted = any(item.get('annotations') for item in items)
     selection = _SELECTION_LABELS.get(bundle['selection']['status'])
     # Ranking confidence lives in `selection` and reduced coverage in the
     # notices, so the outcome says only whether evidence came back.
@@ -97,15 +96,9 @@ def recall_packet(*, response, bundle: dict, duration_ms: float, index_building:
                 if not item.get('excerpt_exact', True) else {})}, clock)
             for item in bundle['pending']
         ]
-    if next_step is not None:
-        packet['next'] = next_step
-    fitter = _RecallFitter(packet, bundle, view)
-
-    if fitter.corrected or notes_omitted or any(item.get('shortened') or item.get('metadata_omitted')
-                                         for item in (*items, *packet.get('pending', ()))):
-        fitter.point_to_inspection()
-
-    return fitter.fit()
+    if next_calls:
+        packet['next'] = list(next_calls)
+    return _RecallFitter(packet, bundle, view).fit()
 
 
 def _recall_item(atom, clock):
@@ -124,19 +117,6 @@ class _RecallFitter:
         self.bundle = bundle
         self.view = view
         self.all_items = packet['items']
-        self.corrected = bool((bundle.get('focus_map') or {}).get('corrected'))
-
-    def point_to_inspection(self):
-        from daecore.retrieval.context_composer import INSPECTION_HINT
-
-        # Only where something was replaced or left out: when every passage
-        # and its metadata arrive whole, a pointer to inspection would only
-        # suggest a call the evidence does not need.
-        self.packet.setdefault('inspection_hint', (
-            'Some results replace earlier memories; inspect(id) with include ["lineage", "bodies"] shows how '
-            'they changed.'
-            if self.corrected else INSPECTION_HINT
-        ))
 
     def fit_metadata(self):
         from daecore.server.rendering import trim_note_preview
@@ -145,7 +125,6 @@ class _RecallFitter:
         used = _recall_metadata_size(self.packet, self.view) + limits.DURATION_RESERVE_BYTES
         while used > limits.RECALL_METADATA_TARGET_BYTES and trim_note_preview(self.packet):
             changed = True
-            self.point_to_inspection()
             used = _recall_metadata_size(self.packet, self.view) + limits.DURATION_RESERVE_BYTES
         for field in OPTIONAL_METADATA:
             for item in reversed(self.all_items):
@@ -154,7 +133,6 @@ class _RecallFitter:
                 if field in item:
                     item.pop(field)
                     changed = self.packet['metadata_omitted'] = True
-                    self.point_to_inspection()
                     used = _recall_metadata_size(self.packet, self.view) + limits.DURATION_RESERVE_BYTES
         from daecore.retrieval.context_composer import (
             RESPONSE_BUDGET_BYTES,
@@ -177,13 +155,12 @@ class _RecallFitter:
         self.fit_metadata()
         delivered = list(zip(self.bundle['items'], self.all_items, strict=True))
         while True:
+            # Every measure includes the suggested calls, so shortening an
+            # excerpt pays for the call it adds in the same pass.
             _fit_evidence(self.packet, delivered, self.view)
-            if 'inspection_hint' not in self.packet and any(item.get('shortened') for item in self.all_items):
-                self.point_to_inspection()
-                continue
             # Shortening adds metadata. Bound those disclosures too, then reclaim
             # any room metadata removal freed for the original excerpts. Each
-            # repeat adds the one hint or removes optional metadata.
+            # repeat removes optional metadata.
             if not self.fit_metadata():
                 self.packet['duration_ms'] = duration
                 return self.packet

@@ -259,7 +259,7 @@ class ContextComposerTests:
         assert all(not {'kind', 'reference'} & item.keys() for item in packet['items'])
         assert packet['items'][1]['content'] == 'Generated memory text.'
         # Both passages arrived whole, so nothing points at inspection.
-        assert 'inspection_hint' not in packet
+        assert 'next' not in packet
 
     def test_package_preserves_marker_like_excerpt_bodies_as_data(self):
         bundle = _compose_fixture(

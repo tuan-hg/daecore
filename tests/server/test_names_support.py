@@ -86,16 +86,17 @@ def test_upkeep_views_share_one_flag_and_recall_carries_none(served, monkeypatch
         assert support['status'] == 'gone' and support['total'] == 2, name
         assert [row['reference'] for row in support['items']] == ['OldInstaller', 'old.py'], name
         assert all(row['workspaces'][0]['missing_since'].endswith('-05:00') for row in support['items'])
-        assert support['details'] == {'tool': 'inspect', 'id': shown(record.id), 'include': ['code_references']}
         supports.append(support)
     assert all(value == supports[0] for value in supports)
     inspected = rendered(tools['inspect'](id=record.id, include=['code_references']))
     assert inspected['code_references']['total'] == 2
     assert inspected['code_references']['items'][0]['workspaces'][0]['first_seen_basis'] == 'scan'
     assert inspected['code_references']['items'][0]['workspaces'][0]['checked_at'].endswith('-05:00')
-    assert rendered(tools['health']())['code_references'] == {'flagged_memories': 1, 'recently_missing': 0, 'unchecked': 0, 'review': [{
-        'id': shown(record.id), 'references': ['OldInstaller', 'old.py'], 'total': 2,
-        'details': {'tool': 'inspect', 'id': shown(record.id), 'include': ['code_references']}}]}
+    health = rendered(tools['health']())
+    assert health['code_references'] == {'flagged_memories': 1, 'recently_missing': 0, 'unchecked': 0, 'review': [{
+        'id': shown(record.id), 'references': ['OldInstaller', 'old.py'], 'total': 2}]}
+    # One call, given a reviewed memory's id, shows each reference's history.
+    assert [(call['tool'], call['arguments']) for call in health['next']] == [('inspect', {'include': ['code_references']})]
 
 
 def test_health_names_the_first_flagged_memories_and_counts_the_rest(served):

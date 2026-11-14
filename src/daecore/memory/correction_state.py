@@ -79,7 +79,6 @@ def retirement_review(reader, first: ObservedMemory) -> RetirementReview:
     facts = {
         'id': record.id, 'memory_revision': first.memory_revision,
         'state': _retained_state(record), 'resolution': resolution.state,
-        'history': {'tool': 'inspect', 'id': record.id, 'include': ['events']},
     }
     if record.invalid_at is not None:
         facts['retired_at'] = format_time(record.invalid_at)

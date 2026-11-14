@@ -136,7 +136,7 @@ def _success(tool, packet_type, view_type=None, *, reference=None, features):
             if 'origin_workspace_ids' in fields:
                 origin = result_schema(MemoryInspectionView)['properties']
                 fields.update({key: deepcopy(origin[key]) for key in
-                               ('origin_workspaces', 'origin_workspaces_total', 'origin_details')})
+                               ('origin_workspaces', 'origin_workspaces_total')})
         _remove(schema, [(field, '[]', name) for name in ('details', 'workspace_id', 'origin_workspace_ids')])
     _require(schema, _READ_REQUIREMENTS.get(tool, {}))
     if tool == 'browse':

@@ -27,11 +27,14 @@ class BrowseReadPage(TypedDict):
     next: NotRequired[str]
 
 
-def _empty_next(filters: Filters, *, cursor: str | None, degraded: bool, unit: str = 'records') -> str:
-    if cursor:
-        return 'Continue browse with the returned cursor and the same query; this page does not exhaust the listing.'
-    if degraded:
-        return 'The notices say what this listing could not read, so an empty page is not proof of absence.'
+def _no_match(filters: Filters, *, cursor: str | None, degraded: bool, unit: str = 'records') -> str | None:
+    """How to change a listing that matched nothing, or None when the page is not the end of one.
+
+    A cursor continues the listing and a degraded page's notices say what it
+    could not read, so only a complete, empty listing gets this advice.
+    """
+    if cursor or degraded:
+        return None
     changes = []
     if filters.query is not None:
         # One identifier can contain several index words but remains one term;
@@ -77,9 +80,9 @@ def links_projection(page: LinkPage) -> dict:
     if page.name_metadata is not None:
         projected.update(page.name_metadata)
     if not projected['items']:
-        projected['next'] = _empty_next(page.request.where, cursor=projected['cursor'],
-                                        degraded=bool(page.degradations)
-                                        or bool((page.name_metadata or {}).get('files_unchecked')), unit='links')
+        projected['no_match'] = _no_match(page.request.where, cursor=projected['cursor'],
+                                          degraded=bool(page.degradations)
+                                          or bool((page.name_metadata or {}).get('files_unchecked')), unit='links')
     return projected
 
 
@@ -133,6 +136,7 @@ def browse_projection(prefix: ExactPrefix, *, calendar: Calendar | None = None) 
     if prefix.name_metadata is not None:
         page.update(prefix.name_metadata)
     if not items:
-        page['next'] = _empty_next(prefix.request.where, cursor=page['cursor'],
-                                  degraded=bool(prefix.degradations) or bool((prefix.name_metadata or {}).get('files_unchecked')))
+        page['no_match'] = _no_match(prefix.request.where, cursor=page['cursor'],
+                                     degraded=bool(prefix.degradations)
+                                     or bool((prefix.name_metadata or {}).get('files_unchecked')))
     return page

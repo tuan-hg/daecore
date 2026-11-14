@@ -357,11 +357,11 @@ def test_many_origin_workspaces_show_four_until_provenance_is_requested():
     hidden = inspection_view(packet, include=frozenset(), extras=InspectionExtras(origin_workspaces=origins))
     assert hidden['origin_workspaces'] == ['alpha', 'beta', 'gamma', 'delta']
     assert hidden['origin_workspaces_total'] == 5
-    assert hidden['origin_details'] == {'tool': 'inspect', 'id': packet['inspection']['record']['id'],
-                                        'include': ['provenance']}
+    # The item carries no call of its own; the reply's `next` offers the fuller read.
+    assert 'origin_details' not in hidden
     shown = inspection_view(packet, include=frozenset({'provenance'}), extras=InspectionExtras(origin_workspaces=origins))
     assert shown['origin_workspaces'] == list(origins)
-    assert not {'origin_workspaces_total', 'origin_details'} & shown.keys()
+    assert 'origin_workspaces_total' not in shown
 
 
 def test_a_readopted_memory_shows_its_adoption():

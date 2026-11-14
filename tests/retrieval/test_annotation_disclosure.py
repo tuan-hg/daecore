@@ -43,7 +43,7 @@ def test_all_short_notes_fit_in_latest_change_order_with_an_exact_total():
         {'note_id': 'note_0000000000000001', 'content': 'second', 'at': '2026-09-02T00:00:00Z'},
         {'note_id': 'note_0000000000000000', 'content': 'first', 'at': '2026-09-01T00:00:00Z'},
     ]}
-    assert 'metadata_omitted' not in packet and 'inspection_hint' not in packet
+    assert 'metadata_omitted' not in packet and 'next' not in packet
 
     packet = packaged(_bundle([_item(1, ['only one'])]))
     (block,) = _blocks(packet)

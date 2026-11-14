@@ -174,7 +174,6 @@ def detail_units(packet: dict, view: ReplyView, body: dict):
                 item = target(result)
                 item['origin_workspaces'] = origins
                 item.pop('origin_workspaces_total', None)
-                item.pop('origin_details', None)
             units.append(DetailUnit(2, identity, add_origins))
 
     # A page of links holds no full text to complete.
@@ -238,21 +237,36 @@ def _remove_more(result: dict, section: str) -> None:
             result.pop('more')
 
 
-def note_disclosure(body: dict, packet: dict) -> dict:
-    """Keep omissions truthful after each candidate without altering saved facts."""
-    if packet['tool'] != 'recall':
+# Reads whose shown items can each leave something for a fuller read.
+_ITEM_READS = frozenset({'recall', 'browse', 'recent_context', 'explore_link'})
+
+
+def final_disclosure(body: dict, packet: dict) -> dict:
+    """Keep omissions and suggested calls truthful after each candidate without altering saved facts."""
+    from daecore.server.next_calls import item_next, items_next
+
+    tool = packet['tool']
+    if not packet['ok']:
         return body
-    omitted = any(item.get('annotations', {}).get('total', 0) >
-                  len(item.get('annotations', {}).get('items', ())) for item in body.get('items', ()))
-    if omitted:
-        body['metadata_omitted'] = True
-    elif not packet.get('metadata_omitted'):
-        body.pop('metadata_omitted', None)
-    if not omitted and not body.get('metadata_omitted') and not any(
-        item.get('corrected') or item.get('shortened') or item.get('metadata_omitted')
-        for item in (*body.get('items', ()), *body.get('pending', ()))
-    ):
-        body.pop('inspection_hint', None)
+    if tool == 'recall':
+        omitted = any(item.get('annotations', {}).get('total', 0) >
+                      len(item.get('annotations', {}).get('items', ())) for item in body.get('items', ()))
+        if omitted:
+            body['metadata_omitted'] = True
+        elif not packet.get('metadata_omitted'):
+            body.pop('metadata_omitted', None)
+    if tool in _ITEM_READS:
+        items = [item for field in ('items', 'pending', 'full_text') for item in body.get(field) or ()
+                 if isinstance(item, dict)]
+        calls = items_next(items, first=packet.get('next') or (), left_out=bool(body.get('metadata_omitted')))
+    elif tool == 'inspect' and str(body.get('id', '')).startswith(('mem_', 'imp_')):
+        calls = item_next(body, shown=body.keys())
+    else:
+        return body
+    if calls:
+        body['next'] = calls
+    else:
+        body.pop('next', None)
     return body
 
 
@@ -290,7 +304,7 @@ def _item_workspace(item: dict, view: ReplyView) -> dict:
         shown['workspace'] = workspace_name(item['workspace_id'], names)
     origins = origin_workspace_names(item.get('origin_workspace_ids', ()), names,
                                      include_single=item.get('workspace_id') is None)
-    shown.update(origin_detail(origins, item['id']))
+    shown.update(origin_detail(origins))
     return shown
 
 
@@ -360,4 +374,4 @@ def _after_envelope(body: dict, key: str, value) -> dict:
 
 
 __all__ = ['EVIDENCE_LINE', 'SOURCE_EVIDENCE_LINE', 'ReplyView', 'capture_view', 'render',
-           'detail_units', 'note_disclosure', 'seed_note_previews', 'trim_note_preview']
+           'detail_units', 'final_disclosure', 'seed_note_previews', 'trim_note_preview']

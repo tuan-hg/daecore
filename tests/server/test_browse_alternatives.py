@@ -22,7 +22,9 @@ def test_empty_browse_suggests_only_applicable_filter_changes(served, filters, e
     tools, _base, _store = served
     reply = rendered(tools['browse'](query={'where': filters}, workspaces='all' if 'corp_' in filters.get('id_prefix', ['corp_']) else 'current'))
     assert reply['outcome'] == 'empty', reply
-    hint = reply['next']
+    # The advice is a notice: `next` holds only calls that can be made as written.
+    assert 'next' not in reply
+    (hint,) = [notice['message'] for notice in reply['notices'] if notice['code'] == 'no_match']
     assert all(word in hint for word in expected), hint
     assert not any(word in hint for word in absent), hint
 
@@ -41,7 +43,8 @@ def test_an_empty_page_with_a_cursor_continues_before_suggesting_changed_filters
     filters = {'id_prefix': ['mem_'], 'contains': 'as_of'}
     page = rendered(tools['browse'](query={'where': filters}))
     assert not page.get('items') and page['cursor']
-    assert 'cursor' in page['next'] and 'same query' in page['next'] and '"any"' not in page['next']
+    # A cursor continues the listing, so the empty page suggests no changed filters yet.
+    assert 'next' not in page and all(notice['code'] != 'no_match' for notice in page.get('notices', ()))
     while page.get('cursor') and not page.get('items'):
         page = rendered(tools['browse'](query={'where': filters}, cursor=page['cursor']))
     assert [item['id'] for item in page['items']] == [shown(target.id)]

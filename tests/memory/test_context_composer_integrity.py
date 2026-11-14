@@ -15,7 +15,7 @@ from tests._helpers.annotations import make_annotation
 from tests._helpers.evidence_ids import corr_ref, mem_ref, shown
 from tests._helpers.memory_revisions import ABSENT_REVISION
 from tests._helpers.read_facts import correction_facts, uncorrected_facts
-from tests._helpers.recall_packet import packaged, rendered_size, with_recording_dates
+from tests._helpers.recall_packet import fuller_reads, packaged, rendered_size, with_recording_dates
 from tests._helpers.records import make_record
 
 
@@ -42,7 +42,7 @@ def test_whole_evidence_carries_no_inspection_pointer_or_correction_label(metada
     bundle = _bundle(items)
     assert all('correction' not in item['presentation'] for item in bundle['items'])
     packet = json.dumps(packaged(bundle))
-    assert 'inspection_hint' not in packet and 'replace earlier memories' not in packet
+    assert '"next"' not in packet and 'replaced earlier memories' not in packet
     assert [item['excerpt'] for item in bundle['items']] == [item['text'] for item in items]
 
 
@@ -64,9 +64,9 @@ def test_correction_history_offers_optional_detail_without_claiming_an_error(mer
     assert event['reason'] == 'Requests have a shorter deadline.'
     assert event['correction_id'] == shown(corr_ref(reference))
     assert packet['items'][0]['rank'] == 1 and packet['items'][0]['corrected'] is True
-    assert packet['inspection_hint'].count('inspect(id)') == 1
-    assert packet['items'][0]['correction']['history'] == {
-        'tool': 'inspect', 'id': shown(reference), 'include': ['lineage', 'bodies']}
+    # One reply-level call serves every corrected result; the item carries no pointer of its own.
+    assert fuller_reads(packet) == [('lineage', 'bodies')]
+    assert 'history' not in packet['items'][0]['correction']
     assert bundle['items'][0]['excerpt'] == 'The corrected retry limit is three.'
 
 
@@ -156,4 +156,4 @@ def test_erased_predecessors_do_not_break_recall_or_reappear_as_references(state
     # real retained participants are read by the relationship reader.
     assert event['replaces'] == []
     assert packet['items'][0]['corrected'] is True
-    assert 'replace earlier memories' in packet['inspection_hint']
+    assert ('lineage', 'bodies') in fuller_reads(packet)

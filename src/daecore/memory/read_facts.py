@@ -50,7 +50,6 @@ class CorrectionSummary(TypedDict):
     relationships_shown: int
     relationships_total: int | None
     older_history: NotRequired[bool]
-    history: dict[str, Any]
     links_without_history: NotRequired[list[CorrectionRoute]]
 
 
@@ -240,7 +239,6 @@ class MemoryRead:
             'resolution': 'unavailable' if resolution.state == 'pending' else resolution.state,
             'events': group_relationships(selected), 'events_total': rows.corrections,
             'relationships_shown': len(selected), 'relationships_total': rows.total,
-            'history': {'tool': 'inspect', 'id': record.id, 'include': ['lineage', 'bodies']},
         }
         if missing := _unattributed(selected):
             summary['links_without_history'] = missing

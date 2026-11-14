@@ -38,17 +38,10 @@ class MissingNamePreview(TypedDict):
     workspaces_total: NotRequired[int]
 
 
-class NamesInspection(TypedDict):
-    tool: Literal['inspect']
-    id: str
-    include: list[Literal['code_references']]
-
-
 class NamesSupport(TypedDict):
     status: Literal['gone']
     items: list[MissingNamePreview]
     total: int
-    details: NamesInspection
 
 
 class MissingWorkspaceDetail(TypedDict):
@@ -389,8 +382,7 @@ def names_preview(missing, record_id: str) -> NamesSupport | None:
         if len(workspaces) < len(name.workspaces):
             item['workspaces_total'] = len(name.workspaces)
         items.append(item)
-    result = {'status': 'gone', 'items': items, 'total': len(missing),
-              'details': {'tool': 'inspect', 'id': record_id, 'include': ['code_references']}}
+    result = {'status': 'gone', 'items': items, 'total': len(missing)}
 
     def size():
         # Public rendering replaces UTC Z with the caller's local UTC offset.

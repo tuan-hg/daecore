@@ -1031,7 +1031,9 @@ def test_an_unresolved_workspace_is_a_lane_not_read_never_a_count_of_zero(tmp_pa
     assert listed['outcome'] == 'degraded'
     passages = _call(tools['browse'], query={'where': {'id_prefix': ['corp_']}}, ctx=_ctx('Codex'))
     assert passages['outcome'] == 'degraded' and not passages['items']
-    assert 'not proof of absence' in passages['next'], 'an unread lane is not an empty listing'
+    # An unread lane is not an empty listing: its notice says so, and no advice suggests other filters.
+    codes = [notice['code'] for notice in passages['notices']]
+    assert 'corpus_workspace_unresolved' in codes and 'no_match' not in codes and 'next' not in passages
 
 
 def test_a_fresh_home_is_a_memory_only_setup_with_nothing_unresolved(tmp_path):

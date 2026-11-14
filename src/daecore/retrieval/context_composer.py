@@ -42,7 +42,6 @@ RESPONSE_BUDGET_BYTES = 40_000
 WHOLE_RANKS = 10
 TAIL_EXCERPT_BYTES = 500
 PENDING_BUDGET_BYTES = 800
-INSPECTION_HINT = 'inspect(id) returns a shortened passage whole, with its metadata and any retained history.'
 # The newest unprojected writes the pending sidecar considers; it shows at most one.
 PENDING_SCAN = 32
 

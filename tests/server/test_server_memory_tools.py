@@ -213,7 +213,9 @@ class RecallSurfaceTests(unittest.TestCase):
         # An empty result still names it. The acronym is the query's distinctive
         # spelling, so it alone anchors the search.
         empty = json.loads(recalled({**fake_context, 'items': []}))
-        self.assertIn('browse(query={"where": {"contains": "PNG", "match": "all"}}, workspaces="all")', empty['next'])
+        (call,) = empty['next']
+        self.assertEqual((call['tool'], call['arguments']),
+                         ('browse', {'query': {'where': {'contains': 'PNG', 'match': 'all'}}, 'workspaces': 'all'}))
 
     def test_recall_zero_result_states_the_absence_it_actually_proves(self):
         from unittest.mock import patch
@@ -231,9 +233,10 @@ class RecallSurfaceTests(unittest.TestCase):
         self.assertEqual(json.loads(body)['outcome'], 'empty')
         self.assertNotIn('items', json.loads(body))
         # Empty relevance is not evidence that the underlying corpus is empty.
-        handoff = json.loads(body)['next']
-        self.assertIn('browse(query={"where": {"contains": "topic evidence", "match": "all"}}, workspaces="all")', handoff)
-        self.assertTrue(handoff.endswith('an empty result is not proof.'))
+        (handoff,) = json.loads(body)['next']
+        self.assertEqual((handoff['tool'], handoff['arguments']), (
+            'browse', {'query': {'where': {'contains': 'topic evidence', 'match': 'all'}}, 'workspaces': 'all'}))
+        self.assertTrue(handoff['reason'].endswith('an empty result is not proof.'))
         self.assertNotIn('corpus_size_in_zone', body)
         self.assertNotIn('metadata: ', body)
         self.assertNotIn('inspect(id)', body)

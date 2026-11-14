@@ -548,7 +548,7 @@ def test_a_failing_browse_suggestion_leaves_the_composed_evidence_whole(fused_re
     assert ({key: value for key, value in without.items() if key != 'duration_ms'}
             == {key: value for key, value in served.items() if key not in {'duration_ms', 'next'}})
     assert [record.getMessage() for record in caplog.records
-            if record.name == server_tools_recall.__name__] == ['recall next step could not be built']
+            if record.name == server_tools_recall.__name__] == ['recall next call could not be built']
 
 
 def test_a_confident_recall_at_its_limit_offers_the_exact_search(fused_recall, monkeypatch):
@@ -558,7 +558,8 @@ def test_a_confident_recall_at_its_limit_offers_the_exact_search(fused_recall, m
     _qualify_test_reranker(srv, reranker, monkeypatch)
     served = json.loads(_text(server_tools_recall.recall('passage memory')))
     assert len(served['items']) == MAX_SELECTED
-    assert served['next'].startswith('Recall shows only its best 20 results. '), 'more may match'
+    (search,) = [call for call in served['next'] if call['tool'] == 'browse']
+    assert search['reason'].startswith('Recall shows only its best 20 results. '), 'more may match'
 
 
 def test_mcp_marks_below_threshold_fill_separately(fused_recall, monkeypatch):

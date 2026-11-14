@@ -1,17 +1,18 @@
 """Recall's handoff to exact search when relevance falls short.
 
-A recall without a confident selection, or with nothing to return, ends with
-one ``next`` line naming the ``browse`` call that searches each record's own
-text for the query's terms: its identifiers and distinctive spellings, else
-its longest topic words. The line reports a limit of this one result. It keeps
+A recall without a confident selection, or with nothing to return, suggests
+first the ``browse`` call that searches each record's own text for the
+query's terms: its identifiers and distinctive spellings, else its longest
+topic words. Its reason reports a limit of this one result. The call keeps
 the request's workspaces and date bounds, reads no session state and never
 follows a confident result, nor results from a profile without a reranker,
 whose unconfirmed ranking is its normal state.
 """
 from __future__ import annotations
 
-import json
 import re
+
+from daecore.server.next_calls import NextCall
 
 # Function words name no topic; a search for them matches nearly everything.
 _STOP_WORDS = frozenset("""
@@ -91,8 +92,8 @@ def _contains(terms: list[str]) -> str | None:
 
 def recall_next(query: str, *, workspaces: str | list[str], id_prefix: tuple[str, ...] | None,
                 recorded_from: str | None = None, recorded_to: str | None = None,
-                state: str = 'empty') -> str | None:
-    """The ``next`` line for a recall that fell short, or None without a usable term.
+                state: str = 'empty') -> NextCall | None:
+    """The exact-search call for a recall that fell short, or None without a usable term.
 
     ``state`` says what the recall delivered: nothing, items below the
     relevance threshold, items whose relevance could not be confirmed, or a
@@ -110,12 +111,12 @@ def recall_next(query: str, *, workspaces: str | list[str], id_prefix: tuple[str
         where['recorded_from'] = recorded_from
     if recorded_to is not None:
         where['recorded_to'] = recorded_to
-    arguments = f'query={json.dumps({"where": where}, ensure_ascii=False)}'
+    arguments: dict = {'query': {'where': where}}
     if workspaces != 'current':
-        arguments += f', workspaces={json.dumps(workspaces, ensure_ascii=False)}'
-    return (f"{_LEADS[state]} browse({arguments}) lists records whose text contains all these words. "
-            "Browse cannot apply the question's meaning as a filter; "
-            'an empty result is not proof.')
+        arguments['workspaces'] = workspaces
+    return {'tool': 'browse', 'arguments': arguments,
+            'reason': (f'{_LEADS[state]} This lists records whose text contains all these words; it cannot '
+                       "apply the question's meaning, so an empty result is not proof.")}
 
 
 __all__ = ['recall_next']

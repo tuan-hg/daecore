@@ -18,6 +18,7 @@ from daecore.memory.records.annotations import NoteDisclosure
 from daecore.retrieval.presentation import (
     PresentedEvidence,
 )
+from daecore.server.next_calls import NextCall
 from daecore.time_utils import UTC_CALENDAR, Calendar
 
 CHRONOLOGY_EXCERPT_CHARS = 800
@@ -145,8 +146,7 @@ class RecallPacket(ToolPacket):
     notices: list[Notice]
     pending: NotRequired[list[PendingEvidence]]
     metadata_omitted: NotRequired[bool]
-    next: NotRequired[str]
-    inspection_hint: NotRequired[str]
+    next: NotRequired[list[NextCall]]
 
 
 # Optional context yields at this target. Required facts use the complete
@@ -218,7 +218,6 @@ class BrowsePacket(ToolPacket):
     order: str | None
     full_text: NotRequired[list[BrowseFullText]]
     totals: NotRequired[dict[str, Any]]
-    next: NotRequired[str]
     notices: NotRequired[list[Notice]]
     files_checked_at: NotRequired[str]
 
@@ -291,6 +290,7 @@ ExploreAttention = TypedDict('ExploreAttention', {
 
 
 class ExplorePacket(ToolPacket):
+    next: NotRequired[list[NextCall]]
     root: NotRequired[str]
     items: NotRequired[list[ExploreItem]]
     links: NotRequired[list[ExploreLink]]
@@ -483,11 +483,10 @@ class HealthCitations(CitationBacklog):
 
 class NamesReview(TypedDict):
     # A flagged memory to review: its id, the first of its disappeared code
-    # references, how many there are, and the inspect call that shows each one's history.
+    # references and how many there are; the reply's `next` shows each one's history.
     id: str
     references: list[str]
     total: int
-    details: dict[str, Any]
     annotations: NotRequired[NoteDisclosure]
 
 
@@ -499,6 +498,7 @@ class HealthNames(NamesHealth):
 
 
 class HealthPacket(ToolPacket):
+    next: NotRequired[list[NextCall]]
     readiness: Readiness
     content: ContentCounts
     memory_search: MemorySearchHealth
@@ -695,6 +695,7 @@ class ActivityItem(MemoryReadFacts):
 
 
 class ActivityPacket(ToolPacket):
+    next: NotRequired[list[NextCall]]
     items: list[ActivityItem]
     count: int
     cursor: NotRequired[str]

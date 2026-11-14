@@ -1858,7 +1858,9 @@ proves the claim wrong; check current code before correcting.
 `cites`, `points_to` and `mentions`, `file_links` the links in a passage's file.
 `workspace` and `origin_workspaces` name origins, not where an item
 applies. `relevance` or `below_relevance_threshold` marks a weak match;
-`next` names an exact `browse` search after a weak match or a full 20.
+`next` suggests calls, each with a `reason`: an exact `browse` search
+after a weak match or a full 20, `inspect` for results marked corrected
+or shortened.
 `pending` marks a memory saved moments ago and not yet searchable. An
 empty result does not prove absence.
 

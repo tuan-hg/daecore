@@ -43,6 +43,11 @@ def packaged(bundle, *, calendar=None):
     return json.loads(result.content[0].text)
 
 
+def fuller_reads(reply: dict) -> list[tuple[str, ...]]:
+    """The inspect sections each of the reply's `next` calls asks for, in order; () reads an item whole."""
+    return [tuple(call['arguments'].get('include', ())) for call in reply.get('next', ()) if call['tool'] == 'inspect']
+
+
 def rendered_size(reply: dict) -> int:
     """UTF-8 bytes of an already rendered reply, written as the serializer writes it."""
     return len(json.dumps(reply, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode('utf-8'))

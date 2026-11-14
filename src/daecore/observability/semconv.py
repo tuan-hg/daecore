@@ -657,7 +657,7 @@ LOG_SCHEMAS: dict[str, LogSchema] = {
             'recall_focus': STR,
             'focus_explicit': BOOL,
             # What the delivered packet surfaced: strict-role cue counts and
-            # the distinct inspection-hint reasons.
+            # why its next calls point at inspect.
             'strict_role_inventory': DICT,
             'inspection_hint_reasons': LIST,
         },

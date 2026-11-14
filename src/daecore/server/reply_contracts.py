@@ -19,6 +19,7 @@ from daecore.memory.name_state import FileNameMatch
 from daecore.memory.name_support import NamesDetails
 from daecore.memory.read_facts import MemoryDecisionFacts
 from daecore.memory.records.annotations import NoteDisclosure
+from daecore.server.next_calls import NextCall
 from daecore.server.packet_contracts import LinkRowItem
 
 ENVELOPE_FIELDS = ('tool', 'ok', 'outcome', 'duration_ms', 'code', 'error', 'retryable', 'notices')
@@ -165,15 +166,14 @@ BROWSE_DETAIL = DetailPolicy(get_args(BrowseSection))
 STATS_DETAIL = DetailPolicy(get_args(StatsSection))
 
 
-def origin_detail(names, reference: str, *, full: bool = False) -> dict:
+def origin_detail(names, *, full: bool = False) -> dict:
     """Keep attribution visible without letting one long list consume a page."""
     if not names:
         return {}
     names = list(names)
     if full or len(names) <= 4:
         return {'origin_workspaces': names}
-    return {'origin_workspaces': names[:4], 'origin_workspaces_total': len(names),
-            'origin_details': {'tool': 'inspect', 'id': reference, 'include': ['provenance']}}
+    return {'origin_workspaces': names[:4], 'origin_workspaces_total': len(names)}
 
 
 class IncludeError(ValueError):
@@ -317,6 +317,7 @@ class _EvidenceView(TypedDict):
 
 
 class MemoryInspectionView(_EvidenceView, MemoryDecisionFacts, total=False):
+    next: list[NextCall]
     code_references: NamesDetails
     memory_revision: str
     memory_revisions: dict[str, str]
@@ -334,7 +335,6 @@ class MemoryInspectionView(_EvidenceView, MemoryDecisionFacts, total=False):
     invalid_at: str
     origin_workspaces: list[str]
     origin_workspaces_total: int
-    origin_details: dict[str, Any]
     linked_memory_ids: list[str]
     citations: list[dict[str, Any]]
     notes: list[dict[str, Any]]
@@ -430,7 +430,7 @@ class BrowseView(TypedDict, total=False):
     full_text: list[BrowseFullTextView]
     totals: dict[str, Any]
     more: list[str]
-    next: str
+    next: list[NextCall]
     files_checked_at: str
 
 

@@ -333,7 +333,6 @@ def test_preview_bounds_bytes_without_losing_counts_dates_or_exact_details(obser
     assert validate_result(preview, NamesSupport, label='code_references') == preview
     assert preview['status'] == 'gone' and preview['total'] == 12
     assert 1 <= len(preview['items']) <= 5
-    assert preview['details'] == {'tool': 'inspect', 'id': observed.record.id, 'include': ['code_references']}
     for item in preview['items']:
         assert item['workspaces_total'] == 10
         assert all(workspace['missing_since'] == '2026-10-20T00:01:41Z' and workspace['missing_basis'] == 'scan'

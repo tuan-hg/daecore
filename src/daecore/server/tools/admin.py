@@ -107,7 +107,6 @@ def _names_backlog(resolved_index_path) -> dict | None:
     if flagged:
         report['review'] = [{'id': record_id, 'references': list(names[:NAMES_PREVIEW_LIMIT]),
                              'total': len(names),
-                             'details': {'tool': 'inspect', 'id': record_id, 'include': ['code_references']},
                              **({'annotations': notes} if notes is not None else {})}
                             for record_id, names, notes in flagged[:RECHECK_SHOWN]]
         if len(flagged) > RECHECK_SHOWN:
@@ -332,6 +331,10 @@ def _report() -> PendingToolResult:
         names = _names_backlog(profile.resolved_index_path)
         if names is not None:
             packet['code_references'] = names
+            if names.get('review'):
+                from daecore.server.next_calls import review_next
+
+                packet['next'] = [review_next()]
         packet['content']['corpus_chunks'] = _returnable_passages(profile.resolved_index_path)
     if profile is not None and profile.exists:
         from daecore.retrieval.capacity import assess_capacity

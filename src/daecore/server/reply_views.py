@@ -156,7 +156,7 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
     record = payload['record']
     view = {**_non_null(record, ('id', 'memory_revision', 'content', 'created_at')),
             'recorded_at': record['recorded_at'], 'time_basis': record['time_basis'],
-            **origin_detail(extras.origin_workspaces, record['id'], full='provenance' in include),
+            **origin_detail(extras.origin_workspaces, full='provenance' in include),
             'roles': inspection_roles(payload)}
     view.update({key: value for key, value in payload.get('read_facts', {}).items()
                  if key in MemoryDecisionFacts.__annotations__})
@@ -395,8 +395,6 @@ def browse_view(packet: dict, *, include: frozenset[str], classifier_installed: 
             facts.append({'id': item['id'], **fact})
         items.append(shown)
     view = {'items': items, 'count': packet['count']}
-    if packet.get('next'):
-        view['next'] = packet['next']
     if packet.get('cursor') is not None:
         view['cursor'] = packet['cursor']
     view.update(_exact_metadata(packet))

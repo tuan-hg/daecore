@@ -69,10 +69,11 @@ def _browse_reply(page: dict | None, *, duration_ms: float, code: str | None = N
         packet['full_text'] = [dict(entry) for entry in page['full_text']]
     if page.get('totals') is not None:
         packet['totals'] = dict(page['totals'])
-    if page.get('next'):
-        packet['next'] = page['next']
-    if page.get('degradations'):
-        packet['notices'] = tool_notices(page['degradations'])
+    notices = tool_notices(page.get('degradations') or ())
+    if page.get('no_match'):
+        notices.append({'code': 'no_match', 'message': page['no_match']})
+    if notices:
+        packet['notices'] = notices
     _name_metadata(packet, page)
     return packet
 

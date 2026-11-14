@@ -17,7 +17,7 @@ from daecore.retrieval.presentation import PresentedEvidence, focus_map
 from daecore.server.packets import RECALL_METADATA_TARGET_BYTES, recall_packet, serialized_size
 from daecore.server.rendering import EVIDENCE_LINE, SOURCE_EVIDENCE_LINE
 from tests._helpers.evidence_ids import corp_ref, mem_ref, shown
-from tests._helpers.recall_packet import packaged, rendered_size
+from tests._helpers.recall_packet import fuller_reads, packaged, rendered_size
 
 
 def atom(i, *roles):
@@ -147,7 +147,7 @@ def test_twenty_heavy_items_keep_evidence_and_one_reference_each_in_a_bounded_pa
                for item in packet['items'])
     assert [item['content'] for item in packet['items']] == [item['text'] for item in items]
     assert [item['excerpt'] for item in bundle['items']] == [item['text'] for item in items]
-    assert packaged(bundle)['inspection_hint'].count('inspect(id)') == 1
+    assert fuller_reads(packaged(bundle)) == [()]
     assert all(encoded.count(item['chunk_id']) == 1 for item in items)
     assert all('evidence_id' not in item and 'search_text_id' not in item for item in packet['items'])
     assert all(not {'facet_posteriors', 'provenance', 'classifier'} & item.keys() for item in packet['items'])
@@ -169,7 +169,7 @@ def test_important_warnings_survive_optional_metadata_reduction():
     assert packet['items'][0]['correction']['events'][0]['replaces'] == [shown(mem_ref('old'))]
     assert packet['items'][0]['correction']['events'][0]['reason'] == 'The limit changed.'
     assert packet['items'][0]['below_relevance_threshold']
-    assert packet['inspection_hint'].count('inspect(id)') == 1
+    assert fuller_reads(packet) == [('lineage', 'bodies')]
     assert 'usefulness_probability' not in packet['items'][0]
 
 
@@ -218,7 +218,7 @@ def test_source_path_is_an_exact_locator_or_omitted(path):
     else:
         assert 'source_path' not in item
         assert item['metadata_omitted']
-        assert 'inspect(id)' in packet['inspection_hint']
+        assert () in fuller_reads(packet)
     assert packet['evidence_policy'] == SOURCE_EVIDENCE_LINE
 
 
@@ -298,4 +298,5 @@ def test_origin_attribution_keeps_a_bounded_list_count_and_recovery_route():
     assert len(reply['items']) == 20
     for item in reply['items']:
         assert len(item['origin_workspaces']) == 4 and item['origin_workspaces_total'] == 64
-        assert item['origin_details'] == {'tool': 'inspect', 'id': item['id'], 'include': ['provenance']}
+    # One reply-level call reads every origin of whichever item it is given.
+    assert ('provenance',) in fuller_reads(reply)

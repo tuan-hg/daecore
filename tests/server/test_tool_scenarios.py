@@ -153,7 +153,7 @@ def test_a_settled_decision_is_saved_found_whole_and_needs_nothing_more(world):
         # suggests another call the evidence does not need.
         assert memory['content'] == DECISION and 'shortened' not in memory
         assert memory['links'] == {'cites': 'out'}
-        assert 'inspection_hint' not in found
+        assert 'next' not in found
         (passage,) = [item for item in found['items'] if item['id'].startswith('corp_')]
         assert passage['content'] == 'Rebuild the cache nightly.' and passage['source_path'] == PATH
         # A passage names the links its file writes, never a memory's facts.
