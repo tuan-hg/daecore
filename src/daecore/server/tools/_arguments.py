@@ -40,6 +40,7 @@ _UnknownOrName = Annotated[str | None, Field(json_schema_extra=KEEP_NULL)]
 InspectSection = Literal[tuple(section for section in get_args(reply_contracts.InspectSection)
                                if section not in CLASSIFIER_ONLY_SECTIONS)]
 IdPrefix = Literal[vocabulary.RECORDS]
+ActivityPrefix = Literal[vocabulary.ACTIVITY]
 AnnotationOperation = Literal['add', 'edit', 'withdraw', 'acknowledge']
 CorrectionOperation = Literal['replace', 'retire', 'merge']
 

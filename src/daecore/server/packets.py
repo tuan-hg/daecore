@@ -34,6 +34,9 @@ from ._packet_render import (
     shortened_references as shortened_references,
 )
 from ._read_packets import (
+    activity_fits as activity_fits,
+)
+from ._read_packets import (
     activity_packet as activity_packet,
 )
 from ._read_packets import (
@@ -68,6 +71,9 @@ from ._write_packets import (
 )
 from ._write_packets import (
     remember_packet as remember_packet,
+)
+from .packet_contracts import (
+    ACTIVITY_BUDGET_BYTES as ACTIVITY_BUDGET_BYTES,
 )
 from .packet_contracts import (
     BROWSE_BUDGET_BYTES as BROWSE_BUDGET_BYTES,
@@ -335,7 +341,7 @@ __all__ = [
     'ActivityPacket', 'AnnotationPacket', 'BrowseItem', 'BrowsePacket', 'CitationsPacket', 'CorrectionPacket',
     'ExploreItem', 'ExploreLink', 'ExplorePacket', 'HealthPacket', 'InspectionPacket', 'RecallPacket',
     'RememberPacket', 'StatsPacket',
-    'ToolPacket', 'activity_packet', 'annotation_packet', 'browse_packet', 'citations_packet',
+    'ToolPacket', 'activity_fits', 'activity_packet', 'annotation_packet', 'browse_packet', 'citations_packet',
     'correction_packet', 'envelope', 'exception_outcome', 'explore_packet', 'failure_text', 'inspection_result',
     'memory_neighbors', 'recall_error_packet',
     'recall_packet', 'remember_packet', 'reply_body', 'stats_packet', 'PendingToolResult',

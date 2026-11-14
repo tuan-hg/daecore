@@ -1079,12 +1079,13 @@ def test_recent_context_public_tool_uses_current_scope_and_never_runs_models(fus
     monkeypatch.setattr('daecore.server.response_write.prepare_return',
                         lambda *args, **kwargs: pytest.fail('activity must not issue relevance credit'))
     tool = recent_context
-    assert set(inspect.signature(tool).parameters) == {'cursor', 'ctx'}, (
-        'the activity feed takes a continuation and nothing that could widen its scope')
+    assert set(inspect.signature(tool).parameters) == {'id_prefix', 'workspaces', 'cursor', 'ctx'}, (
+        'the activity feed takes its kinds, its workspaces and a continuation, and nothing else')
     before = serving_context().memory_store().database.record_revision()
     first = shown_packet(tool.__wrapped__(ctx=None).serialize(time.perf_counter()))
     assert first['ok'] is True
-    assert len(first['items']) == 10
+    # The installed population is twelve changes, one page's worth.
+    assert len(first['items']) == 12 and 'cursor' not in first
     assert {item['workspace_id'] for item in first['items'] if item['id'].startswith('doc_')} == {'ws-test'}
     second = shown_packet(tool.__wrapped__(ctx=None).serialize(time.perf_counter()))
     assert {k: v for k, v in second.items() if k != 'duration_ms'} == {k: v for k, v in first.items() if k != 'duration_ms'}

@@ -118,3 +118,18 @@ def decode_cursor(cursor: str | None, *, kind: str, frozen_time: bool = False,
         raise
     except (ValueError, TypeError, KeyError) as exc:
         raise PageError('invalid_cursor', 'invalid continuation; restart without a cursor') from exc
+
+
+def longest_fitting_prefix(build, count: int, fits):
+    """The page of the longest prefix of ``count`` entries that ``fits``, and how many it holds.
+
+    ``build(n)`` makes the page holding the first ``n`` entries, its cursor
+    continuing after the last one, so an entry left off opens the next page.
+    One entry is the floor: what a single entry too large for its page means
+    is the caller's to decide.
+    """
+    page = build(count)
+    while count > 1 and not fits(page):
+        count -= 1
+        page = build(count)
+    return page, count

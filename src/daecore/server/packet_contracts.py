@@ -246,6 +246,8 @@ class StatsPacket(ToolPacket):
 # Bytes of the rendered browse reply, full text included; full text can be
 # multibyte, so characters would understate it.
 BROWSE_BUDGET_BYTES = 24_000
+# Bytes of the rendered recent_context reply, measured as browse's is.
+ACTIVITY_BUDGET_BYTES = 24_000
 
 
 # --------------------------------------------------------------------------- #

@@ -234,8 +234,10 @@ yet applied, both leave citations out rather than read memory it will erase.
 routine. A memory retired without replacement appears as `retired_outright`
 with its time and reason, without repeating the withdrawn claim. A new or
 edited note appears beside the opening of its memory, and a changed document as
-its `doc_` id, path and title. It is a change feed, not the topic history that
-browse provides.
+its `doc_` id, path and title. `id_prefix` narrows it to owned memory, imported
+memory or documents, and `workspaces` chooses whose documents count. A page
+holds up to twenty changes and ends sooner when the reply would pass 24,000
+bytes. It is a change feed, not the topic history that browse provides.
 
 ## Search and save
 

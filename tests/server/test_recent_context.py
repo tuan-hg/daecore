@@ -12,6 +12,7 @@ from daecore.server.reads import recent_context as activity
 from daecore.server.scoping import CorpusWorkspaceSelection
 from tests._helpers.chunks import make_chunk, project_chunks
 from tests._helpers.records import commit_test_records, make_record, source_id_fixture
+from tests.server.test_recall_support import served as served
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 BASE = datetime(2026, 9, 1, tzinfo=UTC)
@@ -23,11 +24,11 @@ def recent(native_text_searcher, tmp_path, monkeypatch):
     database = CanonicalDatabase(tmp_path / 'activity-memory', b'a' * 32)
     policy = {'consent': {}, 'workspaces': ['a']}
 
-    def snapshot(selection=None, cursor=None):
+    def snapshot(selection=None, cursor=None, **arguments):
         return activity.recent_context_snapshot(
             searcher=native_text_searcher, memory_database=database,
             selection=selection or CorpusWorkspaceSelection.pinned('a'),
-            policy_snapshot=lambda: dict(policy), cursor=cursor,
+            policy_snapshot=lambda: dict(policy), cursor=cursor, **arguments,
         )
 
     yield native_text_searcher, database, policy, snapshot
@@ -50,14 +51,14 @@ def _source(searcher, path, text, at, *, workspace='a'):
 
 def test_whole_second_source_times_are_normalized_before_indexed_pagination(recent):
     searcher, _, _, snapshot = recent
-    for index in range(11):
+    for index in range(activity.ACTIVITY_LIMIT + 1):
         _source(searcher, f'whole-{index}.md', f'Whole second source {index}', BASE)
     _source(searcher, 'fraction.md', 'A later fractional source', BASE + timedelta(microseconds=1))
     first = snapshot()
     second = snapshot(cursor=first['cursor'])
     assert first['items'][0]['source_path'] == 'fraction.md'
-    assert len(first['items']) == 10 and len(second['items']) == 2
-    assert len({item['reference'] for item in first['items'] + second['items']}) == 12
+    assert len(first['items']) == activity.ACTIVITY_LIMIT and len(second['items']) == 2
+    assert len({item['reference'] for item in first['items'] + second['items']}) == activity.ACTIVITY_LIMIT + 2
 
 
 def _record(text, at, **kwargs):
@@ -156,7 +157,8 @@ def test_a_noted_imported_section_represents_its_file_once_across_pages(recent):
     sections = [_record(f'imported section {index}', BASE + timedelta(minutes=index), origin='imported',
                         origin_subtype='codex', metadata={'_daecore_source_path': 'notes/MEMORY.md'})
                 for index in range(3)]
-    owned = [_record(f'an owned memory {index}', BASE + timedelta(hours=1, minutes=index)) for index in range(12)]
+    owned = [_record(f'an owned memory {index}', BASE + timedelta(hours=1, minutes=index))
+             for index in range(activity.ACTIVITY_LIMIT + 2)]
     commit_test_records(database, [*sections, *owned])
     policy['consent'] = {'imported:codex': {'enabled': True, 'source_id': source_id_fixture()}}
     sections[0].metadata['annotations'] = [make_annotation('Noted on the oldest section.', at='2026-09-01T00:30:00Z')]
@@ -167,7 +169,7 @@ def test_a_noted_imported_section_represents_its_file_once_across_pages(recent):
     seen = first['items'] + second['items']
     assert [(item['reference'], item['activity_kind'], item['note']['content']) for item in seen
             if item.get('source_path') == 'notes/MEMORY.md'] == [(sections[0].id, 'annotated', 'Noted on the oldest section.')]
-    assert len(seen) == 13 and len({item['reference'] for item in seen}) == 13
+    assert len(seen) == activity.ACTIVITY_LIMIT + 3 and len({item['reference'] for item in seen}) == activity.ACTIVITY_LIMIT + 3
     assert [item['activity_at'] for item in seen] == sorted((item['activity_at'] for item in seen), reverse=True)
 
 
@@ -190,20 +192,22 @@ def test_observed_source_changes_collapse_and_merge_with_global_memory(recent):
     assert result['degradations'] == []
 
 
-def test_ten_logical_entries_and_bounded_bodies_that_state_their_length(recent):
+def test_a_page_of_logical_entries_and_bounded_bodies_that_state_their_length(recent):
     from daecore.server.packets import activity_packet
 
     _, database, _, snapshot = recent
-    records = [_record(f'activity {i} ' + 'x' * 1000, BASE + timedelta(minutes=i)) for i in range(13)]
+    count = activity.ACTIVITY_LIMIT + 3
+    records = [_record(f'activity {i} ' + 'x' * 1000, BASE + timedelta(minutes=i)) for i in range(count)]
     commit_test_records(database, records)
     page = snapshot()
-    assert [item['reference'] for item in page['items']] == [record.id for record in reversed(records[-10:])]
+    assert [item['reference'] for item in page['items']] == [record.id for record in reversed(records[-activity.ACTIVITY_LIMIT:])]
     items = activity_packet(page, duration_ms=0)['items']
+    shown = range(count - 1, count - 1 - activity.ACTIVITY_LIMIT, -1)
     # The next unbroken word is longer than the allowance and no word ends near
     # the bound, so the opening keeps the part that fits rather than dropping it.
-    assert [item['content'] for item in items] == [(f'activity {i} ' + 'x' * 1000)[:800] for i in range(12, 2, -1)]
+    assert [item['content'] for item in items] == [(f'activity {i} ' + 'x' * 1000)[:800] for i in shown]
     assert all(item['shortened'] and item['original_chars'] == len(f'activity {i} ' + 'x' * 1000)
-               for i, item in zip(range(12, 2, -1), items, strict=True))
+               for i, item in zip(shown, items, strict=True))
     assert all(not {'text', 'excerpt', 'score', 'rank'} & item.keys() for item in items)
 
 
@@ -282,7 +286,8 @@ def test_held_or_unreadable_memory_cannot_hide_healthy_source_activity(recent):
 def test_unreadable_activity_is_bounded_and_advances_to_older_records(recent, monkeypatch, shared_time):
     _, database, _, snapshot = recent
     # Sharing one time, the omitted positions must still resume after the right record.
-    damaged = [_record(f'damaged activity {i}', BASE + timedelta(minutes=0 if shared_time else i)) for i in range(25)]
+    damaged = [_record(f'damaged activity {i}', BASE + timedelta(minutes=0 if shared_time else i))
+               for i in range(2 * activity.ACTIVITY_LIMIT + 5)]
     healthy = _record('older healthy activity', BASE - timedelta(days=1))
     commit_test_records(database, [healthy, *damaged])
     writer = database._connection()
@@ -327,7 +332,7 @@ def test_ineligible_imports_do_not_starve_the_bounded_read(recent, disconnected)
     policy['consent'] = {'imported:codex': {'enabled': True, 'source_id': source_id_fixture()}}
     assert imported_record_is_eligible(imported[0], policy['consent'])
     enabled = snapshot()
-    assert len(enabled['items']) == 10
+    assert len(enabled['items']) == activity.ACTIVITY_LIMIT
 
 
 def test_imported_file_is_one_activity_and_disabled_or_retired_records_disappear(recent):
@@ -355,7 +360,7 @@ def test_imported_file_is_one_activity_and_disabled_or_retired_records_disappear
 
 def test_activity_order_uses_indexes_and_hydrates_one_imported_file_once(recent, monkeypatch):
     searcher, database, policy, snapshot = recent
-    for i in range(25):
+    for i in range(activity.ACTIVITY_LIMIT + 5):
         _source(searcher, f'{i}.md', f'source {i}', BASE + timedelta(minutes=i))
     imports = [_record(f'imported section {i}', BASE, origin='imported', origin_subtype='codex',
                        metadata={'_daecore_source_path': 'notes/MEMORY.md'}) for i in range(70)]
@@ -399,7 +404,7 @@ def test_activity_order_uses_indexes_and_hydrates_one_imported_file_once(recent,
             try:
                 yield revision
                 query = next(sql for sql in corpus_statements if 'ORDER BY c.updated_at DESC' in sql)
-                assert 'LIMIT 11' in query, 'the corpus read is bounded to one lookahead'
+                assert f'LIMIT {activity.ACTIVITY_LIMIT + 1}' in query, 'the corpus read is bounded to one lookahead'
                 corpus_plan.extend(row[3] for row in conn.execute('EXPLAIN QUERY PLAN ' + query))
             finally:
                 conn.set_trace_callback(None)
@@ -407,7 +412,7 @@ def test_activity_order_uses_indexes_and_hydrates_one_imported_file_once(recent,
     monkeypatch.setattr(database, 'query_snapshot', traced_snapshot)
     monkeypatch.setattr(searcher, 'read_snapshot', traced_corpus)
     page = snapshot()
-    assert len(page['items']) == 10 and page['cursor']
+    assert len(page['items']) == activity.ACTIVITY_LIMIT and page['cursor']
     assert len(reads) == 1
     assert not page['degradations']
     assert any('idx_events_activity' in step for step in memory_plan), memory_plan
@@ -540,14 +545,14 @@ def test_closing_searcher_retires_cached_activity(recent):
 
 
 def test_a_continuation_reaches_older_changes_and_keeps_one_entry_per_file(recent):
-    """Ten changes is a page, not the whole history a caller may need.
+    """One page of changes is not the whole history a caller may need.
 
     The de-duplication that makes a document or an imported file one entry
     has to hold across pages too, otherwise a second page re-reports what
     the first already showed under a different record.
     """
     searcher, database, policy, snapshot = recent
-    for index in range(12):
+    for index in range(activity.ACTIVITY_LIMIT + 2):
         _source(searcher, f'doc-{index}.md', f'source body {index}', BASE + timedelta(minutes=index))
     commit_test_records(database, [
         _record(f'imported section {index}', BASE + timedelta(minutes=30 + index), origin='imported',
@@ -572,7 +577,7 @@ def test_a_continuation_reaches_older_changes_and_keeps_one_entry_per_file(recen
     assert len(references) == len(set(references)), 'no entry is reported twice'
     assert sum(1 for item in seen if item.get('origin') == 'imported'
                and item.get('source_path') == 'notes/MEMORY.md') == 1, 'one imported file, one entry'
-    assert len([item for item in seen if item['activity_kind'] == 'source_changed']) == 12
+    assert len([item for item in seen if item['activity_kind'] == 'source_changed']) == activity.ACTIVITY_LIMIT + 2
     assert [item['activity_at'] for item in seen] == sorted(
         (item['activity_at'] for item in seen), reverse=True), 'one newest-first history'
     assert guard >= 1, 'the population needed more than one page'
@@ -580,7 +585,7 @@ def test_a_continuation_reaches_older_changes_and_keeps_one_entry_per_file(recen
 
 def test_a_continuation_retires_when_the_activity_behind_it_changes(recent):
     searcher, database, policy, snapshot = recent
-    for index in range(12):
+    for index in range(activity.ACTIVITY_LIMIT + 2):
         _source(searcher, f'doc-{index}.md', f'source body {index}', BASE + timedelta(minutes=index))
     first = snapshot()
     assert first['cursor']
@@ -625,3 +630,187 @@ def test_a_representative_dropped_after_hydration_never_leaves_the_feed_silent(r
     result = snapshot()
     assert [item['source_path'] for item in result['items']] == ['healthy.md']
     assert result['degradations'] == ['memory_activity_stale']
+
+
+def _mixed_population(searcher, database, policy):
+    """One document, one owned memory and one imported memory, each its own kind of change."""
+    _source(searcher, 'docs/plan.md', 'The plan changed.', BASE)
+    owned = _record('An owned decision.', BASE + timedelta(minutes=1))
+    imported = _record('An imported note.', BASE + timedelta(minutes=2), origin='imported', origin_subtype='codex',
+                       metadata={'_daecore_source_path': 'notes/MEMORY.md'})
+    commit_test_records(database, [owned, imported])
+    policy['consent'] = {'imported:codex': {'enabled': True, 'source_id': source_id_fixture()}}
+    return owned, imported
+
+
+@pytest.mark.parametrize('kinds, expected', [
+    (('mem_',), ['owned']), (('imp_',), ['imported']), (('doc_',), ['document']),
+    (('mem_', 'doc_'), ['owned', 'document']), (('mem_', 'imp_', 'doc_'), ['imported', 'owned', 'document']),
+])
+def test_each_kind_of_change_is_listed_only_when_asked_for(recent, kinds, expected):
+    from daecore.documents.identity import document_id
+
+    searcher, database, policy, snapshot = recent
+    owned, imported = _mixed_population(searcher, database, policy)
+    names = {owned.id: 'owned', imported.id: 'imported', document_id('a', 'docs/plan.md'): 'document'}
+
+    page = snapshot(kinds=kinds)
+
+    assert [names[item['reference']] for item in page['items']] == expected
+
+
+def test_documents_left_out_say_nothing_about_why_documents_could_not_be_read(recent):
+    _searcher, database, policy, snapshot = recent
+    commit_test_records(database, [_record('An owned decision.', BASE)])
+    unresolved = CorpusWorkspaceSelection.unresolved('no_workspace_matches', 'elsewhere')
+
+    assert snapshot(selection=unresolved)['degradations'] == ['corpus_workspace_unresolved']
+    assert snapshot(selection=unresolved, kinds=('mem_', 'imp_'))['degradations'] == []
+
+
+def test_a_cursor_continues_only_the_listing_it_came_from(recent):
+    searcher, database, policy, snapshot = recent
+    for index in range(activity.ACTIVITY_LIMIT + 2):
+        _source(searcher, f'doc-{index}.md', f'source body {index}', BASE + timedelta(minutes=index))
+    first = snapshot()
+
+    with pytest.raises(activity.PageError) as other_kinds:
+        snapshot(cursor=first['cursor'], kinds=('doc_',))
+    assert other_kinds.value.code == 'invalid_cursor' and 'id_prefix' in str(other_kinds.value)
+    assert len(snapshot(cursor=first['cursor'])['items']) == 2
+
+
+def test_a_page_ends_where_the_reply_bound_does_and_the_next_page_continues_there(recent):
+    from daecore.server.packets import (
+        ACTIVITY_BUDGET_BYTES,
+        activity_fits,
+        activity_packet,
+        reply_body,
+    )
+    from daecore.time_utils import UTC_CALENDAR
+    from tests._helpers.annotations import make_annotation
+
+    _, database, _, snapshot = recent
+    records = [_record(f'memory {index} ' + 'y' * 900, BASE + timedelta(minutes=index))
+               for index in range(activity.ACTIVITY_LIMIT)]
+    for index, record in enumerate(records):
+        record.metadata['annotations'] = [make_annotation(f'note {index} ' + 'z' * 480, at=f'2026-09-02T00:{index:02d}:00Z')]
+    commit_test_records(database, records)
+
+    def fits(page):
+        return activity_fits(page, calendar=UTC_CALENDAR, view=None)
+
+    seen, cursor, sizes = [], None, []
+    while True:
+        page = snapshot(cursor=cursor, fits=fits)
+        packet = activity_packet(page, duration_ms=0)
+        sizes.append(len(reply_body(packet, None, automatic=False).encode('utf-8')))
+        seen.extend(item['reference'] for item in page['items'])
+        cursor = page['cursor']
+        if cursor is None:
+            break
+
+    # Twenty such entries are larger than one reply, so the page ends early and loses nothing.
+    assert len(sizes) > 1 and max(sizes) <= ACTIVITY_BUDGET_BYTES
+    assert seen == [record.id for record in reversed(records)]
+
+
+@pytest.mark.parametrize('arguments, field', [
+    ({'id_prefix': ['corp_']}, 'id_prefix'), ({'id_prefix': ['mem_', 'mem_']}, 'id_prefix'),
+    ({'id_prefix': []}, 'id_prefix'), ({'workspaces': ['no-such-workspace']}, 'workspaces[0]'),
+])
+def test_the_tool_refuses_kinds_and_workspaces_it_cannot_list(served, arguments, field):
+    from tests._helpers.replies import rendered
+
+    tools, _base, _store = served
+    refusal = rendered(tools['recent_context'](**arguments))
+
+    assert (refusal['outcome'], refusal['error']['code'], refusal['error']['field']) == (
+        'refused', 'invalid_request', field)
+
+
+def test_the_tool_lists_only_the_kinds_asked_for_in_a_reply_its_schema_accepts(served):
+    from typing import get_type_hints
+
+    from jsonschema import Draft202012Validator
+
+    from daecore.agent_use.features import AgentFeatures
+    from daecore.server.result_catalog import public_result_schema
+    from tests._helpers.replies import rendered
+
+    tools, _base, store = served
+    store.remember('An owned decision listed by kind.')
+    tool = tools['recent_context']
+    schema = public_result_schema('recent_context', get_type_hints(tool)['return'],
+                                  AgentFeatures(classifier_installed=False))
+
+    memory_only = rendered(tool(id_prefix=['mem_']))
+    documents_only = rendered(tool(id_prefix=['doc_']))
+
+    Draft202012Validator(schema).validate(memory_only)
+    Draft202012Validator(schema).validate(documents_only)
+    assert memory_only['items'] and all(item['id'].startswith('mem_') for item in memory_only['items'])
+    assert all(item['id'].startswith('doc_') for item in documents_only['items'])
+
+
+def test_a_listing_of_documents_alone_reads_no_memory(recent, monkeypatch):
+    searcher, database, policy, snapshot = recent
+    _mixed_population(searcher, database, policy)
+
+    def unexpected(**_arguments):
+        raise AssertionError('documents alone need no memory read')
+
+    monkeypatch.setattr(database, 'query_snapshot', unexpected)
+    assert [item['source_path'] for item in snapshot(kinds=('doc_',))['items']] == ['docs/plan.md']
+
+
+def _indexed_guide(base):
+    """Give the served guide document a passage, so it has a change to list."""
+    from contextlib import closing
+
+    from daecore.storage.index import chunk_projection, connections
+    from tests.server.test_recall_support import WS
+
+    with closing(connections.open_db(base)) as writer:
+        (chunk,) = project_chunks([make_chunk('Run the installer twice.', source_path='docs/guide.md',
+                                              workspace_id=WS)])
+        chunk_projection.insert_chunk(writer, chunk=chunk, embedding=[1.0, 0.0, 0.0], now_epoch=1)
+        writer.commit()
+
+
+def test_the_tool_lists_the_documents_of_the_workspaces_asked_for(served):
+    from tests._helpers.evidence_ids import shown
+    from tests._helpers.replies import rendered
+    from tests.server.test_recall_support import GUIDE_ID
+
+    tools, base, _store = served
+    _indexed_guide(base)
+    tool = tools['recent_context']
+
+    every = rendered(tool(id_prefix=['doc_'], workspaces='all'))
+    own = rendered(tool(id_prefix=['doc_']))
+
+    # A request without a workspace of its own lists documents only from the workspaces it names.
+    assert [item['id'] for item in every['items']] == [shown(GUIDE_ID)]
+    assert own['items'] == [] and [notice['code'] for notice in own['notices']] == ['corpus_workspace_unresolved']
+
+
+def test_a_workspace_disabled_during_the_read_asks_for_a_retry(served, monkeypatch):
+    from daecore.server import scoping
+    from daecore.server.refusals import InvalidField
+    from tests._helpers.replies import rendered
+
+    tools, _base, _store = served
+    resolve = scoping.resolve_workspace_selection
+    calls = []
+
+    def disabled_after_the_first_look(workspaces='current', *, cwd=None):
+        calls.append(workspaces)
+        if len(calls) > 1:
+            raise InvalidField('workspaces[0]', 'workspaces[0] names a disabled workspace')
+        return resolve(workspaces, cwd=cwd)
+
+    monkeypatch.setattr(scoping, 'resolve_workspace_selection', disabled_after_the_first_look)
+    reply = rendered(tools['recent_context'](workspaces='all'))
+
+    assert (reply['error']['code'], reply['error']['retryable']) == ('activity_changed', True), reply

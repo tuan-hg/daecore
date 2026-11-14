@@ -570,7 +570,8 @@ def test_every_workspace_scope_needs_a_task_reason_to_broaden():
     server, _ = configured_server(_BASIC_TOML)
     scoped = [tool for tool in asyncio.run(server.mcp.list_tools())
               if 'workspaces' in tool.input_schema['properties']]
-    assert {tool.name for tool in scoped} == {'recall', 'browse', 'fetch_stats', 'inspect', 'explore_link'}
+    assert {tool.name for tool in scoped} == {'recall', 'browse', 'fetch_stats', 'inspect', 'explore_link',
+                                              'recent_context'}
     for tool in scoped:
         # The exact reads keep their schema for the query and say this in their description.
         said = tool.description if tool.name in ('browse', 'fetch_stats') else (

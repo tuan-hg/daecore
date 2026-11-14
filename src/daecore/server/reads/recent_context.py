@@ -24,10 +24,14 @@ from daecore.server.reads.pagination import (
     decode_cursor,
     digest,
     encode_cursor,
+    longest_fitting_prefix,
 )
 from daecore.time_utils import sortable_time
 
-ACTIVITY_LIMIT = 10
+# A page holds at most this many entries; the reply's byte bound can end it sooner.
+ACTIVITY_LIMIT = 20
+# The memory each memory kind lists.
+_ORIGINS = {'mem_': 'authored', 'imp_': 'imported'}
 # A changed document is named by its id, path and title, never by an excerpt
 # of one of its passages: git shows the exact change.
 TITLE_CHARS = 80
@@ -95,15 +99,18 @@ def _corpus_activity(conn, workspace_ids, after):
     return entries
 
 
-def _memory_activity(reader, consent, after, *, memory_read):
+def _memory_activity(reader, consent, after, *, memory_read, origins):
+    """Memory activity of the ``origins`` asked for (``authored``, ``imported`` or both)."""
     conn = reader._connection()
     # Retirements read past the current rule; every other activity keeps it.
     admitted, parameters = canonical_selection_sql(consent)
     eligibility, _ = canonical_selection_sql(consent, current=True)
     sibling, sibling_parameters = canonical_selection_sql(consent, current=True, alias='r2')
+    kind = f"r.origin IN ({','.join('?' for _ in origins)})"
     # A revoked import population must not scan its event history just to
     # discover that nothing can be shown. This probe uses compact metadata.
-    if conn.execute(f'SELECT 1 FROM record_queries r WHERE {admitted} LIMIT 1', parameters).fetchone() is None:
+    if conn.execute(f'SELECT 1 FROM record_queries r WHERE {admitted} AND {kind} LIMIT 1',
+                    (*parameters, *origins)).fetchone() is None:
         return [], False, False
     cursor = None
     items, unreadable, stale = [], False, False
@@ -154,7 +161,7 @@ def _memory_activity(reader, consent, after, *, memory_read):
             "AND r.origin='imported' THEN 'imported' ELSE e.activity_kind END AS activity_kind "
             "FROM event_activity e INDEXED BY idx_events_activity "
             "CROSS JOIN record_queries r ON r.id=e.activity_record_id "
-            f"WHERE ({eligibility}) AND {valid_event('e')} "
+            f"WHERE ({eligibility}) AND {kind} AND {valid_event('e')} "
             f"{resume}"
             "AND NOT EXISTS (SELECT 1 FROM event_activity newer "
             "WHERE newer.activity_record_id=e.activity_record_id "
@@ -163,7 +170,7 @@ def _memory_activity(reader, consent, after, *, memory_read):
             "AND (r.noted_at IS NULL OR r.noted_at<=e.activity_at) "
             f"AND {newer_sibling('e.activity_at', 'e.activity_record_id')} "
             "ORDER BY e.activity_at DESC, e.activity_record_id DESC, e.rowid DESC LIMIT ?",
-            (*parameters, *resume_parameters, *sibling_parameters, ACTIVITY_LIMIT + 1),
+            (*parameters, *origins, *resume_parameters, *sibling_parameters, ACTIVITY_LIMIT + 1),
         )
         rows = list(cursor)
         cursor.close()
@@ -174,18 +181,19 @@ def _memory_activity(reader, consent, after, *, memory_read):
         rows.extend(conn.execute(
             "SELECT r.id, r.source_path, r.source_consent_key, r.origin, r.noted_at AS activity_at, "
             "NULL AS event_rowid, 'annotated' AS activity_kind FROM record_queries r INDEXED BY idx_records_noted "
-            f"WHERE r.noted_at IS NOT NULL AND ({eligibility}) {resume}"
+            f"WHERE r.noted_at IS NOT NULL AND ({eligibility}) AND {kind} {resume}"
             "AND NOT EXISTS (SELECT 1 FROM event_activity newer WHERE newer.activity_record_id=r.id "
             f"AND newer.activity_at>=r.noted_at AND {valid_event('newer')}) "
             f"AND {newer_sibling('r.noted_at', 'r.id')} "
             "ORDER BY r.noted_at DESC, r.id DESC LIMIT ?",
-            (*parameters, *resume_parameters, *sibling_parameters, ACTIVITY_LIMIT + 1),
+            (*parameters, *origins, *resume_parameters, *sibling_parameters, ACTIVITY_LIMIT + 1),
         ).fetchall())
         # Pure retirements have no activity winner. Read those existing rows
         # separately, binding each to the correction still retiring its root.
-        # Merge before hydration so the page still reads at most eleven bodies.
+        # Merge before hydration so the page still reads at most one page and one more body.
+        # Only owned memory is retired.
         resume = 'AND (e.activity_at,e.source_record_id)<(?,?) ' if after is not None else ''
-        rows.extend(conn.execute(
+        rows.extend(() if 'authored' not in origins else conn.execute(
             "SELECT r.id, r.source_path, r.source_consent_key, r.origin, e.activity_at, e.rowid AS event_rowid, "
             "'retired' AS activity_kind FROM event_activity e INDEXED BY idx_events_activity_record "
             "CROSS JOIN record_queries r ON r.id=e.source_record_id "
@@ -267,8 +275,13 @@ def _memory_activity(reader, consent, after, *, memory_read):
 
 
 def recent_context_snapshot(*, searcher, memory_database, selection, policy_snapshot, cursor=None,
-                            open_names_index=None):
+                            open_names_index=None, kinds=('mem_', 'imp_', 'doc_'), fits=None):
     """Return a bounded current view and refuse a mixed read after mutation.
+
+    ``kinds`` names what is listed: owned (``mem_``) and imported (``imp_``)
+    memory, and documents (``doc_``). ``fits(page)`` says whether a page fits
+    the reply; a page holds the longest prefix of up to ACTIVITY_LIMIT
+    entries that does, and its cursor continues after the last one.
 
     Source observation stamps survive unchanged rebuilds. Memory ordering uses
     canonical content events and note write times; delivery, classification
@@ -282,29 +295,31 @@ def recent_context_snapshot(*, searcher, memory_database, selection, policy_snap
     """
     from daecore.storage.index import metadata
 
-    request = digest(list(selection.workspace_ids))
+    request = digest([list(selection.workspace_ids), list(kinds)])
+    origins = tuple(origin for prefix, origin in _ORIGINS.items() if prefix in kinds)
     page = decode_cursor(cursor, kind="recent_context")
     if page and page['request'] != request:
-        raise PageError('invalid_cursor', 'the continuation belongs to a different workspace; restart without it')
+        raise PageError('invalid_cursor', 'the cursor belongs to other arguments; send it with the same id_prefix and workspaces, or restart without it')
     after = tuple(page['after']) if page else None
     policy = policy_snapshot()
     present = memory_database is not None and file_probe.path_exists(memory_database.store_path)
     degradations = []
-    if selection.state == 'unresolved':
+    # What keeps documents out of the feed is worth saying only when documents were asked for.
+    if 'doc_' in kinds and selection.state == 'unresolved':
         degradations.append('corpus_workspace_unresolved')
-    elif selection.workspace_ids and searcher is None:
+    elif 'doc_' in kinds and selection.workspace_ids and searcher is None:
         degradations.append('corpus_index_unavailable')
     try:
         with ExitStack() as stack:
             index_state, memory_state, reader = None, None, None
             corpus, memory = [], []
-            if searcher is not None and selection.workspace_ids:
+            if searcher is not None and selection.workspace_ids and 'doc_' in kinds:
                 index_revision = stack.enter_context(searcher.read_snapshot(
                     workspace_ids=selection.workspace_ids, include_memory=False, include_vectors=False,
                 ))
                 index_state = [searcher.resolved_db_path,
                                metadata.get_meta(searcher.conn, 'rebuild_nonce'), index_revision]
-            if present:
+            if present and origins:
                 reader = stack.enter_context(memory_database.query_snapshot(include_activity=True))
                 memory_state = reader.activity_revision()
             # The corpus page is the costly read (a per-workspace scan of the
@@ -335,7 +350,8 @@ def recent_context_snapshot(*, searcher, memory_database, selection, policy_snap
                     searcher.conn if index_state is not None else None, selection.workspace_ids, policy),
                     names=current_name_support(reader, names_index),
                     admit=lambda record: record_is_consented(record, policy['consent']))
-                memory, unreadable, stale = _memory_activity(reader, policy['consent'], after, memory_read=memory_read)
+                memory, unreadable, stale = _memory_activity(reader, policy['consent'], after, memory_read=memory_read,
+                                                             origins=origins)
                 if unreadable:
                     degradations.append('memory_record_unreadable')
                 if stale:
@@ -349,8 +365,13 @@ def recent_context_snapshot(*, searcher, memory_database, selection, policy_snap
     except (MemoryQueryChanged, RetrievalStateChanged) as exc:
         raise ActivityChanged('activity changed; retry the request') from exc
     ordered = sorted([dict(item) for item in corpus] + memory, key=lambda item: tuple(item['position']), reverse=True)
-    positions = ordered[:ACTIVITY_LIMIT]
-    continuation = (encode_cursor(request, state, tuple(positions[-1]['position']), kind="recent_context")
-                    if len(ordered) > ACTIVITY_LIMIT else None)
-    items = [item for item in positions if not item.get('_omitted')]
-    return {'items': items, 'cursor': continuation, 'degradations': degradations}
+
+    def page(count):
+        positions = ordered[:count]
+        continuation = (encode_cursor(request, state, tuple(positions[-1]['position']), kind="recent_context")
+                        if len(ordered) > count else None)
+        return {'items': [item for item in positions if not item.get('_omitted')], 'cursor': continuation,
+                'degradations': degradations}
+
+    shown, _count = longest_fitting_prefix(page, min(len(ordered), ACTIVITY_LIMIT), fits or (lambda _page: True))
+    return shown

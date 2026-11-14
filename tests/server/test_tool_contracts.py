@@ -86,7 +86,7 @@ def test_every_workspaces_argument_offers_the_same_choices():
     """One shared definition serves each tool's `workspaces`, so a choice means the same everywhere."""
     holders = {tool.name: tool.input_schema['properties']['workspaces']
                for tool in _served_tools() if 'workspaces' in tool.input_schema['properties']}
-    assert set(holders) == {'browse', 'explore_link', 'fetch_stats', 'inspect', 'recall'}
+    assert set(holders) == {'browse', 'explore_link', 'fetch_stats', 'inspect', 'recall', 'recent_context'}
     choices = {json.dumps(spec['anyOf'], sort_keys=True) for spec in holders.values()}
     assert len(choices) == 1 and {'type': 'null'} not in holders['recall']['anyOf']
 

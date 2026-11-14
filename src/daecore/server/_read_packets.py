@@ -3,7 +3,7 @@ from collections.abc import Callable
 
 from daecore.documents.excerpts import bounded_prefix
 from daecore.server.notices import tool_notice, tool_notices
-from daecore.server.reads.pagination import group_cursor
+from daecore.server.reads.pagination import group_cursor, longest_fitting_prefix
 from daecore.server.rendering import ReplyView
 from daecore.time_utils import UTC_CALENDAR, Calendar, parse_time
 
@@ -35,9 +35,13 @@ def _metadata_packet_fits(packet: dict, budget: int, view: ReplyView | None) -> 
     return serialized_size({**packet, 'duration_ms': 0}, view, automatic=False) + 32 <= budget
 
 
-def _browse_excess(packet: dict, view: ReplyView | None) -> int:
+def _excess(packet: dict, view: ReplyView | None, budget: int) -> int:
     # Reserve timing digits for the final serializer; all other fields are exact.
-    return len(reply_body({**packet, 'duration_ms': 0}, view, automatic=False).encode('utf-8')) + 32 - limits.BROWSE_BUDGET_BYTES
+    return len(reply_body({**packet, 'duration_ms': 0}, view, automatic=False).encode('utf-8')) + 32 - budget
+
+
+def _browse_excess(packet: dict, view: ReplyView | None) -> int:
+    return _excess(packet, view, limits.BROWSE_BUDGET_BYTES)
 
 
 def _name_metadata(packet, source):
@@ -105,11 +109,8 @@ def fitted_browse_packet(project: Callable[[int], dict], matches: int, *, durati
     next page. Only a full text too large for a page of its own is shortened,
     with its original length; the reply bound never drops an identity.
     """
-    count = matches
-    packet = _browse_reply(project(count), duration_ms=duration_ms)
-    while count > 1 and _browse_excess(packet, view) > 0:
-        count -= 1
-        packet = _browse_reply(project(count), duration_ms=duration_ms)
+    packet, count = longest_fitting_prefix(lambda shown: _browse_reply(project(shown), duration_ms=duration_ms),
+                                           matches, lambda candidate: _browse_excess(candidate, view) <= 0)
     if count == 1 and view is not None and 'full_text' in view.include:
         _shorten_full_text(packet, view)
     return _within_browse_bound(packet, view)
@@ -258,6 +259,11 @@ def _activity_item(row: dict, calendar: Calendar) -> dict:
     if item['content'] != text:
         item.update(shortened=True, original_chars=len(text))
     return item
+
+
+def activity_fits(page: dict, *, calendar: Calendar, view: ReplyView | None) -> bool:
+    """Whether the recent_context reply holding ``page`` fits its byte bound."""
+    return _excess(activity_packet(page, duration_ms=0, calendar=calendar), view, limits.ACTIVITY_BUDGET_BYTES) <= 0
 
 
 def activity_packet(page: dict | None, *, duration_ms: float, code: str | None = None, error: str | None = None,

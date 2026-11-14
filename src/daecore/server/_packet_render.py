@@ -160,7 +160,8 @@ class _DetailBudget:
         from daecore.retrieval.context_composer import RESPONSE_BUDGET_BYTES
 
         self.budget = {'recall': RESPONSE_BUDGET_BYTES, 'browse': limits.BROWSE_BUDGET_BYTES,
-                  'explore_link': limits.EXPLORE_PACKET_BUDGET_BYTES}.get(packet['tool'], 24_000)
+                       'recent_context': limits.ACTIVITY_BUDGET_BYTES,
+                       'explore_link': limits.EXPLORE_PACKET_BUDGET_BYTES}.get(packet['tool'], 24_000)
 
     def fits(self, candidate):
         from daecore.server.rendering import final_disclosure

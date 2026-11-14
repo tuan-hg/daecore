@@ -13,7 +13,7 @@ from daecore.classifier.agent_contract import FocusArgument
 from daecore.classifier.labels import DEFAULT_FOCUS, FOCUS_VALUES
 
 # mcp is bound before tools is imported
-from daecore.read_vocabulary import RECORDS
+from daecore.read_vocabulary import ACTIVITY, RECORDS
 from daecore.request_deadline import ReadBudgetExceeded
 from daecore.server.attribution import extract_agent_attribution
 from daecore.server.attribution import request_cwd as extract_request_cwd
@@ -22,6 +22,7 @@ from daecore.server.packets import (
     ActivityPacket,
     PendingToolResult,
     RecallPacket,
+    activity_fits,
     activity_packet,
     recall_error_packet,
     recall_packet,
@@ -29,9 +30,8 @@ from daecore.server.packets import (
 from daecore.server.reads import recall_log
 from daecore.server.reads.clamps import validate_query
 from daecore.server.rendering import reply_view
-from daecore.server.scoping import resolve_request_workspace
 from daecore.server.tool_runtime import mcp_tool_guard
-from daecore.server.tools._arguments import IdPrefix, Workspaces
+from daecore.server.tools._arguments import ActivityPrefix, IdPrefix, Workspaces
 
 # Codes a caller can act on by retrying (after restarting without a cursor,
 # or once the busy reader frees up); validation and refusals are final.
@@ -394,14 +394,20 @@ def recall(
 
 @mcp_tool_guard('recent_context', breach_check=True)
 def recent_context(
+    id_prefix: Annotated[Sequence[ActivityPrefix], Field(description=(
+        'Distinct kinds of change to list, by the id prefix entries carry (default all three): `mem_` owned '
+        'memory, `imp_` imported memory, `doc_` project documents.'
+    ))] = ACTIVITY,
+    workspaces: Workspaces = 'current',
     cursor: Annotated[str | None, Field(description=(
-        'The `cursor` an earlier page returned, for the next 10 older changes. Omit to start from the newest.'
+        'The `cursor` an earlier page returned, sent with the same arguments, for the next older changes. '
+        'Omit to start from the newest.'
     ))] = None,
     ctx: Context | None = None,
 ) -> ActivityPacket:
     """List the latest changes to project documents and saved memory, newest
-    first, ten per page: what another session or the user changed since you
-    last worked here, each with an id to read or act on.
+    first, up to twenty per page: what another session or the user changed
+    since you last worked here, each with an id to read or act on.
 
     Use when resuming or taking over work, for "what changed since we last
     worked on this?". It is a task-driven call, not a session-start routine or
@@ -412,8 +418,10 @@ def recent_context(
     needs in full. Continue with `cursor` only while the dates shown do not
     reach back far enough; a short or empty page can still carry one.
 
-    Reading the reply: a page covers documents of the request's own workspace,
-    named in `workspace`, and owned or imported memory from every workspace.
+    Reading the reply: a page covers the documents of the workspaces
+    `workspaces` selects (the request's own by default, named in `workspace`)
+    and owned or imported memory from every workspace, newest first, until
+    twenty entries or the reply's 24,000 bytes are reached.
     A document or imported file appears once however much of it changed;
     unchanged rebuilds and recall activity are not changes, and deleted, held
     or disabled material is left out. Each item has a short `id`,
@@ -445,7 +453,12 @@ def recent_context(
     from daecore.memory.consent import consent_state
     from daecore.server.reads.pagination import PageError
     from daecore.server.reads.recent_context import ActivityChanged, recent_context_snapshot
-    from daecore.server.scoping import current_selection, load_registry_or_none
+    from daecore.server.refusals import InvalidField
+    from daecore.server.scoping import (
+        WorkspaceRegistryUnavailable,
+        load_registry_or_none,
+        resolve_workspace_selection,
+    )
     from daecore.storage.database import DB_ERRORS, EncryptedDbUnavailable, ReadPoolRetired
     from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
     from daecore.time_utils import calendar as process_calendar
@@ -460,20 +473,29 @@ def recent_context(
                                            field=field))
 
     try:
+        if (isinstance(id_prefix, str) or not id_prefix or len(set(id_prefix)) != len(id_prefix)
+                or any(prefix not in ACTIVITY for prefix in id_prefix)):
+            raise InvalidField('id_prefix', 'id_prefix must be a nonempty list of distinct mem_, imp_ and doc_')
+        kinds = tuple(prefix for prefix in ACTIVITY if prefix in id_prefix)
         cwd = extract_request_cwd(ctx)
-        scope = resolve_request_workspace(cwd)
-        selection = current_selection(scope)
+        selection = resolve_workspace_selection(workspaces, cwd=cwd)
 
         def policy_snapshot():
-            if resolve_request_workspace(cwd) != scope:
+            # A workspace disabled or renamed mid-read is a change to retry, not a mistake in the request.
+            try:
+                current = resolve_workspace_selection(workspaces, cwd=cwd)
+            except (InvalidField, WorkspaceRegistryUnavailable) as exc:
+                raise ActivityChanged('workspace access changed; retry the request') from exc
+            if current != selection:
                 raise ActivityChanged('workspace access changed; retry the request')
             registry = load_registry_or_none()
             return {'registry': dataclasses.asdict(registry) if registry is not None else None,
                     'consent': consent_state()}
 
-        store = get_context().memory_store(prepare=False)
+        # Documents alone need no memory store, so a store that cannot open leaves them readable.
+        store = get_context().memory_store(prepare=False) if {'mem_', 'imp_'} & set(kinds) else None
         searcher = None
-        if selection.workspace_ids:
+        if selection.workspace_ids and 'doc_' in kinds:
             try:
                 searcher = get_context().searcher(allow_build=False)
             except (OSError, EncryptedDbUnavailable, *DB_ERRORS):
@@ -482,12 +504,16 @@ def recent_context(
                 pass
         from daecore.server.reads.links import optional_support_index
 
+        view = reply_view(workspaces, selection.workspace_ids)
         page = recent_context_snapshot(
             searcher=searcher,
             memory_database=store.database if store else None,
             selection=selection, policy_snapshot=policy_snapshot, cursor=cursor,
-            open_names_index=optional_support_index,
+            open_names_index=optional_support_index, kinds=kinds,
+            fits=lambda candidate: activity_fits(candidate, calendar=calendar, view=view),
         )
+    except (InvalidField, WorkspaceRegistryUnavailable) as exc:
+        return failed(exc.code, str(exc), getattr(exc, 'field', None))
     except PageError as exc:
         return failed(exc.code, str(exc), exc.field)
     except ActivityChanged as exc:
@@ -500,5 +526,4 @@ def recent_context(
         return failed('activity_unavailable', 'recent activity could not be read; run daecore doctor')
     return PendingToolResult(activity_packet(page, duration_ms=(time.perf_counter() - started) * 1000,
                                              calendar=calendar),
-                             audit={'records_read': len(page['items'])},
-                             view=reply_view('current', selection.workspace_ids))
+                             audit={'records_read': len(page['items'])}, view=view)

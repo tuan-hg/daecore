@@ -1917,8 +1917,8 @@ Description:
 
 ```text
 List the latest changes to project documents and saved memory, newest
-first, ten per page: what another session or the user changed since you
-last worked here, each with an id to read or act on.
+first, up to twenty per page: what another session or the user changed
+since you last worked here, each with an id to read or act on.
 
 Use when resuming or taking over work, for "what changed since we last
 worked on this?". It is a task-driven call, not a session-start routine or
@@ -1929,8 +1929,10 @@ Effective use: read the first page, then `inspect` the entries the task
 needs in full. Continue with `cursor` only while the dates shown do not
 reach back far enough; a short or empty page can still carry one.
 
-Reading the reply: a page covers documents of the request's own workspace,
-named in `workspace`, and owned or imported memory from every workspace.
+Reading the reply: a page covers the documents of the workspaces
+`workspaces` selects (the request's own by default, named in `workspace`)
+and owned or imported memory from every workspace, newest first, until
+twenty entries or the reply's 24,000 bytes are reached.
 A document or imported file appears once however much of it changed;
 unchanged rebuilds and recall activity are not changes, and deleted, held
 or disabled material is left out. Each item has a short `id`,
@@ -1966,8 +1968,44 @@ model runs and nothing earns lifecycle credit.
   "additionalProperties": false,
   "properties": {
     "cursor": {
-      "description": "The `cursor` an earlier page returned, for the next 10 older changes. Omit to start from the newest.",
+      "description": "The `cursor` an earlier page returned, sent with the same arguments, for the next older changes. Omit to start from the newest.",
       "type": "string"
+    },
+    "id_prefix": {
+      "default": [
+        "mem_",
+        "imp_",
+        "doc_"
+      ],
+      "description": "Distinct kinds of change to list, by the id prefix entries carry (default all three): `mem_` owned memory, `imp_` imported memory, `doc_` project documents.",
+      "items": {
+        "enum": [
+          "mem_",
+          "imp_",
+          "doc_"
+        ],
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "workspaces": {
+      "anyOf": [
+        {
+          "enum": [
+            "current",
+            "all"
+          ],
+          "type": "string"
+        },
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      ],
+      "default": "current",
+      "description": "Whose source documents count: `current` (default: the request's own workspace, named in the reply's `workspace`), `all`, or a list of exact enabled workspace names; any other is refused. Broaden only for a reason in the task; an empty result alone is not one. Saved and imported memory are installation-global whatever this says."
     }
   },
   "type": "object"

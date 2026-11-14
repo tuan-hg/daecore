@@ -31,6 +31,8 @@ DOCUMENT = 'doc_'
 # The kinds read from the source index. They are always current and carry no memory-only field.
 SOURCES = ('corp_', DOCUMENT)
 KINDS = (*RECORDS, DOCUMENT)
+# The kinds of change recent_context lists: memory, and documents whole rather than by passage.
+ACTIVITY = (*MEMORY, DOCUMENT)
 # The kinds that write and receive links. A passage never writes one: a document's link is its whole file's.
 LINKED = (*MEMORY, DOCUMENT)
 
