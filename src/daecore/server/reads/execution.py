@@ -66,6 +66,8 @@ class RetrievalExecution:
     memory_context: dict[str, Any] | None = None
     corpus_selection: object | None = None
     stages: dict[str, Any] | None = None
+    # Candidates at or above the bar that the result limit left out; None when the limit did not bind.
+    omitted_qualifying: int | None = None
     # The request argument a refused search names; MCP recall shows it, the HTTP adapter does not.
     failure_field: str | None = None
 
@@ -203,6 +205,7 @@ def _search(run: _SearchRun) -> RetrievalExecution:
         memory_context=memory_context,
         corpus_selection=selection,
         stages=dict(getattr(ranked.corpus, 'stages', None) or {}),
+        omitted_qualifying=prefix.omitted_qualifying,
     )
 
 

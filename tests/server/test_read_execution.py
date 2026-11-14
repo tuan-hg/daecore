@@ -445,6 +445,7 @@ def test_recall_limit_notice_survives_service_wire_and_packet_without_degradatio
     assert RetrievalResponse.from_payload(response.to_payload()).notices == response.notices
     notices = [notice for notice in response.notices if notice['code'] == 'recall_limit_reached']
     assert bool(notices) is (qualified >= limit)
+    assert execution.omitted_qualifying == (max(0, qualified - limit) if qualified >= limit else None)
     if notices:
         assert notices[0]['count'] == max(0, qualified - limit)
         assert f'{limit}-result limit' in notices[0]['message']

@@ -134,12 +134,17 @@ def _attribution_window() -> dict:
             'by_client': {client: dict(sorted(sources.items())) for client, sources in sorted(by_client.items())}}
 
 
+def stage_times(stages: dict | None) -> dict[str, float]:
+    """The search's stage timings (``*_ms`` only) among ``stages``, rounded as a log row keeps them."""
+    return {name: round(value, 1) for name, value in (stages or {}).items()
+            if name.endswith('_ms') and isinstance(value, int | float) and not isinstance(value, bool)}
+
+
 def record_recall(*, state: str, selection: str, depth: int, duration_ms: float, stages: dict | None = None) -> None:
     """One composed recall: the state its search produced, selection status, depth, and stage timings
     (``*_ms`` only). It describes the search, not delivery: the call window says how its reply ended."""
     RECALLS.record(state=state, selection=selection, depth=int(depth), duration_ms=round(duration_ms, 1),
-                   **{f'stage_{name}': round(value, 1) for name, value in (stages or {}).items()
-                      if name.endswith('_ms') and isinstance(value, int | float) and not isinstance(value, bool)})
+                   **{f'stage_{name}': value for name, value in stage_times(stages).items()})
 
 
 def record_rerank_attempt(outcome: str, duration_ms: float | None = None, *, provider_fault: bool = True) -> None:
@@ -216,4 +221,4 @@ def health_windows() -> dict:
 
 __all__ = ['FAULTS', 'MCP_CALLS', 'RECALLS', 'RERANK_ATTEMPTS', 'WRITE_ATTRIBUTIONS',
            'FaultWindow', 'RollingWindow', 'health_windows', 'record_mcp_call', 'record_recall',
-           'record_rerank_attempt', 'record_write_attribution', 'rerank_degraded_count']
+           'record_rerank_attempt', 'record_write_attribution', 'rerank_degraded_count', 'stage_times']

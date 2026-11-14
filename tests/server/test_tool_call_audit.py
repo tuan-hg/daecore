@@ -125,7 +125,12 @@ def test_every_tool_call_leaves_one_closed_content_free_row(world):  # noqa: F81
     assert [row['operation'] for row in by_tool['correct_memory']] == ['replace', 'merge']
     assert all(row['response_bytes'] > 0 for row in rows if row.get('code') != 'invalid_arguments'
                or row['tool'] == 'browse')
-    assert by_tool['recall'][0]['records_read'] >= 1
+    recalled = by_tool['recall'][0]
+    assert recalled['records_read'] >= 1
+    # How its search went reaches the written row: the selection, how many cleared the bar, and whether
+    # anything reduced coverage.
+    assert isinstance(recalled['selection'], str) and 0 <= recalled['qualified'] <= recalled['records_read']
+    assert isinstance(recalled['degraded'], bool) and all(name.endswith('_ms') for name in recalled['stages'])
 
 
 @pytest.mark.parametrize('tool,arguments,expected', [

@@ -143,11 +143,18 @@ _TOOL_CALL_AUDIT = {
 _MCP_EVENTS = {
     'read_audit': _schema(optional={
         **_TOOL_CALL_AUDIT,
-        # Recall's ranking facts: the top scores, the resolved source scope,
-        # and the memory channel's degradation state, so channel health can be
-        # read from this plaintext log without opening the sealed query log.
+        # Recall's ranking facts, so its health can be read from this plaintext
+        # log without opening the sealed query log: the top scores, the resolved
+        # source scope, the selection status, how many results cleared the
+        # relevance bar and how many more the result limit left out, the search's
+        # stage timings, and whether anything reduced coverage (either channel,
+        # an index, a model or the reranker), named by the first notice's code.
         'scores': LIST,
         'scope': DICT,
+        'selection': STR,
+        'qualified': INT,
+        'left_out': INT,
+        'stages': DICT,
         'degraded': BOOL,
         'degradation_reason': NULLABLE_STR,
     }, closed=True),

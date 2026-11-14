@@ -37,8 +37,9 @@ from daecore.server.tools._arguments import IdPrefix, Workspaces
 # or once the busy reader frees up); validation and refusals are final.
 _RETRYABLE_CODES = frozenset({'cursor_stale', 'retrieval_changed', 'activity_changed'})
 # Notices that leave a recall's evidence whole. Any other notice means reduced
-# coverage, which the operator's recall window counts as degraded; the agent's
-# outcome says only whether evidence came back.
+# coverage: a channel, an index, a model or the reranker fell short. The call
+# log and the operator's recall window both count that as degraded; the
+# agent's outcome says only whether evidence came back.
 _WHOLE_COVERAGE_NOTICES = frozenset({'corpus_workspace_unresolved', 'recall_limit_reached',
                                      'link_support_unavailable', 'later_records_excluded',
                                      'search_suggestion_unavailable'})
@@ -294,7 +295,6 @@ def recall(
     delivered = list(bundle['items'])
     hits = len(delivered)
     log_results = recall_log.result_rows(delivered, corpus_results, memory_context)
-    memory_channel_state = response_channels.get('memory') or {}
     elapsed_ms = (time.perf_counter() - t0) * 1000
     if get_context().config().query_log.enabled:
         query_log.append_recall(
@@ -311,6 +311,13 @@ def recall(
             inspection_hint_reasons=(['correction_lineage'] if bundle['focus_map'].get('corrected') else []),
             channel_status=recall_log.channel_status(log_results, response_channels, delivered),
         )
+    from daecore.observability.rolling import record_recall, stage_times
+    from daecore.server.response_write import prepare_return
+
+    # One reading of the search serves the call log and the operator's recall window.
+    selection = str(bundle['selection']['status'])
+    stages = stage_times(execution.stages)
+    reduced = [notice['code'] for notice in packet.get('notices', ()) if notice['code'] not in _WHOLE_COVERAGE_NOTICES]
     audit = {
         'records_read': hits,
         'scores': [item.get('score') for item in delivered[:5] if item.get('score') is not None],
@@ -321,20 +328,17 @@ def recall(
             'memory_membership': 'installation_global',
             'recall_focus': resolved_focus,
         },
-        'degraded': bool(memory_channel_state.get('degraded')),
-        'degradation_reason': (str(memory_channel_state.get('reason'))
-                               if memory_channel_state.get('reason') else None),
+        'selection': selection,
+        'qualified': sum(bool(item.get('selection_confident')) for item in delivered),
+        **({'left_out': execution.omitted_qualifying} if execution.omitted_qualifying is not None else {}),
+        'stages': stages,
+        'degraded': bool(reduced),
+        'degradation_reason': reduced[0] if reduced else None,
     }
-    from daecore.observability.rolling import record_recall
-    from daecore.server.response_write import prepare_return
-
     packet['duration_ms'] = round(elapsed_ms, 1)
     try:
-        reduced = any(notice['code'] not in _WHOLE_COVERAGE_NOTICES for notice in packet.get('notices', ()))
-        record_recall(state='degraded' if reduced else packet['outcome'], selection=str(bundle['selection']['status']),
-                      depth=hits, duration_ms=elapsed_ms, stages={
-                          name: value for name, value in (execution.stages or {}).items()
-                          if name.endswith('_ms')})
+        record_recall(state='degraded' if reduced else packet['outcome'], selection=selection,
+                      depth=hits, duration_ms=elapsed_ms, stages=stages)
     except Exception:  # noqa: BLE001 - a counter never breaks recall
         pass
     request_context = getattr(ctx, 'request_context', None)
