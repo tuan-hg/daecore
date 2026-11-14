@@ -9,9 +9,9 @@ from daecore.server.recall_handoff import recall_next
 from daecore.storage.index.text_match import QueryLimits, TextMatcher, compile_query
 
 _REASON = re.compile(r"(?:Nothing matched by relevance|No result reached the relevance threshold|Relevance is "
-                     r"unconfirmed|Recall shows only its best 20 results)\. This lists records whose text "
-                     r"contains all these words; it cannot apply the question's meaning, so an empty result "
-                     r"is not proof\.")
+                     r"unconfirmed|Recall shows only its best 20 results)\. This lists (?:records whose text "
+                     r"contains all these words|memories that name this file(?: and contain all these words)?); "
+                     r"it cannot apply the question's meaning, so an empty result is not proof\.")
 
 
 def _browse_arguments(call: dict) -> dict:
@@ -80,6 +80,66 @@ def test_paths_and_abbreviations_are_not_searched_as_identifiers():
     assert _contains('Does src/daecore/server/recall.py read as_of?') == 'as_of'
     assert _contains('Where is C:\\projects\\daecore configured') == 'configured'
     assert _contains('Why back off, e.g. between retries?') == 'back retries'
+    # A web address is neither words to search nor a file a memory names.
+    assert recall_next('Is the retry budget at https://example.com/page.html current?', workspaces='current',
+                       id_prefix=None)['arguments'] == {'query': {'where': {'contains': 'retry budget current',
+                                                                           'match': 'all'}}}
+    assert recall_next('Why do www.example.com/page.html redirects fail?', workspaces='current',
+                       id_prefix=None)['arguments'] == {'query': {'where': {'contains': 'redirects fail',
+                                                                           'match': 'all'}}}
+
+
+def _where(query: str, id_prefix=None) -> dict | None:
+    call = recall_next(query, workspaces='current', id_prefix=id_prefix)
+    return _browse_arguments(call)['query']['where'] if call is not None else None
+
+
+def test_a_file_path_selects_the_memories_that_name_the_file():
+    assert _where('Does src/daecore/server/recall.py read as_of?') == {
+        'contains': 'as_of', 'match': 'all', 'named_file': 'src/daecore/server/recall.py'}
+    # The punctuation around a path is the sentence's; only the first of two paths is searched.
+    assert _where('what about "docs/guides/setup.md", and tests/server/test_x.py?') == {
+        'named_file': 'docs/guides/setup.md'}
+    assert _where('Why does C:\\projects\\daecore\\relay.py retry?') == {
+        'contains': 'retry', 'match': 'all', 'named_file': 'C:\\projects\\daecore\\relay.py'}
+    # A quoted path keeps its spaces. Unquoted, a space cuts it, and its tail is not offered as a file of its own.
+    assert _where('Why does "C:\\Program Files\\Daecore\\config.toml" retry?') == {
+        'contains': 'retry', 'match': 'all', 'named_file': 'C:\\Program Files\\Daecore\\config.toml'}
+    assert _where('Why does `docs/Release Notes/plan.md` retry?')['named_file'] == 'docs/Release Notes/plan.md'
+    assert _where('Why does C:\\Program Files\\Daecore\\config.toml retry?') == {'contains': 'retry', 'match': 'all'}
+    call = recall_next('What changed in docs/runbook.md?', workspaces='current', id_prefix=None)
+    assert 'memories that name this file and contain all these words' in call['reason']
+    assert 'memories that name this file;' in recall_next('docs/runbook.md?', workspaces='all', id_prefix=None)['reason']
+
+
+def test_a_search_of_source_passages_alone_names_no_file():
+    """Only memory names files, so browse refuses the condition for a request that reads none."""
+    assert _where('Does src/daecore/server/recall.py read as_of?', ('corp_',)) == {
+        'contains': 'as_of', 'match': 'all', 'id_prefix': ['corp_']}
+    assert _where('docs/runbook.md?', ('corp_',)) is None
+    assert _where('What changed in docs/runbook.md?', ('corp_', 'imp_'))['named_file'] == 'docs/runbook.md'
+
+
+def test_a_word_with_a_slash_is_searched_and_is_no_file():
+    assert _where('How does TCP/IP keepalive interact with the client/server timeout?') == {
+        'contains': 'TCP/IP client/server', 'match': 'all'}
+    assert _where('Is read/write I/O slower on v1.2/v1.3?') == {'contains': 'read/write I/O v1.2/v1.3', 'match': 'all'}
+    # A folder has no file name to match.
+    assert _where('Which decision covers src/daecore/server?') == {'contains': 'src/daecore/server', 'match': 'all'}
+
+
+@pytest.mark.parametrize('query', [
+    'Does src/daecore/server/recall.py read as_of?', 'docs/runbook.md?',
+    'Why does C:\\projects\\daecore\\relay.py retry?', 'How does TCP/IP keepalive interact with client/server?',
+    'Is read/write I/O slower on v1.2/v1.3?', 'Which decision covers src/daecore/server?',
+])
+@pytest.mark.parametrize('id_prefix', [None, ('mem_',), ('corp_',), ('corp_', 'imp_')])
+def test_every_suggestion_is_a_selection_browse_accepts(query, id_prefix):
+    from daecore.memory.filter_request import compile_filters
+
+    where = _where(query, id_prefix)
+    if where is not None:
+        compile_filters(where, resolve_workspace=lambda name: name)
 
 
 @pytest.mark.parametrize(('workspaces', 'id_prefix', 'expected'), [

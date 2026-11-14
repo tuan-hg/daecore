@@ -3,10 +3,13 @@
 A recall without a confident selection, or with nothing to return, suggests
 first the ``browse`` call that searches each record's own text for the
 query's terms: its identifiers and distinctive spellings, else its longest
-topic words. Its reason reports a limit of this one result. The call keeps
-the request's workspaces and date bounds, reads no session state and never
-follows a confident result, nor results from a profile without a reranker,
-whose unconfirmed ranking is its normal state.
+topic words. A file path in the question selects the memories that name
+that file instead of being searched as words; browse resolves the path when
+the call runs, and refuses one that matches several files by listing them.
+Its reason reports a limit of this one result. The call keeps the request's workspaces and date bounds,
+reads no session state and never follows a confident result, nor results
+from a profile without a reranker, whose unconfirmed ranking is its normal
+state.
 """
 from __future__ import annotations
 
@@ -26,6 +29,11 @@ _STOP_WORDS = frozenset("""
 # Dotted single letters such as "e.g." are spelled like identifiers but name nothing.
 _ABBREVIATION = re.compile(r'(?:[^\W\d_]\.)+[^\W\d_]')
 _FALLBACK_WORDS = 4
+# The last part of a file path: a name whose extension begins with a letter,
+# which a version such as 1.2 or a ratio such as 24/7 does not have.
+_FILE_NAME = re.compile(r'[^/\\]*[^/\\.]\.[^\W\d_][^\W_]*')
+# The question's words, with a double-quoted or backticked span kept as one.
+_TOKEN = re.compile(r'"[^"]*"\S*|`[^`]*`\S*|\S+')
 # How the line opens, by what the recall delivered.
 _LEADS = {
     'empty': 'Nothing matched by relevance.',
@@ -40,11 +48,43 @@ def _distinctive(word: str) -> bool:
     return any(char.isupper() for char in word[1:]) or any(char.isdigit() for char in word)
 
 
-def _terms(query: str) -> list[str]:
+def _file_path(token: str) -> str | None:
+    """``token`` as the file path it writes, without the punctuation around it, or None.
+
+    A word that only holds a slash, such as TCP/IP, is no path.
+    """
+    path = token.lstrip('"\'`([{<').rstrip('"\'`)]}>.,;:!?')
+    if ('/' in path or '\\' in path) and _FILE_NAME.fullmatch(re.split(r'[/\\]', path)[-1]):
+        return path
+    return None
+
+
+def _without_paths(query: str) -> tuple[str, str | None]:
+    """The question's words without its paths, and the first file path it names.
+
+    A path's own parts are not searched as words: a record's text rarely
+    spells where something lives the way the question did. That holds for a
+    web address and a folder written with backslashes too; a word that only
+    holds a slash, such as TCP/IP, stays.
+    """
+    words, named, broken = [], None, False
+    # A path in double quotes or backticks may hold spaces, so it is read whole.
+    for token in _TOKEN.findall(query):
+        path = _file_path(token)
+        # After a backslash folder a space cut short, this is the rest of one unquoted path, not a file of its own.
+        cut, broken = broken, path is None and '\\' in token
+        if '://' in token or token.lstrip('"`(').lower().startswith('www.'):
+            continue
+        if path is not None:
+            named = named or (path if not cut else None)
+        elif '\\' not in token:
+            words.append(token)
+    return ' '.join(words), named
+
+
+def _terms(text: str) -> list[str]:
     from daecore.storage.index.text_match import TextMatcher, identifier_terms
 
-    # A path names where something lives, which a record's own text rarely spells.
-    text = ' '.join(token for token in query.split() if '/' not in token and '\\' not in token)
     # Spellings stay as written: folding them here could change the words
     # the index holds (Straße is not strasse); repeats differ only in case.
     identifiers: dict[str, str] = {}
@@ -99,10 +139,20 @@ def recall_next(query: str, *, workspaces: str | list[str], id_prefix: tuple[str
     relevance threshold, items whose relevance could not be confirmed, or a
     full set of results that more may follow.
     """
-    contains = _contains(_terms(query))
-    if contains is None:
+    from daecore.read_vocabulary import MEMORY, WHERE, field
+
+    text, path = _without_paths(query)
+    contains = _contains(_terms(text))
+    # Only memory names files, and the condition is refused when the request reads none.
+    names_memory = id_prefix is None or any(kind in MEMORY for kind in id_prefix)
+    named_file = path if path and names_memory and len(path) <= field(WHERE, 'named_file').limit else None
+    if contains is None and named_file is None:
         return None
-    where: dict = {'contains': contains, 'match': 'all'}
+    where: dict = {}
+    if contains is not None:
+        where.update(contains=contains, match='all')
+    if named_file is not None:
+        where['named_file'] = named_file
     if id_prefix is not None:
         where['id_prefix'] = list(id_prefix)
     # Browse reads both bounds as recall does: the day a memory was saved, a
@@ -114,9 +164,11 @@ def recall_next(query: str, *, workspaces: str | list[str], id_prefix: tuple[str
     arguments: dict = {'query': {'where': where}}
     if workspaces != 'current':
         arguments['workspaces'] = workspaces
+    listed = ('records whose text contains all these words' if named_file is None else
+              'memories that name this file' + (' and contain all these words' if contains is not None else ''))
     return {'tool': 'browse', 'arguments': arguments,
-            'reason': (f'{_LEADS[state]} This lists records whose text contains all these words; it cannot '
-                       "apply the question's meaning, so an empty result is not proof.")}
+            'reason': (f"{_LEADS[state]} This lists {listed}; it cannot apply the question's meaning, so an "
+                       'empty result is not proof.')}
 
 
 __all__ = ['recall_next']
