@@ -48,7 +48,7 @@ CODE_SCRIPTS = {
     'src/_daecore_entry.py': (_CLI, _MCP),  # the command line or the MCP launcher it redirects to
     'src/daecore/_handover.py': "continues an install in the hand-over environment, which holds no operations",
     'src/daecore/cli/update_currency.py': "reads the candidate runtime's version from its package metadata",
-    'src/daecore/daemon/runtime/_artifacts.py': "asks a runtime's launcher for its version",
+    'src/daecore/daemon/runtime/_seed_launcher.py': "asks a runtime's launcher for its version",
     'src/daecore/daemon/update/proof.py': Installs('src/daecore/server/proof_process.py', 'main'),
     'src/daecore/release_install.py': _CLI,
     'src/daecore/runtime_enrollment.py': "reads one interpreter's library path",

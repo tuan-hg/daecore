@@ -1062,8 +1062,8 @@ def test_listed_modules_exist_and_each_internal_is_still_reached():
         ('src/daecore/cli/example.py', 'from daecore.daemon.maintenance import adjudication\n'),
         ('tests/daemon/test_example.py',
          'from daecore.daemon.maintenance.adjudication import adjudicate_maintenance_recovery\n'),
-        ('src/daecore/cli/example.py', 'from daecore.daemon.runtime._artifacts import publish_relay\n'),
-        ('src/daecore/daemon/example.py', 'from daecore.daemon.runtime import _artifacts\n'),
+        ('src/daecore/cli/example.py', 'from daecore.daemon.runtime._relay import publish_relay\n'),
+        ('src/daecore/daemon/example.py', 'from daecore.daemon.runtime import _relay\n'),
         ('tests/doctor/test_example.py', 'from daecore.daemon.assurance_provider import ServiceProbe\n'),
     ],
 )

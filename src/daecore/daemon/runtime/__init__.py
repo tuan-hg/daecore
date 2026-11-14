@@ -6,8 +6,9 @@ drain) all go through this module instead of duplicating the
 symlink-vs-text-marker, drain-sentinel, and current.rollback machinery.
 
 The package also custodies the two files outside the selected runtime that
-must agree with it: the stable relay copy hosts launch and the tool seed
-launcher (see ``_artifacts``). Their publication, resolution, and currency
+must agree with it: the stable relay copy hosts launch (``_relay``) and the
+tool seed launcher (``_seed_launcher``), with one report of whether both
+still agree (``_currency``). Their publication, resolution, and currency
 interface is re-exported here so every consumer imports one owner.
 
 ``RuntimeState`` (6 values) is the discriminator every consumer branches
@@ -29,33 +30,33 @@ from pathlib import Path
 
 from daecore import exception_text, file_probe
 from daecore._atomic_file import atomic_write_bytes
-from daecore.daemon.runtime._artifacts import (
-    SEED_ENV_VAR,
-    ArtifactState,
-    RuntimeArtifacts,
-    RuntimeCustodyError,
-    SeedDrift,
-    SeedLauncherStatus,
-    artifact_currency,
-    detect_seed_drift,
-    inspect_seed_launcher,
-    launcher_conflict_hint,
+from daecore.daemon.runtime._currency import ArtifactState, RuntimeArtifacts, artifact_currency
+from daecore.daemon.runtime._custody import RuntimeCustodyError
+from daecore.daemon.runtime._relay import (
     publish_relay,
-    publish_seed_launcher,
     publish_selected_relay,
-    recorded_seed_venv,
-    refresh_seed_launcher,
     relay_source,
     running_relay_source,
-    seed_launcher_from_path,
     selected_relay_source,
-    uninstall_hint,
 )
 from daecore.daemon.runtime._relocation import (
     relocation_runtimes,
     require_relocation_execution,
     runtime_copy_exclusions,
     runtime_relocation_changes,
+)
+from daecore.daemon.runtime._seed_launcher import (
+    SEED_ENV_VAR,
+    SeedDrift,
+    SeedLauncherStatus,
+    detect_seed_drift,
+    inspect_seed_launcher,
+    launcher_conflict_hint,
+    publish_seed_launcher,
+    recorded_seed_venv,
+    refresh_seed_launcher,
+    seed_launcher_from_path,
+    uninstall_hint,
 )
 from daecore.filesystem_walk import logical_path
 from daecore.operation_files import replace_file, sync_parent

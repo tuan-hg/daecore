@@ -90,7 +90,7 @@ def require_relocation_execution(source: Path, target: Path, original_fingerprin
 
 def relocation_runtimes(source: Path) -> tuple[Path, ...]:
     """Validate every managed environment without starting or changing it."""
-    from ._artifacts import recorded_seed_venv
+    from ._seed_launcher import recorded_seed_venv
 
     seed = recorded_seed_venv()
     if seed is not None and Path(seed).resolve().is_relative_to(source.resolve()):
