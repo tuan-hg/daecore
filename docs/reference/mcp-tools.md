@@ -45,19 +45,6 @@ seen and disappears again. Correct a memory whose advice the change made
 wrong instead. `withdraw` with `references` undoes an acknowledgment. It
 needs no free note slot.
 
-Arguments: `id` (required): the owned `mem_` or imported `imp_` memory;
-the short form or a unique prefix of at least 8 characters works. `model`
-(required): the model making the change, as your request, session or
-instructions name it, or null when nothing names it. `memory_revision`
-(required): the token of the memory you reviewed. `operation` (default
-`add`): `add`, `edit`, `withdraw` or `acknowledge`. `content` (required
-for `add`, `edit` and `acknowledge`, omitted for `withdraw`): the note or
-the reason, at most 512 characters. `note_id` (required for `edit` and
-for `withdraw` of a note): the note's id, as a note preview, inspect's
-`notes` or your last result show it. `references`
-(required to `acknowledge` or to `withdraw` an acknowledgment): the
-flagged ones.
-
 Reading the reply: `outcome` is `annotated`, `edited`, `withdrawn`,
 `acknowledged` or `unchanged` (a note with the same text, or no change),
 with the memory's short `id`, the note's `note_id` and `active_notes`;
@@ -98,7 +85,7 @@ inspect with include ["code_references"] again.
       "type": "string"
     },
     "memory_revision": {
-      "description": "The exact memory_revision of the memory you read whole, as recall, browse or inspect returned it; inspect a `shortened` one first. A changed, removed or recreated instance refuses the write; after that refusal, inspect it again before deciding. Never shorten or manufacture this token.",
+      "description": "The exact memory_revision your last read or write of this memory returned; a `support` repair block carries it too. Before changing its text or notes, read it whole: inspect a `shortened` one first. A changed, removed or recreated instance refuses the write; after that refusal, inspect it again before deciding. Never shorten or manufacture this token.",
       "type": "string"
     },
     "model": {
@@ -110,10 +97,10 @@ inspect with include ["code_references"] again.
           "type": "null"
         }
       ],
-      "description": "Required: the model making this change, as your request, session or instructions name it. A display name such as \"Claude Opus 5.5\" counts; case, spaces, dots and dashes do not matter. Pass null only when nothing names it, never a guess from the host name, a default setting or another agent. A supported host may attach call-bound model evidence; both are kept as provenance, never treated as verified identity."
+      "description": "The model making this change, as your request, session or instructions name it; a display name such as \"Claude Opus 5.5\" counts, and case, spaces, dots and dashes do not matter. Pass null only when nothing names it, never a guess from the host name, a default setting or another agent."
     },
     "note_id": {
-      "description": "For edit and withdraw: the note's `note_id`, as a note preview, inspect's `notes` or its last result shows it.",
+      "description": "For edit, and for withdraw of a note: the note's `note_id`, as a note preview, inspect's `notes` or its last result shows it.",
       "type": "string"
     },
     "operation": {
@@ -720,21 +707,6 @@ notes stay on the target: carry valid context into the replacement or
 a new note. Exact retained wording reuses that memory as a new decision
 with its dated context; any later replacement must also be a target.
 
-Arguments: `operation` (required): `replace`, `retire` or `merge`, never
-inferred. `targets` (required): owned `mem_` memories, each `id` with the
-`memory_revision` you reviewed: one for `replace` and `retire`, two or
-more distinct ones for `merge`. `correction_reason` (required): at most
-256 characters: what is wrong or duplicated and, ideally, what is true.
-`model` (required): the model making the change as named to you, or
-null. `new_content` (required for `replace` and
-`merge`, refused for `retire`): the corrected body.
-`replacement_revision` (default none): only when `new_content` exactly
-matches an existing memory, that memory's reviewed revision. `citations`
-(default omitted): omitted carries the targets' citations that still
-resolve, as they were made, up to 32; `[]` carries none; a list adds
-those, shaped as in `remember`. A reused memory keeps its own
-citations: remove unwanted ones with `update_citations`.
-
 Reading the reply: `outcome` is `replaced`, `retired` or `merged`, with
 `correction_id` (what `revert_correction` takes), the `retired` targets
 and, with a replacement, its short `id` and `memory_revision`.
@@ -769,7 +741,7 @@ text, or retire instead.
   "additionalProperties": false,
   "properties": {
     "citations": {
-      "description": "Evidence this text rests on, up to 32 objects: `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a read tool returned), optional `source_quote` (words occurring exactly once in this text) and optional `target_quote` (unambiguous source words, without added display titles); the spacing and line breaks between quoted words need not match, and a document quote is kept as the document spaces it. A quoted citation of a document is flagged only when its words, their spacing, the text right beside them or the headings above them change, so quote the words the claim rests on. Without a target quote, `mem_` cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or whole file, flagged when anything in it changes. A records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A citation is a link, never proof. Cite only what the text rests on; to refer to a memory it replaces, overturns or only names, write its id in the text instead (a mention, never evidence). Omitted, the citations of the memories being corrected that still resolve carry over, as they were made; [] carries none.",
+      "description": "Evidence this text rests on, up to 32 objects: `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a read tool returned), optional `source_quote` (words occurring exactly once in this text) and optional `target_quote` (unambiguous source words, without added display titles); the spacing and line breaks between quoted words need not match, and a document quote is kept as the document spaces it. A quoted citation of a document is flagged only when its words, their spacing, the text right beside them or the headings above them change, so quote the words the claim rests on. Without a target quote, `mem_` cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or whole file, flagged when anything in it changes. A records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A citation is a link, never proof. Cite only what the text rests on; to refer to a memory it replaces, overturns or only names, write its id in the text instead (a mention, never evidence). Omitted, the citations of the memories being corrected that still resolve carry over, as they were made; a list, even [], takes their place.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -803,7 +775,7 @@ text, or retire instead.
           "type": "null"
         }
       ],
-      "description": "Required: the model making this change, as your request, session or instructions name it. A display name such as \"Claude Opus 5.5\" counts; case, spaces, dots and dashes do not matter. Pass null only when nothing names it, never a guess from the host name, a default setting or another agent. A supported host may attach call-bound model evidence; both are kept as provenance, never treated as verified identity."
+      "description": "The model making this change, as your request, session or instructions name it; a display name such as \"Claude Opus 5.5\" counts, and case, spaces, dots and dashes do not matter. Pass null only when nothing names it, never a guess from the host name, a default setting or another agent."
     },
     "new_content": {
       "description": "The corrected body: required for `replace` and `merge`, refused for `retire`. Name work by its date and what changed, not by a commit hash, which tells a later reader nothing and does not survive rewritten history.",
@@ -819,7 +791,7 @@ text, or retire instead.
       "type": "string"
     },
     "replacement_revision": {
-      "description": "When new_content matches an existing memory, its reviewed memory_revision is required too. Omit it for a new replacement or a retirement.",
+      "description": "When new_content matches an existing memory, its reviewed memory_revision is required too; that memory is reused and keeps its own citations, so remove unwanted ones with update_citations. Omit it for a new replacement or a retirement.",
       "type": "string"
     },
     "targets": {
@@ -832,7 +804,7 @@ text, or retire instead.
             "type": "string"
           },
           "memory_revision": {
-            "description": "The exact memory_revision of the memory you read whole, as recall, browse or inspect returned it; inspect a `shortened` one first. A changed, removed or recreated instance refuses the write; after that refusal, inspect it again before deciding. Never shorten or manufacture this token.",
+            "description": "The exact memory_revision your last read or write of this memory returned; a `support` repair block carries it too. Before changing its text or notes, read it whole: inspect a `shortened` one first. A changed, removed or recreated instance refuses the write; after that refusal, inspect it again before deciding. Never shorten or manufacture this token.",
             "type": "string"
           }
         },
@@ -1616,11 +1588,6 @@ already reviewed it, and the cited source: correct a claim that no longer
 holds; otherwise call the named repair tool with the given tokens.
 These are indexed support judgments, within this reader's visibility.
 
-Arguments: `telemetry` (default false): add the operator's figures:
-recent call latency (`performance`), `faults`, disk `storage`, search
-`capacity`, the `index` generation and `code_references.not_tracked`,
-references no workspace ever held. Omit it for the report an agent acts on.
-
 Reading the reply: `outcome` is `healthy`, `degraded`, or `unavailable`
 when neither memory nor the document index can serve, with `notices`
 naming each problem. `readiness` says whether memory and the index can
@@ -1650,7 +1617,7 @@ over them.
   "properties": {
     "telemetry": {
       "default": false,
-      "description": "Add the operator's figures: recent call latency (`performance`), `faults`, disk `storage`, search `capacity`, the `index` generation and `code_references.not_tracked`. Omit for the report an agent acts on.",
+      "description": "Add the operator's figures: recent call latency (`performance`), `faults`, disk `storage`, search `capacity`, the `index` generation and `code_references.not_tracked`, references no workspace ever held. Omit for the report an agent acts on.",
       "type": "boolean"
     }
   },
@@ -1682,20 +1649,6 @@ code_references share it; bodies page up to 32 whole records toward 24,000 bytes
 dated in `body_dates`. Items keep `recorded_at` and `time_basis`.
 links=true lists every held link, followed or not, with status, reasons
 and repairs; `explore_link` walks resolved links up to 3 hops.
-
-Arguments: `id` (required): a `mem_`, `imp_`, `corp_` or `doc_` id a read
-tool returned; the short form or a unique prefix of at least 8 characters
-after the underscore works. `memory_revision` (default none): require the
-state an earlier read returned; a changed memory refuses.
-`include` (default []): extra sections. For memory:
-events, delivered_queries, lineage, lifecycle_details, hashes,
-bodies, provenance and code_references; for a passage: context, hashes and occurrence;
-none for a `doc_` or with links=true. `cursor` (default none): the
-previous reply's cursor (`links.cursor` with links=true), with `id` and
-`include` unchanged. `links` (default false): list connections instead of
-evidence, up to 32 per page with each citation's status; retired roots
-and targets are ordinary items. `workspaces` (default `current`): with
-links only: `current`, `all` or workspace names.
 
 Reading the reply: a retained memory returns its whole body even when
 retired, with origin, dates, citations, active notes and, for
@@ -1771,7 +1724,7 @@ lifecycle credit.
     },
     "links": {
       "default": false,
-      "description": "List the item's connections instead of its evidence.",
+      "description": "List the item's connections instead of its evidence, up to 32 per page with each citation's status; retired roots and targets are ordinary items.",
       "type": "boolean"
     },
     "memory_revision": {
@@ -1829,15 +1782,6 @@ changed, inspect a `corrected` item with include=["lineage", "bodies"],
 or browse the topic oldest first with `state` `all`. Narrow by date or
 kind rather than rephrasing; `workspaces` widens or switches which
 documents count. Dormant memory is searched too.
-
-Arguments: `query` (required): one question of at most about 80 words;
-name a known condition when it changes the answer. `workspaces` (default
-`current`): `current`, `all` or enabled workspace names; memory is
-searched in every workspace. `id_prefix` (default all three): `mem_`,
-`imp_`, `corp_`. `recorded_from`, `recorded_to` (default none): inclusive
-YYYY-MM-DD local days of when text was written; undated passages fall
-outside, and an end date drops replacements and write-ups saved later.
-There is no size or limit argument.
 
 Reading the reply: items 1 to 10 arrive whole and 11 to 20 as excerpts
 of about 500 bytes; any cut is marked `shortened` with `original_chars`,
@@ -1961,9 +1905,6 @@ Effective use: read the first page, then `inspect` the entries the task
 needs in full. Continue with `cursor` only while the dates shown do not
 reach back far enough; a short or empty page can still carry one.
 
-Arguments: `cursor` (default none): the `cursor` an earlier page returned,
-for the next ten older changes; omit it to start from the newest.
-
 Reading the reply: a page covers documents of the request's own workspace,
 named in `workspace`, and owned or imported memory from every workspace.
 A document or imported file appears once however much of it changed;
@@ -1997,7 +1938,7 @@ model runs and nothing earns lifecycle credit.
   "additionalProperties": false,
   "properties": {
     "cursor": {
-      "description": "The `cursor` an earlier page returned, for the next 10 older changes. Omit to start.",
+      "description": "The `cursor` an earlier page returned, for the next 10 older changes. Omit to start from the newest.",
       "type": "string"
     }
   },
@@ -2040,21 +1981,6 @@ any `near_duplicate` notice: if one states the same fact, merge them with
 `correct_memory`; neither establishes duplication by itself.
 Daecore manages
 lifecycle; no calls made just to earn credit are needed.
-
-Arguments: `content` (required): at most 200 KiB of free-form prose
-leading with the claim, then who it concerns, why, any limiting
-condition, and event or applicability dates, future plans included;
-Daecore records the write time. Distinguish what was reported from what
-was verified. One fact or decision per call: a bundle can only be
-corrected whole, so leave out details that will change before the
-decision does. `model` (required): the model making the change, as your
-request, session or instructions name it, or null when nothing names it;
-never a guess. `citations` (default none): up to 32 objects, each a
-`target_id` a read tool returned (`mem_`, `imp_`, `corp_` or `doc_`), an
-optional `source_quote` occurring exactly once in `content`, and an
-optional `target_quote` from the source. `readopt` (default none): only
-to make exact retired wording current again, with its
-`retirement_revision` and a new `correction_reason`.
 
 Reading the reply: `outcome` is `created`, `reaffirmed` (an exact current
 repeat) or `readopted`, with the short `id` and the `memory_revision`
@@ -2109,7 +2035,7 @@ as named, or null. Errors say whether a retry can help.
       "type": "array"
     },
     "content": {
-      "description": "The memory body: coherent free-form prose, leading with the claim, then its reason and any condition that limits it. Include event or applicability dates, including future plans; Daecore records the write time. Name work by its date and what changed, not by a commit hash, which tells a later reader nothing and does not survive rewritten history.",
+      "description": "The memory body, at most 200 KiB: coherent free-form prose, leading with the claim, then who it concerns, its reason and any condition that limits it. Include event or applicability dates, including future plans; Daecore records the write time. Distinguish what was reported from what was verified. One fact or decision per call: a bundle can only be corrected whole, so leave out details that will change before the decision does. Name work by its date and what changed, not by a commit hash, which tells a later reader nothing and does not survive rewritten history.",
       "type": "string"
     },
     "model": {
@@ -2121,7 +2047,7 @@ as named, or null. Errors say whether a retry can help.
           "type": "null"
         }
       ],
-      "description": "Required: the model making this change, as your request, session or instructions name it. A display name such as \"Claude Opus 5.5\" counts; case, spaces, dots and dashes do not matter. Pass null only when nothing names it, never a guess from the host name, a default setting or another agent. A supported host may attach call-bound model evidence; both are kept as provenance, never treated as verified identity."
+      "description": "The model making this change, as your request, session or instructions name it; a display name such as \"Claude Opus 5.5\" counts, and case, spaces, dots and dashes do not matter. Pass null only when nothing names it, never a guess from the host name, a default setting or another agent."
     },
     "readopt": {
       "additionalProperties": false,
@@ -2167,13 +2093,6 @@ later change of mind, including a return to older wording, needs a new
 correction with its own reason. It cannot undo an erasure, remove a note,
 or undo another undo.
 
-Arguments: `correction_id` (required): the `corr_` id `correct_memory`
-returned; the short form or a unique prefix of at least 8 characters
-works. A memory id is refused with the correction that last changed it.
-If the result was lost, the `correction` events inspect shows on a target
-carry its id. `model` (required): the model making the change, as your
-request, session or instructions name it, or null when nothing names it.
-
 What it changes: every target of a merge returns; a created replacement
 is removed and cannot be inspected or revived by an old backup or
 transfer; a reopened older replacement returns to its prior retirement;
@@ -2209,7 +2128,7 @@ history and indexed sources; incomplete or busy evidence refuses with
   "additionalProperties": false,
   "properties": {
     "correction_id": {
-      "description": "The `corr_` id correct_memory returned (short form or unique prefix of at least 8 characters), not a memory id; a memory id is refused with the correction that last changed it. If the result was lost, inspect a target's retained history for it.",
+      "description": "The `corr_` id correct_memory returned (short form or unique prefix of at least 8 characters), not a memory id; a memory id is refused with the correction that last changed it. If the result was lost, the `correction` events inspect shows on a target carry its id.",
       "type": "string"
     },
     "model": {
@@ -2221,7 +2140,7 @@ history and indexed sources; incomplete or busy evidence refuses with
           "type": "null"
         }
       ],
-      "description": "Required: the model making this change, as your request, session or instructions name it. A display name such as \"Claude Opus 5.5\" counts; case, spaces, dots and dashes do not matter. Pass null only when nothing names it, never a guess from the host name, a default setting or another agent. A supported host may attach call-bound model evidence; both are kept as provenance, never treated as verified identity."
+      "description": "The model making this change, as your request, session or instructions name it; a display name such as \"Claude Opus 5.5\" counts, and case, spaces, dots and dashes do not matter. Pass null only when nothing names it, never a guess from the host name, a default setting or another agent."
     }
   },
   "required": [
@@ -2257,20 +2176,6 @@ quotes it should have now. An unchanged edit, or re-adding a citation,
 renews its recorded support, which still cannot prove the source's
 claims. All changes in one call apply or none do. Citations you do not
 mention stay; removing one retracts only the link.
-
-Arguments: `id` (required): the current owned `mem_` memory; the short
-form or a unique prefix of at least 8 characters works. `memory_revision`
-(required): the full token the memory's last read or write returned; a
-`support` repair block carries it.
-`model` (required): the model making the change, as your request, session
-or instructions name it, or null when nothing names it. `add` (default
-none): up to 32 citation objects: a `target_id` a read tool returned, an
-optional `source_quote` occurring exactly once in the memory's text, and
-an optional `target_quote`. `remove` (default none): `edge_` ids of this
-memory's citations to retract, as a `support` block or inspect shows them.
-`edit` (default none): up to 32 objects, each an `edge_id` of this
-memory's citations with its new `target_id` and optional quotes, as `add`
-takes them.
 
 Reading the reply: `outcome` is `updated`, with the new full
 `memory_revision`, the `edge_` ids `added`, `removed` and `reasserted`,
@@ -2349,7 +2254,7 @@ text or repeated in it: fix the quote.
       "type": "string"
     },
     "memory_revision": {
-      "description": "The exact memory_revision of the memory you read whole, as recall, browse or inspect returned it; inspect a `shortened` one first. A changed, removed or recreated instance refuses the write; after that refusal, inspect it again before deciding. Never shorten or manufacture this token.",
+      "description": "The exact memory_revision your last read or write of this memory returned; a `support` repair block carries it too. Before changing its text or notes, read it whole: inspect a `shortened` one first. A changed, removed or recreated instance refuses the write; after that refusal, inspect it again before deciding. Never shorten or manufacture this token.",
       "type": "string"
     },
     "model": {
@@ -2361,10 +2266,10 @@ text or repeated in it: fix the quote.
           "type": "null"
         }
       ],
-      "description": "Required: the model making this change, as your request, session or instructions name it. A display name such as \"Claude Opus 5.5\" counts; case, spaces, dots and dashes do not matter. Pass null only when nothing names it, never a guess from the host name, a default setting or another agent. A supported host may attach call-bound model evidence; both are kept as provenance, never treated as verified identity."
+      "description": "The model making this change, as your request, session or instructions name it; a display name such as \"Claude Opus 5.5\" counts, and case, spaces, dots and dashes do not matter. Pass null only when nothing names it, never a guess from the host name, a default setting or another agent."
     },
     "remove": {
-      "description": "`edge_` ids of this memory's citations to retract, as inspect shows them. Omitted or [] removes nothing.",
+      "description": "`edge_` ids of this memory's citations to retract, as a `support` block or inspect shows them. Omitted or [] removes nothing.",
       "items": {
         "type": "string"
       },

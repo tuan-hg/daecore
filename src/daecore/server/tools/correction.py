@@ -105,21 +105,6 @@ def correct_memory(
     a new note. Exact retained wording reuses that memory as a new decision
     with its dated context; any later replacement must also be a target.
 
-    Arguments: `operation` (required): `replace`, `retire` or `merge`, never
-    inferred. `targets` (required): owned `mem_` memories, each `id` with the
-    `memory_revision` you reviewed: one for `replace` and `retire`, two or
-    more distinct ones for `merge`. `correction_reason` (required): at most
-    256 characters: what is wrong or duplicated and, ideally, what is true.
-    `model` (required): the model making the change as named to you, or
-    null. `new_content` (required for `replace` and
-    `merge`, refused for `retire`): the corrected body.
-    `replacement_revision` (default none): only when `new_content` exactly
-    matches an existing memory, that memory's reviewed revision. `citations`
-    (default omitted): omitted carries the targets' citations that still
-    resolve, as they were made, up to 32; `[]` carries none; a list adds
-    those, shaped as in `remember`. A reused memory keeps its own
-    citations: remove unwanted ones with `update_citations`.
-
     Reading the reply: `outcome` is `replaced`, `retired` or `merged`, with
     `correction_id` (what `revert_correction` takes), the `retired` targets
     and, with a replacement, its short `id` and `memory_revision`.
@@ -258,7 +243,7 @@ def revert_correction(
     correction_id: Annotated[str, Field(description=(
         'The `corr_` id correct_memory returned (short form or unique prefix of at least 8 '
         "characters), not a memory id; a memory id is refused with the correction that last changed it. If the "
-        "result was lost, inspect a target's retained history for it."
+        'result was lost, the `correction` events inspect shows on a target carry its id.'
     ))],
     model: Model,
     ctx: Context | None = None,
@@ -271,13 +256,6 @@ def revert_correction(
     later change of mind, including a return to older wording, needs a new
     correction with its own reason. It cannot undo an erasure, remove a note,
     or undo another undo.
-
-    Arguments: `correction_id` (required): the `corr_` id `correct_memory`
-    returned; the short form or a unique prefix of at least 8 characters
-    works. A memory id is refused with the correction that last changed it.
-    If the result was lost, the `correction` events inspect shows on a target
-    carry its id. `model` (required): the model making the change, as your
-    request, session or instructions name it, or null when nothing names it.
 
     What it changes: every target of a merge returns; a created replacement
     is removed and cannot be inspected or revived by an old backup or

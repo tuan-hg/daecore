@@ -3,12 +3,13 @@
 Hosts cut what they show a model. Claude Code 2.1.296 shows 4,096
 characters of each MCP tool description up front and 16,384 once its tool
 search loads the tool; Cursor shortens long descriptions in its listings
-(checked 2026-10-28). Each description is a standalone call contract of at
-most 4,000 characters. Codex keeps descriptions whole but compacts an input
-schema whose normalized JSON exceeds 5,000 bytes, first by removing every
-argument description (`codex-rs/tools/src/json_schema/compaction.rs`,
-checked 2026-09-26). Past either limit the model may lose part of the
-contract without any error. We conservatively count the complete published
+(checked 2026-10-28). Each description stays within 4,000 characters and,
+with its input schema, whose argument descriptions say what each argument
+means, forms the tool's call contract. Codex keeps descriptions whole but
+compacts an input schema whose normalized JSON exceeds 5,000 bytes, first by
+removing every argument description
+(`codex-rs/tools/src/json_schema/compaction.rs`, checked 2026-09-26). Past
+either limit the model may lose part of the contract without any error. We conservatively count the complete published
 schema, including fields a host might remove, on the larger profile with
 the optional classifier installed. These are size checks, not proof of what
 an installed host displays.

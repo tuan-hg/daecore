@@ -48,8 +48,10 @@ def write(content, name='claude-code'):
 def test_remember_is_registered_and_describes_the_current_contract(server):
     (served,) = [tool for tool in asyncio.run(server.mcp.list_tools()) if tool.name == 'remember']
     description = ' '.join(served.description.split())
+    content = ' '.join(served.input_schema['properties']['content']['description'].split())
     assert 'Recall preserves selected passages' in description
-    assert 'One fact or decision per call' in description
+    # The argument that takes the text says how much one call saves.
+    assert 'One fact or decision per call' in content
     assert '1,200' not in description
 
 

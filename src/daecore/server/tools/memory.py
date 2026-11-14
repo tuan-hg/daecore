@@ -64,8 +64,11 @@ def _readoption(readopt):
 @mcp_tool_guard('remember')
 def remember(
     content: Annotated[str, Field(description=(
-        'The memory body: coherent free-form prose, leading with the claim, then its reason and any condition '
-        'that limits it. Include event or applicability dates, including future plans; Daecore records the write time. '
+        'The memory body, at most 200 KiB: coherent free-form prose, leading with the claim, then who it '
+        'concerns, its reason and any condition that limits it. Include event or applicability dates, including '
+        'future plans; Daecore records the write time. Distinguish what was reported from what was verified. '
+        'One fact or decision per call: a bundle can only be corrected whole, so leave out details that will '
+        'change before the decision does. '
         + WORK_NAMING
     ))],
     model: Model,
@@ -104,21 +107,6 @@ def remember(
     `correct_memory`; neither establishes duplication by itself.
     Daecore manages
     lifecycle; no calls made just to earn credit are needed.
-
-    Arguments: `content` (required): at most 200 KiB of free-form prose
-    leading with the claim, then who it concerns, why, any limiting
-    condition, and event or applicability dates, future plans included;
-    Daecore records the write time. Distinguish what was reported from what
-    was verified. One fact or decision per call: a bundle can only be
-    corrected whole, so leave out details that will change before the
-    decision does. `model` (required): the model making the change, as your
-    request, session or instructions name it, or null when nothing names it;
-    never a guess. `citations` (default none): up to 32 objects, each a
-    `target_id` a read tool returned (`mem_`, `imp_`, `corp_` or `doc_`), an
-    optional `source_quote` occurring exactly once in `content`, and an
-    optional `target_quote` from the source. `readopt` (default none): only
-    to make exact retired wording current again, with its
-    `retirement_revision` and a new `correction_reason`.
 
     Reading the reply: `outcome` is `created`, `reaffirmed` (an exact current
     repeat) or `readopted`, with the short `id` and the `memory_revision`
@@ -259,7 +247,8 @@ def update_citations(
     memory_revision: MemoryRevision,
     add: Citations = None,
     remove: Annotated[list[str] | None, Field(description=(
-        "`edge_` ids of this memory's citations to retract, as inspect shows them. Omitted or [] removes nothing."
+        "`edge_` ids of this memory's citations to retract, as a `support` block or inspect shows them. "
+        'Omitted or [] removes nothing.'
     ))] = None,
     edit: CitationEdits = None,
     ctx: Context | None = None,
@@ -282,20 +271,6 @@ def update_citations(
     renews its recorded support, which still cannot prove the source's
     claims. All changes in one call apply or none do. Citations you do not
     mention stay; removing one retracts only the link.
-
-    Arguments: `id` (required): the current owned `mem_` memory; the short
-    form or a unique prefix of at least 8 characters works. `memory_revision`
-    (required): the full token the memory's last read or write returned; a
-    `support` repair block carries it.
-    `model` (required): the model making the change, as your request, session
-    or instructions name it, or null when nothing names it. `add` (default
-    none): up to 32 citation objects: a `target_id` a read tool returned, an
-    optional `source_quote` occurring exactly once in the memory's text, and
-    an optional `target_quote`. `remove` (default none): `edge_` ids of this
-    memory's citations to retract, as a `support` block or inspect shows them.
-    `edit` (default none): up to 32 objects, each an `edge_id` of this
-    memory's citations with its new `target_id` and optional quotes, as `add`
-    takes them.
 
     Reading the reply: `outcome` is `updated`, with the new full
     `memory_revision`, the `edge_` ids `added`, `removed` and `reasserted`,

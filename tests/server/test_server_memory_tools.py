@@ -143,10 +143,12 @@ class RecallSurfaceTests(unittest.TestCase):
         remember_doc = ' '.join((server_tools_memory.remember.__doc__ or '').lower().split())
 
         self.assertIn('save one durable fact, decision, preference, plan or verified finding', remember_doc)
-        self.assertIn('at most 200 kib of free-form prose', remember_doc)
+        tools = {tool.name: tool for tool in asyncio.run(server.mcp.list_tools())}
+        # The argument that takes the text states how much one memory may hold.
+        content = tools['remember'].input_schema['properties']['content']['description']
+        self.assertIn('at most 200 kib', ' '.join(content.lower().split()))
         # Hosts learn that recall changes nothing from its read-only annotation.
-        (recall,) = [tool for tool in asyncio.run(server.mcp.list_tools()) if tool.name == 'recall']
-        self.assertIs(recall.annotations.read_only_hint, True)
+        self.assertIs(tools['recall'].annotations.read_only_hint, True)
 
     def test_instructions_do_not_advertise_removed_remember_params(self):
         # Contract guard: the remember tool dropped agent-set tags/confidence

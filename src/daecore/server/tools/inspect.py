@@ -63,7 +63,8 @@ def inspect(
         'restart.'
     ))] = None,
     links: Annotated[bool, Field(description=(
-        "List the item's connections instead of its evidence."
+        "List the item's connections instead of its evidence, up to 32 per page with each citation's status; "
+        'retired roots and targets are ordinary items.'
     ))] = False,
     workspaces: Annotated[Workspaces, Field(description=(
         'With links only: whose documents count, `current` (default: the request\'s own workspace, '
@@ -89,20 +90,6 @@ def inspect(
     dated in `body_dates`. Items keep `recorded_at` and `time_basis`.
     links=true lists every held link, followed or not, with status, reasons
     and repairs; `explore_link` walks resolved links up to 3 hops.
-
-    Arguments: `id` (required): a `mem_`, `imp_`, `corp_` or `doc_` id a read
-    tool returned; the short form or a unique prefix of at least 8 characters
-    after the underscore works. `memory_revision` (default none): require the
-    state an earlier read returned; a changed memory refuses.
-    `include` (default []): extra sections. For memory:
-    events, delivered_queries, lineage, lifecycle_details, hashes,
-    bodies, provenance and code_references; for a passage: context, hashes and occurrence;
-    none for a `doc_` or with links=true. `cursor` (default none): the
-    previous reply's cursor (`links.cursor` with links=true), with `id` and
-    `include` unchanged. `links` (default false): list connections instead of
-    evidence, up to 32 per page with each citation's status; retired roots
-    and targets are ordinary items. `workspaces` (default `current`): with
-    links only: `current`, `all` or workspace names.
 
     Reading the reply: a retained memory returns its whole body even when
     retired, with origin, dates, citations, active notes and, for

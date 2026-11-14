@@ -80,15 +80,9 @@ TOOL_TEXT = {
          '  revisions read.'),
     ),
     'inspect': (
-        ('events, delivered_queries, lineage', 'events, delivered_queries, scores, lineage'),
-        ('context, hashes and occurrence', 'context, hashes, occurrence and scores'),
         ('dates, citations', 'dates, labels, citations'),
         ('Dates and\nhashes establish', 'Dates,\nhashes and labels establish'),
     ),
-    'recall': (('an end date drops replacements and write-ups saved later.\n',
-                'an end date drops replacements and write-ups saved later.\n'
-                '`focus` (default `general`) changes only how items are presented, never\n'
-                'their ranking or wording, so never repeat a query under another focus.\n'),),
     'remember': (('Daecore manages\nlifecycle; no calls made just to earn credit are needed.',
                   'Daecore classifies saved text and manages\n'
                   'lifecycle; no type tags or calls made just to earn credit are needed.'),),

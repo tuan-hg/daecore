@@ -138,8 +138,8 @@ def _breach_notice() -> dict | None:
 def health(
     telemetry: Annotated[bool, Field(description=(
         "Add the operator's figures: recent call latency (`performance`), `faults`, disk `storage`, search "
-        '`capacity`, the `index` generation and `code_references.not_tracked`. Omit for the report an agent '
-        'acts on.'
+        '`capacity`, the `index` generation and `code_references.not_tracked`, references no workspace ever '
+        'held. Omit for the report an agent acts on.'
     ))] = False,
     ctx: Context | None = None,
 ) -> HealthPacket:
@@ -171,11 +171,6 @@ def health(
     already reviewed it, and the cited source: correct a claim that no longer
     holds; otherwise call the named repair tool with the given tokens.
     These are indexed support judgments, within this reader's visibility.
-
-    Arguments: `telemetry` (default false): add the operator's figures:
-    recent call latency (`performance`), `faults`, disk `storage`, search
-    `capacity`, the `index` generation and `code_references.not_tracked`,
-    references no workspace ever held. Omit it for the report an agent acts on.
 
     Reading the reply: `outcome` is `healthy`, `degraded`, or `unavailable`
     when neither memory nor the document index can serve, with `notices`

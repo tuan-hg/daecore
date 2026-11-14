@@ -167,8 +167,8 @@ def annotate_memory(
         '`add` (default), `edit`, `withdraw` or `acknowledge`.'
     ))] = 'add',
     note_id: Annotated[str | None, Field(description=(
-        "For edit and withdraw: the note's `note_id`, as a note preview, inspect's `notes` or its last result "
-        "shows it."
+        "For edit, and for withdraw of a note: the note's `note_id`, as a note preview, inspect's `notes` or its "
+        'last result shows it.'
     ))] = None,
     references: Annotated[list[str] | None, Field(description=(
         'For acknowledge, and for withdraw of an acknowledgment instead of a note: the missing code '
@@ -205,19 +205,6 @@ def annotate_memory(
     seen and disappears again. Correct a memory whose advice the change made
     wrong instead. `withdraw` with `references` undoes an acknowledgment. It
     needs no free note slot.
-
-    Arguments: `id` (required): the owned `mem_` or imported `imp_` memory;
-    the short form or a unique prefix of at least 8 characters works. `model`
-    (required): the model making the change, as your request, session or
-    instructions name it, or null when nothing names it. `memory_revision`
-    (required): the token of the memory you reviewed. `operation` (default
-    `add`): `add`, `edit`, `withdraw` or `acknowledge`. `content` (required
-    for `add`, `edit` and `acknowledge`, omitted for `withdraw`): the note or
-    the reason, at most 512 characters. `note_id` (required for `edit` and
-    for `withdraw` of a note): the note's id, as a note preview, inspect's
-    `notes` or your last result show it. `references`
-    (required to `acknowledge` or to `withdraw` an acknowledgment): the
-    flagged ones.
 
     Reading the reply: `outcome` is `annotated`, `edited`, `withdrawn`,
     `acknowledged` or `unchanged` (a note with the same text, or no change),

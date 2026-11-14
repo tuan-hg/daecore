@@ -164,15 +164,6 @@ def recall(
     kind rather than rephrasing; `workspaces` widens or switches which
     documents count. Dormant memory is searched too.
 
-    Arguments: `query` (required): one question of at most about 80 words;
-    name a known condition when it changes the answer. `workspaces` (default
-    `current`): `current`, `all` or enabled workspace names; memory is
-    searched in every workspace. `id_prefix` (default all three): `mem_`,
-    `imp_`, `corp_`. `recorded_from`, `recorded_to` (default none): inclusive
-    YYYY-MM-DD local days of when text was written; undated passages fall
-    outside, and an end date drops replacements and write-ups saved later.
-    There is no size or limit argument.
-
     Reading the reply: items 1 to 10 arrive whole and 11 to 20 as excerpts
     of about 500 bytes; any cut is marked `shortened` with `original_chars`,
     and `inspect` reads the item whole. A memory's `memory_revision` goes
@@ -362,7 +353,7 @@ def recall(
 @mcp_tool_guard('recent_context', breach_check=True)
 def recent_context(
     cursor: Annotated[str | None, Field(description=(
-        'The `cursor` an earlier page returned, for the next 10 older changes. Omit to start.'
+        'The `cursor` an earlier page returned, for the next 10 older changes. Omit to start from the newest.'
     ))] = None,
     ctx: Context | None = None,
 ) -> ActivityPacket:
@@ -378,9 +369,6 @@ def recent_context(
     Effective use: read the first page, then `inspect` the entries the task
     needs in full. Continue with `cursor` only while the dates shown do not
     reach back far enough; a short or empty page can still carry one.
-
-    Arguments: `cursor` (default none): the `cursor` an earlier page returned,
-    for the next ten older changes; omit it to start from the newest.
 
     Reading the reply: a page covers documents of the request's own workspace,
     named in `workspace`, and owned or imported memory from every workspace.

@@ -1,16 +1,16 @@
 """Argument types and descriptions that several tools publish in their input schemas.
 
-A tool's description is its standalone call contract and names every argument
-with its default and allowed values; its schema says in full what each argument
-means and which values it takes. Codex removes argument descriptions from an
-input schema over 5,000 bytes, so the description restates the essentials and
-argument detail stays within that budget.
+A tool's input schema is the contract for its arguments: each argument's
+description says what it means and anything about its values or default that
+the schema's structure cannot, and the description of the tool says when to use
+it, how to read its reply and what no schema can say, without restating its
+arguments. Codex removes argument descriptions from an input schema over 5,000
+bytes, so every schema stays within that budget.
 
-The two exact reads divide the work the other way. Their `query` names every
-key and allowed value once, in the schema's own structure, and carries no
-text per key; their descriptions say when to use the tool and what the schema
-cannot say. The query types are built from the read vocabulary, so a field is
-served exactly as the code that reads it declares it.
+The two exact reads take this furthest: their `query` names every key and
+allowed value once, in the schema's own structure, and carries no text per key.
+The query types are built from the read vocabulary, so a field is served
+exactly as the code that reads it declares it.
 
 Every object argument is closed and every closed value set is an enum, so an
 agent reads the accepted shape instead of guessing it. The value sets restate
@@ -191,17 +191,16 @@ WORK_NAMING = (
 )
 
 Model = Annotated[str | None, Field(description=(
-    'Required: the model making this change, as your request, session or instructions name it. A '
-    'display name such as "Claude Opus 5.5" counts; case, spaces, dots and dashes do not matter. Pass '
-    'null only when nothing names it, never a guess from the host name, a default setting or another '
-    'agent. A supported host may attach call-bound model evidence; both are kept as provenance, never '
-    'treated as verified identity.'
+    'The model making this change, as your request, session or instructions name it; a display name such '
+    'as "Claude Opus 5.5" counts, and case, spaces, dots and dashes do not matter. Pass null only when '
+    'nothing names it, never a guess from the host name, a default setting or another agent.'
 ), json_schema_extra=KEEP_NULL)]
 
 MemoryRevision = Annotated[str, Field(description=(
-    'The exact memory_revision of the memory you read whole, as recall, browse or inspect returned it; '
-    'inspect a `shortened` one first. A changed, removed or recreated instance refuses the write; after that '
-    'refusal, inspect it again before deciding. Never shorten or manufacture this token.'
+    'The exact memory_revision your last read or write of this memory returned; a `support` repair block '
+    'carries it too. Before changing its text or notes, read it whole: inspect a `shortened` one first. A '
+    'changed, removed or recreated instance refuses the write; after that refusal, inspect it again before '
+    'deciding. Never shorten or manufacture this token.'
 ))]
 
 
@@ -229,8 +228,9 @@ class CorrectionTarget(TypedDict):
 
 
 ReplacementRevision = Annotated[str | None, Field(description=(
-    'When new_content matches an existing memory, its reviewed memory_revision is required too. '
-    'Omit it for a new replacement or a retirement.'
+    'When new_content matches an existing memory, its reviewed memory_revision is required too; that '
+    'memory is reused and keeps its own citations, so remove unwanted ones with update_citations. Omit it '
+    'for a new replacement or a retirement.'
 ))]
 
 _CITATIONS = (
@@ -250,7 +250,7 @@ Citations = Annotated[list[Citation] | None, Field(description=_CITATIONS)]
 # A correction's list, where omitted and [] differ: omitting evidence keeps what still holds.
 CarriedCitations = Annotated[list[Citation] | None, Field(description=(
     f'{_CITATIONS} Omitted, the citations of the memories being corrected that still resolve carry over, as '
-    'they were made; [] carries none.'
+    'they were made; a list, even [], takes their place.'
 ))]
 # A list whose absence cites nothing.
 CitationList = Annotated[Sequence[Citation], Field(description=_CITATIONS)]
