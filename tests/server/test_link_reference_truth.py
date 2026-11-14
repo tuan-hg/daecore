@@ -54,7 +54,7 @@ def test_outside_references_require_a_completed_scan_and_never_become_graph_item
     counted = _read(served, 'fetch_stats', query={'where': {'id_prefix': ['mem_']}, 'reports': ['links']})
     assert counted['links']['written'] == {'held': 1, 'outside': 2, 'unresolved': 1, 'ambiguous': 0}
     listed = _read(served, 'inspect', id=source, links=True)
-    assert sum(row.get('outside', False) for row in listed['inspection']['links']['items']) == 2
+    assert sum(row.get('outside', False) for row in listed['items']) == 2
 
     # Starting a new scan invalidates its in-place inventory. The old rows
     # still exist, but cannot establish outside status until completion.
@@ -64,6 +64,9 @@ def test_outside_references_require_a_completed_scan_and_never_become_graph_item
     during = _read(served, 'explore_link', root=source, direction='out')
     assert during['skipped'] == before['skipped']
     assert any(item['code'] == 'files_unchecked' for item in during['notices'])
+    # The link view says so beside its links, as every reply does.
+    listed = _read(served, 'inspect', id=source, links=True)
+    assert any(item['code'] == 'files_unchecked' for item in listed['notices']) and 'inspection' not in listed
 
 
 def test_inline_paths_to_outside_and_missing_files_stay_out_of_link_filters(served):

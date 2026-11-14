@@ -115,6 +115,25 @@ def test_inspect_returns_a_bounded_invalid_id_result(monkeypatch) -> None:
     assert payload['outcome'] == 'refused' and payload['error']
 
 
+@pytest.mark.parametrize(('arguments', 'field'), [
+    ({'id': 'corp_' + 'a' * 16, 'memory_revision': 'mrv1_' + 'b' * 32}, 'memory_revision'),
+    ({'id': 'doc_' + 'a' * 16, 'memory_revision': 'mrv1_' + 'b' * 32, 'links': True}, 'memory_revision'),
+    ({'id': 'mem_' + 'a' * 16, 'workspaces': 'all'}, 'workspaces'),
+    ({'id': 'mem_' + 'a' * 16, 'links': True, 'body': False}, 'body'),
+], ids=['revision-for-a-passage', 'revision-for-a-document-link-view', 'workspaces-without-links',
+        'body-for-the-link-view'])
+def test_an_argument_its_view_does_not_take_is_refused_before_any_read(monkeypatch, arguments, field) -> None:
+    from daecore.server.reads import execution as read_execution
+    from daecore.server.reads import links as link_reads
+    from daecore.server.tools import inspect as inspect_tools
+
+    monkeypatch.setattr(read_execution, 'execute_inspection', lambda *_args, **_kwargs: pytest.fail('read'))
+    monkeypatch.setattr(link_reads, 'inspect_links', lambda *_args, **_kwargs: pytest.fail('read'))
+    monkeypatch.setattr('daecore.observability.event_log.append_mcp_event', lambda *_args, **_kwargs: True)
+    payload = shown_packet(inspect_tools.inspect.__wrapped__(**arguments, ctx=None).serialize(time.perf_counter()))
+    assert (payload['outcome'], payload['code'], payload['field']) == ('refused', 'invalid_request', field)
+
+
 @pytest.mark.usefixtures('canonical_store_authority')
 def test_unreadable_delivery_history_is_reported_not_shown_as_empty(served, monkeypatch):  # noqa: F811
     """The default view leaves delivery history out and reads only how many
@@ -225,14 +244,15 @@ def test_ambiguous_inspection_names_full_candidates_for_an_exact_retry(served, l
     records = [store.remember(f'Memory prefix collision case {n}.').record for n in (28475, 32810)]
     first, second = (record.id for record in records)
     assert first[:12] == second[:12] and first != second
-    result = tools['inspect'](id=first[:12], links=links, workspaces='all')
+    scope = {'workspaces': 'all'} if links else {}
+    result = tools['inspect'](id=first[:12], links=links, **scope)
     packet = shown_packet(result)
     assert result.is_error and packet['code'] == 'ambiguous_id'
     assert first in packet['error'] and second in packet['error']
     assert packet['action'] == next_step('ambiguous_id').action
     for record in records:
         reference = record.id
-        result = tools['inspect'](id=reference, links=links, workspaces='all')
+        result = tools['inspect'](id=reference, links=links, **scope)
         packet = shown_packet(result)
         assert not result.is_error and packet['ok']
         if links:

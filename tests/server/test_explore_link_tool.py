@@ -23,7 +23,7 @@ from daecore.storage.index.document_writers import IndexedDocument, write_docume
 from tests._helpers.document_targets import document_target
 from tests._helpers.evidence_ids import shown
 from tests._helpers.memory_revisions import reviewed_revisions
-from tests._helpers.replies import shown_packet
+from tests._helpers.replies import rendered, shown_packet
 from tests._helpers.serving_index import generation_lease_when_free
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
@@ -578,6 +578,14 @@ def test_inspection_keeps_an_oversized_link_and_pages_after_its_bounded_preview(
     assert second['continuation'] is None
     assert [item['written'] for item in second['items']] == ['[Next](guide.md)']
     assert 'written_truncated' not in second['items'][0]
+    # The reply holds the page at its top level, and its cursor while more remain.
+    long = document_id(WS, 'docs/long.md')
+    shown_first = rendered(tool.inspect(id=long, links=True, workspaces='all'))
+    shown_last = rendered(tool.inspect(id=long, links=True, workspaces='all', cursor=shown_first['cursor']))
+    assert shown_first['root']['id'] == shown(long) and 'inspection' not in shown_first
+    # Each row reads exactly as it did inside the nested page.
+    assert shown_first['items'] == first['items'] and shown_last['items'] == second['items']
+    assert [item['written'] for item in shown_last['items']] == ['[Next](guide.md)'] and 'cursor' not in shown_last
 
 
 def test_link_inspection_discloses_an_unresolved_current_workspace(tool, tmp_path):

@@ -58,9 +58,8 @@ def inspect(
         'other lane are invalid_request.'
     ))] = (),
     cursor: Annotated[str | None, Field(description=(
-        'The preceding reply\'s cursor; with links: true, links.cursor. Keep id and include unchanged. '
-        'Omit to start. Events, lineage, bodies and code_references share one cursor; finished sections do not '
-        'restart.'
+        'The preceding reply\'s cursor. Keep id and include unchanged. Omit to start. Events, lineage, bodies '
+        'and code_references share one cursor; finished sections do not restart.'
     ))] = None,
     body: Annotated[bool, Field(description=(
         "Show the item's own text; false leaves it out. A memory's text comes on its first page only."
@@ -69,11 +68,11 @@ def inspect(
         "List the item's connections instead of its evidence, up to 32 per page with each citation's status; "
         'retired roots and targets are ordinary items.'
     ))] = False,
-    workspaces: Annotated[Workspaces, Field(description=(
+    workspaces: Annotated[Workspaces | None, Field(description=(
         'With links only: whose documents count, `current` (default: the request\'s own workspace, '
         'which the reply names in `workspace`), `all`, or a list of exact workspace names. Broaden only for a '
         'reason in the task; an empty result alone is not one.'
-    ))] = 'current',
+    ))] = None,
     ctx: Context | None = None,
 ) -> InspectionPacket:
     """Read one item by id: a memory's whole body, history, notes, citations
@@ -111,8 +110,8 @@ def inspect(
     shows its indexed text and source dates. A `doc_` pages the indexed file
     or heading within 24,000 bytes: join `content` in `offset_chars` order;
     `original_chars` is the full length.
-    With links=true, `links` holds `root`, `items` (type, direction, `owner`
-    body, note with its `note_id` or document, `edge_id`, `status`,
+    With links=true, the reply holds `root`, `items` (type, direction,
+    `owner` body, note with its `note_id` or document, `edge_id`, `status`,
     unavailable `reason`, `repair`) and `cursor`.
 
     Refusals: a malformed or wrong-kind id (`invalid_id`): copy the id exactly
@@ -121,8 +120,8 @@ def inspect(
     old, recall again. An erased memory is not found too. Nothing current has
     it (`stale_id`): its source changed, so recall again for a current id. An
     ambiguous prefix (`ambiguous_id`): give more characters.
-    A repeated section or one from the other lane
-    (`invalid_request`): fix `include`. A cursor whose state changed (`cursor_stale`, `invalid_cursor`):
+    A repeated section or one from the other lane, or an argument the view
+    does not take (`invalid_request`): fix `include` or drop the argument. A cursor whose state changed (`cursor_stale`, `invalid_cursor`):
     start again without it. A records file (`document_text_unavailable`):
     inspect its passages instead. Similar content is never substituted.
 
@@ -161,13 +160,20 @@ def inspect(
         sections = validate_include('inspect', None if include is None else list(include), id)
     except IncludeError as exc:
         return refused(str(exc), 'name only sections this id accepts')
+    # Arguments a view does not take are refused before anything is read.
+    if memory_revision is not None and str(id).strip().startswith(('corp_', 'doc_')):
+        return refused('memory_revision applies to a memory only', 'leave memory_revision out for a passage or '
+                       'document', 'memory_revision')
     if links:
         if include:
             return refused('include does not apply with links: true', 'leave include empty for the link view')
         if not body:
             return refused('body does not apply with links: true', 'leave body out for the link view', 'body')
-        return _inspect_links(id, cursor=cursor, workspaces=workspaces, ctx=ctx, started=t0,
-                              memory_revision=memory_revision)
+        return _inspect_links(id, cursor=cursor, workspaces='current' if workspaces is None else workspaces, ctx=ctx,
+                              started=t0, memory_revision=memory_revision)
+    if workspaces is not None:
+        return refused('workspaces applies only with links: true', 'leave workspaces out, or set links: true',
+                       'workspaces')
     failure = None
     field = None
     retryable = False
@@ -311,6 +317,8 @@ def _inspect_links(reference, *, cursor, workspaces, ctx, started, memory_revisi
         return inspection_result(outcome=outcome, ok=False, code=code, error=error,
                                  action=step.action if step else None, by=step.by if step else None,
                                  field=field, duration_ms=elapsed_ms, notices=notices, retryable=retryable)
+    # A page's own notices are the reply's, beside those its access gave.
+    notices = [*notices, *page.pop('notices', ())]
     result = inspection_result(outcome='served', duration_ms=elapsed_ms, notices=notices, inspection={
         'kind': 'link_inspection', 'lane': 'links', 'links': page,
     })

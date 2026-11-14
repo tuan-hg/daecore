@@ -210,7 +210,7 @@ def test_handshake_binds_the_fenced_snapshot_and_retains_real_reads(window):
     assert answer['state'] == 'open' and answer['retry_after_sec'] == 5
     assert answer['operation_id'] == window.owner.manifest.operation_id
     view = window.world.serving.update_window.view()
-    packet = internal_packet(view.call('inspect', id=window.world.record.id, workspaces='all'))
+    packet = internal_packet(view.call('inspect', id=window.world.record.id))
     assert packet['ok'], packet
     assert answer == open_window(window)
     assert window.world.serving.update_window.view() is view
@@ -262,7 +262,7 @@ def test_http_routes_only_the_approved_reads_through_the_frozen_view(window, mon
             transport=httpx.ASGITransport(app=app), base_url='http://127.0.0.1:7424'
         ) as client:
             answer = await call(client, 'tools/call', {'name': 'inspect', 'arguments': {
-                'id': window.world.record.id, 'workspaces': 'all'}})
+                'id': window.world.record.id}})
             packet = json.loads(answer['result']['content'][0]['text'])
             assert not answer['result'].get('isError'), answer
             assert packet['content'] == window.world.record.content
@@ -359,7 +359,7 @@ def test_capture_uses_the_published_generation_and_keeps_resident_models(window)
     assert view.searcher() is not window.world.searcher
     assert view.searcher().generation == window.owner.manifest.frozen_identity.index_generation
     assert view.searcher().reranker is window.world.searcher.reranker
-    reply = view.call('inspect', id=window.world.chunk_id, workspaces='all')
+    reply = view.call('inspect', id=window.world.chunk_id)
     assert internal_packet(reply)['ok'] and rendered(reply)['date'] == '2026-01-02'
 
 

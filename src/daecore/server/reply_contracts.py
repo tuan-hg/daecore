@@ -392,6 +392,14 @@ class DocumentInspectionView(TypedDict):
     shortened: NotRequired[bool]
 
 
+class LinkInspectionView(TypedDict):
+    """The links around one item: its root, one page of links and, while more remain, the cursor."""
+
+    of: dict[str, Any]
+    items: list[dict[str, Any]]
+    continuation: NotRequired[str]
+
+
 class DocumentPageView(DocumentInspectionView, total=False):
     workspace: str
     source_document: dict[str, Any]

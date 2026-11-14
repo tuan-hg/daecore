@@ -62,7 +62,7 @@ def test_all_source_reads_use_their_own_date_scope(served, own_date, file_date, 
         assert page['outcome'] == 'served', page
         assert (page['recorded_at'], page['time_basis']) == (document_date, basis)
         links = rendered(tools['inspect'](id=identity, links=True, workspaces='all'))
-        root = links['inspection']['links']['root']
+        root = links['root']
         assert (root['recorded_at'], root['time_basis']) == (document_date, basis)
     ctx, _ = request_context(meta={'cwd': load_registry().workspaces[0].root_path})
     activity = rendered(tools['recent_context'](ctx=ctx))

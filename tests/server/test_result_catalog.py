@@ -94,18 +94,18 @@ def test_read_schemas_reject_incomplete_success_without_rejecting_explicit_unkno
     validators['fetch_stats'].validate(incomplete)
     assert not validators['fetch_stats'].is_valid({key: value for key, value in incomplete.items() if key != 'reason'})
     assert not validators['fetch_stats'].is_valid({**incomplete, 'totals': {'records': 3}})
-    link_page = {'root': {'id': 'mem_0123456789abcdef', 'kind': 'memory',
-                          'recorded_at': None, 'time_basis': 'unknown'}, 'items': [], 'cursor': None}
-    inspected = {**empty, 'inspection': {'kind': 'link_inspection', 'lane': 'links',
-                                        'links': link_page}}
+    inspected = {**empty, 'root': {'id': 'mem_0123456789abcdef', 'kind': 'memory',
+                                   'recorded_at': None, 'time_basis': 'unknown'}, 'items': []}
     validators['inspect'].validate(inspected)
-    for field in ('root', 'items', 'cursor'):
+    # A cursor appears only while more links remain.
+    validators['inspect'].validate({**inspected, 'cursor': 'next-page'})
+    for field in ('root', 'items'):
         broken = deepcopy(inspected)
-        del broken['inspection']['links'][field]
+        del broken[field]
         assert not validators['inspect'].is_valid(broken), field
     for field in ('id', 'kind', 'recorded_at', 'time_basis'):
         broken = deepcopy(inspected)
-        del broken['inspection']['links']['root'][field]
+        del broken['root'][field]
         assert not validators['inspect'].is_valid(broken), field
     memory = {**empty, 'id': 'mem_0123456789abcdef', 'content': 'Exact saved wording.',
               'recorded_at': '2026-01-01T00:00:00Z', 'time_basis': 'recorded',

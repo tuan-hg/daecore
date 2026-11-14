@@ -162,7 +162,7 @@ def test_inspection_and_link_reads_keep_the_imported_text_date(mirror, surface, 
     elif surface == 'links':
         packet = rendered(tools['inspect'](id=record.id, links=True))
         assert packet['outcome'] == 'served', packet
-        item = packet['inspection']['links']['root']
+        item = packet['root']
     else:
         packet = rendered(tools['explore_link'](root=record.id))
         item = next(item for item in packet['items'] if item['id'] == shown(record.id))

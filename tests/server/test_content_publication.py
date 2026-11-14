@@ -202,5 +202,5 @@ def test_a_served_read_carries_the_ticket_the_boundary_checks(served):
     tools, _base, store = served
     record = make_record('The relay copy is published before each runtime switch.')
     set_exact_record_state(store, [record])
-    result = tools['inspect'](id=record.id, workspaces='all')
+    result = tools['inspect'](id=record.id)
     assert result.meta and result.meta.get(PUBLICATION_META_KEY)

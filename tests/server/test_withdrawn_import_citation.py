@@ -101,23 +101,23 @@ def test_the_citation_stays_and_every_count_reads_it_as_unresolved(cited, surfac
 
 
 def test_the_citing_memory_inspects_whole_and_names_the_repair(cited):
-    whole = rendered(cited.tools['inspect'](id=cited.citer.id, include=['provenance', 'events'], workspaces='all'))
+    whole = rendered(cited.tools['inspect'](id=cited.citer.id, include=['provenance', 'events']))
     assert whole['outcome'] == 'served' and whole['id'] == shown(cited.citer.id)
     assert whole['support']['status'] == 'unresolved' and whole['support']['tool'] == 'update_citations'
     assert [entry['target_id'] for entry in whole['citations']] == [shown(cited.imported.id)]
     linked = rendered(cited.tools['inspect'](id=cited.citer.id, links=True, workspaces='all'))
-    (link,) = linked['inspection']['links']['items']
+    (link,) = linked['items']
     assert (link['kind'], link['item'], link['status']) == ('cites', shown(cited.imported.id), 'unresolved')
 
 
 def test_the_dead_citation_can_be_removed(cited):
-    whole = rendered(cited.tools['inspect'](id=cited.citer.id, workspaces='all'))
+    whole = rendered(cited.tools['inspect'](id=cited.citer.id))
     result = cited.tools['update_citations'](
         id=cited.citer.id, model=MODEL,
         memory_revision=whole['memory_revision'], remove=[whole['support']['edge_id']])
     assert not result.is_error, rendered(result)
     assert cited.store.get(cited.citer.id).citations == []
-    assert 'support' not in rendered(cited.tools['inspect'](id=cited.citer.id, workspaces='all'))
+    assert 'support' not in rendered(cited.tools['inspect'](id=cited.citer.id))
 
 
 @pytest.mark.parametrize('operation', ['replace', 'retire'])

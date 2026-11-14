@@ -23,6 +23,7 @@ from daecore.server.reply_contracts import (
     INTERNAL_FIELDS,
     BrowseView,
     DocumentPageView,
+    LinkInspectionView,
     MemoryInspectionView,
     PassageInspectionView,
     StatsView,
@@ -144,30 +145,16 @@ def _success(tool, packet_type, view_type=None, *, reference=None, features):
             fact.setdefault('properties', {})['id'] = {'type': 'string'}
     if view_type is MemoryInspectionView:
         _require(schema, {(): ('memory_revision', 'current', 'created_at')})
-    if tool == 'inspect' and view_type is not None:
+    if view_type in (MemoryInspectionView, PassageInspectionView, DocumentPageView):
         # The id's lane distinguishes otherwise overlapping inspection shapes.
         # Tokens and reference suffixes remain opaque to this result schema.
         properties['id']['pattern'] = ('^(mem|imp)_' if view_type is MemoryInspectionView else
                                         '^corp_' if view_type is PassageInspectionView else '^doc_')
-    if tool == 'inspect' and view_type is None:
-        # The links view intentionally retains its existing nested envelope.
-        _require(schema, {(): ('inspection',)})
-        for inspection in _nodes(schema, schema, ('inspection',)):
-            keep = {'kind', 'lane', 'links'}
-            inspection['properties'] = {key: value for key, value in inspection['properties'].items() if key in keep}
-            inspection['required'] = sorted(keep)
-            inspection['properties']['kind'] = {'const': 'link_inspection'}
-            inspection['properties']['lane'] = {'const': 'links'}
-            inspection['properties']['links'] = {
-                'type': 'object', 'required': ['of', 'items', 'continuation'],
-                'properties': {
-                    'of': {'type': 'object', 'required': ['id', 'kind', 'recorded_at', 'time_basis'],
-                           'properties': {'id': {'type': 'string'}, 'kind': {'type': 'string'},
-                                          **result_schema(ContentDate)['properties']}},
-                    'items': {'type': 'array', 'items': {'type': 'object'}},
-                    'continuation': {'anyOf': [{'type': 'string'}, {'type': 'null'}]},
-                },
-            }
+    if view_type is LinkInspectionView:
+        # Every root names what it is and when it was recorded.
+        properties['of'] = {'type': 'object', 'required': ['id', 'kind', 'recorded_at', 'time_basis'],
+                            'properties': {'id': {'type': 'string'}, 'kind': {'type': 'string'},
+                                           **result_schema(ContentDate)['properties']}}
     if not features.classifier_installed:
         _remove(schema, CLASSIFIER_ONLY_PATHS.get(tool, ()))
     if 'more' in properties:
@@ -201,7 +188,7 @@ def public_result_schema(tool, packet_type, features: AgentFeatures):
     """The success, refusal and error shapes for one registered tool."""
     if tool == 'inspect':
         views = [(MemoryInspectionView, 'mem_'), (PassageInspectionView, 'corp_'),
-                 (DocumentPageView, 'doc_'), (None, None)]
+                 (DocumentPageView, 'doc_'), (LinkInspectionView, None)]
     else:
         views = [({'browse': BrowseView, 'fetch_stats': StatsView}.get(tool), None)]
     profile = 'with-labels' if features.classifier_installed else 'core'

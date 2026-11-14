@@ -135,8 +135,10 @@ length and has no next page.
 
 Exact document and passage inspection checks enabled-workspace access and import
 consent; it does not narrow a known id to the request's current workspace.
-Inspect's `workspaces` selection applies only with `links: true`. Use that mode
-for connections and unresolved targets, or `explore_link` to follow them.
+Inspect takes `workspaces` only with `links: true` and refuses it otherwise, as it
+refuses a `memory_revision` sent for a passage or document. The link view lists
+`root`, `items` and, while more remain, `cursor`; use it for connections and
+unresolved targets, or `explore_link` to follow them.
 A `corp_` graph item keeps its exact passage identity and text.
 
 Ids written in an owned memory body or active note are mentions: `mem_`, `imp_`,

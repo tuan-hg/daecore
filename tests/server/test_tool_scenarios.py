@@ -190,9 +190,9 @@ def test_one_recalled_memory_leads_to_its_evidence_trail_and_back(world):
         # short id, beside the link its subsection writes.
         listed = await call('inspect', id=section['id'], links=True, workspaces='all')
         assert sorted((link['kind'], link['direction'], link['item'])
-                      for link in listed['inspection']['links']['items']) == [
+                      for link in listed['items']) == [
             ('cites', 'in', saved['id']), ('points_to', 'out', shown(document_id(WS, 'docs/restore.md')))]
-        assert listed['inspection']['links']['cursor'] is None
+        assert 'cursor' not in listed
 
         # The full record names the token its next edit needs.
         detail = await call('inspect', id=memory['id'])

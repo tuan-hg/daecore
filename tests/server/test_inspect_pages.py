@@ -111,10 +111,12 @@ def test_records_files_refuse_document_text(served, suffix):
 def test_exact_document_lookup_ignores_search_scope(served):
     tools, base, _store = served
     reference = _write(base, '# Old notes\nRetained indexed words.\n', path='archive/read.md')
-    # Exact reads do not use the search selector, even if it would be invalid for links.
-    page = rendered(tools['inspect'](id=reference, workspaces=['not a registered workspace']))
+    page = rendered(tools['inspect'](id=reference))
     assert page['outcome'] == 'served', page
     assert 'archived' not in page and page['content'].endswith('Retained indexed words.\n')
+    # A workspace selection belongs to the link view: an exact read refuses it before reading.
+    refused = rendered(tools['inspect'](id=reference, workspaces=['not a registered workspace']))
+    assert (refused['outcome'], refused['error']['field']) == ('refused', 'workspaces')
 
 
 def _family(store, contents):

@@ -1667,8 +1667,8 @@ lists omitted sections. A `corp_`
 shows its indexed text and source dates. A `doc_` pages the indexed file
 or heading within 24,000 bytes: join `content` in `offset_chars` order;
 `original_chars` is the full length.
-With links=true, `links` holds `root`, `items` (type, direction, `owner`
-body, note with its `note_id` or document, `edge_id`, `status`,
+With links=true, the reply holds `root`, `items` (type, direction,
+`owner` body, note with its `note_id` or document, `edge_id`, `status`,
 unavailable `reason`, `repair`) and `cursor`.
 
 Refusals: a malformed or wrong-kind id (`invalid_id`): copy the id exactly
@@ -1677,8 +1677,8 @@ and its workspaces against the reply that returned it; if that reply is
 old, recall again. An erased memory is not found too. Nothing current has
 it (`stale_id`): its source changed, so recall again for a current id. An
 ambiguous prefix (`ambiguous_id`): give more characters.
-A repeated section or one from the other lane
-(`invalid_request`): fix `include`. A cursor whose state changed (`cursor_stale`, `invalid_cursor`):
+A repeated section or one from the other lane, or an argument the view
+does not take (`invalid_request`): fix `include` or drop the argument. A cursor whose state changed (`cursor_stale`, `invalid_cursor`):
 start again without it. A records file (`document_text_unavailable`):
 inspect its passages instead. Similar content is never substituted.
 
@@ -1700,7 +1700,7 @@ lifecycle credit.
       "type": "boolean"
     },
     "cursor": {
-      "description": "The preceding reply's cursor; with links: true, links.cursor. Keep id and include unchanged. Omit to start. Events, lineage, bodies and code_references share one cursor; finished sections do not restart.",
+      "description": "The preceding reply's cursor. Keep id and include unchanged. Omit to start. Events, lineage, bodies and code_references share one cursor; finished sections do not restart.",
       "type": "string"
     },
     "id": {
@@ -1752,7 +1752,6 @@ lifecycle credit.
           "type": "array"
         }
       ],
-      "default": "current",
       "description": "With links only: whose documents count, `current` (default: the request's own workspace, which the reply names in `workspace`), `all`, or a list of exact workspace names. Broaden only for a reason in the task; an empty result alone is not one."
     }
   },

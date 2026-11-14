@@ -16,7 +16,9 @@ pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
 def _read(served, tool, **arguments):
-    scope = {} if tool == 'recent_context' else {'workspaces': 'all'}
+    # A workspace selection applies to the reads that take one; inspect takes it with links only.
+    takes = tool != 'recent_context' and (tool != 'inspect' or arguments.get('links'))
+    scope = {'workspaces': 'all'} if takes else {}
     result = served.tools[tool](**scope, **arguments)
     packet = rendered(result)
     assert not result.is_error, packet
@@ -56,7 +58,7 @@ def test_written_forms_keep_their_kinds_in_walks_inspection_and_filters(served):
     links = {(edge[1], edge[2]) for edge in walked['links']}
     assert links == {('points_to', shown(pointed)), ('mentions', shown(mentioned))}
     inspected = _read(served, 'inspect', id=source, links=True)
-    assert {row['kind'] for row in inspected['inspection']['links']['items']} == {'points_to', 'mentions'}
+    assert {row['kind'] for row in inspected['items']} == {'points_to', 'mentions'}
     for kind in ('points_to', 'mentions'):
         listed = _read(served, 'browse', query={'where': {'links': [{'kind': kind, 'direction': 'out'}]}})
         assert {item['id'] for item in listed['items']} == {shown(source)}

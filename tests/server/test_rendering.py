@@ -54,7 +54,9 @@ def test_the_evidence_lines_fit_their_bound():
                                     'record': {'id': 'mem_1', 'content': 'x'}}), EVIDENCE_LINE),
     (_served('inspect', inspection={'kind': 'evidence_inspection', 'lane': 'source_projection',
                                     'occurrence': {'id': 'corp_1', 'content': 'x'}}), SOURCE_EVIDENCE_LINE),
-    (_served('inspect', inspection={'kind': 'link_inspection', 'lane': 'links', 'links': {'items': []}}), None),
+    (_served('inspect', inspection={'kind': 'link_inspection', 'lane': 'links', 'links': {
+        'of': {'id': 'mem_1', 'kind': 'memory', 'recorded_at': '2026-01-01T00:00:00Z', 'time_basis': 'recorded'},
+        'items': []}}), None),
     (_served('explore_link', root='mem_1', items=[{'id': 'mem_1', 'content': 'x'}], status='complete',
              links_changed=False), EVIDENCE_LINE),
     (_served('explore_link', root='corp_1', items=[{'id': 'corp_1', 'content': 'x'}], status='complete',

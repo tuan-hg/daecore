@@ -123,7 +123,7 @@ def test_a_named_file_writer_can_be_reached_later_without_repeating_its_link(ser
     assert {item['id']: item['depth'] for item in packet['items']} == {shown(heading): 0, target: 1, source: 2}
     assert packet['links'] == [[source, 'points_to', target]]
     inspected = rendered(served.tools['inspect'](id=heading, links=True, workspaces=['test']))
-    assert [(link['kind'], link['direction'], link['item']) for link in inspected['inspection']['links']['items']] == [
+    assert [(link['kind'], link['direction'], link['item']) for link in inspected['items']] == [
         ('points_to', 'out', target),
     ]
 
