@@ -15,7 +15,8 @@ _REFERENCE_FIELDS = frozenset({
     'basis_event_id', 'correction_id', 'target_id', 'target_ids',
     'adoption_event_id', 'current_id', 'replacement',
     'linked_memory_ids', 'superseded_by', 'replaced_by', 'replaces',
-    'retired', 'restored', 'citations_removed', 'citations_carried', 'citations_dropped', 'added', 'removed',
+    'retired', 'restored', 'citations_removed', 'citations_carried', 'citations_dropped', 'citations_added',
+    'added', 'removed',
     'reasserted',
     'root', 'via', 'from', 'to', 'item', 'passage',
     # An imported piece's neighbours in its file.

@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from daecore.memory._correction_inspection import UNCHECKED_NOTE, inspect_correction
 from daecore.memory._inspection_contract import (
     DisconnectedSourceReference,
     DocumentTextUnavailable,
@@ -215,9 +216,11 @@ __all__ = [
     'OWNED_ONLY_NOTE',
     'OWNED_ONLY_SECTIONS',
     'SOURCE_CONTEXT_UNAVAILABLE',
+    'UNCHECKED_NOTE',
     'DocumentTextUnavailable',
     'InspectionOptions',
     'InvalidContinuation',
     'StaleEvidenceReference',
+    'inspect_correction',
     'inspect_evidence',
 ]

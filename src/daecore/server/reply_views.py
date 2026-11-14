@@ -41,6 +41,7 @@ from daecore.server.reply_contracts import (
     PASSAGE_DETAIL,
     STATS_DETAIL,
     BrowseView,
+    CorrectionInspectionView,
     DocumentPageView,
     LinkInspectionView,
     MemoryInspectionView,
@@ -397,6 +398,9 @@ def inspection_view(packet: dict, *, include: frozenset[str], extras: Inspection
         view = {'of': page['of'], 'items': page['items'],
                 **({'continuation': page['continuation']} if page.get('continuation') else {})}
         return _result(packet, shown_times(view, (('of', 'recorded_at'),), calendar), LinkInspectionView)
+    if payload.get('lane') == 'correction':
+        return _result(packet, shown_times(deepcopy(payload['correction']), (('at',), ('undone_at',)), calendar),
+                       CorrectionInspectionView)
     if 'document' in payload:
         document = payload['document']
         shown = ('id', 'source_path', 'section_path', 'source_document', 'content', 'offset_chars',

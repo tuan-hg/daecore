@@ -22,6 +22,7 @@ from daecore.server.reply_contracts import (
     FAILURE_DETAIL_FIELDS,
     INTERNAL_FIELDS,
     BrowseView,
+    CorrectionInspectionView,
     DocumentPageView,
     LinkInspectionView,
     MemoryInspectionView,
@@ -188,7 +189,7 @@ def public_result_schema(tool, packet_type, features: AgentFeatures):
     """The success, refusal and error shapes for one registered tool."""
     if tool == 'inspect':
         views = [(MemoryInspectionView, 'mem_'), (PassageInspectionView, 'corp_'),
-                 (DocumentPageView, 'doc_'), (LinkInspectionView, None)]
+                 (DocumentPageView, 'doc_'), (LinkInspectionView, None), (CorrectionInspectionView, None)]
     else:
         views = [({'browse': BrowseView, 'fetch_stats': StatsView}.get(tool), None)]
     profile = 'with-labels' if features.classifier_installed else 'core'

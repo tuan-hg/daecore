@@ -1674,6 +1674,14 @@ or heading within 24,000 bytes: join `content` in `offset_chars` order;
 With links=true, the reply holds `root`, `items` (type, direction,
 `owner` body, note with its `note_id` or document, `edge_id`, `status`,
 unavailable `reason`, `repair`) and `cursor`.
+A `corr_` id takes no other argument and shows one correction: its
+`operation`, `at`, `reason` and `created_by`; the memories it `retired`
+with their state now; its `replacement` (created, reused or reopened);
+`citations_added` to the replacement; `notes_left` on the retired
+memories; and `undo`: `possible` when nothing read blocks it, `blocked`
+with up to five `blockers`, or `unchecked` when only `revert_correction`
+can check what relies on the replacement. One that was undone shows
+`undone` and `undone_at`, without its reason.
 
 Refusals: a malformed or wrong-kind id (`invalid_id`): copy the id exactly
 from a read reply. Nothing you can read has the id (`not_found`): check it
@@ -1708,7 +1716,7 @@ lifecycle credit.
       "type": "string"
     },
     "id": {
-      "description": "An id a read tool returned: `mem_`, `imp_`, `corp_` or a `doc_` file or heading. The short form shown works, as does any unique prefix of at least 8 characters after the underscore.",
+      "description": "An id a read tool returned: `mem_`, `imp_`, `corp_`, a `doc_` file or heading, or a `corr_` correction. The short form shown works, as does any unique prefix of at least 8 characters after the underscore.",
       "type": "string"
     },
     "include": {

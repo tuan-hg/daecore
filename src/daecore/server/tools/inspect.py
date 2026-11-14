@@ -33,7 +33,8 @@ _DAECORE_FAILURES = frozenset({
 @mcp_tool_guard('inspect', breach_check=True)
 def inspect(
     id: Annotated[str, Field(description=(
-        'An id a read tool returned: `mem_`, `imp_`, `corp_` or a `doc_` file or heading. The short form shown '
+        'An id a read tool returned: `mem_`, `imp_`, `corp_`, a `doc_` file or heading, or a `corr_` correction. '
+        'The short form shown '
         'works, as does any unique prefix of at least 8 characters after the underscore.'
     ))],
     memory_revision: Annotated[str | None, Field(description=(
@@ -119,6 +120,14 @@ def inspect(
     With links=true, the reply holds `root`, `items` (type, direction,
     `owner` body, note with its `note_id` or document, `edge_id`, `status`,
     unavailable `reason`, `repair`) and `cursor`.
+    A `corr_` id takes no other argument and shows one correction: its
+    `operation`, `at`, `reason` and `created_by`; the memories it `retired`
+    with their state now; its `replacement` (created, reused or reopened);
+    `citations_added` to the replacement; `notes_left` on the retired
+    memories; and `undo`: `possible` when nothing read blocks it, `blocked`
+    with up to five `blockers`, or `unchecked` when only `revert_correction`
+    can check what relies on the replacement. One that was undone shows
+    `undone` and `undone_at`, without its reason.
 
     Refusals: a malformed or wrong-kind id (`invalid_id`): copy the id exactly
     from a read reply. Nothing you can read has the id (`not_found`): check it
@@ -163,6 +172,14 @@ def inspect(
         result.audit = {'records_read': 0}
         return result
 
+    if str(id).strip().startswith('corr_'):
+        # A correction has one view; every argument that shapes another view is refused before reading.
+        unused = (('include', bool(include)), ('body', not body), ('links', links), ('cursor', cursor is not None),
+                  ('memory_revision', memory_revision is not None), ('workspaces', workspaces is not None))
+        for name, given in unused:
+            if given:
+                return refused(f'{name} does not apply to a correction', f'leave {name} out for a corr_ id', name)
+        return _inspect_correction(id, started=t0)
     try:
         sections = validate_include('inspect', None if include is None else list(include), id)
     except IncludeError as exc:
@@ -262,6 +279,38 @@ def inspect(
         result = inspection_result(outcome='error' if code in _DAECORE_FAILURES else 'refused', ok=False,
                                    code=code, error=error, field=field, duration_ms=elapsed_ms, retryable=retryable)
     result.audit = {'records_read': hits}
+    return result
+
+
+def _inspect_correction(reference, *, started):
+    """One correction as its retained history states it, or the refusal naming why not."""
+    from daecore.evidence_identity import EvidenceIdentityError
+    from daecore.memory.canonical.errors import MemoryStoreIntegrityError
+    from daecore.memory.evidence_inspection import inspect_correction
+    from daecore.memory.records.correction_occurrences import CorrectionHistoryError
+    from daecore.server.lifecycle import get_context
+    from daecore.server.reply_views import InspectionExtras
+    from daecore.time_utils import calendar as process_calendar
+
+    failure = None
+    try:
+        payload = inspect_correction(get_context().memory_store(prepare=False), str(reference).strip())
+    except EvidenceIdentityError as exc:
+        # Malformed, unknown or ambiguous: each cause carries its own code.
+        failure = ('refused', exc.code, str(exc))
+    except (CorrectionHistoryError, MemoryStoreIntegrityError):
+        if not read_posture.active():
+            logger.exception('inspect correction history is unreadable')
+        failure = ('error', 'memory_store_integrity', 'Stored correction history could not be read.')
+    elapsed_ms = (time.perf_counter() - started) * 1000
+    if failure is not None:
+        outcome, code, error = failure
+        result = inspection_result(outcome=outcome, ok=False, code=code, error=error, duration_ms=elapsed_ms)
+        result.audit = {'records_read': 0}
+        return result
+    result = inspection_result(outcome='served', duration_ms=elapsed_ms, inspection=payload)
+    result.view = ReplyView(include=frozenset(), inspection=InspectionExtras(), calendar=process_calendar())
+    result.audit = {'records_read': 1}
     return result
 
 

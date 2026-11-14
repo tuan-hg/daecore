@@ -7,6 +7,15 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from daecore.memory.correction_blockers import (
+    HISTORY_INCOMPLETE,
+    HISTORY_UNREADABLE,
+    OWNERSHIP_LOST,
+    REPLACEMENT_UNAVAILABLE,
+    dependent_corrections,
+    retired_by,
+    retirement_route,
+)
 from daecore.memory.correction_dates import _refresh_carried_dates, _take_back_first_recorded
 from daecore.memory.correction_dependencies import (
     CorrectionIsolationError,
@@ -42,7 +51,6 @@ from daecore.memory.records.lifecycle import materialize_lifecycle
 from daecore.memory.records.schema import (
     MemoryEvent,
     MemoryRecord,
-    format_time,
     parse_time,
     utc_now,
 )
@@ -85,38 +93,9 @@ def _restore_snapshot(record: MemoryRecord, snapshot: dict[str, Any], *, now: da
 
 
 
-def _inverse_retirement_winner(store, event: MemoryEvent) -> str | None:
-    """The exact disposition, including a retained memory deliberately reopened."""
-    occurrence = read_occurrence(store.database.correction_events(event.metadata['correction_id']))
-    if occurrence.winner_disposition in {WinnerDisposition.CREATED, WinnerDisposition.REOPENED_RETIRED}:
-        return occurrence.winner_id
-    return None
-
-
-
-def _refuse_undo_dependencies(store: Any, correction_id: str, event: MemoryEvent) -> None:
-    """Under the writer lock, require dependents to be undone before their basis.
-
-    A later retirement can restore the winner on undo; reuse can leave another
-    target pointing at it. Both depend on an authored winner surviving. A reused
-    winner is not retired by this inverse, regardless of its older birth markers.
-    """
-    ordered: list[str] = []
-    visited: set[str] = set()
-    pending = [(correction_id, event, False)]
-    while pending:
-        current_id, current_event, expanded = pending.pop()
-        if expanded:
-            if current_id != correction_id:
-                ordered.append(current_id)
-            continue
-        if current_id in visited:
-            continue
-        visited.add(current_id)
-        pending.append((current_id, current_event, True))
-        if winner_id := _inverse_retirement_winner(store, current_event):
-            for dependent in store.database.correction_dependents(current_id, winner_id):
-                pending.append((dependent.metadata['correction_id'], dependent, False))
+def _refuse_undo_dependencies(store: Any, correction_id: str) -> None:
+    """Under the writer lock, require dependents to be undone before their basis."""
+    ordered = dependent_corrections(store.database, correction_id)
     if ordered:
         raise CorrectionDependencyError(
             'Later corrections depend on this correction. Revert these first, in order: '
@@ -129,11 +108,11 @@ def _read_correction(store, correction_id):
     try:
         occurrence = read_occurrence(store.database.correction_events(correction_id))
     except (ValueError, TypeError, KeyError) as exc:
-        raise CorrectionDependencyError('The retained correction history cannot prove a safe inverse; inspect it.') from exc
+        raise CorrectionDependencyError(HISTORY_UNREADABLE) from exc
     if occurrence.canceled:
         raise CorrectionError(f'correction {correction_id!r} has already been reverted')
     if not occurrence.complete:
-        raise CorrectionDependencyError('The correction lacks complete retained inverse evidence; inspect its history.')
+        raise CorrectionDependencyError(HISTORY_INCOMPLETE)
     return occurrence
 
 
@@ -203,14 +182,11 @@ def _retirement_still_owned(record, decision, exclusions, *, recovery) -> bool:
 
     In recovery the route may also read unavailable, because its winner was excluded.
     """
-    from daecore.memory.records.exclusion_identity import instance_commitment
-
-    if record.closed_by != decision.correction_id or format_time(record.invalid_at) != decision.original_at:
+    if not retired_by(record, decision.correction_id, decision.original_at):
         return False
     route = record.succession
     expected = decision.winner.commitment if decision.winner is not None else None
-    actual = (instance_commitment(route.target_id, route.target_incarnation_id)
-              if route is not None and route.target_id is not None else None)
+    actual = retirement_route(record)
     if actual == expected:
         return True
     return bool(recovery and expected is not None and expected in exclusions.instances
@@ -237,7 +213,7 @@ def _cancellation_targets(store, decision, participants, exclusions, *, recovery
         if _retirement_still_owned(record, decision, exclusions, recovery=recovery):
             targets.append((part, record))
         elif not recovery:  # In recovery, an already restored or later changed state wins.
-            raise CorrectionDependencyError('This correction no longer owns every target; inspect their current states.')
+            raise CorrectionDependencyError(OWNERSHIP_LOST)
 
     return targets, unexplained
 
@@ -460,7 +436,7 @@ def prepare_cancellation_inverse(
     if recovery and _recovery_is_settled(winner, targets, already_canceled=already_canceled):
         return [], [], {}, set()
     if winner.part is not None and winner.record is None and winner.part.commitment not in evidence.exclusions.instances:
-        raise CorrectionDependencyError('The cancellation winner is unavailable without an exclusion proof.')
+        raise CorrectionDependencyError(REPLACEMENT_UNAVAILABLE)
     effects = decision.winner_effects(winner.history, winner=winner.record) if winner.record is not None else []
     dependencies = (_prove_winner_isolated(store, decision, winner, targets, evidence)
                     if closing_winner and winner.record is not None else set())
@@ -483,7 +459,7 @@ def _seal_cancellation(store, correction_id, *, at, author, authority, retry_dig
     if at < header.created_at:
         # A clock behind the correction is the operator's to fix, as for any other write.
         raise MemoryWriteTimeError.precedes(header.record_id, at, header.created_at)
-    _refuse_undo_dependencies(store, correction_id, occurrence.targets[0])
+    _refuse_undo_dependencies(store, correction_id)
     prior = (decode_dependencies(occurrence.header.metadata['operation']['incoming_before'])
              if occurrence.winner_disposition is WinnerDisposition.REOPENED_RETIRED else ())
     decision = Cancellation.capture(

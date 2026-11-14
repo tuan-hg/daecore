@@ -418,6 +418,41 @@ class LinkInspectionView(TypedDict):
     continuation: NotRequired[str]
 
 
+class CorrectionReplacement(TypedDict):
+    id: str
+    disposition: Literal['created', 'reused', 'reopened']
+    state: Literal['current', 'pending', 'retired']
+
+
+class CorrectionUndo(TypedDict):
+    # `unchecked`: nothing read blocks the undo, and the one check only revert_correction runs is still open.
+    state: Literal['possible', 'blocked', 'unchecked']
+    blockers: NotRequired[list[dict[str, Any]]]
+    blockers_total: NotRequired[int]
+    note: NotRequired[str]
+
+
+class CorrectionInspectionView(TypedDict):
+    """One correction: what it did, to which memories, and whether it can be undone now."""
+
+    correction_id: str
+    operation: Literal['replace', 'retire', 'merge']
+    # Absent only when an erasure left an undone correction nothing but its undo.
+    at: NotRequired[str]
+    # Absent, with the author, when the retired memory that keeps them cannot be read.
+    reason: NotRequired[str]
+    created_by: NotRequired[dict[str, str]]
+    retired: list[dict[str, str]]
+    retired_unavailable: NotRequired[int]
+    replacement: NotRequired[CorrectionReplacement]
+    # Every source the correction put on its replacement, carried over or named in the request.
+    citations_added: NotRequired[list[str]]
+    notes_left: NotRequired[dict[str, int]]
+    undone: NotRequired[Literal[True]]
+    undone_at: NotRequired[str]
+    undo: NotRequired[CorrectionUndo]
+
+
 class DocumentPageView(DocumentInspectionView, total=False):
     workspace: str
     source_document: dict[str, Any]

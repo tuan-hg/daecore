@@ -659,6 +659,8 @@ class InspectionPayload(TypedDict, total=False):
     source_note: str
     # An imported memory's file, heading path, place among its file's pieces and neighbours.
     piece: dict[str, Any]
+    # One correction as its retained history states it, with what blocks its undo.
+    correction: dict[str, Any]
     # By citation id: a citation's condition unless current, the file it names and where that file moved.
     citation_facts: dict[str, CitationFacts]
     expanded_bodies: dict[str, str]

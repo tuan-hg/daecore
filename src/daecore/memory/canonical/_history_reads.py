@@ -38,7 +38,8 @@ class HistoryReads:
         """Correction ids matching a prefix among visible owned history.
 
         Match in the event index, excluding held or erased subjects before
-        deduplication and the limit. A merge's events name one correction.
+        deduplication and the limit. A merge's events name one correction,
+        and an undone one can keep its undo alone, on its replacement.
         No event bodies need decoding to resolve a reference.
         """
         from daecore.memory.policy import canonical_selection_sql
@@ -51,10 +52,11 @@ class HistoryReads:
             "SELECT DISTINCT json_extract(payload, '$.metadata.correction_id') AS correction_id "
             "FROM events INDEXED BY idx_events_correction "
             "WHERE json_extract(payload, '$.metadata.correction_id') >= ? "
-            "AND json_extract(payload, '$.metadata.correction_id') < ? AND event_type IN (?, ?) "
+            "AND json_extract(payload, '$.metadata.correction_id') < ? AND event_type IN (?, ?, ?) "
             f'AND EXISTS (SELECT 1 FROM record_queries r WHERE r.id = events.record_id AND {eligible}) '
             'ORDER BY correction_id LIMIT ?',
-            (prefix, upper, MemoryEventType.SUPERSEDED.value, MemoryEventType.CANCELED_CORRECTION.value, *parameters, limit),
+            (prefix, upper, MemoryEventType.SUPERSEDED.value, MemoryEventType.CANCELED_CORRECTION.value,
+             MemoryEventType.CORRECTION_REVERTED.value, *parameters, limit),
         )]
 
     def correction_events(self, correction_id: str) -> list[MemoryEvent]:

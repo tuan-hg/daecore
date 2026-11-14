@@ -157,6 +157,23 @@ Cite only what a claim rests on. To refer to a memory it replaces, overturns or
 only names, write the id as a mention: a citation to a retired memory reads
 `gone`, and the correction itself records the replacement.
 
+Inspect a correction by its `corr_` id to see what it did before undoing or
+building on it: its operation, time, reason and author, the memories it retired
+with their state now, its replacement and whether the correction created, reused
+or reopened it, the citations it added to the replacement, and how many notes
+stay on the retired memories. `undo` says whether `revert_correction` would go
+through: `possible` when nothing the read can check blocks it, `blocked` with up
+to five blockers and their total, or `unchecked` when the correction created or
+reopened its replacement, because only the undo itself checks whether other
+saved work relies on that replacement. The undo still makes its own final checks
+when it runs. The store keeps the citations a correction added without recording
+whether each was carried over or named in the request, and does not keep the
+ones it dropped: `correct_memory`'s reply is the only place those two lists
+appear. A memory the read cannot open is counted, not named, and a correction
+none of whose memories opens is not found. An undone correction keeps its id,
+its dates and the memories it restored; its reason and a removed replacement
+are gone.
+
 When `support` flags a citation, check the source. Its repair details name the
 citation's edge id, the file it cites (`target_path`, with `moved_to` when that
 file probably moved) and the memory's `memory_revision` for `update_citations`.

@@ -19,6 +19,7 @@ from daecore.evidence_identity import (
     UnknownEvidenceReference,
     parse_lookup,
 )
+from daecore.memory.correction_blockers import effect_blockers
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.contracts import (
     ANNOTATION_CONTENT_MAX,
@@ -280,30 +281,16 @@ def prepare_memory_action(
                 _memory_given_as_correction(store, correction_id.strip()) or f'correction_id: {exc}',
             )
         history = store.database.correction_events(normalized_correction_id)
+        # What a read can already tell is refused here; the undo proves the rest under its lock.
+        blockers = effect_blockers(history, normalized_correction_id, get_record=store.get)
+        if blockers:
+            return _refuse(intent, blockers[0].code, blockers[0].message)
         events = [event for event in history if event.event_type in CORRECTION_HISTORY_TYPES]
         if not events:
             return _refuse(intent, "not_found", f"no correction {normalized_correction_id!r} was found.")
-        if any(event.event_type == MemoryEventType.CORRECTION_REVERTED for event in history):
-            return _refuse(intent, "correction_inactive", f"correction {normalized_correction_id!r} was already reverted.")
-        target_ids: list[str] = []
-        for event in events:
-            metadata = event.metadata or {}
-            target_id = metadata.get("target_id")
-            if not isinstance(target_id, str) or not isinstance(
-                metadata.get("snapshot"), dict
-            ):
-                return _refuse(intent, "correction_unrecoverable",
-                               f"correction {normalized_correction_id!r} lacks a recoverable target snapshot.")
-            target = store.get(target_id)
-            # A correction is revertible while its effect is still in force:
-            # the target is non-current whether it was replaced (successor set)
-            # or retired (interval closed with no successor).
-            if target is None or target.is_current:
-                return _refuse(intent, "correction_inactive", f"correction target {target_id!r} is no longer corrected.")
-            target_ids.append(target_id)
         return PreparedMemoryAction(
             action=intent,
-            target_memory_ids=tuple(sorted(dict.fromkeys(target_ids))),
+            target_memory_ids=tuple(sorted({event.metadata['target_id'] for event in events})),
             correction_id=normalized_correction_id,
         )
 

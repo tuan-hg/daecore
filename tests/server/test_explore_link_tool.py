@@ -808,8 +808,11 @@ def test_link_inspection_refuses_wrong_kind_ids_and_reads_retired_roots(tool):
     """Wrong-kind IDs refuse; retirement retains readable text and links."""
     from daecore.memory.correction import supersede_record
 
-    wrong_kind = _links(tool, 'corr_' + '0' * 16)
+    wrong_kind = _links(tool, 'evt_' + '0' * 16)
     assert (wrong_kind['ok'], wrong_kind['code']) == (False, 'invalid_id')
+    # A correction has a view of its own and no links view, so the argument is what is refused.
+    correction = _links(tool, 'corr_' + '0' * 16)
+    assert (correction['ok'], correction['code'], correction['field']) == (False, 'invalid_request', 'links')
     (memory,) = _citing(tool, 1)
     supersede_record(tool.store, memory, CorrectionRequest(
         reason='No longer applies.', expected_revisions=reviewed_revisions(tool.store, memory),
