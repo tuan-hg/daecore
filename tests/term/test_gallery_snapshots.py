@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from daecore import time_utils
 from tests.term.shape import strip_ansi, terminal_screen
 from tests.term.streams import ColorTTY, Utf8Pipe
 
@@ -35,18 +36,28 @@ def _load_gallery():
 
 
 GALLERY = _load_gallery()
+# Dated evidence stays stale and its year stable as the real clock advances.
+_SCREEN_TIME = datetime(2026, 10, 24, 14, tzinfo=UTC)
+_REAL_NOW = time_utils.utc_now
+_PINNED: list[datetime] = []
+
+
+def _gallery_now() -> datetime:
+    # A screen can be the first to import a module, which then keeps this function for the rest of the
+    # process; once the screen is done it reads the real clock, so later tests see the real date.
+    return _PINNED[0] if _PINNED else _REAL_NOW()
 
 
 @pytest.fixture(autouse=True)
 def _gallery_clock(monkeypatch):
-    from daecore import resources, time_utils
+    from daecore import resources
     from daecore.resources import artifacts
 
-    # Keep dated evidence stale and its year stable as the real clock advances.
-    instant = datetime(2026, 10, 24, 14, tzinfo=UTC)
-    monkeypatch.setattr(time_utils, 'utc_now', lambda: instant)
-    monkeypatch.setattr(resources, 'utc_now', lambda: instant)
-    monkeypatch.setattr(artifacts, 'utc_now', lambda: instant)
+    _PINNED.append(_SCREEN_TIME)
+    for module in (time_utils, resources, artifacts):
+        monkeypatch.setattr(module, 'utc_now', _gallery_now)
+    yield
+    _PINNED.clear()
 
 
 def _render(name: str, stream) -> str:
@@ -77,6 +88,15 @@ def test_gallery_screen_matches_its_snapshot(name, form, monkeypatch):
         path.write_bytes(text.encode('utf-8'))
     assert path.exists(), f'missing snapshot {path.name}: run with DAECORE_UPDATE_SNAPSHOTS=1'
     assert text == path.read_text(encoding='utf-8'), f'{path.name} changed: review the diff, then regenerate'
+
+
+def test_a_clock_a_screen_leaves_behind_reads_the_real_time_once_the_screen_is_done():
+    """A module a screen imports first keeps the clock function it imported. Pinned for good, it would date
+    everything later tests in this process do weeks in the past, and a transfer refuses such memory."""
+    kept = time_utils.utc_now
+    assert kept() == _SCREEN_TIME
+    _PINNED.clear()
+    assert abs((kept() - datetime.now(UTC)).total_seconds()) < 60
 
 
 def test_screens_show_dates_as_people_read_them_and_close_each_problem_with_one_fix():
