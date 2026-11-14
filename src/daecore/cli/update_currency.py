@@ -97,7 +97,7 @@ def isolated_runtime_env(overrides: dict | None = None) -> dict[str, str]:
 
 def update_convergence_env() -> dict[str, str]:
     """Mark candidate children that belong to this live update process."""
-    from daecore.daemon.update_ownership import update_convergence_environment
+    from daecore.daemon.update.ownership import update_convergence_environment
 
     return update_convergence_environment()
 
@@ -148,7 +148,7 @@ def code_current(source_hash: str | None, current_rt: Path | None) -> bool:
     stale."""
     if source_hash is None:
         return False
-    from daecore.daemon.update_state import UpdateStateError, read_update_state
+    from daecore.daemon.update.state import UpdateStateError, read_update_state
     try:
         state = read_update_state()
     except UpdateStateError:

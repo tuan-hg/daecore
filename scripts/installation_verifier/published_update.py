@@ -39,7 +39,7 @@ AFTER_CRASH = ('candidate-removed', 'python-removed', 'no-network', 'maintenance
 # marker is gone.
 _HOLD_THE_UPDATE_LOCK = (
     'import pathlib, sys, time\n'
-    'from daecore.daemon.update_ownership import acquire_update_lock, update_lock_path\n'
+    'from daecore.daemon.update.ownership import acquire_update_lock, update_lock_path\n'
     'lock = acquire_update_lock(update_lock_path())\n'
     'marker = pathlib.Path(sys.argv[1])\n'
     "marker.write_text('held' if lock is not None else 'refused')\n"

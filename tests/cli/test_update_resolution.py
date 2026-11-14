@@ -10,7 +10,7 @@ import pytest
 from daecore import package_build
 from daecore.cli import update_currency, update_reconcile
 from daecore.cli.commands import update as up
-from daecore.daemon import update_ownership
+from daecore.daemon.update import ownership as update_ownership
 from daecore.subprocesses import no_window_kwargs
 
 pytestmark = pytest.mark.usefixtures("runtime_replacement_authority")

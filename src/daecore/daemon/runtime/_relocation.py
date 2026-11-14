@@ -120,7 +120,7 @@ def relocation_runtimes(source: Path) -> tuple[Path, ...]:
 
 def runtime_relocation_changes(source: Path, target: Path) -> tuple[CopiedPathChange, ...]:
     """Keep pointer representation while selecting the copied environments."""
-    from daecore.daemon.update_state import relocation_state_change
+    from daecore.daemon.update.state import relocation_state_change
 
     runtimes = relocation_runtimes(source)
     changes = []

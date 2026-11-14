@@ -198,7 +198,7 @@ class ServingVersionTests:
         assert trust.serving_version() == "2.0.0"
 
     def test_uses_the_exact_active_receipt_when_metadata_is_unreadable(self, home, monkeypatch):
-        from daecore.daemon import update_state
+        from daecore.daemon.update import state as update_state
 
         target = self._pointed_target(home, monkeypatch)
         monkeypatch.setattr(
@@ -215,7 +215,7 @@ class ServingVersionTests:
         assert trust.serving_version() == "2.0.0"
 
     def test_a_receipt_for_another_target_proves_nothing(self, home, monkeypatch):
-        from daecore.daemon import update_state
+        from daecore.daemon.update import state as update_state
 
         self._pointed_target(home, monkeypatch)
         monkeypatch.setattr(

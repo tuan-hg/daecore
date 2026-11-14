@@ -66,7 +66,7 @@ class RenderedTransitionOutcomeTests:
                  'daecore.daemon.activation.run_update_transition',
                  side_effect=lambda request, **_kw: requests.append(request) or outcome,
              ) as transition, \
-             mock.patch('daecore.daemon.update_state.write_update_state') as receipt, \
+             mock.patch('daecore.daemon.update.state.write_update_state') as receipt, \
              mock.patch.object(up, '_run', return_value=0), \
              mock.patch('sys.stdout', stdout), \
              mock.patch('sys.stderr', stderr):

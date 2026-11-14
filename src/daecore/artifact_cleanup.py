@@ -107,7 +107,7 @@ def artifact_cleanup_owners(home: Path, *, index_path: Path | None = None):
     from daecore.admission.cache import PrototypeCache
     from daecore.backup.checkpoint.engine import collect_checkpoint_artifacts
     from daecore.daemon.runtime import lease_runtime_targets
-    from daecore.daemon.update_artifacts import collect_update_artifacts
+    from daecore.daemon.update.artifacts import collect_update_artifacts
     from daecore.inference.model.cache import collect_model_artifacts
     from daecore.package_build import collect_core_wheels
     from daecore.package_install import PACKAGE_CACHE_NAME, collect_package_cache

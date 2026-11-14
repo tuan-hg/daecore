@@ -10,8 +10,9 @@ from pathlib import Path
 import pytest
 
 from daecore import paths
-from daecore.daemon import update_journal, update_transaction
-from daecore.daemon.update_ownership import update_lock_path
+from daecore.daemon.update import journal as update_journal
+from daecore.daemon.update import transaction as update_transaction
+from daecore.daemon.update.ownership import update_lock_path
 from daecore.held_lock import acquire_held_lock
 from daecore.lifecycle_gate import process_start_identity
 

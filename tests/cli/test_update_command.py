@@ -18,15 +18,9 @@ import pytest
 from daecore import package_build, source_build
 from daecore.cli import update_currency, update_reconcile
 from daecore.cli.commands import update as up
-from daecore.daemon import (
-    activation,
-    embedding_transition,
-    runtime,
-    runtime_change,
-    runtime_switch,
-    update_ownership,
-    update_state,
-)
+from daecore.daemon import activation, embedding_transition, runtime, runtime_change, runtime_switch
+from daecore.daemon.update import ownership as update_ownership
+from daecore.daemon.update import state as update_state
 from daecore.inference.hardware import ONNX_RUNTIME_VERSION
 
 pytestmark = pytest.mark.usefixtures("runtime_replacement_authority")
@@ -265,7 +259,7 @@ class CmdUpdateFlowTests:
                     ),
                 ))
                 marker_mock = patches.enter_context(mock.patch(
-                    'daecore.daemon.update_state.write_update_state',
+                    'daecore.daemon.update.state.write_update_state',
                     wraps=update_state.write_update_state,
                 ))
                 probe_values = (
@@ -334,7 +328,7 @@ class CmdUpdateFlowTests:
         with mock.patch.object(
                  update_currency, 'venv_root_of', return_value=Path('C:/u/pipx/venvs/daecore')), \
              mock.patch(
-                 'daecore.daemon.update_ownership.acquire_update_lock', side_effect=_acquire,
+                 'daecore.daemon.update.ownership.acquire_update_lock', side_effect=_acquire,
              ) as acquire, \
              mock.patch.object(update_currency, 'published_code_current', side_effect=_currency), \
              mock.patch.object(update_currency, 'templates_current', return_value=True), \
@@ -927,7 +921,8 @@ class CmdUpdateFlowTests:
         assert 'Checking the installed version' not in '\n'.join(visible)
 
     def _assert_bare_published_same_version(self, out):
-        from daecore.daemon import candidate_checks, update_ownership
+        from daecore.daemon import candidate_checks
+        from daecore.daemon.update import ownership as update_ownership
 
         plan = _plan('1.2.3', current='1.2.3')
         active = Path('C:/u/.daecore/runtime/daecore-1.2.3')

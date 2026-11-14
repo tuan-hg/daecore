@@ -12,16 +12,13 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import reconcile
-from daecore.daemon import (
-    model_evidence,
-    runtime,
-    update_artifacts,
-    update_journal,
-    update_protocol,
-    update_state,
-)
-from daecore.daemon import update_transaction as transaction
+from daecore.daemon import runtime
 from daecore.daemon.maintenance.status import read_maintenance_status
+from daecore.daemon.update import artifacts as update_artifacts
+from daecore.daemon.update import journal as update_journal
+from daecore.daemon.update import model_evidence, transaction
+from daecore.daemon.update import protocol as update_protocol
+from daecore.daemon.update import state as update_state
 from daecore.inference import profile
 from daecore.inference.accelerator import runtime_install_plan
 from daecore.operations.contract import Initiator
@@ -36,7 +33,7 @@ def test_worker_keeps_the_forwarded_terminal_encoding(installation, monkeypatch,
     import subprocess
     import sys
 
-    from daecore.daemon.update_ownership import update_lock_path
+    from daecore.daemon.update.ownership import update_lock_path
     from daecore.held_lock import acquire_held_lock
 
     real_run = subprocess.run
@@ -389,7 +386,7 @@ def test_receipts_in_another_request_format_are_retired_once_no_update_is_pendin
 
 @pytest.mark.parametrize('unowned_receipt', [False, True])
 def test_completed_results_keep_the_last_five_and_exclude_active_readers(installation, monkeypatch, unowned_receipt):
-    from daecore.daemon.update_ownership import update_lock_path
+    from daecore.daemon.update.ownership import update_lock_path
     from daecore.held_lock import acquire_held_lock
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 
@@ -959,7 +956,7 @@ def test_a_format_change_is_undone_and_the_old_version_reads_its_data(installati
 
 
 def test_a_failed_real_search_restores_the_old_version_and_its_data(installation, monkeypatch):
-    from daecore.daemon import update_proof
+    from daecore.daemon.update import proof as update_proof
 
     item = installation
 
@@ -979,7 +976,7 @@ def test_a_failed_real_search_restores_the_old_version_and_its_data(installation
 
 
 def test_the_search_runs_before_the_runtime_switches(installation, monkeypatch):
-    from daecore.daemon import update_proof
+    from daecore.daemon.update import proof as update_proof
 
     item = installation
     selected = []
@@ -1001,7 +998,7 @@ def test_the_result_says_when_no_real_search_ran(installation):
 
 
 def test_the_result_says_when_a_real_search_ran(installation, monkeypatch):
-    from daecore.daemon import update_proof
+    from daecore.daemon.update import proof as update_proof
 
     item = installation
     monkeypatch.setattr(update_proof, 'prove', lambda _config, journal: journal.record(proof={"searched": True}))
@@ -1234,6 +1231,7 @@ def test_protocol_probe_executes_installed_bytes_even_from_a_shadow_checkout(tmp
 
     import packaging
 
+    import daecore
     from daecore.daemon.runtime_switch import candidate_exe
 
     candidate = tmp_path / "candidate"
@@ -1244,7 +1242,7 @@ def test_protocol_probe_executes_installed_bytes_even_from_a_shadow_checkout(tmp
         else next(candidate.glob("lib/python*/site-packages"))
     )
     shutil.copytree(
-        Path(transaction.__file__).parents[1],
+        Path(daecore.__file__).parent,
         site / "daecore",
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
     )
@@ -1340,7 +1338,7 @@ def test_daemon_completion_honors_intent_without_reversing_decided_data(
 
 def test_a_refused_kit_cleanup_leaves_the_update_committed(installation, monkeypatch):
     """Doctor can hold writes as an update ends; the kit then waits for housekeeping."""
-    from daecore.daemon import update_completion
+    from daecore.daemon.update import completion as update_completion
     from daecore.operations.lease import acquire_operation_admission_lease
 
     release = update_completion.release_recovery_kit
@@ -1717,7 +1715,7 @@ def test_update_rebuilds_an_index_owing_new_stamps_without_losing_source_content
     monkeypatch,
     fail_after_convergence,
 ):
-    from daecore.daemon import update_proof
+    from daecore.daemon.update import proof as update_proof
 
     monkeypatch.setattr(update_proof, 'prove', lambda *_args: None)  # The candidate here is a fixture.
     from daecore.config import load_config
@@ -1889,7 +1887,7 @@ def test_a_kit_that_cannot_be_written_publishes_no_update(installation, monkeypa
 
 def test_a_finished_update_releases_its_kit(installation):
     from daecore import paths
-    from daecore.daemon import update_artifacts
+    from daecore.daemon.update import artifacts as update_artifacts
 
     kit = installation.directory / 'kit'
     assert kit.is_dir()

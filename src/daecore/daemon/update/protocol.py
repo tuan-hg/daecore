@@ -110,7 +110,7 @@ def _validate_options(request) -> None:
 
 
 def _validate_provenance(request, candidate: Path) -> None:
-    from daecore.daemon import update_state
+    from daecore.daemon.update import state as update_state
     from daecore.daemon.version_policy import same_public_version
 
     receipt = update_state.update_state_from_payload(request["new_update_state"])

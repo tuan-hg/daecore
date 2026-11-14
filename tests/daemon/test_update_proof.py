@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.daemon import update_proof
+from daecore.daemon.update import proof as update_proof
 from daecore.relay_support.processes import process_start_token
 from daecore.subprocesses import no_window_kwargs
 from daecore.time_utils import utc_now

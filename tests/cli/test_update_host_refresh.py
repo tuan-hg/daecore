@@ -49,7 +49,7 @@ def test_template_probe_runs_the_selected_runtime_without_temporary_work(
 @pytest.mark.parametrize('proof', [{}, {'DAECORE_UPDATE_CONVERGENCE': 'validated-original-owner'}])
 def test_refresh_host_configs_uses_the_same_selected_runtime_and_scope(proof) -> None:
     with (mock.patch.object(up, '_run', return_value=7) as run,
-          mock.patch('daecore.daemon.update_ownership.update_convergence_environment', return_value=proof)):
+          mock.patch('daecore.daemon.update.ownership.update_convergence_environment', return_value=proof)):
         result = up._refresh_host_configs('C:/runtime/daecore.exe')
 
     assert result == 7

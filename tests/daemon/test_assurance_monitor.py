@@ -14,7 +14,7 @@ import pytest
 def test_a_page_breach_closes_only_once_no_update_can_roll_back(
     tmp_path, monkeypatch, updating, intact, expected, checked,
 ) -> None:
-    from daecore.daemon import update_ownership
+    from daecore.daemon.update import ownership as update_ownership
     from daecore.daemon_process import services
     from daecore.storage import integrity
 

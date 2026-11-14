@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 from daecore import file_probe, runtime_use
-from daecore.daemon import update_ownership
+from daecore.daemon.update import ownership as update_ownership
 from daecore.filesystem_walk import logical_path
 from daecore.operations.contract import Authority, Effect
 

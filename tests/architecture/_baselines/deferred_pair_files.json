@@ -61,14 +61,14 @@
  ],
  "daemon->artifact_cleanup": [
   "daemon/relocation/coordinator.py",
-  "daemon/update_transaction.py"
+  "daemon/update/transaction.py"
  ],
  "daemon->assurance_runtime": [
   "daemon/runtime_change.py"
  ],
  "daemon->backup": [
   "daemon/operation_hooks.py",
-  "daemon/update_transaction.py"
+  "daemon/update/transaction.py"
  ],
  "daemon->config": [
   "daemon/assurance_provider.py",
@@ -78,11 +78,11 @@
   "daemon/labeler.py",
   "daemon/release_notices.py",
   "daemon/trust.py",
-  "daemon/update_transaction.py"
+  "daemon/update/transaction.py"
  ],
  "daemon->reconcile": [
   "daemon/drift_state.py",
-  "daemon/update_transaction.py"
+  "daemon/update/transaction.py"
  ],
  "daemon->setup": [
   "daemon/candidate_checks.py",

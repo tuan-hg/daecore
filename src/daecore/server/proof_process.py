@@ -2,7 +2,7 @@
 
 It opens only what a recall reads, serves on a private loopback port through the read-only view a
 paused daemon uses, and holds no authority: it is never the service, publishes no ``daemon.pid``, takes
-no startup lease and starts no background work. ``daecore.daemon.update_proof`` is the updater's side.
+no startup lease and starts no background work. ``daecore.daemon.update.proof`` is the updater's side.
 """
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ import threading
 import time
 from pathlib import Path
 
-from daecore.daemon.update_proof import (
+from daecore.daemon.update.proof import (
     CALL_SECONDS,
     CREDENTIAL,
     HOST,

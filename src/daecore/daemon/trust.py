@@ -434,7 +434,7 @@ def serving_version() -> str | None:
         # temporarily unreadable; a receipt for any other target proves
         # nothing about what restart would spawn.
         try:
-            from daecore.daemon.update_state import read_update_state
+            from daecore.daemon.update.state import read_update_state
 
             receipt = read_update_state()
             receipt_target = (

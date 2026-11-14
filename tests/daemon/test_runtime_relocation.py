@@ -58,7 +58,7 @@ def test_payload_relocation_keeps_original_runtime_and_selects_the_copy(tmp_path
 
     from daecore.daemon.relocation.coordinator import move_home_payload, plan_relocate_home
     from daecore.daemon.relocation.copy import read_source_backup
-    from daecore.daemon.update_state import UpdateState, read_update_state, update_state_payload
+    from daecore.daemon.update.state import UpdateState, read_update_state, update_state_payload
     from daecore.package_install import runtime_executable
     from daecore.relay_support.runtime_selection import read_runtime_pointer
     from daecore.subprocesses import no_window_kwargs
@@ -100,7 +100,7 @@ def test_payload_relocation_keeps_original_runtime_and_selects_the_copy(tmp_path
 @pytest.mark.usefixtures('isolated_home_profiles')
 def test_local_update_source_moves_even_when_the_recorded_runtime_is_external(tmp_path, monkeypatch):
     from daecore.daemon.relocation.coordinator import move_home_payload, plan_relocate_home
-    from daecore.daemon.update_state import UpdateState, read_update_state, update_state_payload
+    from daecore.daemon.update.state import UpdateState, read_update_state, update_state_payload
 
     source, target = tmp_path / 'source', tmp_path / 'target'
     origin = source / 'local-tree'

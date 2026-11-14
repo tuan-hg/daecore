@@ -16,8 +16,9 @@ from unittest import mock
 import pytest
 
 from daecore import paths
-from daecore.daemon import activation, runtime_switch, update_state
+from daecore.daemon import activation, runtime_switch
 from daecore.daemon.pidfile import PIDFILE_SCHEMA
+from daecore.daemon.update import state as update_state
 from daecore.relay_support import processes
 
 pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')

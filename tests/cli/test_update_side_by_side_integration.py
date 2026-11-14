@@ -6,9 +6,10 @@ verifier. These tests keep the local pointer, event, and collection fault signal
 
 import json
 
-from daecore.daemon import runtime, update_journal
-from daecore.daemon import update_transaction as transaction
+from daecore.daemon import runtime
 from daecore.daemon.runtime_retirement import collect_runtime_artifacts
+from daecore.daemon.update import journal as update_journal
+from daecore.daemon.update import transaction
 from daecore.runtime_use import RuntimeUsePin
 from tests.daemon.test_update_transaction import installation as _installation_fixture
 

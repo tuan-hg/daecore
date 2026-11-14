@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from daecore import entry
-from daecore.daemon.update_protocol import PROTOCOL_VERSION
+from daecore.daemon.update.protocol import PROTOCOL_VERSION
 
 _SRC = Path(__file__).resolve().parents[1] / 'src'
 _RUN_ENTRY = (f'import runpy, sys\nsys.path.insert(0, {str(_SRC)!r})\n'

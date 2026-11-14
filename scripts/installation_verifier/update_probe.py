@@ -74,7 +74,7 @@ def snapshot(*, probe_models=False, verify_vectors=True):
 def _snapshot(*, probe_models, verify_vectors):
     from daecore.config import load_config
     from daecore.daemon.maintenance.status import read_maintenance_status
-    from daecore.daemon.update_state import read_pending_update_state, read_update_state
+    from daecore.daemon.update.state import read_pending_update_state, read_update_state
     from daecore.inference import profile
     from daecore.memory.index_projection import _projection_matches
     from daecore.memory.projection_outbox import IndexQueryWithdrawalJournal

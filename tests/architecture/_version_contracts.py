@@ -229,14 +229,14 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/daemon/test_daemon_update.py', rows={
-            'src/daecore/daemon/update_state.py:UPDATE_STATE_SCHEMA_VERSION':
+            'src/daecore/daemon/update/state.py:UPDATE_STATE_SCHEMA_VERSION':
                 'daemon.update-state',
         },
     ),
     **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/daemon/test_update_transaction.py', rows={
-            'src/daecore/daemon/update_protocol.py:PROTOCOL_VERSION':
+            'src/daecore/daemon/update/protocol.py:PROTOCOL_VERSION':
                 'daemon.update-transaction',
         },
     ),

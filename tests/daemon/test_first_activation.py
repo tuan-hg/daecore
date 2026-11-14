@@ -8,14 +8,9 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import __version__, entry
-from daecore.daemon import (
-    candidate_checks,
-    handover_steps,
-    release_notices,
-    runtime,
-    update_state,
-    update_transaction,
-)
+from daecore.daemon import candidate_checks, handover_steps, release_notices, runtime
+from daecore.daemon.update import state as update_state
+from daecore.daemon.update import transaction as update_transaction
 from daecore.paths import home
 from daecore.setup import uninstall_execution
 from tests._helpers.runtime_targets import make_runtime_target

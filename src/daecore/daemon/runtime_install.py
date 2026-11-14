@@ -3,7 +3,7 @@
 In-place ``pipx upgrade`` would overwrite the running environment on disk. Python loads modules lazily, so the running
 daemon would hit ``ModuleNotFoundError`` on any module it had not imported yet and crash instead of draining cleanly.
 Side-by-side is the only safe install pattern. Only ``daecore update`` may install code, and the candidate's journaled
-update transaction (``daecore.daemon.update_transaction``) moves the runtime pointer.
+update transaction (``daecore.daemon.update.transaction``) moves the runtime pointer.
 """
 from __future__ import annotations
 
@@ -110,7 +110,7 @@ def install_side_by_side(
     Staging only: the candidate is built (or an existing complete build is
     reused) and fully validated, and the ``current`` pointer never moves.
     The candidate's journaled update transaction
-    (``daecore.daemon.update_transaction``) moves the pointer and recovers an
+    (``daecore.daemon.update.transaction``) moves the pointer and recovers an
     interrupted update.
 
     ``target_version`` names the runtime DIRECTORY; ``requirement_version``

@@ -11,14 +11,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.daemon import release_notices, runtime_install, update_ownership, update_state
+from daecore.daemon import release_notices, runtime_install
 from daecore.daemon.release_notices import (
     DEFAULT_POLL_INTERVAL_SEC,
     committed_revision,
     poll_pypi_latest,
 )
 from daecore.daemon.runtime_install import install_side_by_side, remove_runtime_tree
-from daecore.daemon.update_state import UpdateState, UpdateStateError
+from daecore.daemon.update import ownership as update_ownership
+from daecore.daemon.update import state as update_state
+from daecore.daemon.update.state import UpdateState, UpdateStateError
 
 pytestmark = pytest.mark.usefixtures("runtime_replacement_authority")
 

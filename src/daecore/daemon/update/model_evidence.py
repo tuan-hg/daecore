@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from daecore import file_probe
-from daecore.daemon import update_protocol
+from daecore.daemon.update import protocol as update_protocol
 
 # Distributions the inference code imports to load and run models: the ONNX
 # runtimes and NVIDIA libraries, the embedding and tokenizer libraries, and

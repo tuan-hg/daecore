@@ -52,8 +52,8 @@ def _recovery_config(config_override: Any | None = None):
 
 def _someone_is_updating() -> bool:
     """Whether a live process holds the update lock, or a live candidate is executing an update."""
-    from daecore.daemon.update_journal import executor_lock_path
-    from daecore.daemon.update_ownership import lock_held_by_live_owner, update_lock_path
+    from daecore.daemon.update.journal import executor_lock_path
+    from daecore.daemon.update.ownership import lock_held_by_live_owner, update_lock_path
 
     return any(lock_held_by_live_owner(path) for path in (update_lock_path(), executor_lock_path()))
 
@@ -94,7 +94,7 @@ def _wait_for_update_recovery() -> None:
     import time
 
     from daecore import term
-    from daecore.daemon.update_ownership import recovery_holds_update_lock
+    from daecore.daemon.update.ownership import recovery_holds_update_lock
 
     told = False
     while _update_recovery_in_progress() or recovery_holds_update_lock() or (told and _someone_is_updating()):
@@ -139,8 +139,8 @@ def attempt_automatic_maintenance_recovery(
 
         manifest = read_maintenance_manifest()
         if manifest is not None and manifest.operation_journal_kind == 'runtime-update-v1':
-            from daecore.daemon.update_journal import RESOLVED_RECOVERY
-            from daecore.daemon.update_transaction import recover_pending
+            from daecore.daemon.update.journal import RESOLVED_RECOVERY
+            from daecore.daemon.update.transaction import recover_pending
 
             outcome = recover_pending(restart_service=restart_daemon)
             if outcome is None or outcome.status not in RESOLVED_RECOVERY:

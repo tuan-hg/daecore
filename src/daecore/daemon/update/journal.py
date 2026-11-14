@@ -13,9 +13,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from daecore import file_probe, paths
-from daecore.daemon import update_protocol
 from daecore.daemon.runtime_change import RuntimeSelection
-from daecore.daemon.update_protocol import PROTOCOL_VERSION
+from daecore.daemon.update import protocol as update_protocol
+from daecore.daemon.update.protocol import PROTOCOL_VERSION
 
 #: Outcomes that finish a runtime change and leave none pending, so a new one may start.
 RESOLVED_RECOVERY = frozenset({"committed", "failed-restored"})
@@ -72,7 +72,7 @@ def read_state(directory: Path) -> dict:
 
 
 def _receipt(payload):
-    from daecore.daemon import update_state
+    from daecore.daemon.update import state as update_state
 
     return update_state.update_state_from_payload(payload) if payload is not None else None
 

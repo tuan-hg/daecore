@@ -170,7 +170,7 @@ def _index_rebuild_outlook() -> tuple[str, dict | None] | None:
 def cmd_update(args) -> int:
     """Run a managed update, using a lifecycle flow for mutating convergence."""
     from daecore import exit_codes
-    from daecore.daemon import update_ownership
+    from daecore.daemon.update import ownership as update_ownership
 
     flow = None
     preflight = ExitStack()
@@ -201,7 +201,7 @@ def cmd_update(args) -> int:
         if sys.stdout.isatty():
             checking = preflight.enter_context(term.ChildFlow(stream=sys.stdout))
             checking.stage('preflight', 'Checking the installed version and update requirements')
-        from daecore.daemon import update_transaction
+        from daecore.daemon.update import transaction as update_transaction
 
         blocked = update_transaction.unresolved_recovery(update_lock)
         if blocked is not None:
@@ -515,7 +515,8 @@ def _build_tree_wheels(args, plan, source_hash: str):
 def _prepare_update(args, resolved: _UpdateResolution, flow) -> _PreparedUpdate | int:
     """Name the runtime the handover built, and describe the move to it."""
     from daecore import exit_codes
-    from daecore.daemon import activation, release_notices, runtime_install, update_state
+    from daecore.daemon import activation, release_notices, runtime_install
+    from daecore.daemon.update import state as update_state
 
     t_start = time.monotonic()
     if flow is not None:
@@ -712,7 +713,7 @@ def _committed_receipt_error(expected_payload, version: str | None, current_runt
     Only the receipt is read here: the caller already read the runtime pointer
     and the promoted version, and a second pointer read could disagree with it.
     """
-    from daecore.daemon import update_state
+    from daecore.daemon.update import state as update_state
 
     if version is None or current_runtime is None:
         return 'the promoted runtime identity could not be read'

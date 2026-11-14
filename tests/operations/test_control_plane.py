@@ -1101,7 +1101,7 @@ def test_update_state_writer_uses_configuration_coordinator(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    from daecore.daemon import update_state
+    from daecore.daemon.update import state as update_state
 
     marker = tmp_path / "update-state.json"
     observed_operation_types: list[str] = []

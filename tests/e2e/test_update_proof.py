@@ -27,7 +27,8 @@ import json, sys
 from pathlib import Path
 
 from daecore.config import load_daemon_config
-from daecore.daemon import fence, update_proof
+from daecore.daemon import fence
+from daecore.daemon.update import proof as update_proof
 from daecore.operations.contract import Initiator
 from daecore.operations.runtime import operation_scope
 

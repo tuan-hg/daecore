@@ -135,7 +135,9 @@ def converge_data_migrations(
         return True, None
     from types import SimpleNamespace
 
-    from daecore.daemon import update_journal, update_state, update_transaction
+    from daecore.daemon.update import journal as update_journal
+    from daecore.daemon.update import state as update_state
+    from daecore.daemon.update import transaction as update_transaction
     from daecore.inference import profile
 
     candidate = Path(new_exe).resolve().parent.parent

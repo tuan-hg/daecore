@@ -8,8 +8,10 @@ from pathlib import Path
 import pytest
 
 from daecore import paths
-from daecore.daemon import activation, runtime, runtime_switch, update_ownership, update_state
+from daecore.daemon import activation, runtime, runtime_switch
 from daecore.daemon.runtime_install import InstallOutcome
+from daecore.daemon.update import ownership as update_ownership
+from daecore.daemon.update import state as update_state
 from daecore.inference import profile as execution_profile
 
 pytestmark = pytest.mark.usefixtures("_activation_home", "runtime_replacement_authority")
@@ -134,7 +136,8 @@ class TestCandidateStaging:
 
     @pytest.mark.parametrize('reused', [False, True])
     def test_staging_leaves_live_state_to_one_candidate_dispatch(self, monkeypatch, reused):
-        from daecore.daemon import update_journal, update_transaction
+        from daecore.daemon.update import journal as update_journal
+        from daecore.daemon.update import transaction as update_transaction
 
         old = _make_runtime_dir('daecore-1.0.0')
         _write_pointer_for_test(old)
@@ -164,7 +167,8 @@ class TestCandidateStaging:
 
     @pytest.mark.parametrize('defect', ['version', 'provenance', 'protocol'])
     def test_invalid_candidate_cannot_publish_a_request(self, monkeypatch, defect):
-        from daecore.daemon import update_journal, update_transaction
+        from daecore.daemon.update import journal as update_journal
+        from daecore.daemon.update import transaction as update_transaction
 
         old = _make_runtime_dir('daecore-1.0.0')
         _write_pointer_for_test(old)
@@ -230,7 +234,8 @@ def _write_pointer_for_test(target: Path) -> None:
 @pytest.mark.parametrize('kind', ['text', 'symlink'])
 @pytest.mark.parametrize('state', ['current', 'missing', 'self', 'foreign'])
 def test_runtime_pointer_classification_preserves_valid_links(kind, state, tmp_path, monkeypatch):
-    from daecore.daemon import update_journal, update_transaction
+    from daecore.daemon.update import journal as update_journal
+    from daecore.daemon.update import transaction as update_transaction
 
     root = _runtime_root()
     pointer = root / 'current'
@@ -263,7 +268,8 @@ def test_runtime_pointer_classification_preserves_valid_links(kind, state, tmp_p
 
 @pytest.mark.skipif(os.name != 'nt', reason='extended-length spellings exist only on Windows')
 def test_an_extended_length_spelling_of_the_current_runtime_is_not_foreign(monkeypatch):
-    from daecore.daemon import update_journal, update_transaction
+    from daecore.daemon.update import journal as update_journal
+    from daecore.daemon.update import transaction as update_transaction
 
     root = _runtime_root()
     target = root / 'daecore-1.0.0'

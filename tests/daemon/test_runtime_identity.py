@@ -133,7 +133,8 @@ def test_runtime_version_revalidates_changed_candidate_metadata(tmp_path):
 def test_runtime_fingerprint_uses_exact_receipt_when_dist_info_is_unreadable(
     tmp_path, monkeypatch,
 ):
-    from daecore.daemon import identity, update_state
+    from daecore.daemon import identity
+    from daecore.daemon.update import state as update_state
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     runtime = tmp_path / 'runtime' / 'daecore-0.2.0'

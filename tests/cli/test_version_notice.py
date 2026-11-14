@@ -13,7 +13,8 @@ import pytest
 from daecore import term
 from daecore.cli import dispatch, version_notice
 from daecore.cli.commands import setup as setup_commands
-from daecore.daemon import release_notices, runtime, update_state
+from daecore.daemon import release_notices, runtime
+from daecore.daemon.update import state as update_state
 from daecore.relay_support import runtime_selection
 
 

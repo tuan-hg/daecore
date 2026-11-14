@@ -9,16 +9,11 @@ from dataclasses import replace
 from pathlib import Path
 
 from daecore import term
-from daecore.daemon import (
-    activation,
-    runtime,
-    runtime_change,
-    runtime_install,
-    update_ownership,
-    update_state,
-    update_transaction,
-)
+from daecore.daemon import activation, runtime, runtime_change, runtime_install
 from daecore.daemon.runtime.packages import capture_packages
+from daecore.daemon.update import ownership as update_ownership
+from daecore.daemon.update import state as update_state
+from daecore.daemon.update import transaction as update_transaction
 
 
 def configure_accelerator(mode: str, *, expected_profile: str | None = None,

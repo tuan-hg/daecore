@@ -70,7 +70,7 @@ def test_mcp_captures_before_routing(monkeypatch, entry_probe, source_entry, tmp
 @pytest.mark.parametrize('name', ['update-protocol', 'update', 'doctor'])
 def test_runtime_entries_that_take_handoffs_capture_before_work(monkeypatch, entry_probe, name):
     from daecore import entry
-    from daecore.daemon import update_ownership
+    from daecore.daemon.update import ownership as update_ownership
     from daecore.setup.bootstrap import doctor
 
     if name == 'update-protocol':

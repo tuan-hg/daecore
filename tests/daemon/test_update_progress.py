@@ -19,8 +19,10 @@ def test_consoleless_nul_dispatch_cannot_allocate_a_console(tmp_path, monkeypatc
     from unittest.mock import Mock
 
     from daecore import term
-    from daecore.daemon import runtime_switch, update_journal, update_ownership
-    from daecore.daemon import update_transaction as tx
+    from daecore.daemon import runtime_switch
+    from daecore.daemon.update import journal as update_journal
+    from daecore.daemon.update import ownership as update_ownership
+    from daecore.daemon.update import transaction as tx
     from daecore.operations import runtime
 
     request = {'id': 'test', 'candidate': str(tmp_path), 'home': str(tmp_path)}
@@ -69,8 +71,9 @@ import contextlib, json, subprocess, sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-from daecore.daemon import update_journal, update_protocol
-from daecore.daemon import update_transaction as tx
+from daecore.daemon.update import journal as update_journal
+from daecore.daemon.update import protocol as update_protocol
+from daecore.daemon.update import transaction as tx
 directory = Path(sys.argv[1])
 request = {'id': 'test', 'candidate': str(directory), 'home': str(directory)}
 run = subprocess.run
@@ -78,7 +81,7 @@ def worker(command, **kwargs):
     assert '-u' in command
     return run([sys.executable, '-u', '-c', sys.argv[2], str(directory), update_protocol.digest(request)], **kwargs)
 with patch.object(update_journal, 'read_request', return_value=(request, directory)), \
-     patch('daecore.daemon.update_ownership.update_lock_path', return_value=directory/'update.lock'), \
+     patch('daecore.daemon.update.ownership.update_lock_path', return_value=directory/'update.lock'), \
      patch('daecore.daemon.runtime_switch.candidate_exe', return_value=sys.executable), \
      patch('daecore.operations.runtime.yield_operation_admission', contextlib.nullcontext), \
      patch.object(subprocess, 'run', worker):
@@ -116,7 +119,7 @@ print('parent-receipt-verified', flush=True)
 
 
 def test_update_stage_is_visible_without_terminal_controls(capsys):
-    from daecore.daemon.update_progress import progress_stage
+    from daecore.daemon.update.progress import progress_stage
 
     progress_stage('Backing up memories and settings')
     out = capsys.readouterr().out
@@ -126,7 +129,7 @@ def test_update_stage_is_visible_without_terminal_controls(capsys):
 
 def test_child_stages_stay_visible_when_the_animation_cannot_start(monkeypatch):
     from daecore import term
-    from daecore.daemon.update_progress import progress_stage
+    from daecore.daemon.update.progress import progress_stage
     from tests.term.streams import ColorTTY
 
     lifecycle_module = sys.modules['daecore.term.lifecycle']
@@ -154,8 +157,10 @@ def test_successful_exit_without_receipt_cannot_become_success(tmp_path, monkeyp
     from unittest.mock import Mock
 
     from daecore import term
-    from daecore.daemon import runtime_switch, update_journal, update_ownership
-    from daecore.daemon import update_transaction as tx
+    from daecore.daemon import runtime_switch
+    from daecore.daemon.update import journal as update_journal
+    from daecore.daemon.update import ownership as update_ownership
+    from daecore.daemon.update import transaction as tx
     from daecore.operations import runtime
 
     request = {'id': 'test', 'candidate': str(tmp_path), 'home': str(tmp_path)}
@@ -198,7 +203,7 @@ def test_a_failure_during_recovery_is_told_once_on_the_stage_it_stopped(monkeypa
     import importlib.util
 
     from daecore import term
-    from daecore.daemon import update_transaction as recovery
+    from daecore.daemon.update import transaction as recovery
 
     spec = importlib.util.spec_from_file_location('update_worker', recovery.__file__)
     worker = importlib.util.module_from_spec(spec)

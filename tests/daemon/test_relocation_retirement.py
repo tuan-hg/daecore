@@ -429,7 +429,7 @@ def test_interrupted_staging_is_included_in_external_footprint(tmp_path, monkeyp
 def test_live_local_update_reference_keeps_the_copy(tmp_path, monkeypatch):
     import json
 
-    from daecore.daemon.update_state import UpdateState, update_state_payload
+    from daecore.daemon.update.state import UpdateState, update_state_payload
 
     source, target, _journal = _move(tmp_path, monkeypatch)
     state = UpdateState('local', '0.2.0', str(tmp_path / 'external-runtime'),

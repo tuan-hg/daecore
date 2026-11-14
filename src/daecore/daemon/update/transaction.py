@@ -17,17 +17,15 @@ from pathlib import Path
 
 from daecore import file_probe, paths, runtime_use
 from daecore._exclusive_lock import lock_fault
-from daecore.daemon import (
-    model_evidence,
-    update_artifacts,
-    update_completion,
-    update_journal,
-    update_progress,
-    update_proof,
-    update_protocol,
-)
 from daecore.daemon.maintenance.events import measure_update_phases, measure_update_step
-from daecore.daemon.update_protocol import PROTOCOL_VERSION as PROTOCOL_VERSION
+from daecore.daemon.update import artifacts as update_artifacts
+from daecore.daemon.update import completion as update_completion
+from daecore.daemon.update import journal as update_journal
+from daecore.daemon.update import model_evidence
+from daecore.daemon.update import progress as update_progress
+from daecore.daemon.update import proof as update_proof
+from daecore.daemon.update import protocol as update_protocol
+from daecore.daemon.update.protocol import PROTOCOL_VERSION as PROTOCOL_VERSION
 from daecore.operations.rollback_snapshot import RollbackSnapshotFamily
 from daecore.relay_support.environment import child_environment
 from daecore.tree_copy import remove_control_tree
@@ -57,7 +55,7 @@ _RESTORED_MISMATCH = {
 
 
 def _child_environment() -> dict[str, str]:
-    from daecore.daemon.update_ownership import update_convergence_environment
+    from daecore.daemon.update.ownership import update_convergence_environment
 
     env = child_environment(handoff=update_convergence_environment())
     for name in ("PYTHONPATH", "PYTHONHOME"):
@@ -122,7 +120,7 @@ def dispatch(*, update_lock, journal_id: str | None = None, restart_service: boo
     """Run the selected candidate once; custody and execution use real locks."""
     from daecore import term
     from daecore.daemon.runtime_switch import ActivationOutcome, candidate_exe
-    from daecore.daemon.update_ownership import update_lock_path
+    from daecore.daemon.update.ownership import update_lock_path
     from daecore.lifecycle_gate import process_start_identity
     from daecore.operations.runtime import yield_operation_admission
     from daecore.subprocesses import console_handoff_kwargs
@@ -188,7 +186,7 @@ def recover_pending(*, update_lock=None, restart_service: bool = True):
     """Route abandoned maintenance to its pinned package before fence adoption."""
     from contextlib import nullcontext
 
-    from daecore.daemon.update_ownership import recovery_marked, update_lock_path
+    from daecore.daemon.update.ownership import recovery_marked, update_lock_path
     from daecore.held_lock import acquire_held_lock
 
     if not file_probe.path_exists(update_journal.active_path()):
@@ -234,7 +232,7 @@ def _select_profile(journal: update_journal.Journal):
 
 def _capture_predecessor(journal: update_journal.Journal, fence) -> None:
     """Capture small predecessor metadata before fallible snapshot preparation."""
-    from daecore.daemon import update_state
+    from daecore.daemon.update import state as update_state
     from daecore.inference import profile
 
     if "previous_profile" in journal.state:
@@ -491,8 +489,9 @@ def _prepare_models(config, journal: update_journal.Journal, record, selected) -
 
 
 def _converge(config, journal: update_journal.Journal, fence, *, next_phase) -> None:
-    from daecore.daemon import runtime, update_state
+    from daecore.daemon import runtime
     from daecore.daemon.maintenance.records import MaintenancePhase
+    from daecore.daemon.update import state as update_state
     from daecore.inference import profile
     from daecore.testing.crashpoints import crashpoint
 
@@ -578,7 +577,8 @@ def _roll_back_before_mutation(config, journal: update_journal.Journal, fence) -
 
 def _restore_selection(journal: update_journal.Journal) -> None:
     """Put back what the predecessor had selected: its runtime, profile and both update receipts."""
-    from daecore.daemon import runtime, update_state
+    from daecore.daemon import runtime
+    from daecore.daemon.update import state as update_state
     from daecore.inference import profile
 
     state = journal.state
@@ -912,7 +912,7 @@ def run_candidate(arguments: list[str]) -> int:
     ``--defer-service-start`` when the predecessor restarts the daemon itself.
     """
     from daecore import term
-    from daecore.daemon.update_ownership import update_owner_is_live
+    from daecore.daemon.update.ownership import update_owner_is_live
     from daecore.held_lock import acquire_held_lock
 
     args = list(arguments)

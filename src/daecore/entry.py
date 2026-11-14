@@ -28,7 +28,7 @@ USAGE = 2
 
 def _update_protocol(arguments: list[str]) -> int:
     """Print the update protocol this runtime speaks, ``{"runtime_update_protocol": <version>}``."""
-    from daecore.daemon.update_protocol import PROTOCOL_VERSION
+    from daecore.daemon.update.protocol import PROTOCOL_VERSION
 
     if arguments:
         return _usage('update-protocol takes no arguments')
@@ -42,7 +42,7 @@ def _update(arguments: list[str]) -> int:
     Arguments: the journal id, the parent's process id and start identity, then ``--defer-service-start`` when
     the parent restarts the daemon itself.
     """
-    from daecore.daemon import update_transaction
+    from daecore.daemon.update import transaction as update_transaction
 
     return update_transaction.run_candidate(arguments)
 

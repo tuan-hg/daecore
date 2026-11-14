@@ -61,7 +61,7 @@
  "daecore.daemon.spawn_guard": [
   "_wait_for_successor_bind"
  ],
- "daecore.daemon.update_transaction": [
+ "daecore.daemon.update.transaction": [
   "_capture_preimage",
   "_child_environment",
   "_converge",

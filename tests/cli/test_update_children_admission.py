@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.daemon import update_ownership
+from daecore.daemon.update import ownership as update_ownership
 from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 from daecore.operations.contract import Initiator
 from daecore.operations.lease import acquire_operation_admission_lease
@@ -139,8 +139,9 @@ def test_update_yields_shared_admission_to_its_candidate_owner(
 ):
     from types import SimpleNamespace
 
-    from daecore.daemon import update_journal, update_protocol
-    from daecore.daemon import update_transaction as transaction
+    from daecore.daemon.update import journal as update_journal
+    from daecore.daemon.update import protocol as update_protocol
+    from daecore.daemon.update import transaction
 
     payload = {
         'id': 'a' * 32, 'candidate': str(tmp_path / 'candidate'),
@@ -179,8 +180,9 @@ def test_serve_dispatches_update_recovery_without_a_parent_admission_lease(
 ):
     from types import SimpleNamespace
 
-    from daecore.daemon import update_journal, update_protocol
-    from daecore.daemon import update_transaction as transaction
+    from daecore.daemon.update import journal as update_journal
+    from daecore.daemon.update import protocol as update_protocol
+    from daecore.daemon.update import transaction
     from daecore.operations.contract import Authority, Effect
     from daecore.operations.errors import OperationAuthorityError
 

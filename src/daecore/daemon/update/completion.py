@@ -8,8 +8,11 @@ import contextlib
 from dataclasses import dataclass
 
 from daecore import paths
-from daecore.daemon import update_artifacts, update_journal, update_progress, update_protocol
 from daecore.daemon.maintenance.events import measure_update_phases
+from daecore.daemon.update import artifacts as update_artifacts
+from daecore.daemon.update import journal as update_journal
+from daecore.daemon.update import progress as update_progress
+from daecore.daemon.update import protocol as update_protocol
 
 
 def _cleanup_committed(journal: update_journal.Journal):

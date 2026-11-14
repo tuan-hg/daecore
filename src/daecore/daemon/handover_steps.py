@@ -21,7 +21,8 @@ from pathlib import Path
 def activate(source_path: str | None = None, source_hash: str | None = None) -> None:
     """Point at this runtime; ``source_path`` names the tree it was built from, if any."""
     from daecore import __version__
-    from daecore.daemon import candidate_checks, release_notices, runtime, update_state
+    from daecore.daemon import candidate_checks, release_notices, runtime
+    from daecore.daemon.update import state as update_state
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
 
@@ -41,7 +42,8 @@ def activate(source_path: str | None = None, source_hash: str | None = None) -> 
 def finish_update() -> None:
     """Finish the interrupted update, or say why it still needs attention."""
     from daecore import term
-    from daecore.daemon import update_journal, update_transaction
+    from daecore.daemon.update import journal as update_journal
+    from daecore.daemon.update import transaction as update_transaction
 
     outcome = update_transaction.recover_pending()
     if outcome is None:

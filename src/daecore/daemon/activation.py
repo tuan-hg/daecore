@@ -1,7 +1,7 @@
 """The update flow before the candidate takes over: staging and the daemon stop.
 
 Normal update stages an inert candidate here, then synchronously dispatches its
-versioned request to ``update_transaction``. The candidate owns the maintenance
+versioned request to ``update.transaction``. The candidate owns the maintenance
 fence, canonical checkpoint, data convergence, decision, and reopening.
 """
 from __future__ import annotations
@@ -159,7 +159,7 @@ def _current_runtime_version(seams: ActivationSeams, target: Path) -> str | None
     observed = seams.runtime_version(target)
     if observed is not None:
         return observed
-    from daecore.daemon import update_state
+    from daecore.daemon.update import state as update_state
 
     try:
         receipt = update_state.read_update_state()
@@ -299,7 +299,10 @@ def run_update_transition(
     update_lock=None,
 ) -> runtime_switch.ActivationOutcome:
     """Stage only, then let the exact candidate own fenced activation and data."""
-    from daecore.daemon import update_journal, update_ownership, update_state, update_transaction
+    from daecore.daemon.update import journal as update_journal
+    from daecore.daemon.update import ownership as update_ownership
+    from daecore.daemon.update import state as update_state
+    from daecore.daemon.update import transaction as update_transaction
     from daecore.daemon.version_policy import is_downgrade, same_public_version
 
     notify = _guarded_notify(notify or _noop_notify)

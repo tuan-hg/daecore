@@ -20,7 +20,7 @@ def page_breach_disproved(home: Path) -> bool:
     An update that can still roll back would return to a runtime that cannot
     read the closing, so the closing waits until the update has finished.
     """
-    from daecore.daemon.update_ownership import update_in_progress
+    from daecore.daemon.update.ownership import update_in_progress
     from daecore.storage.integrity import pages_proven_intact
 
     return not update_in_progress() and pages_proven_intact(home)

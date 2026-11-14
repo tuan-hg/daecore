@@ -289,7 +289,7 @@ def test_delegated_setup_path_is_gated_too(disabled_home, monkeypatch, capsys):
 def test_marked_setup_child_runs_only_while_the_update_lock_is_live(
     disabled_home, monkeypatch,
 ):
-    from daecore.daemon import update_ownership
+    from daecore.daemon.update import ownership as update_ownership
     from daecore.held_lock import hold_file_lock
 
     reached: list[str] = []
@@ -309,7 +309,7 @@ def test_marked_setup_child_runs_only_while_the_update_lock_is_live(
 def test_update_child_marker_without_a_live_update_stays_fenced(
     disabled_home, monkeypatch,
 ):
-    from daecore.daemon import update_ownership
+    from daecore.daemon.update import ownership as update_ownership
 
     monkeypatch.setenv(update_ownership.UPDATE_CONVERGENCE_ENV_VAR, '1')
     capture_handoffs(monkeypatch)

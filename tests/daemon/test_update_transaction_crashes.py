@@ -23,8 +23,9 @@ installation = _installation_fixture
 DRIVER = r"""
 import json, sys
 from pathlib import Path
-from daecore.daemon import identity, runtime, update_journal
-from daecore.daemon import update_transaction as tx
+from daecore.daemon import identity, runtime
+from daecore.daemon.update import journal as update_journal
+from daecore.daemon.update import transaction as tx
 from daecore.inference import accelerator
 from daecore.security import key_material
 identity.installed_payload_sha256 = lambda _: 'a' * 64
@@ -43,12 +44,12 @@ request, directory = update_journal.read_request()
 if sys.argv[1] == 'fail':
     tx._converge_data = lambda *a: (_ for _ in ()).throw(RuntimeError('candidate migration failed'))
 if sys.argv[1] == 'stuck-after-reopening':
-    from daecore.daemon import update_completion
+    from daecore.daemon.update import completion as update_completion
     import os
     update_completion.complete_service = lambda *a, **kw: os._exit(97)
 if sys.argv[1] in ('hold-in-fence', 'recover-holding-lock'):
     # Hold the update lock as a real updater does; one stays inside the fence, one finishes the update.
-    from daecore.daemon.update_ownership import acquire_update_lock, update_lock_path
+    from daecore.daemon.update.ownership import acquire_update_lock, update_lock_path
     lock = acquire_update_lock(update_lock_path())
     print('held', flush=True)
 if sys.argv[1] == 'recover-as-executor':
@@ -59,7 +60,7 @@ if sys.argv[1] == 'recover-as-executor':
 if sys.argv[1] == 'recovery-lock-briefly':
     # A recovery that still holds the update lock after its maintenance has reopened.
     import time
-    from daecore.daemon.update_ownership import recovery_marked, update_lock_path
+    from daecore.daemon.update.ownership import recovery_marked, update_lock_path
     from daecore.held_lock import acquire_held_lock
     lock = acquire_held_lock(update_lock_path())
     with recovery_marked():
@@ -116,8 +117,9 @@ def start(action):
 def test_interruption_recovers_one_selected_candidate_without_replaying_committed_data(
     installation, boundary
 ):
-    from daecore.daemon import runtime, update_journal
+    from daecore.daemon import runtime
     from daecore.daemon.maintenance.status import read_maintenance_status
+    from daecore.daemon.update import journal as update_journal
     from tests._helpers.memory_state import read_installed_memory
 
     item = installation
@@ -152,8 +154,10 @@ def test_a_later_release_finishes_what_a_stuck_recovery_left(installation, first
     The second run stands for a recovery that hangs until someone kills it. The third is a later
     release: it runs this journal with its own code, outside the candidate.
     """
-    from daecore.daemon import runtime, update_journal, update_protocol
+    from daecore.daemon import runtime
     from daecore.daemon.maintenance.status import read_maintenance_status
+    from daecore.daemon.update import journal as update_journal
+    from daecore.daemon.update import protocol as update_protocol
 
     item = installation
     assert run(item, "run", boundary=first).returncode == 97
@@ -173,7 +177,8 @@ def test_a_later_release_finishes_what_a_stuck_recovery_left(installation, first
 
 
 def test_recovery_stops_a_search_process_the_interrupted_update_left(installation):
-    from daecore.daemon import update_journal, update_protocol
+    from daecore.daemon.update import journal as update_journal
+    from daecore.daemon.update import protocol as update_protocol
     from daecore.relay_support.processes import process_start_token
     from daecore.subprocesses import no_window_kwargs
 
@@ -356,7 +361,7 @@ def test_a_reused_process_id_in_a_crashed_update_lock_is_not_waited_for(installa
     import time
 
     from daecore.daemon.automatic_recovery import attempt_automatic_maintenance_recovery
-    from daecore.daemon.update_ownership import update_lock_path
+    from daecore.daemon.update.ownership import update_lock_path
 
     crashed = run(installation, "run", boundary="update-checkpoint-sealed")
     assert crashed.returncode == 97, crashed.stdout + crashed.stderr
@@ -372,8 +377,8 @@ def test_a_recovery_holds_the_update_lock_as_every_candidate_expects(installatio
     """A candidate of any release accepts its parent only through an ordinary update lock record."""
     import os
 
-    from daecore.daemon import update_transaction
-    from daecore.daemon.update_ownership import recovery_holds_update_lock, update_owner_is_live
+    from daecore.daemon.update import transaction as update_transaction
+    from daecore.daemon.update.ownership import recovery_holds_update_lock, update_owner_is_live
     from daecore.lifecycle_gate import process_start_identity
 
     seen = []

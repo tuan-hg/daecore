@@ -3,7 +3,7 @@ from pathlib import Path
 from unittest import mock
 
 from daecore.cli import update_currency
-from daecore.daemon import update_state
+from daecore.daemon.update import state as update_state
 
 
 class CodeCurrencyTests:

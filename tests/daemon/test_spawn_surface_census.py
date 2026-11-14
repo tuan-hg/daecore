@@ -116,7 +116,7 @@ def test_process_spawn_site_census_is_exact() -> None:
         # owner; test_document_extraction_session covers reuse and deadlines.
         'src/daecore/document_extraction/session.py::_Worker.__init__',
         # The update's real search ends with its pipe; test_update_proof covers the survivor that recovery stops.
-        'src/daecore/daemon/update_proof.py::_start',
+        'src/daecore/daemon/update/proof.py::_start',
     }
 
 
@@ -200,20 +200,20 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
     # Normal update's candidate releases its complete offline fence before
     # restoring service.
     transaction = _function_source(
-        'src/daecore/daemon/update_transaction.py', '_execute',
+        'src/daecore/daemon/update/transaction.py', '_execute',
     )
     fenced = _function_source(
-        'src/daecore/daemon/update_transaction.py', '_run_fenced_update',
+        'src/daecore/daemon/update/transaction.py', '_run_fenced_update',
     )
     completion = _function_source(
-        'src/daecore/daemon/update_transaction.py', '_finish_execution',
+        'src/daecore/daemon/update/transaction.py', '_finish_execution',
     )
     assert 'enter_offline_maintenance(' in fenced
     assert 'verify(' in fenced
     assert 'fence.restart_on_reopen = False' in fenced
     assert transaction.index('_run_fenced_update(') < transaction.index('_finish_execution(')
     service = _function_source(
-        'src/daecore/daemon/update_completion.py', 'complete_service',
+        'src/daecore/daemon/update/completion.py', 'complete_service',
     )
     assert 'complete_service(' in completion
     assert 'restart_runtime_daemon(exe)' in service

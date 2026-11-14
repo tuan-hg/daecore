@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from daecore.daemon import update_ownership
+from daecore.daemon.update import ownership as update_ownership
 from daecore.held_lock import hold_file_lock
 from daecore.lifecycle_gate import process_start_identity
 from daecore.relay_support.environment import child_environment
@@ -29,7 +29,7 @@ def test_owner_proof_survives_intended_children_but_not_lock_release(monkeypatch
         capture_handoffs(monkeypatch)
         assert update_ownership.update_convergence_owner() == (os.getpid(), process_start_identity(os.getpid()))
         script = ('import json; from daecore.relay_support.environment import capture_handoffs; '
-                  'capture_handoffs(); from daecore.daemon.update_ownership import update_convergence_environment; '
+                  'capture_handoffs(); from daecore.daemon.update.ownership import update_convergence_environment; '
                   'print(json.dumps(update_convergence_environment()))')
         child = subprocess.run([sys.executable, '-c', script], capture_output=True, text=True, timeout=20,
                                env=child_environment(handoff=proof), **no_window_kwargs())

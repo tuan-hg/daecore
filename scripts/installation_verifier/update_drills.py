@@ -43,7 +43,7 @@ ROLLBACK_BOUNDARIES = UPDATE_CRASH_BOUNDARIES[:4]
 _CRASH_READBACK = (
     "import json; "
     "from daecore.daemon.maintenance.status import read_maintenance_status; "
-    "from daecore.daemon.update_journal import read_request, read_state; "
+    "from daecore.daemon.update.journal import read_request, read_state; "
     "request,directory=read_request(); state=read_state(directory); "
     "observed=json.loads((directory/'child-exit.json').read_text()); "
     "print(json.dumps({'id':request['id'], 'child_exit':observed['returncode'], 'maintenance_active':read_maintenance_status().active, 'decided':state.get('decided',False), 'request_sha256':observed['request_sha256']}))"

@@ -18,8 +18,9 @@ from pathlib import Path
 from typing import Any
 
 from daecore import runtime_use
-from daecore.daemon import update_ownership, update_state
 from daecore.daemon._version_util import parse_version_tuple
+from daecore.daemon.update import ownership as update_ownership
+from daecore.daemon.update import state as update_state
 from daecore.relay_support import startup
 from daecore.relay_support.environment import child_environment
 from daecore.subprocesses import executable_path, no_window_kwargs

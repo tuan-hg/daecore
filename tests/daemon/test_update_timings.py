@@ -5,7 +5,8 @@ import json
 
 import pytest
 
-from daecore.daemon import runtime_install, update_transaction
+from daecore.daemon import runtime_install
+from daecore.daemon.update import transaction as update_transaction
 from daecore.observability.semconv import validate_event_record
 from tests.daemon.test_update_transaction import installation as installation
 

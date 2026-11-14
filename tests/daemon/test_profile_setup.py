@@ -8,13 +8,9 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.daemon import profile_setup as setup
-from daecore.daemon import (
-    release_notices,
-    runtime_change,
-    runtime_retirement,
-    update_state,
-    update_transaction,
-)
+from daecore.daemon import release_notices, runtime_change, runtime_retirement
+from daecore.daemon.update import state as update_state
+from daecore.daemon.update import transaction as update_transaction
 from daecore.inference import profile
 from daecore.operations.registry import descriptor_for, operation_type_for_cli
 from daecore.setup.cli import parse_args

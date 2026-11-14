@@ -717,7 +717,7 @@ class CanonicalCheckpointEngine:
         # the whole ring until its owner releases it, including unreadable or
         # partial evidence. The caller's store lease excludes a new checkpoint
         # capture between this check and deletion; restore readers have pins.
-        from daecore.daemon.update_artifacts import checkpoint_retention_blockers
+        from daecore.daemon.update.artifacts import checkpoint_retention_blockers
 
         blockers = checkpoint_retention_blockers(self.home)
         if blockers:

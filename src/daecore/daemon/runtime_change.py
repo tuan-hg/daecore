@@ -58,7 +58,8 @@ class RuntimeSelection:
         Returns ``'runtime'``, ``'profile'``, ``'receipt'`` or ``'pending'``, or
         ``None`` when every expected part is selected. Read failures propagate.
         """
-        from daecore.daemon import runtime, update_state
+        from daecore.daemon import runtime
+        from daecore.daemon.update import state as update_state
 
         if self.runtime is not UNSET and runtime.current_target() != self.runtime:
             return 'runtime'
@@ -100,7 +101,8 @@ def flavored_candidate(
     like the current one, never loses its directory to the new candidate.
     Returns the directory version and any staging notes.
     """
-    from daecore.daemon import runtime_install, runtime_retirement, update_state
+    from daecore.daemon import runtime_install, runtime_retirement
+    from daecore.daemon.update import state as update_state
 
     separator = '.' if '+' in version else '+'
     staged = runtime_retirement.durable_pending_target()

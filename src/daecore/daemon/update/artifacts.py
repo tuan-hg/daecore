@@ -17,10 +17,10 @@ from daecore.artifact_observation import (
     ObservationBudget,
     ObservationLimit,
 )
-from daecore.daemon.update_protocol import PROTOCOL_VERSION
-from daecore.daemon.update_protocol import REQUEST_KEYS as _REQUEST_KEYS
-from daecore.daemon.update_protocol import digest as _sha
-from daecore.daemon.update_protocol import write_record as _write
+from daecore.daemon.update.protocol import PROTOCOL_VERSION
+from daecore.daemon.update.protocol import REQUEST_KEYS as _REQUEST_KEYS
+from daecore.daemon.update.protocol import digest as _sha
+from daecore.daemon.update.protocol import write_record as _write
 from daecore.digests import is_sha256
 
 _COMPLETED_RESULTS_KEPT = 5
@@ -550,7 +550,7 @@ def collect_update_artifacts(home: Path):
     Receipts in another request format go too, because no release here can read or recover
     them. Nothing goes while an update is pending: it may still need anything in its folder.
     """
-    from daecore.daemon.update_ownership import update_lock_path
+    from daecore.daemon.update.ownership import update_lock_path
     from daecore.held_lock import acquire_held_lock
     from daecore.operation_files import WorkResult
     from daecore.operations.context import require_operation_authority
