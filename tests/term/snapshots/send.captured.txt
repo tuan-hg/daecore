@@ -2,8 +2,8 @@ Sending to the device invited by receive.json
   · Destination — 192.168.1.20:7431
   · Request expires — 24 Oct 15:00
   · What moves — Memory Daecore already owns keeps its identity and history. The old device's Claude, Codex, and other native memory becomes ordinary owned memory on the new machine, where it can be corrected and permanently forgotten; it is no longer tied to a source. Documents and other corpus files are not moved. Completed forget decisions also move, so old copies cannot restore erased memories.
-  · Recipient fingerprint — 5e6f 7a8b 5e6f 7a8b 5e6f 7a8b 5e6f 7a8b 5e6f 7a8b 5e6f 7a8b 5e6f 7a8b 5e6f 7a8b
-  · transfer fingerprint — 9c0d1e2f9c0d1e2f9c0d1e2f9c0d1e2f9c0d1e2f9c0d1e2f9c0d1e2f9c0d1e2f
+  · Recipient fingerprint — 5e6f 7a8b 5e6f 7a8b
+  · Transfer fingerprint — 9c0d 1e2f 9c0d 1e2f
 
 ✓ Memories sent · <t>
   1,204 memory records

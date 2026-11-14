@@ -17,7 +17,7 @@ import os
 import secrets
 import stat
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +28,7 @@ from daecore.operation_files import WorkArea, WorkError, WorkResult
 from daecore.paths import TRANSFER_WORK_KIND, transfer_request_directory, transfer_state_paths
 from daecore.relay_support.protocol import is_lower_hex
 from daecore.transfer.contracts import (
+    CERTIFICATE_BACKDATE,
     RECEIVE_REQUEST_FORMAT,
     RECEIVE_REQUEST_VERSION,
     REQUEST_LIFETIME,
@@ -112,7 +113,7 @@ def generate_request_identity(
         .issuer_name(name)
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
-        .not_valid_before(current - timedelta(minutes=5))
+        .not_valid_before(current - CERTIFICATE_BACKDATE)
         .not_valid_after(expires_at)
         .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
         .sign(key, algorithm=None)

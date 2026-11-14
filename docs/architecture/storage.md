@@ -392,10 +392,12 @@ on upgrade; cleanup first needs the current dependency checks.
 The [transfer receiver](https://github.com/tuan-hg/daecore/blob/main/src/daecore/transfer/receiver.py)
 binds the request, certificate and manifest, checks bounded frames and payloads,
 and stages received data encrypted. Resource limits and insufficient disk space
-can refuse the request. Partial reception does not make records visible. Request
-expiry bounds network reception; after complete reception, publication and
-recovery have their own lifetime. This protocol is not a reusable offline export
-file, a document transfer or a whole-installation backup.
+can refuse the request. Partial reception does not make records visible. The
+source has one hour from the request's creation to connect. A connection that
+starts in time runs to the end, and one that drops after the hour starts over
+with a new request. After complete reception, publication and recovery have
+their own lifetime. This protocol is not a reusable offline export file, a
+document transfer or a whole-installation backup.
 
 ## Transfer publication has its own commit evidence
 

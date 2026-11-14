@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import shutil
 import threading
+import time
 from datetime import timedelta
 
 import pytest
@@ -154,6 +155,79 @@ def test_a_complete_payload_is_published_after_expiry_on_any_listen_address(home
     assert resumed.ok is True, resumed.to_dict()
     assert sorted(homes.read_store(homes.destination, DESTINATION_USER)['records']) == homes.destination_record_ids(seeded)
     assert homes.pending_requests() == []
+
+
+def test_a_transfer_that_connected_in_time_finishes_after_its_request_expires(homes, monkeypatch) -> None:
+    """The request's lifetime bounds only the start: a sender that connected in time, held at the
+    destination's approval until the request expired, still streams, publishes and finishes."""
+    monkeypatch.setattr('daecore.transfer.request.REQUEST_LIFETIME', timedelta(seconds=20))
+    seeded = homes.seed_source()
+    homes.prepare_destination()
+    held = {}
+
+    def _note_request(request, _path, _resumed):
+        held['request'] = request
+
+    def _approve_once_expired(_presentation):
+        while not held['request'].is_expired():
+            time.sleep(0.2)
+
+    outcome, sent = homes.receive(on_ready=_note_request, on_approval=_approve_once_expired)
+
+    assert held['request'].is_expired()
+    assert sent['ok'] is True, sent
+    assert outcome.ok is True, outcome.to_dict()
+    assert sorted(homes.read_store(homes.destination, DESTINATION_USER)['records']) == homes.destination_record_ids(seeded)
+
+
+def test_a_welcome_sent_after_expiry_still_starts_a_transfer_verified_in_time(homes, monkeypatch) -> None:
+    """The destination alone decides when a transfer started: a sender whose hello it verified in
+    time waits for a welcome that leaves only after the request expired, and the transfer finishes."""
+    from daecore.transfer import receiver
+
+    monkeypatch.setattr('daecore.transfer.request.REQUEST_LIFETIME', timedelta(seconds=20))
+    seeded = homes.seed_source()
+    homes.prepare_destination()
+    held = {}
+    write = receiver.write_frame
+
+    def late_welcome(tls, frame_type, *args, **fields):
+        if frame_type == 'welcome':
+            while not held['request'].is_expired():
+                time.sleep(0.2)
+        return write(tls, frame_type, *args, **fields)
+
+    monkeypatch.setattr(receiver, 'write_frame', late_welcome)
+    outcome, sent = homes.receive(on_ready=lambda request, _path, _resumed: held.update(request=request))
+
+    assert sent['ok'] is True, sent
+    assert outcome.ok is True, outcome.to_dict()
+    assert sorted(homes.read_store(homes.destination, DESTINATION_USER)['records']) == homes.destination_record_ids(seeded)
+
+
+def test_a_hello_verified_after_expiry_starts_nothing(homes, monkeypatch) -> None:
+    """Decoding a large hello can outlast the request's expiry; that sender is refused, not welcomed."""
+    from daecore.transfer import receiver
+
+    monkeypatch.setattr('daecore.transfer.request.REQUEST_LIFETIME', timedelta(seconds=20))
+    homes.seed_source()
+    homes.prepare_destination()
+    held = {}
+    read = receiver.read_frame
+
+    def slow_hello(*args, allowed, **options):
+        frame = read(*args, allowed=allowed, **options)
+        if 'hello' in allowed:
+            while not held['request'].is_expired():
+                time.sleep(0.2)
+        return frame
+
+    monkeypatch.setattr(receiver, 'read_frame', slow_hello)
+    outcome, sent = homes.receive(on_ready=lambda request, _path, _resumed: held.update(request=request))
+
+    assert sent['refusal_code'] == 'request_expired', sent
+    assert outcome.refusal_code == 'request_expired', outcome.to_dict()
+    assert homes.read_store(homes.destination, DESTINATION_USER)['provisioned'] is False
 
 
 def test_unknown_request_state_version_is_preserved_and_named(homes) -> None:

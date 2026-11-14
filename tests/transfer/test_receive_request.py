@@ -97,6 +97,18 @@ def test_receive_cleanup_keeps_parent_authority_after_verification(tmp_path, mon
     assert not ((moved if moved.exists() else parent) / target.name).exists()
 
 
+def test_a_request_made_under_another_lifetime_keeps_its_creation_time(monkeypatch) -> None:
+    """The source dates converted memory at the request's creation, which its signed certificate
+    records, so a request made before the lifetime changed is still dated correctly."""
+    monkeypatch.setattr('daecore.transfer.request.REQUEST_LIFETIME', timedelta(hours=24))
+    made_earlier, _private_key = _request()
+    monkeypatch.undo()
+
+    assert made_earlier.expires_at == NOW + timedelta(hours=24)
+    assert made_earlier.created_at == NOW
+    assert _request()[0].created_at == NOW
+
+
 def test_receive_file_is_content_free_atomic_and_never_replaces_a_file(tmp_path) -> None:
     request, private_key = _request()
     target = tmp_path / 'exchange' / 'receive.json'
@@ -114,7 +126,7 @@ def test_receive_file_is_content_free_atomic_and_never_replaces_a_file(tmp_path)
     parsed, observed = read_receive_file(target)
     assert observed == digest
     assert parsed == request
-    assert parsed.expires_at == NOW + timedelta(hours=24)
+    assert parsed.expires_at == NOW + timedelta(hours=1)
     assert [child.name for child in target.parent.iterdir()] == ['receive.json']
 
     with pytest.raises(TransferRefusal) as refused:

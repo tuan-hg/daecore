@@ -112,15 +112,20 @@ def peer_certificate_sha256(tls_socket: ssl.SSLSocket) -> str:
 # ---------------------------------------------------------------------------
 
 
+def require_unexpired(expires_at: datetime) -> float:
+    """Seconds left before a request expires; it can start a transfer only before then."""
+    remaining = (expires_at - datetime.now(UTC)).total_seconds()
+    if remaining <= 0:
+        raise TransferRefusal('request_expired', 'the receive request expired before the transfer started')
+    return remaining
+
+
 def io_deadline(sock: socket.socket, expires_at: datetime | None = None) -> float:
     """One finite elapsed budget; successful fragments never renew it."""
     seconds = sock.gettimeout()
     seconds = 60.0 if seconds is None else seconds
     if expires_at is not None:
-        remaining = (expires_at - datetime.now(UTC)).total_seconds()
-        if remaining <= 0:
-            raise TransferRefusal('request_expired', 'the receive request expired during the transfer')
-        seconds = min(seconds, remaining)
+        seconds = min(seconds, require_unexpired(expires_at))
     return time.monotonic() + seconds
 
 
@@ -288,6 +293,7 @@ __all__ = [
     'read_frame',
     'refusal_frame_fields',
     'refusal_from_frame',
+    'require_unexpired',
     'server_context',
     'write_all',
     'write_chunk',

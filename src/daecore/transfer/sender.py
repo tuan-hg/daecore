@@ -252,6 +252,9 @@ def _send_snapshot(
             recipient_fingerprint=request.recipient_fingerprint,
             deadline=io_deadline(tls, request.expires_at),
         )
+        # The request's expiry bounds only the start: the hello goes out in time, and the
+        # destination alone decides whether it was verified in time. Once welcomed, the
+        # connection runs to the end; one that drops after expiry starts over.
         welcome = _read(tls, request, {'welcome', 'refuse'})
         next_chunk = welcome.get('next_chunk')
         if type(next_chunk) is not int or next_chunk < 0:
@@ -261,9 +264,9 @@ def _send_snapshot(
         fingerprint = transfer_fingerprint(request.request_id, session_tag, snapshot.digest)
         session['transfer_fingerprint'] = fingerprint
         session['manifest_digest'] = snapshot.digest
-        write_frame(tls, 'manifest', request.request_id, manifest=manifest.as_dict(), deadline=io_deadline(tls, request.expires_at))
+        write_frame(tls, 'manifest', request.request_id, manifest=manifest.as_dict(), deadline=io_deadline(tls))
         report('transfer_fingerprint', fingerprint)
-        tls.settimeout(min(APPROVAL_WAIT_SECONDS, _seconds_until(request.expires_at)))
+        tls.settimeout(APPROVAL_WAIT_SECONDS)
         accept = _read(tls, request, {'accept', 'refuse'})
         resume_from = accept.get('next_chunk')
         if type(resume_from) is not int or not 0 <= resume_from <= manifest.chunk_count:
@@ -284,13 +287,11 @@ def _send_snapshot(
                 total_bytes=manifest.total_bytes,
                 payload_sha256=manifest.payload_sha256,
                 manifest_digest=str(session['manifest_digest']),
-                deadline=io_deadline(tls, request.expires_at),
+                deadline=io_deadline(tls),
             )
         report('complete', 'waiting for the destination to publish and verify')
-        # Once the destination has the complete payload, publication is an
-        # offline operation. The invitation expiry no longer cancels it.
         tls.settimeout(RECEIPT_WAIT_SECONDS)
-        receipt = _read(tls, request, {'receipt', 'refuse'}, after_publication=True)
+        receipt = _read(tls, request, {'receipt', 'refuse'})
         timings['total'] = _elapsed(started)
         summary = parse_wire_receipt(
             receipt.get('summary'),
@@ -359,11 +360,6 @@ def _send_snapshot(
 
 
 
-def _seconds_until(expires_at: datetime) -> float:
-    remaining = (expires_at - datetime.now(tz=UTC)).total_seconds()
-    return max(1.0, remaining)
-
-
 def _connect(request: ReceiveRequest) -> ssl.SSLSocket:
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
@@ -413,12 +409,13 @@ def _connect(request: ReceiveRequest) -> ssl.SSLSocket:
     return tls
 
 
-def _read(tls: ssl.SSLSocket, request: ReceiveRequest, allowed: set[str], *, after_publication: bool = False) -> dict[str, Any]:
+def _read(tls: ssl.SSLSocket, request: ReceiveRequest, allowed: set[str], *,
+          deadline: float | None = None) -> dict[str, Any]:
     frame = read_frame(
         tls,
         request_id=request.request_id,
         allowed=FRAME_TYPES_FROM_DESTINATION & frozenset(allowed),
-        deadline=io_deadline(tls, None if after_publication else request.expires_at),
+        deadline=io_deadline(tls) if deadline is None else deadline,
     )
     if frame['type'] == 'refuse':
         raise refusal_from_frame(frame)
@@ -448,7 +445,7 @@ def _stream_chunks(
             if index != next_index:
                 raise TransferRefusal('payload_invalid', 'staged chunks are not contiguous')
             with checked_handoff(before_send):
-                write_chunk(tls, request.request_id, index, body, deadline=io_deadline(tls, request.expires_at))
+                write_chunk(tls, request.request_id, index, body, deadline=io_deadline(tls))
             in_flight.append(index)
             next_index += 1
             sent += 1

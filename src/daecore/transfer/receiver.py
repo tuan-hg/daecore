@@ -76,6 +76,7 @@ from daecore.transfer.wire import (
     read_frame,
     refusal_frame_fields,
     refusal_from_frame,
+    require_unexpired,
     server_context,
     write_frame,
 )
@@ -636,14 +637,18 @@ def _exchange(session: _Session, tls: ssl.SSLSocket) -> None:
     assert state is not None and request is not None
     rid = request.request_id
 
-    hello = _read(tls, request, {'hello'})
+    # The request's expiry bounds only the start: a sender whose hello is verified in time is
+    # welcomed, and its connection runs to the end. One that drops after expiry starts over.
+    hello = _read(tls, request, {'hello'}, deadline=io_deadline(tls, request.expires_at))
     session_tag = hello.get('session_tag')
     if not is_sha256(session_tag):
         raise TransferRefusal('frame_invalid', 'hello frame is invalid')
     if hello.get('recipient_fingerprint') != request.recipient_fingerprint:
         raise TransferRefusal('request_mismatch', 'the sender holds a different receive request')
     session.hello_verified = True
-    write_frame(tls, 'welcome', rid, next_chunk=state.next_chunk_index(), deadline=io_deadline(tls, request.expires_at))
+    # Decoding a large hello can outlast the expiry, so admission is decided here, not by the read.
+    require_unexpired(request.expires_at)
+    write_frame(tls, 'welcome', rid, next_chunk=state.next_chunk_index(), deadline=io_deadline(tls))
     session.report('connected', 'a sender proved it holds this receive request')
 
     manifest_frame = _read(tls, request, {'manifest'})
@@ -653,7 +658,6 @@ def _exchange(session: _Session, tls: ssl.SSLSocket) -> None:
     schema_refusal = payload_schema_refusal(manifest)
     if schema_refusal is not None:
         raise schema_refusal
-    _require_unexpired(request)
     digest = manifest.digest()
     bound, bound_digest = state.bound_manifest()
     if bound is not None and bound_digest != digest:
@@ -686,18 +690,16 @@ def _exchange(session: _Session, tls: ssl.SSLSocket) -> None:
             'the destination operator did not confirm this transfer',
         )
     session.sender_approved = True
-    _require_unexpired(request)
     _check_disk(session, manifest)
     if bound is None:
         state.bind_manifest(manifest)
     next_chunk = state.next_chunk_index()
-    write_frame(tls, 'accept', rid, next_chunk=next_chunk, deadline=io_deadline(tls, request.expires_at))
+    write_frame(tls, 'accept', rid, next_chunk=next_chunk, deadline=io_deadline(tls))
 
     stream_started = time.perf_counter()
     first_frame: float | None = None
     for index in range(next_chunk, manifest.chunk_count):
-        _require_unexpired(request)
-        deadline = io_deadline(tls, request.expires_at)
+        deadline = io_deadline(tls)
         frame = _read(tls, request, {'chunk'}, deadline=deadline)
         if first_frame is None:
             first_frame = _elapsed(stream_started)
@@ -709,16 +711,14 @@ def _exchange(session: _Session, tls: ssl.SSLSocket) -> None:
                 f'chunk {got_index} is not chunk {index} of the bound manifest',
             )
         state.store_chunk(index, entry.sha256, body)
-        write_frame(tls, 'ack', rid, index=index, deadline=io_deadline(tls, request.expires_at))
+        write_frame(tls, 'ack', rid, index=index, deadline=io_deadline(tls))
         if (index + 1) % 64 == 0:
             session.report('streaming', f'{index + 1:,} of {term.count(manifest.chunk_count, "chunk")} staged')
     if first_frame is not None:
         session.timings['first_frame'] = first_frame
     session.timings['stream'] = _elapsed(stream_started)
 
-    _require_unexpired(request)
     complete = _read(tls, request, {'complete'})
-    _require_unexpired(request)
     if (
         complete.get('chunk_count') != manifest.chunk_count
         or complete.get('total_bytes') != manifest.total_bytes
@@ -739,20 +739,11 @@ def _read(tls: ssl.SSLSocket, request: ReceiveRequest, allowed: set[str], *, dea
         tls,
         request_id=request.request_id,
         allowed=FRAME_TYPES_FROM_SOURCE & (frozenset(allowed) | {'refuse'}),
-        deadline=io_deadline(tls, request.expires_at) if deadline is None else deadline,
+        deadline=io_deadline(tls) if deadline is None else deadline,
     )
     if frame['type'] == 'refuse':
         raise refusal_from_frame(frame)
     return frame
-
-
-def _require_unexpired(request: ReceiveRequest) -> None:
-    """A connection cannot carry a request past its expiry."""
-    if request.is_expired():
-        raise TransferRefusal(
-            'request_expired',
-            'the receive request expired during the transfer; create a new one',
-        )
 
 
 # Refusals whose reasons are built only from protocol facts (codes, counts,

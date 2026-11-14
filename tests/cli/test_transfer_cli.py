@@ -210,10 +210,10 @@ def test_receiver_listening_progress_is_local_and_the_receive_file_is_unchanged(
         assert transfer.cmd_receive(_args(receive_file=str(receive_file), json=json_mode)) == exit_codes.FAILED
     captured = capsys.readouterr()
     # --json keeps the exact time; a screen shows it as people read dates.
-    assert ('127.0.0.1:7700 until 2030-01-01T21:52:00-05:00' in captured.err if json_mode
-            else '127.0.0.1:7700 until 1 Jan 2030 21:52' in captured.out)
+    assert ('127.0.0.1:7700 until 2029-12-31T22:52:00-05:00' in captured.err if json_mode
+            else '127.0.0.1:7700 until 31 Dec 2029 22:52' in captured.out)
     document = json.loads(receive_file.read_bytes())
-    assert document['expires_at'] == '2030-01-02T02:52:00Z'
+    assert document['expires_at'] == '2030-01-01T03:52:00Z'
     parsed, _digest = request.read_receive_file(receive_file)
     assert parsed.expected_fingerprint() == document['recipient_fingerprint']
 
@@ -516,7 +516,8 @@ def test_recipient_approval_is_the_interactive_confirm_prompt(monkeypatch, capsy
     captured = capsys.readouterr()
     assert rc == exit_codes.FAILED
     assert len(prompts) == 1 and 'recipient' in prompts[0]
-    assert 'dddd dddd' in captured.out
+    # Both screens show the same first sixteen characters, which people compare at a glance.
+    assert 'dddd dddd dddd dddd' in captured.out and 'dddd dddd dddd dddd dddd' not in captured.out
     assert 'becomes ordinary owned memory' in captured.out
     assert 'corpus files are not moved' in captured.out
     assert '\x1b[2J' not in captured.out and '\u202e' not in captured.out
@@ -524,6 +525,25 @@ def test_recipient_approval_is_the_interactive_confirm_prompt(monkeypatch, capsy
         assert '\\x1b[2J' in captured.out
     if '\u202e' in host:
         assert '\\u202e' in captured.out
+
+
+def test_the_source_shows_the_transfer_fingerprint_as_the_destination_does(monkeypatch, capsys) -> None:
+    """The destination asks its operator whether the source shows exactly this value."""
+    from daecore.cli.commands.memory import transfer as transfer_commands
+
+    def _send(_config, *, progress, **_kwargs):
+        progress('transfer_fingerprint', '9c0d1e2f' * 8)
+        return TransferOutcome(ok=False, role='source', detail='declined', refusal_code='approval_declined')
+
+    monkeypatch.setattr(transfer_commands, '_interactive_ready', lambda _chrome: True)
+    monkeypatch.setattr(transfer_commands, 'load_config', lambda: SimpleNamespace(resources=ResourcesConfig()))
+    monkeypatch.setattr(transfer_commands, 'send_continuity', _send)
+
+    assert transfer_commands.cmd_send(_args()) == exit_codes.FAILED
+
+    out = capsys.readouterr().out
+    assert 'Transfer fingerprint — 9c0d 1e2f 9c0d 1e2f' in out
+    assert '9c0d 1e2f 9c0d 1e2f 9c0d' not in out and '9c0d1e2f' not in out
 
 
 def test_transfer_approval_shows_the_offer_and_its_fingerprint_before_asking(monkeypatch, capsys) -> None:

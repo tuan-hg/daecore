@@ -176,8 +176,12 @@ def _progress(as_json: bool):
     stream = sys.stderr if as_json else sys.stdout
 
     def _report(stage: str, detail: str) -> None:
+        if stage == 'transfer_fingerprint':
+            # The destination's operator compares this with their own screen.
+            _fingerprint_lines('Transfer fingerprint', detail, stream)
+            return
         persistent = stage in {
-            'transfer_fingerprint', 'listening', 'received', 'published',
+            'listening', 'received', 'published',
             'indexed', 'verified', 'consumed', 'expired', 'rejected', 'failed',
         }
         status = 'warn' if stage in {'rejected', 'expired', 'failed'} else 'info'

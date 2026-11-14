@@ -2,9 +2,7 @@ Receiving on 0.0.0.0:7431
   · Receive file — receive.json
   · Listening on — 192.168.1.20:7431
   · Expires — 24 Oct 15:00
-  · Recipient fingerprint
-    5e6f 7a8b 5e6f 7a8b 5e6f 7a8b 5e6f 7a8b 5e6f 7a8b 5e6f 7a8b 5e6f 7a8b 5e6f
-    7a8b
+  · Recipient fingerprint — 5e6f 7a8b 5e6f 7a8b
   · Next
     copy the receive file to the source and run
     daecore memory send receive.json there
@@ -24,9 +22,7 @@ Receiving on 0.0.0.0:7431
     Completed forget decisions also arrive. Old copies stay excluded;
     deliberate new saves remain allowed. Once accepted, these decisions remain
     even if the transfer needs recovery.
-  · Transfer fingerprint
-    9c0d 1e2f 9c0d 1e2f 9c0d 1e2f 9c0d 1e2f 9c0d 1e2f 9c0d 1e2f 9c0d 1e2f 9c0d
-    1e2f
+  · Transfer fingerprint — 9c0d 1e2f 9c0d 1e2f
   · received — the complete payload is staged and validated
   · consumed — the private request key and staging are gone
 

@@ -12,6 +12,7 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import cached_property
 from typing import Any
 
 from daecore.digests import is_sha256
@@ -41,7 +42,12 @@ CONVERTED_CREATION_DOMAIN = 'daecore.transfer.converted-creation.v1'
 ABSORBED_NATIVE_DOMAIN = 'daecore.transfer.absorbed-native.v1'
 """Domain for the non-qualifying event an owned record gets when it absorbs history."""
 
-REQUEST_LIFETIME = timedelta(hours=24)
+REQUEST_LIFETIME = timedelta(hours=1)
+"""How long a receive request waits for its source to connect. A connection that starts in
+time runs to the end; one that drops after this starts over with a new request."""
+
+CERTIFICATE_BACKDATE = timedelta(minutes=5)
+"""How long before its request a request certificate becomes valid, for small clock differences."""
 
 MAX_FRAME_BYTES = 8 * 1024 * 1024
 MAX_CHUNK_BYTES = 1024 * 1024
@@ -173,10 +179,11 @@ def sha256_hex(data: bytes) -> str:
 
 
 def render_fingerprint(digest_hex: str) -> str:
-    """Render a 64-hex digest as sixteen groups of four for side-by-side comparison."""
+    """Render a 64-hex digest's first sixteen characters as four groups of four, the part both
+    operators compare side by side. Machine output keeps the whole digest."""
     if not is_sha256(digest_hex):
         raise ValueError('fingerprint must be a 64-character lowercase hex digest')
-    return ' '.join(digest_hex[index:index + 4] for index in range(0, 64, 4))
+    return ' '.join(digest_hex[index:index + 4] for index in range(0, 16, 4))
 
 
 def format_utc(value: datetime) -> str:
@@ -218,13 +225,17 @@ class ReceiveRequest:
     certificate_sha256: str
     recipient_fingerprint: str
 
-    @property
+    @cached_property
     def created_at(self) -> datetime:
-        """Stable operation instant implied by the fixed request lifetime."""
+        """When the destination made this request, read from its signed certificate.
 
-        # The public request stores whole seconds. An in-memory request and
-        # the same request read on another process must bind identical state.
-        return self.expires_at.replace(microsecond=0) - REQUEST_LIFETIME
+        An in-memory request and the same request read on another process must bind
+        identical state, and a request made under another lifetime keeps its true instant.
+        """
+        from cryptography import x509
+
+        certificate = x509.load_der_x509_certificate(self.certificate_der)
+        return certificate.not_valid_before_utc + CERTIFICATE_BACKDATE
 
     def fingerprint_material(self) -> dict[str, Any]:
         return {
@@ -494,6 +505,7 @@ class TransferOutcome:
 
 __all__ = [
     'ABSORBED_NATIVE_DOMAIN',
+    'CERTIFICATE_BACKDATE',
     'CONVERTED_CREATION_DOMAIN',
     'DISK_SAFETY_MARGIN_BYTES',
     'MAX_CHUNKS',

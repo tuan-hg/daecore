@@ -8,11 +8,8 @@ Sending to the device invited by receive.json
     forgotten; it is no longer tied to a source. Documents and other corpus
     files are not moved. Completed forget decisions also move, so old copies
     cannot restore erased memories.
-  · Recipient fingerprint
-    5e6f 7a8b 5e6f 7a8b 5e6f 7a8b 5e6f 7a8b 5e6f 7a8b 5e6f 7a8b 5e6f 7a8b 5e6f
-    7a8b
-  · transfer fingerprint
-    9c0d1e2f9c0d1e2f9c0d1e2f9c0d1e2f9c0d1e2f9c0d1e2f9c0d1e2f9c0d1e2f
+  · Recipient fingerprint — 5e6f 7a8b 5e6f 7a8b
+  · Transfer fingerprint — 9c0d 1e2f 9c0d 1e2f
 
 ✓ Memories sent · <t>
   1,204 memory records

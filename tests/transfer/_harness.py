@@ -1226,7 +1226,7 @@ class TransferHomes:
                     raise AssertionError(f'sender stopped before the receiver completed: {stopped}')
                 return listener_self.listener.accept()
 
-        # A test has one sender, unlike the public day-long receive window.
+        # A test has one sender, unlike the public hour-long receive window.
         # Report a dead sender and its stderr instead of hanging until expiry.
         try:
             with self.receiving() as config, cli_operation('memory receive'), mock.patch.object(
