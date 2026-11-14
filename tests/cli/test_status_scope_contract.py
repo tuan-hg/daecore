@@ -593,3 +593,23 @@ def test_full_doctor_dispatch_does_not_provision_missing_authorities(
     assert payload['verdict'] == 'failed'
     assert payload['evidence_persisted'] is False
     assert payload['blocker'] == {'reason_code': 'not_set_up', 'owner': 'setup', 'action': 'daecore setup'}
+
+
+def test_status_reports_a_variable_that_contradicts_the_recorded_location(tmp_path, monkeypatch, capsys) -> None:
+    from argparse import Namespace
+
+    from daecore import home_pointer
+    from daecore.cli.commands.status import cmd_status
+
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "daecore.toml").write_bytes(b"schema_version = 2\n")
+    monkeypatch.setenv("DAECORE_HOME", str(home))
+    _bound_owners(monkeypatch)
+    assert "home_location_override_disagrees" not in build_status_snapshot(requested_root=tmp_path).degradation
+
+    home_pointer.record_home(tmp_path / "recorded")
+
+    assert "home_location_override_disagrees" in build_status_snapshot(requested_root=tmp_path).degradation
+    assert cmd_status(Namespace(json=False)) == 0
+    assert 'DAECORE_HOME names a different folder than the recorded location' in capsys.readouterr().out

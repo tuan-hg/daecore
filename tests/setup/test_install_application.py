@@ -635,3 +635,29 @@ def test_completion_receipt_works_on_an_ascii_stream(corpus, install_commands):
     assert text.count('Ready on this device') == 1
     assert 'Open a new session in your configured AI agent' in text
     assert '\x1b' not in text
+
+
+def test_setup_into_a_chosen_folder_records_it_so_the_variable_can_go(corpus, install_commands, tmp_path, monkeypatch):
+    """Every later program, assistant apps included, finds the installation without DAECORE_HOME."""
+    from daecore.relay_support import home_location
+
+    chosen = tmp_path / 'chosen'
+    chosen.mkdir()
+    monkeypatch.setenv('DAECORE_HOME', str(chosen))
+
+    apply(corpus, install_commands["commands"])
+
+    monkeypatch.delenv('DAECORE_HOME')
+    assert home_location.daecore_home() == chosen.resolve()
+
+
+def test_setup_stops_before_any_change_when_the_folder_cannot_be_recorded(corpus, install_commands, tmp_path, monkeypatch):
+    from daecore import home_pointer
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'chosen'))
+    monkeypatch.setattr(home_pointer, 'record_home', lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError('disk full')))
+
+    _plan, result = apply(corpus, install_commands["commands"])
+
+    assert result.exit_code == 1
+    assert not (tmp_path / 'chosen' / 'daecore.toml').exists()

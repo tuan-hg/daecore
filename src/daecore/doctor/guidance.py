@@ -110,6 +110,13 @@ _REASON_ACTIONS = {
     "service_identity_missing": "Run `daecore restart`.",
     # Setup makes a home your account owns private once you approve.
     "home_unsafe": "Run `daecore setup`.",
+    # Setup records the folder DAECORE_HOME names; Doctor changes nothing.
+    "home_location_record_damaged": (
+        "Run `daecore setup` once with DAECORE_HOME set to Daecore's folder, then remove the variable."
+    ),
+    "home_location_override_disagrees": (
+        "Remove DAECORE_HOME. To keep the folder it names, run `daecore setup` once with it set first."
+    ),
     "home_foreign_owner": (
         "Make your account the owner of the Daecore home folder, then rerun `daecore doctor`."
     ),

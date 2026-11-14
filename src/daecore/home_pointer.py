@@ -1,0 +1,122 @@
+"""Write the record of where Daecore's home is, and report how it compares with ``DAECORE_HOME``.
+
+:mod:`daecore.relay_support.home_location` owns the record's format and the resolution order,
+because the launcher and the relay read it without this package. Writing needs the control
+directory's custody rules, and the report needs the account's saved variables; both live here.
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from daecore.relay_support import home_location
+
+HOME_ENV_VAR = home_location.HOME_ENV_VAR
+
+
+def record_home(home: Path, *, journal: str | None = None) -> None:
+    """Make ``home`` the recorded location, on disk when this returns.
+
+    The default location needs no record, so recording it removes one. ``journal`` names the
+    relocation that moved the home, when one did.
+    """
+    from daecore._atomic_file import publish_bytes
+    from daecore.operation_files import sync_parent
+    from daecore.private_files import control_directory
+
+    home = Path(home)
+    pointer = home_location.home_pointer_path()
+    if _same_folder(home, home_location.default_home()):
+        try:
+            pointer.unlink()
+        except FileNotFoundError:
+            return
+        sync_parent(pointer)
+        return
+    with control_directory(pointer.parent, create=True, trusted=True):
+        publish_bytes(pointer, home_location.encode_home_pointer(home, journal=journal))
+    if home_location.read_home_pointer() != home:
+        raise OSError(f"the record of Daecore's location did not read back: {pointer}")
+
+
+def record_override() -> Path | None:
+    """Record the home an explicitly set ``DAECORE_HOME`` names, so nothing needs to stay set.
+
+    Returns that home, or ``None`` when the variable is unset and the recorded location already
+    applies.
+    """
+    if not os.environ.get(HOME_ENV_VAR, '').strip():
+        return None
+    home = home_location.daecore_home()
+    record_home(home)
+    return home
+
+
+def saved_override() -> str | None:
+    """``DAECORE_HOME`` as saved for this account, which outlives the terminal that set it.
+
+    Windows keeps per-user variables in the registry, and every new program inherits them. Other
+    systems have no single place, so only the process's own value is known there.
+    """
+    if os.name != 'nt':
+        return None
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, 'Environment') as key:
+            value, kind = winreg.QueryValueEx(key, HOME_ENV_VAR)
+    except FileNotFoundError:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return os.path.expandvars(value) if kind == winreg.REG_EXPAND_SZ else value
+
+
+@dataclass(frozen=True)
+class HomeLocation:
+    """Where the record says Daecore is, and each ``DAECORE_HOME`` that says otherwise."""
+
+    pointer: Path
+    recorded: Path | None
+    """The recorded home, the default included; ``None`` while the record is damaged."""
+    damaged: str | None
+    disagreeing: tuple[tuple[str, Path], ...]
+    """Each override naming another folder, as ``('process' | 'saved', folder)``."""
+
+    def details(self) -> tuple[str, ...]:
+        """Both sides of each disagreement, or the damaged file, for a person to act on."""
+        if self.damaged is not None:
+            return (self.damaged,)
+        source = {'process': f'{HOME_ENV_VAR} in this terminal', 'saved': f'{HOME_ENV_VAR} saved for your account'}
+        return tuple(f'{source[kind]}: {folder}; recorded location: {self.recorded}'
+                     for kind, folder in self.disagreeing)
+
+
+def inspect_location() -> HomeLocation:
+    """Compare the record with the variable, without changing either.
+
+    A saved variable always counts, because it outranks the record in every program for good. The
+    process's own value counts only against a record that exists: tests, development and a one-off
+    setup set it on purpose, and without a record there is nothing for it to contradict.
+    """
+    pointer = home_location.home_pointer_path()
+    try:
+        pointed = home_location.read_home_pointer()
+    except home_location.HomePointerError as exc:
+        return HomeLocation(pointer, None, str(exc), ())
+    recorded = pointed if pointed is not None else home_location.default_home()
+    disagreeing = []
+    process = os.environ.get(HOME_ENV_VAR, '').strip()
+    if process and pointed is not None and not _same_folder(Path(process).expanduser(), recorded):
+        disagreeing.append(('process', Path(process).expanduser()))
+    saved = saved_override()
+    if saved is not None and not _same_folder(Path(saved).expanduser(), recorded):
+        disagreeing.append(('saved', Path(saved).expanduser()))
+    return HomeLocation(pointer, recorded, None, tuple(disagreeing))
+
+
+def _same_folder(first: Path, second: Path) -> bool:
+    from daecore.paths import paths_equal
+
+    return paths_equal(first, second)

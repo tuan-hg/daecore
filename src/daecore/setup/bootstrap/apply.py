@@ -109,6 +109,9 @@ class _InstallApplication:
         if refused is not None:
             return refused
         self.flow.stage('apply', 'Applying approved plan', detail='reviewed choices')
+        if plan_actions.record_location() != 0:
+            self.flow.finish('failed', detail="Daecore's location was not recorded; nothing else changed")
+            return InstallResult(1)
         authority_rc = plan_actions.apply_authority(self.plan.runtime_config)
         if authority_rc != 0:
             self.flow.finish('failed', detail='configuration authority was not provisioned')

@@ -45,6 +45,8 @@ _DEGRADATION = {
     'index_rebuild_deferred': 'an index rebuild is pending',
     'maintenance_evidence_invalid': 'maintenance records need attention',
     'models_unavailable': 'local models are unavailable',
+    'home_location_record_damaged': "the record of Daecore's location is damaged",
+    'home_location_override_disagrees': 'DAECORE_HOME names a different folder than the recorded location',
 }
 
 

@@ -34,7 +34,7 @@ SOUL = '# Persona\n\nYou are a careful assistant.\n'
 @pytest.fixture
 def params(tmp_path):
     return RenderParams('test', 17424, 'approve', 'C:/python/pythonw.exe', '["C:/test/relay.py"]',
-                        'C:/tool/daecore.exe', daecore_home=str(tmp_path / 'memory'))
+                        'C:/tool/daecore.exe')
 
 
 @pytest.fixture
@@ -137,16 +137,16 @@ def test_setup_keeps_every_byte_hermes_and_the_user_wrote(home, params):
     assert 'hermes' in owned_hosts([_plan(params)])
 
 
-def test_the_entry_names_the_relay_and_the_home_hermes_would_not_pass_on(home, params, tmp_path):
+def test_the_entry_names_the_relay_and_never_the_home(home, params):
     _started(home)
     _install(params)
     read = yaml.safe_load((home / 'config.yaml').read_text(encoding='utf-8'))
     entry = read['mcp_servers']['daecore']
     assert entry['command'] == 'C:/python/pythonw.exe' and entry['args'] == ['C:/test/relay.py']
-    # Hermes starts a server with a filtered environment, so the entry carries the home itself.
+    # A home named here would outrank the recorded location for good, so a move would strand this host.
+    # Hermes's relay finds the record without it.
     assert entry['env'] == {
-        'DAECORE_CLI': 'C:/tool/daecore.exe', 'DAECORE_DAEMON_PORT': '17424',
-        'DAECORE_HOME': (tmp_path / 'memory').as_posix(), 'DAECORE_SPAWN_TIMEOUT': '60',
+        'DAECORE_CLI': 'C:/tool/daecore.exe', 'DAECORE_DAEMON_PORT': '17424', 'DAECORE_SPAWN_TIMEOUT': '60',
     }
     # Hermes reads each top-level scalar as a setting; setup adds none.
     assert {key for key in read if key != 'model'} == {'mcp_servers', '_daecore_setup'}

@@ -32,6 +32,23 @@ def apply_models(plan: RuntimeConfigPlan, commands: InstallCommands) -> int:
 
 
 
+def record_location() -> int:
+    """Record the folder a setup run with ``DAECORE_HOME`` chose, so nothing needs to stay set.
+
+    Every later program then finds the installation through that record. A setup without the
+    variable changes nothing here: the recorded location already applies.
+    """
+    from daecore.home_pointer import record_override
+
+    try:
+        record_override()
+    except (OSError, RuntimeError, ValueError) as exc:
+        term.step('fail', "Daecore's location was not recorded", detail=term.reason(exc), stream=sys.stderr)
+        return 1
+    return 0
+
+
+
 def apply_authority(plan: RuntimeConfigPlan) -> int:
     """Provision the approved base authority only when planning found none."""
     if plan.source_exists:

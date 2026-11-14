@@ -152,6 +152,17 @@ def _fence_home_activation(monkeypatch):
     monkeypatch.setattr(home_activation, 'restore_activation', _refuse)
 
 
+@pytest.fixture(autouse=True)
+def _no_saved_home_override(monkeypatch):
+    """Status and Doctor compare the home with the account's saved ``DAECORE_HOME``.
+
+    No test reads the developer's own registry: one that needs a saved value patches it.
+    """
+    from daecore import home_pointer
+
+    monkeypatch.setattr(home_pointer, 'saved_override', lambda: None)
+
+
 @pytest.fixture
 def isolated_home_profiles(tmp_path, monkeypatch):
     """Run real home-activation planning against temporary shell profiles."""

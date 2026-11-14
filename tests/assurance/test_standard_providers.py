@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -707,3 +708,50 @@ def test_background_provider_distinguishes_optional_labeling_from_failed_work(tm
     assert result.verdict is (ObservationVerdict.WARN if warn else ObservationVerdict.PASS)
     assert result.reason_code == ('labeling_incomplete' if warn else 'service_continuity_verified')
     assert {key: value for key, value in result.counts.items() if key.startswith('labeling_')} == counts
+
+
+def _location(*, damaged=None, disagreeing=()):
+    from daecore.home_pointer import HomeLocation
+
+    return lambda: HomeLocation(pointer=Path('control/home.json'), recorded=None if damaged else Path('recorded'),
+                                damaged=damaged, disagreeing=disagreeing)
+
+
+def test_runtime_provider_fails_a_damaged_location_record_and_names_setup(tmp_path, monkeypatch):
+    """This Doctor run reached the home through DAECORE_HOME; every program without it cannot."""
+    from daecore.assurance.providers import ObservationVerdict
+    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
+    from daecore.doctor.guidance import action_for_reason
+
+    monkeypatch.setattr('daecore.private_files.control_refusal', lambda _path: None)
+    provider = RuntimeConfigurationProvider(
+        tmp_path, document_loader=lambda _path: pytest.fail('a damaged record precedes settings reads'),
+        location=_location(damaged='control/home.json is damaged'),
+    )
+
+    result = provider.observe(_health('runtime.configuration.health'))
+
+    assert result.verdict is ObservationVerdict.FAIL
+    assert result.reason_code == 'home_location_record_damaged'
+    assert result.details == ('control/home.json is damaged',)
+    assert 'daecore setup' in action_for_reason(result.reason_code)
+
+
+def test_runtime_provider_warns_when_the_variable_names_another_folder_than_the_record(tmp_path, monkeypatch):
+    from daecore.assurance.providers import ObservationVerdict
+    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
+
+    monkeypatch.setattr('daecore.private_files.control_refusal', lambda _path: None)
+    (tmp_path / 'daecore.toml').write_text('schema_version = 2\n', encoding='utf-8')
+    provider = RuntimeConfigurationProvider(
+        tmp_path, document_loader=lambda _path: _VALID_DOCUMENT,
+        location=_location(disagreeing=(('saved', Path('elsewhere')),)),
+    )
+
+    result = provider.observe(_health('runtime.configuration.health'))
+
+    assert result.verdict is ObservationVerdict.WARN
+    assert result.reason_code == 'home_location_override_disagrees'
+    assert result.counts['disagreeing_overrides'] == 1
+    [detail] = result.details
+    assert 'elsewhere' in detail and 'recorded' in detail

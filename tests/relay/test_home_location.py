@@ -104,7 +104,7 @@ def test_a_pointer_that_cannot_be_trusted_resolves_no_home(program, tmp_path, ki
     with pytest.raises(program.HomePointerError) as refused:
         program.daecore_home()
 
-    assert str(pointer) in str(refused.value) and 'daecore doctor' in str(refused.value)
+    assert str(pointer) in str(refused.value) and 'daecore setup' in str(refused.value)
 
 
 def test_a_folder_where_the_pointer_belongs_resolves_no_home(program):

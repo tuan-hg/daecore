@@ -109,8 +109,7 @@ def plan_host_path_changes(source: Path, target: Path) -> tuple[HostPathChange, 
     # A seed/base interpreter cannot be made portable by editing a host file.
     if any(moved(value) != value for value in (params.mcp_command, params.daecore_command)):
         raise SetupError('the stable host launcher is inside the home; move it outside before relocation')
-    changed = replace(params, mcp_json_args=json.dumps([moved(value) for value in json.loads(params.mcp_json_args)]),
-                      daecore_home=moved(params.daecore_home))
+    changed = replace(params, mcp_json_args=json.dumps([moved(value) for value in json.loads(params.mcp_json_args)]))
     if changed == params:
         return ()
     enabled = dict.fromkeys(HOST_KEYS, True)

@@ -257,6 +257,12 @@ _REASON_MESSAGES = {
     "runtime_provider_unsupported": "The installed ONNX Runtime offers DirectML, which is not supported.",
     "service_identity_missing": "Daecore is running without a trusted identity record.",
     "home_unsafe": "Other accounts can change the Daecore home folder, so Daecore will not write there.",
+    "home_location_record_damaged": (
+        "The record of Daecore's location is damaged, so programs without DAECORE_HOME cannot find Daecore."
+    ),
+    "home_location_override_disagrees": (
+        "DAECORE_HOME names a different folder than the recorded location, and it wins wherever it is set."
+    ),
     "home_foreign_owner": "Another account owns the Daecore home folder, so Daecore will not write there.",
     "home_linked": (
         "The Daecore home is reached through a link or is not a real folder, so Daecore "

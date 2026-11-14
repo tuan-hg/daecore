@@ -679,6 +679,10 @@ class RuntimeConfigurationProvider:
     the fix; nothing here repairs it. The custody verdict is reused while the
     files it was read from are unchanged, so the periodic monitor stats a
     handful of paths instead of re-reading the relays.
+
+    It also compares the record of the home's location with ``DAECORE_HOME``: a
+    damaged record fails, and a variable naming another folder needs attention,
+    because it outranks the record in every program that inherits it.
     """
 
     provider_id = "runtime.configuration.provider"
@@ -689,12 +693,16 @@ class RuntimeConfigurationProvider:
         home: Path,
         *,
         document_loader: Callable[[Path], object] | None = None,
+        location: Callable[[], object] | None = None,
         clock=utc_now,
     ) -> None:
         if document_loader is None:
             document_loader = _load_settings_document
+        if location is None:
+            from daecore.home_pointer import inspect_location as location
         self._home = Path(home)
         self._document_loader = document_loader
+        self._location = location
         self._clock = clock
         # (runtime root, stat signature of the files custody read, verdict)
         self._artifacts_memo: tuple[Path, tuple, object] | None = None
@@ -756,6 +764,16 @@ class RuntimeConfigurationProvider:
                 ObservationVerdict.FAIL,
                 _HOME_REFUSALS[refusal.kind],
                 {"configuration_files": 0, "runtime_pointer": 0},
+            )
+        # This process resolved its home past the record, through DAECORE_HOME. Every program
+        # without that variable stops on a damaged record, so it outranks what follows.
+        location = self._location()
+        if location.damaged is not None:
+            return self._result(
+                ObservationVerdict.FAIL,
+                "home_location_record_damaged",
+                {"configuration_files": 0, "runtime_pointer": 0},
+                details=location.details(),
             )
         try:
             require_current_registry_name(self._home)
@@ -845,6 +863,13 @@ class RuntimeConfigurationProvider:
                     },
                 )
         counts = {"configuration_files": 1, "runtime_pointer": int(pointer_present)}
+        if location.disagreeing:
+            return self._result(
+                ObservationVerdict.WARN,
+                "home_location_override_disagrees",
+                {**counts, "disagreeing_overrides": len(location.disagreeing)},
+                details=location.details(),
+            )
         if ignored_keys:
             # Names only, never values: a key path is structure, not content.
             shown = ignored_keys if len(ignored_keys) <= 20 else (

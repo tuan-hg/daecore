@@ -11,7 +11,6 @@
         "env": {
           "DAECORE_CLI": "{{daecore_command}}",
           "DAECORE_DAEMON_PORT": "{{daemon_port}}",
-          "DAECORE_HOME": "{{daecore_home}}",
           "DAECORE_SPAWN_TIMEOUT": "60"
         }
       }

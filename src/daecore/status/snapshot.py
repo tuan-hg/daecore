@@ -186,6 +186,16 @@ def _home_unsafe(path: Path) -> bool:
     return file_probe.path_is_dir(path) and control_refusal(path) is not None
 
 
+def _home_location_degradation() -> list[str]:
+    """Whether the record of the home's location is damaged or contradicted by ``DAECORE_HOME``."""
+    from daecore.home_pointer import inspect_location
+
+    location = inspect_location()
+    if location.damaged is not None:
+        return ['home_location_record_damaged']
+    return ['home_location_override_disagrees'] if location.disagreeing else []
+
+
 def setup_absent() -> bool:
     """True before setup created this account's configuration or memory store."""
     from daecore.config import authority_config_path
@@ -342,6 +352,7 @@ def build_status_snapshot(
         degradation.append('settings_invalid')
     if _home_unsafe(Path(lifecycle.daecore_home)):
         degradation.append('home_unsafe')
+    degradation.extend(_home_location_degradation())
     if registry_error:
         degradation.append("workspace_registry_unreadable")
     if sync.error:

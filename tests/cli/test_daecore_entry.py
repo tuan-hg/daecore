@@ -278,11 +278,11 @@ def test_a_terminal_opened_before_a_move_runs_the_moved_installation(tmp_path, a
 def test_a_damaged_pointer_stops_the_launcher_and_names_the_repair(tmp_path, monkeypatch, capsys):
     _moved_installation(tmp_path)
     _daecore_entry.home_pointer_path().write_bytes(b'damaged')
-    monkeypatch.setattr(sys, 'argv', ['daecore', 'setup'])
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'status'])
     with mock.patch.object(_daecore_entry, 'hand_over') as provision, mock.patch('subprocess.run') as spawn, \
          mock.patch('os.execve') as execve, pytest.raises(SystemExit) as stopped:
         _daecore_entry.main()
     assert stopped.value.code == 1
-    assert 'daecore doctor' in capsys.readouterr().err
+    assert 'daecore setup' in capsys.readouterr().err
     for call in (provision, spawn, execve):
         call.assert_not_called()

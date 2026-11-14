@@ -1850,7 +1850,7 @@ def read_home_pointer() -> Path | None:
             if attempt + 1 < HOME_POINTER_READ_ATTEMPTS:
                 time.sleep(0.02)
     raise HomePointerError(
-        f"the record of Daecore's location is damaged: {path} ({problem}). Run `daecore doctor` once "
+        f"the record of Daecore's location is damaged: {path} ({problem}). Run `daecore setup` once "
         f"with {HOME_ENV_VAR} set to Daecore's folder; it writes the record again"
     )
 
