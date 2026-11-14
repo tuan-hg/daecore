@@ -628,11 +628,10 @@ def _daecore_env_isolation(tmp_path):
         'DAECORE_QUERY_LOG_PATH': str(isolated / 'queries.jsonl'),
         'DAECORE_REINDEX_LOG_PATH': str(isolated / 'reindex_events.jsonl'),
     })
-    from daecore import paths
     from daecore.filesystem_walk import resolved_logical_path
-    from daecore.relay_support import identity
+    from daecore.relay_support import home_location
 
-    resolve_home = paths.daecore_home
+    resolve_home = home_location.daecore_home
     sandbox = resolved_logical_path(tmp_path.parent)
     escaped_homes = set()
 
@@ -645,9 +644,15 @@ def _daecore_env_isolation(tmp_path):
             raise AssertionError(f'Daecore home escaped the test sandbox: {detail}')
         return selected
 
+    def refuse_account_lookup(folder_id):
+        # The sandbox selects the control directory and the profile through the environment. A test
+        # that clears those would otherwise read the operator's real home pointer.
+        raise AssertionError(f'a test asked Windows for the real account folder {folder_id}; '
+                             'patch home_location.windows_known_folder in the test that needs it')
+
     home_guard = pytest.MonkeyPatch()
-    home_guard.setattr(paths, 'daecore_home', checked_home)
-    home_guard.setattr(identity, 'daecore_home', checked_home)
+    home_guard.setattr(home_location, 'daecore_home', checked_home)
+    home_guard.setattr(home_location, 'windows_known_folder', refuse_account_lookup)
     try:
         yield
     finally:

@@ -1,7 +1,7 @@
 """Observe cold-start selection at the public process-spawn boundary."""
 import pytest
 
-from daecore.relay_support import identity, spawn_broker, startup
+from daecore.relay_support import home_location, identity, spawn_broker, startup
 
 
 def capture_spawn_commands(*, timeout=1.0):
@@ -18,7 +18,7 @@ def capture_spawn_commands(*, timeout=1.0):
             kwargs['boot_log'].close()
         return False, None
 
-    launcher = identity.daecore_home() / 'fixture-launcher'
+    launcher = home_location.daecore_home() / 'fixture-launcher'
     launcher.parent.mkdir(parents=True, exist_ok=True)
     launcher.touch()
     try:

@@ -249,3 +249,40 @@ def test_a_fresh_home_runs_nothing_and_asks_for_setup(tmp_path, monkeypatch, cap
     assert _daecore_entry.NOT_SET_UP in capsys.readouterr().err
     spawn.assert_not_called()
     execve.assert_not_called()
+
+
+# === Home pointer ==============================================================
+
+
+def _moved_installation(tmp_path: Path) -> Path:
+    """A set-up installation the pointer names, as a relocation leaves it; the variable is unset."""
+    home = tmp_path / 'moved'
+    target = make_runtime_target(home)
+    _write_text_pointer(home, target)
+    pointer = _daecore_entry.home_pointer_path()
+    pointer.parent.mkdir(parents=True, exist_ok=True)
+    pointer.write_bytes(_daecore_entry.encode_home_pointer(home))
+    return target
+
+
+@pytest.mark.parametrize('argv', [('daecore', 'status'), ('daecore', 'setup'), ('daecore-mcp',)])
+def test_a_terminal_opened_before_a_move_runs_the_moved_installation(tmp_path, argv):
+    """Without the pointer this terminal resolves `~/.daecore`, finds nothing there, and `setup`
+    provisions a second, empty installation."""
+    target = _moved_installation(tmp_path)
+    with mock.patch.object(_daecore_entry, 'hand_over') as provision:
+        assert run_entry(_daecore_entry, *argv) == ('exec', entry_python(target))
+    provision.assert_not_called()
+
+
+def test_a_damaged_pointer_stops_the_launcher_and_names_the_repair(tmp_path, monkeypatch, capsys):
+    _moved_installation(tmp_path)
+    _daecore_entry.home_pointer_path().write_bytes(b'damaged')
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'setup'])
+    with mock.patch.object(_daecore_entry, 'hand_over') as provision, mock.patch('subprocess.run') as spawn, \
+         mock.patch('os.execve') as execve, pytest.raises(SystemExit) as stopped:
+        _daecore_entry.main()
+    assert stopped.value.code == 1
+    assert 'daecore doctor' in capsys.readouterr().err
+    for call in (provision, spawn, execve):
+        call.assert_not_called()

@@ -19,6 +19,59 @@ from pathlib import Path
 
 
 # BEGIN GENERATED RUNTIME CONTROL
+def _runtime_control_windows_known_folder(folder_id: str) -> Path:
+    """Ask Windows for one of the account's folders, which needs no environment variable."""
+    import ctypes
+    from ctypes import wintypes
+    first, second, third, fourth, fifth = folder_id.split('-')
+    raw = int(first, 16).to_bytes(4, 'little') + int(second, 16).to_bytes(2, 'little') + int(third, 16).to_bytes(2, 'little') + bytes.fromhex(fourth + fifth)
+    shell = ctypes.WinDLL('shell32', use_last_error=True)
+    ole = ctypes.WinDLL('ole32', use_last_error=True)
+    shell.SHGetKnownFolderPath.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.HANDLE, ctypes.POINTER(ctypes.c_wchar_p)]
+    shell.SHGetKnownFolderPath.restype = ctypes.c_long
+    ole.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+    ole.CoTaskMemFree.restype = None
+    found = ctypes.c_wchar_p()
+    status = shell.SHGetKnownFolderPath(ctypes.c_char_p(raw), 0, None, ctypes.byref(found))
+    try:
+        if status != 0 or not found.value:
+            raise OSError(f'Windows could not locate the account folder {folder_id}')
+        return Path(found.value)
+    finally:
+        ole.CoTaskMemFree(ctypes.cast(found, ctypes.c_void_p))
+
+def _runtime_control_user_profile_dir() -> Path:
+    """The account's home folder, found even when a host passes no environment."""
+    try:
+        return Path.home()
+    except RuntimeError:
+        if os.name != 'nt':
+            raise
+    try:
+        return _runtime_control_windows_known_folder('5E6C858F-0E22-4760-9AFE-EA3317B67173')
+    except OSError as exc:
+        raise RuntimeError('Could not determine home directory.') from exc
+
+def _runtime_control_per_user_state_dir() -> Path:
+    """The per-user folder that holds Daecore's control directory.
+
+    ``LOCALAPPDATA`` or ``XDG_STATE_HOME`` selects it when set, which is how tests and isolated runs
+    keep their own. Otherwise the operating system's own answer for the account is used.
+    """
+    if os.name == 'nt':
+        base = os.environ.get('LOCALAPPDATA')
+        return Path(base) if base else _runtime_control_windows_known_folder('F1B32785-6FBA-4FCF-9D55-7B8E7F157091')
+    state = os.environ.get('XDG_STATE_HOME')
+    return Path(state) if state else _runtime_control_user_profile_dir() / '.local' / 'state'
+
+def _runtime_control_control_root_under(state_dir: Path) -> Path:
+    name = 'DaecoreControl' if os.name == 'nt' else 'daecore-control'
+    return state_dir.expanduser().resolve(strict=False) / name / 'control'
+
+def _runtime_control_external_state_root() -> Path:
+    """The per-user control directory, outside every home."""
+    return _runtime_control_control_root_under(_runtime_control_per_user_state_dir())
+
 class _runtime_control_UnsafeControlPathError(RuntimeError):
     """The external control path cannot provide independent physical custody."""
 
@@ -46,18 +99,9 @@ def _runtime_control_validate_external_control_dir(control: Path, removable_home
             raise _runtime_control_UnsafeControlPathError(f'lifecycle control path {resolved} is inside removable Daecore home {removable}')
     return lexical
 
-def _runtime_control__external_state_root() -> Path:
-    if os.name == 'nt':
-        base = os.environ.get('LOCALAPPDATA')
-        root = Path(base) if base else Path.home() / 'AppData' / 'Local'
-        return root.expanduser().resolve(strict=False) / 'DaecoreControl' / 'control'
-    state = os.environ.get('XDG_STATE_HOME')
-    root = Path(state) if state else Path.home() / '.local' / 'state'
-    return root.expanduser().resolve(strict=False) / 'daecore-control' / 'control'
-
 def _runtime_control_lifecycle_state_dir(home: Path) -> Path:
     """Durable per-user lifecycle state that survives a POSIX reboot."""
-    return _runtime_control_validate_external_control_dir(_runtime_control__external_state_root(), (home,))
+    return _runtime_control_validate_external_control_dir(_runtime_control_external_state_root(), (home,))
 
 def _runtime_custody_identity_sid_text(sid):
     import ctypes

@@ -13,6 +13,7 @@ from daecore import file_probe, runtime_use
 from daecore.relay_support import (
     diagnostics,
     environment,
+    home_location,
     identity,
     processes,
     protocol,
@@ -224,7 +225,7 @@ class DaemonSpawnAttempt:
     """One private result channel plus a direct or brokered child monitor."""
 
     def __init__(self, env: dict[str, str], *, handoff: bool = False) -> None:
-        directory = identity.daecore_home() / 'relay'
+        directory = home_location.daecore_home() / 'relay'
         directory.mkdir(parents=True, exist_ok=True)
         self.identity = uuid.uuid4().hex
         self.path = directory / f'.daemon-outcome-{self.identity}.json'
@@ -251,7 +252,7 @@ class DaemonSpawnAttempt:
         return self.path.with_name(f'.daemon-start-{self.identity}.json')
 
     def reserve(self, startup_allowance_sec: float = spawn_records.SPAWN_RECOVERY_WAIT_SEC) -> None:
-        path = spawn_records.pending_spawn_path(identity.daecore_home())
+        path = spawn_records.pending_spawn_path(home_location.daecore_home())
         path.parent.mkdir(parents=True, exist_ok=True)
         with self._locked(self.path.parent):
             state = self._read()
@@ -474,7 +475,7 @@ def spawn_outcome_channel() -> str | None:
     if not value:
         return None
     try:
-        attempt = _channel_attempt(value, identity.daecore_home())
+        attempt = _channel_attempt(value, home_location.daecore_home())
         # Child creation holds this lock until its identity is recorded.
         with attempt._locked(attempt.path.parent):
             _live_spawn_state(attempt, receiver=True)
@@ -490,7 +491,7 @@ def serve_handoff_received() -> bool:
     if (value := spawn_outcome_channel()) is None:
         return False
     try:
-        attempt = _channel_attempt(value, identity.daecore_home())
+        attempt = _channel_attempt(value, home_location.daecore_home())
         with attempt._locked(attempt.path.parent):
             state = _live_spawn_state(attempt, receiver=True)
             result = json.loads(attempt.path.read_text(encoding='utf-8'))
@@ -522,7 +523,7 @@ def tracked_daemon_popen(cmd, *, reservation_path: Path | None = None, **kwargs)
         return runtime_use.runtime_popen(cmd, **kwargs)
     try:
         # The broker has an explicit reservation, independent of its service environment.
-        home = Path(value).parent.parent if reservation_path is not None else identity.daecore_home()
+        home = Path(value).parent.parent if reservation_path is not None else home_location.daecore_home()
         attempt = _channel_attempt(value, home)
     except (OSError, ValueError, TypeError, RuntimeError) as exc:
         raise OSError('invalid daemon spawn channel') from exc
@@ -570,7 +571,7 @@ def publish_spawn_outcome(outcome: str, *, only_if_pending: bool = False) -> Non
     temporary = path.with_name(f'.daemon-outcome-{uuid.uuid4().hex}.tmp')
     try:
         with DaemonSpawnAttempt._locked(path.parent):
-            attempt = _channel_attempt(value, identity.daecore_home())
+            attempt = _channel_attempt(value, home_location.daecore_home())
             state = _live_spawn_state(attempt, receiver=True)
             if path.stat().st_size > 4096:
                 return

@@ -15,7 +15,7 @@ from daecore.cli.commands.lifecycle import cmd_enable
 from daecore.cli.commands.restart import cmd_restart
 from daecore.daemon import fence, replacement, retrieval_client, spawn_guard, spawning, trust
 from daecore.lifecycle_gate import LifecycleMode
-from daecore.relay_support import identity, processes, startup
+from daecore.relay_support import home_location, identity, processes, startup
 from daecore.scripts import mcp_launcher
 from tests._helpers.processes import kill_process_tree
 
@@ -233,7 +233,7 @@ def test_winner_holds_the_election_through_creation_and_readiness(tmp_path, monk
     observed = []
 
     def check_held(phase):
-        with startup.daemon_spawn_election(identity.daecore_home()) as elected:
+        with startup.daemon_spawn_election(home_location.daecore_home()) as elected:
             assert not elected
         observed.append(phase)
 
@@ -241,7 +241,7 @@ def test_winner_holds_the_election_through_creation_and_readiness(tmp_path, monk
     monkeypatch.setattr(spawning, 'wait_for_daemon', lambda *_a, **_k: check_held('ready') or True)
     assert spawning.spawn_and_wait('127.0.0.1', 12345, False)
     assert observed == ['created', 'ready']
-    with startup.daemon_spawn_election(identity.daecore_home()) as elected:
+    with startup.daemon_spawn_election(home_location.daecore_home()) as elected:
         assert elected
 
 

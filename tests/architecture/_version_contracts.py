@@ -61,6 +61,13 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
+        # Launchers freeze their reader, so it reads ``home`` under the digest and ignores the rest.
+        kind='persisted-schema', compatibility='additive-fields-ignored', disposition='current',
+        test_owner='tests/relay/test_home_location.py', rows={
+            'src/daecore/relay_support/home_location.py:HOME_POINTER_VERSION': 'home.location-pointer',
+        },
+    ),
+    **_group(
         kind='persisted-schema', compatibility='current-with-v2-bootstrap', disposition='current',
         test_owner='tests/observability/test_usage.py', rows={
             'src/daecore/observability/usage.py:_SCHEMA_VERSION': 'observability.tool-usage',

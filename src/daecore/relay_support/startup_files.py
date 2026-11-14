@@ -6,7 +6,7 @@ import stat
 import time
 from pathlib import Path
 
-from daecore.relay_support import protocol
+from daecore.relay_support import home_location, protocol
 
 _BOOT_LOG_ROTATE_BYTES = 1_000_000
 
@@ -93,17 +93,6 @@ def validate_external_control_dir(control: Path, removable_homes) -> Path:
 
 
 
-def _external_state_root() -> Path:
-    if os.name == 'nt':
-        base = os.environ.get('LOCALAPPDATA')
-        root = Path(base) if base else Path.home() / 'AppData' / 'Local'
-        return root.expanduser().resolve(strict=False) / 'DaecoreControl' / 'control'
-    state = os.environ.get('XDG_STATE_HOME')
-    root = Path(state) if state else Path.home() / '.local' / 'state'
-    return root.expanduser().resolve(strict=False) / 'daecore-control' / 'control'
-
-
-
 def lifecycle_control_dir(home: Path) -> Path:
     """Per-user OS-lease directory outside every removable home.
 
@@ -115,13 +104,13 @@ def lifecycle_control_dir(home: Path) -> Path:
         if runtime:
             control = Path(runtime).expanduser().resolve(strict=False) / 'daecore-control' / 'control'
             return validate_external_control_dir(control, (home,))
-    return validate_external_control_dir(_external_state_root(), (home,))
+    return validate_external_control_dir(home_location.external_state_root(), (home,))
 
 
 
 def lifecycle_state_dir(home: Path) -> Path:
     """Durable per-user lifecycle state that survives a POSIX reboot."""
-    return validate_external_control_dir(_external_state_root(), (home,))
+    return validate_external_control_dir(home_location.external_state_root(), (home,))
 
 
 

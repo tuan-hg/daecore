@@ -12,7 +12,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from daecore.relay_support import custody, pinned_http, protocol
+from daecore.relay_support import custody, home_location, pinned_http, protocol
 
 # Windows can end a timed wait a clock tick early, so a deadline that fired can
 # read a few milliseconds under its budget. A refusal arrives long before this.
@@ -315,28 +315,9 @@ except OSError:
     _LAUNCH_CWD = None
 
 # --------------------------------------------------------------------------- #
-# Inlined home / pidfile / url resolution (stdlib-only duplicates of
-# daecore.paths.home and mcp_launcher._read_pidfile / _resolve_daemon_url).
+# Disable sentinels, pidfile and daemon URL, under the home that
+# ``home_location`` resolves.
 # --------------------------------------------------------------------------- #
-
-def daecore_home() -> Path:
-    """Resolve the Daecore home: ``DAECORE_HOME`` when set to a non-blank
-    value, else ``~/.daecore``.
-
-    ``daecore.paths.home`` delegates here so the relay, the daemon, and the
-    CLI resolve one directory. The directory is not created; callers create
-    on demand.
-    """
-    return resolve_home_override(os.environ.get("DAECORE_HOME", ""))
-
-
-def resolve_home_override(value: str) -> Path:
-    """Interpret one home setting, including the explicit blank/default case."""
-    override = value.strip()
-    if override:
-        return Path(override).expanduser().resolve()
-    return Path.home() / ".daecore"
-
 
 def user_sentinel_path(home: Path) -> Path:
     """The installation-wide disable sentinel."""
@@ -382,7 +363,7 @@ def pidfile_path(home: Path) -> Path:
 
 
 def _pidfile_path() -> Path:
-    return pidfile_path(daecore_home())
+    return pidfile_path(home_location.daecore_home())
 
 
 def read_lock_state(path: Path) -> dict | None:
@@ -480,7 +461,7 @@ def configured_daemon_port(default_port: Callable[[], int] | None = None) -> int
 
 
 def _resolve_daemon_url() -> tuple[str, str, int, bool]:
-    return resolve_daemon_url(daecore_home())
+    return resolve_daemon_url(home_location.daecore_home())
 
 
 def tcp_alive(host: str, port: int, timeout: float = 2.0) -> bool:

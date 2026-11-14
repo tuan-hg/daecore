@@ -18,6 +18,7 @@ from daecore.relay_support import (
     custody,
     diagnostics,
     environment,
+    home_location,
     identity,
     processes,
     protocol,
@@ -31,7 +32,7 @@ from daecore.relay_support import (
 
 def native_lifecycle_state() -> str:
     """Disable state for this relay: user scope plus the launch workspace."""
-    home = identity.daecore_home()
+    home = home_location.daecore_home()
     candidates = [identity.user_sentinel_path(home)]
     if identity._LAUNCH_CWD is not None:
         candidates.append(identity.project_sentinel_path(home, Path(identity._LAUNCH_CWD)))
@@ -49,7 +50,7 @@ def native_lifecycle_disabled() -> bool:
 
 
 def _open_daemon_boot_log(cmd: list[str]):
-    return startup_files.open_daemon_boot_log(cmd, identity.daecore_home())
+    return startup_files.open_daemon_boot_log(cmd, home_location.daecore_home())
 
 
 def update_lock_path(home: Path) -> Path:
@@ -85,7 +86,7 @@ def update_in_progress(home: Path) -> bool:
 
 
 def _update_in_progress() -> bool:
-    return update_in_progress(identity.daecore_home())
+    return update_in_progress(home_location.daecore_home())
 
 
 def _wait_local_daemon_identity(
@@ -121,19 +122,19 @@ _MAX_WAIT_SEC = 1e6
 
 
 def _lifecycle_lock_path() -> Path:
-    return startup_files.lifecycle_lock_path(identity.daecore_home())
+    return startup_files.lifecycle_lock_path(home_location.daecore_home())
 
 
 def _uninstall_journal_path() -> Path:
-    return startup_files.uninstall_journal_path(identity.daecore_home())
+    return startup_files.uninstall_journal_path(home_location.daecore_home())
 
 
 def _maintenance_intent_path() -> Path:
-    return startup_files.maintenance_intent_path(identity.daecore_home())
+    return startup_files.maintenance_intent_path(home_location.daecore_home())
 
 
 def _maintenance_manifest_path() -> Path:
-    return startup_files.maintenance_manifest_path(identity.daecore_home())
+    return startup_files.maintenance_manifest_path(home_location.daecore_home())
 
 
 def refusal_note(refusal: dict) -> str:
@@ -352,7 +353,7 @@ def _daecore_serve_commands(selection: runtime_selection.RuntimeSelection | None
             commands.append(prefix)
 
     if selection is None:
-        selection = runtime_selection.select_runtime(identity.daecore_home())
+        selection = runtime_selection.select_runtime(home_location.daecore_home())
     current_python = runtime_selection.runtime_python(selection)
     if current_python is not None:
         return [[str(current_python), "-I", "-m", "daecore.cli"]]
@@ -615,7 +616,7 @@ def _spawn_elected_daemon(host: str, port: int, *, deadline: float) -> bool:
         return True
     if turn != 'lead':
         return False
-    selection = runtime_selection.select_runtime(identity.daecore_home())
+    selection = runtime_selection.select_runtime(home_location.daecore_home())
     for index, prefix in enumerate(_daecore_serve_commands(selection)):
         if deadline - time.monotonic() <= 0:
             return False
@@ -664,7 +665,7 @@ def maybe_spawn_daemon(host: str, port: int, timeout: float, *, wait_for_peer: b
             if refusal is not None:
                 diagnostics.stderr_note(refusal_note(refusal), bounded=True)
                 return False
-            with daemon_spawn_election(identity.daecore_home()) as elected:
+            with daemon_spawn_election(home_location.daecore_home()) as elected:
                 if elected:
                     return _spawn_elected_daemon(host, port, deadline=deadline)
             if (
@@ -676,7 +677,7 @@ def maybe_spawn_daemon(host: str, port: int, timeout: float, *, wait_for_peer: b
                 return True
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                message = spawn_tracking.pending_spawn_message(identity.daecore_home())
+                message = spawn_tracking.pending_spawn_message(home_location.daecore_home())
                 if message:
                     diagnostics.stderr_note(message, bounded=True)
                 return False

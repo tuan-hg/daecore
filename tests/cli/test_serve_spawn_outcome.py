@@ -13,7 +13,7 @@ import daecore.cli.commands.serve as serve_command
 import daecore.daemon_process.serve as daemon_serve
 from daecore import exit_codes, lifecycle_gate
 from daecore.daemon import automatic_recovery, spawn_guard, uninstall_transaction
-from daecore.relay_support import environment, identity, spawn_tracking
+from daecore.relay_support import environment, home_location, spawn_tracking
 from tests._helpers.broken_stream import BrokenStream
 from tests._helpers.handoffs import capture_handoffs
 
@@ -84,7 +84,7 @@ def test_durable_barrier_publishes_its_own_outcome(attempt, monkeypatch, barrier
 def _handoff_target(monkeypatch, tmp_path):
     from tests._helpers.runtime_targets import make_runtime_target
 
-    target = make_runtime_target(identity.daecore_home())
+    target = make_runtime_target(home_location.daecore_home())
     (target.parent / 'current').write_text(str(target), encoding='utf-8')
     monkeypatch.setattr(spawn_guard, 'outdated_runtime_spawn_divergence', lambda: SimpleNamespace(
         running_fingerprint='old', current_fingerprint='new', current_target=target,

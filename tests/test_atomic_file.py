@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import _atomic_file, operation_files
+from daecore.relay_support import home_location
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows sharing-error retry policy')
@@ -123,7 +124,11 @@ def test_external_publication_needs_no_user_home(tmp_path, monkeypatch):
     def absent_home():
         raise RuntimeError('Could not determine home directory.')
 
+    def absent_account_folder(_folder_id):
+        raise OSError('the account has no profile')
+
     monkeypatch.setattr(Path, 'home', absent_home)
+    monkeypatch.setattr(home_location, 'windows_known_folder', absent_account_folder)
     destination = tmp_path / 'state.json'
     assert _atomic_file.atomic_write_bytes(destination, b'complete')
     assert destination.read_bytes() == b'complete'

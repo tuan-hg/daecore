@@ -1,10 +1,10 @@
 """Canonical home-dir resolution.
 
 Every package consumer imports ``home()`` from here; no module re-implements
-the env+fallback dance. The rule itself lives in
-:func:`daecore.relay_support.identity.daecore_home`, because the stable
-stdio relay must resolve the same directory while importing nothing from
-this package.
+the resolution order. The rule itself lives in
+:func:`daecore.relay_support.home_location.daecore_home`, because the launcher
+and the stable stdio relay must resolve the same directory while importing
+nothing from this package.
 """
 from __future__ import annotations
 
@@ -14,18 +14,18 @@ from pathlib import Path
 
 from daecore import exception_text, file_probe
 from daecore.digests import is_sha256
-from daecore.relay_support.identity import daecore_home
+from daecore.relay_support import home_location
 
 
 def home() -> Path:
     """Resolve the Daecore home directory.
 
-    ``DAECORE_HOME`` wins when set to a non-empty, non-whitespace value;
-    otherwise ``~/.daecore``. The directory is NOT created here — callers
-    create on demand (creating in this helper would couple read-only path
-    resolution to a write effect).
+    ``DAECORE_HOME`` wins when set to a non-empty, non-whitespace value, then
+    the home pointer in the per-user control directory, then ``~/.daecore``.
+    The directory is NOT created here — callers create on demand (creating in
+    this helper would couple read-only path resolution to a write effect).
     """
-    return daecore_home()
+    return home_location.daecore_home()
 
 
 def models_home() -> Path:

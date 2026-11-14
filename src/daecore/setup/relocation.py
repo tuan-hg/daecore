@@ -11,6 +11,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from daecore.file_read import read_bounded_regular
+from daecore.relay_support import home_location
 from daecore.setup.merge.types import MergeAction, SetupError, require_setup_write_authority
 from daecore.setup.record import declared_targets, read_record
 
@@ -44,8 +45,6 @@ def _mentions(body: bytes, root: Path, *, path: Path) -> bool:
     syntax = syntax_for_suffix(path.suffix)
     if syntax is None and path.suffix != '.toml':
         return _text_mentions(text, root)
-    from daecore.relay_support.identity import resolve_home_override
-
     document = tomllib.loads(text) if syntax is None else syntax.loads(text)
     resolved_root = root.resolve()
     pending = [('', document)]
@@ -57,7 +56,8 @@ def _mentions(body: bytes, root: Path, *, path: Path) -> bool:
                 raise ValueError('DAECORE_HOME is not a string')
             if value.strip() and not Path(value.strip()).expanduser().is_absolute():
                 raise ValueError('DAECORE_HOME is relative; its host launch directory cannot be established')
-            if resolve_home_override(value).resolve().is_relative_to(resolved_root):
+            named = Path(value.strip()).expanduser() if value.strip() else home_location.default_home()
+            if named.resolve().is_relative_to(resolved_root):
                 return True
         if isinstance(value, dict):
             pending.extend(value.items())
