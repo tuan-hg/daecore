@@ -108,9 +108,11 @@ def test_a_pointer_that_cannot_be_trusted_resolves_no_home(program, tmp_path, ki
 
 
 def test_a_folder_where_the_pointer_belongs_resolves_no_home(program):
+    """Setup replaces a damaged file but never removes a folder, so the error says to move it."""
     program.home_pointer_path().mkdir(parents=True)
-    with pytest.raises(program.HomePointerError):
+    with pytest.raises(program.HomePointerError) as refused:
         program.daecore_home()
+    assert 'move that folder away first' in str(refused.value)
 
 
 def test_the_variable_still_resolves_past_a_damaged_pointer(program, tmp_path, monkeypatch):
@@ -163,3 +165,32 @@ def test_the_relay_reads_the_moved_homes_daemon_record_on_its_next_look(tmp_path
 
     _point_at(relay, tmp_path / 'after')
     assert relay._resolve_daemon_url()[2] == 7600
+
+
+def test_a_running_relay_reconnects_to_the_daemon_of_the_moved_home(tmp_path):
+    """A relay that outlives a move proves the daemon it reconnects to from the moved home's record.
+
+    The address stays the same across a move, so only the record tells the two daemons apart.
+    """
+    relay = load_relay()
+    for name, pid in (('before', 4321), ('after', 8765)):
+        home = tmp_path / name
+        home.mkdir()
+        (home / 'daemon.pid').write_text(json.dumps(
+            {'schema': 3, 'pid': pid, 'state': 'running', 'host': '127.0.0.1', 'port': 7500}), encoding='utf-8')
+    relay.post_jsonrpc = lambda url, payload, **_options: [
+        {'jsonrpc': '2.0', 'id': payload['id'], 'result': {'capabilities': {'tools': {}}}}]
+    state = relay._RelayState(
+        endpoint=relay.RelayEndpoint('http://127.0.0.1:7500/mcp', '127.0.0.1', 7500, 1.0, False), timeout=5.0)
+    attempt = state.observe_downstream({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'})
+
+    def reconnect():
+        return state.refresh(lambda current, timeout: relay._discover(state, current, timeout=timeout), attempt)
+
+    _point_at(relay, tmp_path / 'before')
+    assert reconnect() is True and state.connection.generation[2] == '4321'
+    epoch = state.epoch
+
+    _point_at(relay, tmp_path / 'after')
+    assert reconnect() is True and state.connection.attached is True
+    assert state.connection.generation[2] == '8765' and state.epoch == epoch + 1

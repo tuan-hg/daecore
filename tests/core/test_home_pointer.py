@@ -86,6 +86,32 @@ def test_a_damaged_record_is_reported_and_left_alone(tmp_path, monkeypatch):
     assert pointer.read_bytes() == b'damaged'
 
 
+@pytest.mark.parametrize('damage', [b'', b'damaged', b'x' * 70000], ids=['empty', 'not a record', 'oversized'])
+def test_recording_a_set_variable_replaces_a_damaged_record(tmp_path, monkeypatch, damage):
+    """The repair a damaged record names: the variable bypasses the record, and setup writes it again."""
+    pointer = home_location.home_pointer_path()
+    pointer.parent.mkdir(parents=True)
+    pointer.write_bytes(damage)
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+
+    assert home_pointer.record_override() == (tmp_path / 'home').resolve()
+
+    monkeypatch.delenv('DAECORE_HOME')
+    assert home_location.daecore_home() == (tmp_path / 'home').resolve()
+
+
+def test_a_folder_where_the_record_belongs_is_never_removed(tmp_path, monkeypatch):
+    pointer = home_location.home_pointer_path()
+    pointer.mkdir(parents=True)
+    (pointer / 'someone-elses-file').write_bytes(b'keep')
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+
+    with pytest.raises(OSError, match='home.json'):
+        home_pointer.record_override()
+
+    assert (pointer / 'someone-elses-file').read_bytes() == b'keep'
+
+
 def test_an_undone_move_gets_its_exact_record_back(tmp_path):
     home_pointer.record_home(tmp_path / 'before', journal='1' * 32)
     before = home_pointer.read_record()

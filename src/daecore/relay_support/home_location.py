@@ -163,6 +163,9 @@ def read_home_pointer_file(path: Path) -> Path | None:
     seen = (str(path), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
     if seen in _POINTER_HOMES:
         return _POINTER_HOMES[seen]
+    if stat.S_ISDIR(info.st_mode):
+        # Writing the record replaces a file; it never removes a folder someone put there.
+        raise ValueError('a folder is in its place; move that folder away first')
     if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > HOME_POINTER_MAX_BYTES
             or getattr(info, 'st_file_attributes', 0) & 0x400):
         raise ValueError('it is not a plain file of the expected size')
