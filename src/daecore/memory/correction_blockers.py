@@ -116,9 +116,11 @@ def effect_blockers(history, correction_id: str, *, get_record: Any) -> list[Und
                                         message=f'correction {correction_id!r} lacks a recoverable target snapshot.'))
             continue
         target = get_record(target_id)
+        # The correction is still in force, so nothing says it is inactive; it cannot be undone while
+        # a memory it would restore cannot be read.
         if target is None:
             blockers.append(UndoBlocker(
-                'target_unavailable', code='correction_inactive',
+                'target_unavailable', code='correction_unrecoverable',
                 message=f'correction {correction_id!r} retired a memory that cannot be read now, so it cannot be undone.'))
         # A correction can be undone while its effect is still in force: the target is not current,
         # whether it was replaced or retired.

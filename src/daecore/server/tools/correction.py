@@ -276,7 +276,9 @@ def revert_correction(
     or a prefix several share (`ambiguous_id`): check it against the
     correction's reply or a target's history. A correction already reverted,
     or whose targets are current again (`correction_inactive`): nothing is
-    left to undo. Later corrections, authored edits, citations or
+    left to undo. One with no saved state to return to, or a target that
+    cannot be read (`correction_unrecoverable`): make a new correction
+    instead. Later corrections, authored edits, citations or
     written references that rely on the replacement
     (`correction_has_dependents`): make a new correction instead; reads and
     deliveries never block. A complete check covers retained memory, note

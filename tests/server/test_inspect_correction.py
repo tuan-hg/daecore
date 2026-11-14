@@ -274,7 +274,9 @@ def test_a_retired_memory_that_cannot_be_read_is_counted_and_never_named(served,
     assert shown(held.id) not in str(view) and held.id not in str(view)
     (blocker,) = view['undo']['blockers']
     assert (view['undo']['state'], blocker['kind'], 'id' in blocker) == ('blocked', 'target_unavailable', False)
-    assert (refusal['error']['code'], refusal['error']['message']) == ('correction_inactive', blocker['message'])
+    # The correction is still in force: the refusal says it cannot be undone, not that nothing is left to undo.
+    assert (refusal['error']['code'], refusal['error']['message']) == ('correction_unrecoverable', blocker['message'])
+    assert refusal['error']['action'].startswith('This correction cannot be undone')
     assert held.id not in str(refusal) and shown(held.id) not in str(refusal)
     # The reason and author are the first retired memory's history, shown only when that memory opens.
     assert ('reason' in view, 'created_by' in view) == ((held_index == 1,) * 2)
