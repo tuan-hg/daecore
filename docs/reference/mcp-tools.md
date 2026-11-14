@@ -1654,7 +1654,9 @@ Reading the reply: a retained memory's first page returns its whole body
 even when retired, with origin, dates, citations, active notes and, for
 owned memory, tier and lifecycle. Copy `memory_revision` into edits; a
 note edit also names its `note_id`. `current` describes retained state,
-not truth.
+not truth. An imported memory names its `source_path` and
+`section_path`; a piece of a longer file adds `piece`: its `number` of
+`count` and the `previous_id` and `next_id` pieces.
 `correction` separates the immediate `replaced_by` from the resolved
 `current_id`, and its events carry each correction's id and reason.
 `support` names known citation problems and their repair route, or says
@@ -1709,7 +1711,7 @@ lifecycle credit.
     },
     "include": {
       "default": [],
-      "description": "Distinct requested sections; [] requests no explicit expansion. Small useful context may appear automatically; more names available omitted sections. Memory: events (this page's projected history, total and cursor); delivered_queries (recent completed response deliveries, not proof of host use, and lifecycle-credit flags); lineage (paged correction relationships across the retained component, including merge branches, reasons and dates); lifecycle_details (full state and deadlines); hashes (revision and citation target bindings); bodies (exact wording of every other memory in its correction history, earlier or later, up to 32 bodies per page); provenance (workspace, origin, stored metadata and continuity); code_references (every exact missing code reference, its workspaces and observation dates, paged). Passage: context (surrounding indexed passages), hashes (identities), occurrence (source occurrence details). Keep include unchanged when continuing. For a doc_ or links: true leave it empty. Duplicates or names from the other lane are invalid_request.",
+      "description": "Distinct requested sections; [] requests no explicit expansion. Small useful context may appear automatically; more names available omitted sections. Memory: events (this page's projected history, total and cursor); delivered_queries (recent completed response deliveries, not proof of host use, and lifecycle-credit flags); lineage (paged correction relationships across the retained component, including merge branches, reasons and dates); lifecycle_details (full state and deadlines); hashes (revision and citation target bindings, and an imported memory's file and piece hashes); bodies (exact wording of every other memory in its correction history, earlier or later, up to 32 bodies per page); provenance (workspace, origin, stored metadata and continuity); code_references (every exact missing code reference, its workspaces and observation dates, paged). Lineage, lifecycle_details and bodies apply to owned memory only. Passage: context (surrounding indexed passages), hashes (identities), occurrence (source occurrence details). Keep include unchanged when continuing. For a doc_ or links: true leave it empty. Duplicates or names from the other lane are invalid_request.",
       "items": {
         "enum": [
           "events",

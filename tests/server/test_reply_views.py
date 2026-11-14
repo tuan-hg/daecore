@@ -459,6 +459,38 @@ def test_opaque_provenance_remains_reachable():
     assert result['hashes']['citations'][0]['target_binding'] == packet['inspection']['record']['citations'][0]['target_binding']
 
 
+def test_provenance_leaves_out_only_what_the_same_reply_states():
+    def provenance(change):
+        packet = memory_packet()
+        change(packet['inspection']['record'])
+        return inspection_view(packet, include=frozenset({'provenance'}), extras=InspectionExtras())['provenance']
+
+    def copies_its_metadata(record):
+        record['provenance'] = {'source_path': 'notes/a.md', 'content_hash': None}
+        record['metadata']['_daecore_source_path'] = 'notes/a.md'
+
+    # A memory saved here keeps its evidence whole, whatever its metadata repeats.
+    owned = provenance(copies_its_metadata)
+    assert owned['provenance'] == {'source_path': 'notes/a.md', 'content_hash': None}
+    assert owned['metadata']['_daecore_source_path'] == 'notes/a.md'
+
+    # An imported memory leaves out evidence its metadata holds with the same value; an explicit unknown that
+    # no stored key repeats stays.
+    def imported(record):
+        copies_its_metadata(record)
+        record['origin'] = 'imported'
+
+    assert provenance(imported)['provenance'] == {'content_hash': None}
+
+    # A transfer's stored record keeps the fields `continuity` does not show, and any it shows differently.
+    def transferred(record):
+        seen = {'kinds': ['codex'], 'first_seen_at': '2026-01-02T00:00:00Z', 'last_seen_at': '2026-01-03T00:00:00Z'}
+        record['continuity'] = {'converted': True, **seen, 'combined': 1, 'summary': 'Converted from codex.'}
+        record['metadata']['continuity_provenance'] = {'schema_version': 1, **seen, 'combined': 2}
+
+    assert provenance(transferred)['metadata']['continuity_provenance'] == {'schema_version': 1, 'combined': 2}
+
+
 def test_included_occurrence_counts_and_provenance_preserve_explicit_unknowns():
     packet = passage_packet()
     packet['inspection']['occurrence'].update(passage_count=None, workspace_id=None)

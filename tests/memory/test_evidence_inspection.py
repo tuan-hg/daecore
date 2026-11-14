@@ -366,8 +366,10 @@ def test_mirrored_record_exposes_no_daecore_lineage(tmp_path, monkeypatch):
     payload = inspect_evidence(record.id, store=store)
 
     assert payload['lane'] == 'mirrored_memory'
-    assert payload['lineage'] is None
-    assert 'source owns' in payload['lineage_note']
+    # Its source owns its history: no lineage, other wording or lifecycle is made up for it,
+    # while the deliveries Daecore made of it are its own record.
+    assert not {'lineage', 'lineage_note', 'lifecycle', 'expanded_bodies', 'other_wording'} & payload.keys()
+    assert payload['delivered_queries'] == {'total': 0, 'returned': 0, 'truncated': False, 'rows': []}
 
 
 def test_corpus_inspection_returns_exact_occurrence_and_context(_index_conn):

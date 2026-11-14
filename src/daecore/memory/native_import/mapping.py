@@ -31,10 +31,19 @@ from daecore.memory.records.coordinates import (
     Origin,
 )
 from daecore.memory.records.origin_rights import (
+    CHUNK_COUNT_KEY,
+    CHUNK_HASH_KEY,
+    CHUNK_INDEX_KEY,
+    CONTENT_HASH_KEY,
     HEADER_LENGTH_KEY,
     IMPORTED_AT_KEY,
     IMPORTED_SOURCE_UID_KEY,
+    PARSER_SECTION_PATH_KEY,
+    PROVENANCE_KEY,
+    SOURCE_CONSENT_KEY,
     SOURCE_ID_KEY,
+    SOURCE_KIND_KEY,
+    SOURCE_PATH_KEY,
     SOURCE_RELATIVE_PATH_KEY,
     SOURCE_WRITTEN_AT_KEY,
 )
@@ -284,13 +293,13 @@ def _import_chunk(
     # a periodic sync of stable native memories must stay cheap.
     bytes_unchanged = bool(
         existing
-        and existing.metadata.get('_daecore_chunk_hash') == chunk.chunk_hash
+        and existing.metadata.get(CHUNK_HASH_KEY) == chunk.chunk_hash
         and existing.content == stored_content
     )
     if (
         bytes_unchanged
-        and existing.metadata.get('_daecore_content_hash') == content_hash
-        and existing.metadata.get('_daecore_source_path') == source_path
+        and existing.metadata.get(CONTENT_HASH_KEY) == content_hash
+        and existing.metadata.get(SOURCE_PATH_KEY) == source_path
         and existing.metadata.get(SOURCE_RELATIVE_PATH_KEY) == relative_path
         and existing.metadata.get(HEADER_LENGTH_KEY, 0) == chunk.header_length
         and existing.workspace_id == source.workspace_id
@@ -308,25 +317,25 @@ def _import_chunk(
     # An unchanged passage may still need a new file hash, anchor or workspace
     # attribution; it keeps its incarnation while that provenance updates.
     metadata = {
-        '_daecore_provenance': source.provenance,
-        '_daecore_source_path': source_path,
+        PROVENANCE_KEY: source.provenance,
+        SOURCE_PATH_KEY: source_path,
         IMPORTED_AT_KEY: utc_timestamp(),
         SOURCE_WRITTEN_AT_KEY: written_at,
         '_daecore_imported_prefix': item.prefix,
-        '_daecore_content_hash': content_hash,
-        '_daecore_chunk_hash': chunk.chunk_hash,
-        '_daecore_source_kind': source.kind,
-        '_daecore_source_consent_key': source.consent_key,
+        CONTENT_HASH_KEY: content_hash,
+        CHUNK_HASH_KEY: chunk.chunk_hash,
+        SOURCE_KIND_KEY: source.kind,
+        SOURCE_CONSENT_KEY: source.consent_key,
         SOURCE_ID_KEY: source_id,
         SOURCE_RELATIVE_PATH_KEY: relative_path,
         IMPORTED_SOURCE_UID_KEY: source_uid,
         '_daecore_parser': 'auto',
         '_daecore_parser_source_path': chunk.parser_source_path,
-        '_daecore_chunk_index': chunk.index,
-        '_daecore_chunk_count': chunk.count,
+        CHUNK_INDEX_KEY: chunk.index,
+        CHUNK_COUNT_KEY: chunk.count,
     }
     if chunk.section_path:
-        metadata['_daecore_parser_section_path'] = chunk.section_path
+        metadata[PARSER_SECTION_PATH_KEY] = chunk.section_path
     if chunk.title:
         metadata['_daecore_parser_title'] = chunk.title
     if chunk.date:
@@ -478,7 +487,7 @@ def assign_native_identities(
     claimed: set[str] = set()
     assigned: dict[int, tuple[str, str]] = {}
     taken = {record.id for record in prior}
-    positions = {record.id: (record.metadata or {}).get('_daecore_chunk_index') for record in prior}
+    positions = {record.id: (record.metadata or {}).get(CHUNK_INDEX_KEY) for record in prior}
     positions = {key: value for key, value in positions.items() if type(value) is int and value >= 0}
 
     def _identity(record: Any) -> tuple[str, str]:
@@ -502,10 +511,10 @@ def assign_native_identities(
     by_body: dict[str, list[Any]] = {}
     for record in prior:
         metadata = record.metadata or {}
-        section = metadata.get('_daecore_parser_section_path')
+        section = metadata.get(PARSER_SECTION_PATH_KEY)
         if isinstance(section, str) and section:
             by_section.setdefault(section, []).append(record)
-        words = metadata.get('_daecore_chunk_hash')
+        words = metadata.get(CHUNK_HASH_KEY)
         if isinstance(words, str) and words:
             by_words.setdefault(words, []).append(record)
         by_body.setdefault(body_signal(

@@ -654,8 +654,11 @@ class InspectionPayload(TypedDict, total=False):
     lifecycle: dict[str, Any] | None
     delivered_queries: dict[str, Any] | None
     lineage: dict[str, Any] | None
+    # A passage's note; an imported memory's absent history is OWNED_ONLY_NOTE.
     lineage_note: str
     source_note: str
+    # An imported memory's file, heading path, place among its file's pieces and neighbours.
+    piece: dict[str, Any]
     expanded_bodies: dict[str, str]
     body_dates: dict[str, ContentDate]
     other_wording: bool

@@ -19,9 +19,20 @@ from daecore.memory.canonical._facet_labels import StoredLabel
 from daecore.memory.canonical._revisions import require_write_time
 from daecore.memory.canonical.erasure_ledger import ERASURE_GENERATION_FLOOR_META_KEY
 from daecore.memory.canonical.errors import MAX_PROJECTION_ATTEMPTS, MemoryStoreIntegrityError
-from daecore.memory.canonical.record_holds import decode_or_hold
+from daecore.memory.canonical.record_holds import decode_or_hold, decode_record
+from daecore.memory.records.origin_rights import CHUNK_INDEX_KEY, CONTENT_HASH_KEY
 from daecore.memory.records.revisions import ObservedMemory
 from daecore.memory.records.schema import MemoryRecord, ProjectionObligation
+
+
+def _metadata_value(key: str) -> str:
+    """One stored metadata value of the joined record ``r``, as SQL.
+
+    A payload that is not JSON gives NULL here rather than failing the query;
+    decoding that row is what holds it.
+    """
+    return f"CASE WHEN json_valid(r.payload) THEN json_extract(r.payload, '$.metadata.{key}') END"
+
 
 _OBSERVED_RECORDS_SQL = (
     'SELECT id, incarnation_id, payload, state_revision, '
@@ -101,6 +112,30 @@ class RecordReads:
                 )
             records.append(record)
         return records
+
+    def mirrored_pieces_at(self, consent_key: str, source_id: str, source_path: str, content_hash: str,
+                           positions: Iterable[int]) -> list[MemoryRecord]:
+        """The readable pieces of one version of a mirrored file that claim ``positions``.
+
+        The file's index narrows the read to that file's rows, and only the
+        rows claiming a wanted position are decoded. The caller confirms each
+        record it names. A held row is left out; so is a row this version
+        cannot read, which stays as it is: looking for a neighbour never
+        isolates a record.
+        """
+        wanted = sorted(set(positions))
+        if not wanted:
+            return []
+        rows = self._connection().execute(
+            'SELECT q.id, r.payload FROM record_queries q JOIN records r ON r.id = q.id '
+            "WHERE q.origin = 'imported' AND q.source_consent_key = ? AND q.source_path = ? AND q.source_id = ? "
+            'AND q.id NOT IN (SELECT record_id FROM record_holds) '
+            f'AND {_metadata_value(CONTENT_HASH_KEY)} = ? '
+            f'AND {_metadata_value(CHUNK_INDEX_KEY)} IN ({",".join("?" * len(wanted))})',
+            (consent_key, source_path, source_id, content_hash, *wanted),
+        ).fetchall()
+        decoded = (decode_record(str(row['id']), row['payload']) for row in rows)
+        return [record for record, failure in decoded if failure is None]
 
     def iter_record_batches(self, *, batch_size: int = 256, consent=None, current_only=False):
         """Read bounded keyset pages, applying supplied access before decoding bodies."""

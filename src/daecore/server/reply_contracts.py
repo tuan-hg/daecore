@@ -327,6 +327,19 @@ class _EvidenceView(TypedDict):
     time_basis: str
 
 
+class ImportedPiece(TypedDict):
+    """Where an imported memory sits among the pieces its file was cut into.
+
+    A neighbour is named only when the store can tell exactly which piece of
+    the same version of the file it is.
+    """
+
+    number: int
+    count: int
+    previous_id: NotRequired[str]
+    next_id: NotRequired[str]
+
+
 class MemoryInspectionView(_EvidenceView, MemoryDecisionFacts, total=False):
     next: list[NextCall]
     code_references: NamesDetails
@@ -336,6 +349,11 @@ class MemoryInspectionView(_EvidenceView, MemoryDecisionFacts, total=False):
     adoption: dict[str, Any]
     created_by: dict[str, str]
     source_provider: str
+    # An imported memory's file within its source and its heading path, and
+    # its place among the file's pieces when there are several.
+    source_path: str
+    section_path: str
+    piece: ImportedPiece
     workspace: str
     created_at: str
     first_recorded_at: str

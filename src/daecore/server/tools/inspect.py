@@ -47,11 +47,13 @@ def inspect(
         'not proof of host use, and lifecycle-credit flags); lineage (paged correction relationships across '
         'the retained component, '
         'including merge branches, reasons and dates); '
-        'lifecycle_details (full state and deadlines); hashes (revision and citation target bindings); bodies (exact '
+        'lifecycle_details (full state and deadlines); hashes (revision and citation target bindings, and an '
+        "imported memory's file and piece hashes); bodies (exact "
         'wording of every other memory in its correction history, earlier or later, up to 32 bodies per page); '
         'provenance (workspace, origin, stored metadata and continuity); code_references (every exact missing '
         'code reference, its '
-        'workspaces and observation dates, paged). '
+        'workspaces and observation dates, paged). Lineage, lifecycle_details and bodies apply to owned memory '
+        'only. '
         'Passage: context (surrounding indexed passages), hashes (identities), occurrence '
         '(source occurrence details). Keep include '
         'unchanged when continuing. For a doc_ or links: true leave it empty. Duplicates or names from the '
@@ -97,7 +99,9 @@ def inspect(
     even when retired, with origin, dates, citations, active notes and, for
     owned memory, tier and lifecycle. Copy `memory_revision` into edits; a
     note edit also names its `note_id`. `current` describes retained state,
-    not truth.
+    not truth. An imported memory names its `source_path` and
+    `section_path`; a piece of a longer file adds `piece`: its `number` of
+    `count` and the `previous_id` and `next_id` pieces.
     `correction` separates the immediate `replaced_by` from the resolved
     `current_id`, and its events carry each correction's id and reason.
     `support` names known citation problems and their repair route, or says
@@ -133,6 +137,7 @@ def inspect(
     from daecore.evidence_identity import EvidenceIdentityError
     from daecore.memory.canonical.errors import MemoryStoreIntegrityError
     from daecore.memory.evidence_inspection import (
+        OWNED_ONLY_SECTIONS,
         DocumentTextUnavailable,
         InvalidContinuation,
         StaleEvidenceReference,
@@ -238,6 +243,9 @@ def inspect(
         notices = ['delivered_queries_unavailable'] if unread else []
         if (payload.get('context') or {}).get('unavailable'):
             notices.append('source_context_unavailable')
+        # Asked of an imported memory, a section only owned memory has returns nothing; say why.
+        if payload.get('lane') == 'mirrored_memory' and sections & set(OWNED_ONLY_SECTIONS):
+            notices.append('sections_not_applicable')
         result = inspection_result(outcome='served', duration_ms=elapsed_ms, inspection=payload,
                                    notices=tool_notices(notices))
         result.view = ReplyView(include=sections, body=pager.shows_body, inspection=extras, calendar=calendar)

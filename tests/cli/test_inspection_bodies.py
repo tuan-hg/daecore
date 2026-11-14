@@ -36,3 +36,15 @@ def test_markdown_inspection_prints_every_expanded_body_whole():
     assert 'Earlier wording.' in result and root.content in result
     assert prior.id[4:36] in result and successor.id[4:36] in result
     assert mem_ref('unrelated') not in result
+
+
+def test_markdown_inspection_says_why_an_imported_memory_has_no_history():
+    from daecore.memory.evidence_inspection import OWNED_ONLY_NOTE
+    from daecore.memory.records.coordinates import Origin
+
+    record = make_record('An imported observation.', origin=Origin.IMPORTED, origin_subtype='codex')
+    payload = {'id': record.id, 'lane': 'mirrored_memory', 'record': {
+        **record.to_dict(), 'current': True, 'revision_identity': record.correction_revision_identity,
+        'memory_revision': observation_fixture(record).memory_revision, 'governance': 'source'}}
+
+    assert f'_{OWNED_ONLY_NOTE}_' in render_inspection_markdown(payload)

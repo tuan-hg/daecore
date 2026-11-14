@@ -29,7 +29,12 @@ from daecore.memory._inspection_contract import (
     decode_cursor,
     require_cursor_reference,
 )
-from daecore.memory._memory_inspection import MemoryView, inspect_memory
+from daecore.memory._memory_inspection import (
+    OWNED_ONLY_NOTE,
+    OWNED_ONLY_SECTIONS,
+    MemoryView,
+    inspect_memory,
+)
 from daecore.memory._source_inspection import (
     SOURCE_CONTEXT_UNAVAILABLE,
     chunk_row,
@@ -207,6 +212,8 @@ def _require_source_consent(record) -> None:
 
 
 __all__ = [
+    'OWNED_ONLY_NOTE',
+    'OWNED_ONLY_SECTIONS',
     'SOURCE_CONTEXT_UNAVAILABLE',
     'DocumentTextUnavailable',
     'InspectionOptions',

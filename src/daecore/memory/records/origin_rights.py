@@ -43,6 +43,28 @@ CONTENT_HASH_KEY = '_daecore_content_hash'
 """Metadata key carrying ``sha256:`` and the digest of the whole file's bytes
 at the sync that stored the record."""
 
+CHUNK_HASH_KEY = '_daecore_chunk_hash'
+"""Metadata key carrying ``sha256:`` and the digest of the mirrored passage's own words."""
+
+CHUNK_INDEX_KEY = '_daecore_chunk_index'
+"""Metadata key carrying a mirrored passage's 0-based position among the pieces its file was cut into."""
+
+CHUNK_COUNT_KEY = '_daecore_chunk_count'
+"""Metadata key carrying how many pieces that file was cut into."""
+
+SOURCE_CONSENT_KEY = '_daecore_source_consent_key'
+"""Metadata key carrying the consent unit the mirrored file belongs to."""
+
+SOURCE_KIND_KEY = '_daecore_source_kind'
+"""Metadata key carrying the tool a mirrored record came from, which is also its origin subtype."""
+
+PROVENANCE_KEY = '_daecore_provenance'
+"""Metadata key carrying ``imported:`` and the tool a mirrored record came from."""
+
+MIRRORED_EVIDENCE_KEYS = {'source_path': SOURCE_PATH_KEY, 'content_hash': CONTENT_HASH_KEY,
+                          'chunk_hash': CHUNK_HASH_KEY, 'provenance': PROVENANCE_KEY}
+"""The metadata key each entry of a mirrored record's evidence copies."""
+
 
 def recorded_time(origin, created_at, metadata) -> tuple[str | None, str]:
     """The date a memory is searched by and its basis, in UTC.
@@ -80,6 +102,31 @@ def mirrored_file(metadata: dict | None) -> tuple[str, str] | None:
     if not isinstance(scope, str) or not scope or not isinstance(path, str) or not path:
         return None
     return scope, path
+
+
+def mirrored_location(metadata: dict | None) -> dict[str, str]:
+    """Where a mirrored passage sits: its file's path within its source and its heading path.
+
+    Recall and inspection name an imported passage's place with these same
+    fields; a record that names no mirrored file has none.
+    """
+    found = mirrored_file(metadata)
+    if found is None:
+        return {}
+    location = {'source_path': found[1]}
+    section = (metadata or {}).get(PARSER_SECTION_PATH_KEY)
+    if isinstance(section, str) and section:
+        location['section_path'] = section
+    return location
+
+
+def mirrored_position(metadata: dict | None) -> tuple[int, int] | None:
+    """A mirrored passage's 0-based index among the pieces its file was cut into, and their count."""
+    metadata = metadata or {}
+    index, count = metadata.get(CHUNK_INDEX_KEY), metadata.get(CHUNK_COUNT_KEY)
+    if type(index) is not int or type(count) is not int or not 0 <= index < count:
+        return None
+    return index, count
 
 
 def mirrored_header_length(record) -> int:
@@ -145,11 +192,18 @@ def is_annotate_denied(record) -> bool:
 
 
 __all__ = [
+    "CHUNK_COUNT_KEY",
+    "CHUNK_HASH_KEY",
+    "CHUNK_INDEX_KEY",
     "CONTENT_HASH_KEY",
     "HEADER_LENGTH_KEY",
     "IMPORTED_SOURCE_UID_KEY",
+    "MIRRORED_EVIDENCE_KEYS",
     "PARSER_SECTION_PATH_KEY",
+    "PROVENANCE_KEY",
+    "SOURCE_CONSENT_KEY",
     "SOURCE_ID_KEY",
+    "SOURCE_KIND_KEY",
     "SOURCE_PATH_KEY",
     "SOURCE_RELATIVE_PATH_KEY",
     "authored_origin",
@@ -160,5 +214,7 @@ __all__ = [
     "memory_date",
     "mirrored_file",
     "mirrored_header_length",
+    "mirrored_location",
+    "mirrored_position",
     "recorded_time",
 ]

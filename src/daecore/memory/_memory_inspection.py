@@ -25,23 +25,25 @@ from daecore.memory.records.lifecycle import (
     derive_lifecycle,
     stamp_lifecycle,
 )
-from daecore.memory.records.origin_rights import memory_date
+from daecore.memory.records.origin_rights import (
+    CONTENT_HASH_KEY,
+    SOURCE_CONSENT_KEY,
+    SOURCE_ID_KEY,
+    SOURCE_PATH_KEY,
+    memory_date,
+    mirrored_location,
+    mirrored_position,
+)
 from daecore.memory.records.schema import MemoryRecord
 from daecore.time_utils import format_time
 
 _EVENTS_PAGE_MAX = 200
-_MIRRORED_HISTORY = {
-    # Mirrored records (imported): the external source owns any history,
-    # and they carry no Daecore lifecycle at all. Owned annotations
-    # survive on the record itself; no revision chain is fabricated.
-    'lifecycle': None,
-    'delivered_queries': None,
-    'lineage': None,
-    'lineage_note': (
-        'mirrored record — the external source owns content history and '
-        'liveness; local notes appear in annotations'
-    ),
-}
+OWNED_ONLY_SECTIONS = ('lineage', 'bodies', 'lifecycle_details')
+"""The sections only owned memory has. An imported memory's source owns its
+history and liveness, so none is fabricated for it; its notes, events and
+deliveries are kept here as for any memory."""
+OWNED_ONLY_NOTE = ('An imported memory has no lineage, bodies or lifecycle_details: its source owns its '
+                   'history, so Daecore keeps no corrections, other wording or lifecycle for it.')
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,8 +114,10 @@ def inspect_memory(store, observation, view: MemoryView) -> dict[str, Any]:
         payload['code_references'] = read.names_details(record)
     payload['read_state'] = [observation.memory_revision]
     payload['annotations'] = _annotations_payload(record)
+    payload['delivered_queries'] = _delivered_queries_payload(
+        store, record.id, limit=view.delivered_limit, rows=view.reads('delivered_queries'))
     payload.update(_owned_history(store, observation, read=read, state=state, view=view)
-                   if record.is_owned else _MIRRORED_HISTORY)
+                   if record.is_owned else _mirrored_piece(store, record, read))
     return payload
 
 
@@ -198,13 +202,44 @@ def _events_payload(events, memory_id: str, view: MemoryView) -> dict[str, Any]:
     }
 
 
+# What makes two pieces parts of the same file as last imported: its source, that source's identity, its path and its bytes.
+_SAME_FILE_KEYS = (SOURCE_CONSENT_KEY, SOURCE_ID_KEY, SOURCE_PATH_KEY, CONTENT_HASH_KEY)
+
+
+def _file_identity(record: MemoryRecord) -> tuple:
+    return tuple(record.metadata.get(key) for key in _SAME_FILE_KEYS)
+
+
+def _mirrored_piece(store, record: MemoryRecord, read) -> dict[str, Any]:
+    """Where an imported memory sits in its file, and the pieces either side of it.
+
+    A neighbour is a piece of the same version of the file that this read
+    could itself show. A position no such piece claims, or two claim, is left
+    out rather than guessed.
+    """
+    piece: dict[str, Any] = dict(mirrored_location(record.metadata))
+    position = mirrored_position(record.metadata)
+    if position is not None:
+        index, count = position
+        piece.update(number=index + 1, count=count)
+        file = _file_identity(record)
+        sides = {at: name for at, name in ((index - 1, 'previous_id'), (index + 1, 'next_id')) if 0 <= at < count}
+        if sides and all(isinstance(value, str) and value for value in file):
+            claims: dict[int, list[str]] = {}
+            for other in store.mirrored_pieces_at(*file, sides):
+                at = mirrored_position(other.metadata)
+                if (not other.is_owned and _file_identity(other) == file and at is not None and at[1] == count
+                        and at[0] in sides and read.admit(other)):
+                    claims.setdefault(at[0], []).append(other.id)
+            piece.update({name: claims[at][0] for at, name in sides.items() if len(claims.get(at, ())) == 1})
+    return {'piece': piece} if piece else {}
+
+
 def _owned_history(store, observation, *, read, state, view: MemoryView) -> dict[str, Any]:
-    """What only owned memory has: retirement, lifecycle, deliveries and its correction chain."""
+    """What only owned memory has: retirement, lifecycle and its correction chain."""
     record = observation.record
     history = _retirement_sections(store, observation)
     history['lifecycle'] = _lifecycle_payload(record, now=view.now, state=state)
-    history['delivered_queries'] = _delivered_queries_payload(
-        store, record.id, limit=view.delivered_limit, rows=view.reads('delivered_queries'))
     if 'retirement' in history and not _shows_successor(store, record, read):
         history['retirement'].pop('replaced_by', None)
     if view.lineage_after is not None:

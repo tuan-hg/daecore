@@ -207,8 +207,10 @@ def render_inspection_markdown(payload: dict) -> str:
             if history.get('relationships_shown') != history.get('relationships_total'):
                 lines.append('- More correction relationships remain; use the inspect tool with include=["lineage"].')
             lines.append('')
-        elif payload.get('lineage_note'):
-            lines += [f"_{payload['lineage_note']}_", '']
+        elif lane == 'mirrored_memory':
+            from daecore.memory.evidence_inspection import OWNED_ONLY_NOTE
+
+            lines += [f'_{OWNED_ONLY_NOTE}_', '']
         if payload.get('expanded_bodies'):
             lines += ['## Related bodies', '']
             for reference, content in payload['expanded_bodies'].items():

@@ -19,7 +19,20 @@ from daecore.classifier.labels import evidence_roles
 from daecore.evidence_dates import passage_basis
 from daecore.memory.name_support import NAME_DETAILS_TIME_PATHS, NAME_SUPPORT_TIME_PATHS
 from daecore.memory.read_facts import CORRECTION_TIME_PATHS, MemoryDecisionFacts
+from daecore.memory.records.continuity_provenance import CONTINUITY_PROVENANCE_KEY
 from daecore.memory.records.contracts import EVENT_HEADER_TIME_PATHS
+from daecore.memory.records.origin_rights import (
+    CHUNK_COUNT_KEY,
+    CHUNK_HASH_KEY,
+    CHUNK_INDEX_KEY,
+    CONTENT_HASH_KEY,
+    MIRRORED_EVIDENCE_KEYS,
+    PARSER_SECTION_PATH_KEY,
+    PROVENANCE_KEY,
+    SOURCE_KIND_KEY,
+    SOURCE_RELATIVE_PATH_KEY,
+    SOURCE_WRITTEN_AT_KEY,
+)
 from daecore.read_vocabulary import NUMBERS
 from daecore.server.reply_contracts import (
     BROWSE_DETAIL,
@@ -74,6 +87,11 @@ _SHOWN_TIMES = (
     ('provenance', 'metadata', 'continuity_provenance', 'first_seen_at'),
     ('provenance', 'metadata', 'continuity_provenance', 'last_seen_at'),
 )
+# Stored metadata another field of the reply shows, by that field; provenance leaves each out while it shows.
+_SHOWN_METADATA = (('source_path', SOURCE_RELATIVE_PATH_KEY), ('section_path', PARSER_SECTION_PATH_KEY),
+                   ('source_provider', SOURCE_KIND_KEY))
+# An imported memory's hashes of its whole file and of its own words, by the name `hashes` shows them under.
+_FILE_HASHES = (('file_hash', CONTENT_HASH_KEY), ('piece_hash', CHUNK_HASH_KEY))
 
 
 @dataclass(frozen=True)
@@ -173,12 +191,13 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
         if record.get(key) is not None and not _same_second(record[key], record.get('created_at'), calendar):
             view[key] = record[key]
     view.update(_authorship(payload, record, extras))
+    view.update(_piece(payload))
     view.update(_memory_state(record))
     view.update(_citations_and_bodies(payload, record, include))
     active = (payload.get('annotations') or {}).get('active', [])
     if active:
         view['notes'] = [_note(note) for note in active]
-    sections, availability = _memory_sections(payload, record, extras)
+    sections, availability = _memory_sections(payload, record, extras, view, include)
     select_details(MEMORY_DETAIL, view, sections, include, availability=availability)
     if payload.get('continuation'):
         view['continuation'] = payload['continuation']
@@ -198,9 +217,18 @@ def _authorship(payload: dict, record: dict, extras: InspectionExtras) -> dict:
         if 'attention' in lifecycle:
             shown['lifecycle'] = lifecycle['attention']
     else:
-        provider = (record.get('metadata') or {}).get('_daecore_source_kind')
+        provider = (record.get('metadata') or {}).get(SOURCE_KIND_KEY)
         if isinstance(provider, str) and provider:
             shown['source_provider'] = provider
+    return shown
+
+
+def _piece(payload: dict) -> dict:
+    """An imported memory's file and heading, and its place among its file's pieces when there are several."""
+    piece = payload.get('piece') or {}
+    shown = _non_null(piece, ('source_path', 'section_path'))
+    if piece.get('count', 1) > 1:
+        shown['piece'] = _non_null(piece, ('number', 'count', 'previous_id', 'next_id'))
     return shown
 
 
@@ -230,16 +258,18 @@ def _citations_and_bodies(payload: dict, record: dict, include: frozenset[str]) 
     return shown
 
 
-def _memory_sections(payload: dict, record: dict, extras: InspectionExtras) -> tuple[dict, dict]:
-    """The detail sections a memory can show, and which of them hold anything."""
+def _memory_sections(payload: dict, record: dict, extras: InspectionExtras, view: dict,
+                     include: frozenset[str]) -> tuple[dict, dict]:
+    """The detail sections a memory can show, and which of them hold anything.
+
+    A section the read did not produce is absent, never shown empty: a page
+    after lineage finished, or an imported memory, which has no lineage.
+    """
     citations = record.get('citations', [])
-    lineage = deepcopy(payload.get('lineage') or {})
-    provenance = {'workspace': extras.workspace} if 'workspace_id' in record else {}
-    provenance.update({key: record[key] for key in ('origin', 'origin_subtype', 'continuity') if key in record})
-    for key in ('provenance', 'metadata'):
-        if record.get(key):
-            provenance[key] = record[key]
+    lineage = deepcopy(payload['lineage']) if 'lineage' in payload else None
     hashes = _non_null(record, ('revision_identity',))
+    file_hashes = _file_hashes(record)
+    hashes.update(file_hashes)
     bindings = [{**_non_null(entry, ('edge_id', 'target_binding'))} for entry in citations]
     if bindings:
         hashes['citations'] = bindings
@@ -248,7 +278,10 @@ def _memory_sections(payload: dict, record: dict, extras: InspectionExtras) -> t
         'events': events, 'delivered_queries': payload.get('delivered_queries'),
         'scores': {key: record[key] for key in _SCORE_FIELDS if key in record},
         'lineage': lineage, 'lifecycle_details': payload.get('lifecycle'), 'hashes': hashes,
-        'bodies': payload.get('expanded_bodies'), 'provenance': provenance,
+        'bodies': payload.get('expanded_bodies'),
+        # A hash leaves provenance only for a reply that shows it under `hashes`.
+        'provenance': _provenance(payload, record, extras, view, moved={
+            key for name, key in _FILE_HASHES if name in file_hashes and 'hashes' in include}),
         'code_references': payload.get('code_references'),
     }
     # A section read only for its count holds what that count says.
@@ -261,6 +294,57 @@ def _memory_sections(payload: dict, record: dict, extras: InspectionExtras) -> t
         'code_references': bool((payload.get('read_facts', {}).get('support') or {}).get('code_references')),
     }
     return sections, availability
+
+
+def _file_hashes(record: dict) -> dict:
+    """An imported memory's hashes of its whole file and of its own words."""
+    if record.get('origin') != 'imported':
+        return {}
+    metadata = record.get('metadata') or {}
+    return {name: metadata[key] for name, key in _FILE_HASHES if isinstance(metadata.get(key), str)}
+
+
+def _provenance(payload: dict, record: dict, extras: InspectionExtras, view: dict, *, moved: set[str]) -> dict:
+    """Where a memory came from, each fact once.
+
+    Stored data stays exact under ``provenance`` and ``metadata``, less what
+    this same reply shows elsewhere with the same value: a transfer's record
+    keeps the fields ``continuity`` does not show, and an imported memory
+    leaves out evidence that copies its own metadata, ``moved`` hashes, and
+    the keys another field states. Any other memory's stored data is whole.
+    """
+    shown = {'workspace': extras.workspace} if 'workspace_id' in record else {}
+    shown.update({key: record[key] for key in ('origin', 'origin_subtype', 'continuity') if key in record})
+    metadata = dict(record.get('metadata') or {})
+    evidence = dict(record.get('provenance') or {})
+    continuity, transfer = record.get('continuity'), metadata.get(CONTINUITY_PROVENANCE_KEY)
+    if isinstance(continuity, dict) and isinstance(transfer, dict):
+        rest = {key: value for key, value in transfer.items() if key not in continuity or continuity[key] != value}
+        metadata.pop(CONTINUITY_PROVENANCE_KEY)
+        if rest:
+            metadata[CONTINUITY_PROVENANCE_KEY] = rest
+    if record.get('origin') == 'imported':
+        evidence = {key: value for key, value in evidence.items()
+                    if (copied := MIRRORED_EVIDENCE_KEYS.get(key)) not in metadata or metadata[copied] != value}
+        for key in moved | _stated_elsewhere(payload, record, view, metadata):
+            metadata.pop(key, None)
+    for key, value in (('provenance', evidence), ('metadata', metadata)):
+        if value:
+            shown[key] = value
+    return shown
+
+
+def _stated_elsewhere(payload: dict, record: dict, view: dict, metadata: dict) -> set[str]:
+    """The stored keys of an imported memory whose fact another field of this reply states."""
+    stated = {key for field, key in _SHOWN_METADATA if field in view}
+    # The piece states its position: a `piece` field, or for a whole file, none.
+    if 'number' in (payload.get('piece') or {}):
+        stated |= {CHUNK_INDEX_KEY, CHUNK_COUNT_KEY}
+    if record.get('time_basis') == 'source_written':
+        stated.add(SOURCE_WRITTEN_AT_KEY)
+    if metadata.get(PROVENANCE_KEY) == f"{record.get('origin')}:{record.get('origin_subtype')}":
+        stated.add(PROVENANCE_KEY)
+    return stated
 
 
 def _passage_view(payload: dict, include: frozenset[str], extras: InspectionExtras, body: bool) -> dict:

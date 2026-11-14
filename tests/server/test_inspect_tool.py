@@ -166,6 +166,34 @@ def test_unreadable_delivery_history_is_reported_not_shown_as_empty(served, monk
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
+def test_asking_an_imported_memory_for_owned_history_says_why_it_is_absent(served, tmp_path):  # noqa: F811
+    from daecore.memory.consent import consent_state
+    from daecore.memory.evidence_inspection import OWNED_ONLY_NOTE
+    from daecore.memory.records.coordinates import Origin
+    from daecore.sync.consent import grant_install_sources
+    from tests._helpers.memory_state import set_exact_record_state
+    from tests._helpers.records import make_record
+
+    tools, _base, store = served
+    path = tmp_path / 'native'
+    path.mkdir()
+    grant_install_sources([SimpleNamespace(kind='codex', consent_key='imported:codex', workspace_id=None,
+                                          path=path, files=(), segment_key='')])
+    record = make_record('An imported observation.', origin=Origin.IMPORTED, origin_subtype='codex',
+                         metadata={'_daecore_source_id': consent_state()['imported:codex']['source_id']})
+    set_exact_record_state(store, [record])
+
+    asked = rendered(tools['inspect'](id=record.id, include=['lifecycle_details', 'events']))
+
+    assert asked['outcome'] == 'served' and 'lifecycle_details' not in asked and 'events' in asked
+    assert asked['notices'] == [{'code': 'sections_not_applicable', 'message': OWNED_ONLY_NOTE}]
+    # Only a request for such a section gets the notice.
+    assert 'notices' not in rendered(tools['inspect'](id=record.id, include=['events']))
+    owned = store.remember('An owned memory with no corrections.').record
+    assert 'notices' not in rendered(tools['inspect'](id=owned.id, include=['lineage', 'lifecycle_details']))
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
 def test_a_delivered_memory_offers_its_delivery_history_from_the_count_alone(served):  # noqa: F811
     from daecore.time_utils import format_time, utc_now
 

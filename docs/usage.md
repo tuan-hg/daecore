@@ -133,6 +133,13 @@ on its first page only, and `body: false` leaves an item's text out of any reply
 when a follow-up needs only its other facts; a document read that way gives its
 length and has no next page.
 
+An imported memory names its file within its source as `source_path` and its
+heading path as `section_path`. A piece of a longer file adds `piece`: its
+`number`, the file's `count` of pieces, and the `previous_id` and `next_id` of
+the pieces beside it in the same version of the file. Lineage, other wording
+and lifecycle details belong to owned memory, so asking an imported memory for
+them returns a notice instead; its deliveries are kept as for any memory.
+
 Exact document and passage inspection checks enabled-workspace access and import
 consent; it does not narrow a known id to the request's current workspace.
 Inspect takes `workspaces` only with `links: true` and refuses it otherwise, as it

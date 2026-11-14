@@ -1,6 +1,6 @@
 """Shared agent-facing meanings for tool notice codes."""
 
-from daecore.memory.evidence_inspection import SOURCE_CONTEXT_UNAVAILABLE
+from daecore.memory.evidence_inspection import OWNED_ONLY_NOTE, SOURCE_CONTEXT_UNAVAILABLE
 
 _MESSAGES = {
     'authoring_model_conflict': (
@@ -45,6 +45,7 @@ _MESSAGES = {
     'delivered_queries_unavailable': 'Delivery history could not be read; it is unknown here, not empty.',
     'labels_unavailable': 'Classifier labels could not be read; each role is unknown here, not absent.',
     'source_context_unavailable': SOURCE_CONTEXT_UNAVAILABLE,
+    'sections_not_applicable': OWNED_ONLY_NOTE,
     'later_records_excluded': (
         'Dates read when text was saved, so anything saved after recorded_to is left out, including '
         'replacements of older memories and later write-ups. Drop recorded_to to include them.'

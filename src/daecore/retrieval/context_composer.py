@@ -18,10 +18,9 @@ from daecore.memory.policy import memory_context_filter_reason
 from daecore.memory.records.annotations import annotation_previews
 from daecore.memory.records.coordinates import Origin, governance
 from daecore.memory.records.origin_rights import (
-    PARSER_SECTION_PATH_KEY,
     memory_date,
-    mirrored_file,
     mirrored_header_length,
+    mirrored_location,
 )
 from daecore.memory.search import MemorySearchHit
 from daecore.observability.timings import stage
@@ -141,12 +140,8 @@ def _memory_item(
     }
     # A mirrored passage names its file and section here, as a source passage
     # does, because its excerpt no longer repeats the parser's frame.
-    mirrored = mirrored_file(record.metadata) if record.origin is Origin.IMPORTED else None
-    if mirrored is not None:
-        item['source_path'] = mirrored[1]
-        section = record.metadata.get(PARSER_SECTION_PATH_KEY)
-        if isinstance(section, str) and section:
-            item['section_path'] = section
+    if record.origin is Origin.IMPORTED:
+        item.update(mirrored_location(record.metadata))
     return item
 
 
