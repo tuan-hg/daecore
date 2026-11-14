@@ -189,8 +189,10 @@ LAYERS = {
 # Packages one entry above stands for: the entry places files beneath it, so
 # they share its layer and the imports between them are not ordered here; only
 # the loop guard binds them. That suits a package that is one layer. A folder
-# whose files span layers lists each file, with the folder itself at its
-# highest layer, or an upward import inside it passes.
+# whose files span layers lists each file. The folder's own module, which every
+# import of one of its files runs first, is listed where its own imports allow:
+# with its lowest file when it holds only its purpose sentence, so a lower layer
+# may use that file.
 ONE_LAYER_PACKAGES = frozenset({
     'daecore.daemon.maintenance',
     'daecore.daemon.runtime',
@@ -209,12 +211,17 @@ def _within(package: str, module: str) -> bool:
 
 
 def _placement(package: str, module: str) -> tuple[int, str] | None:
-    """The layer a module of ``package`` sits in, lowest first, and the listed entry that puts it there."""
-    for rank, prefixes in enumerate(LAYERS[package].values()):
-        holders = [prefix for prefix in prefixes if _within(prefix, module)]
-        if holders:
-            return rank, max(holders, key=len)
-    return None
+    """The layer a module of ``package`` sits in, lowest first, and the listed entry that puts it there.
+
+    The longest listed entry holding the module places it, so a file listed by itself keeps its own layer
+    wherever its folder is listed.
+    """
+    holders = [(len(prefix), -rank, prefix) for rank, prefixes in enumerate(LAYERS[package].values())
+               for prefix in prefixes if _within(prefix, module)]
+    if not holders:
+        return None
+    _length, lowered, prefix = max(holders)
+    return -lowered, prefix
 
 
 def _rank(package: str, module: str) -> int | None:
@@ -289,6 +296,25 @@ def test_a_folder_whose_files_are_each_listed_keeps_their_order(monkeypatch):
     assert _whole_packages({*modules, 'daecore.daemon.example.state'}) - ONE_LAYER_PACKAGES == {
         'daecore.daemon.example',
     }
+
+
+def test_a_folder_listed_below_one_of_its_files_leaves_that_file_in_its_own_layer(monkeypatch):
+    layers = LAYERS['daecore.daemon']
+    state, recovery = 'daecore.daemon.example.state', 'daecore.daemon.example.recovery'
+    monkeypatch.setitem(layers, 'state', (*layers['state'], 'daecore.daemon.example', state))
+    monkeypatch.setitem(layers, 'flows', (*layers['flows'], recovery))
+    low, middle = 'daecore.daemon.identity', 'daecore.daemon.runtime_change'
+
+    assert _whole_packages({*_import_graph.import_graph().modules, state, recovery}) - ONE_LAYER_PACKAGES == set()
+    # The lowest layer may use the folder's lowest file, whose import runs the folder's own module first.
+    assert _upward('daecore.daemon', {low: {state: frozenset({'deferred'}),
+                                            'daecore.daemon.example': frozenset({'deferred'})}}) == []
+    # The file listed higher keeps its own layer: nothing below it may import it, the folder's lower file included.
+    assert _upward('daecore.daemon', {middle: {recovery: frozenset({'module'})},
+                                      state: {recovery: frozenset({'deferred'})}}) == [
+        f'{state} imports {recovery} (deferred), above its layer',
+        f'{middle} imports {recovery} (module), above its layer',
+    ]
 
 
 @pytest.mark.parametrize('package', sorted(LAYERS))
