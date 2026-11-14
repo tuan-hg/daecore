@@ -145,11 +145,13 @@ class InspectionPager:
         def state(sections):
             # While lineage pages remain, the cursor also binds this memory's
             # revision and relationships, so unrelated writes leave it valid.
-            # Body keysets still skip erased/unavailable entries after
-            # rechecking every body.
+            # A page after lineage finished reads no relationships, so the
+            # cursor then binds the revision alone. Body keysets still skip
+            # erased/unavailable entries after rechecking every body.
+            bound = payload['read_state'] if 'lineage' in sections else payload['read_state'][:1]
             if 'code_references' in sections:
-                return digest([payload['read_state'], names])
-            return digest(payload['read_state']) if 'lineage' in sections else record['incarnation_id']
+                return digest([bound, names])
+            return digest(bound) if 'lineage' in sections else record['incarnation_id']
 
         request = self._bound(record['id'], state(self.active))
         pending = {}

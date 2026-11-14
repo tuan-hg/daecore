@@ -193,6 +193,31 @@ def test_exact_names_continue_without_duplicates_and_reject_changed_evidence(ser
     assert stale['outcome'] == 'refused' and stale['error']['code'] == 'cursor_stale'
 
 
+def test_a_names_cursor_goes_on_after_the_correction_history_finished_first(served):
+    from daecore.memory.correction import merge_records
+    from daecore.memory.correction_request import CorrectionRequest, Replacement
+    from tests._helpers.memory_revisions import reviewed_revisions
+
+    tools, _, store = served
+    expected = [f'old_name_{number:03}' for number in range(33)]
+    winner = remember(served, 'The installer uses ' + ' '.join(f'`{name}`' for name in expected))
+    targets = [remember(served, f'An earlier installer note {number}.').id for number in range(2)]
+    # Merged before the scans that find the names missing, as a later merge would assert them afresh.
+    merge_records(store, targets, CorrectionRequest(
+        reason='Consolidate the installer notes.', now=utc_now() - timedelta(days=2.5),
+        expected_revisions=reviewed_revisions(store, targets, winner=store.get(winner.id)),
+    ), replacement=Replacement(store.get(winner.id)))
+    flag(served)
+    include = ['lineage', 'code_references']
+    first = rendered(tools['inspect'](id=winner.id, include=include))
+    assert first['lineage']['relationships_total'] == 2 and len(first['code_references']['items']) == 32
+    # The correction history finished on the first page; the names go on from where they stopped.
+    second = rendered(tools['inspect'](id=winner.id, include=include, cursor=first['cursor']))
+    assert second['outcome'] == 'served', second
+    found = [row['reference'] for page in (first, second) for row in page['code_references']['items']]
+    assert found == expected and 'cursor' not in second
+
+
 def test_memory_flag_does_not_depend_on_resolving_a_document_workspace(served, tmp_path):
     from tests._helpers.mcp_context import request_context
 
