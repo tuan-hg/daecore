@@ -275,7 +275,7 @@ def test_retired_marker_writer_invalidates_cached_safe_verdict(monkeypatch, tmp_
     _configure_safe_windows(monkeypatch, fs_safety)
     assert fs_safety.probe_path_safety(tmp_path).status == 'safe'
 
-    reserve_source_backup(tmp_path, tmp_path.with_name('destination'), journal_id='e' * 32, activation=None)
+    reserve_source_backup(tmp_path, tmp_path.with_name('destination'), journal_id='e' * 32)
     seal_source_backup(tmp_path, journal_id='e' * 32)
 
     verdict = fs_safety.probe_path_safety(tmp_path)
