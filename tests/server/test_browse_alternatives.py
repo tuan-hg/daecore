@@ -48,3 +48,29 @@ def test_an_empty_page_with_a_cursor_continues_before_suggesting_changed_filters
     while page.get('cursor') and not page.get('items'):
         page = rendered(tools['browse'](query={'where': filters}, cursor=page['cursor']))
     assert [item['id'] for item in page['items']] == [shown(target.id)]
+
+
+def test_an_edited_or_withdrawn_note_leaves_exact_search_at_once(served):
+    from daecore.memory.annotation_writes import (
+        annotate_record,
+        edit_annotation,
+        withdraw_annotation,
+    )
+    from tests._helpers.memory_revisions import reviewed_revisions
+
+    tools, _base, store = served
+    memory = store.remember('The ferry schedule.').record
+
+    def write(action, **arguments):
+        return action(store, memory.id, expected_revisions=reviewed_revisions(store, memory.id), **arguments)
+
+    def found(word):
+        reply = rendered(tools['browse'](query={'where': {'contains': word}}))
+        return [(item['id'], item.get('matched_note')) for item in reply['items']]
+
+    note = write(annotate_record, content='The winter timetable.')['note_id']
+    assert found('winter') == [(shown(memory.id), note)]
+    write(edit_annotation, note_id=note, content='The summer timetable.')
+    assert found('winter') == [] and found('summer') == [(shown(memory.id), note)]
+    write(withdraw_annotation, note_id=note)
+    assert found('summer') == [] and found('ferry') == [(shown(memory.id), None)]

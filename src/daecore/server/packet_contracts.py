@@ -193,6 +193,8 @@ class BrowseItem(MemoryReadFacts, total=False):
     tier: str
     named_file: str
     named_file_match: FileNameMatch
+    # The note whose words matched contains, when the memory's own text did not.
+    matched_note: str
     # Present when the list is ordered by that number.
     size: int
     lineage_members: int

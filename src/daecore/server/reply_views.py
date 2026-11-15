@@ -477,7 +477,8 @@ def browse_view(packet: dict, *, include: frozenset[str], classifier_installed: 
                 shown['shortened'] = True
         if 'annotations' in item:
             shown['annotations'] = deepcopy(item['annotations'])
-        shown.update(_non_null(item, ('source_path', 'section_path', 'source_provider', 'named_file', 'named_file_match')))
+        shown.update(_non_null(item, ('source_path', 'section_path', 'source_provider', 'named_file', 'named_file_match',
+                                      'matched_note')))
         if 'workspace_id' in item:
             # The rendering names it, or leaves it out for the reply's own workspace.
             shown['workspace_id'] = item['workspace_id']

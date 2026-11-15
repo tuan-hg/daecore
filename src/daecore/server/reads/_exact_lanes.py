@@ -13,6 +13,7 @@ from daecore.classifier.labels import classification_state, evidence_roles
 from daecore.documents.excerpts import unframed_text
 from daecore.evidence_dates import passage_basis
 from daecore.memory.filtering import within
+from daecore.memory.records.annotations import annotation_previews
 from daecore.memory.records.origin_rights import recorded_time
 from daecore.request_deadline import check_read_budget
 from daecore.server.reads.attribution import read_creators
@@ -23,6 +24,7 @@ from ._exact_population import (
     MemoryPopulation,
     corpus_rows,
     lifecycle_and_tier,
+    matched_note,
     passage_body,
 )
 from ._exact_types import Creator, ExactMatch, Omission, Position, RecordFacts
@@ -95,11 +97,15 @@ class MemoryLane:
         body = unframed_text(record.content, mirrored_header_length(record))
         query = self.request.where.query
         span = self.matcher.first_span(query, body) if query else None
+        note = None
         if query is not None and span is None:
-            return None
+            note = matched_note(self.matcher, query, annotation_previews(record))
+            if note is None:
+                return None
         if not self._holds(record):
             return None
-        return ExactMatch(position.id, position, body, span, self._facts(row, observation, creators.get(position.id)))
+        return ExactMatch(position.id, position, body, span, self._facts(row, observation, creators.get(position.id)),
+                          matched_note=note)
 
     def _holds(self, record) -> bool:
         """Whether the record meets the conditions on its links, named files and lineage."""

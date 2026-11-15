@@ -21,8 +21,9 @@ choice depends on what the task needs:
 | Recent document and memory changes when resuming work | `recent_context` |
 
 `browse` is the first choice for exact selection and chronology. Its `query`
-says what to list: `where.contains` searches each record's own text, and
-`where.match` selects `all`, `any` or `phrase` matching. For example, to trace a
+says what to list: `where.contains` searches each record's own text and, for a
+memory, each of its notes on its own, and `where.match` selects `all`, `any` or
+`phrase` matching. An item found only through a note names it in `matched_note`. For example, to trace a
 topic's saved versions, use these arguments:
 
 ```json

@@ -355,12 +355,15 @@ def test_revoked_population_is_scanned_once_and_does_not_hide_later_matches(chro
     result = read_words('anchor', searcher=None, memory_database=database,
                         selection=CorpusWorkspaceSelection.pinned('a'), policy_snapshot=lambda: policy)
     assert [item['id'] for item in result['items']] == [wanted.id]
-    population_reads = [sql for sql in statements if 'FROM main.records_fts CROSS JOIN' in sql]
+    population_reads = [sql for sql in statements if 'FROM main.records_fts WHERE records_fts MATCH' in sql]
     assert len(population_reads) == 1
     with original() as reader:
         plan = [row[3] for row in reader._connection().execute('EXPLAIN QUERY PLAN ' + population_reads[0])]
         opcodes = {row[1] for row in reader._connection().execute('EXPLAIN ' + population_reads[0])}
-    assert plan[0] == 'MATERIALIZE page' and plan[1].startswith('SCAN main.records_fts '), plan
+    # The text hits of the body and note indexes drive the read; records are reached by rowid.
+    assert plan[:2] == ['MATERIALIZE page', 'CO-ROUTINE hits'], plan
+    assert {step.split(' VIRTUAL')[0] for step in plan if 'VIRTUAL TABLE' in step} == {
+        'SCAN main.records_fts', 'SCAN main.notes_fts'}, plan
     assert any('SEARCH r USING INTEGER PRIMARY KEY (rowid=?)' in step for step in plan), plan
     assert 'SorterOpen' not in opcodes, opcodes
 

@@ -151,10 +151,9 @@ def browse(
 ) -> BrowsePacket:
     """List saved memory and document passages that exactly match a query, 20
     per page in date order; no relevance ranking. Use when the answer is the
-    records themselves: every record holding given words, what a host
-    recorded, which memories have a broken citation. Use fetch_stats when the
-    answer is a number or a split, recall for the best few answers, and
-    inspect for one item in full.
+    records themselves: every record holding given words, a host's records,
+    memories with a broken citation. Use fetch_stats for a number or a split,
+    recall for the best few answers, and inspect for one item in full.
 
     The schema names every key and value. Without a query it lists current
     memory and the selected workspaces' passages, newest first. workspaces
@@ -170,9 +169,10 @@ def browse(
     - state is current unless given. lifecycle and tier belong to current
       owned memory; dormant means outside the working set, not wrong or
       erased. inapplicable selects the records such a field cannot describe.
-    - contains matches words in a record's own text, ignoring case, accents
-      and punctuation; a word with _ . / or - matches only as that whole
-      identifier. match is all unless given.
+    - contains matches words in a record's own text or one note
+      (matched_note), ignoring case, accents and punctuation; a word with
+      _ . / or - matches only as that whole identifier. match is all
+      unless given.
     - created_by is who recorded an owned memory; source_provider is the
       tool an import came from. A client matches its stored name or that
       name's first word, or with exact true that name alone; null matches

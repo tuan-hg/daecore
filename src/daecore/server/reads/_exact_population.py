@@ -20,6 +20,7 @@ from daecore.memory.filter_sql import (
     stored_frame,
 )
 from daecore.memory.filtering import Filters
+from daecore.memory.records.contracts import ANNOTATIONS_KEY
 from daecore.memory.records.origin_rights import HEADER_LENGTH_KEY
 from daecore.read_vocabulary import INAPPLICABLE
 from daecore.server.reads.dating import (
@@ -54,6 +55,7 @@ _STORED_BODY = (
     "json_extract(rec.payload, '$.correction_revision_identity') AS stored_revision, "
     f"json_type(rec.payload, '$.metadata.{HEADER_LENGTH_KEY}') AS frame_type, "
     f"json_extract(rec.payload, '$.metadata.{HEADER_LENGTH_KEY}') AS frame_value, "
+    f"json_extract(rec.payload, '$.metadata.{ANNOTATIONS_KEY}') AS stored_notes, "
 )
 
 _MEMORY_COLUMNS = (
@@ -206,13 +208,14 @@ class MemoryPopulation:
         # candidate set, so make rowid lookups drive that query instead of scanning
         # the chronology and probing the text index once per unrelated record.
         if filters.query is not None and all(filters.query.candidate_groups):
-            # Match the same normalized word sequence that the body was indexed
-            # with. CROSS JOIN keeps selective text hits as the outer loop even
-            # before SQLite has collected statistics for a newly built store.
-            relation = (f'{database}.records_fts CROSS JOIN {database}.record_queries r ON r.rowid = records_fts.rowid '
+            # Match the same normalized word sequence that the body and the notes
+            # were indexed with. CROSS JOIN keeps selective text hits as the outer
+            # loop even before SQLite has collected statistics for a newly built store.
+            relation = (f'(SELECT rowid AS hit FROM {database}.records_fts WHERE records_fts MATCH ? '
+                        f'UNION SELECT rowid FROM {database}.notes_fts WHERE notes_fts MATCH ?) hits '
+                        f'CROSS JOIN {database}.record_queries r ON r.rowid = hits.hit '
                         f'CROSS JOIN {database}.records rec ON rec.id = r.id')
-            predicate = 'records_fts MATCH ? AND ' + predicate
-            params.insert(0, _fts_query(filters.query))
+            params[:0] = [_fts_query(filters.query)] * 2
         else:
             relation = (f'{database}.record_queries r INDEXED BY idx_records_timeline '
                         f'CROSS JOIN {database}.records rec ON r.id = rec.id')
@@ -259,6 +262,31 @@ def stored_body(row) -> str | None:
         return unframed_text(content, frame_length(origin, content, stored))
     except ValueError:
         return None
+
+
+def stored_notes(row) -> list[dict[str, Any]] | None:
+    """A memory's notes from its stored record, checked as reading the record checks them, or None when
+    reading the record would refuse them."""
+    from daecore.memory.records.metadata import validate_annotation_collections
+
+    raw = row['stored_notes']
+    if raw is None:
+        return []
+    try:
+        notes = json.loads(raw) if isinstance(raw, str) else raw
+        validate_annotation_collections({ANNOTATIONS_KEY: notes})
+    except (ValueError, TypeError):
+        return None
+    return notes
+
+
+def matched_note(matcher, query, notes) -> str | None:
+    """The id of the first note whose own words hold ``query``, when the memory's text does not.
+
+    Each note is matched alone, so words split between two notes, or between a
+    note and the text, match nothing.
+    """
+    return next((note.get('note_id') for note in notes if matcher.matches(query, note['content'])), None)
 
 
 def lifecycle_and_tier(row, *, owned: bool, now_text: str) -> tuple[str, str]:

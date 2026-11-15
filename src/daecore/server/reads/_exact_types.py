@@ -96,6 +96,8 @@ class ExactMatch:
     body: str
     first_span: MatchSpan | None
     facts: RecordFacts
+    # The note whose words matched, when the memory's own text did not.
+    matched_note: str | None = None
 
 
 @dataclass(frozen=True)

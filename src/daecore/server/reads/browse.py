@@ -117,6 +117,8 @@ def browse_projection(prefix: ExactPrefix, *, calendar: Calendar | None = None) 
             if not facts.current:
                 item.update(invalid_at=shown_time(facts.invalid_at, 'instant', calendar),
                             replaced_by=((facts.memory_facts or {}).get('correction') or {}).get('replaced_by'))
+        if match.matched_note is not None:
+            item['matched_note'] = match.matched_note
         if facts.named_file is not None:
             item.update(named_file=facts.named_file, named_file_match=facts.named_file_match)
         if facts.link_counts is not None:

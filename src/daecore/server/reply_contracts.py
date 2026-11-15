@@ -479,6 +479,8 @@ class BrowseItemView(MemoryDecisionFacts, total=False):
     replaced_by: str
     named_file: str
     named_file_match: FileNameMatch
+    # The note whose words matched contains, when the memory's own text did not.
+    matched_note: str
     # The number a list is ordered by, on each of its items.
     size: int
     lineage_members: int

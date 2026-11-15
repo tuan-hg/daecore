@@ -21,6 +21,7 @@ from daecore.server.reads.exact import (
 from daecore.server.reads.pagination import PageError
 from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.time_utils import UTC_CALENDAR
+from tests._helpers.annotations import make_annotation
 from tests._helpers.labels import CONTRACT, label, put_label
 from tests._helpers.records import commit_test_records, make_record, source_id_fixture
 from tests.retrieval.test_unique_text_ranking import _put
@@ -326,6 +327,62 @@ def test_mirrored_framing_is_neither_matched_nor_projected(exact_population, mod
     counted = fetch_stats(Request(compile_filters({'id_prefix': ['imp_'], 'contains': 'anchor', 'match': mode},
                                           resolve_workspace=lambda value: value)), **deps)
     assert counted['complete'] and counted['totals']['imp_'] == 1, 'the count reads the same own words'
+
+
+@pytest.mark.parametrize('mode', ['all', 'any', 'phrase'])
+def test_a_note_s_own_words_find_its_memory_and_the_item_names_the_note(exact_population, mode):
+    _, database, deps = exact_population
+    note = make_annotation('The winter timetable starts in October.')
+    noted = make_record('The ferry schedule.', metadata={'annotations': [make_annotation('Ask the harbour.'), note]})
+    written = make_record('The winter timetable is printed on the pier.')
+    commit_test_records(database, [noted, written, make_record('Nothing about ferries.')])
+
+    page = read_exact_page(Request(words({'contains': 'winter timetable', 'match': mode})), **deps)
+    items = {item['id']: item for item in browse_projection(page.prefix())['items']}
+
+    assert set(items) == {noted.id, written.id}
+    # The memory's own text came first when it held the words; otherwise the item names the note.
+    assert items[noted.id]['matched_note'] == note['note_id'] and 'matched_note' not in items[written.id]
+    assert items[noted.id]['content'] == 'The ferry schedule.'
+    counted = fetch_stats(Request(words({'id_prefix': ['mem_'], 'contains': 'winter timetable', 'match': mode})),
+                          **deps)
+    assert counted['complete'] and counted['totals']['mem_'] == 2, 'the count reads the same notes'
+
+
+@pytest.mark.parametrize(('query', 'mode'), [
+    ('winter timetable', 'phrase'), ('winter timetable', 'all'), ('ferry winter', 'all'),
+], ids=['phrase-across-two-notes', 'words-across-two-notes', 'words-across-text-and-note'])
+def test_words_split_between_notes_or_a_note_and_the_text_match_nothing(exact_population, query, mode):
+    _, database, deps = exact_population
+    commit_test_records(database, [make_record('The ferry schedule.', metadata={'annotations': [
+        make_annotation('It starts in winter'), make_annotation('Timetable is on the wall.')]})])
+
+    page = read_exact_page(Request(words({'contains': query, 'match': mode})), **deps)
+    counted = fetch_stats(Request(words({'id_prefix': ['mem_'], 'contains': query, 'match': mode})), **deps)
+
+    assert not page.matches and counted['totals']['mem_'] == 0
+
+
+@pytest.mark.parametrize(('damage', 'query'), [('revision', 'winter'), ('shape', 'café_id')])
+def test_a_note_reading_its_record_would_refuse_leaves_the_count_incomplete(exact_population, damage, query):
+    import json
+
+    _, database, deps = exact_population
+    record = make_record('The ferry schedule.', metadata={'annotations': [make_annotation('Winter timetable.')]})
+    commit_test_records(database, [record])
+    conn = database._connection()
+    payload = json.loads(conn.execute('SELECT payload FROM records WHERE id=?', (record.id,)).fetchone()[0])
+    if damage == 'revision':
+        payload['metadata']['annotations'][0]['revision'] = 'nrv1_' + '0' * 32
+    else:
+        payload['metadata']['annotations'] = 42
+    conn.execute('UPDATE records SET payload=? WHERE id=?', (json.dumps(payload), record.id))
+    conn.commit()
+
+    counted = fetch_stats(Request(words({'id_prefix': ['mem_'], 'contains': query})), **deps)
+
+    # A page reports the record as unreadable; the count says it could not finish rather than count it.
+    assert counted['complete'] is False
 
 
 @pytest.mark.parametrize('raw', [

@@ -25,7 +25,9 @@ from ._exact_population import (
     MemoryColumns,
     MemoryPopulation,
     lifecycle_and_tier,
+    matched_note,
     stored_body,
+    stored_notes,
 )
 from ._exact_types import IncompleteCount, check_deadline
 
@@ -139,9 +141,13 @@ class MemoryFacts:
         """The facts of one candidate row, or None when its record is outside the population."""
         filters, link_read, name_read = self.filters, self.link_read, self.name_read
         # Metadata eligibility is shared with paging. A text predicate
-        # confirms the framing-free body before it contributes a count.
+        # confirms the framing-free body, or one note, before it contributes a count.
         if filters.query and not matcher.matches(filters.query, self._body(row)):
-            return None
+            notes = stored_notes(row)
+            if notes is None:
+                raise IncompleteCount('a candidate memory note could not be read')
+            if matched_note(matcher, filters.query, notes) is None:
+                return None
         record = self._record(row) if link_read is not None else None
         if link_read is not None and not link_read.matches(record):
             return None
