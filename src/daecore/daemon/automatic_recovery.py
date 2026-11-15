@@ -107,6 +107,26 @@ def _wait_for_update_recovery() -> None:
         time.sleep(0.5)
 
 
+def _recover_bound(config_override: Any | None, *, restart_daemon: bool):
+    """Run one journal recovery, ending any binding to a home that its adapter set up.
+
+    An adapter may bind this process to the home it reopens through ``DAECORE_HOME``, and
+    nothing else here does, so only this call changes the variable back. Daemon threads pass
+    through recovery admission on every operation; with no barrier to recover they never
+    touch the environment, so a change another thread makes meanwhile is never undone.
+    """
+    bound = os.environ.get(HOME_ENV_VAR)
+    try:
+        return recover_offline_maintenance(_recovery_config(config_override), apply=True,
+                                           restart_daemon=restart_daemon)
+    finally:
+        if os.environ.get(HOME_ENV_VAR) != bound:
+            if bound is None:
+                os.environ.pop(HOME_ENV_VAR, None)
+            else:
+                os.environ[HOME_ENV_VAR] = bound
+
+
 def attempt_automatic_maintenance_recovery(
     *,
     config_override: Any | None = None,
@@ -117,23 +137,7 @@ def attempt_automatic_maintenance_recovery(
 
     With ``wait_for_update_recovery``, which only ``update`` asks for, a recovery another
     process is already running for an interrupted update is waited for, not refused.
-
-    A recovery may bind this process to the home it reopens through ``DAECORE_HOME``; the
-    binding ends with it, so the caller goes on finding its home the way it did before.
     """
-    bound = os.environ.get(HOME_ENV_VAR)
-    try:
-        return _attempt(config_override=config_override, restart_daemon=restart_daemon,
-                        wait_for_update_recovery=wait_for_update_recovery)
-    finally:
-        if bound is None:
-            os.environ.pop(HOME_ENV_VAR, None)
-        else:
-            os.environ[HOME_ENV_VAR] = bound
-
-
-def _attempt(*, config_override: Any | None, restart_daemon: bool,
-             wait_for_update_recovery: bool) -> AutomaticRecoveryResult:
     if wait_for_update_recovery:
         _wait_for_update_recovery()
     status = read_maintenance_status()
@@ -167,11 +171,7 @@ def _attempt(*, config_override: Any | None, restart_daemon: bool,
                 AutomaticRecoveryState.RECOVERED, operation=manifest.operation_type,
                 reason=outcome.detail,
             )
-        decision = recover_offline_maintenance(
-            _recovery_config(config_override),
-            apply=True,
-            restart_daemon=restart_daemon,
-        )
+        decision = _recover_bound(config_override, restart_daemon=restart_daemon)
     except Exception as exc:  # noqa: BLE001 - any adapter failure blocks recovery with its reason
         return AutomaticRecoveryResult(
             AutomaticRecoveryState.BLOCKED,

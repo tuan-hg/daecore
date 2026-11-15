@@ -116,13 +116,16 @@ def test_the_home_a_recovery_binds_is_released_when_it_ends(tmp_path, monkeypatc
         monkeypatch.setenv('DAECORE_HOME', before)
     recovered = str(tmp_path / 'recovered-home')
     monkeypatch.setattr('daecore.daemon.automatic_recovery.read_maintenance_status', lambda: _status())
+    monkeypatch.setattr('daecore.daemon.maintenance.manifest.read_maintenance_manifest', lambda: SimpleNamespace(
+        operation_type='daecore.cli.store.relocate.apply', operation_journal_kind='home-relocation-v2',
+        operation_journal_id='0' * 32))
 
-    def binding_config(_override=None):
+    def binding_config(*, operation_type, journal_kind, journal_id):
         # As the home-move adapter does, so its diagnostics never land in a folder being set aside.
         os.environ['DAECORE_HOME'] = recovered
         return SimpleNamespace()
 
-    monkeypatch.setattr('daecore.daemon.automatic_recovery._recovery_config', binding_config)
+    monkeypatch.setattr('daecore.operations.recovery.operation_recovery_config', binding_config)
     seen = []
     monkeypatch.setattr(
         'daecore.daemon.automatic_recovery.recover_offline_maintenance',
