@@ -18,18 +18,18 @@ from daecore.relay_support.protocol import (
     is_lower_hex,
     is_unicode_scalar_text,
 )
+from daecore.relay_support.startup_files import SET_ASIDE_MARKER_NAME
 from daecore.time_utils import format_time, parse_time, utc_now
 from daecore.tree_copy import remove_control_tree
 
 RELOCATION_STATE_SCHEMA_VERSION: Final[int] = 3
-RELOCATION_MARKER_NAME: Final[str] = "daecore.retired.json"
 RELOCATION_RECEIPT_NAME: Final[str] = "relocation.json"
 RELOCATION_METADATA_MAX_BYTES: Final[int] = 1024 * 1024
 # The move's record lists every file its owners replace inside the copy. This budget is
 # checked by the record's producer before any move, and by recovery before reading JSON.
 RELOCATION_BACKUP_METADATA_MAX_BYTES: Final[int] = 32 * 1024 * 1024
 RELOCATION_CONTROL_PATHS: Final[frozenset[str]] = frozenset(
-    {RELOCATION_MARKER_NAME, RELOCATION_RECEIPT_NAME}
+    {SET_ASIDE_MARKER_NAME, RELOCATION_RECEIPT_NAME}
 )
 _MARKER_KEYS = frozenset(
     {
@@ -240,7 +240,7 @@ def read_relocation_marker(root: Path) -> RelocationMarker | None:
     root = Path(root)
     if file_probe.path_is_symlink(root) or file_probe.path_is_junction(root):
         raise RelocationStateError("relocation marker root is not a real directory")
-    value = read_relocation_metadata(root / RELOCATION_MARKER_NAME, label="relocation marker")
+    value = read_relocation_metadata(root / SET_ASIDE_MARKER_NAME, label="relocation marker")
     return None if value is None else _marker_from_dict(value)
 
 
@@ -295,7 +295,7 @@ def publish_relocation_marker(
         ),
     )
     if not atomic_write_bytes(
-        root / RELOCATION_MARKER_NAME,
+        root / SET_ASIDE_MARKER_NAME,
         relocation_marker_bytes(record),
     ):
         raise RelocationStateError("could not publish relocation marker")
@@ -487,7 +487,6 @@ def remove_relocation_residual(
 
 __all__ = [
     "RELOCATION_CONTROL_PATHS",
-    "RELOCATION_MARKER_NAME",
     "RELOCATION_RECEIPT_NAME",
     "RelocationMarker",
     "RelocationReceipt",

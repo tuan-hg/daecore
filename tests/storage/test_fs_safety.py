@@ -10,6 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.relay_support.startup_files import is_set_aside, moved_to, set_aside_marker_path
+
 
 def _configure_safe_windows(monkeypatch, fs_safety) -> None:
     # Replace this owner's OS collaborator, not the process-wide os.name.
@@ -51,8 +53,8 @@ def test_unc_final_is_hard_unsafe(monkeypatch):
                                      if path == Path('ignored') else resolve(path, *args, **kwargs)),
     )
     monkeypatch.setattr(
-        fs_safety,
-        'is_retired',
+        fs_safety.startup_files,
+        'is_set_aside',
         lambda _path: pytest.fail('UNC hard denial must precede marker reads'),
     )
 
@@ -193,11 +195,8 @@ def test_retired_marker_refuses_active_use(monkeypatch, tmp_path):
     from daecore.storage.database import fs_safety
 
     _configure_safe_windows(monkeypatch, fs_safety)
-    marker = fs_safety.retired_marker_path(tmp_path)
-    marker.write_text(
-        json.dumps({'retired': True, 'reason': 'relocate-backup'}),
-        encoding='utf-8',
-    )
+    marker = set_aside_marker_path(tmp_path)
+    marker.write_text(json.dumps({'state': 'preserved'}), encoding='utf-8')
 
     verdict = fs_safety.probe_path_safety(tmp_path)
 
@@ -205,7 +204,13 @@ def test_retired_marker_refuses_active_use(monkeypatch, tmp_path):
     assert verdict.rule == 'retired-marker'
     with pytest.raises(fs_safety.StoreFsUnsafeError, match='retired-marker') as exc_info:
         fs_safety.ensure_active_store_fs(tmp_path)
-    assert 'retained backup copy' in str(exc_info.value)
+    assert 'set-aside copy' in str(exc_info.value)
+
+    # The folder a finished move left behind says where Daecore went.
+    marker.write_text(json.dumps({'state': 'decaying', 'target': 'D:/Daecore'}), encoding='utf-8')
+    with pytest.raises(fs_safety.StoreFsUnsafeError, match='retired-marker') as exc_info:
+        fs_safety.ensure_active_store_fs(tmp_path)
+    assert 'Daecore moved to D:/Daecore; use that folder' in str(exc_info.value)
 
 
 def test_probe_memo_skips_drive_and_stat_probes_on_second_call(monkeypatch, tmp_path):
@@ -397,61 +402,46 @@ def test_macos_mount_probe_uses_the_nearest_existing_ancestor(monkeypatch, tmp_p
     assert probed == [tmp_path]
 
 
-# --- A present-but-damaged retired marker must fail closed ---
+# --- A present-but-damaged marker must fail closed ---
 
 
-def test_is_retired_no_marker_is_false(tmp_path):
-    from daecore.storage.database import fs_safety
-
-    assert fs_safety.is_retired(tmp_path) is False
-
-
-def test_is_retired_valid_marker_is_true(tmp_path):
-    from daecore.storage.database import fs_safety
-
-    fs_safety.retired_marker_path(tmp_path).write_text(
-        json.dumps({'retired': True, 'reason': 'relocate-backup'}),
-        encoding='utf-8',
-    )
-
-    assert fs_safety.is_retired(tmp_path) is True
+def test_a_folder_without_the_marker_is_not_set_aside(tmp_path):
+    assert is_set_aside(tmp_path) is False
+    assert moved_to(tmp_path) is None
 
 
-def test_is_retired_corrupted_json_fails_closed(tmp_path):
-    from daecore.storage.database import fs_safety
+@pytest.mark.parametrize('contents', [
+    json.dumps({'state': 'preserved'}), '{not valid json', '', json.dumps(['decaying']),
+    json.dumps({'state': 'decaying'}), json.dumps({'state': 'decaying', 'target': ''}),
+])
+def test_any_marker_sets_the_folder_aside_and_only_a_finished_move_names_a_new_place(tmp_path, contents):
+    """Presence decides. A marker that is damaged, or says less than it should, never reads as a live home."""
+    set_aside_marker_path(tmp_path).write_text(contents, encoding='utf-8')
 
-    fs_safety.retired_marker_path(tmp_path).write_text(
-        '{not valid json', encoding='utf-8',
-    )
-
-    assert fs_safety.is_retired(tmp_path) is True
-
-
-def test_is_retired_empty_file_fails_closed(tmp_path):
-    from daecore.storage.database import fs_safety
-
-    fs_safety.retired_marker_path(tmp_path).write_text('', encoding='utf-8')
-
-    assert fs_safety.is_retired(tmp_path) is True
+    assert is_set_aside(tmp_path) is True
+    assert moved_to(tmp_path) is None
 
 
-def test_is_retired_unreadable_marker_fails_closed(monkeypatch, tmp_path):
-    """A present-but-unreadable marker (e.g. a permissions failure) must
-    fail CLOSED (retired), not silently fall back to "not retired" —
-    the pre-fix bug caught this under the same ``except OSError`` as a
-    genuinely absent file.
-    """
-    from daecore.storage.database import fs_safety
+def test_the_folder_a_finished_move_left_names_where_daecore_went(tmp_path):
+    set_aside_marker_path(tmp_path).write_text(
+        json.dumps({'state': 'decaying', 'target': 'D:/Daecore'}), encoding='utf-8')
 
-    marker = fs_safety.retired_marker_path(tmp_path)
-    marker.write_text(json.dumps({'retired': True}), encoding='utf-8')
+    assert is_set_aside(tmp_path) is True
+    assert moved_to(tmp_path) == 'D:/Daecore'
 
-    def raise_permission_error(self, *args, **kwargs):
+
+def test_a_marker_that_cannot_be_inspected_still_sets_the_folder_aside(monkeypatch, tmp_path):
+    """A permissions failure is not an absent file: it must never read as "this is a home"."""
+    from daecore.relay_support import startup_files
+
+    set_aside_marker_path(tmp_path).write_text('{}', encoding='utf-8')
+
+    def denied(path, *args, **kwargs):
         raise PermissionError('simulated permission denied')
 
-    monkeypatch.setattr(Path, 'read_text', raise_permission_error)
+    monkeypatch.setattr(startup_files.os, 'lstat', denied)
 
-    assert fs_safety.is_retired(tmp_path) is True
+    assert is_set_aside(tmp_path) is True
 
 
 def test_configuration_guard_probes_the_installation_home(monkeypatch, tmp_path):

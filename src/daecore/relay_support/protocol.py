@@ -317,6 +317,7 @@ EPISODE_META_KEY = "daecore/episode"
 LIFECYCLE_MAINTENANCE_KIND = "daecore.lifecycle.maintenance"
 LIFECYCLE_DISABLED_KIND = "daecore.lifecycle.disabled"
 UNINSTALL_RECOVERY_KIND = "daecore.lifecycle.uninstall-recovery"
+HOME_UNAVAILABLE_KIND = "daecore.lifecycle.home-unavailable"
 
 # The words people and agents read about Daecore's on/off state, the same
 # wherever the relay, launcher, server, spawn guard or CLI says it; tests
@@ -582,6 +583,21 @@ def uninstall_recovery_refusal(
         'transaction_id': transaction_id,
         'disposition': disposition,
         'applied': applied,
+    }
+
+
+def home_refusal(*, status: str, home: str, moved_to: str | None = None) -> dict:
+    """The verdict on a folder that is no Daecore home: ``moved``, ``set_aside`` or ``missing``.
+
+    Waiting cannot cure any of them, so none is retryable.
+    """
+    return {
+        'kind': HOME_UNAVAILABLE_KIND,
+        'status': status,
+        'spawn_allowed': False,
+        'retryable': False,
+        'home': home,
+        'moved_to': moved_to,
     }
 
 

@@ -434,6 +434,13 @@ def main() -> None:
     spawn_timeout = conversation._env_float("DAECORE_SPAWN_TIMEOUT", 60.0)
 
     available = False
+    # Nothing this process can wait for cures a folder Daecore moved away from: the app's entry has
+    # to change. Stopping here also keeps the checks below from blaming Daecore's own service, which
+    # runs from the new folder on the same port, as "another program".
+    moved = startup.native_home_refusal(missing=False)
+    if moved is not None:
+        diagnostics.stderr_note(startup.refusal_note(moved), bounded=True)
+        sys.exit(2)
     lifecycle = startup.native_lifecycle_state()
     if lifecycle != "enabled":
         notice = protocol.TURNED_OFF_NOTICE if lifecycle == "disabled" else protocol.STAYS_OFF_NOTICE

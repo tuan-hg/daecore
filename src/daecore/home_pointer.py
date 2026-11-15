@@ -11,9 +11,43 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore.relay_support import home_location
+from daecore.relay_support import home_location, startup_files
 
 HOME_ENV_VAR = home_location.HOME_ENV_VAR
+
+
+@dataclass(frozen=True)
+class SetAsideHome:
+    """The folder this process resolves as its home, when a marker says it is not one."""
+
+    home: Path
+    moved_to: Path | None
+    """Where Daecore lives now, when a finished move left this folder behind."""
+
+    @property
+    def problem(self) -> str:
+        if self.moved_to is not None:
+            return f'Daecore moved to {self.moved_to}; this is its old folder, which is being removed'
+        return 'This folder is a set-aside copy, not a Daecore home'
+
+    @property
+    def remedy(self) -> str:
+        if os.environ.get(HOME_ENV_VAR, '').strip():
+            return (f'{HOME_ENV_VAR} still names this folder. Remove it where it is set (this terminal, '
+                    f'PowerShell: `Remove-Item Env:{HOME_ENV_VAR}`; other shells: `unset {HOME_ENV_VAR}`), '
+                    'then run the command again.')
+        real = self.moved_to if self.moved_to is not None else "Daecore's real folder"
+        return (f"The record of Daecore's location is missing or wrong. Set {HOME_ENV_VAR} to {real} "
+                'for one command and run `daecore setup` to record it.')
+
+
+def set_aside_home() -> SetAsideHome | None:
+    """This process's home when it is set aside, else ``None``. One failed file lookup on a live home."""
+    home = home_location.daecore_home()
+    if not startup_files.is_set_aside(home):
+        return None
+    target = startup_files.moved_to(home)
+    return SetAsideHome(home, Path(target) if target is not None else None)
 
 
 def record_home(home: Path, *, journal: str | None = None) -> None:

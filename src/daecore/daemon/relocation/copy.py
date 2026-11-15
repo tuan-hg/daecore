@@ -14,7 +14,6 @@ from daecore.daemon.relocation import _backup as backup
 from daecore.daemon.relocation.state import (
     RELOCATION_BACKUP_METADATA_MAX_BYTES,
     RELOCATION_CONTROL_PATHS,
-    RELOCATION_MARKER_NAME,
     RelocationStateError,
     normalize_relocation_path,
     read_relocation_marker,
@@ -31,6 +30,7 @@ from daecore.operations.tree_snapshot import (
 )
 from daecore.private_files import control_directory, open_private, read_control_bytes
 from daecore.relay_support.protocol import canonical_json_bytes, is_lower_hex
+from daecore.relay_support.startup_files import SET_ASIDE_MARKER_NAME
 from daecore.time_utils import format_time, utc_now
 
 
@@ -108,7 +108,7 @@ def read_source_backup(source: Path, *, journal_id: str | None = None, check_mar
     source = normalize_relocation_path(source)
     try:
         marker = None
-        if check_marker and file_probe.path_exists(source / RELOCATION_MARKER_NAME, follow_symlinks=False):
+        if check_marker and file_probe.path_exists(source / SET_ASIDE_MARKER_NAME, follow_symlinks=False):
             with control_directory(source, trusted=True):
                 marker = read_relocation_marker(source)
             if marker.state != 'decaying':
@@ -163,7 +163,7 @@ def reserve_source_backup(source: Path, target: Path, *, journal_id: str) -> dic
     from daecore.security.key_material import home_identity
 
     source, target = normalize_relocation_path(source), normalize_relocation_path(target)
-    if file_probe.path_exists(source / RELOCATION_MARKER_NAME, follow_symlinks=False):
+    if file_probe.path_exists(source / SET_ASIDE_MARKER_NAME, follow_symlinks=False):
         raise RelocationStateError('the source already carries relocation authority')
     info = source.stat()
     model = models_home().resolve()
@@ -201,7 +201,7 @@ def mark_source_moved(source: Path, *, journal_id: str) -> dict:
                                     state='decaying', payload_sha256=None, reason='relocate-moved')
     with control_directory(source, trusted=True):
         # Written through work outside the folder, so an interrupted write leaves nothing in it.
-        _publish(source, source / RELOCATION_MARKER_NAME, contents=relocation_marker_bytes(marker))
+        _publish(source, source / SET_ASIDE_MARKER_NAME, contents=relocation_marker_bytes(marker))
         if read_relocation_marker(source) != marker:
             raise RelocationStateError('the old copy\'s marker did not read back')
     if read_source_backup(source) != record:

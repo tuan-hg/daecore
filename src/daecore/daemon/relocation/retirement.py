@@ -13,9 +13,10 @@ from daecore.daemon.relocation.copy import (
     relocation_record_path,
     relocation_work_home,
 )
-from daecore.daemon.relocation.state import RELOCATION_MARKER_NAME, relocation_paths_equal
+from daecore.daemon.relocation.state import relocation_paths_equal
 from daecore.operation_files import WorkArea, WorkError, WorkResult
 from daecore.private_files import create_private_directory
+from daecore.relay_support.startup_files import SET_ASIDE_MARKER_NAME
 
 
 def _candidate(record):
@@ -225,7 +226,7 @@ def _detach_copy(held, root, detached, value, record):
         if pin.identity != (device, inode):
             raise WorkError('a retained runtime was replaced')
     _dependencies(root, record)
-    if not file_probe.path_exists(root / RELOCATION_MARKER_NAME, follow_symlinks=False):
+    if not file_probe.path_exists(root / SET_ASIDE_MARKER_NAME, follow_symlinks=False):
         raise WorkError('the retained home is no longer inert')
     if protected_payload_sha256(root, model_home_relative=value['model_home_relative']) != value['sha256']:
         raise WorkError('the retained copy changed; preserve it for review')
@@ -282,7 +283,7 @@ def _completed_candidate(record, completion):
     cancelled = (record['phase'] == 'prepared' and record['target_identity'] is None
                  and completion.selected_identity_sha256 == completion.frozen_identity_sha256
                  and not completion.recovery_lineage)
-    if cancelled and file_probe.path_exists(Path(record['source']) / RELOCATION_MARKER_NAME, follow_symlinks=False):
+    if cancelled and file_probe.path_exists(Path(record['source']) / SET_ASIDE_MARKER_NAME, follow_symlinks=False):
         raise WorkError('source cutover still needs recovery before its record can be released')
     candidate = None if cancelled else _candidate(record)
     if candidate is None:

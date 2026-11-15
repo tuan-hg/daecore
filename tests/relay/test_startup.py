@@ -25,12 +25,18 @@ import pytest
 
 from daecore.daemon import pidfile as daemon_pidfile
 from tests._helpers.broken_stream import BrokenStream
-from tests.relay._support import LOOPBACK, load_relay, run_http_server
+from tests.relay._support import LOOPBACK, installed_home, load_relay, run_http_server
 
 
 @pytest.fixture
 def relay():
     return load_relay("daecore_mcp_relay_startup_test")
+
+
+@pytest.fixture(autouse=True)
+def _installed_home():
+    """Every start here happens where Daecore is installed; a relay refuses a folder that is not there."""
+    installed_home()
 
 
 class _ReadyHandler(BaseHTTPRequestHandler):

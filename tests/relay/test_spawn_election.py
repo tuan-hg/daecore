@@ -170,6 +170,7 @@ def _race(tmp_path, count):
     for name, payload in (('certificate.pem', certificate.encode('ascii')), ('key.pem', key)):
         with os.fdopen(open_private(root / name), 'wb') as target:
             target.write(payload)
+    (root / 'home').mkdir()
     (root / 'relay_worker.py').write_text(_RELAY, encoding='utf-8')
     (root / 'standin.py').write_text(_DAEMON, encoding='utf-8')
     with socket.socket() as reserved:

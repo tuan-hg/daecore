@@ -17,8 +17,8 @@ from daecore.daemon import pidfile as daemon_pidfile
 from daecore.relay_support import conversation, identity, protocol, startup, transport
 from tests.relay._attachment_support import TOKEN, TicketVerifier
 from tests.relay._http import install_json_transport
+from tests.relay._support import installed_home, run_http_server
 from tests.relay._support import load_relay as _load_relay
-from tests.relay._support import run_http_server
 
 
 @pytest.fixture
@@ -421,6 +421,7 @@ def test_a_start_running_on_another_thread_is_not_waited_for_when_asked(monkeypa
         yield False
 
     monkeypatch.setattr(startup, "daemon_spawn_election", _held_election)
+    installed_home()
     peer = threading.Thread(target=startup.maybe_spawn_daemon, args=("127.0.0.1", 1, 1.0), daemon=True)
     peer.start()
     try:

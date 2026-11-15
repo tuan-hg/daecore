@@ -43,6 +43,7 @@ from daecore.disk_capacity import CapacityAssessment
 from daecore.home_pointer import HOME_ENV_VAR
 from daecore.paths import home as daecore_home
 from daecore.private_files import control_directory, create_private_directory
+from daecore.relay_support.startup_files import SET_ASIDE_MARKER_NAME
 from daecore.storage import database
 from daecore.storage.database import invalidate_path
 from daecore.tree_copy import CopiedPathChange
@@ -212,8 +213,8 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
     try:
         if read_source_backup(source) is not None:
             return RelocatePlan(
-                source, target, False, 'source home is an inert relocation backup',
-                'Allow its recorded relocation recovery or cleanup to finish before using this path.',
+                source, target, False, 'this folder is the old copy a finished move left behind',
+                'Daecore runs from its new folder; this one is being removed.',
             )
         source_marker = read_relocation_marker(source)
     except RelocationStateError as exc:
@@ -469,7 +470,7 @@ def move_home_payload(
             journal_id=move_journal_id,
             payload_sha256=staged_payload_sha256,
         )
-        (target / "daecore.retired.json").unlink()
+        (target / SET_ASIDE_MARKER_NAME).unlink()
         invalidate_path(target)
         marker = target / "relocation.json"
         if not file_probe.path_is_file(marker) or receipt != read_final_receipt(target):

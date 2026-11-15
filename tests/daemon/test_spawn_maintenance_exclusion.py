@@ -34,6 +34,7 @@ def active_maintenance(
     monkeypatch: pytest.MonkeyPatch,
 ):
     system_home = tmp_path / 'system-home'
+    system_home.mkdir()  # an installation: a relay refuses to start where no Daecore folder exists
     monkeypatch.setenv('DAECORE_HOME', str(system_home))
     if os.name == 'nt':
         monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local-app-data'))
@@ -686,6 +687,7 @@ def test_real_client_relay_and_launcher_spawns_defer_during_destructive_window(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     system_home = tmp_path / 'system-home'
+    system_home.mkdir()  # an installation: a relay refuses to start where no Daecore folder exists
     monkeypatch.setenv('DAECORE_HOME', str(system_home))
     if os.name == 'nt':
         monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local-app-data'))

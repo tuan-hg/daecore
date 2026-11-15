@@ -32,6 +32,18 @@ def load_relay(module_name: str = "daecore_mcp_relay_under_test"):
     return module
 
 
+def installed_home() -> Path:
+    """Create the folder the relay resolves as the home, and return it.
+
+    A relay starts the service only where a Daecore folder exists; setup made it on a real installation.
+    """
+    from daecore.relay_support import home_location
+
+    home = home_location.daecore_home()
+    home.mkdir(parents=True, exist_ok=True)
+    return home
+
+
 DISCOVER_RESULT = {
     "capabilities": {"tools": {}},
     "instructions": "fake daemon",

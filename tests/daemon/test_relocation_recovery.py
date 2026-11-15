@@ -12,8 +12,9 @@ from daecore import home_pointer
 from daecore.daemon.relocation.coordinator import move_home_payload, plan_relocate_home
 from daecore.daemon.relocation.copy import read_source_backup, relocation_record_path
 from daecore.daemon.relocation.recovery import HOME_RELOCATION_RECOVERY_ADAPTER as ADAPTER
-from daecore.daemon.relocation.state import RELOCATION_MARKER_NAME, relocation_staging_path
+from daecore.daemon.relocation.state import relocation_staging_path
 from daecore.operations.recovery_contracts import OperationRecoveryError, OperationRecoveryRequest
+from daecore.relay_support.startup_files import SET_ASIDE_MARKER_NAME
 from daecore.storage.database import probe_path_safety
 
 _JOURNAL_ID = 'a1b2c3d4e5f60718293a4b5c6d7e8f90'
@@ -80,11 +81,11 @@ def test_rollback_leaves_the_original_untouched_and_sets_the_copy_aside(interrup
     target_identity = target.stat().st_ino
     # The source was never marked: it stayed the home for the whole interrupted move.
     assert probe_path_safety(source).status == 'safe'
-    assert not (source / RELOCATION_MARKER_NAME).exists()
+    assert not (source / SET_ASIDE_MARKER_NAME).exists()
     _recover(config, request, relocate_authority)
     assert original.stat().st_ino == identity and original.read_bytes() == body
     assert probe_path_safety(source).status == 'safe'
-    assert not (source / RELOCATION_MARKER_NAME).exists()
+    assert not (source / SET_ASIDE_MARKER_NAME).exists()
     assert probe_path_safety(target).rule == 'retired-marker'
     assert target.stat().st_ino == target_identity
     assert (target / 'memory/records.jsonl').read_bytes() == body
@@ -103,7 +104,7 @@ def test_rollback_preserves_every_changed_target_in_place(interrupted_move, relo
         'divergent': ('operator-note', b'new note'),
         'corrupt-receipt': ('relocation.json', b'{'),
         'unsealed-receipt': ('relocation.json', b'{"target":"unsealed"}'),
-        'corrupt-marker': (RELOCATION_MARKER_NAME, b'broken marker'),
+        'corrupt-marker': (SET_ASIDE_MARKER_NAME, b'broken marker'),
     }[change]
     (target / path).write_bytes(body)
     identity = target.stat().st_ino
@@ -135,7 +136,7 @@ def test_a_source_that_changed_stays_the_home_and_the_copy_that_differs_is_kept(
 
     def payload(root):
         return {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob('*')
-                if path.is_file() and path.name != RELOCATION_MARKER_NAME}
+                if path.is_file() and path.name != SET_ASIDE_MARKER_NAME}
 
     before = payload(source), payload(target)
     _recover(config, request, relocate_authority)
@@ -151,7 +152,7 @@ def test_a_marker_someone_placed_in_the_source_stops_recovery_without_changing_e
 ):
     config, source, target, request = interrupted_move
     plan = ADAPTER.inspect(config, request)
-    (source / RELOCATION_MARKER_NAME).write_bytes(b'{')
+    (source / SET_ASIDE_MARKER_NAME).write_bytes(b'{')
     before = {str(path): path.read_bytes() for root in (source, target) for path in root.rglob('*') if path.is_file()}
     with pytest.raises(OperationRecoveryError):
         ADAPTER.apply(config, plan, operation_context=relocate_authority)
@@ -248,7 +249,7 @@ def test_another_journal_and_neighboring_copy_never_grant_recovery(interrupted_m
     config, source, target, request = interrupted_move
     neighbor = source.with_name('source.backup-unowned')
     neighbor.mkdir()
-    (neighbor / RELOCATION_MARKER_NAME).write_bytes((target / 'relocation.json').read_bytes())
+    (neighbor / SET_ASIDE_MARKER_NAME).write_bytes((target / 'relocation.json').read_bytes())
     with pytest.raises(OperationRecoveryError):
         ADAPTER.inspect(config, replace(request, journal_id='f' * 32))
     assert ADAPTER.inspect(config, request).disposition == 'roll_back'

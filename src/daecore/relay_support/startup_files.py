@@ -1,6 +1,7 @@
 """Physical control paths and the shared daemon boot log."""
 from __future__ import annotations
 
+import json
 import os
 import stat
 import time
@@ -9,6 +10,45 @@ from pathlib import Path
 from daecore.relay_support import home_location, protocol
 
 _BOOT_LOG_ROTATE_BYTES = 1_000_000
+SET_ASIDE_MARKER_NAME = 'daecore.retired.json'
+_SET_ASIDE_MARKER_MAX_BYTES = 1024 * 1024
+
+
+
+def set_aside_marker_path(home: Path) -> Path:
+    """The file that sets a folder aside: a finished move left the folder behind, or it never became a home."""
+    return Path(home) / SET_ASIDE_MARKER_NAME
+
+
+
+def is_set_aside(home: Path) -> bool:
+    """Whether ``home`` carries the marker.
+
+    Presence decides. A marker that cannot be read, or holds something else, still sets the
+    folder aside: a damaged marker is an interrupted write, never proof that the folder is a home.
+    """
+    try:
+        os.lstat(set_aside_marker_path(home))
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+
+def moved_to(home: Path) -> str | None:
+    """Where Daecore moved to, when ``home`` is the folder a finished move left and its marker says so."""
+    try:
+        with open(set_aside_marker_path(home), 'rb') as stream:
+            value = json.loads(stream.read(_SET_ASIDE_MARKER_MAX_BYTES))
+    except (OSError, ValueError, RecursionError):
+        return None
+    if isinstance(value, dict) and value.get('state') == 'decaying':
+        target = value.get('target')
+        if isinstance(target, str) and target:
+            return target
+    return None
 
 
 

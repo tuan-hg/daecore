@@ -4,11 +4,11 @@ import os
 import pytest
 
 from daecore.daemon.relocation.state import (
-    RELOCATION_MARKER_NAME,
     RELOCATION_METADATA_MAX_BYTES,
     RelocationStateError,
     read_relocation_marker,
 )
+from daecore.relay_support.startup_files import SET_ASIDE_MARKER_NAME
 
 
 def test_the_moves_record_is_private_outside_both_homes_and_leaves_the_source_unmarked(tmp_path):
@@ -75,13 +75,13 @@ def test_completed_record_remains_readable_without_source(tmp_path):
         source, journal_id='d' * 32, payload_sha256='1' * 64,
         changes=(CopiedPathChange('update-state.json', contents=b'{}'),))
     relocation_copy.mark_source_moved(source, journal_id='d' * 32)
-    (source / RELOCATION_MARKER_NAME).unlink()
+    (source / SET_ASIDE_MARKER_NAME).unlink()
     source.rmdir()
     assert relocation_copy.read_relocation_record('d' * 32) == record
 
 
 def test_oversized_destination_marker_is_refused_before_reading(tmp_path, monkeypatch):
-    marker = tmp_path / RELOCATION_MARKER_NAME
+    marker = tmp_path / SET_ASIDE_MARKER_NAME
     with marker.open('wb') as stream:
         stream.truncate(RELOCATION_METADATA_MAX_BYTES + 1)
     monkeypatch.setattr(os, 'read', lambda *_: pytest.fail('oversized marker reached read'))
@@ -92,13 +92,13 @@ def test_oversized_destination_marker_is_refused_before_reading(tmp_path, monkey
 @pytest.mark.parametrize('payload', [b'[' * 50000 + b']' * 50000, b'{"n":' + b'9' * 5000 + b'}'],
                          ids=['excessive-depth', 'overlong-integer'])
 def test_deep_or_overlong_numeric_metadata_is_a_typed_refusal(tmp_path, payload):
-    (tmp_path / RELOCATION_MARKER_NAME).write_bytes(payload)
+    (tmp_path / SET_ASIDE_MARKER_NAME).write_bytes(payload)
     with pytest.raises(RelocationStateError, match='valid JSON'):
         read_relocation_marker(tmp_path)
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='POSIX FIFO')
 def test_fifo_marker_is_refused_without_waiting_for_a_writer(tmp_path):
-    os.mkfifo(tmp_path / RELOCATION_MARKER_NAME)
+    os.mkfifo(tmp_path / SET_ASIDE_MARKER_NAME)
     with pytest.raises(RelocationStateError, match='regular file'):
         read_relocation_marker(tmp_path)

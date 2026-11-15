@@ -17,7 +17,7 @@ def _render_operation_refusal(refusal, term, *, debug: bool) -> None:
     if refusal.code == 'operation.admission_busy':
         title = 'Daecore is temporarily busy'
         detail = 'Another Daecore task is active. Wait a moment, then try again.'
-    elif refusal.code == 'operation.control_unsafe':
+    elif refusal.code in {'operation.control_unsafe', 'operation.home_set_aside'}:
         # The problem, then the folder on its own line; the fix follows.
         title, detail, path = refusal.reason, None, refusal.blocked_by
     elif refusal.code == 'operation.maintenance_active':

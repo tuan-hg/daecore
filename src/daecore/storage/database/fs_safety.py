@@ -11,6 +11,7 @@ from pathlib import Path, PurePosixPath
 from typing import Literal
 
 from daecore import file_probe
+from daecore.relay_support import startup_files
 from daecore.storage.database import fs_probe
 
 FsSafetyStatus = Literal['safe', 'unsafe', 'indeterminate']
@@ -348,32 +349,6 @@ def _posix_mount_kind(final: Path) -> Literal['network', 'local', 'unknown']:
     return 'unknown'
 
 
-def retired_marker_path(home: Path) -> Path:
-    """Return the inert-relocate marker path for ``home``."""
-    return Path(home) / 'daecore.retired.json'
-
-
-def is_retired(home: Path) -> bool:
-    """Return True whenever a retired marker is present at ``home``.
-
-    Absence is the only "not retired" signal — a normal, untouched home
-    has no marker. Once ``daecore.retired.json`` exists at this
-    well-known path (written only by the relocate-backup flow), presence
-    is authoritative: an unreadable, truncated/unparseable, or
-    wrong-shaped marker fails CLOSED to "retired" rather than silently
-    re-enabling active use of what is meant to be an inert backup — a
-    damaged marker is evidence of an interrupted write, not evidence the
-    backup is safe to serve.
-    """
-    try:
-        retired_marker_path(home).read_text(encoding='utf-8')
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return True  # present but unreadable — fail closed
-    return True
-
-
 def clear_cache() -> None:
     """Clear process-local filesystem verdicts, primarily for tests."""
     _VERDICT_CACHE.clear()
@@ -440,11 +415,11 @@ def probe_path_safety(path: Path) -> FsSafetyVerdict:
                 final,
             )
 
-    if verdict is None and is_retired(final):
+    if verdict is None and startup_files.is_set_aside(final):
         verdict = _verdict(
             'unsafe',
             'retired-marker',
-            f'{retired_marker_path(final)} marks this home as a retained relocate backup',
+            f'{startup_files.set_aside_marker_path(final)} sets this folder aside: it is not a Daecore home',
             final,
         )
 
@@ -478,10 +453,9 @@ def ensure_active_store_fs(home: Path, *, ack_present: bool = False) -> None:
     if verdict.rule == 'name-advisory' and ack_present:
         return
     if verdict.rule == 'retired-marker':
-        remediation = (
-            'this is a retained backup copy — restore or adopt it explicitly '
-            'instead of serving from it'
-        )
+        target = startup_files.moved_to(home)
+        remediation = (f'Daecore moved to {target}; use that folder' if target is not None else
+                       "this is a set-aside copy; point Daecore at its real folder")
     else:
         remediation = 'move it with `daecore relocate --to <local path>`'
     raise StoreFsUnsafeError(
@@ -507,7 +481,5 @@ __all__ = [
     'ensure_active_config_filesystems',
     'ensure_active_store_fs',
     'invalidate_path',
-    'is_retired',
     'probe_path_safety',
-    'retired_marker_path',
 ]

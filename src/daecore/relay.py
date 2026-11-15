@@ -1248,6 +1248,7 @@ EPISODE_META_KEY = "daecore/episode"
 LIFECYCLE_MAINTENANCE_KIND = "daecore.lifecycle.maintenance"
 LIFECYCLE_DISABLED_KIND = "daecore.lifecycle.disabled"
 UNINSTALL_RECOVERY_KIND = "daecore.lifecycle.uninstall-recovery"
+HOME_UNAVAILABLE_KIND = "daecore.lifecycle.home-unavailable"
 
 # The words people and agents read about Daecore's on/off state, the same
 # wherever the relay, launcher, server, spawn guard or CLI says it; tests
@@ -1513,6 +1514,21 @@ def uninstall_recovery_refusal(
         'transaction_id': transaction_id,
         'disposition': disposition,
         'applied': applied,
+    }
+
+
+def home_refusal(*, status: str, home: str, moved_to: str | None = None) -> dict:
+    """The verdict on a folder that is no Daecore home: ``moved``, ``set_aside`` or ``missing``.
+
+    Waiting cannot cure any of them, so none is retryable.
+    """
+    return {
+        'kind': HOME_UNAVAILABLE_KIND,
+        'status': status,
+        'spawn_allowed': False,
+        'retryable': False,
+        'home': home,
+        'moved_to': moved_to,
     }
 
 
@@ -3629,6 +3645,45 @@ def _forget_secret(host: str, port: int) -> None:
 
 
 _BOOT_LOG_ROTATE_BYTES = 1_000_000
+SET_ASIDE_MARKER_NAME = 'daecore.retired.json'
+_SET_ASIDE_MARKER_MAX_BYTES = 1024 * 1024
+
+
+
+def set_aside_marker_path(home: Path) -> Path:
+    """The file that sets a folder aside: a finished move left the folder behind, or it never became a home."""
+    return Path(home) / SET_ASIDE_MARKER_NAME
+
+
+
+def is_set_aside(home: Path) -> bool:
+    """Whether ``home`` carries the marker.
+
+    Presence decides. A marker that cannot be read, or holds something else, still sets the
+    folder aside: a damaged marker is an interrupted write, never proof that the folder is a home.
+    """
+    try:
+        os.lstat(set_aside_marker_path(home))
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+
+def moved_to(home: Path) -> str | None:
+    """Where Daecore moved to, when ``home`` is the folder a finished move left and its marker says so."""
+    try:
+        with open(set_aside_marker_path(home), 'rb') as stream:
+            value = json.loads(stream.read(_SET_ASIDE_MARKER_MAX_BYTES))
+    except (OSError, ValueError, RecursionError):
+        return None
+    if isinstance(value, dict) and value.get('state') == 'decaying':
+        target = value.get('target')
+        if isinstance(target, str) and target:
+            return target
+    return None
 
 
 
@@ -5385,6 +5440,13 @@ def refusal_note(refusal: dict) -> str:
         }.get(refusal.get('status'), 'Daecore cannot confirm its uninstall state; run `daecore status`.')
     elif refusal.get('kind') == LIFECYCLE_DISABLED_KIND:
         sentence = f'{TURNED_OFF_NOTICE}.'
+    elif refusal.get('kind') == HOME_UNAVAILABLE_KIND:
+        home = refusal.get('home')
+        sentence = {
+            'moved': (f"Daecore moved to {refusal.get('moved_to')}. This app is still set to use {home}; "
+                      'run `daecore doctor`.'),
+            'set_aside': f'{home} is a set-aside copy, not a Daecore folder; run `daecore doctor`.',
+        }.get(refusal.get('status'), f'There is no Daecore at {home}; run `daecore setup`.')
     elif refusal.get('operation'):
         sentence = 'Daecore is busy with maintenance, such as an update or a restore; retry when it finishes.'
     else:
@@ -5450,6 +5512,30 @@ def _native_maintenance_artifact_refusal() -> dict | None:
 
 def _native_uninstall_failure(reason: str) -> dict:
     return uninstall_recovery_refusal(status='failed', spawn_allowed=False, reason=reason)
+
+
+def native_home_refusal(*, missing: bool = True) -> dict | None:
+    """Refuse a start where there is no Daecore home: the folder moved, is a set-aside copy, or is absent.
+
+    A start checks this before it creates anything, so a program still pointed at an old folder
+    neither writes into it nor brings it back once it is removed. ``missing=False`` asks only
+    about a folder that is there and set aside.
+    """
+    home = daecore_home()
+    if is_set_aside(home):
+        target = moved_to(home)
+        return home_refusal(status='moved' if target else 'set_aside', home=str(home), moved_to=target)
+    if missing:
+        try:
+            absent = not stat.S_ISDIR(os.stat(home).st_mode)
+        except FileNotFoundError:
+            absent = True
+        except OSError:
+            # Unreadable is not absent: the start goes on and reports what it then cannot do.
+            absent = False
+        if absent:
+            return home_refusal(status='missing', home=str(home))
+    return None
 
 
 def _native_uninstall_spawn_refusal() -> dict | None:
@@ -5899,7 +5985,8 @@ def maybe_spawn_daemon(host: str, port: int, timeout: float, *, wait_for_peer: b
         return _local_daemon_identity(host, port)
     try:
         while True:
-            refusal = _native_uninstall_spawn_refusal()
+            # An uninstall explains a missing folder better than its absence does, so it answers first.
+            refusal = _native_uninstall_spawn_refusal() or native_home_refusal()
             if refusal is not None:
                 stderr_note(refusal_note(refusal), bounded=True)
                 return False
@@ -8364,6 +8451,13 @@ def main() -> None:
     spawn_timeout = _env_float("DAECORE_SPAWN_TIMEOUT", 60.0)
 
     available = False
+    # Nothing this process can wait for cures a folder Daecore moved away from: the app's entry has
+    # to change. Stopping here also keeps the checks below from blaming Daecore's own service, which
+    # runs from the new folder on the same port, as "another program".
+    moved = native_home_refusal(missing=False)
+    if moved is not None:
+        stderr_note(refusal_note(moved), bounded=True)
+        sys.exit(2)
     lifecycle = native_lifecycle_state()
     if lifecycle != "enabled":
         notice = TURNED_OFF_NOTICE if lifecycle == "disabled" else STAYS_OFF_NOTICE

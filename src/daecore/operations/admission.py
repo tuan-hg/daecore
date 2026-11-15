@@ -62,6 +62,26 @@ class _Request:
         return OperationRefusedError(refusal)
 
 
+def _refuse_a_set_aside_home(request: _Request) -> None:
+    """Refuse every operation in a folder a move left behind, or one that never became a home.
+
+    Nothing may be written there, this refusal included, so it never reaches that folder's event
+    log. It answers before the barriers, because reading them can start a recovery that writes.
+    """
+    from daecore.home_pointer import set_aside_home
+
+    marked = set_aside_home()
+    if marked is not None:
+        raise request.refusal(
+            'operation.home_set_aside',
+            reason=marked.problem,
+            blocked_by=str(marked.home),
+            posture=Posture.OFFLINE,
+            recovery_action=marked.remedy,
+            trace=False,
+        )
+
+
 def _observes_only(descriptor: OperationDescriptor) -> bool:
     return all(claim.effect is Effect.OBSERVE for claim in descriptor.authorities)
 
@@ -406,6 +426,7 @@ def admit_operation(
                       and timeout_sec is None)
     request = _Request(operation_type, initiator, timeout_sec, on_wait,
                        trace_expected_refusals=trace_expected_refusals and not wait_for_owner)
+    _refuse_a_set_aside_home(request)
     while True:
         try:
             return _admit_operation_once(request, correlation_id)

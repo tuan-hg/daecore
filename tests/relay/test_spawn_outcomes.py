@@ -13,12 +13,18 @@ from types import SimpleNamespace
 import pytest
 
 from tests._helpers.handoffs import capture_handoffs, register_current_receiver
-from tests.relay._support import load_relay
+from tests.relay._support import installed_home, load_relay
 
 
 @pytest.fixture
 def relay():
     return load_relay()
+
+
+@pytest.fixture(autouse=True)
+def _installed_home():
+    """Every start here happens where Daecore is installed; a relay refuses a folder that is not there."""
+    installed_home()
 
 
 @pytest.mark.parametrize('outcome,disposition', [

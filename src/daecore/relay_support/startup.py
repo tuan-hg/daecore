@@ -10,6 +10,7 @@ import contextlib
 import errno
 import json
 import os
+import stat
 import threading
 import time
 from pathlib import Path
@@ -147,6 +148,13 @@ def refusal_note(refusal: dict) -> str:
         }.get(refusal.get('status'), 'Daecore cannot confirm its uninstall state; run `daecore status`.')
     elif refusal.get('kind') == protocol.LIFECYCLE_DISABLED_KIND:
         sentence = f'{protocol.TURNED_OFF_NOTICE}.'
+    elif refusal.get('kind') == protocol.HOME_UNAVAILABLE_KIND:
+        home = refusal.get('home')
+        sentence = {
+            'moved': (f"Daecore moved to {refusal.get('moved_to')}. This app is still set to use {home}; "
+                      'run `daecore doctor`.'),
+            'set_aside': f'{home} is a set-aside copy, not a Daecore folder; run `daecore doctor`.',
+        }.get(refusal.get('status'), f'There is no Daecore at {home}; run `daecore setup`.')
     elif refusal.get('operation'):
         sentence = 'Daecore is busy with maintenance, such as an update or a restore; retry when it finishes.'
     else:
@@ -212,6 +220,30 @@ def _native_maintenance_artifact_refusal() -> dict | None:
 
 def _native_uninstall_failure(reason: str) -> dict:
     return protocol.uninstall_recovery_refusal(status='failed', spawn_allowed=False, reason=reason)
+
+
+def native_home_refusal(*, missing: bool = True) -> dict | None:
+    """Refuse a start where there is no Daecore home: the folder moved, is a set-aside copy, or is absent.
+
+    A start checks this before it creates anything, so a program still pointed at an old folder
+    neither writes into it nor brings it back once it is removed. ``missing=False`` asks only
+    about a folder that is there and set aside.
+    """
+    home = home_location.daecore_home()
+    if startup_files.is_set_aside(home):
+        target = startup_files.moved_to(home)
+        return protocol.home_refusal(status='moved' if target else 'set_aside', home=str(home), moved_to=target)
+    if missing:
+        try:
+            absent = not stat.S_ISDIR(os.stat(home).st_mode)
+        except FileNotFoundError:
+            absent = True
+        except OSError:
+            # Unreadable is not absent: the start goes on and reports what it then cannot do.
+            absent = False
+        if absent:
+            return protocol.home_refusal(status='missing', home=str(home))
+    return None
 
 
 def _native_uninstall_spawn_refusal() -> dict | None:
@@ -661,7 +693,8 @@ def maybe_spawn_daemon(host: str, port: int, timeout: float, *, wait_for_peer: b
         return identity._local_daemon_identity(host, port)
     try:
         while True:
-            refusal = _native_uninstall_spawn_refusal()
+            # An uninstall explains a missing folder better than its absence does, so it answers first.
+            refusal = _native_uninstall_spawn_refusal() or native_home_refusal()
             if refusal is not None:
                 diagnostics.stderr_note(refusal_note(refusal), bounded=True)
                 return False

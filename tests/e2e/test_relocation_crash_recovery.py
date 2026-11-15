@@ -149,6 +149,26 @@ _DRIVER = textwrap.dedent('''
             os._exit(97)
 
         recovery.finish_committed_move = interrupted_finish
+    if action in {'admit', 'admit-from-old-folder'}:
+        # The way every command starts: admission, which lets an interrupted move finish first.
+        from daecore.operations.contract import Initiator
+        from daecore.operations.errors import OperationRefusedError
+        from daecore.operations.runtime import operation_scope
+
+        if action == 'admit-from-old-folder':
+            os.environ['DAECORE_HOME'] = str(source)
+        refused = None
+        try:
+            with operation_scope('daecore.cli.enable', initiator=Initiator.CLI):
+                pass
+        except OperationRefusedError as exc:
+            refused = {'code': exc.refusal.code, 'reason': exc.refusal.reason}
+        print('RESULT ' + json.dumps({
+            'refused': refused,
+            'recorded': str(home_location.read_home_pointer()),
+            'barrier': read_maintenance_manifest() is not None,
+        }))
+        raise SystemExit(0)
     recovered = attempt_automatic_maintenance_recovery(restart_daemon=False)
     print('RESULT ' + json.dumps({
         'recovered': recovered.recovered,
@@ -162,6 +182,32 @@ _DRIVER = textwrap.dedent('''
 
 def _inert_or_absent(path):
     return not path.exists() or (path / 'daecore.retired.json').is_file()
+
+
+def _listing(root):
+    return sorted((path.relative_to(root).as_posix(), path.stat().st_size) for path in root.rglob('*'))
+
+
+def test_after_the_commit_the_old_folder_admits_nothing_and_any_other_command_finishes_the_move(tmp_path):
+    """A program still pointed at the old folder is turned away before it can start a recovery from
+    there, and writes nothing; the next ordinary command finishes the move at the new folder."""
+    source, target = tmp_path / 'source', tmp_path / 'target'
+    source.mkdir()
+    (source / 'operator-note').write_bytes(b'preserved content')
+    assert_crashed(run_driver(_DRIVER, source, 'move-marked'), 'move killed with the old copy marked')
+    before = _listing(source)
+
+    stale = result(run_driver(_DRIVER, source, 'admit-from-old-folder'))
+    assert stale['refused']['code'] == 'operation.home_set_aside'
+    assert str(target) in stale['refused']['reason']
+    assert stale['barrier'] is True, 'the old folder started the recovery'
+    assert _listing(source) == before
+
+    admitted = result(run_driver(_DRIVER, source, 'admit'))
+    assert admitted == {'refused': None, 'recorded': str(target), 'barrier': False}
+    assert (target / 'operator-note').read_bytes() == b'preserved content'
+    assert not (target / 'daecore.retired.json').exists()
+    assert _inert_or_absent(source)
 
 
 @pytest.mark.parametrize('cut', ['copy', 'published'])

@@ -293,6 +293,12 @@ def daemon_spawn_refusal(
     install_transaction_id: str | None = None,
 ) -> MaintenanceDecision | RecoveryResult | None:
     """Return a durable-recovery or live-lease refusal before spawning."""
+    from daecore.home_pointer import set_aside_home
+
+    # First, and before the checks below can touch the folder: nothing starts in an old copy.
+    set_aside = set_aside_home()
+    if set_aside is not None:
+        return MaintenanceDecision(active=True, retryable=False, reason=f'{set_aside.problem}. {set_aside.remedy}')
     recovery = uninstall_spawn_refusal(
         install_transaction_id=install_transaction_id,
     )

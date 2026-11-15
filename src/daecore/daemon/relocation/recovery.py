@@ -26,7 +26,6 @@ from daecore.daemon.relocation.copy import (
     target_is_redundant,
 )
 from daecore.daemon.relocation.state import (
-    RELOCATION_MARKER_NAME,
     payload_tree_sha256,
     publish_relocation_marker,
     read_final_receipt,
@@ -35,6 +34,7 @@ from daecore.daemon.relocation.state import (
 )
 from daecore.operation_files import WorkArea
 from daecore.operations.recovery_contracts import OperationRecoveryError, OperationRecoveryPlan
+from daecore.relay_support.startup_files import SET_ASIDE_MARKER_NAME
 
 JOURNAL_KIND = 'home-relocation-v2'
 OPERATION_TYPE = 'daecore.cli.store.relocate.apply'
@@ -230,7 +230,7 @@ class _HomeRelocationRecoveryAdapter:
                 raise OperationRecoveryError('relocation recovery evidence changed after adjudication')
             if state['disposition'] in {'redundant', 'preserved'}:
                 path = Path(state['path'])
-                marker = path / RELOCATION_MARKER_NAME
+                marker = path / SET_ASIDE_MARKER_NAME
                 # Marker presence is already the storage owner's fail-closed
                 # inert signal, including unreadable or corrupted metadata.
                 if not file_probe.path_exists(marker, follow_symlinks=False):
@@ -283,7 +283,7 @@ class _HomeRelocationRecoveryAdapter:
             if _evidence(record, state) != plan.artifact_sha256:
                 raise OperationRecoveryError('relocation recovery evidence changed before finalization')
             if state['disposition'] in {'redundant', 'preserved'} and not file_probe.path_exists(
-                Path(state['path']) / RELOCATION_MARKER_NAME, follow_symlinks=False,
+                Path(state['path']) / SET_ASIDE_MARKER_NAME, follow_symlinks=False,
             ):
                 raise OperationRecoveryError('the retained relocation target is not inert')
             record_rollback_target(source, journal_id=plan.request.journal_id, target=state)
