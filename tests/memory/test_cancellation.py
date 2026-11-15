@@ -60,16 +60,22 @@ def test_a_write_that_lands_while_undo_waits_its_turn_does_not_date_the_undo_bef
     from contextlib import contextmanager
 
     from daecore.memory import publication
-    from daecore.memory.annotation_writes import annotate_record
+    from daecore.memory.annotation_writes import annotate_record, withdraw_annotation
 
-    a, _b, correction = _replace(store)
+    a = store.remember('Use port 3001.', now=_AT).record
+    note = annotate_record(store, a.id, content='Written before the correction.', now=_AT,
+                           expected_revisions=reviewed_revisions(store, a.id))
+    b = store.remember('Use port 3002.', _pending_winner_for=a.id, now=_AT).record
+    correction = supersede_record(store, a.id, CorrectionRequest(
+        reason='The service moved.', now=_AT,
+        expected_revisions=reviewed_revisions(store, a.id, winner=b, winner_created=True),
+    ), replacement=Replacement(b, created=True, activate=True))['correction_id']
     real = publication.exclusive_publication
 
     @contextmanager
     def busy_publication(**kwargs):
-        # Another writer adds a note to the retired memory while the undo waits.
-        annotate_record(store, a.id, content='Written while the undo waited.',
-                        expected_revisions=reviewed_revisions(store, a.id))
+        # Another writer withdraws a note from the retired memory while the undo waits.
+        withdraw_annotation(store, a.id, note_id=note['note_id'], expected_revisions=reviewed_revisions(store, a.id))
         with real(**kwargs):
             yield
 

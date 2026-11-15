@@ -58,12 +58,15 @@ def set_note_hint(block: NoteDisclosure, shown: int) -> None:
 class AnnotationError(ValueError):
     """A note request cannot be applied as asked; ``code`` is stable. ``notes``
     holds the memory's notes when it is full, so editing or withdrawing one
-    needs no read first."""
+    needs no read first. ``memory_id`` names a retired memory the refusal
+    describes."""
 
-    def __init__(self, code: str, message: str, *, notes: list[dict[str, str]] | None = None) -> None:
+    def __init__(self, code: str, message: str, *, notes: list[dict[str, str]] | None = None,
+                 memory_id: str | None = None) -> None:
         super().__init__(message)
         self.code = code
         self.notes = list(notes or ())
+        self.memory_id = memory_id
 
 
 def active_annotations(record: Any) -> list[dict[str, Any]]:

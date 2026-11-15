@@ -36,14 +36,12 @@ edit it in place instead of adding another. A note is there or gone: an
 edit overwrites its text and a withdrawal deletes it, and neither keeps
 the earlier text.
 
-Acknowledge: when health or inspect flags code references (written file,
-function or flag names) that disappeared but the memory still holds, such
-as a dated report or a lesson about code that later moved, `acknowledge`
-those `references` with the reason in `content`, after checking the code.
-The flag then leaves every view until the text changes or a reference is
-seen and disappears again. Correct a memory whose advice the change made
-wrong instead. `withdraw` with `references` undoes an acknowledgment. It
-needs no free note slot.
+Acknowledge: when code references (file, function or flag names) that a
+memory names have disappeared but its claim still holds, check the code,
+then `acknowledge` those `references` with the reason in `content`; the
+flag leaves every view until the text changes or a name returns and goes
+again. Correct a memory the change made wrong instead. `withdraw` with
+`references` undoes an acknowledgment, which needs no free note slot.
 
 Reading the reply: `outcome` is `annotated`, `edited`, `withdrawn`,
 `acknowledged` or `unchanged` (a note with the same text, or no change),
@@ -58,8 +56,12 @@ withdrawal sets the references' state and runs again instead.
 Refusals: an unknown memory (`not_found`) or a `corp_` passage
 (`invalid_id`): use an owned or imported memory id a read tool returned;
 a passage changes at its source.
-Four notes (`annotation_capacity`): the refusal lists their `note_id`s
-in `notes`; edit one, or withdraw one before adding. A memory or note
+Four notes (`annotation_capacity`): the refusal lists each note's
+`note_id`, text and time in `notes`; edit one, or withdraw one before
+adding. A retired memory (`target_retired`) takes no new or edited note;
+note its current replacement when `retirement` names one. Its notes can
+still be withdrawn.
+A memory or note
 changed since you read it (`memory_changed`): inspect again and decide
 again. An unknown note (`annotation_unknown`): copy its `note_id` from
 inspect's `notes`.

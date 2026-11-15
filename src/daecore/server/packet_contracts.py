@@ -634,16 +634,13 @@ class CorrectionPacket(MutationPacket):
     referrers: NotRequired[LinkSummary]
 
 
-class NoteHandle(TypedDict):
-    note_id: str
-
-
 class AnnotationPacket(MutationPacket):
     id: NotRequired[str]
     note_id: NotRequired[str]
     active_notes: NotRequired[int]
     # A full memory's notes, on the refusal that names them.
-    notes: NotRequired[list[NoteHandle]]
+    # A full memory's notes, latest first, so one can be chosen without a read.
+    notes: NotRequired[list[NotePreview]]
     # On a refused acknowledgment, the references it could not apply to.
     references: NotRequired[list[str]]
     # After an acknowledgment or its withdrawal, how many of the memory's

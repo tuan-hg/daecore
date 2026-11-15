@@ -148,7 +148,10 @@ def test_annotate_allows_active_and_dormant_targets(
     assert isinstance(dormant, PreparedMemoryAction)
 
 
-def test_annotate_allows_superseded_historical_target(tmp_path: Path) -> None:
+def test_a_note_on_a_superseded_memory_passes_the_preflight_and_is_refused_by_the_write(tmp_path: Path) -> None:
+    """The preflight cannot tell an addition from a withdrawal, which a retired memory still allows; the
+    write refuses a new note under its lock."""
+    from daecore.memory.records.annotations import AnnotationError
     from daecore.operations.contract import Authority, Effect
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
     from daecore.operations.runtime import domain_authority_scope
@@ -176,7 +179,7 @@ def test_annotate_allows_superseded_historical_target(tmp_path: Path) -> None:
         internal_operation_type=INTERNAL_OPERATION_TYPES["canonical-store-mutation"],
         authority=Authority.CANONICAL_STORE,
         effect=Effect.MUTATE,
-    ):
+    ), pytest.raises(AnnotationError) as refused:
         annotate_record(
             store,
             prepared.target_memory_ids[0],
@@ -184,11 +187,9 @@ def test_annotate_allows_superseded_historical_target(tmp_path: Path) -> None:
             expected_revisions=reviewed_revisions(store, prepared.target_memory_ids[0]),
         )
 
+    assert (refused.value.code, refused.value.memory_id) == ("target_retired", target.id)
     after = store.get(target.id)
-    assert after is not None
-    assert not after.is_current
-    assert after.attention_state() is Attention.ACTIVE
-    assert active_annotations(after)[0]["content"] == "historical correction verified"
+    assert after is not None and not after.is_current and active_annotations(after) == []
 
 
 def test_remember_trims_the_identity_it_prepares(tmp_path: Path) -> None:

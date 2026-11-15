@@ -142,7 +142,9 @@ def test_an_identical_note_is_unchanged_and_an_addition_at_capacity_is_refused(s
             expected_revisions=reviewed_revisions(store, target.id),
         )
     assert refused.value.code == 'annotation_capacity'
-    assert refused.value.notes == [{'note_id': note['note_id']} for note in before]
+    # Each note's id, text and time, latest first, so one can be chosen without a read.
+    assert refused.value.notes == [{key: note[key] for key in ('content', 'note_id', 'at')}
+                                   for note in reversed(before)]
     assert active_annotations(store.get(target.id)) == before and len(store.list_events()) == events_before
     assert annotate_record(store, target.id, content='note 3', now=NOW + timedelta(minutes=2),
         expected_revisions=reviewed_revisions(store, target.id),

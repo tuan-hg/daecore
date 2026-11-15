@@ -702,11 +702,13 @@ class AnnotateToolTests(_CorrectionToolCase):
             **tool_revision_arguments(rec.id),
         )))
         assert refused['error']['code'] == 'annotation_capacity'
-        assert len(refused['notes']) == ANNOTATIONS_CAP
-        assert all(set(note) == {'note_id'} for note in refused['notes'])
+        # Each note's id, text and time, so the one to edit or withdraw can be chosen without a read.
+        assert all(set(note) == {'note_id', 'content', 'at'} for note in refused['notes'])
+        assert sorted(note['content'] for note in refused['notes']) == [
+            f'Context {index}.' for index in range(ANNOTATIONS_CAP)]
 
         withdrawn = json.loads(_text(server_tools_annotation.annotate_memory(model='claude-test',
-            id=rec.id, operation='withdraw', content=None, **refused['notes'][0],
+            id=rec.id, operation='withdraw', note_id=refused['notes'][0]['note_id'],
             **tool_revision_arguments(rec.id),
         )))
         added = json.loads(_text(server_tools_annotation.annotate_memory(model='claude-test',
@@ -764,25 +766,49 @@ class AnnotateToolTests(_CorrectionToolCase):
         assert after.dormant_at == rec.dormant_at
         assert after.dormancy_basis_event_type == rec.dormancy_basis_event_type
 
-    def test_annotate_accepts_superseded_historical_record(self):
+    def test_a_retired_memory_takes_no_new_or_edited_note_but_its_notes_can_be_withdrawn(self):
         rec = self._fresh_store().remember('The old interval was sixty seconds.').record
-        correction = _text(server_tools_correction.correct_memory(model='claude-test',
-            operation='retire',
-            correction_reason='the interval changed',
-            **correction_arguments(rec.id),
-        ))
+        note = json.loads(_text(server_tools_annotation.annotate_memory(model='claude-test',
+            id=rec.id, content='Measured on staging.', **tool_revision_arguments(rec.id),
+        )))
+        replaced = json.loads(_text(server_tools_correction.correct_memory(model='claude-test',
+            operation='replace', correction_reason='the interval changed', new_content='The interval is thirty seconds.',
+            **correction_arguments(rec.id, 'The interval is thirty seconds.'),
+        )))
 
-        result = _text(server_tools_annotation.annotate_memory(model='claude-test',
-            id=rec.id,
-            content='historical correction independently verified',
+        added = json.loads(_text(server_tools_annotation.annotate_memory(model='claude-test',
+            id=rec.id, content='historical correction independently verified', **tool_revision_arguments(rec.id),
+        )))
+        edited = json.loads(_text(server_tools_annotation.annotate_memory(model='claude-test',
+            id=rec.id, operation='edit', note_id=note['note_id'], content='Measured on production.',
             **tool_revision_arguments(rec.id),
-        ))
+        )))
 
-        after = self._fresh_store().get(rec.id)
-        assert json.loads(correction)['outcome'] == 'retired'
-        assert json.loads(result)['outcome'] == 'annotated'
-        assert not after.is_current
-        assert after.metadata['annotations'][0]['content'] == 'historical correction independently verified'
+        for refused in (added, edited):
+            assert (refused['outcome'], refused['error']['code']) == ('refused', 'target_retired'), refused
+            # The refusal names the memory that took over, which takes the note instead.
+            assert refused['retirement']['current_id'] == replaced['id']
+        assert [entry['content'] for entry in self._fresh_store().get(rec.id).metadata['annotations']] == [
+            'Measured on staging.']
+
+        withdrawn = json.loads(_text(server_tools_annotation.annotate_memory(model='claude-test',
+            id=rec.id, operation='withdraw', note_id=note['note_id'], **tool_revision_arguments(rec.id),
+        )))
+        assert (withdrawn['outcome'], withdrawn['active_notes']) == ('withdrawn', 0)
+        assert not self._fresh_store().get(rec.id).metadata.get('annotations')
+
+    def test_a_memory_retired_without_a_replacement_refuses_a_note_and_names_none(self):
+        rec = self._fresh_store().remember('The batch job runs nightly.').record
+        assert json.loads(_text(server_tools_correction.correct_memory(model='claude-test',
+            operation='retire', correction_reason='the job was removed', **correction_arguments(rec.id),
+        )))['outcome'] == 'retired'
+
+        refused = json.loads(_text(server_tools_annotation.annotate_memory(model='claude-test',
+            id=rec.id, content='It ran at two.', **tool_revision_arguments(rec.id),
+        )))
+
+        assert refused['error']['code'] == 'target_retired' and 'current_id' not in refused['retirement']
+        assert 'names its current replacement when it has one' in refused['error']['message']
 
     def test_annotate_trims_content_and_edits_and_withdraws_by_note_id(self):
         store = self._fresh_store()

@@ -15,7 +15,9 @@ from daecore.memory.correction_errors import CorrectionError
 from daecore.memory.records.annotations import (
     AnnotationError,
     active_annotations,
+    annotation_previews,
     build_note_entry,
+    latest_change_order,
 )
 from daecore.memory.records.authorship import UNATTRIBUTED, MemoryAuthor
 from daecore.memory.records.contracts import (
@@ -48,11 +50,17 @@ def _note_content(content: str | None) -> str:
     return content
 
 
-def _annotation_target(get_record: Callable[[str], MemoryRecord | None], target_id: str) -> MemoryRecord:
-    """The note's parent, read under the commit lock and checked for eligibility."""
+def _annotation_target(get_record: Callable[[str], MemoryRecord | None], target_id: str, *,
+                       writing: bool = True) -> MemoryRecord:
+    """The note's parent, read under the commit lock and checked for eligibility. A note is written only on
+    a current memory; a retired one keeps its notes until they are withdrawn."""
     target = get_record(target_id)
     if target is None:
         raise CorrectionError(f'annotate target {target_id!r} not found')
+    if writing and not target.is_current:
+        raise AnnotationError('target_retired', f'{target_id} is retired, so a new or edited note on it is '
+                              'not read with current memory. A note it keeps can still be withdrawn; '
+                              '`retirement` names its current replacement when it has one.', memory_id=target_id)
     from daecore.memory.consent import imported_record_is_eligible
 
     if not imported_record_is_eligible(target):
@@ -92,7 +100,7 @@ def _require_annotation_room(target: MemoryRecord, active: list[dict[str, Any]])
             'annotation_capacity',
             f'{target.id} carries {len(active)} notes, the most a memory holds; '
             'edit or withdraw one of the notes listed before adding another',
-            notes=[{'note_id': entry['note_id']} for entry in active],
+            notes=latest_change_order(annotation_previews(target)),
         )
 
 
@@ -183,7 +191,7 @@ def withdraw_annotation(
     """Delete one note; nothing of it is retained."""
 
     def _mutate(get_record, now):
-        target = _annotation_target(get_record, target_id)
+        target = _annotation_target(get_record, target_id, writing=False)
         active, index, current = _active_note(target, note_id)
         del active[index]
         _set_active_annotations(target, active)

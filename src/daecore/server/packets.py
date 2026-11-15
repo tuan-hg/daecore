@@ -190,9 +190,6 @@ from .packet_contracts import (
     MutationRetry as MutationRetry,
 )
 from .packet_contracts import (
-    NoteHandle as NoteHandle,
-)
-from .packet_contracts import (
     Notice as Notice,
 )
 from .packet_contracts import (

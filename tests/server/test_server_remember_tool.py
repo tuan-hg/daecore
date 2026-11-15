@@ -233,19 +233,25 @@ def test_changed_replay_does_not_blame_a_retirement_already_in_the_original_resu
     from daecore.server.tools import annotation, correction
 
     original = write('A retirement whose later change is only metadata.')
-    arguments = dict(operation='retire', correction_reason='Withdraw this claim.', model='claude-test',
-                     targets=[{'id': original['id'], 'memory_revision': original['memory_revision']}])
-    retired = shown_packet(correction.correct_memory(**arguments))
-    assert retired['ok'], retired
-    annotated = shown_packet(annotation.annotate_memory(
-        id=original['id'], content='Context added after retirement.', model='claude-test',
+    noted = shown_packet(annotation.annotate_memory(
+        id=original['id'], content='Context added before retirement.', model='claude-test',
         **tool_revision_arguments(original['id']),
     ))
-    assert annotated['ok'], annotated
+    assert noted['ok'], noted
+    arguments = dict(operation='retire', correction_reason='Withdraw this claim.', model='claude-test',
+                     targets=[{'id': original['id'], 'memory_revision': noted['memory_revision']}])
+    retired = shown_packet(correction.correct_memory(**arguments))
+    assert retired['ok'], retired
+    # The one change a retired memory still takes: withdrawing a note it keeps.
+    withdrawn = shown_packet(annotation.annotate_memory(
+        id=original['id'], operation='withdraw', note_id=noted['note_id'], model='claude-test',
+        **tool_revision_arguments(original['id']),
+    ))
+    assert withdrawn['ok'], withdrawn
     replay = shown_packet(correction.correct_memory(**arguments))
     assert replay['retry']['result_availability'] == 'changed'
     assert replay['retry']['current'] == [{'id': original['id'], 'state': 'retired',
-                                         'memory_revision': annotated['memory_revision']}]
+                                         'memory_revision': withdrawn['memory_revision']}]
     assert 'correction' not in replay['retry']['message'].lower()
 
 

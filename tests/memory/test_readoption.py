@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.memory.annotation_writes import annotate_record
+from daecore.memory.annotation_writes import annotate_record, withdraw_annotation
 from daecore.memory.canonical.errors import MemoryRetiredError
 from daecore.memory.correction import (
     CorrectionError,
@@ -204,13 +204,16 @@ def test_current_successor_requires_explicit_correction_instead_of_readoption(st
 @pytest.mark.parametrize('change_intermediate', [False, True], ids=['target', 'intermediate'])
 def test_retirement_token_refuses_later_authored_work_anywhere_in_the_path(store, change_intermediate):
     a, b, c = [store.remember(body, now=NOW).record for body in ('Original.', 'Middle.', 'Terminal.')]
+    changed = b if change_intermediate else a
+    note = annotate_record(store, changed.id, content='Earlier context.', now=NOW,
+                           expected_revisions=reviewed_revisions(store, changed.id))
     _retire(store, a, winner=b)
     _retire(store, b, winner=c, day=2)
     _retire(store, c, day=3)
     intent = _intent(store, a)
-    changed = b if change_intermediate else a
-    annotate_record(store, changed.id, content='Later context.', now=NOW + timedelta(days=4),
-                    expected_revisions=reviewed_revisions(store, changed.id))
+    # Later work on a retired memory: withdrawing a note it kept.
+    withdraw_annotation(store, changed.id, note_id=note['note_id'], now=NOW + timedelta(days=4),
+                        expected_revisions=reviewed_revisions(store, changed.id))
     records = [record.to_dict() for record in store.list_records(include_inactive=True)]
     events = store.list_events()
     with pytest.raises(MemoryRevisionError, match='retirement changed'):
@@ -252,18 +255,20 @@ def test_retirement_token_survives_restart_but_not_a_new_store_publication(store
         assert not reopened.get(target.id).is_current
 
 
-def test_adoption_checks_the_review_again_at_commit_after_a_later_note(store, monkeypatch):
+def test_adoption_checks_the_review_again_at_commit_after_a_note_is_withdrawn(store, monkeypatch):
     import daecore.memory.correction as correction
 
     target = store.remember('A policy whose review can become stale.', now=NOW).record
+    note = annotate_record(store, target.id, content='Written before the retirement.', now=NOW,
+                           expected_revisions=reviewed_revisions(store, target.id))
     _retire(store, target)
     intent = _intent(store, target)
     review = correction.review_retirement
 
     def changed_after_review(*args, **kwargs):
         result = review(*args, **kwargs)
-        annotate_record(store, target.id, content='Written after the adoption review.',
-                        now=NOW + timedelta(days=2), expected_revisions=reviewed_revisions(store, target.id))
+        withdraw_annotation(store, target.id, note_id=note['note_id'], now=NOW + timedelta(days=2),
+                            expected_revisions=reviewed_revisions(store, target.id))
         return result
 
     monkeypatch.setattr(correction, 'review_retirement', changed_after_review)
@@ -271,7 +276,7 @@ def test_adoption_checks_the_review_again_at_commit_after_a_later_note(store, mo
         store.remember(target.content, readopt=intent, now=NOW + timedelta(days=3))
     assert not store.get(target.id).is_current
     assert not any(event.event_type is MemoryEventType.READOPTED for event in store.list_events())
-    assert store.get(target.id).metadata['annotations'][0]['content'] == 'Written after the adoption review.'
+    assert not store.get(target.id).metadata.get('annotations')
 
 
 def test_incomplete_path_supplies_no_adoption_token(store, monkeypatch):
