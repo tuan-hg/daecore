@@ -159,8 +159,12 @@ def record_relocation_retirement(record: dict, retirement: dict) -> dict:
     return _save_source_backup(Path(record['source']), {**record, 'retirement': retirement})
 
 
-def reserve_source_backup(source: Path, target: Path, *, journal_id: str, method: str = 'copy') -> dict:
+def reserve_source_backup(source: Path, target: Path, *, journal_id: str, method: str = 'copy',
+                          service_was_running: bool = False) -> dict:
     """Open the move's record before any cutover: which home is moving where, and how, with nothing changed yet.
+
+    Whether the service was running is kept for the process that reports a move another process
+    finished, which can no longer observe it.
 
     The source is not read here. A copy describes it by the one pass that copies it
     (:func:`record_copied_payload`); a rename records only what changes in place
@@ -180,6 +184,7 @@ def reserve_source_backup(source: Path, target: Path, *, journal_id: str, method
     record = {
         'schema_version': backup.BACKUP_SCHEMA,
         'source': str(source), 'target': str(target), 'journal_id': journal_id, 'method': method,
+        'service_was_running': service_was_running,
         'source_identity': [info.st_dev, info.st_ino],
         'removable': None, 'payload_bytes': None,
         'changes': [], 'external_leases': [], 'created_at': format_time(utc_now()),

@@ -630,7 +630,7 @@ HANDOFF_ENV_VARS = frozenset({
     'DAECORE_SERVE_HANDOFF', 'DAECORE_SPAWN_OUTCOME',
     'DAECORE_INSTALL_TRANSACTION_ID', 'DAECORE_UPDATE_CONVERGENCE',
     'DAECORE_SEED_VENV', 'DAECORE_WMI_SPAWN_COMMAND', 'DAECORE_LAUNCHER_WAITING',
-    'DAECORE_SCREEN',
+    'DAECORE_SCREEN', 'DAECORE_LAUNCHER_RENAMES', 'DAECORE_RENAME_OUTCOME',
 })
 
 SCREEN_HANDOFF = 'DAECORE_SCREEN'
@@ -638,6 +638,12 @@ SCREEN_HANDOFF = 'DAECORE_SCREEN'
 REMOVE_RUNTIME_EXIT = 0x44414543
 
 REMOVE_HOME_EXIT = 0x44414544
+
+RENAME_HOME_EXIT = 0x44414545
+
+LAUNCHER_RENAMES = 'DAECORE_LAUNCHER_RENAMES'
+
+RENAME_OUTCOME = 'DAECORE_RENAME_OUTCOME'
 
 _CAPTURED_HANDOFFS = None
 
@@ -917,6 +923,101 @@ def daecore_home() -> Path:
     pointed = read_home_pointer()
     return pointed if pointed is not None else default_home()
 # END GENERATED HOME LOCATION
+
+
+# BEGIN GENERATED HOME RENAME
+RENAME_NOTE_NAME = 'home-rename.json'
+
+RENAME_NOTE_VERSION = 1
+
+RENAME_NOTE_MAX_BYTES = 65536
+
+_RENAME_NOTE_FIELDS = frozenset({'version', 'journal', 'source', 'target', 'source_identity', 'runtimes',
+                                 'pointer_sha256', 'sha256'})
+
+def rename_note_path() -> Path:
+    """The note sits beside the location record, in the per-user control directory."""
+    return home_pointer_path().with_name(RENAME_NOTE_NAME)
+
+def staged_pointer_path(journal: str) -> Path:
+    """The location record a move stages for the launcher, beside the one it replaces."""
+    return home_pointer_path().with_name(f'home-rename-{journal}.json')
+
+def rename_note_digest(fields: dict) -> str:
+    """SHA-256 over every other field, as canonical JSON."""
+    covered = {name: value for name, value in fields.items() if name != 'sha256'}
+    body = json.dumps(covered, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+    return hashlib.sha256(body.encode('utf-8')).hexdigest()
+
+def encode_rename_note(*, journal: str, source: Path, target: Path, source_identity: list[int],
+                       runtimes: list[Path], pointer_sha256: str) -> bytes:
+    """The exact bytes of the note, for the runtime to publish."""
+    fields = {
+        'version': RENAME_NOTE_VERSION, 'journal': journal, 'source': str(source), 'target': str(target),
+        'source_identity': list(source_identity), 'runtimes': [str(path) for path in runtimes],
+        'pointer_sha256': pointer_sha256,
+    }
+    fields['sha256'] = rename_note_digest(fields)
+    return json.dumps(fields, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
+
+def read_rename_note() -> dict | None:
+    """The sealed note, ``None`` when there is none; ``ValueError`` when it cannot be trusted."""
+    try:
+        with open(rename_note_path(), 'rb') as stream:
+            raw = stream.read(RENAME_NOTE_MAX_BYTES + 1)
+    except FileNotFoundError:
+        return None
+    if len(raw) > RENAME_NOTE_MAX_BYTES:
+        raise ValueError('the home move note is too large')
+    fields = json.loads(raw)
+    if (not isinstance(fields, dict) or set(fields) != _RENAME_NOTE_FIELDS
+            or fields['version'] != RENAME_NOTE_VERSION or fields['sha256'] != rename_note_digest(fields)
+            or not all(isinstance(fields[name], str) for name in ('journal', 'source', 'target', 'pointer_sha256'))
+            or not isinstance(fields['runtimes'], list) or not all(isinstance(item, str) for item in fields['runtimes'])
+            or not (isinstance(fields['source_identity'], list) and len(fields['source_identity']) == 2
+                    and all(type(item) is int for item in fields['source_identity']))):
+        raise ValueError('the home move note is damaged')
+    return fields
+
+def rename_by_note(note: dict) -> str | None:
+    """Rename the home as ``note`` says and put the staged location record in place.
+
+    Returns ``None`` once the move is recorded, or why nothing changed. All of these must hold
+    first: the recorded location still names the folder being moved, that folder is the one the
+    move prepared, nothing exists at the new name, the staged record is the one the note names,
+    and no program runs from the home's runtimes, which the exclusive holds prove and keep so
+    while the folder is renamed. A record that cannot be put in place renames the folder back.
+    """
+    source, target = Path(note['source']), Path(note['target'])
+    if read_home_pointer() != source:
+        return 'the recorded location no longer names the folder being moved'
+    try:
+        info = os.lstat(source)
+    except FileNotFoundError:
+        return f'{source} is gone'
+    if ([info.st_dev, info.st_ino] != note['source_identity'] or file_probe.path_is_symlink(source)
+            or not file_probe.path_is_dir(source, follow_symlinks=False)):
+        return f'{source} is not the folder the move prepared'
+    if file_probe.path_exists(target, follow_symlinks=False):
+        return f'{target} already exists'
+    staged = staged_pointer_path(note['journal'])
+    try:
+        with open(staged, 'rb') as stream:
+            if hashlib.sha256(stream.read()).hexdigest() != note['pointer_sha256']:
+                return 'the staged location record is not the one the move wrote'
+        with contextlib.ExitStack() as held:
+            for runtime in note['runtimes']:
+                held.enter_context(RuntimeUsePin(Path(runtime), exclusive=True, home=source))
+            os.rename(source, target)
+    except OSError as exc:
+        return f'{source} could not be renamed ({exc.strerror or exc})'
+    try:
+        os.replace(staged, home_pointer_path())
+    except OSError as exc:
+        os.rename(target, source)  # Unrecorded, so undone; a failure here is left to the interrupted-move check.
+        return f'the new location could not be recorded ({exc.strerror or exc}); the folder was renamed back'
+    return None
+# END GENERATED HOME RENAME
 
 
 # BEGIN GENERATED RUNTIME SELECTION
@@ -1847,6 +1948,49 @@ def answer_without_runtime(command: str, args: list[str], selection: RuntimeSele
     return 0 if asked else 1
 
 
+def runtime_command(command: str, target: Path, args: list[str]) -> list[str]:
+    """The command line that runs ``command`` in the selected runtime.
+
+    A retained runtime can have an older stub that trusts raw current and
+    redirects straight back to the target we rejected. Enter its installed
+    package directly, with isolated imports, after making our one selection.
+    These are the same public entry functions used by the console scripts.
+    """
+    module = "daecore.scripts.mcp_launcher" if command == "daecore-mcp" else "daecore.cli"
+    bootstrap = (
+        f"import sys; sys.argv[0] = {command!r}; from {module} import main; "
+        + ("main()" if command == "daecore-mcp" else "sys.exit(main())")
+    )
+    python = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    return [str(python), "-I", "-c", bootstrap, *args]
+
+
+def rename_handed_over_home(command: str, environment: dict, *, started: float) -> int:
+    """Rename the home as the move's note asks, then start the runtime again to finish and report.
+
+    The runtime ran from inside the home, so it prepared the move and left the note. The run
+    started here learns what became of the rename and continues the same screen, timed from
+    ``started``. A rename this launcher refuses changed nothing, and that run copies instead.
+    """
+    try:
+        note = read_rename_note()
+    except (OSError, ValueError) as exc:
+        print(f'daecore: the move cannot continue: its note is unreadable ({exception_reason(exc)}); '
+              'run `daecore status`', file=sys.stderr)
+        return 1
+    if note is None:
+        print('daecore: the move left no note to rename the home by; run `daecore status`', file=sys.stderr)
+        return 1
+    reason = rename_by_note(note)
+    selection = select_runtime(daecore_home())
+    if selection.target is None:
+        return answer_without_runtime(command, sys.argv[1:], selection)
+    outcome = json.dumps({'journal': note['journal'], 'renamed': reason is None, 'reason': reason})
+    rerun = {**environment, 'DAECORE_RENAME_OUTCOME': outcome, SCREEN_HANDOFF: json.dumps({'started': started})}
+    return runtime_run(runtime_command(command, selection.target, sys.argv[1:]), env=rerun,
+                       **console_handoff_kwargs()).returncode
+
+
 def main() -> None:
     """Entry point for both public console scripts, selected by executable name.
 
@@ -1874,16 +2018,6 @@ def main() -> None:
     if target is None:
         sys.exit(answer_without_runtime(command, args, selection))
 
-    target_python = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    # A retained runtime can have an older stub that trusts raw current and
-    # redirects straight back to the target we rejected. Enter its installed
-    # package directly, with isolated imports, after making our one selection.
-    # These are the same public entry functions used by the console scripts.
-    module = "daecore.scripts.mcp_launcher" if command == "daecore-mcp" else "daecore.cli"
-    bootstrap = (
-        f"import sys; sys.argv[0] = {command!r}; from {module} import main; "
-        + ("main()" if command == "daecore-mcp" else "sys.exit(main())")
-    )
     own_venv = Path(sys.prefix).resolve()
     # Redirect the same logical command. The selected package validates
     # attempts, install journals and update ownership before using them.
@@ -1908,16 +2042,19 @@ def main() -> None:
         raw_seed = os.environ.get(_SEED_ENV_VAR)
         if raw_seed and (seed := _managed_seed_venv(Path(raw_seed))) is not None:
             env[_SEED_ENV_VAR] = str(seed)
-    argv = [str(target_python), "-I", "-c", bootstrap, *sys.argv[1:]]
+    argv = runtime_command(command, target, sys.argv[1:])
 
     if os.name == "nt":
+        started = time.time()
         try:
             proc = runtime_run(argv, env=env, **console_handoff_kwargs())
             if waiting and proc.returncode in (REMOVE_RUNTIME_EXIT, REMOVE_HOME_EXIT):
                 sys.exit(remove_uninstalled_runtime(home, target, purge=proc.returncode == REMOVE_HOME_EXIT))
+            if waiting and proc.returncode == RENAME_HOME_EXIT:
+                sys.exit(rename_handed_over_home(command, env, started=started))
         except KeyboardInterrupt:
             sys.exit(130)
         sys.exit(proc.returncode)
     else:
         with runtime_child(argv):
-            os.execve(str(target_python), argv, env)
+            os.execve(argv[0], argv, env)

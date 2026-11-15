@@ -1,11 +1,14 @@
 """`daecore relocate`: the plan a person approves, the copy's progress, and the four-part result.
 
 The result says what happened to the storage, the service, the assistant apps' connections and
-the old copy, the same in the terminal and in ``--json``.
+the old copy, the same in the terminal and in ``--json``. When the launcher waiting outside the
+home renames it, this command runs twice: the first run prepares the move and hands it over, and
+the run the launcher starts afterwards reports the result on the same screen.
 """
 from __future__ import annotations
 
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from daecore import exit_codes, term
@@ -15,12 +18,19 @@ from daecore.daemon.relocation import coordinator
 from daecore.daemon.relocation.coordinator import (
     SERVICE_FAILED,
     SERVICE_ON_DEMAND,
+    SERVICE_RUNNING,
+    HandedToLauncher,
     MoveCommittedError,
     RelocatePlan,
     RelocateResult,
 )
-from daecore.daemon.relocation.state import normalize_relocation_path
+from daecore.daemon.relocation.state import (
+    RelocationStateError,
+    normalize_relocation_path,
+    relocation_paths_equal,
+)
 from daecore.paths import home as daecore_home
+from daecore.relay_support.environment import RENAME_HOME_EXIT
 
 _SERVICE_TEXT = {
     SERVICE_ON_DEMAND: ('ok', 'starts when an assistant app needs it'),
@@ -121,8 +131,9 @@ def cmd_relocate_home(args) -> int:
     dry_run = bool(args.dry_run)
     as_json = bool(getattr(args, 'json', False))
     assume_yes = bool(getattr(args, 'yes', False))
+    outcome = _launcher_outcome()
 
-    if as_json and not dry_run and not assume_yes:
+    if as_json and not dry_run and not assume_yes and outcome is None:
         # JSON is non-interactive by construction, so it can never carry an
         # approval; refusing is the only honest answer.
         data.emit_json(RelocateResult(
@@ -132,9 +143,13 @@ def cmd_relocate_home(args) -> int:
         return exit_codes.USAGE
 
     if as_json:
+        if outcome is not None:
+            return _json_after_launcher(outcome, source, target)
         return _run_json(source, target, dry_run=dry_run)
 
     with term.lifecycle(f'Moving Daecore to {target}', stream=sys.stdout) as flow:
+        if outcome is not None:
+            return _after_launcher(outcome, source, target, flow)
         plan = coordinator.plan_relocate_home(source, target)
         if not plan.can_attempt(dry_run=dry_run):
             return _refused(plan, flow)
@@ -147,34 +162,117 @@ def cmd_relocate_home(args) -> int:
             term.step('fail', 'Move not approved', detail=decision.detail, stream=sys.stderr)
             flow.finish('failed', detail='nothing was moved')
             return exit_codes.FAILED
+        return _apply(plan, flow)
 
-        try:
-            with term.task("Moving Daecore's home", stream=sys.stdout) as task:
 
-                def copied(done: int, total: int) -> None:
-                    task.set_note('checking the copy' if done >= total else
-                                  f'copying {term.format_bytes(done)} of {term.format_bytes(total)}')
+def _apply(plan: RelocatePlan, flow, *, rename_refused: str | None = None) -> int:
+    """Run an approved plan and report it; a rename the launcher does hands this screen over to it."""
+    source, target = plan.source, plan.target
+    try:
+        with term.task("Moving Daecore's home", stream=sys.stdout) as task:
 
+            def copied(done: int, total: int) -> None:
+                task.set_note('checking the copy' if done >= total else
+                              f'copying {term.format_bytes(done)} of {term.format_bytes(total)}')
+
+            try:
                 result = coordinator.relocate_home(plan, copied_bytes=copied)
-                task.stop('ok' if result.storage_moved else 'fail',
-                          detail=None if result.storage_moved else result.detail)
-        except MoveCommittedError as exc:
-            result = RelocateResult(source, target, moved=True, dry_run=False, detail=str(exc), activated=True,
-                                    service=SERVICE_FAILED, plan=plan)
-        except Exception as exc:  # noqa: BLE001 -- CLI boundary
-            if lock_fault(exc) is not None:
-                raise  # A lock fault is the operator's to repair; the command boundary reports it.
-            return _failed(exc, flow)
+            except HandedToLauncher:
+                task.stop('ok')
+                flow.hand_over()
+                return RENAME_HOME_EXIT
+            if rename_refused is not None:
+                result = replace(result, rename_refused=rename_refused)
+            task.stop('ok' if result.storage_moved else 'fail',
+                      detail=None if result.storage_moved else result.detail)
+    except MoveCommittedError as exc:
+        result = RelocateResult(source, target, moved=True, dry_run=False, detail=str(exc), activated=True,
+                                service=SERVICE_FAILED, plan=plan, rename_refused=rename_refused)
+    except Exception as exc:  # noqa: BLE001 -- CLI boundary
+        if lock_fault(exc) is not None:
+            raise  # A lock fault is the operator's to repair; the command boundary reports it.
+        return _failed(exc, flow)
 
-        if not result.storage_moved:
-            term.step('fail', 'Storage', detail=f'not moved: {result.detail}', persistent=True, stream=sys.stderr)
-            if result.recovery_required:
-                term.fix_hint('daecore status', stream=sys.stderr)
-            flow.finish('failed', detail='Daecore still runs from its old folder')
-            return exit_codes.FAILED
+    if not result.storage_moved:
+        term.step('fail', 'Storage', detail=f'not moved: {result.detail}', persistent=True, stream=sys.stderr)
+        if result.recovery_required:
+            term.fix_hint('daecore status', stream=sys.stderr)
+        flow.finish('failed', detail='Daecore still runs from its old folder')
+        return exit_codes.FAILED
+    connections, connections_error = _connections()
+    return _finish(result, connections=connections, connections_error=connections_error, old=_old_copy(),
+                   flow=flow)
+
+
+def _launcher_outcome() -> dict | None:
+    """What the launcher that renamed, or tried to rename, the home reports to the run it started after."""
+    import json
+
+    from daecore.relay_support.environment import RENAME_OUTCOME, handoff_value
+    from daecore.relay_support.protocol import is_lower_hex
+
+    raw = handoff_value(RENAME_OUTCOME, consume=True)
+    if raw is None:
+        return None
+    try:
+        outcome = json.loads(raw)
+    except ValueError:
+        outcome = None
+    if (not isinstance(outcome, dict) or set(outcome) != {'journal', 'renamed', 'reason'}
+            or not is_lower_hex(outcome['journal'], 32) or type(outcome['renamed']) is not bool
+            or not (outcome['reason'] is None or isinstance(outcome['reason'], str))):
+        raise RelocationStateError('the launcher reported a home rename this command cannot read')
+    return outcome
+
+
+def _launcher_result(outcome: dict, source: Path, target: Path) -> RelocateResult | RelocatePlan:
+    """The move the launcher renamed, as this run finds it; or, after a refused rename, the copy to run.
+
+    Starting this command let recovery finish a recorded rename, or undo one the launcher refused.
+    """
+    from daecore import home_pointer
+    from daecore.daemon.maintenance_client import daemon_service_was_running
+    from daecore.daemon.relocation.copy import read_relocation_record
+
+    record = read_relocation_record(outcome['journal'])
+    if record is None or record['method'] != 'rename':
+        raise RelocationStateError('the move the launcher reported has no record')
+    moved_from, moved_to = Path(record['source']), Path(record['target'])
+    if not outcome['renamed']:
+        if record['phase'] != 'rolled-back':
+            raise RelocationStateError('the refused rename is not undone yet; run `daecore status`')
+        return coordinator.plan_relocate_home(source, target, method='copy')
+    if home_pointer.moved_by(outcome['journal']) is None or not relocation_paths_equal(moved_to, target):
+        raise RelocationStateError('the location record does not name the folder the launcher renamed')
+    finished = record['phase'] == 'activated'
+    running = daemon_service_was_running()
+    service = (SERVICE_RUNNING if running else
+               SERVICE_FAILED if record['service_was_running'] or not finished else SERVICE_ON_DEMAND)
+    plan = RelocatePlan(moved_from, moved_to, True, 'renamed by the launcher', '', method='rename',
+                        by_launcher=True, payload_bytes=record['payload_bytes'])
+    detail = (f'renamed {moved_from} to {moved_to}' if finished else
+              f'renamed {moved_from} to {moved_to}; finishing the move failed, and Daecore finishes it when it '
+              'next starts')
+    return RelocateResult(moved_from, moved_to, moved=True, dry_run=False, detail=detail, activated=True,
+                          service=service, plan=plan)
+
+
+def _after_launcher(outcome: dict, source: Path, target: Path, flow) -> int:
+    """Close the screen the first run opened: the renamed move's result, or the copy a refused rename falls back to."""
+    try:
+        found = _launcher_result(outcome, source, target)
+    except (OSError, RuntimeError, ValueError) as exc:
+        return _failed(exc, flow)
+    if isinstance(found, RelocateResult):
         connections, connections_error = _connections()
-        return _finish(result, connections=connections, connections_error=connections_error, old=_old_copy(),
-                       flow=flow)
+        return _finish(found, connections=connections, connections_error=connections_error, old=None, flow=flow)
+    if not found.allowed:
+        term.step('fail', 'Move refused', detail=(f'the folder could not be renamed ({outcome["reason"]}), and '
+                                                  f'copying it is not possible: {found.reason}'), stream=sys.stderr)
+        term.fix_hint(found.action_hint, stream=sys.stderr)
+        flow.finish('failed', detail='nothing was moved')
+        return exit_codes.FAILED
+    return _apply(found, flow, rename_refused=outcome['reason'])
 
 
 def _preview(plan: RelocatePlan, flow) -> int:
@@ -201,29 +299,57 @@ def _finish(result: RelocateResult, *, connections, connections_error, old, flow
     return exit_codes.OK
 
 
-def _run_json(source: Path, target: Path, *, dry_run: bool) -> int:
-    plan = coordinator.plan_relocate_home(source, target)
+def _run_json(source: Path, target: Path, *, dry_run: bool, plan: RelocatePlan | None = None,
+              rename_refused: str | None = None) -> int:
+    plan = plan or coordinator.plan_relocate_home(source, target)
     if not plan.can_attempt(dry_run=dry_run) or dry_run:
         data.emit_json(RelocateResult(source, target, moved=False, dry_run=dry_run, detail=plan.reason,
-                                      plan=plan).to_dict())
+                                      plan=plan, rename_refused=rename_refused).to_dict())
         return exit_codes.OK if dry_run and plan.allowed else exit_codes.FAILED
     try:
         result = coordinator.relocate_home(plan)
+        if rename_refused is not None:
+            result = replace(result, rename_refused=rename_refused)
+    except HandedToLauncher:
+        return RENAME_HOME_EXIT  # The run the launcher starts after renaming writes the one JSON document.
     except MoveCommittedError as exc:
         result = RelocateResult(source, target, moved=True, dry_run=False, detail=str(exc), activated=True,
-                                service=SERVICE_FAILED, plan=plan)
+                                service=SERVICE_FAILED, plan=plan, rename_refused=rename_refused)
     except Exception as exc:  # noqa: BLE001 -- machine boundary
         if lock_fault(exc) is not None:
             raise  # A lock fault is the operator's to repair; the command boundary reports it.
         result = RelocateResult(source, target, moved=False, dry_run=False, detail=str(exc),
-                                recovery_required=coordinator.maintenance_recovery_pending(), plan=plan)
+                                recovery_required=coordinator.maintenance_recovery_pending(), plan=plan,
+                                rename_refused=rename_refused)
+    return _emit(result)
+
+
+def _emit(result: RelocateResult) -> int:
+    """One JSON document: a recorded move adds the connections and the old copy."""
     if result.storage_moved:
+        renamed = result.plan is not None and result.plan.method == 'rename'
         connections, connections_error = _connections()
         data.emit_json(result.to_dict(connections=connections, connections_error=connections_error,
-                                      old_copy=_old_copy()))
+                                      old_copy=None if renamed else _old_copy()))
     else:
         data.emit_json(result.to_dict())
     return exit_codes.OK if result.successful else exit_codes.FAILED
+
+
+def _json_after_launcher(outcome: dict, source: Path, target: Path) -> int:
+    try:
+        found = _launcher_result(outcome, source, target)
+    except (OSError, RuntimeError, ValueError) as exc:
+        return _emit(RelocateResult(source, target, moved=False, dry_run=False, detail=str(exc),
+                                    recovery_required=coordinator.maintenance_recovery_pending()))
+    if isinstance(found, RelocateResult):
+        return _emit(found)
+    if not found.allowed:
+        return _emit(RelocateResult(source, target, moved=False, dry_run=False, plan=found,
+                                    rename_refused=outcome['reason'],
+                                    detail=(f'the folder could not be renamed ({outcome["reason"]}), and copying '
+                                            f'it is not possible: {found.reason}')))
+    return _run_json(source, target, dry_run=False, plan=found, rename_refused=outcome['reason'])
 
 
 def _failed(exc: BaseException, flow) -> int:

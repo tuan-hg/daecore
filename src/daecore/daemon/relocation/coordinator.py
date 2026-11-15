@@ -62,8 +62,10 @@ class RelocatePlan:
     capacity: CapacityAssessment | None = field(default=None, compare=False)
     # The bytes of the files the move carries, from the same walk as the capacity.
     payload_bytes: int | None = field(default=None, compare=False)
-    # 'rename' on one filesystem when this process may rename the home, else 'copy'.
+    # 'rename' on one filesystem when a program may rename the home, else 'copy'.
     method: str = 'copy'
+    # The launcher waiting outside the home renames it, since this program runs from inside it.
+    by_launcher: bool = False
 
     def can_attempt(self, *, dry_run: bool = False) -> bool:
         """Only a known space shortfall may be retried through approved cleanup."""
@@ -80,6 +82,7 @@ class RelocatePlan:
             "capacity": self.capacity.to_dict() if self.capacity is not None else None,
             "payload_bytes": self.payload_bytes,
             "method": self.method,
+            "by_launcher": self.by_launcher,
         }
 
 
@@ -98,21 +101,38 @@ class RenameRefused(RelocationStateError):
     """The home could not be renamed, typically because a file in it is open; nothing changed."""
 
 
-def rename_possible(source: Path, target: Path) -> bool:
-    """Whether the home can move by a rename: the target is on the source's filesystem, and this
-    program does not run from inside the home.
+class HandedToLauncher(RelocationStateError):
+    """The move is prepared and its note left; the launcher waiting outside the home renames it."""
 
-    After a rename, this program would look for every module it has not imported yet at its old
-    path, so one running from the home could not finish the move; the home is copied instead.
+    def __init__(self, journal_id: str):
+        super().__init__(f'the launcher renames the home for move {journal_id}')
+        self.journal_id = journal_id
+
+
+RENAME_HERE = 'here'
+RENAME_BY_LAUNCHER = 'launcher'
+
+
+def rename_route(source: Path, target: Path) -> str | None:
+    """Who can rename the home onto ``target``: this program, the launcher waiting outside the home,
+    or nobody, in which case the home is copied.
+
+    A rename needs the target on the home's filesystem. A program running from inside the home
+    would afterwards look for every module it has not imported yet at its old path, so it leaves
+    the rename to a launcher that waits outside and says it can do it.
     """
-    if Path(sys.prefix).resolve().is_relative_to(source.resolve()):
-        return False
+    from daecore.relay_support.environment import LAUNCHER_RENAMES, handoff_value
+
     existing = target
     while not file_probe.path_exists(existing):
         if existing == existing.parent:
-            return False
+            return None
         existing = existing.parent
-    return source.stat().st_dev == existing.stat().st_dev
+    if source.stat().st_dev != existing.stat().st_dev:
+        return None
+    if not Path(sys.prefix).resolve().is_relative_to(source.resolve()):
+        return RENAME_HERE
+    return RENAME_BY_LAUNCHER if handoff_value(LAUNCHER_RENAMES) == '1' else None
 
 
 @dataclass(frozen=True)
@@ -314,8 +334,10 @@ def plan_relocate_home(source: Path, target: Path, *, method: str | None = None)
         validate_external_control_dir(lifecycle_state_dir(), (source, target))
         from daecore.daemon.relocation.capacity import assess_relocation_capacity
 
-        if method is None:
-            method = 'rename' if rename_possible(source, target) else 'copy'
+        # A rename asked for again by an approved plan is checked again too; one no longer
+        # possible plans a copy, which differs from the approved plan and so is refused.
+        route = None if method == 'copy' else rename_route(source, target)
+        method = 'copy' if route is None else 'rename'
         capacity, payload_bytes = assess_relocation_capacity(source, target, renaming=method == 'rename')
     except (OSError, RuntimeError, ValueError) as exc:
         return RelocatePlan(source, target, False, f'relocation prerequisites are unavailable: {exc}',
@@ -361,7 +383,7 @@ def plan_relocate_home(source: Path, target: Path, *, method: str | None = None)
         hint = ('Eligible cleanup is attempted only after approval; protected recovery files are kept.'
                 if shortfall is not None else 'Resolve the missing capacity information before relocating.')
         return RelocatePlan(source, target, False, reason, hint, residual=residual, capacity=capacity,
-                            payload_bytes=payload_bytes, method=method)
+                            payload_bytes=payload_bytes, method=method, by_launcher=route == RENAME_BY_LAUNCHER)
     if residual is not None:
         return RelocatePlan(
             source=source,
@@ -387,6 +409,7 @@ def plan_relocate_home(source: Path, target: Path, *, method: str | None = None)
         capacity=capacity,
         payload_bytes=payload_bytes,
         method=method,
+        by_launcher=route == RENAME_BY_LAUNCHER,
     )
 
 
@@ -405,6 +428,7 @@ def move_home_payload(
     before_move: Callable[[], None] | None = None,
     journal_id: str | None = None,
     copied_bytes: Callable[[int, int], None] | None = None,
+    service_was_running: bool = False,
 ) -> RelocateResult:
     """Move ``source`` (a populated Daecore home) to ``target``.
 
@@ -471,7 +495,7 @@ def move_home_payload(
     move_journal_id = journal_id or uuid.uuid4().hex
     runtimes = relocation_runtimes(source)
     with control_directory(source.parent, trusted=True), control_directory(target.parent, create=True, trusted=True):
-        reserve_source_backup(source, target, journal_id=move_journal_id)
+        reserve_source_backup(source, target, journal_id=move_journal_id, service_was_running=service_was_running)
         if before_move is not None:
             before_move()
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -578,11 +602,46 @@ def _sole_use(runtimes, home: Path):
         yield
 
 
+def _hand_to_launcher(source: Path, target: Path, *, journal_id: str, runtimes) -> None:
+    """Leave the rename to the launcher waiting outside the home, then stop.
+
+    The location record naming the target is staged beside the current one, and the note names
+    both folders, the source's identity, the runtimes to hold and the staged record's digest. The
+    launcher renames and puts that record in place, which commits the move.
+    """
+    import hashlib
+
+    from daecore._atomic_file import publish_bytes
+    from daecore.relay_support.home_location import encode_home_pointer
+    from daecore.relay_support.home_rename import (
+        encode_rename_note,
+        rename_note_path,
+        staged_pointer_path,
+    )
+
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if file_probe.path_exists(target):
+            target.rmdir()  # Planning permits only an empty existing target.
+    except OSError as exc:
+        raise RenameRefused(exception_text.reason(exc)) from exc
+    record = encode_home_pointer(target, journal=journal_id)
+    info = source.lstat()
+    note = encode_rename_note(journal=journal_id, source=source, target=target,
+                              source_identity=[info.st_dev, info.st_ino], runtimes=list(runtimes),
+                              pointer_sha256=hashlib.sha256(record).hexdigest())
+    with control_directory(rename_note_path().parent, create=True, trusted=True):
+        publish_bytes(staged_pointer_path(journal_id), record)
+        publish_bytes(rename_note_path(), note)
+    raise HandedToLauncher(journal_id)
+
+
 def rename_home_payload(
     plan: RelocatePlan,
     *,
     before_move: Callable[[], None],
     journal_id: str,
+    service_was_running: bool = False,
 ) -> RelocateResult:
     """Rename the home to the target on its own filesystem, and record the new location at once.
 
@@ -590,7 +649,8 @@ def rename_home_payload(
     inside the home is recorded beforehand and rewritten afterwards. Recording the location
     right after the rename commits the move, which then only finishes forward. A rename the
     system refuses, typically because a file in the home is open, changes nothing and raises
-    :class:`RenameRefused`.
+    :class:`RenameRefused`. A plan the launcher renames stops once the move is prepared and
+    raises :class:`HandedToLauncher`.
     """
     from daecore.daemon.runtime import relocation_runtimes, runtime_relocation_changes
     from daecore.inference.model.cache import plan_runtime_lease_moves
@@ -612,9 +672,12 @@ def rename_home_payload(
     changes = runtime_relocation_changes(source, target)
     lease_moves = plan_runtime_lease_moves(source, target, runtimes)
     with control_directory(source.parent, trusted=True), control_directory(target.parent, create=True, trusted=True):
-        reserve_source_backup(source, target, journal_id=journal_id, method='rename')
+        reserve_source_backup(source, target, journal_id=journal_id, method='rename',
+                              service_was_running=service_was_running)
         record_rename_rewrites(source, journal_id=journal_id, changes=changes, lease_moves=lease_moves)
         before_move()
+        if plan.by_launcher:
+            _hand_to_launcher(source, target, journal_id=journal_id, runtimes=runtimes)
         try:
             with _sole_use(runtimes, source):
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -756,10 +819,12 @@ def _relocate(plan: RelocatePlan, copied_bytes) -> RelocateResult:
                 cutover_started = True
 
             try:
-                result = (rename_home_payload(plan, before_move=before_move, journal_id=journal_id)
+                result = (rename_home_payload(plan, before_move=before_move, journal_id=journal_id,
+                                              service_was_running=fence.daemon_was_running)
                           if plan.method == 'rename' else
                           move_home_payload(plan, before_move=before_move, journal_id=journal_id,
-                                            copied_bytes=copied_bytes))
+                                            copied_bytes=copied_bytes,
+                                            service_was_running=fence.daemon_was_running))
             except BaseException as exc:
                 if not cutover_started and fence.manifest.phase is MaintenancePhase.FENCED:
                     fence.verify_frozen_and_reopen(

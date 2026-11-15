@@ -421,6 +421,8 @@ def generate_entry(root: Path = ROOT) -> bytes:
     text = _entry_section(text, 'RUNTIME USE',
                           _entry_definitions(root, 'src/daecore/runtime_use.py'))
     text = _entry_section(text, 'HOME LOCATION', _entry_definitions(root, HOME_LOCATION))
+    text = _entry_section(text, 'HOME RENAME',
+                          _entry_definitions(root, 'src/daecore/relay_support/home_rename.py'))
     return text.encode('utf-8')
 
 

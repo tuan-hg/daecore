@@ -293,8 +293,29 @@ class _HomeRelocationRecoveryAdapter:
             ):
                 raise OperationRecoveryError('the retained relocation target is not inert')
             record_rollback_target(source, journal_id=plan.request.journal_id, target=state)
+            discard_rename_note(plan.request.journal_id)
         except (OSError, RuntimeError, ValueError) as exc:
             raise OperationRecoveryError(f'home relocation rollback could not be finalized: {exc}') from exc
+
+
+def discard_rename_note(journal_id: str) -> None:
+    """Remove what this move left for the launcher, once the move is finished or undone.
+
+    The note goes only while it names this move; one that cannot be read is kept for review.
+    """
+    from daecore.relay_support.home_rename import (
+        read_rename_note,
+        rename_note_path,
+        staged_pointer_path,
+    )
+
+    staged_pointer_path(journal_id).unlink(missing_ok=True)
+    try:
+        note = read_rename_note()
+    except ValueError:
+        return
+    if note is not None and note['journal'] == journal_id:
+        rename_note_path().unlink(missing_ok=True)
 
 
 def finish_committed_move(source: Path, *, journal_id: str) -> None:
@@ -315,6 +336,7 @@ def finish_committed_move(source: Path, *, journal_id: str) -> None:
     if record is not None and record['method'] == 'rename':
         apply_rename_rewrites(journal_id)
         record_renamed_phase(journal_id, 'activated')
+        discard_rename_note(journal_id)
         return
     mark_source_moved(source, journal_id=journal_id)
     record_relocation_phase(source, journal_id=journal_id, phase='activated')

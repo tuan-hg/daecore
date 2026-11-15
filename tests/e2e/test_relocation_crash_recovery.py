@@ -41,7 +41,7 @@ _DRIVER = textwrap.dedent('''
     identity.tcp_alive = lambda *_a, **_k: False
     if not action.startswith('rename-'):
         # These drills are about the copy; on one drive a move renames the folder instead.
-        coordinator.rename_possible = lambda *_a, **_k: False
+        coordinator.rename_route = lambda *_a, **_k: None
 
     if action == 'occupied-before-start':
         from daecore.daemon import fence as fence_module

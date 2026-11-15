@@ -7,7 +7,7 @@ HANDOFF_ENV_VARS = frozenset({
     'DAECORE_SERVE_HANDOFF', 'DAECORE_SPAWN_OUTCOME',
     'DAECORE_INSTALL_TRANSACTION_ID', 'DAECORE_UPDATE_CONVERGENCE',
     'DAECORE_SEED_VENV', 'DAECORE_WMI_SPAWN_COMMAND', 'DAECORE_LAUNCHER_WAITING',
-    'DAECORE_SCREEN',
+    'DAECORE_SCREEN', 'DAECORE_LAUNCHER_RENAMES', 'DAECORE_RENAME_OUTCOME',
 })
 #: Set by a release's install code for the runtime it starts: the install screen's title is
 #: showing, and since when. The runtime's own screen continues under it.
@@ -19,6 +19,13 @@ SCREEN_HANDOFF = 'DAECORE_SCREEN'
 # accident. They stop at the launcher.
 REMOVE_RUNTIME_EXIT = 0x44414543
 REMOVE_HOME_EXIT = 0x44414544
+# A runtime's exit status asking the launcher waiting outside the home to rename it, as the
+# note the move left says. Only a launcher that set ``DAECORE_LAUNCHER_RENAMES`` is asked.
+RENAME_HOME_EXIT = 0x44414545
+#: Set by a launcher that waits outside the home and can rename it for a move.
+LAUNCHER_RENAMES = 'DAECORE_LAUNCHER_RENAMES'
+#: Set by that launcher on the runtime it starts again: what became of the rename it was asked for.
+RENAME_OUTCOME = 'DAECORE_RENAME_OUTCOME'
 
 _CAPTURED_HANDOFFS = None
 

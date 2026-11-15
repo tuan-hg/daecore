@@ -256,11 +256,11 @@ def test_a_running_service_is_restarted_at_the_renamed_folder(tmp_path, monkeypa
 def test_a_folder_on_another_filesystem_or_holding_this_program_is_copied(tmp_path, monkeypatch):
     source = _home(tmp_path, monkeypatch)
     target = tmp_path / 'elsewhere' / 'daecore'
-    assert coordinator.rename_possible(source, target)
+    assert coordinator.rename_route(source, target) == coordinator.RENAME_HERE
     # A program running from the home would look for its own modules at the old name after a rename.
     with monkeypatch.context() as running_inside:
         running_inside.setattr(sys, 'prefix', str(source / 'runtime' / 'daecore-test'))
-        assert not coordinator.rename_possible(source, target)
+        assert coordinator.rename_route(source, target) is None
     real_stat = Path.stat
 
     def other_device(path, *args, **kwargs):
@@ -271,7 +271,7 @@ def test_a_folder_on_another_filesystem_or_holding_this_program_is_copied(tmp_pa
 
     with monkeypatch.context() as two_filesystems:
         two_filesystems.setattr(Path, 'stat', other_device)
-        assert not coordinator.rename_possible(source, target)
+        assert coordinator.rename_route(source, target) is None
 
 
 def test_work_bookkeeping_outside_the_home_survives_a_rename(tmp_path, monkeypatch):
@@ -301,7 +301,7 @@ def test_a_home_copied_and_then_renamed_remembers_only_the_rename(tmp_path, monk
     first = _home(tmp_path, monkeypatch)
     copied, renamed = tmp_path / 'copied', tmp_path / 'renamed'
     with monkeypatch.context() as copying:
-        copying.setattr(coordinator, 'rename_possible', lambda *_a: False)
+        copying.setattr(coordinator, 'rename_route', lambda *_a: None)
         assert coordinator.relocate_home(coordinator.plan_relocate_home(first, copied)).successful
     copy_journal = _last_record()['journal_id']
     assert (copied / 'relocation.json').is_file()

@@ -513,6 +513,21 @@ class LifecycleFlow:
         finally:
             self._release()
 
+    def hand_over(self) -> None:
+        """End this process's part of the flow without a verdict.
+
+        Another process continues the same screen through ``continue_screen`` and closes it, so
+        rows already persisted stay, the live row goes, and nothing else is written here.
+        """
+        if self._finished:
+            return
+        self._finished = True
+        try:
+            self._discard_active()
+            _flush_terminal(self._s)
+        finally:
+            self._release()
+
     def __exit__(self, exc_type, exc, tb) -> bool:
         try:
             if not self._finished:

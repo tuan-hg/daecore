@@ -159,7 +159,7 @@ def moves_copy(monkeypatch):
     """
     from daecore.daemon.relocation import coordinator
 
-    monkeypatch.setattr(coordinator, 'rename_possible', lambda *_args: False)
+    monkeypatch.setattr(coordinator, 'rename_route', lambda *_args: None)
 
 
 @pytest.fixture

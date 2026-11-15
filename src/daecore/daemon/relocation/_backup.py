@@ -22,7 +22,7 @@ METHODS = frozenset({'copy', 'rename'})
 
 
 _BACKUP_KEYS = {
-    'schema_version', 'source', 'target', 'journal_id', 'method', 'source_identity',
+    'schema_version', 'source', 'target', 'journal_id', 'method', 'service_was_running', 'source_identity',
     'removable', 'payload_bytes', 'changes', 'external_leases', 'created_at', 'backup_hash',
     'target_identity', 'phase',
     'retained_target',
@@ -76,6 +76,7 @@ def _validate_seal(record):
     # copy does not yet say what the old folder holds.
     if (not is_lower_hex(record['journal_id'], 32)
             or record['method'] not in METHODS
+            or type(record['service_was_running']) is not bool
             or (record['method'] == 'copy' and record['removable'] is None and record['phase'] in {'copied', 'activated'})
             # A rename leaves no old folder, so there is never anything for removal to delete.
             or (record['method'] == 'rename' and record['removable'] is not None)

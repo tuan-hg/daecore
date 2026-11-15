@@ -68,6 +68,13 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
+        # The launcher embeds the reader; a note it cannot read exactly leaves the move to recovery.
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/daemon/test_relocation_launcher_rename.py', rows={
+            'src/daecore/relay_support/home_rename.py:RENAME_NOTE_VERSION': 'relocate.launcher-rename-note',
+        },
+    ),
+    **_group(
         kind='persisted-schema', compatibility='current-with-v2-bootstrap', disposition='current',
         test_owner='tests/observability/test_usage.py', rows={
             'src/daecore/observability/usage.py:_SCHEMA_VERSION': 'observability.tool-usage',
