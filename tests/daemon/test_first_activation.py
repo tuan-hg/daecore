@@ -62,6 +62,24 @@ def test_a_purge_gives_up_the_managed_python_unless_the_launcher_still_will(monk
     assert calls == ([Path(sys.base_prefix)] if removed else [])
 
 
+def test_a_purge_forgets_where_the_purged_home_was_and_keeps_resolving_it_itself(monkeypatch, tmp_path):
+    """A later setup starts at the default folder; this process must not start writing there."""
+    import _daecore_entry as entry
+    from daecore import home_pointer, paths
+    from daecore.relay_support import home_location
+
+    purged = tmp_path / 'chosen'
+    home_pointer.record_home(purged)
+    monkeypatch.delenv('DAECORE_HOME', raising=False)
+    monkeypatch.setattr(entry, 'remove_managed_python', lambda _ran_on: None)
+    monkeypatch.setattr(uninstall_execution, 'remove_lock_files_after_purge', lambda **_kwargs: None)
+
+    uninstall_execution.finish_purge(runtime_left=True)
+
+    assert home_location.read_home_pointer() is None
+    assert paths.home() == purged
+
+
 def test_a_purge_warns_about_a_private_python_it_could_not_finish_removing(monkeypatch):
     import _daecore_entry as entry
 

@@ -53,6 +53,18 @@ def restore_record(before: bytes | None, *, undoing: Path) -> bool:
     return True
 
 
+def forget_home(home: Path) -> bool:
+    """Remove the record when it names ``home``, as after that home is purged; returns whether it did.
+
+    A record naming another folder belongs to another installation and stays.
+    """
+    current = home_location.read_home_pointer()
+    if current is None or not _same_folder(current, Path(home)):
+        return False
+    _publish(None)
+    return True
+
+
 def _publish(record: bytes | None) -> None:
     from daecore._atomic_file import publish_bytes
     from daecore.operation_files import sync_parent

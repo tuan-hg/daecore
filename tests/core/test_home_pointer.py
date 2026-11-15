@@ -112,6 +112,17 @@ def test_a_folder_where_the_record_belongs_is_never_removed(tmp_path, monkeypatc
     assert (pointer / 'someone-elses-file').read_bytes() == b'keep'
 
 
+def test_a_purged_home_is_forgotten_and_another_installations_record_is_kept(tmp_path):
+    home_pointer.record_home(tmp_path / 'home')
+
+    assert home_pointer.forget_home(tmp_path / 'scratch') is False
+    assert home_location.read_home_pointer() == tmp_path / 'home'
+
+    assert home_pointer.forget_home(tmp_path / 'home') is True
+    assert home_location.read_home_pointer() is None
+    assert home_pointer.forget_home(tmp_path / 'home') is False
+
+
 def test_an_undone_move_gets_its_exact_record_back(tmp_path):
     home_pointer.record_home(tmp_path / 'before', journal='1' * 32)
     before = home_pointer.read_record()

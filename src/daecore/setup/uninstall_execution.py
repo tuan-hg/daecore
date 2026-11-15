@@ -206,11 +206,12 @@ def run_approved_uninstall(
 
 
 def finish_purge(*, runtime_left: bool, on_notice=None) -> None:
-    """Remove what outlives the home: lock files, then the managed Python this process runs on.
+    """Remove what outlives the home: lock files, its location record, then the managed Python this process runs on.
 
-    A launcher waiting outside the runtime does the second part instead.
+    A launcher waiting outside the runtime does the last part instead.
     """
     remove_lock_files_after_purge(on_notice=on_notice)
+    _forget_location(on_notice)
     if not runtime_left:
         from _daecore_entry import remove_managed_python
 
@@ -218,6 +219,29 @@ def finish_purge(*, runtime_left: bool, on_notice=None) -> None:
         if left and on_notice is not None:
             on_notice(types.UninstallNotice(
                 'warn', 'Private Python remains', f'{left}; delete it once nothing is using it', False, True,
+            ))
+
+
+def _forget_location(on_notice) -> None:
+    """Remove the record of where the purged home was, so a later setup starts at the default folder.
+
+    This process goes on resolving the purged home through its own environment, so nothing it
+    still writes lands in the default folder instead.
+    """
+    import os
+
+    from daecore import home_pointer
+    from daecore.paths import home
+
+    try:
+        purged = home()
+        os.environ[home_pointer.HOME_ENV_VAR] = str(purged)
+        home_pointer.forget_home(purged)
+    except (OSError, RuntimeError) as exc:
+        if on_notice is not None:
+            on_notice(types.UninstallNotice(
+                'warn', 'Location record remains', f'{reason(exc)}; delete it before setting Daecore up again',
+                False, True,
             ))
 
 
