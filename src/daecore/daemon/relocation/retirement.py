@@ -29,6 +29,8 @@ from daecore.relay_support.startup_files import SET_ASIDE_MARKER_NAME
 
 
 def _candidate(record):
+    if record['method'] == 'rename':
+        return None  # A rename leaves no old folder: the folder itself moved.
     if record['phase'] == 'activated':
         return Path(record['source']), record['source_identity'], None
     retained = record['retained_target']
@@ -504,6 +506,9 @@ def _observation_copies(record):
     from daecore.daemon.relocation.state import relocation_staging_path
     from daecore.paths import home
 
+    if record['method'] == 'rename':
+        # The folder at either name is the home itself, never a copy to observe or remove.
+        return []
     if record['phase'] == 'rolled-back':
         retained = record['retained_target']
         if retained is None or retained['path'] is None:

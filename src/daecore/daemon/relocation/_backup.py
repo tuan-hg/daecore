@@ -1,6 +1,8 @@
 """The sealed record of one home move and its ordered validation rules."""
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 from pathlib import Path
 
@@ -13,11 +15,14 @@ from daecore.relay_support.protocol import canonical_json_bytes, is_lower_hex
 from daecore.time_utils import parse_time
 from daecore.tree_copy import CopiedPathChange
 
-BACKUP_SCHEMA = 8
+BACKUP_SCHEMA = 9
+
+# How the home moves: copied and read back, or renamed in place on its own filesystem.
+METHODS = frozenset({'copy', 'rename'})
 
 
 _BACKUP_KEYS = {
-    'schema_version', 'source', 'target', 'journal_id', 'source_identity',
+    'schema_version', 'source', 'target', 'journal_id', 'method', 'source_identity',
     'removable', 'payload_bytes', 'changes', 'external_leases', 'created_at', 'backup_hash',
     'target_identity', 'phase',
     'retained_target',
@@ -70,7 +75,10 @@ def _validate_seal(record):
     # The source is described by the one pass that copies it, so a record opened before the
     # copy does not yet say what the old folder holds.
     if (not is_lower_hex(record['journal_id'], 32)
-            or (record['removable'] is None and record['phase'] in {'copied', 'activated'})
+            or record['method'] not in METHODS
+            or (record['method'] == 'copy' and record['removable'] is None and record['phase'] in {'copied', 'activated'})
+            # A rename leaves no old folder, so there is never anything for removal to delete.
+            or (record['method'] == 'rename' and record['removable'] is not None)
             or not is_lower_hex(record['runtime_fingerprint'], 32)
             or parse_time(record['created_at']) is None
             or seal_record(record) != record):
@@ -163,7 +171,8 @@ def _validate_changes(record):
     paths = set()
     reserved = RELOCATION_CONTROL_PATHS | mutable_paths(model)
     for entry in record['changes']:
-        if not isinstance(entry, dict) or set(entry) != {'relative_path', 'kind', 'size', 'content_sha256', 'symlink_target'}:
+        if not isinstance(entry, dict) or set(entry) != {'relative_path', 'kind', 'size', 'content_sha256', 'contents',
+                                                         'symlink_target'}:
             raise ValueError('invalid copied metadata postimage')
         path = CopiedPathChange(entry['relative_path']).relative_path
         parts = Path(path).parts
@@ -174,15 +183,29 @@ def _validate_changes(record):
             raise ValueError('invalid copied metadata postimage')
 
 
+def change_contents(entry) -> bytes | None:
+    """A recorded replacement's bytes: a renamed home's inputs are gone, so the record keeps them."""
+    if entry['contents'] is None:
+        return None
+    try:
+        return base64.b64decode(entry['contents'], validate=True)
+    except (binascii.Error, TypeError, ValueError):
+        raise ValueError('invalid copied metadata postimage') from None
+
+
 def _valid_change_content(entry):
     if entry['kind'] == 'file':
+        contents = change_contents(entry) if isinstance(entry['contents'], str) else None
         valid = (type(entry['size']) is int and entry['size'] >= 0
-                 and is_lower_hex(entry['content_sha256'], 64) and entry['symlink_target'] is None)
+                 and is_lower_hex(entry['content_sha256'], 64) and entry['symlink_target'] is None
+                 and contents is not None and len(contents) == entry['size']
+                 and hashlib.sha256(contents).hexdigest() == entry['content_sha256'])
     elif entry['kind'] == 'symlink':
-        valid = (entry['size'] is None and entry['content_sha256'] is None
+        valid = (entry['size'] is None and entry['content_sha256'] is None and entry['contents'] is None
                  and isinstance(entry['symlink_target'], str) and bool(entry['symlink_target']))
     else:
-        valid = entry['kind'] == 'removed' and all(entry[key] is None for key in ('size', 'content_sha256', 'symlink_target'))
+        valid = entry['kind'] == 'removed' and all(
+            entry[key] is None for key in ('size', 'content_sha256', 'contents', 'symlink_target'))
     return valid
 
 

@@ -799,21 +799,35 @@ def _relocate_plan():
                         payload_bytes=6_870_000_000)
 
 
-def _relocated(service, *, old, connections=()):
+def _renamed_plan():
+    """A move on the drive the home is on, which renames the folder."""
+    from daecore.daemon.relocation.coordinator import RelocatePlan
+    from daecore.disk_capacity import CapacityAssessment, VolumeCapacity
+
+    return RelocatePlan(source=_RELOCATE_FROM, target=Path(r'C:\Daecore'), allowed=True,
+                        reason='target is local-only and available', action_hint='daecore status',
+                        capacity=CapacityAssessment(volumes=(VolumeCapacity(Path('C:\\'), 1_048_576,
+                                                                            212_000_000_000),)),
+                        payload_bytes=6_870_000_000, method='rename')
+
+
+def _relocated(service, *, old, connections=(), plan=None, rename_refused=None):
     """`daecore relocate D:\\Daecore --yes` whose move is recorded: the plan, then the four-part result."""
     from daecore.cli.commands.relocate import _finish, _render_plan
     from daecore.daemon.relocation.coordinator import RelocateResult
 
-    plan = _relocate_plan()
-    with term.lifecycle(f'Moving Daecore to {_RELOCATE_TO}', stream=sys.stdout) as flow:
+    plan = plan or _relocate_plan()
+    # A refused rename is copied under a plan of its own.
+    moved = plan if rename_refused is None else replace(plan, method='copy')
+    with term.lifecycle(f'Moving Daecore to {plan.target}', stream=sys.stdout) as flow:
         _render_plan(plan, stream=sys.stdout)
         with term.task("Moving Daecore's home", stream=sys.stdout) as task:
             task.stop('ok')
-        _finish(RelocateResult(_RELOCATE_FROM, _RELOCATE_TO, moved=True, dry_run=False, activated=True,
-                               service=service, plan=plan, detail=''),
+        _finish(RelocateResult(_RELOCATE_FROM, plan.target, moved=True, dry_run=False, activated=True,
+                               service=service, plan=moved, detail='', rename_refused=rename_refused),
                 connections=connections, connections_error=None,
-                old={'path': str(_RELOCATE_FROM), 'moved_to': str(_RELOCATE_TO), 'payload_bytes': 6_870_000_000,
-                     'more': False, **old},
+                old=None if old is None else {'path': str(_RELOCATE_FROM), 'moved_to': str(plan.target),
+                                              'payload_bytes': 6_870_000_000, 'more': False, **old},
                 flow=flow)
 
 
@@ -826,6 +840,17 @@ def relocate_waiting():
     """A move whose old copy waits on a file in use, with an assistant-app entry someone edited by hand."""
     _relocated('running', old={'removed': False, 'waiting': 'a file is open in another program', 'left': []},
                connections=(Path(r'C:\Users\person\.codex\config.toml'),))
+
+
+def relocate_renamed():
+    """`daecore relocate C:\\Daecore --yes` on the home's drive: the folder is renamed, so nothing is left behind."""
+    _relocated('running', old=None, plan=_renamed_plan())
+
+
+def relocate_rename_refused():
+    """A rename refused because a program held a file in the home open: Daecore copied the home instead."""
+    _relocated('running', old={'removed': False, 'waiting': None, 'left': []}, plan=_renamed_plan(),
+               rename_refused='The process cannot access the file because it is being used by another process')
 
 
 def relocate_restart_failed():
@@ -946,7 +971,8 @@ SCREENS = {'front': render_front_door,
            'remember': remember, 'correct': correct, 'revert': revert, 'backup': backup, 'send': send,
            'receive': receive, 'reclassify': reclassify, 'rebuild-word-index': rebuild_word_index,
            'refresh': refresh, 'restart': restart, 'enable': enable, 'disable': disable,
-           'relocate': relocate, 'relocate-waiting': relocate_waiting,
+           'relocate': relocate, 'relocate-waiting': relocate_waiting, 'relocate-renamed': relocate_renamed,
+           'relocate-rename-refused': relocate_rename_refused,
            'relocate-restart-failed': relocate_restart_failed, 'relocate-refused': relocate_refused,
            'relocate-preview': relocate_preview, 'uninstall': uninstall, 'help-pages': help_pages}
 # Timed demonstrations: never part of 'all' or the snapshot set.

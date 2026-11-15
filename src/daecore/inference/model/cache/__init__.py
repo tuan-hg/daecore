@@ -192,6 +192,67 @@ def apply_runtime_lease_copies(records: Iterable[dict], *, target: Path) -> None
                 raise ModelCacheScanError(f'relocated model ownership was not published: {path}') from None
 
 
+def plan_runtime_lease_moves(source: Path, target: Path, runtimes: Iterable[Path]) -> tuple[dict, ...]:
+    """Describe each runtime's lease as it must read once the home is renamed from ``source`` to ``target``.
+
+    A rename keeps the runtimes themselves, so each lease moves to its runtime's new path
+    instead of being copied beside the old one. Paths are given as they will be after the
+    rename, because a model cache kept inside the home moves with it.
+    """
+    from daecore.file_read import read_bounded_regular
+
+    def renamed(path: Path) -> Path:
+        return target / path.relative_to(source) if path.is_relative_to(source) else path
+
+    if not file_probe.path_exists(paths.models_home() / 'leases'):
+        return ()
+    result = []
+    with _cache_guard():
+        for runtime in runtimes:
+            original = _lease_path(runtime)
+            if not file_probe.path_exists(original):
+                continue  # Missing ownership remains missing; a move invents no readiness.
+            raw = read_bounded_regular(original, max_bytes=1024 * 1024)
+            parsed = _parse_lease(original, metadata=json.loads(raw))
+            if parsed is None or parsed[0] != runtime.resolve():
+                raise ModelCacheScanError(f'runtime model ownership is unreadable: {original}')
+            moved = target / runtime.relative_to(source)
+            material = _verify_self_seal(json.loads(raw))
+            body = _canonical_bytes(_self_seal({**material, 'runtime_path': str(moved.resolve())}))
+            result.append({'runtime': str(moved), 'old': str(renamed(original)),
+                           'path': str(renamed(_lease_path(moved))), 'body': body.decode('utf-8')})
+    return tuple(result)
+
+
+def apply_runtime_lease_moves(records: Iterable[dict]) -> None:
+    """Move each renamed runtime's lease to the runtime's new path; repeating it changes nothing."""
+    from daecore._atomic_file import publish_bytes
+    from daecore.file_read import read_bounded_regular
+
+    with _cache_guard():
+        for record in records:
+            if not isinstance(record, dict) or set(record) != {'runtime', 'old', 'path', 'body'}:
+                raise ModelCacheScanError('relocation model ownership record is invalid')
+            runtime, old, path = Path(record['runtime']), Path(record['old']), Path(record['path'])
+            if (runtime.parent.name != 'runtime' or not runtime.name.startswith('daecore-')
+                    or path != _lease_path(runtime) or old.parent != path.parent):
+                raise ModelCacheScanError('relocation model ownership is outside its exact owner')
+            raw = record['body'].encode('utf-8')
+            parsed = _parse_lease(path, metadata=json.loads(raw))
+            if parsed is None or parsed[0] != runtime.resolve():
+                raise ModelCacheScanError('relocation model ownership payload is invalid')
+            try:
+                current = read_bounded_regular(path, max_bytes=1024 * 1024)
+            except FileNotFoundError:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if not publish_bytes(path, raw, overwrite=False):
+                    raise ModelCacheScanError(f'moved model ownership was not published: {path}') from None
+            else:
+                if current != raw:
+                    raise ModelCacheScanError(f'moved model ownership changed: {path}')
+            old.unlink(missing_ok=True)
+
+
 def release_runtime_bundle_family(bundle: str, *, runtime_path: Path | str | None = None) -> bool:
     """Release only this runtime's selected model family, preserving all other owners."""
     subject = _runtime_path(runtime_path)
@@ -348,7 +409,9 @@ def record_runtime_bundle(
 __all__ = [
     "cache_lock_path",
     "plan_runtime_lease_copies",
+    "plan_runtime_lease_moves",
     "apply_runtime_lease_copies",
+    "apply_runtime_lease_moves",
     "CacheCollectionReport",
     "CacheInventory",
     "MODEL_CACHE_GRACE_SECONDS",

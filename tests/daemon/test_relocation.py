@@ -13,6 +13,9 @@ from daecore import home_pointer
 from daecore.daemon.relocation.coordinator import plan_relocate_home
 from daecore.relay_support import home_location
 
+# These tests are about the copy; on one drive a move renames the folder unless told otherwise.
+pytestmark = pytest.mark.usefixtures('moves_copy')
+
 
 def test_relocate_home_refuses_virtualized_target(tmp_path):
     from daecore.daemon.relocation.coordinator import plan_relocate_home

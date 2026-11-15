@@ -22,8 +22,13 @@ def link_survives_relocation(path: Path, link: Path, *, source: Path, target: Pa
         logical_path(source.resolve()))
 
 
-def assess_relocation_capacity(source: Path, target: Path) -> tuple[CapacityAssessment, int]:
-    """The space a move needs on each volume, and the bytes of the files it copies, from one walk."""
+def assess_relocation_capacity(source: Path, target: Path, *, renaming: bool = False,
+                               ) -> tuple[CapacityAssessment, int]:
+    """The space a move needs on each volume, and the bytes of the files it moves, from one walk.
+
+    A rename writes no file a second time, so it needs only the margin; the walk still checks
+    that no link would break.
+    """
     from daecore.daemon.relocation.copy import relocation_work_home
     from daecore.daemon.relocation.state import (
         RELOCATION_CONTROL_PATHS,
@@ -45,7 +50,7 @@ def assess_relocation_capacity(source: Path, target: Path) -> tuple[CapacityAsse
                 if path.relative_to(source).as_posix() in excluded:
                     continue
                 info = child.stat(follow_symlinks=False)
-                additional += 4096  # Directory/file allocation and copied metadata.
+                additional += 0 if renaming else 4096  # Directory/file allocation and copied metadata.
                 if stat.S_ISLNK(info.st_mode):
                     relative = path.relative_to(source)
                     if relative.as_posix() not in rebound_links:
@@ -59,7 +64,7 @@ def assess_relocation_capacity(source: Path, target: Path) -> tuple[CapacityAsse
                 if stat.S_ISDIR(info.st_mode):
                     pending.append(path)
                 elif stat.S_ISREG(info.st_mode):
-                    additional += info.st_size
+                    additional += 0 if renaming else info.st_size
                     payload += info.st_size
                 else:
                     raise RelocationStateError(f'capacity cannot be established for an unsupported entry: {path}')

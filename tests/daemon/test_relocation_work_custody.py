@@ -8,6 +8,9 @@ from daecore.daemon.relocation import coordinator
 from daecore.operation_files import WorkArea
 from daecore.storage.database import FsSafetyVerdict
 
+# These tests are about the copy; on one drive a move renames the folder unless told otherwise.
+pytestmark = pytest.mark.usefixtures('moves_copy')
+
 
 @pytest.fixture
 def safe_local_target(monkeypatch):
@@ -58,8 +61,8 @@ def test_relocation_rechecks_work_after_planning_before_creating_a_backup(
 
     real_plan = coordinator.plan_relocate_home
 
-    def new_dependency(source, target):
-        plan = real_plan(source, target)
+    def new_dependency(source, target, **kwargs):
+        plan = real_plan(source, target, **kwargs)
         with WorkArea(source).allocate('receive', state='resumable', reason='new dependency') as group:
             group.payload.write_bytes(b'keep')
         return plan

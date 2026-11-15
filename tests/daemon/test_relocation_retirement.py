@@ -11,6 +11,9 @@ from daecore.daemon.relocation import retirement as relocation_retirement
 from daecore.daemon.relocation.copy import read_relocation_record, relocation_work_home
 from daecore.operation_files import WorkArea
 
+# These tests are about the copy; on one drive a move renames the folder unless told otherwise.
+pytestmark = pytest.mark.usefixtures('moves_copy')
+
 
 def _removal_finished(journal) -> bool:
     """Whether the old folder's removal is done; the record itself is kept while its move is the last one."""

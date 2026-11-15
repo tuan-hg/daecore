@@ -1,0 +1,11 @@
+Moving Daecore to C:\Daecore
+  · From — C:\Users\person\.daecore (6.4 GiB)
+  · How — the folder is renamed on its drive; nothing is copied
+  · Pause — Daecore stops for a moment; assistant apps reconnect by themselves
+  Storage — moved to C:\Daecore by renaming the folder
+  Service — running at the new folder
+  Connections — assistant apps need no change
+  Old copy — none: the folder itself moved
+
+✓ Complete · <t>
+  Daecore now runs from C:\Daecore

@@ -112,10 +112,10 @@ def old_folder() -> OldFolder | None:
         record = last_move_record()
     except (OSError, ValueError):
         return None
-    if record is None:
-        return None
+    if record is None or record['method'] == 'rename':
+        return None  # A rename left no folder behind: the folder itself moved.
     path = Path(record['source'])
-    removed = (record['retirement'] or {}).get('released') is True
+    removed =(record['retirement'] or {}).get('released') is True
     if removed:
         left, more = _left_behind(path)
         waiting = None

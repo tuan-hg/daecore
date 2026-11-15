@@ -39,6 +39,9 @@ _DRIVER = textwrap.dedent('''
     os.environ['DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK'] = '1'
     key_material.provisioning_order = tuple
     identity.tcp_alive = lambda *_a, **_k: False
+    if not action.startswith('rename-'):
+        # These drills are about the copy; on one drive a move renames the folder instead.
+        coordinator.rename_possible = lambda *_a, **_k: False
 
     if action == 'occupied-before-start':
         from daecore.daemon import fence as fence_module
@@ -138,6 +141,27 @@ _DRIVER = textwrap.dedent('''
             OfflineMaintenanceFence.reopen = crash_before_reopen
         coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
         raise AssertionError('move never reached its crash point')
+    if action.startswith('rename-'):
+        from daecore.daemon.relocation import recovery
+
+        if action == 'rename-renamed':
+            # Killed with the folder renamed, the location not yet recorded.
+            def crash_before_recording(home, **_kwargs):
+                assert home == target and target.is_dir() and not source.exists()
+                os._exit(97)
+
+            home_pointer.record_home = crash_before_recording
+        else:
+            # Killed right after the commit, before the renamed home is finished.
+            def crash_after_recording(*_a, **_k):
+                assert home_location.read_home_pointer() == target and not source.exists()
+                os._exit(97)
+
+            recovery.finish_committed_move = crash_after_recording
+        plan = coordinator.plan_relocate_home(source, target)
+        assert plan.method == 'rename', plan.reason
+        coordinator.relocate_home(plan)
+        raise AssertionError('rename never reached its crash point')
     if action.startswith('forward-'):
         from daecore.daemon.relocation import recovery
         real_finish = recovery.finish_committed_move
@@ -255,6 +279,48 @@ def test_a_crash_after_the_location_is_recorded_is_finished_forward(tmp_path, cu
     assert not (target / 'daecore.retired.json').exists()
     # The old copy is marked as moved, or already removed: it is never left looking like a home.
     assert _inert_or_absent(source)
+
+
+@pytest.mark.parametrize('recovery_cut', [None, 'before', 'after'])
+def test_a_rename_killed_after_the_location_is_recorded_is_finished_forward(tmp_path, recovery_cut):
+    """The renamed folder is the home once recorded; recovery finishes it there, however often it dies."""
+    source, target = tmp_path / 'source', tmp_path / 'target'
+    source.mkdir()
+    (source / 'operator-note').write_bytes(b'preserved content')
+
+    assert_crashed(run_driver(_DRIVER, source, 'rename-recorded'), 'rename killed after the commit')
+    assert not source.exists() and (target / 'operator-note').read_bytes() == b'preserved content'
+    if recovery_cut is not None:
+        assert_crashed(run_driver(_DRIVER, source, 'forward-' + recovery_cut),
+                       f'recovery interrupted {recovery_cut} finishing the rename')
+
+    recovered = result(run_driver(_DRIVER, source, 'recover'))
+    assert recovered['recovered'], recovered['reason']
+    assert recovered['barrier'] is False
+    assert recovered['recorded'] == str(target) and recovered['journal'] != '0' * 32
+    assert (target / 'operator-note').read_bytes() == b'preserved content'
+    assert not (target / 'daecore.retired.json').exists()
+    assert not source.exists()
+
+
+def test_a_rename_killed_before_the_location_is_recorded_stays_closed(tmp_path):
+    """Pins today's outcome: nothing the runtime starts can decide this state.
+
+    The folder holds the home under its new name while the record still names the old one.
+    Writing the record here is the launcher's check for an interrupted rename, which comes
+    with the Windows handshake; until then recovery refuses, and nothing is lost or recreated.
+    """
+    source, target = tmp_path / 'source', tmp_path / 'target'
+    source.mkdir()
+    (source / 'operator-note').write_bytes(b'preserved content')
+
+    assert_crashed(run_driver(_DRIVER, source, 'rename-renamed'), 'rename killed before the commit')
+    recovered = result(run_driver(_DRIVER, source, 'recover'))
+    assert recovered['recovered'] is False, recovered
+    assert recovered['barrier'] is True
+    assert recovered['recorded'] == str(source) and recovered['journal'] == '0' * 32
+    assert (target / 'operator-note').read_bytes() == b'preserved content'
+    assert not source.exists(), 'recovery recreated the old folder'
 
 
 @pytest.mark.parametrize('recovery_deaths', [0, 1, 2])

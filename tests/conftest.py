@@ -152,6 +152,17 @@ def _pin_roomy_residency_probe(monkeypatch):
 
 
 @pytest.fixture
+def moves_copy(monkeypatch):
+    """Make a home move copy even on one drive, for tests about the copy and the old folder it leaves.
+
+    Every test folder sits on one drive, where a move renames the folder unless told otherwise.
+    """
+    from daecore.daemon.relocation import coordinator
+
+    monkeypatch.setattr(coordinator, 'rename_possible', lambda *_args: False)
+
+
+@pytest.fixture
 def canonical_store_authority():
     """Run a storage-focused test under one admitted direct coordinator."""
     from daecore.operations.contract import Initiator

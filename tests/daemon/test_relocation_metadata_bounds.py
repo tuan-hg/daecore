@@ -10,6 +10,9 @@ from daecore.daemon.relocation.state import (
 )
 from daecore.relay_support.startup_files import SET_ASIDE_MARKER_NAME
 
+# These tests are about the copy; on one drive a move renames the folder unless told otherwise.
+pytestmark = pytest.mark.usefixtures('moves_copy')
+
 
 def test_the_moves_record_is_private_outside_both_homes_and_leaves_the_source_unmarked(tmp_path):
     """Until the new location is recorded the source is still the home, so nothing is written into it."""

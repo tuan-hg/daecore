@@ -17,6 +17,9 @@ from daecore.operations.recovery_contracts import OperationRecoveryError, Operat
 from daecore.relay_support.startup_files import SET_ASIDE_MARKER_NAME
 from daecore.storage.database import probe_path_safety
 
+# These tests are about the copy; on one drive a move renames the folder unless told otherwise.
+pytestmark = pytest.mark.usefixtures('moves_copy')
+
 _JOURNAL_ID = 'a1b2c3d4e5f60718293a4b5c6d7e8f90'
 
 

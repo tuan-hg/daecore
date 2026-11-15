@@ -1,6 +1,7 @@
 """The record of one home move, kept outside both homes, and the changes its owners make to the copy."""
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -33,6 +34,7 @@ from daecore.private_files import control_directory, open_private, read_control_
 from daecore.relay_support.protocol import canonical_json_bytes, is_lower_hex
 from daecore.relay_support.startup_files import SET_ASIDE_MARKER_NAME
 from daecore.time_utils import format_time, utc_now
+from daecore.tree_copy import CopiedPathChange
 
 
 def relocation_work_home() -> Path:
@@ -157,11 +159,12 @@ def record_relocation_retirement(record: dict, retirement: dict) -> dict:
     return _save_source_backup(Path(record['source']), {**record, 'retirement': retirement})
 
 
-def reserve_source_backup(source: Path, target: Path, *, journal_id: str) -> dict:
-    """Open the move's record before any cutover: which home is moving where, with nothing copied yet.
+def reserve_source_backup(source: Path, target: Path, *, journal_id: str, method: str = 'copy') -> dict:
+    """Open the move's record before any cutover: which home is moving where, and how, with nothing changed yet.
 
-    The source is not read here. It is described by the one pass that copies it
-    (:func:`record_copied_payload`), and it stays the active home, unmarked, until the location
+    The source is not read here. A copy describes it by the one pass that copies it
+    (:func:`record_copied_payload`); a rename records only what changes in place
+    (:func:`record_rename_rewrites`). It stays the active home, unmarked, until the location
     record names the target.
     """
     from daecore.daemon.identity import runtime_fingerprint
@@ -176,7 +179,7 @@ def reserve_source_backup(source: Path, target: Path, *, journal_id: str) -> dic
     model_relative = model.relative_to(source).as_posix() if model.is_relative_to(source) else None
     record = {
         'schema_version': backup.BACKUP_SCHEMA,
-        'source': str(source), 'target': str(target), 'journal_id': journal_id,
+        'source': str(source), 'target': str(target), 'journal_id': journal_id, 'method': method,
         'source_identity': [info.st_dev, info.st_ino],
         'removable': None, 'payload_bytes': None,
         'changes': [], 'external_leases': [], 'created_at': format_time(utc_now()),
@@ -238,6 +241,7 @@ def _change_entries(changes) -> list[dict]:
             'kind': 'file' if contents is not None else 'symlink' if change.symlink_target is not None else 'removed',
             'size': len(contents) if contents is not None else None,
             'content_sha256': hashlib.sha256(contents).hexdigest() if contents is not None else None,
+            'contents': base64.b64encode(contents).decode('ascii') if contents is not None else None,
             'symlink_target': change.symlink_target,
         })
     return entries
@@ -281,6 +285,67 @@ def record_copied_payload(source: Path, *, journal_id: str, entries, changes=(),
         'changes': _change_entries(changes),
         'external_leases': list(external_leases),
     }, reserve=_RECORD_GROWTH_RESERVE)
+
+
+def record_rename_rewrites(source: Path, *, journal_id: str, changes=(), lease_moves=()) -> dict:
+    """Record, before the rename, what changes in the home once it has its new name.
+
+    A rename keeps every file's identity and changes only paths, so only what names an absolute
+    path inside the home changes. Those inputs travel with the folder, so the record keeps the
+    bytes, and recovery after the rename writes the same bytes again. The renamed folder is the
+    source folder itself, so its identity is the target's.
+    """
+    record = require_source_backup(source, journal_id=journal_id)
+    if record['method'] != 'rename':
+        raise RelocationStateError('only a rename records its rewrites before it moves anything')
+    return _save_source_backup(source, {
+        **record, 'changes': _change_entries(changes), 'external_leases': list(lease_moves),
+        'target_identity': record['source_identity'],
+    }, reserve=_RECORD_GROWTH_RESERVE)
+
+
+def recorded_changes(record: dict) -> tuple[CopiedPathChange, ...]:
+    """The replacements the record holds, with their bytes."""
+    return tuple(CopiedPathChange(entry['relative_path'], contents=backup.change_contents(entry),
+                                  symlink_target=entry['symlink_target']) for entry in record['changes'])
+
+
+def renamed_record(journal_id: str) -> dict:
+    """The record of a rename that happened: the folder at the target is the one that was the source."""
+    record = read_relocation_record(journal_id)
+    if record is None or record['method'] != 'rename':
+        raise RelocationStateError('the renamed home has no record of its move')
+    target = Path(record['target'])
+    info = target.lstat()
+    if (not file_probe.path_is_dir(target) or file_probe.path_is_junction(target)
+            or file_probe.path_is_symlink(target) or [info.st_dev, info.st_ino] != record['source_identity']):
+        raise RelocationStateError('the folder at the target is not the one this move renamed')
+    return record
+
+
+def apply_rename_rewrites(journal_id: str) -> None:
+    """Write the recorded replacements into the renamed home and move its runtimes' model leases.
+
+    Each step only states what the record says the result is, so repeating it after an
+    interruption is harmless.
+    """
+    from daecore.inference.model.cache import apply_runtime_lease_moves
+
+    record = renamed_record(journal_id)
+    target = Path(record['target'])
+    for change in recorded_changes(record):
+        path = target / change.relative_path
+        with control_directory(path.parent, trusted=True):
+            if change.contents is None and change.symlink_target is None:
+                path.unlink(missing_ok=True)
+            else:
+                _publish(target, path, contents=change.contents, link=change.symlink_target)
+    apply_runtime_lease_moves(record['external_leases'])
+
+
+def record_renamed_phase(journal_id: str, phase: str) -> None:
+    record = renamed_record(journal_id)
+    _save_source_backup(Path(record['source']), {**record, 'phase': phase})
 
 
 def require_source_backup(source: Path, *, journal_id: str | None = None) -> dict:

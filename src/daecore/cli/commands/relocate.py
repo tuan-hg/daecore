@@ -29,9 +29,15 @@ _SERVICE_TEXT = {
 
 
 def _render_plan(plan: RelocatePlan, *, stream) -> None:
-    """What a person approves: where from, the space it needs, the pause, and what happens to the old copy."""
+    """What a person approves: where from, how it moves, the space a copy needs, the pause, and what is left."""
     size = f' ({term.format_bytes(plan.payload_bytes)})' if plan.payload_bytes is not None else ''
     term.step('info', 'From', detail=f'{plan.source}{size}', persistent=True, stream=stream)
+    if plan.method == 'rename':
+        term.step('info', 'How', detail='the folder is renamed on its drive; nothing is copied', persistent=True,
+                  stream=stream)
+        term.step('info', 'Pause', detail='Daecore stops for a moment; assistant apps reconnect by themselves',
+                  persistent=True, stream=stream)
+        return
     if plan.capacity is not None and plan.capacity.volumes:
         volume = max(plan.capacity.volumes, key=lambda item: item.required_bytes)
         term.step('info', 'Space', detail=(f'needs {term.format_bytes(volume.required_bytes)} on {volume.path} '
@@ -72,7 +78,11 @@ def _render_result(result: RelocateResult, *, connections, connections_error, ol
     """Storage, service, connections and old copy: the receipt of a recorded move."""
     from daecore.cli.old_folder import describe_old_folder
 
-    term.step('ok', 'Storage', detail=f'moved to {result.target}', persistent=True, stream=stream)
+    renamed = result.plan is not None and result.plan.method == 'rename'
+    how = (' by renaming the folder' if renamed else
+           f' by copying, because the folder could not be renamed ({result.rename_refused})' if result.rename_refused
+           else '')
+    term.step('ok', 'Storage', detail=f'moved to {result.target}{how}', persistent=True, stream=stream)
     level, text = _SERVICE_TEXT.get(result.service, ('ok', 'running at the new folder'))
     term.step(level, 'Service', detail=text, persistent=True, stream=stream)
     if connections_error is not None:
@@ -89,7 +99,9 @@ def _render_result(result: RelocateResult, *, connections, connections_error, ol
             term.step('info', 'Edited by hand', path=str(path), stream=stream)
     else:
         term.step('ok', 'Connections', detail='assistant apps need no change', persistent=True, stream=stream)
-    if old is not None:
+    if renamed:
+        term.step('ok', 'Old copy', detail='none: the folder itself moved', persistent=True, stream=stream)
+    elif old is not None:
         term.step('ok' if old['removed'] else 'info', 'Old copy',
                   detail=describe_old_folder(old, term.glyph('·', stream), verbose=True), persistent=True,
                   stream=stream)

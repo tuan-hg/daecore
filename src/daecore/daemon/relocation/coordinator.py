@@ -10,6 +10,7 @@ still the home, untouched, and after it the move is only ever finished forward.
 from __future__ import annotations
 
 import os
+import sys
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -24,6 +25,7 @@ from daecore.daemon.relocation.copy import (
     read_source_backup,
     record_copied_payload,
     record_relocation_phase,
+    record_rename_rewrites,
     reserve_source_backup,
 )
 from daecore.daemon.relocation.state import (
@@ -57,8 +59,10 @@ class RelocatePlan:
     action_hint: str
     residual: RelocationResidual | None = None
     capacity: CapacityAssessment | None = field(default=None, compare=False)
-    # The bytes of the files the move copies, from the same walk as the capacity.
+    # The bytes of the files the move carries, from the same walk as the capacity.
     payload_bytes: int | None = field(default=None, compare=False)
+    # 'rename' on one filesystem when this process may rename the home, else 'copy'.
+    method: str = 'copy'
 
     def can_attempt(self, *, dry_run: bool = False) -> bool:
         """Only a known space shortfall may be retried through approved cleanup."""
@@ -74,6 +78,7 @@ class RelocatePlan:
             "action_hint": self.action_hint,
             "capacity": self.capacity.to_dict() if self.capacity is not None else None,
             "payload_bytes": self.payload_bytes,
+            "method": self.method,
         }
 
 
@@ -86,6 +91,27 @@ _SERVICE_FINE = frozenset({SERVICE_RUNNING, SERVICE_ON_DEMAND})
 
 class MoveCommittedError(RelocationStateError):
     """The move is recorded, so it stands, but finishing it here failed; Daecore finishes it when it next starts."""
+
+
+class RenameRefused(RelocationStateError):
+    """The home could not be renamed, typically because a file in it is open; nothing changed."""
+
+
+def rename_possible(source: Path, target: Path) -> bool:
+    """Whether the home can move by a rename: the target is on the source's filesystem, and this
+    process may rename the folder.
+
+    Windows cannot rename a folder a running program was started from, so a process running
+    from inside the home copies.
+    """
+    if os.name == 'nt' and Path(sys.prefix).resolve().is_relative_to(source.resolve()):
+        return False
+    existing = target
+    while not file_probe.path_exists(existing):
+        if existing == existing.parent:
+            return False
+        existing = existing.parent
+    return source.stat().st_dev == existing.stat().st_dev
 
 
 @dataclass(frozen=True)
@@ -101,6 +127,8 @@ class RelocateResult:
     service: str | None = None
     recovery_required: bool = False
     plan: RelocatePlan | None = None
+    # Why a planned rename could not happen, so the home was copied instead.
+    rename_refused: str | None = None
 
     @property
     def storage_moved(self) -> bool:
@@ -125,6 +153,8 @@ class RelocateResult:
             "source": str(self.source),
             "target": str(self.target),
             "storage": "moved" if self.storage_moved else "not_moved",
+            "method": None if self.plan is None else self.plan.method,
+            "rename_refused": self.rename_refused,
             "service": self.service,
             "connections": None if connections_error is not None else [str(path) for path in connections],
             "connections_error": connections_error,
@@ -205,7 +235,7 @@ def _kept_folder_refusal(target: Path) -> tuple[str, str] | None:
     return None
 
 
-def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
+def plan_relocate_home(source: Path, target: Path, *, method: str | None = None) -> RelocatePlan:
     """Resolve the complete relocation plan, refusing before anything is copied.
 
     A move that some program would not follow is a stranded installation, so a variable that
@@ -283,7 +313,9 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
         validate_external_control_dir(lifecycle_state_dir(), (source, target))
         from daecore.daemon.relocation.capacity import assess_relocation_capacity
 
-        capacity, payload_bytes = assess_relocation_capacity(source, target)
+        if method is None:
+            method = 'rename' if rename_possible(source, target) else 'copy'
+        capacity, payload_bytes = assess_relocation_capacity(source, target, renaming=method == 'rename')
     except (OSError, RuntimeError, ValueError) as exc:
         return RelocatePlan(source, target, False, f'relocation prerequisites are unavailable: {exc}',
                             'Repair the named runtime or choose a target outside lifecycle control storage.')
@@ -328,7 +360,7 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
         hint = ('Eligible cleanup is attempted only after approval; protected recovery files are kept.'
                 if shortfall is not None else 'Resolve the missing capacity information before relocating.')
         return RelocatePlan(source, target, False, reason, hint, residual=residual, capacity=capacity,
-                            payload_bytes=payload_bytes)
+                            payload_bytes=payload_bytes, method=method)
     if residual is not None:
         return RelocatePlan(
             source=source,
@@ -342,6 +374,8 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
             residual=residual,
             capacity=capacity,
             payload_bytes=payload_bytes,
+            # An interrupted copy's staging is discarded and recopied.
+            method='copy',
         )
     return RelocatePlan(
         source=source,
@@ -351,6 +385,7 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
         action_hint="Every Daecore program finds the new folder as soon as the move is recorded.",
         capacity=capacity,
         payload_bytes=payload_bytes,
+        method=method,
     )
 
 
@@ -391,7 +426,7 @@ def move_home_payload(
     source, target = plan.source, plan.target
     if not plan.allowed:
         return RelocateResult(plan.source, plan.target, False, False, plan.reason, plan=plan)
-    current = plan_relocate_home(source, target)
+    current = plan_relocate_home(source, target, method=plan.method)
     if current != plan:
         refused = replace(
             plan, allowed=False,
@@ -521,6 +556,73 @@ def move_home_payload(
         return RelocateResult(source=source, target=target, moved=True, dry_run=False, detail=detail, plan=plan)
 
 
+def rename_home_payload(
+    plan: RelocatePlan,
+    *,
+    before_move: Callable[[], None],
+    journal_id: str,
+) -> RelocateResult:
+    """Rename the home to the target on its own filesystem, and record the new location at once.
+
+    A rename keeps every file, so nothing is copied or read back. What names an absolute path
+    inside the home is recorded beforehand and rewritten afterwards. Recording the location
+    right after the rename commits the move, which then only finishes forward. A rename the
+    system refuses, typically because a file in the home is open, changes nothing and raises
+    :class:`RenameRefused`.
+    """
+    from daecore.daemon.runtime import relocation_runtimes, runtime_relocation_changes
+    from daecore.inference.model.cache import plan_runtime_lease_moves
+    from daecore.operation_files import WorkArea, WorkError
+
+    source, target = plan.source, plan.target
+    current = plan_relocate_home(source, target, method='rename')
+    if current != plan:
+        refused = replace(plan, allowed=False,
+                          reason=(current.reason if not current.allowed else 'the approved relocation plan changed'),
+                          action_hint='Review the current relocation plan and approve it again.')
+        return RelocateResult(source, target, False, False, refused.reason, plan=refused)
+    try:
+        WorkArea(source).require_relocation_ready()
+    except (OSError, WorkError) as exc:
+        refusal = _work_refusal(source, target, exc)
+        return RelocateResult(source, target, False, False, refusal.reason, plan=refusal)
+    runtimes = relocation_runtimes(source)
+    changes = runtime_relocation_changes(source, target)
+    lease_moves = plan_runtime_lease_moves(source, target, runtimes)
+    with control_directory(source.parent, trusted=True), control_directory(target.parent, create=True, trusted=True):
+        reserve_source_backup(source, target, journal_id=journal_id, method='rename')
+        record_rename_rewrites(source, journal_id=journal_id, changes=changes, lease_moves=lease_moves)
+        before_move()
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if file_probe.path_exists(target):
+                target.rmdir()  # Planning permits only an empty existing target.
+            os.rename(source, target)
+        except OSError as exc:
+            raise RenameRefused(exception_text.reason(exc)) from exc
+        try:
+            home_pointer.record_home(target, journal=journal_id)
+        except (OSError, RuntimeError, ValueError) as exc:
+            # The record is the commit point, so only what it says now decides.
+            try:
+                committed = home_pointer.moved_by(journal_id) is not None
+            except (OSError, ValueError):
+                committed = False
+            if not committed:
+                try:
+                    os.rename(target, source)
+                except OSError as back:
+                    raise RelocationStateError(
+                        f'{source} was renamed to {target}, but its new location could not be recorded ({exc}) '
+                        f'and renaming it back failed ({exception_text.reason(back)}); run `daecore status`'
+                    ) from exc
+                raise RenameRefused(f'the new location could not be recorded ({exc}); the folder was renamed '
+                                    'back') from exc
+    invalidate_path(target)
+    return RelocateResult(source, target, moved=True, dry_run=False, activated=True,
+                          detail=f'renamed {source} to {target}', plan=plan)
+
+
 def maintenance_recovery_pending() -> bool:
     """Report whether durable maintenance barriers remain armed."""
     try:
@@ -545,8 +647,33 @@ def relocate_home(plan: RelocatePlan, *,
     """Move the home as ``plan`` says, under the offline fence, and start Daecore again at the new folder.
 
     After the location is recorded the move stands: a failure while finishing it raises
-    :class:`MoveCommittedError`, and Daecore finishes the move when it next starts.
+    :class:`MoveCommittedError`, and Daecore finishes the move when it next starts. A rename the
+    system refuses changed nothing: its recovery undoes the move, and the home is copied instead
+    under a new journal (operator ruling, 2026-11-15).
     """
+    try:
+        return _relocate(plan, copied_bytes)
+    except RenameRefused as refused:
+        from daecore.daemon.automatic_recovery import (
+            AutomaticRecoveryState,
+            attempt_automatic_maintenance_recovery,
+        )
+
+        # The undo also starts a service it found running, so a copy that cannot go ahead
+        # leaves Daecore as it was, and one that can stops it again and restarts it after.
+        undone = attempt_automatic_maintenance_recovery()
+        if undone.state is not AutomaticRecoveryState.RECOVERED:
+            raise RelocationStateError(
+                f'the refused rename could not be undone ({undone.reason}); run `daecore status`') from refused
+        copying = plan_relocate_home(plan.source, plan.target, method='copy')
+        if not copying.allowed:
+            return RelocateResult(plan.source, plan.target, False, False,
+                                  f'the folder could not be renamed ({refused}), and copying it is not possible: '
+                                  f'{copying.reason}', plan=copying, rename_refused=str(refused))
+        return replace(_relocate(copying, copied_bytes), rename_refused=str(refused))
+
+
+def _relocate(plan: RelocatePlan, copied_bytes) -> RelocateResult:
     from daecore.artifact_cleanup import prepare_capacity
     from daecore.daemon.fence import enter_offline_maintenance
     from daecore.daemon.maintenance.records import MaintenancePhase
@@ -566,7 +693,7 @@ def relocate_home(plan: RelocatePlan, *,
             return RelocateResult(source, target, False, False, plan.reason, plan=plan)
 
         def inspect():
-            current = plan_relocate_home(source, target)
+            current = plan_relocate_home(source, target, method=plan.method)
             if (current.capacity is not None
                     and replace(current, allowed=plan.allowed, reason=plan.reason, action_hint=plan.action_hint) != plan):
                 return replace(current, allowed=False, capacity=None, reason='the approved relocation plan changed',
@@ -606,12 +733,10 @@ def relocate_home(plan: RelocatePlan, *,
                 cutover_started = True
 
             try:
-                result = move_home_payload(
-                    plan,
-                    before_move=before_move,
-                    journal_id=journal_id,
-                    copied_bytes=copied_bytes,
-                )
+                result = (rename_home_payload(plan, before_move=before_move, journal_id=journal_id)
+                          if plan.method == 'rename' else
+                          move_home_payload(plan, before_move=before_move, journal_id=journal_id,
+                                            copied_bytes=copied_bytes))
             except BaseException as exc:
                 if not cutover_started and fence.manifest.phase is MaintenancePhase.FENCED:
                     fence.verify_frozen_and_reopen(
@@ -636,9 +761,48 @@ def relocate_home(plan: RelocatePlan, *,
                 return result
 
             daemon_was_running = fence.daemon_was_running
-            from daecore.daemon.candidate_checks import validate_runtime_candidate
             from daecore.daemon.relocation.recovery import finish_committed_move
-            from daecore.relay_support.runtime_selection import select_runtime
+
+            def verify_target() -> None:
+                """The moved home serves: its runtime can be selected, and the fence records the check."""
+                from daecore.daemon.candidate_checks import validate_runtime_candidate
+                from daecore.operations.recovery_contracts import operation_evidence_sha256
+                from daecore.relay_support.runtime_selection import select_runtime
+
+                fence.daemon_was_running = False
+                fence.config = _relocation_identity_config(target)
+                selected = select_runtime(target)
+                if selected.target is not None:
+                    validate_runtime_candidate(selected.target)
+                elif selected.managed:
+                    raise RelocationStateError(f'the moved runtime cannot be selected: {selected.refusal()}')
+                fence.begin_verification(
+                    select_captured=True,
+                    operation_verification_sha256=operation_evidence_sha256({
+                        "schema_version": 1, "operation_type": operation_type, "journal_id": journal_id,
+                        "outcome": "home-relocated", "activation_target": str(target),
+                    }),
+                )
+
+            def started_service() -> str:
+                # A disabled Daecore is never moved: the kill switch refuses the command before it starts.
+                if not daemon_was_running:
+                    return SERVICE_ON_DEMAND
+                return SERVICE_RUNNING if restart_daemon(target) else SERVICE_FAILED
+
+            if plan.method == 'rename':
+                # The rename recorded the new location at once, which committed the move: from
+                # here it only finishes forward, as recovery would, and is checked after.
+                try:
+                    finish_committed_move(source, journal_id=journal_id)
+                    verify_target()
+                    fence.reopen()
+                except Exception as exc:
+                    raise MoveCommittedError(
+                        f'the move to {target} is recorded, but finishing it failed ({exc}); '
+                        'Daecore finishes it when it next starts'
+                    ) from exc
+                return replace(result, service=started_service())
 
             # Until the location is recorded, only this process resolves the target, through
             # its own environment. Otherwise a log write during verification would land in the
@@ -646,27 +810,8 @@ def relocate_home(plan: RelocatePlan, *,
             # nothing inherits an override that outranks the record.
             os.environ[HOME_ENV_VAR] = str(target)
             try:
-                fence.daemon_was_running = False
-                fence.config = _relocation_identity_config(target)
-                selected = select_runtime(target)
-                if selected.target is not None:
-                    validate_runtime_candidate(selected.target)
-                elif selected.managed:
-                    raise RelocationStateError(f'the copied runtime cannot be selected: {selected.refusal()}')
-                evidence = {
-                    "schema_version": 1,
-                    "operation_type": operation_type,
-                    "journal_id": journal_id,
-                    "outcome": "home-relocated",
-                    "activation_target": str(target),
-                }
-                from daecore.operations.recovery_contracts import operation_evidence_sha256
-
                 # Verify the destination before recording it as the location.
-                fence.begin_verification(
-                    select_captured=True,
-                    operation_verification_sha256=operation_evidence_sha256(evidence),
-                )
+                verify_target()
                 try:
                     home_pointer.record_home(target, journal=journal_id)
                 except (OSError, RuntimeError, ValueError) as exc:
@@ -708,10 +853,5 @@ def relocate_home(plan: RelocatePlan, *,
                     f'the move to {target} is recorded, but finishing it failed ({exc}); '
                     'Daecore finishes it when it next starts'
                 ) from exc
-            # A disabled Daecore is never moved: the kill switch refuses the command before it starts.
-            if not daemon_was_running:
-                service = SERVICE_ON_DEMAND
-            else:
-                service = SERVICE_RUNNING if restart_daemon(target) else SERVICE_FAILED
-            return replace(result, activated=True, service=service,
+            return replace(result, activated=True, service=started_service(),
                            detail=f'copied, verified and recorded {target} as Daecore\'s folder')

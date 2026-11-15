@@ -106,12 +106,18 @@ def _evidence(record: dict, state: dict) -> str:
 
 
 def _require_recorded_target(record: dict) -> Path:
-    """The moved home the location record names, proved to be the directory this move published."""
+    """The moved home the location record names, proved to be the directory this move published.
+
+    A renamed home is the source folder itself, which its directory identity proves; a copy
+    also carries the receipt the move sealed into it.
+    """
     target = Path(record['target'])
     info = target.lstat()
     if (not file_probe.path_is_dir(target) or file_probe.path_is_symlink(target) or file_probe.path_is_junction(target)
             or [info.st_dev, info.st_ino] != record['target_identity']):
         raise OperationRecoveryError('the recorded home is not the directory this relocation published')
+    if record['method'] == 'rename':
+        return target
     receipt = read_final_receipt(target)
     if receipt is None or receipt.journal_id != record['journal_id']:
         raise OperationRecoveryError('the recorded home carries no receipt for this relocation')
@@ -292,11 +298,24 @@ class _HomeRelocationRecoveryAdapter:
 
 
 def finish_committed_move(source: Path, *, journal_id: str) -> None:
-    """What remains once the location record names the target: mark the old copy and say so in the record.
+    """What remains once the location record names the target, then say so in the record.
 
-    The move itself runs this, and recovery runs it again for a move that stopped before it
-    finished; both steps are safe to repeat.
+    A copy marks the old folder it left. A rename leaves no old folder; it writes the
+    replacements its record holds into the renamed home. The move itself runs this, and
+    recovery runs it again for a move that stopped before it finished; every step is safe to
+    repeat.
     """
+    from daecore.daemon.relocation.copy import (
+        apply_rename_rewrites,
+        read_relocation_record,
+        record_renamed_phase,
+    )
+
+    record = read_relocation_record(journal_id)
+    if record is not None and record['method'] == 'rename':
+        apply_rename_rewrites(journal_id)
+        record_renamed_phase(journal_id, 'activated')
+        return
     mark_source_moved(source, journal_id=journal_id)
     record_relocation_phase(source, journal_id=journal_id, phase='activated')
 

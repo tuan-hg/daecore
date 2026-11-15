@@ -247,3 +247,76 @@ def test_a_failure_after_the_move_is_recorded_reports_the_storage_as_moved(monke
     captured = capsys.readouterr()
     assert f'Storage — moved to {target}' in captured.out and 'Move failed' not in captured.err
     assert closing_verdicts(captured.out) == ['Failed — Storage moved; the service needs attention: daecore restart']
+
+
+def test_a_move_on_one_drive_renames_through_the_whole_command(monkeypatch, tmp_path, capsys):
+    """Through the real entry point: nothing the command does after the rename writes to the old name."""
+    import sys
+
+    from daecore import home_pointer
+    from daecore.cli import main
+    from daecore.relay_support import home_location, identity
+
+    source, target = tmp_path / 'source', tmp_path / 'moved' / 'daecore'
+    source.mkdir()
+    (source / 'operator-note').write_bytes(b'preserve')
+    home_pointer.record_home(source)
+    monkeypatch.delenv('DAECORE_HOME', raising=False)
+    monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: False)
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'relocate', str(target), '--yes'])
+
+    with pytest.raises(SystemExit) as finished:
+        main()
+
+    rendered = capsys.readouterr().out
+    assert finished.value.code == 0, rendered
+    assert f'Storage — moved to {target} by renaming the folder' in rendered
+    assert 'Old copy — none: the folder itself moved' in rendered
+    assert closing_verdicts(rendered) == [f'Complete — Daecore now runs from {target}']
+    assert home_location.daecore_home() == target
+    assert (target / 'operator-note').read_bytes() == b'preserve'
+    assert not source.exists()
+
+
+def test_a_rename_preview_shows_no_copy_and_no_old_copy(monkeypatch, tmp_path, capsys):
+    from daecore.daemon.relocation import coordinator
+
+    source, target = tmp_path / 'source', tmp_path / 'target'
+    source.mkdir()
+    monkeypatch.setenv('DAECORE_HOME', str(source))
+    monkeypatch.setattr(coordinator, 'plan_relocate_home', lambda *_a: _allowed(source, target, method='rename'))
+
+    assert relocate_command.cmd_relocate_home(_args(target, dry_run=True)) == 0
+
+    rendered = capsys.readouterr().out
+    assert 'How — the folder is renamed on its drive; nothing is copied' in rendered
+    assert 'Space —' not in rendered and 'Afterwards —' not in rendered
+
+
+def test_a_refused_rename_says_the_home_was_copied_and_why_in_both_outputs(monkeypatch, tmp_path, capsys):
+    from dataclasses import replace
+
+    from daecore.daemon.relocation import coordinator, last_move
+    from daecore.setup import assurance_provider
+
+    source, target = tmp_path / 'source', tmp_path / 'target'
+    source.mkdir()
+    monkeypatch.setenv('DAECORE_HOME', str(source))
+    renaming = _allowed(source, target, method='rename')
+    monkeypatch.setattr(coordinator, 'plan_relocate_home', lambda *_a: renaming)
+    monkeypatch.setattr(coordinator, 'relocate_home', lambda plan, *, copied_bytes=None: coordinator.RelocateResult(
+        source, target, moved=True, dry_run=False, detail='copied', activated=True, service='running',
+        plan=replace(plan, method='copy'), rename_refused='a file in it is open'))
+    monkeypatch.setattr(assurance_provider, 'inspect_host_integrations', lambda: SimpleNamespace(
+        entries_inside_home=(), entries_naming_old_home=()))
+    monkeypatch.setattr(last_move, 'old_folder', lambda: None)
+
+    assert relocate_command.cmd_relocate_home(_args(target, yes=True)) == 0
+    rendered = capsys.readouterr().out
+    assert (f'Storage — moved to {target} by copying, because the folder could not be renamed '
+            '(a file in it is open)') in rendered
+    assert 'Old copy — none' not in rendered
+
+    assert relocate_command.cmd_relocate_home(_args(target, yes=True, json=True)) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert (payload['method'], payload['rename_refused']) == ('copy', 'a file in it is open')

@@ -13,6 +13,9 @@ from daecore.daemon.runtime import (
 )
 from daecore.package_install import create_runtime, runtime_executable
 
+# These tests are about the copy; on one drive a move renames the folder unless told otherwise.
+pytestmark = pytest.mark.usefixtures('moves_copy')
+
 
 def test_runtime_relocation_keeps_each_selector_bound_to_its_copied_runtime(tmp_path, monkeypatch):
     source, target = tmp_path / 'source', tmp_path / 'target'
