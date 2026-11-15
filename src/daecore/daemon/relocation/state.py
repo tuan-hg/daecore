@@ -21,7 +21,7 @@ from daecore.relay_support.protocol import (
 from daecore.time_utils import format_time, parse_time, utc_now
 from daecore.tree_copy import remove_control_tree
 
-RELOCATION_STATE_SCHEMA_VERSION: Final[int] = 2
+RELOCATION_STATE_SCHEMA_VERSION: Final[int] = 3
 RELOCATION_MARKER_NAME: Final[str] = "daecore.retired.json"
 RELOCATION_RECEIPT_NAME: Final[str] = "relocation.json"
 RELOCATION_METADATA_MAX_BYTES: Final[int] = 1024 * 1024
@@ -55,8 +55,10 @@ _RECEIPT_KEYS = frozenset(
         "receipt_hash",
     }
 )
-_MARKER_STATES = frozenset({"copying", "verified", "residual", "preserved"})
-_MARKER_REASONS = frozenset({"relocate-staging", "relocate-residual"})
+# ``decaying`` marks the folder a finished move left behind; the other states mark a copy that
+# never became a home.
+_MARKER_STATES = frozenset({"copying", "verified", "residual", "preserved", "decaying"})
+_MARKER_REASONS = frozenset({"relocate-staging", "relocate-residual", "relocate-moved"})
 
 
 class RelocationStateError(RuntimeError):
@@ -216,10 +218,12 @@ def _marker_from_dict(value: dict[str, Any]) -> RelocationMarker:
             raise RelocationStateError(f"relocation marker {key} is not normalized")
     if not is_lower_hex(value["journal_id"], 32):
         raise RelocationStateError("relocation marker journal id is invalid")
+    if (value["state"] == "decaying") != (value["reason"] == "relocate-moved"):
+        raise RelocationStateError("relocation marker state and reason disagree")
     payload_sha256 = value["payload_sha256"]
-    if value["state"] == "copying":
+    if value["state"] in {"copying", "decaying"}:
         if payload_sha256 is not None:
-            raise RelocationStateError("copying relocation marker has a payload hash")
+            raise RelocationStateError(f"{value['state']} relocation marker has a payload hash")
     elif value['state'] == 'preserved' and payload_sha256 is None:
         pass
     elif not is_lower_hex(payload_sha256, 64):
@@ -240,6 +244,33 @@ def read_relocation_marker(root: Path) -> RelocationMarker | None:
     return None if value is None else _marker_from_dict(value)
 
 
+def seal_relocation_marker(
+    *,
+    source: Path,
+    target: Path,
+    journal_id: str,
+    state: str,
+    payload_sha256: str | None,
+    reason: str,
+) -> RelocationMarker:
+    """One valid marker, sealed and not yet written."""
+    fields: dict[str, Any] = {
+        "schema_version": RELOCATION_STATE_SCHEMA_VERSION,
+        "retired": True,
+        "reason": reason,
+        "source": _normalized_path(source),
+        "target": _normalized_path(target),
+        "journal_id": journal_id,
+        "state": state,
+        "payload_sha256": payload_sha256,
+    }
+    return _marker_from_dict({**fields, "marker_hash": _sealed_hash(fields)})
+
+
+def relocation_marker_bytes(marker: RelocationMarker) -> bytes:
+    return canonical_json_bytes(marker.as_dict()) + b"\n"
+
+
 def publish_relocation_marker(
     root: Path,
     *,
@@ -250,29 +281,22 @@ def publish_relocation_marker(
     payload_sha256: str | None,
     reason: Literal["relocate-staging", "relocate-residual"] | None = None,
 ) -> RelocationMarker:
+    """Mark a copy that is not a home: the staging directory, or what an undone move left."""
     from daecore.storage.database import invalidate_path
 
     root = Path(root)
     _require_real_directory(root, label="relocation marker")
-    marker_reason = reason or (
-        "relocate-staging"
-        if relocation_paths_equal(root, relocation_staging_path(target))
-        else "relocate-residual"
+    record = seal_relocation_marker(
+        source=source, target=target, journal_id=journal_id, state=state, payload_sha256=payload_sha256,
+        reason=reason or (
+            "relocate-staging"
+            if relocation_paths_equal(root, relocation_staging_path(target))
+            else "relocate-residual"
+        ),
     )
-    fields: dict[str, Any] = {
-        "schema_version": RELOCATION_STATE_SCHEMA_VERSION,
-        "retired": True,
-        "reason": marker_reason,
-        "source": _normalized_path(source),
-        "target": _normalized_path(target),
-        "journal_id": journal_id,
-        "state": state,
-        "payload_sha256": payload_sha256,
-    }
-    record = _marker_from_dict({**fields, "marker_hash": _sealed_hash(fields)})
     if not atomic_write_bytes(
         root / RELOCATION_MARKER_NAME,
-        canonical_json_bytes(record.as_dict()) + b"\n",
+        relocation_marker_bytes(record),
     ):
         raise RelocationStateError("could not publish relocation marker")
     reread = read_relocation_marker(root)
@@ -479,6 +503,8 @@ __all__ = [
     "read_relocation_marker",
     "read_relocation_metadata",
     "relocation_staging_path",
+    "relocation_marker_bytes",
     "relocation_paths_equal",
     "remove_relocation_residual",
+    "seal_relocation_marker",
 ]

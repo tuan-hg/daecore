@@ -16,6 +16,7 @@ from daecore.daemon.relocation.state import (
     read_relocation_marker,
     relocation_staging_path,
     remove_relocation_residual,
+    seal_relocation_marker,
 )
 from daecore.operations.tree_snapshot import tree_snapshot_sha256
 
@@ -148,6 +149,32 @@ def test_marker_and_receipt_are_strictly_sealed(tmp_path: Path) -> None:
     receipt_path.write_text(json.dumps(extra), encoding="utf-8")
     with pytest.raises(RelocationStateError, match="fields"):
         read_final_receipt(target)
+
+
+@pytest.mark.parametrize(('state', 'reason', 'payload', 'refusal'), [
+    ('decaying', 'relocate-staging', None, 'state and reason disagree'),
+    ('preserved', 'relocate-moved', None, 'state and reason disagree'),
+    ('decaying', 'relocate-moved', 'a' * 64, 'decaying relocation marker has a payload hash'),
+])
+def test_only_a_moved_folder_is_marked_decaying_and_it_carries_no_digest(tmp_path, state, reason, payload, refusal):
+    """The folder a finished move left is told apart from a copy that never became a home."""
+    with pytest.raises(RelocationStateError, match=refusal):
+        seal_relocation_marker(source=tmp_path / 'source', target=tmp_path / 'target', journal_id=_JOURNAL_ID,
+                               state=state, payload_sha256=payload, reason=reason)
+
+
+def test_a_new_move_never_adopts_the_old_copy_of_another_move_as_its_target(tmp_path: Path) -> None:
+    """Moving back onto a folder that is still being removed refuses; only its own removal may delete it."""
+    old, home = tmp_path / 'old', tmp_path / 'home'
+    _payload(old)
+    marker = seal_relocation_marker(source=old, target=home, journal_id=_JOURNAL_ID,
+                                    state='decaying', payload_sha256=None, reason='relocate-moved')
+    (old / 'daecore.retired.json').write_bytes(json.dumps(marker.as_dict()).encode('utf-8'))
+    assert read_relocation_marker(old) == marker
+
+    with pytest.raises(RelocationStateError, match='belongs to another move'):
+        classify_relocation_residual(home, old, journal_id=_JOURNAL_ID)
+    assert (old / 'memory' / 'records.jsonl').is_file()
 
 
 def test_classification_accepts_one_exact_sealed_residual(tmp_path: Path) -> None:

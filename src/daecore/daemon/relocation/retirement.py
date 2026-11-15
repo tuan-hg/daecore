@@ -233,7 +233,7 @@ def _detach_copy(held, root, detached, value, record):
         from daecore.daemon.relocation.copy import read_source_backup
 
         if read_source_backup(root, journal_id=record['journal_id']) is None:
-            raise WorkError('the original relocation locator is unavailable')
+            raise WorkError("the old copy's marker no longer leads to its relocation record")
     else:
         from daecore.daemon.relocation.state import read_relocation_marker
 

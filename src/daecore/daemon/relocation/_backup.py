@@ -13,11 +13,11 @@ from daecore.relay_support.protocol import canonical_json_bytes, is_lower_hex
 from daecore.time_utils import parse_time
 from daecore.tree_copy import CopiedPathChange
 
-BACKUP_SCHEMA = 6
+BACKUP_SCHEMA = 7
 
 
 _BACKUP_KEYS = {
-    'schema_version', 'retired', 'reason', 'source', 'target', 'journal_id', 'source_identity',
+    'schema_version', 'source', 'target', 'journal_id', 'source_identity',
     'payload_sha256', 'changes', 'external_leases', 'created_at', 'backup_hash',
     'target_identity', 'phase',
     'retained_target',
@@ -32,13 +32,6 @@ _BACKUP_KEYS = {
 def seal_record(record: dict) -> dict:
     fields = {key: value for key, value in record.items() if key != 'backup_hash'}
     return {**fields, 'backup_hash': hashlib.sha256(canonical_json_bytes(fields)).hexdigest()}
-
-
-def record_locator(record: dict) -> dict:
-    fields = {key: record[key] for key in (
-        'schema_version', 'retired', 'reason', 'source', 'target', 'journal_id', 'source_identity',
-    )}
-    return seal_record(fields)
 
 
 def mutable_paths(model_home_relative: str | None) -> frozenset[str]:
@@ -62,9 +55,7 @@ def _validate_envelope(record):
     if (not isinstance(record, dict)
             or set(record) != _BACKUP_KEYS
             or type(record['schema_version']) is not int
-            or record['schema_version'] != BACKUP_SCHEMA
-            or record['retired'] is not True
-            or record['reason'] != 'relocate-backup'):
+            or record['schema_version'] != BACKUP_SCHEMA):
         raise ValueError('invalid source-preimage binding')
 
 
@@ -121,9 +112,13 @@ def _validate_retained_target(record):
             raise ValueError('invalid retained target binding')
 
 
-def _validate_locator(record, journal_id, locator):
-    if record['journal_id'] != journal_id or (locator is not None and locator != record_locator(record)):
-        raise ValueError('source locator does not match its relocation record')
+def _validate_marker(record, journal_id, marker):
+    """The old copy's marker, when it has one, names this record's move."""
+    if record['journal_id'] != journal_id or (marker is not None and (
+            marker.journal_id != journal_id
+            or not relocation_paths_equal(marker.source, record['source'])
+            or not relocation_paths_equal(marker.target, record['target']))):
+        raise ValueError('the old copy\'s marker does not match its relocation record')
 
 
 def _validate_retirement_summary(record):
@@ -177,14 +172,14 @@ def _valid_change_content(entry):
 
 
 
-def validate_record(record, source: Path, journal_id: str, locator) -> dict:
+def validate_record(record, source: Path, journal_id: str, marker) -> dict:
     _validate_envelope(record)
     _validate_source_identity(record, source)
     _validate_seal(record)
     _validate_collections(record)
     _validate_phase(record)
     _validate_retained_target(record)
-    _validate_locator(record, journal_id, locator)
+    _validate_marker(record, journal_id, marker)
     _validate_retirement_summary(record)
     _validate_model_custody(record, source)
     _validate_changes(record)

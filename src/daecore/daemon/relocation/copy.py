@@ -17,7 +17,10 @@ from daecore.daemon.relocation.state import (
     RELOCATION_MARKER_NAME,
     RelocationStateError,
     normalize_relocation_path,
+    read_relocation_marker,
+    relocation_marker_bytes,
     relocation_paths_equal,
+    seal_relocation_marker,
 )
 from daecore.lifecycle_gate import lifecycle_state_dir
 from daecore.operation_files import WorkArea, replace_file, sync_parent
@@ -94,40 +97,41 @@ def _save_source_backup(source: Path, record: dict, *, create: bool = False) -> 
         if group.reference != str(source):
             raise RelocationStateError('relocation evidence belongs to another source')
         _publish(area.home, group.payload, contents=raw)
-    if read_source_backup(source, journal_id=record['journal_id'], check_locator=False) != sealed:
+    if read_source_backup(source, journal_id=record['journal_id'], check_marker=False) != sealed:
         raise RelocationStateError('relocation backup did not read back')
     return sealed
 
 
-def read_source_backup(source: Path, *, journal_id: str | None = None, check_locator: bool = True,
+def read_source_backup(source: Path, *, journal_id: str | None = None, check_marker: bool = True,
                        read_metadata=None) -> dict | None:
+    """The record of the move that left ``source``, found by ``journal_id`` or through the old copy's marker."""
     source = normalize_relocation_path(source)
-    marker = source / RELOCATION_MARKER_NAME
     try:
-        locator = None
-        if check_locator and file_probe.path_exists(marker, follow_symlinks=False):
+        marker = None
+        if check_marker and file_probe.path_exists(source / RELOCATION_MARKER_NAME, follow_symlinks=False):
             with control_directory(source, trusted=True):
-                locator = json.loads(read_control_bytes(marker, max_bytes=16384))
-            if not isinstance(locator, dict) or locator.get('reason') != 'relocate-backup':
+                marker = read_relocation_marker(source)
+            if marker.state != 'decaying':
+                # A copy that never became a home carries the same file; it is not a moved source.
                 if journal_id is not None:
                     raise ValueError('source has another relocation marker')
                 return None
             if journal_id is None:
-                journal_id = locator['journal_id']
+                journal_id = marker.journal_id
         elif journal_id is None:
             return None
         area = WorkArea(relocation_work_home())
         path = relocation_record_path(journal_id)
         if not file_probe.path_exists(path, follow_symlinks=False):
-            if locator is not None:
-                raise ValueError('the source locator has no owned relocation record')
+            if marker is not None:
+                raise ValueError('the old copy\'s marker has no owned relocation record')
             return None
         with area.open(path, timeout=0) as group:
             if group.reference is None or not relocation_paths_equal(group.reference, source):
                 raise ValueError('relocation work reference names another source')
             reader = read_control_bytes if read_metadata is None else read_metadata
             raw = reader(group.payload, max_bytes=RELOCATION_BACKUP_METADATA_MAX_BYTES)
-        return backup.validate_record(json.loads(raw), source, journal_id, locator)
+        return backup.validate_record(json.loads(raw), source, journal_id, marker)
     except (OSError, ValueError, TypeError, KeyError, RecursionError, RuntimeError) as exc:
         raise RelocationStateError(f'relocation source backup is unreadable or unsupported: {exc}') from exc
 
@@ -140,7 +144,7 @@ def read_relocation_record(journal_id: str, *, read_metadata=None) -> dict | Non
         return None
     with area.open(path, timeout=0) as group:
         source = Path(group.reference)
-    return read_source_backup(source, journal_id=journal_id, check_locator=False, read_metadata=read_metadata)
+    return read_source_backup(source, journal_id=journal_id, check_marker=False, read_metadata=read_metadata)
 
 
 def record_relocation_retirement(record: dict, retirement: dict) -> dict:
@@ -165,7 +169,7 @@ def reserve_source_backup(source: Path, target: Path, *, journal_id: str) -> dic
     model = models_home().resolve()
     model_relative = model.relative_to(source).as_posix() if model.is_relative_to(source) else None
     record = {
-        'schema_version': backup.BACKUP_SCHEMA, 'retired': True, 'reason': 'relocate-backup',
+        'schema_version': backup.BACKUP_SCHEMA,
         'source': str(source), 'target': str(target), 'journal_id': journal_id,
         'source_identity': [info.st_dev, info.st_ino],
         'payload_sha256': None,
@@ -193,10 +197,15 @@ def mark_source_moved(source: Path, *, journal_id: str) -> dict:
     from daecore.storage.database import invalidate_path
 
     record = require_source_backup(source, journal_id=journal_id)
+    marker = seal_relocation_marker(source=source, target=Path(record['target']), journal_id=journal_id,
+                                    state='decaying', payload_sha256=None, reason='relocate-moved')
     with control_directory(source, trusted=True):
-        _publish(source, source / RELOCATION_MARKER_NAME, contents=canonical_json_bytes(backup.record_locator(record)) + b'\n')
+        # Written through work outside the folder, so an interrupted write leaves nothing in it.
+        _publish(source, source / RELOCATION_MARKER_NAME, contents=relocation_marker_bytes(marker))
+        if read_relocation_marker(source) != marker:
+            raise RelocationStateError('the old copy\'s marker did not read back')
     if read_source_backup(source) != record:
-        raise RelocationStateError('source backup locator did not read back')
+        raise RelocationStateError('the old copy\'s marker does not lead to its relocation record')
     invalidate_path(source)
     return record
 

@@ -813,6 +813,12 @@ def test_a_reopen_failure_after_the_location_is_recorded_is_finished_forward(
     # Committed: every program already resolves the moved home, and the old copy is marked.
     assert home_location.read_home_pointer() == target
     assert database.probe_path_safety(source).rule == 'retired-marker'
+    from daecore.daemon.relocation.state import read_relocation_marker
+
+    moved = read_relocation_marker(source)
+    assert (moved.state, moved.reason, moved.payload_sha256) == ('decaying', 'relocate-moved', None)
+    assert (Path(moved.source), Path(moved.target)) == (source, target)
+    assert moved.journal_id == json.loads(home_location.home_pointer_path().read_bytes())['journal']
     assert (target / 'operator-note').read_bytes() == b'preserve'
     assert read_maintenance_manifest().phase is MaintenancePhase.RECOVERY_REQUIRED
 
