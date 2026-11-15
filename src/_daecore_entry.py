@@ -1326,6 +1326,23 @@ def sweep_moved_pythons(root: Path) -> list[str]:
     return left
 
 
+def forget_home_location(home: Path) -> None:
+    """After a purge removed ``home``, remove the record that names it.
+
+    A later setup then starts at the default folder. Until the home is gone the record stays, so
+    a purge that could not finish is found again by the next ``daecore uninstall``. A record
+    naming another folder belongs to another installation and stays.
+    """
+    try:
+        recorded = read_home_pointer()
+        if recorded is not None and os.path.normcase(os.path.abspath(recorded)) == os.path.normcase(
+                os.path.abspath(home)):
+            home_pointer_path().unlink()
+    except (OSError, RuntimeError):
+        # A record left behind only makes the next setup offer the folder it names.
+        pass
+
+
 def remove_uninstalled_runtime(home: Path, target: Path, *, purge: bool) -> int:
     """Finish an uninstall by removing the runtime it ran from.
 
@@ -1382,6 +1399,7 @@ def remove_uninstalled_runtime(home: Path, target: Path, *, purge: bool) -> int:
             if purge:
                 with contextlib.suppress(FileNotFoundError):
                     os.rmdir(home)
+                forget_home_location(home)
                 left_outside = remove_managed_python(ran_on)
                 if left_outside:
                     # Outside the home, like leftover lock files: the purge itself has finished.

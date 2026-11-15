@@ -387,10 +387,31 @@ def test_a_purge_removes_the_home_and_the_managed_python_its_runtime_ran_on(tmp_
     for left in home.iterdir():
         if left.name != 'runtime':
             shutil.rmtree(left)
+    pointer = entry.home_pointer_path()
+    pointer.parent.mkdir(parents=True, exist_ok=True)
+    pointer.write_bytes(entry.encode_home_pointer(home))
 
     assert entry.remove_uninstalled_runtime(home, target, purge=True) == 0
 
     assert not home.exists() and not entry.managed_python_root().exists()
+    assert not pointer.exists(), 'a later setup starts at the default folder'
+
+
+def test_forgetting_a_purged_home_keeps_a_record_that_names_another(tmp_path, monkeypatch):
+    import _daecore_entry as entry
+
+    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local'))
+    monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path / 'local'))
+    pointer = entry.home_pointer_path()
+    pointer.parent.mkdir(parents=True)
+    pointer.write_bytes(entry.encode_home_pointer(tmp_path / 'installed'))
+
+    entry.forget_home_location(tmp_path / 'scratch')
+    assert entry.read_home_pointer() == tmp_path / 'installed'
+
+    entry.forget_home_location(tmp_path / 'installed')
+    assert not pointer.exists()
+    entry.forget_home_location(tmp_path / 'installed')
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='the Windows launcher owns this removal')

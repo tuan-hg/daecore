@@ -409,6 +409,8 @@ def _isolate_external_control_state(
     else:
         monkeypatch.delenv('XDG_RUNTIME_DIR', raising=False)
         monkeypatch.setenv('XDG_STATE_HOME', str(external / 'xdg-state'))
+        # Where the private Python and the relay script hosts launch live.
+        monkeypatch.setenv('XDG_DATA_HOME', str(external / 'xdg-data'))
 
 
 @pytest.fixture(autouse=True)
@@ -492,6 +494,7 @@ def _sandbox_user_dirs(home: Path, control: Path) -> None:
         # real user-wide lifecycle or transaction record is never observed.
         'LOCALAPPDATA': str(control / 'local-app-data'),
         'XDG_STATE_HOME': str(control / 'xdg-state'),
+        'XDG_DATA_HOME': str(control / 'xdg-data'),
     })
     for key in ('CODEX_HOME', 'COPILOT_HOME', 'CLAUDE_CONFIG_DIR', 'HERMES_HOME', 'XDG_RUNTIME_DIR'):
         os.environ.pop(key, None)
@@ -568,6 +571,7 @@ def _daecore_env_isolation(tmp_path):
         'XDG_CONFIG_HOME',
         'XDG_RUNTIME_DIR',
         'XDG_STATE_HOME',
+        'XDG_DATA_HOME',
         'TEMP',
         'TMP',
         'TMPDIR',

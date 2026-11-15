@@ -206,13 +206,14 @@ def run_approved_uninstall(
 
 
 def finish_purge(*, runtime_left: bool, on_notice=None) -> None:
-    """Remove what outlives the home: lock files, its location record, then the managed Python this process runs on.
+    """Remove what outlives the home: lock files, then its location record and the managed Python this process runs on.
 
-    A launcher waiting outside the runtime does the last part instead.
+    A launcher waiting outside the runtime does the second part instead, once the home is gone: while
+    the runtime is left, the record must still lead the next command to this home.
     """
     remove_lock_files_after_purge(on_notice=on_notice)
-    _forget_location(on_notice)
     if not runtime_left:
+        _forget_location(on_notice)
         from _daecore_entry import remove_managed_python
 
         left = remove_managed_python(Path(sys.base_prefix))

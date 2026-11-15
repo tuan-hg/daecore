@@ -62,8 +62,13 @@ def test_a_purge_gives_up_the_managed_python_unless_the_launcher_still_will(monk
     assert calls == ([Path(sys.base_prefix)] if removed else [])
 
 
-def test_a_purge_forgets_where_the_purged_home_was_and_keeps_resolving_it_itself(monkeypatch, tmp_path):
-    """A later setup starts at the default folder; this process must not start writing there."""
+@pytest.mark.parametrize('runtime_left', [False, True])
+def test_a_purge_forgets_where_the_purged_home_was_once_the_home_is_gone(monkeypatch, tmp_path, runtime_left):
+    """A later setup starts at the default folder, and this process must not start writing there.
+
+    While the launcher still has the runtime to remove, the record stays: if that removal fails,
+    the next ``daecore uninstall`` must find this home again.
+    """
     import _daecore_entry as entry
     from daecore import home_pointer, paths
     from daecore.relay_support import home_location
@@ -74,9 +79,9 @@ def test_a_purge_forgets_where_the_purged_home_was_and_keeps_resolving_it_itself
     monkeypatch.setattr(entry, 'remove_managed_python', lambda _ran_on: None)
     monkeypatch.setattr(uninstall_execution, 'remove_lock_files_after_purge', lambda **_kwargs: None)
 
-    uninstall_execution.finish_purge(runtime_left=True)
+    uninstall_execution.finish_purge(runtime_left=runtime_left)
 
-    assert home_location.read_home_pointer() is None
+    assert home_location.read_home_pointer() == (purged if runtime_left else None)
     assert paths.home() == purged
 
 
