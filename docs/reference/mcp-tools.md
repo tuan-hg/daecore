@@ -728,13 +728,13 @@ One that re-syncs from a source document (`authority_denied`): change it
 at its source. An empty or over-long reason, a wrong target count, two
 ids naming one memory, or text missing or given against the operation
 (`invalid_request`): fix the call. A target changed since you read it
-(`memory_changed`): read it again and decide. Exact wording of an
+(`memory_changed`): read it again and decide. Retired wording whose
+current replacement is not a target (`current_replacement_required`
+names it): make that replacement a target. Other exact wording of an
 existing memory without its `replacement_revision`
-(`replacement_revision_required`): pass that memory's
-revision, and if it has a current replacement
-(`current_replacement_required` names it), make that replacement a
-target. Text identical to a target (`identical_content`): change the
-text, or retire instead.
+(`replacement_revision_required`): pass that memory's revision. Text
+identical to a target (`identical_content`): change the text, or retire
+instead.
 ```
 
 <details>

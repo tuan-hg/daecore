@@ -123,13 +123,13 @@ def correct_memory(
     at its source. An empty or over-long reason, a wrong target count, two
     ids naming one memory, or text missing or given against the operation
     (`invalid_request`): fix the call. A target changed since you read it
-    (`memory_changed`): read it again and decide. Exact wording of an
+    (`memory_changed`): read it again and decide. Retired wording whose
+    current replacement is not a target (`current_replacement_required`
+    names it): make that replacement a target. Other exact wording of an
     existing memory without its `replacement_revision`
-    (`replacement_revision_required`): pass that memory's
-    revision, and if it has a current replacement
-    (`current_replacement_required` names it), make that replacement a
-    target. Text identical to a target (`identical_content`): change the
-    text, or retire instead.
+    (`replacement_revision_required`): pass that memory's revision. Text
+    identical to a target (`identical_content`): change the text, or retire
+    instead.
     """
     packet = functools.partial(correction_packet, 'correct_memory')
     problem = _correction_shape_problem(operation, targets, new_content, replacement_revision)
@@ -142,20 +142,26 @@ def correct_memory(
     return _apply(packet, operation, targets, request, new_content=new_content, replacement_revision=replacement_revision)
 
 
-def _correction_shape_problem(operation, targets, new_content, replacement_revision) -> InvalidField | None:
+def _correction_shape_problem(operation, targets, new_content, replacement_revision):
     """What this request's shape gets wrong, before anything is read: the number of targets, then their
     ids, then the reviewed tokens, then the new text."""
-    return (_target_count_problem(operation, targets) or _target_ids_problem(targets)
-            or _revision_tokens_problem(targets, replacement_revision)
-            or _new_content_problem(operation, new_content))
+    from daecore.memory.correction_request import (
+        CorrectionRefused,
+        require_new_content,
+        require_target_count,
+    )
 
-
-def _target_count_problem(operation, targets) -> InvalidField | None:
-    count = len(targets) if isinstance(targets, list) else 0
-    if ((count >= 2) if operation == 'merge' else (count == 1)):
-        return None
-    return InvalidField('targets', 'merge takes two or more targets; replace or retire one.' if operation == 'merge'
-                        else f'{operation} takes exactly one target; merge two or more duplicates.')
+    try:
+        require_target_count(operation, len(targets) if isinstance(targets, list) else 0)
+    except CorrectionRefused as refused:
+        return refused
+    if problem := _target_ids_problem(targets) or _revision_tokens_problem(targets, replacement_revision):
+        return problem
+    try:
+        require_new_content(operation, new_content)
+    except CorrectionRefused as refused:
+        return refused
+    return None
 
 
 def _target_ids_problem(targets) -> InvalidField | None:
@@ -177,14 +183,6 @@ def _revision_tokens_problem(targets, replacement_revision) -> InvalidField | No
         if problem := revision_problem(target.get('memory_revision'), f'targets[{index}].memory_revision'):
             return problem
     return revision_problem(replacement_revision, 'replacement_revision') if replacement_revision is not None else None
-
-
-def _new_content_problem(operation, new_content) -> InvalidField | None:
-    if operation == 'retire' and new_content is not None:
-        return InvalidField('new_content', 'retire takes no new_content; replace the memory to give it new text.')
-    if operation != 'retire' and not (isinstance(new_content, str) and new_content.strip()):
-        return InvalidField('new_content', f'{operation} needs new_content, the body that takes over.')
-    return None
 
 
 def _admit_correction(packet, operation, targets, new_content, *, reason, model, citations, ctx):

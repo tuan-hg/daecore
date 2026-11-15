@@ -478,6 +478,15 @@ class MemoryStore:
         with self._observation_snapshot() as reader:
             return reader.observe_record(record_id)
 
+    def require_reviewed(self, expected: dict[str, str]) -> None:
+        """Refuse with ``memory_changed`` unless each reviewed memory still reads as reviewed.
+
+        A change checks this before any slower lookup, so a stale call learns
+        that first; its commit checks the same tokens again under the lock.
+        """
+        with self._observation_snapshot() as reader:
+            reader.require_revisions(expected)
+
     def observe_all(self) -> list[ObservedMemory]:
         """The complete retained population from one committed snapshot."""
         with self._observation_snapshot() as reader:

@@ -986,10 +986,10 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         after = self._fresh_store().get(bystander.id)
         assert after.is_current  # bystander NOT retired
 
-    def test_concurrent_winner_insert_uses_the_in_lock_remember_disposition(self):
+    def test_a_replacement_saved_after_its_wording_was_read_refuses_unreviewed(self):
+        """Wording read as new must still be new at the write, so another save never becomes an unreviewed
+        winner, nor one this correction would count as its own."""
         from unittest import mock
-
-        from daecore.memory.correction import CorrectionError
 
         store = serving_context().memory_store()
         target = store.remember('Concurrent target is old.').record
@@ -997,32 +997,24 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         original_get = store.get
         hidden = True
 
-        def _hide_preflight_once(record_id):
+        def _saved_after_the_read(record_id):
             nonlocal hidden
             if record_id == concurrent.id and hidden:
                 hidden = False
                 return None
             return original_get(record_id)
 
-        observed = {}
+        # Reviewed before the other save: the agent names no replacement.
+        targets = [{'id': target.id, 'memory_revision': store.observe(target.id).memory_revision}]
+        with mock.patch.object(store, 'get', side_effect=_saved_after_the_read):
+            result = json.loads(_text(server_tools_correction.correct_memory(model='claude-test',
+                operation='replace', correction_reason='replace it', new_content=concurrent.content,
+                targets=targets,
+            )))
 
-        def _capture(*_args, **kwargs):
-            observed['created'] = kwargs['replacement'].created
-            raise CorrectionError('stop after creation verdict')
-
-        with mock.patch.object(store, 'get', side_effect=_hide_preflight_once), mock.patch(
-            'daecore.memory.correction.supersede_record',
-            _capture,
-        ):
-            result = _text(server_tools_correction.correct_memory(model='claude-test',
-                operation='replace',
-                correction_reason='replace it',
-                new_content=concurrent.content,
-                **correction_arguments(target.id, concurrent.content),
-            ))
-
-        assert json.loads(result)['outcome'] == 'error'
-        assert not observed['created']
+        assert (result['outcome'], result['error']['code']) == ('refused', 'replacement_revision_required')
+        after = self._fresh_store()
+        assert after.get(target.id).is_current and after.get(concurrent.id).is_current
 
     def test_similarity_match_cannot_become_a_supersession_winner(self):
         from daecore.memory.records.contracts import memory_id
@@ -1147,10 +1139,8 @@ class MergeToolTests(_CorrectionToolCase):
         assert after.get(b.id).superseded_by == winner_id  # both point at one winner
         assert after.get(winner_id).is_current
 
-    def test_concurrent_merge_winner_uses_the_in_lock_remember_disposition(self):
+    def test_a_merge_result_saved_after_its_wording_was_read_refuses_unreviewed(self):
         from unittest import mock
-
-        from daecore.memory.correction import CorrectionError
 
         store = serving_context().memory_store()
         first = store.remember('Concurrent merge fragment one.').record
@@ -1159,32 +1149,24 @@ class MergeToolTests(_CorrectionToolCase):
         original_get = store.get
         hidden = True
 
-        def _hide_preflight_once(record_id):
+        def _saved_after_the_read(record_id):
             nonlocal hidden
             if record_id == concurrent.id and hidden:
                 hidden = False
                 return None
             return original_get(record_id)
 
-        observed = {}
+        targets = [{'id': record.id, 'memory_revision': store.observe(record.id).memory_revision}
+                   for record in (first, second)]
+        with mock.patch.object(store, 'get', side_effect=_saved_after_the_read):
+            result = json.loads(_text(server_tools_correction.correct_memory(model='claude-test',
+                operation='merge', new_content=concurrent.content, correction_reason='merge them',
+                targets=targets,
+            )))
 
-        def _capture(*_args, **kwargs):
-            observed['created'] = kwargs['replacement'].created
-            raise CorrectionError('stop after creation verdict')
-
-        with mock.patch.object(store, 'get', side_effect=_hide_preflight_once), mock.patch(
-            'daecore.memory.correction.merge_records',
-            _capture,
-        ):
-            result = _text(server_tools_correction.correct_memory(model='claude-test',
-                operation='merge',
-                new_content=concurrent.content,
-                correction_reason='merge them',
-                **correction_arguments([first.id, second.id], concurrent.content),
-            ))
-
-        assert json.loads(result)['outcome'] == 'error'
-        assert not observed['created']
+        assert (result['outcome'], result['error']['code']) == ('refused', 'replacement_revision_required')
+        after = self._fresh_store()
+        assert all(after.get(record.id).is_current for record in (first, second, concurrent))
 
     def test_similarity_match_cannot_become_a_merge_winner(self):
         from daecore.memory.records.contracts import memory_id
@@ -1308,6 +1290,107 @@ class MergeToolTests(_CorrectionToolCase):
         assert json.loads(result)['outcome'] == 'refused'
         assert 'corpus evidence' in result
         assert self._fresh_store().get(a.id).is_current  # untouched
+
+
+class ReviewedStateOrderTests(_CorrectionToolCase):
+    """A stale call is refused as changed before anything slower runs, and reused wording refuses once."""
+
+    def _changed(self, record):
+        """Add a citation to ``record`` after its revision was read, as another writer would."""
+        from daecore.memory.records.citations import CitationInput
+
+        store = self._fresh_store()
+        evidence = store.remember(f'Independent evidence about {record.id}.').record
+        store.update_citations(record.id, add=(CitationInput(evidence.id),),
+                               memory_revision=store.observe(record.id).memory_revision)
+
+    @pytest.mark.parametrize('operation', ['replace', 'merge'])
+    def test_a_stale_correction_is_refused_as_changed_before_its_citations_are_looked_up(self, monkeypatch,
+                                                                                         operation):
+        from daecore.memory import citation_resolution
+
+        store = self._fresh_store()
+        evidence = store.remember('The release checklist names two reviewers.').record
+        targets = [store.remember('Releases need one reviewer.').record]
+        if operation == 'merge':
+            targets.append(store.remember('One reviewer signs a release.').record)
+        text = 'Releases need two reviewers.'
+        arguments = correction_arguments([t.id for t in targets] if operation == 'merge' else targets[0].id, text)
+        self._changed(targets[0])
+        monkeypatch.setattr(citation_resolution, 'resolve_citation_entries',
+                            lambda *_a, **_kw: pytest.fail('a source was looked up for a stale call'))
+
+        reply = json.loads(_text(server_tools_correction.correct_memory(
+            model='claude-test', operation=operation, correction_reason='two reviewers are required',
+            new_content=text, citations=[{'target_id': evidence.id}], **arguments,
+        )))
+
+        assert reply['error']['code'] == 'memory_changed', reply
+
+    def test_a_reused_replacement_changed_since_review_is_refused_before_citations_are_looked_up(self,
+                                                                                                  monkeypatch):
+        from daecore.memory import citation_resolution
+
+        store = self._fresh_store()
+        evidence = store.remember('The runbook names the on-call rota.').record
+        target = store.remember('On-call is weekly.').record
+        reused = store.remember('On-call rotates every two weeks.').record
+        arguments = correction_arguments(target.id, reused.content)
+        self._changed(reused)
+        monkeypatch.setattr(citation_resolution, 'resolve_citation_entries',
+                            lambda *_a, **_kw: pytest.fail('a source was looked up for a stale call'))
+
+        reply = json.loads(_text(server_tools_correction.correct_memory(
+            model='claude-test', operation='replace', correction_reason='two weeks',
+            new_content=reused.content, citations=[{'target_id': evidence.id}], **arguments,
+        )))
+
+        assert reply['error']['code'] == 'memory_changed', reply
+
+    def test_a_stale_reopening_is_refused_before_the_dependency_proof(self, monkeypatch):
+        from daecore.memory import correction
+        from daecore.memory.correction import supersede_record
+
+        store = self._fresh_store()
+        inactive = store.remember('The cache database is memcached.').record
+        supersede_record(store, inactive.id, CorrectionRequest(
+            reason='replace it', expected_revisions=reviewed_revisions(store, inactive.id)))
+        target = store.remember('The cache database is redis.').record
+        arguments = correction_arguments(target.id, inactive.content)
+        self._changed(target)
+        monkeypatch.setattr(correction, 'dependency_scope',
+                            lambda *_a, **_kw: pytest.fail('the dependency proof ran for a stale call'))
+
+        reply = json.loads(_text(server_tools_correction.correct_memory(
+            model='claude-test', operation='replace', correction_reason='back to memcached',
+            new_content=inactive.content, **arguments,
+        )))
+
+        assert reply['error']['code'] == 'memory_changed', reply
+        assert self._fresh_store().get(inactive.id).is_current is False
+
+    def test_retired_wording_with_a_live_replacement_is_refused_once_naming_that_replacement(self):
+        from tests._helpers.evidence_ids import stored
+
+        store = self._fresh_store()
+        old = store.remember('The queue retries five times.').record
+        reply = json.loads(_text(server_tools_correction.correct_memory(
+            model='claude-test', operation='replace', correction_reason='three now',
+            new_content='The queue retries three times.', **correction_arguments(old.id, 'The queue retries three times.'),
+        )))
+        live = stored(store, reply['id'])
+        target = store.remember('The queue never retries.').record
+        # The agent names only the target it read: the wording it chose is retired and replaced.
+        targets = [{'id': target.id, 'memory_revision': store.observe(target.id).memory_revision}]
+
+        refused = json.loads(_text(server_tools_correction.correct_memory(
+            model='claude-test', operation='replace', correction_reason='it retries',
+            new_content=old.content, targets=targets,
+        )))
+
+        assert refused['error']['code'] == 'current_replacement_required', refused
+        assert shown(live) in refused['error']['message']
+        assert self._fresh_store().get(target.id).is_current
 
 
 class ReopenedWinnerTests(_CorrectionToolCase):

@@ -334,11 +334,10 @@ def test_merge_still_requires_review_of_changed_workspace_attribution(tmp_path: 
             MemoryActionIntent.MERGE,
             store=store,
             target_memory_ids=[first.id, second.id],
-            content="one consolidated fact",
             correction_reason="these are fragments",
         )
     )
-    winner = store.remember(prepared.content or "").record
+    winner = store.remember("one consolidated fact").record
     reviewed = reviewed_revisions(store, prepared.target_memory_ids, winner=winner)
     second.workspace_id = "ws-bbbb"
     set_exact_record_state(store, [second])
@@ -356,21 +355,17 @@ def test_merge_still_requires_review_of_changed_workspace_attribution(tmp_path: 
         )
 
 
-def test_supersede_refuses_non_string_replacement_content(tmp_path: Path) -> None:
+def test_a_correction_refuses_new_text_that_is_not_a_string(tmp_path: Path) -> None:
+    from daecore.memory.correction_request import CorrectionRefused, check_correction
+
     store = MemoryStore(store_config(tmp_path))
     target = store.remember("outdated fact").record
 
-    result = _refusal(
-        prepare_memory_action(
-            MemoryActionIntent.SUPERSEDE,
-            store=store,
-            target_memory_ids=[target.id],
-            content=object(),  # type: ignore[arg-type]
-            correction_reason="the durable fact changed",
-        )
-    )
+    with pytest.raises(CorrectionRefused) as refused:
+        check_correction(store, "replace", [target.id], new_content=object(),  # type: ignore[arg-type]
+                         reason="the durable fact changed")
 
-    assert result.code == "invalid_request"
+    assert (refused.value.code, refused.value.field) == ("invalid_request", "new_content")
 
 
 @pytest.mark.parametrize('name,arguments', [

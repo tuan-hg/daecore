@@ -254,13 +254,21 @@ def _require_correction_winner(
     if fresh is None or fresh.incarnation_id != expected.incarnation_id:
         raise CorrectionTargetChangedError('replacement memory is unavailable or was recreated; read it again',
                                            code='memory_changed')
-    if not fresh.is_owned:
-        raise CorrectionTargetChangedError('replacement memory must be owned', code='authority_denied')
-    if fresh.pending_winner_for is not None:
-        _require_pending_for_this_correction(fresh, target_ids=target_ids, activate=activate)
-    elif not fresh.is_current:
-        _require_reopenable(fresh, target_ids=target_ids, get_record=get_record)
+    require_reusable_winner(fresh, target_ids=target_ids, activate=activate, get_record=get_record)
     return fresh
+
+
+def require_reusable_winner(record: MemoryRecord, *, target_ids: set[str], activate: bool,
+                            get_record: Callable[[str], MemoryRecord | None]) -> None:
+    """Refuse a retained memory with the replacement's wording that this correction cannot take over:
+    one not owned, one held for another correction, or a retired one whose replacement path does not end
+    in a target. A correction applies this when it reads the wording, and again under the commit lock."""
+    if not record.is_owned:
+        raise CorrectionTargetChangedError('replacement memory must be owned', code='authority_denied')
+    if record.pending_winner_for is not None:
+        _require_pending_for_this_correction(record, target_ids=target_ids, activate=activate)
+    elif not record.is_current:
+        _require_reopenable(record, target_ids=target_ids, get_record=get_record)
 
 
 def _require_pending_for_this_correction(fresh: MemoryRecord, *, target_ids: set[str], activate: bool) -> None:
@@ -772,6 +780,7 @@ __all__ = [
     'CorrectionError',
     'CorrectionTargetChangedError',
     'CurrentReplacementRequiredError',
+    'require_reusable_winner',
     'SAC_MERGE_MARKER',
     'SAC_REPLACEMENT_MARKER',
     'apply_supersession_fields',

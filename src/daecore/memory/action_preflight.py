@@ -65,6 +65,8 @@ class PreparedMemoryAction:
     action: MemoryActionIntent
     content: str | None = None
     target_memory_ids: tuple[str, ...] = ()
+    # The records a correction's targets name, as this check read them.
+    targets: tuple[MemoryRecord, ...] = ()
     correction_reason: str | None = None
     correction_id: str | None = None
     author: MemoryAuthor | None = None
@@ -343,22 +345,11 @@ def prepare_memory_action(
         if is_source_anchored(target):
             return _refuse(intent, "authority_denied", f"{target.id!r} is read from its source document; edit it there.")
 
-    normalized_content: str | None = None
-    if content is not None:
-        if not isinstance(content, str) or not content.strip():
-            return _refuse(intent, "invalid_request",
-                           f"{intent.value} replacement content must be non-empty when provided.", field="new_content")
-        # New text is kept exactly as given, as remember keeps it.
-        normalized_content = content
-    if intent is MemoryActionIntent.MERGE:
-        if normalized_content is None:
-            return _refuse(intent, "invalid_request", "merge replacement content must be a non-empty string.",
-                           field="new_content")
-
+    # The correction's own checks own its shape and new text.
     return PreparedMemoryAction(
         action=intent,
-        content=normalized_content,
         target_memory_ids=target_ids,
+        targets=tuple(targets),
         correction_reason=normalized_reason,
     )
 

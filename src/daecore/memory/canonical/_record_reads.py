@@ -225,6 +225,13 @@ class RecordReads:
         """Read a body and its edit token in one SQL snapshot, or withhold both."""
         return self._observe_row(self._record_row(record_id))
 
+    def require_revisions(self, expected: dict[str, str]) -> None:
+        """Refuse with ``memory_changed`` unless each memory reads with its reviewed token in this snapshot,
+        by the rule the commit applies again."""
+        from daecore.memory.canonical._revisions import require_revisions
+
+        require_revisions(self._connection(), expected)
+
     def observe_records(self) -> list[ObservedMemory]:
         """Read the full population and its tokens without decoding each body twice."""
         from daecore.memory.canonical._revisions import PUBLICATION_EPOCH_KEY
