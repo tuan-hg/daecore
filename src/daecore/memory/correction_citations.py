@@ -27,7 +27,6 @@ CITES_REPLACEMENT = 'cites_replacement'
 QUOTE_NOT_IN_NEW_TEXT = 'quote_not_in_new_text'
 STALE = 'stale'
 OVER_LIMIT = 'over_limit'
-DROP_REASONS = (CITES_RETIRED_MEMORY, CITES_REPLACEMENT, QUOTE_NOT_IN_NEW_TEXT, STALE, OVER_LIMIT)
 
 
 @dataclass(frozen=True)
@@ -123,7 +122,7 @@ def carried_citations(
     The fresh targets are read under the commit lock, and each citation keeps
     the binding it was made with, so one whose target has changed since still
     reads ``modified``. Each citation not carried gets the first reason that
-    applies, in ``DROP_REASONS`` order: it cites a record the correction
+    applies, in this order: it cites a record the correction
     retires (``retired``) or the winner itself; it is bound to quoted words the
     winner's text does not hold exactly once, judged without a read; it is
     stale; or the winner has no room left for it. One that would become an
@@ -170,4 +169,4 @@ def carried_citations(
                             [{'target_id': target_id, 'reason': reason} for target_id, reason in dropped])
 
 
-__all__ = ['DROP_REASONS', 'CarriedCitations', 'carried_citations']
+__all__ = ['CarriedCitations', 'carried_citations']

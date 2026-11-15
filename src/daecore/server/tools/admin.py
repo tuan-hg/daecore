@@ -21,7 +21,6 @@ from daecore.server.tool_runtime import mcp_tool_guard
 logger = logging.getLogger(__name__)
 # The blocks a request adds to the service diagnosis: the two review queues and the operator's figures.
 HealthBlock = Literal['citations', 'code_references', 'telemetry']
-HEALTH_BLOCKS: tuple[HealthBlock, ...] = ('citations', 'code_references', 'telemetry')
 # The operator's figures, computed only when `telemetry` is asked for.
 TELEMETRY = ('performance', 'faults', 'storage', 'capacity', 'index')
 # Memories each review queue shows; the reply's `next` lists the whole queue.
