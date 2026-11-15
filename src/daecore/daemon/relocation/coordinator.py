@@ -9,6 +9,7 @@ still the home, untouched, and after it the move is only ever finished forward.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 import uuid
@@ -99,12 +100,12 @@ class RenameRefused(RelocationStateError):
 
 def rename_possible(source: Path, target: Path) -> bool:
     """Whether the home can move by a rename: the target is on the source's filesystem, and this
-    process may rename the folder.
+    program does not run from inside the home.
 
-    Windows cannot rename a folder a running program was started from, so a process running
-    from inside the home copies.
+    After a rename, this program would look for every module it has not imported yet at its old
+    path, so one running from the home could not finish the move; the home is copied instead.
     """
-    if os.name == 'nt' and Path(sys.prefix).resolve().is_relative_to(source.resolve()):
+    if Path(sys.prefix).resolve().is_relative_to(source.resolve()):
         return False
     existing = target
     while not file_probe.path_exists(existing):
@@ -556,6 +557,27 @@ def move_home_payload(
         return RelocateResult(source=source, target=target, moved=True, dry_run=False, detail=detail, plan=plan)
 
 
+@contextlib.contextmanager
+def _sole_use(runtimes, home: Path):
+    """Hold every runtime in the home exclusively, which proves no program runs from one.
+
+    Windows renames a folder with a program running from it, and that program would then look
+    for its own modules at the old path. The holds are keyed by each runtime folder's identity,
+    which a rename keeps, so they stay valid across it.
+    """
+    from daecore.runtime_use import RuntimeUsePin, runtime_use_record
+
+    with contextlib.ExitStack() as held:
+        for runtime in runtimes:
+            if runtime_use_record(runtime) is None:
+                raise OSError(f'nothing proves that no program is running from {runtime}')
+            try:
+                held.enter_context(RuntimeUsePin(runtime, exclusive=True, home=home))
+            except OSError as exc:
+                raise OSError(f'a program is running from {runtime} ({exception_text.reason(exc)})') from exc
+        yield
+
+
 def rename_home_payload(
     plan: RelocatePlan,
     *,
@@ -594,10 +616,11 @@ def rename_home_payload(
         record_rename_rewrites(source, journal_id=journal_id, changes=changes, lease_moves=lease_moves)
         before_move()
         try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if file_probe.path_exists(target):
-                target.rmdir()  # Planning permits only an empty existing target.
-            os.rename(source, target)
+            with _sole_use(runtimes, source):
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if file_probe.path_exists(target):
+                    target.rmdir()  # Planning permits only an empty existing target.
+                os.rename(source, target)
         except OSError as exc:
             raise RenameRefused(exception_text.reason(exc)) from exc
         try:

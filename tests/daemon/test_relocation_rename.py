@@ -257,11 +257,10 @@ def test_a_folder_on_another_filesystem_or_holding_this_program_is_copied(tmp_pa
     source = _home(tmp_path, monkeypatch)
     target = tmp_path / 'elsewhere' / 'daecore'
     assert coordinator.rename_possible(source, target)
-    if os.name == 'nt':
-        # Windows cannot rename a folder a running program was started from.
-        with monkeypatch.context() as running_inside:
-            running_inside.setattr(sys, 'prefix', str(source / 'runtime' / 'daecore-test'))
-            assert not coordinator.rename_possible(source, target)
+    # A program running from the home would look for its own modules at the old name after a rename.
+    with monkeypatch.context() as running_inside:
+        running_inside.setattr(sys, 'prefix', str(source / 'runtime' / 'daecore-test'))
+        assert not coordinator.rename_possible(source, target)
     real_stat = Path.stat
 
     def other_device(path, *args, **kwargs):
@@ -321,3 +320,75 @@ def test_a_home_copied_and_then_renamed_remembers_only_the_rename(tmp_path, monk
     assert relocation_record_path(copy_journal).exists()
     _collect()
     assert not relocation_record_path(copy_journal).exists()
+
+
+def _real_runtime(source: Path, tmp_path, monkeypatch) -> Path:
+    """A runtime uv builds inside the home, with the console commands runtime selection looks for."""
+    from daecore.daemon import candidate_checks
+    from daecore.daemon.runtime import enroll_runtime, record_runtime_outcome
+    from daecore.package_install import create_runtime, install_packages, runtime_executable
+    from tests._helpers.wheels import minimal_wheel
+
+    runtime = source / 'runtime' / 'daecore-test'
+    create_runtime(runtime, initialize=enroll_runtime)
+    wheel = minimal_wheel(tmp_path / 'wheels', 'daecore', '0.0.0', files={
+        'daecore/probe.py': 'def main():\n    print("probe")\n',
+        'daecore-0.0.0.dist-info/entry_points.txt':
+            '[console_scripts]\ndaecore = daecore.probe:main\ndaecore-mcp = daecore.probe:main\n',
+    })
+    install_packages(str(runtime_executable(runtime, 'python')), (str(wheel),))
+    record_runtime_outcome(runtime, verified=True)
+    (runtime.parent / 'current').write_text(str(runtime))
+    # Full installed package validation has its own drill; these tests start the runtime itself.
+    monkeypatch.setattr(candidate_checks, 'validate_runtime_candidate', lambda _root: None)
+    return runtime
+
+
+def test_a_real_runtime_starts_from_the_renamed_home(tmp_path, monkeypatch):
+    import subprocess
+
+    from daecore.package_install import runtime_executable
+    from daecore.subprocesses import no_window_kwargs
+
+    source = _home(tmp_path, monkeypatch)
+    _real_runtime(source, tmp_path, monkeypatch)
+    target = tmp_path / 'target-home'
+
+    result = coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
+
+    assert result.successful and result.plan.method == 'rename', result.detail
+    moved = target / 'runtime' / 'daecore-test'
+    ran = subprocess.run([str(runtime_executable(moved, 'python')), '-I', '-c',
+                          'import sys, daecore.probe; print(sys.prefix)'],
+                         capture_output=True, text=True, timeout=60, **no_window_kwargs())
+    assert ran.returncode == 0, ran.stderr
+    assert Path(ran.stdout.strip()).resolve() == moved.resolve()
+
+
+def test_a_program_running_from_the_home_makes_the_move_copy(tmp_path, monkeypatch):
+    """A rename would move that program's files out from under it, so the home is copied and it keeps working."""
+    import subprocess
+
+    from daecore.package_install import runtime_executable
+    from daecore.subprocesses import no_window_kwargs
+
+    source = _home(tmp_path, monkeypatch)
+    runtime = _real_runtime(source, tmp_path, monkeypatch)
+    target = tmp_path / 'target-home'
+    child = subprocess.Popen(
+        [str(runtime_executable(runtime, 'python')), '-I', '-c',
+         'print("ready", flush=True); input(); import daecore.probe; print("still running", flush=True)'],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **no_window_kwargs(),
+    )
+    try:
+        assert child.stdout.readline().strip() == 'ready'
+        result = coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
+        assert result.successful, result.detail
+        assert result.plan.method == 'copy' and 'a program is running from' in result.rename_refused
+        assert home_location.daecore_home() == target
+        output, errors = child.communicate('\n', timeout=30)
+        assert child.returncode == 0 and output.strip() == 'still running', errors
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.wait(timeout=10)
