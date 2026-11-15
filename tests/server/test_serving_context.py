@@ -383,19 +383,14 @@ def test_failed_resource_close_keeps_the_handle_for_an_explicit_retry(tmp_path, 
     assert closes == 2
 
 
-def test_memory_resource_and_health_observation_do_not_initialize_a_store(tmp_path, monkeypatch):
+def test_health_observation_does_not_initialize_a_store(tmp_path, monkeypatch):
     from daecore import paths
-    from daecore.server import application
     from daecore.server.tools.admin import health
     from tests._server_test_helpers import text_of
 
     home = paths.home()
     serving = lifecycle.get_context()
     monkeypatch.setattr(serving, 'config', lambda: _config(tmp_path))
-    resource = json.loads(application.resource_memory_stats())
-    assert resource['records'] == 0
-    assert resource['error'] is None
-    assert not home.exists()
     packet = json.loads(text_of(health()))
     assert packet['readiness']['memory'] == 'unavailable'
     assert any('not been initialized' in notice.get('reason', '') for notice in packet['notices'])

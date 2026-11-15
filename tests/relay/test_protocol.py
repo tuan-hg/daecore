@@ -77,10 +77,10 @@ def test_daemon_headers_resources_read_names_by_uri():
             "jsonrpc": "2.0",
             "id": 1,
             "method": "resources/read",
-            "params": {"uri": "daecore://sources"},
+            "params": {"uri": "daecore://capabilities"},
         },
     )
-    assert headers["Mcp-Name"] == "daecore://sources"
+    assert headers["Mcp-Name"] == "daecore://capabilities"
     # prompts/get still names by ``name``.
     prompts = relay.daemon_headers(
         {"jsonrpc": "2.0", "id": 2, "method": "prompts/get", "params": {"name": "daecore-brief"}},
@@ -851,7 +851,7 @@ def test_relay_envelope_over_real_pipes():
                 "jsonrpc": "2.0",
                 "id": 2,
                 "method": "resources/read",
-                "params": {"uri": "daecore://sources"},
+                "params": {"uri": "daecore://capabilities"},
             }
         )
         + "\n"
@@ -877,7 +877,7 @@ def test_relay_envelope_over_real_pipes():
     assert echo["result"] == {"echo": "tools/call", "name": "health", "uri": None}
     read = next(f for f in lines if f.get("id") == 2)
     assert read["result"]["echo"] == "resources/read"
-    assert read["result"]["uri"] == "daecore://sources"
+    assert read["result"]["uri"] == "daecore://capabilities"
 
 
 # --------------------------------------------------------------------------- #

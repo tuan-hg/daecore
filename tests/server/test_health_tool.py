@@ -12,7 +12,6 @@ from daecore.health_readiness import HEALTH_READINESS_META_KEY
 from daecore.inference import profile
 from daecore.inference.profile import FLOOR_PROFILE, ActiveProfile
 from daecore.memory.store import MemoryStore
-from daecore.server import application
 from daecore.server.lifecycle import get_context
 from daecore.server.tools.admin import health
 from daecore.storage.index import chunk_projection, connections, generations, metadata, profiles
@@ -68,8 +67,6 @@ def test_health_shows_its_index_and_fault_times_in_the_request_calendar(indexed,
     # Stored as epoch seconds; shown to the second with the offset then in force.
     assert packet['index']['indexed_at'] == '2023-11-14T17:13:20-05:00'
     assert packet['faults']['last_at'] == '2023-11-14T17:23:20-05:00'
-    # The resource agents read for index inventory shows the same time.
-    assert json.loads(application.resource_index_stats())['indexed_at'] == '2023-11-14T17:13:20-05:00'
 
 
 @pytest.mark.parametrize('provenance', ['unconfigured', 'pending-candidate', 'corrupt'])
@@ -207,14 +204,17 @@ def test_health_separates_corpus_chunks_from_projected_memory_rows(indexed):
     assert readiness['chunk_count'] == 2 and readiness['index'] == 'ready'
 
 
-def test_index_statistics_failure_uses_the_current_response_contract(configured, monkeypatch):
+def test_an_unreadable_index_is_named_and_leaves_memory_readiness(configured, monkeypatch):
     def unreadable(_path):
         raise OSError('index is unreadable')
     monkeypatch.setattr(profiles, 'read_index_profile', unreadable)
-    result = json.loads(application.resource_index_stats())
-    assert 'schema_version' not in result and result['capacity'] is None
-    assert result['error'] == 'index is unreadable'
-    assert 'scale_status' not in result and 'scale_notice' not in result
+
+    packet, readiness = surfaces(include=['telemetry'])
+
+    assert packet['readiness'] == {'memory': 'ready', 'index': 'unavailable'} and readiness['index'] == 'unavailable'
+    reasons = {notice['code']: notice.get('reason') for notice in packet['notices']}
+    assert reasons['corpus_index_unavailable'] == 'index is unreadable'
+    assert 'index' not in packet and 'capacity' not in packet
 
 
 def test_health_names_a_rejected_calibration(indexed, monkeypatch):
@@ -284,7 +284,7 @@ def test_health_reports_last_index_duration(indexed):
 
 
 @pytest.mark.usefixtures('generation_publication_authority')
-def test_health_and_index_resource_pin_the_resolved_generation(configured, monkeypatch):
+def test_health_pins_the_resolved_generation(configured, monkeypatch):
     from daecore.retrieval import capacity
     from daecore.storage.index.generations import begin_generation, commit_generation
 
@@ -296,20 +296,11 @@ def test_health_and_index_resource_pin_the_resolved_generation(configured, monke
     commit_generation(configured.index_path, generation)
     monkeypatch.setattr(capacity, 'VERIFIED_MAX_CHUNKS', None)
     packet, _ = surfaces(include=['telemetry'])
-    resource = json.loads(application.resource_index_stats())
     assert str(generation) not in json.dumps(packet)
     assert packet['index']['generation'] == 1
     assert 'index_config_hash' not in packet
     assert packet['capacity']['state'] == 'capacity_unverified'
     assert packet['capacity']['strategy'] == 'sign-code-coarse-rescore'
-    assert resource['index_path'] == str(configured.index_path)
-    assert resource['resolved_index_path'] == str(generation)
-    assert resource['generation'] == 1
-    assert resource['index_config_hash'] == 'build-config-abc123'
-    assert resource['capacity']['state'] == 'capacity_unverified'
-    assert resource['capacity']['strategy'] == 'sign-code-coarse-rescore'
-    assert resource['reranker_model'] == configured.reranker_model
-    assert resource['fusion'] == {'mode': 'rrf', 'rrf_k': 60}
 
 
 def _backlog(*, current=0, gone=0, changed=0, moved=0, unresolved=0, pending=0, recheck=()):

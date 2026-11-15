@@ -3,9 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-import daecore.server.application as server_application
 from daecore.security import lock_state
-from daecore.security.lock_state import StoreLockedError
 from daecore.server import boot as server_boot
 from daecore.server import health as server_health
 from daecore.server import transport
@@ -33,23 +31,6 @@ def test_locked_common_boot_runs_no_content_or_maintenance_hook(monkeypatch):
     lock_state.set_locked('test key unavailable')
 
     server_boot.common_boot()
-
-
-def test_locked_mcp_resources_refuse_before_reading_content(monkeypatch):
-
-    monkeypatch.setattr(
-        serving_context(),
-        'config',
-        lambda: pytest.fail('locked resources must not resolve content config'),
-    )
-    lock_state.set_locked('test key unavailable')
-
-    for resource in (
-        server_application.resource_sources, server_application.resource_index_stats,
-        server_application.resource_memory_stats,
-    ):
-        with pytest.raises(StoreLockedError):
-            resource()
 
 
 def test_locked_health_snapshot_does_not_try_to_open_index(monkeypatch, tmp_path):

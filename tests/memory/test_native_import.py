@@ -1257,14 +1257,14 @@ def test_resync_deletes_notes_when_the_body_changed(tmp_path, monkeypatch):
     assert rebuilt.content == 'MEMORY\n\nUpdated raw memory.'  # the rebuild happened
     assert 'annotations' not in rebuilt.metadata
     assert 'operator verified this note' not in str(rebuilt.to_dict())
-    before = rebuilt.to_dict(), store.database.event_count()
+    before = rebuilt.to_dict(), len(store.database.list_events())
     for operation in (edit_annotation, withdraw_annotation):
         arguments = {'content': 'Must not return.'} if operation is edit_annotation else {}
         with pytest.raises(AnnotationError) as refused:
             operation(store, rebuilt.id, note_id=added['note_id'],
                       **arguments, expected_revisions=reviewed_revisions(store, rebuilt.id))
         assert refused.value.code == 'annotation_unknown'
-        assert (store.get(rebuilt.id).to_dict(), store.database.event_count()) == before
+        assert (store.get(rebuilt.id).to_dict(), len(store.database.list_events())) == before
     if had_authors:
         assert (rebuilt.metadata or {}).get(AUTHORS_KEY)  # lineage carried
 

@@ -90,7 +90,7 @@ def test_a_listen_for_changes_nothing_emits_acknowledges_none_of_them(monkeypatc
     generation = _swappable(relay, monkeypatch)
 
     with pump(relay, _answering_post()) as host:
-        host.send(listen('stream', resourcesListChanged=True, resourceSubscriptions=['daecore://sources']))
+        host.send(listen('stream', resourcesListChanged=True, resourceSubscriptions=['daecore://capabilities']))
         assert _acknowledgment(host, 'stream')['params']['notifications'] == {}
         host.send(request(1, 'tools/list'))
         host.reply(1)

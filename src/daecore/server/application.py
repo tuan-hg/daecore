@@ -6,13 +6,8 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.request_state import RequestStateBoundary
 from mcp.types import ToolAnnotations
 
-from daecore import exception_text
 from daecore.agent_use.features import AgentFeatures
-from daecore.config import Config
-from daecore.memory.records.coordinates import Attention
-from daecore.retrieval.searcher import RRF_K_DEFAULT
 from daecore.server._utils import _resource_json
-from daecore.server.lifecycle import get_context
 from daecore.server.tool_inventory import require_public_mcp_tool_inventory, write_audit_tools
 from daecore.server.tool_requests import ToolRequestMiddleware, harden_registered_tool_arguments
 from daecore.server.tools import (
@@ -26,14 +21,6 @@ from daecore.server.tools import (
     recall,
 )
 from daecore.server.tools._variants import tool_for_features
-from daecore.storage.index import profiles
-
-
-def _configured_source_entries(config: Config | None = None):
-    """Applied source inventory."""
-    from daecore.retrieval.workspace_resolution import configured_source_entries
-
-    return configured_source_entries(config or get_context().config())
 
 # Hosts deliver MCP instruction text unevenly: Claude Code 2.1.296 shows
 # 4,096 characters up front, Copilot CLI only in a session started with
@@ -207,146 +194,6 @@ def resource_capabilities(features: AgentFeatures, *, registered_mcp_tools=None)
     return rendered
 
 
-def resource_sources() -> str:
-    """Read-only inventory of configured Daecore sources."""
-    from daecore.security.lock_state import assert_unlocked
-
-    assert_unlocked()
-    config = get_context().config()
-    entries = _configured_source_entries(config)
-    payload = {
-        'repo_root': str(config.repo_root),
-        'config_path': str(config.config_path) if config.config_path else None,
-        'source_count': len(entries),
-        'sources': [
-            {
-                'workspace_id': entry.workspace_id,
-                'workspace_name': entry.workspace_name,
-                'workspace_root': str(entry.root_path),
-                'name': getattr(source, 'name', ''),
-                'path': str(getattr(source, 'path', '')),
-                'parser': getattr(source, 'parser', ''),
-                'files': list(getattr(source, 'files', ())),
-            }
-            for entry in entries
-            for source in (entry.source,)
-        ],
-    }
-    return _resource_json(payload)
-
-
-def resource_index_stats() -> str:
-    """Read-only SQLite index statistics for agent inventory checks."""
-    from daecore.retrieval.capacity import assess_capacity
-    from daecore.security.lock_state import assert_unlocked
-    from daecore.time_utils import calendar, shown_epoch
-
-    assert_unlocked()
-    config = get_context().config()
-    try:
-        profile = profiles.read_index_profile(config.index_path)
-    except Exception as exc:  # noqa: BLE001 — resources stay readable diagnostics.
-        payload = {
-            'index_path': str(config.index_path),
-            'resolved_index_path': str(config.index_path),
-            'generation': None,
-            'exists': config.index_path.exists(),
-            'chunk_count': 0,
-            'embedder_model': None,
-            'embedder_dim': None,
-            'index_config_hash': None,
-            'reranker_model': config.reranker_model,
-            'fusion': {
-                'mode': 'rrf',
-                'rrf_k': RRF_K_DEFAULT,
-            },
-            'schema': None,
-            'indexed_at': None,
-            'last_index_duration_ms': None,
-            'source_counts': {},
-            'capacity': None,
-            'error': exception_text.reason(exc),
-        }
-        return _resource_json(payload)
-    resolved_index_path = profile.resolved_index_path
-
-    capacity = assess_capacity(profile.chunk_count, observation=get_context().search_capacity())
-    payload = {
-        'index_path': str(config.index_path),
-        'resolved_index_path': str(resolved_index_path),
-        'generation': profile.generation,
-        'exists': profile.exists,
-        'chunk_count': profile.chunk_count,
-        'embedder_model': profile.embedder_model,
-        'embedder_dim': profile.embedder_dim,
-        'index_config_hash': profile.index_config_hash,
-        'reranker_model': config.reranker_model,
-        'fusion': {
-            'mode': 'rrf',
-            'rrf_k': RRF_K_DEFAULT,
-        },
-        'schema': profile.schema_version,
-        # When the index last finished, as an agent's replies show times.
-        'indexed_at': shown_epoch(profile.indexed_at, calendar()),
-        'last_index_duration_ms': profile.last_index_duration_ms,
-        'source_counts': profile.source_counts,
-        'capacity': capacity.as_dict(),
-        'error': None,
-    }
-    return _resource_json(payload)
-
-
-def resource_memory_stats() -> str:
-    """Read-only generated-memory store statistics."""
-    from daecore.security.lock_state import assert_unlocked
-
-    assert_unlocked()
-    payload = {
-        'path': None,
-        'records': 0,
-        'current_records': 0,
-        'active_records': 0,
-        'events': 0,
-        'attention': {},
-        'tiers': {},
-        'error': None,
-    }
-    try:
-        from daecore.time_utils import utc_now
-
-        at = utc_now()
-        with get_context().inspection_store() as store:
-            if store is None:
-                return _resource_json(payload)
-            records = current = active = 0
-            attention, tiers = {}, {}
-            with store.database.query_snapshot(include_activity=True) as snapshot:
-                for batch in snapshot.iter_record_batches():
-                    for record in batch:
-                        records += 1
-                        current += record.is_current
-                        state = record.attention_state(at)
-                        tier = record.effective_tier(at)
-                        active += record.is_current and state is Attention.ACTIVE
-                        if state is not None:
-                            attention[state.value] = attention.get(state.value, 0) + 1
-                        if tier is not None:
-                            tiers[tier.value] = tiers.get(tier.value, 0) + 1
-                events = snapshot.event_count()
-            payload.update({
-                'path': str(store.memory_dir),
-                'records': records,
-                'current_records': current,
-                'active_records': active,
-                'events': events,
-                'attention': attention,
-                'tiers': tiers,
-            })
-    except Exception as exc:  # noqa: BLE001 — resources should report failures, not fail discovery.
-        payload['error'] = exception_text.reason(exc)
-    return _resource_json(payload)
-
-
 def _annotations(name: str) -> ToolAnnotations:
     """What a host may assume before calling a tool: a read rewrites no memory,
     though recall records what it delivered; every change tool but remember can
@@ -404,12 +251,6 @@ def create_application(features: AgentFeatures) -> _DaemonServer:
         schema = public_result_schema(tool, get_type_hints(functions[tool], include_extras=True)['return'], features)
         return _resource_json(schema, compact=True)
 
-    for uri, function in (
-        ('daecore://sources', resource_sources),
-        ('daecore://index/stats', resource_index_stats),
-        ('daecore://memory/stats', resource_memory_stats),
-    ):
-        mcp.resource(uri)(function)
     # Implementations never import this application. Select signatures and
     # descriptions before the SDK builds its models and before hardening.
     for tool in (

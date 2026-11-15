@@ -1,12 +1,11 @@
 """Serving construction and the real SDK's fixed public inventory."""
 import asyncio
-import json
 from types import SimpleNamespace
 
 import pytest
 
 from daecore.agent_use.capabilities import RESULT_CONTRACTS_URI
-from daecore.server import application, lifecycle, model_residency
+from daecore.server import lifecycle, model_residency
 from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES
 from tests._helpers.serving_index import config_for_index
 from tests._server_test_helpers import _BASIC_TOML, configured_server
@@ -44,15 +43,5 @@ def test_source_configuration_cannot_change_the_tool_inventory(toml):
             assert not {'include_candidates', 'include_dormant', 'attention'} & set(tool.input_schema['properties'])
     assert asyncio.run(server.mcp.list_prompts()) == []
     assert {str(resource.uri) for resource in asyncio.run(server.mcp.list_resources())} == {
-        'daecore://capabilities', RESULT_CONTRACTS_URI, 'daecore://sources', 'daecore://index/stats',
-        'daecore://memory/stats',
-    }
-
-
-def test_source_resource_uses_workspace_authority():
-    configured_server(_BASIC_TOML)
-    payload = json.loads(application.resource_sources())
-    assert payload['source_count'] == 2
-    assert {(row['workspace_id'], row['name']) for row in payload['sources']} == {
-        ('ws-test', 'lessons'), ('ws-test', 'errors'),
+        'daecore://capabilities', RESULT_CONTRACTS_URI,
     }

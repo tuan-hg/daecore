@@ -340,7 +340,7 @@ def test_batch_citation_changes_keep_unmentioned_evidence_and_refuse_partial_upd
     removed = record.citations[0]['edge_id']
     reference = removed[:21] if short else removed
     before = record.to_dict()
-    event_count = store.database.event_count()
+    event_count = len(store.database.list_events())
     with pytest.raises(CitationError) as refused:
         store.update_citations(
             record.id, remove=(reference,),
@@ -349,7 +349,7 @@ def test_batch_citation_changes_keep_unmentioned_evidence_and_refuse_partial_upd
         )
     assert refused.value.code == 'not_found'
     assert store.get(record.id).to_dict() == before
-    assert store.database.event_count() == event_count
+    assert len(store.database.list_events()) == event_count
     changed = store.update_citations(
         record.id, remove=(reference,),
         add=(CitationInput(replacement.id),),
@@ -384,7 +384,7 @@ def test_colliding_short_citation_ids_refuse_without_removing_either(tmp_path, m
     by_target = dict(zip((target.id for target in targets), edges, strict=True))
     monkeypatch.setattr(citations, 'edge_identity', lambda *, target, **kwargs: by_target[target.id])
     record = store.remember('Supported by two facts.', citations=tuple(CitationInput(target.id) for target in targets)).record
-    before = record.to_dict(), store.database.event_count()
+    before = record.to_dict(), len(store.database.list_events())
 
     with pytest.raises(CitationError) as ambiguous:
         store.update_citations(record.id, remove=(edges[0][:21],),
@@ -392,7 +392,7 @@ def test_colliding_short_citation_ids_refuse_without_removing_either(tmp_path, m
         )
     assert ambiguous.value.code == 'ambiguous_id'
     assert all(edge in str(ambiguous.value) for edge in edges)
-    assert (store.get(record.id).to_dict(), store.database.event_count()) == before
+    assert (store.get(record.id).to_dict(), len(store.database.list_events())) == before
 
     changed = store.update_citations(record.id, remove=(edges[1],),
         memory_revision=store.observe(record.id).memory_revision,

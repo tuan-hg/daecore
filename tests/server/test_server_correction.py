@@ -510,7 +510,7 @@ class RevertToolTests(_CorrectionToolCase):
                     **correction_arguments(target.id),
                 )))
             assert result['outcome'] == 'retired'
-        before = [store.get(target.id).to_dict() for target in targets], store.database.event_count()
+        before = [store.get(target.id).to_dict() for target in targets], len(store.database.list_events())
 
         refused = json.loads(_text(server_tools_correction.revert_correction(
             model='claude-test', correction_id=correction_ids[0][:21],
@@ -519,7 +519,7 @@ class RevertToolTests(_CorrectionToolCase):
         assert refused['outcome'] == 'refused'
         for correction_id in correction_ids:
             assert correction_id in refused['error']['message']
-        assert ([store.get(target.id).to_dict() for target in targets], store.database.event_count()) == before
+        assert ([store.get(target.id).to_dict() for target in targets], len(store.database.list_events())) == before
 
         restored = json.loads(_text(server_tools_correction.revert_correction(
             model='claude-test', correction_id=correction_ids[1],

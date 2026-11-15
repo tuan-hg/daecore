@@ -29,11 +29,6 @@ class HistoryReads:
             out.append(MemoryEvent.from_dict(json.loads(row['payload'])))
         return out
 
-    def event_count(self) -> int:
-        """Count retained lifecycle events without decoding their payloads."""
-        row = self._connection().execute('SELECT COUNT(*) FROM events').fetchone()
-        return int(row[0])
-
     def matching_correction_ids(self, prefix: str, *, limit: int) -> list[str]:
         """Correction ids matching a prefix among visible owned history.
 

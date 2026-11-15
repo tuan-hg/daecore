@@ -631,10 +631,10 @@ def test_revert_does_not_partially_restore_a_merge_with_a_held_target(store, hel
     # The visible participant still names this operation. Undo must retain
     # all of its targets and refuse rather than restoring only that participant.
     assert resolve_correction_reference(store, correction_id[:21], operation='revert') == correction_id
-    before = [tuple(row) for row in conn.execute('SELECT id, payload FROM records ORDER BY id')], store.database.event_count()
+    before = [tuple(row) for row in conn.execute('SELECT id, payload FROM records ORDER BY id')], len(store.database.list_events())
     with pytest.raises(CorrectionError, match='no longer owns every target'):
         revert_correction(store, correction_id, now=NOW + timedelta(seconds=1))
-    after = [tuple(row) for row in conn.execute('SELECT id, payload FROM records ORDER BY id')], store.database.event_count()
+    after = [tuple(row) for row in conn.execute('SELECT id, payload FROM records ORDER BY id')], len(store.database.list_events())
     assert after == before
     release_hold(conn, record_id=held.id, raw_hash=payload_sha256(raw), current_runtime_identity='correction-revert-test')
     conn.commit()
