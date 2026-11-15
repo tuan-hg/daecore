@@ -33,9 +33,16 @@ def program(request):
 
 
 def _point_at(program, home: Path) -> Path:
+    """Record ``home`` as the writer does: a new file replaces the old one, never an edit in place.
+
+    Readers rely on that: a file with the same identity, size and modification time is one they
+    already read, and two in-place writes of the same length within one clock tick look the same.
+    """
     pointer = program.home_pointer_path()
     pointer.parent.mkdir(parents=True, exist_ok=True)
-    pointer.write_bytes(program.encode_home_pointer(home))
+    staged = pointer.with_name(pointer.name + '.new')
+    staged.write_bytes(program.encode_home_pointer(home))
+    os.replace(staged, pointer)
     return pointer
 
 
