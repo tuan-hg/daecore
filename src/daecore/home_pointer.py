@@ -19,11 +19,12 @@ HOME_ENV_VAR = home_location.HOME_ENV_VAR
 def record_home(home: Path, *, journal: str | None = None) -> None:
     """Make ``home`` the recorded location, on disk when this returns.
 
-    The default location needs no record, so recording it removes one. ``journal`` names the
-    relocation that moved the home, when one did.
+    The default location needs no record to be found, so recording it removes one. ``journal``
+    names the relocation that moved the home, when one did; a move always writes its record, the
+    default location included, because the record under its journal id is what commits the move.
     """
     home = Path(home)
-    if _same_folder(home, home_location.default_home()):
+    if journal is None and _same_folder(home, home_location.default_home()):
         _publish(None)
         return
     _publish(home_location.encode_home_pointer(home, journal=journal))

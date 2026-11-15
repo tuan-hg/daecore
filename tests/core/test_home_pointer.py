@@ -137,6 +137,18 @@ def test_a_move_is_known_to_have_committed_only_by_the_record_it_wrote(tmp_path)
     assert home_pointer.moved_by(journal) is None
 
 
+def test_a_move_to_the_default_folder_still_writes_the_record_that_commits_it():
+    """The default folder is found without a record, but only a record can say which move put Daecore there."""
+    journal, default = '4' * 32, Path.home() / '.daecore'
+    try:
+        home_pointer.record_home(default, journal=journal)
+        assert home_pointer.moved_by(journal) == default
+        assert home_location.daecore_home() == default
+    finally:
+        home_pointer.record_home(default)
+    assert not home_location.home_pointer_path().exists()
+
+
 def test_a_damaged_record_never_reads_as_a_committed_move(tmp_path):
     pointer = home_location.home_pointer_path()
     pointer.parent.mkdir(parents=True)

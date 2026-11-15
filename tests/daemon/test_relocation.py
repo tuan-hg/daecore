@@ -783,10 +783,15 @@ def test_fenced_relocation_records_nothing_before_the_moved_home_verifies(
     assert "DAECORE_HOME" not in os.environ
 
 
+@pytest.mark.parametrize('to_default_folder', [False, True])
 def test_a_reopen_failure_after_the_location_is_recorded_is_finished_forward(
-    tmp_path, monkeypatch,
+    tmp_path, monkeypatch, to_default_folder,
 ):
-    """Recording the location commits the move: a failure after it never sends anyone back."""
+    """Recording the location commits the move: a failure after it never sends anyone back.
+
+    A move back to the default folder commits the same way, although that folder needs no record
+    to be found: the record is what tells recovery the move finished.
+    """
     from daecore.daemon.fence import OfflineMaintenanceFence
     from daecore.daemon.maintenance.manifest import read_maintenance_manifest
     from daecore.daemon.maintenance.records import MaintenancePhase
@@ -797,6 +802,11 @@ def test_a_reopen_failure_after_the_location_is_recorded_is_finished_forward(
     source.mkdir()
     (source / 'operator-note').write_bytes(b'preserve')
     target = tmp_path / 'target-home'
+    if to_default_folder:
+        for name in ('HOME', 'USERPROFILE'):
+            monkeypatch.setenv(name, str(tmp_path / 'profile'))
+        target = home_location.default_home()
+        assert target == tmp_path / 'profile' / '.daecore'
     home_pointer.record_home(source, journal='0' * 32)
     monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: False)
     real_reopen = OfflineMaintenanceFence.reopen
