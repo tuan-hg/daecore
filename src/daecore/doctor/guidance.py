@@ -71,6 +71,10 @@ _REASON_ACTIONS = {
         "Run `daecore setup`. If you edited the entry yourself, point it at the relay script setup "
         "names, outside Daecore's folder."
     ),
+    "host_entry_names_old_home": (
+        "Run `daecore setup`. If you edited the entry yourself, remove its DAECORE_HOME setting and point it "
+        "at the relay script setup names."
+    ),
     "host_integration_drift": "Run `daecore setup`.",
     "host_model_evidence_missing": "Check that the host is current and that its Daecore connection is the relay.",
     "host_plan_failed": "Run `daecore setup --check`.",

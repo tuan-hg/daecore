@@ -63,6 +63,51 @@ def test_doctor_names_an_entry_that_still_launches_from_the_home(wired, tmp_path
     assert check.counts['targets_inside_home'] == 1
 
 
+@pytest.mark.parametrize('how', ['launch-path', 'own-variable'])
+@pytest.mark.parametrize('old_folder_gone', [False, True])
+def test_doctor_names_an_entry_that_still_points_at_the_folder_the_last_move_left(
+    wired, tmp_path, monkeypatch, how, old_folder_gone,
+):
+    """The old folder is usually removed within seconds, so Doctor knows it from the move's kept record."""
+    from daecore import home_pointer
+    from daecore.daemon.relocation import copy as relocation_copy
+    from daecore.doctor.session import run_doctor
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope, yield_operation_admission
+
+    with operation_scope('daecore.cli.setup', initiator=Initiator.CLI):
+        _wire('codex', tmp_path, monkeypatch)
+        before = inspect_host_integrations()
+    home, old, journal = Path(os.environ['DAECORE_HOME']), tmp_path / 'old-home', 'c' * 32
+    old.mkdir()
+    relocation_copy.reserve_source_backup(old, home, journal_id=journal)
+    relocation_copy.record_copied_payload(old, journal_id=journal, entries=())
+    relocation_copy.record_relocation_phase(old, journal_id=journal, phase='activated')
+    home_pointer.record_home(home, journal=journal)
+    if old_folder_gone:
+        old.rmdir()
+    path = wired.codex_config
+    if how == 'launch-path':
+        written = json.dumps(str(relay_script_path())).encode()
+        path.write_bytes(path.read_bytes().replace(written, json.dumps(str(old / 'relay' / 'mcp_relay.py')).encode()))
+    else:
+        # The entry's own setting for where Daecore lives, added by hand beside what setup wrote.
+        header, text = '[mcp_servers.daecore.env]\n', path.read_text(encoding='utf-8')
+        setting = f'DAECORE_HOME = {json.dumps(str(old))}\n'
+        path.write_text(text.replace(header, header + setting) if header in text else f'{text}\n{header}{setting}',
+                        encoding='utf-8')
+
+    with yield_operation_admission():
+        with operation_scope('daecore.cli.doctor', initiator=Initiator.CLI):
+            result = run_doctor()
+    check = next(check for area in result.areas for check in area.checks if check.check_id == 'host.integrations.health')
+    assert check.reason_code == 'host_entry_names_old_home'
+    assert check.counts['targets_naming_old_home'] == 1
+    with operation_scope('daecore.cli.setup', initiator=Initiator.CLI):
+        # A result cached before the move must not be reused: the remembered folder is part of what was checked.
+        assert inspect_host_integrations().identity_digest != before.identity_digest
+
+
 def test_a_folder_list_that_names_the_home_is_not_a_launch_path(wired, tmp_path, _setup_operation, monkeypatch):
     """Hosts keep lists of folders a person worked in; working inside the home launches nothing from it."""
     _wire('codex', tmp_path, monkeypatch)

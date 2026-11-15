@@ -221,6 +221,19 @@ def _resource_rows(snapshot, dot):
     return rows
 
 
+def _old_folder_rows(old, dot, *, verbose: bool):
+    """The folder the last move left: still being removed, or removed except for files that were never Daecore's."""
+    if not old:
+        return ()
+    if not old['removed']:
+        size = f" {dot} {term.format_bytes(old['payload_bytes'])}" if old['payload_bytes'] else ''
+        waiting = f" {dot} waiting: {old['waiting']}" if verbose and old['waiting'] else ''
+        return (('old folder', f"{old['path']} {dot} being removed{size}{waiting}"),)
+    names = ', '.join(old['left']) + (', and more' if old['more'] else '')
+    count = 'more than ' * old['more'] + term.count(len(old['left']), 'item')
+    return (('old folder', f"{old['path']} {dot} removed, except {count} not Daecore's: {names}"),)
+
+
 def _retained_note(artifacts, stream) -> None:
     """One line when retained files need attention, which -v lists; an incomplete list may hold more.
     Both lines say when the list was checked: files cleaned up after that still appear."""
@@ -508,6 +521,7 @@ def render_status(snapshot, *, verbose=False, stream=None):
         ('automatic sync', _sync_label(snapshot, corpus, dot)),
         *((('index rebuild', _rebuild_label(rebuild, dot)),) if isinstance(rebuild, dict) else ()),
         ('compute', _compute_label(snapshot, dot)),
+        *_old_folder_rows(snapshot.old_folder, dot, verbose=verbose),
     ], stream=stream)
     term.panel('Resources', _resource_rows(snapshot, dot), stream=stream)
     if not verbose:

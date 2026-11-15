@@ -8,7 +8,7 @@ from typing import Any
 from daecore import exception_text, file_probe
 from daecore.artifact_observation import ARTIFACT_TIMES
 
-STATUS_SCHEMA_VERSION = 18
+STATUS_SCHEMA_VERSION = 19
 
 # The instants in the daemon's watcher snapshot, as key paths for ``time_utils.shown_times``: status
 # carries the snapshot as ``live_updates``, and sources and sync as ``watcher``.
@@ -120,6 +120,8 @@ class SystemStatusSnapshot:
     resources: dict[str, Any] = field(default_factory=dict)
     tool_usage: dict[str, Any] = field(default_factory=dict)
     settings: dict[str, Any] = field(default_factory=dict)
+    old_folder: dict[str, Any] | None = None
+    """The folder the last move left, while it is still being removed or still holds other files."""
 
     schema_version = STATUS_SCHEMA_VERSION
 
@@ -149,6 +151,7 @@ class SystemStatusSnapshot:
             "resources": self.resources,
             "tool_usage": self.tool_usage,
             "settings": self.settings,
+            "old_folder": self.old_folder,
         }
 
 
@@ -184,6 +187,14 @@ def _home_unsafe(path: Path) -> bool:
     from daecore.private_files import control_refusal
 
     return file_probe.path_is_dir(path) and control_refusal(path) is not None
+
+
+def _old_folder() -> dict[str, Any] | None:
+    """The folder the last move left, when there is something to say about it."""
+    from daecore.daemon.relocation.last_move import old_folder
+
+    folder = old_folder()
+    return folder.as_dict() if folder is not None and folder.visible else None
 
 
 def _home_location_degradation() -> list[str]:
@@ -402,6 +413,7 @@ def build_status_snapshot(
         operations=read_operation_status(),
         live_updates=dict(daemon_raw.get('live_updates') or {}),
         settings=settings,
+        old_folder=_old_folder(),
         workspaces=workspace_rows,
         daemon=daemon,
         runtime=runtime,

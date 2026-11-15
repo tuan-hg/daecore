@@ -66,12 +66,11 @@ def record_home(home: Path, *, journal: str | None = None) -> None:
         raise OSError(f"the record of Daecore's location did not read back: {home_location.home_pointer_path()}")
 
 
-def moved_by(journal: str) -> Path | None:
-    """The home the record names, when the move with this journal id is what wrote it.
+def recorded_move() -> tuple[Path, str] | None:
+    """The recorded home and the journal id of the move that put it there, when a move wrote the record.
 
-    A move commits by writing the record, so this is how its recovery tells a finished move from
-    one that never got that far. ``None`` covers no record, another folder's record and a record
-    another writer made since. A damaged record raises ``ValueError``.
+    ``None`` covers no record and a record another writer, such as setup, made. A damaged record
+    raises ``ValueError``.
     """
     from daecore.private_files import read_control_bytes
 
@@ -80,7 +79,19 @@ def moved_by(journal: str) -> Path | None:
     except FileNotFoundError:
         return None
     home = home_location.decode_home_pointer(raw)
-    return home if json.loads(raw).get('journal') == journal else None
+    journal = json.loads(raw).get('journal')
+    return (home, journal) if isinstance(journal, str) else None
+
+
+def moved_by(journal: str) -> Path | None:
+    """The home the record names, when the move with this journal id is what wrote it.
+
+    A move commits by writing the record, so this is how its recovery tells a finished move from
+    one that never got that far. ``None`` covers no record, another folder's record and a record
+    another writer made since. A damaged record raises ``ValueError``.
+    """
+    move = recorded_move()
+    return move[0] if move is not None and move[1] == journal else None
 
 
 def forget_home(home: Path) -> bool:

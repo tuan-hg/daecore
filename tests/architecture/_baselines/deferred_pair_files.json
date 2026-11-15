@@ -139,6 +139,7 @@
   "setup/_planning.py",
   "setup/_uninstall_removal.py",
   "setup/_uninstall_runtime.py",
+  "setup/assurance_provider.py",
   "setup/bootstrap/__init__.py",
   "setup/bootstrap/_acceleration.py",
   "setup/bootstrap/planning.py",

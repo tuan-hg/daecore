@@ -39,7 +39,7 @@ def test_status_json_is_one_schema_seventeen_snapshot() -> None:
     expected = json.loads(json.dumps(time_utils.shown_times(snapshot.as_dict(), STATUS_TIMES, time_utils.calendar())))
     assert payload == {
         **expected,
-        "schema_version": 18,
+        "schema_version": 19,
         "ok": True,
     }
     assert payload['live_updates'] == {}
@@ -49,7 +49,7 @@ def test_status_json_is_one_schema_seventeen_snapshot() -> None:
         'workspaces', 'index', 'models', 'background_tasks', 'maintenance',
         'current_operation', 'degradation', 'daecore_home', 'memory_store_present',
         'inventory', 'observed_at', 'operations', 'live_updates', 'version', 'resources', 'tool_usage',
-        'settings',
+        'settings', 'old_folder',
     }
     assert payload['workspaces'] == []
 
@@ -167,7 +167,7 @@ def test_status_json_failure_stays_one_parseable_object() -> None:
     assert payload == {
         "error": "workspace registry unreadable",
         "ok": False,
-        "schema_version": 18,
+        "schema_version": 19,
     }
 
 

@@ -66,6 +66,7 @@ LAYERS = {
         'custody': (
             'daecore.daemon.relocation.capacity',
             'daecore.daemon.relocation.copy',
+            'daecore.daemon.relocation.last_move',
             'daecore.daemon.maintenance',
             'daecore.daemon.runtime',
             'daecore.daemon.uninstall_transaction',

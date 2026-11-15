@@ -70,6 +70,11 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
          False),
         ("targets", "managed file", "managed files", False),
     ),
+    "host_entry_names_old_home": (
+        ("targets_naming_old_home", "file still pointing at Daecore's old folder",
+         "files still pointing at Daecore's old folder", False),
+        ("targets", "managed file", "managed files", False),
+    ),
     "host_integration_drift": (
         ("drifted_targets", "outdated file", "outdated files", False),
         ("customized_targets", "customized file", "customized files", False),
@@ -184,6 +189,10 @@ _REASON_MESSAGES = {
     "host_entry_inside_home": (
         "An AI tool's configuration launches a file inside Daecore's folder, which stops working when the "
         "folder moves."
+    ),
+    "host_entry_names_old_home": (
+        "An AI tool's configuration still points at the folder Daecore moved away from, so that tool cannot "
+        "connect."
     ),
     "host_integration_drift": "Managed host files differ from the current Daecore templates.",
     "host_integration_not_installed": "No supported agent-host integration is installed.",

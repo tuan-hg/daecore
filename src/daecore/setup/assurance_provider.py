@@ -27,6 +27,7 @@ class HostInspection:
     planning_failures: int
     identity_digest: str
     targets_inside_home: int = 0
+    targets_naming_old_home: int = 0
 
 
 _LAUNCH_KEYS = frozenset({'command', 'args', 'cwd', 'env'})
@@ -56,12 +57,24 @@ def _names_folder(text: str, folder: Path) -> bool:
     return re.search(re.escape(prefix) + r'''(?=$|[/\s"'])''', text) is not None
 
 
-def _launches_from_home(target: Path, home: Path) -> bool:
-    """Whether a host's configuration file starts a program from inside the home.
+def _old_home() -> Path | None:
+    """The folder the last move left, for as long as that move is remembered."""
+    from daecore.daemon.relocation.last_move import last_move_record
 
-    Nothing Daecore renders lives there, so such a path is a hand edit, and it stops working
-    when the home moves. Only launch settings count: these files also keep lists of folders a
-    person worked in, which may name the home.
+    try:
+        record = last_move_record()
+    except (OSError, ValueError):
+        return None
+    return None if record is None else Path(record['source'])
+
+
+def _launch_names(target: Path, folder: Path) -> bool:
+    """Whether a host's configuration file starts a program from ``folder``, or points Daecore at it.
+
+    Nothing Daecore renders lives inside the home, so such a path is a hand edit: it stops
+    working when the home moves, and one that names the folder a move left never works again.
+    Only launch settings count: these files also keep lists of folders a person worked in,
+    which may name the home.
     """
     import tomllib
 
@@ -77,7 +90,7 @@ def _launches_from_home(target: Path, home: Path) -> bool:
     except (OSError, ValueError, RuntimeError):
         # Planning reports a file it cannot read; an unreadable file launches nothing known.
         return False
-    return any(_names_folder(value, home) for value in _launch_values(document))
+    return any(_names_folder(value, folder) for value in _launch_values(document))
 
 
 def _plan_host_inventory():
@@ -157,7 +170,7 @@ def inspect_host_integrations() -> HostInspection:
     }
     target_facts: dict[str, dict[str, object]] = {}
     failures = 0
-    daecore_home = home()
+    daecore_home, old_home = home(), _old_home()
     plans = _plan_host_inventory()
     owned = owned_hosts(plans)
     managed = set(owned)
@@ -184,7 +197,8 @@ def inspect_host_integrations() -> HostInspection:
                 "content_hash": item.expected_content_hash,
                 "template_hash": item.template_hash,
                 "preimage_error": bool(item.preimage_error),
-                "inside_home": _launches_from_home(item.target_path, daecore_home),
+                "inside_home": _launch_names(item.target_path, daecore_home),
+                "old_home": old_home is not None and _launch_names(item.target_path, old_home),
             }
     facts = tuple(target_facts[key] for key in sorted(target_facts))
     return HostInspection(
@@ -199,9 +213,10 @@ def inspect_host_integrations() -> HostInspection:
         ),
         planning_failures=failures,
         targets_inside_home=sum(bool(fact["inside_home"]) for fact in facts),
+        targets_naming_old_home=sum(bool(fact["old_home"]) for fact in facts),
         identity_digest=digest_identity(
             {
-                "schema": "daecore.host-assurance.v2",
+                "schema": "daecore.host-assurance.v3",
                 "managed_hosts": sorted(managed),
                 "targets": facts,
                 "planning_failures": failures,
@@ -239,7 +254,7 @@ def inspect_model_evidence(home: Path | None = None) -> ModelEvidenceInspection:
 class HostIntegrationsProvider:
     provider_id = "host.integrations.provider"
     # 6: a configuration that points inside the home is reported.
-    provider_version = "6"
+    provider_version = "7"
 
     def __init__(
         self,
@@ -263,6 +278,7 @@ class HostIntegrationsProvider:
             "planning_failures": inspection.planning_failures,
             "targets": inspection.targets,
             "targets_inside_home": inspection.targets_inside_home,
+            "targets_naming_old_home": inspection.targets_naming_old_home,
             "writes_without_model_evidence": evidence.without_evidence,
         }
         # The window of recent writes moves with every call, so how many it
@@ -272,6 +288,9 @@ class HostIntegrationsProvider:
             verdict, reason = ObservationVerdict.FAIL, "host_plan_failed"
         elif not inspection.managed_hosts and not inspection.targets:
             verdict, reason = ObservationVerdict.NOT_APPLICABLE, "host_integration_not_installed"
+        elif inspection.targets_naming_old_home:
+            # First: that tool cannot reach Daecore at all until its entry changes.
+            verdict, reason = ObservationVerdict.WARN, "host_entry_names_old_home"
         elif inspection.targets_inside_home:
             # Named before drift: setup fixes its own entry, but only the person can fix their edit.
             verdict, reason = ObservationVerdict.WARN, "host_entry_inside_home"

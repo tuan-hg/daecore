@@ -152,6 +152,7 @@ def collect_relocation_artifacts() -> tuple[WorkResult, ...]:
         MAINTENANCE_RELEASE_KIND,
         collect_completed_operation_work,
     )
+    from daecore.daemon.relocation.last_move import REMEMBERED, last_move_journal
 
     home = relocation_work_home()
     results = list(collect_completed_operation_work(home))
@@ -160,15 +161,22 @@ def collect_relocation_artifacts() -> tuple[WorkResult, ...]:
     for path in budget.children(area.root):
         if not path.name.startswith('relocation-') or path.name.startswith('relocation-prune-'):
             continue
+        journal = path.name.removeprefix('relocation-')
         try:
-            record = read_relocation_record(path.name.removeprefix('relocation-'))
+            record = read_relocation_record(journal)
             retired = record['retirement'] if record else None
             if retired and retired.get('released') is True:
                 proof = area.root / f"{MAINTENANCE_RELEASE_KIND}-{retired['operation']}"
                 if not file_probe.path_exists(proof, follow_symlinks=False):
+                    # A location record that cannot be read raises here, so nothing is released
+                    # while it is unknown which move the location comes from.
+                    remembered = record['phase'] == 'activated' and last_move_journal() == journal
                     with area.open(path, timeout=0) as group:
-                        group.release(reason='completed relocation and copy retirement have both finished')
-                    if group.cleanup is not None:
+                        if not remembered:
+                            group.release(reason='completed relocation and copy retirement have both finished')
+                        elif group.reason != REMEMBERED:
+                            group.retain('retained', reason=REMEMBERED, reference=group.reference)
+                    if not remembered and group.cleanup is not None:
                         results.append(group.cleanup)
         except (OSError, RuntimeError, ValueError) as exc:
             results.append(WorkResult(path, 'retained', str(exc)))

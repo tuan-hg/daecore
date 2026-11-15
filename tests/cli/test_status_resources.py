@@ -36,6 +36,27 @@ def _flat(snapshot, *, verbose=False):
     return ' '.join(stream.getvalue().split())
 
 
+def test_the_folder_the_last_move_left_is_shown_until_nothing_is_left_to_say(monkeypatch):
+    monkeypatch.setenv('COLUMNS', '200')
+    old = {'path': 'C:/old/.daecore', 'moved_to': 'D:/Daecore', 'payload_bytes': 6 * 1024 * _MIB, 'removed': False,
+           'waiting': 'a file is open in another program', 'left': [], 'more': False}
+
+    removing = _flat(replace(status_snapshot(), old_folder=old))
+    assert 'old folder C:/old/.daecore · being removed · 6.0 GiB' in removing
+    assert 'waiting' not in removing
+    assert 'being removed · 6.0 GiB · waiting: a file is open in another program' in _flat(
+        replace(status_snapshot(), old_folder=old), verbose=True)
+
+    left = _flat(replace(status_snapshot(), old_folder={**old, 'removed': True, 'waiting': None,
+                                                        'left': ['notes.txt', 'scratch']}))
+    assert "old folder C:/old/.daecore · removed, except 2 items not Daecore's: notes.txt, scratch" in left
+    crowded = _flat(replace(status_snapshot(), old_folder={**old, 'removed': True, 'waiting': None,
+                                                           'left': ['a', 'b'], 'more': True}))
+    assert "removed, except more than 2 items not Daecore's: a, b, and more" in crowded
+
+    assert 'old folder' not in _flat(status_snapshot())
+
+
 @pytest.mark.parametrize('width', [32, 60, 100])
 @pytest.mark.parametrize('encoding', ['ascii', 'utf-8'])
 def test_resource_content_survives_narrow_and_plain_terminals(monkeypatch, width, encoding):

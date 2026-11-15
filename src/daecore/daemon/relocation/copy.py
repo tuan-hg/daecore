@@ -82,6 +82,7 @@ def _publish(root: Path, path: Path, *, contents: bytes | None = None, link: str
         sync_parent(path)
 
 
+AWAITING_COMPLETION = 'Relocation is awaiting verified completion.'
 # What the record may still grow by after the copy: the target's identity and what removal notes.
 _RECORD_GROWTH_RESERVE = 64 * 1024
 
@@ -97,7 +98,7 @@ def _save_source_backup(source: Path, record: dict, *, create: bool = False, res
         context = area.open(path, timeout=0)
     else:
         context = area.allocate('relocation', work_id=record['journal_id'], state='retained',
-                                reason='Relocation is awaiting verified completion.', reference=str(source))
+                                reason=AWAITING_COMPLETION, reference=str(source))
     with context as group:
         if group.reference != str(source):
             raise RelocationStateError('relocation evidence belongs to another source')

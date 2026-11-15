@@ -12,6 +12,19 @@ from daecore.daemon.relocation.copy import read_relocation_record, relocation_wo
 from daecore.operation_files import WorkArea
 
 
+def _removal_finished(journal) -> bool:
+    """Whether the old folder's removal is done; the record itself is kept while its move is the last one."""
+    return read_relocation_record(journal)['retirement']['released'] is True
+
+
+def _unfinished(outcomes):
+    """Cleanup results that say something is stuck; the record kept to remember the last move is not one."""
+    from daecore.daemon.relocation.last_move import REMEMBERED
+
+    return [item for item in outcomes
+            if item.status == 'failed' or (item.status == 'retained' and item.reason != REMEMBERED)]
+
+
 def _collect():
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
@@ -93,8 +106,8 @@ def test_completion_cleanup_preserves_later_accepted_data(tmp_path, monkeypatch)
     assert not source.exists(), outcomes
     assert (target / 'accepted').read_bytes() == b'later accepted data'
     assert any(item.status == 'removed' for item in outcomes)
-    assert read_relocation_record(journal) is None
-    assert not _collect()
+    assert _removal_finished(journal)
+    assert not _unfinished(_collect())
 
 
 def _listing(root):
@@ -155,10 +168,84 @@ def test_a_file_that_appeared_after_the_move_is_left_and_everything_carried_is_r
     assert (source / 'later' / 'deep').read_bytes() == b'and this'
     assert probe_path_safety(source).rule == 'retired-marker'
     assert (target / 'accepted').read_bytes() == b'original accepted data'
-    assert not any(item.status in {'failed', 'retained'} for item in outcomes), outcomes
+    assert not _unfinished(outcomes), outcomes
     # Removal is finished: later passes neither retry it nor touch what was left.
     _collect()
     assert _listing(source) == ['daecore.retired.json', 'later', 'later/deep', 'unique']
+
+
+def test_the_last_move_is_remembered_until_the_next_one(tmp_path, monkeypatch):
+    """Its record outlives the old folder, so the folder can still be named; the next move takes its place."""
+    from daecore.daemon.relocation.copy import relocation_record_path
+    from daecore.daemon.relocation.last_move import REMEMBERED, last_move_record, old_folder
+
+    source, middle, first = _move(tmp_path, monkeypatch)
+    _collect()
+    assert not source.exists() and _removal_finished(first)
+    assert last_move_record()['source'] == str(source)
+    with WorkArea(relocation_work_home()).open(relocation_record_path(first), timeout=0) as group:
+        assert group.reason == REMEMBERED
+    assert old_folder().visible is False
+    assert not _unfinished(_collect())
+
+    final = tmp_path / 'final'
+    result = coordinator.relocate_home(coordinator.plan_relocate_home(middle, final))
+    assert result.successful and result.cleanup == 'removed', result.detail
+    _collect()
+
+    assert read_relocation_record(first) is None
+    assert last_move_record()['source'] == str(middle)
+    assert not middle.exists() and (final / 'accepted').read_bytes() == b'original accepted data'
+
+
+def test_setup_recording_the_location_again_ends_the_memory_of_the_move(tmp_path, monkeypatch):
+    from daecore.daemon.relocation.last_move import last_move_record, old_folder
+
+    _source, target, journal = _move(tmp_path, monkeypatch)
+    _collect()
+    assert last_move_record() is not None
+
+    home_pointer.record_home(target)
+    _collect()
+
+    assert last_move_record() is None and old_folder() is None
+    assert read_relocation_record(journal) is None
+
+
+def test_the_old_folder_is_reported_while_it_is_being_removed_and_while_it_holds_other_files(
+    tmp_path, monkeypatch,
+):
+    import shutil
+
+    from daecore.daemon.relocation import last_move
+
+    source, target, _journal = _move(tmp_path, monkeypatch)
+
+    waiting = last_move.old_folder()
+    assert (waiting.path, waiting.moved_to, waiting.removed, waiting.visible) == (source, target, False, True)
+    assert waiting.waiting == 'injected busy original copy'
+    assert waiting.payload_bytes >= len(b'original accepted data') and waiting.left == ()
+
+    for index in range(3):
+        (source / f'mine-{index}').write_bytes(b'not part of Daecore')
+    _collect()
+    left = last_move.old_folder()
+    assert (left.removed, left.waiting, left.left, left.more, left.visible) == (
+        True, None, ('mine-0', 'mine-1', 'mine-2'), False, True)
+
+    # The listing is bounded: a folder someone filled is not read to its end.
+    for index in range(3, 12):
+        (source / f'mine-{index}').write_bytes(b'not part of Daecore')
+    crowded = last_move.old_folder()
+    assert len(crowded.left) == last_move.LEFT_NAMES_SHOWN and crowded.more is True
+
+    # A drive that is not reachable now reads as nothing to report, never as an error.
+    with monkeypatch.context() as unplugged:
+        unplugged.setattr(last_move.os, 'scandir', lambda _path: (_ for _ in ()).throw(OSError('device not ready')))
+        assert last_move.old_folder().visible is False
+
+    shutil.rmtree(source)
+    assert last_move.old_folder().visible is False
 
 
 def test_removal_stopped_by_a_file_in_use_goes_on_from_there_on_the_next_pass(tmp_path, monkeypatch):
@@ -298,7 +385,7 @@ def test_detachment_retry_preserves_a_new_source_path_occupant(tmp_path, monkeyp
     outcomes = _collect()
     assert (source / 'new-owner').read_bytes() == b'keep the successor', outcomes
     assert (target / 'accepted').read_bytes() == b'original accepted data'
-    assert not any(item.status in {'failed', 'retained'} for item in outcomes), outcomes
+    assert not _unfinished(outcomes), outcomes
 
 
 def test_missing_completion_proof_keeps_original_copy(tmp_path, monkeypatch):
@@ -335,10 +422,10 @@ def test_detached_retry_keeps_recorded_model_custody(tmp_path, monkeypatch, inte
     with monkeypatch.context() as changed:
         changed.setenv('DAECORE_MODELS_HOME', str(tmp_path / 'new-cache'))
         outcomes = _collect()
-    assert job.exists() and lease.exists() and read_relocation_record(journal) is not None
+    assert job.exists() and lease.exists() and not _removal_finished(journal)
     assert any('recorded model cache' in item.reason for item in outcomes), outcomes
     outcomes = _collect()
-    assert not job.exists() and not lease.exists() and read_relocation_record(journal) is None, outcomes
+    assert not job.exists() and not lease.exists() and _removal_finished(journal), outcomes
     assert (target / 'accepted').read_bytes() == b'original accepted data'
 
 
@@ -367,7 +454,7 @@ def test_detached_cleanup_retries_without_losing_its_dependencies(tmp_path, monk
     assert not source.exists()
     assert (target / 'accepted').read_bytes() == b'original accepted data'
     outcomes = _collect()
-    assert read_relocation_record(journal) is None, outcomes
+    assert _removal_finished(journal), outcomes
     assert (target / 'accepted').read_bytes() == b'original accepted data'
 
 
