@@ -620,7 +620,7 @@ class FsVirtualizationInstallTests:
         assert rc == 1
         assert "virtualized filesystem" in captured.err
         assert "--force-virtualized-fs" in captured.err
-        assert "Move DAECORE_HOME" in captured.err
+        assert "Move Daecore to a folder on a fixed local drive" in captured.err
 
     def test_force_virtualized_fs_writes_acknowledgement_and_continues(
         self,

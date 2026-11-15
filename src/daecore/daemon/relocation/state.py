@@ -184,18 +184,21 @@ def payload_tree_sha256(root: Path) -> str:
     )
 
 
-def copy_relocation_payload(source: Path, staging: Path, *, excluded: frozenset[str] = frozenset()):
+def copy_relocation_payload(source: Path, staging: Path, *, excluded: frozenset[str] = frozenset(),
+                            copied_bytes=None):
     """Copy a home payload once into pre-marked staging, without control files.
 
     Returns the copy and the entries that were read, hashed as they were read: the one pass
-    over the source that a move makes.
+    over the source that a move makes. ``copied_bytes`` is told the bytes copied so far and
+    the total as the copy goes.
     """
     source = Path(source)
     staging = Path(staging)
     _require_real_directory(source, label="relocation source")
     _require_real_directory(staging, label="relocation staging")
 
-    return copy_tree_recorded(source, staging, excluded=RELOCATION_CONTROL_PATHS | excluded)
+    return copy_tree_recorded(source, staging, excluded=RELOCATION_CONTROL_PATHS | excluded,
+                              copied_bytes=copied_bytes)
 
 
 def _marker_from_dict(value: dict[str, Any]) -> RelocationMarker:

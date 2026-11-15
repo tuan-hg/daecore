@@ -785,27 +785,72 @@ def disable():
                                  token='atlas', warning=None)
 
 
-def relocate():
-    """`daecore relocate --to D:\\daecore --yes`: the plan, then the moved home."""
-    from daecore.cli.commands.relocate import _finish, _render_plan
-    from daecore.daemon.relocation.coordinator import RelocatePlan, RelocateResult
+_RELOCATE_FROM, _RELOCATE_TO = Path(r'C:\Users\person\.daecore'), Path(r'D:\Daecore')
+
+
+def _relocate_plan():
+    from daecore.daemon.relocation.coordinator import RelocatePlan
     from daecore.disk_capacity import CapacityAssessment, VolumeCapacity
 
-    source, target = Path(r'C:\Users\person\.daecore'), Path(r'D:\daecore')
-    plan = RelocatePlan(source=source, target=target, allowed=True, reason='target is local-only and available',
-                        action_hint='daecore status',
-                        capacity=CapacityAssessment(volumes=(VolumeCapacity(Path('D:\\'), 2_400_000_000,
-                                                                            182_000_000_000),)))
-    with term.lifecycle(f'Moving storage to {target}', stream=sys.stdout) as flow:
-        _render_plan(plan, flow)
-        flow.stage('apply', 'Applying relocation plan',
-                   detail='fencing, backing up, moving, verifying, recording the location')
+    return RelocatePlan(source=_RELOCATE_FROM, target=_RELOCATE_TO, allowed=True,
+                        reason='target is local-only and available', action_hint='daecore status',
+                        capacity=CapacityAssessment(volumes=(VolumeCapacity(Path('D:\\'), 6_980_000_000,
+                                                                            872_000_000_000),)),
+                        payload_bytes=6_870_000_000)
+
+
+def _relocated(service, *, old, connections=()):
+    """`daecore relocate D:\\Daecore --yes` whose move is recorded: the plan, then the four-part result."""
+    from daecore.cli.commands.relocate import _finish, _render_plan
+    from daecore.daemon.relocation.coordinator import RelocateResult
+
+    plan = _relocate_plan()
+    with term.lifecycle(f'Moving Daecore to {_RELOCATE_TO}', stream=sys.stdout) as flow:
+        _render_plan(plan, stream=sys.stdout)
         with term.task("Moving Daecore's home", stream=sys.stdout) as task:
-            task.stop('ok', detail=str(target))
-        _finish(RelocateResult(source=source, target=target, moved=True, dry_run=False, activated=True,
-                               daemon_restarted=True, plan=plan,
-                               detail=f'copied, verified and activated {target}; previous copy removed'),
-                dry_run=False, flow=flow)
+            task.stop('ok')
+        _finish(RelocateResult(_RELOCATE_FROM, _RELOCATE_TO, moved=True, dry_run=False, activated=True,
+                               service=service, plan=plan, detail=''),
+                connections=connections, connections_error=None,
+                old={'path': str(_RELOCATE_FROM), 'moved_to': str(_RELOCATE_TO), 'payload_bytes': 6_870_000_000,
+                     'more': False, **old},
+                flow=flow)
+
+
+def relocate():
+    """A move to another drive: the service restarts and the old copy is already gone."""
+    _relocated('running', old={'removed': True, 'waiting': None, 'left': []})
+
+
+def relocate_waiting():
+    """A move whose old copy waits on a file in use, with an assistant-app entry someone edited by hand."""
+    _relocated('running', old={'removed': False, 'waiting': 'a file is open in another program', 'left': []},
+               connections=(Path(r'C:\Users\person\.codex\config.toml'),))
+
+
+def relocate_restart_failed():
+    """A recorded move whose service did not start at the new folder: the command fails and names the fix."""
+    _relocated('failed', old={'removed': True, 'waiting': None, 'left': []})
+
+
+def relocate_refused():
+    """`daecore relocate E:\\Daecore` on a USB drive: refused before anything is copied."""
+    from daecore.cli.commands.relocate import _refused
+
+    plan = replace(_relocate_plan(), allowed=False, target=Path(r'E:\Daecore'),
+                   reason='the target is not on a fixed local drive: E:\\ is a drive attached over USB',
+                   action_hint='Choose a folder on a fixed local drive: Daecore stops working whenever its drive '
+                               'is unplugged.')
+    with term.lifecycle(f'Moving Daecore to {plan.target}', stream=sys.stdout) as flow:
+        _refused(plan, flow)
+
+
+def relocate_preview():
+    """`daecore relocate D:\\Daecore --dry-run`: the plan, and nothing moved."""
+    from daecore.cli.commands.relocate import _preview
+
+    with term.lifecycle(f'Moving Daecore to {_RELOCATE_TO}', stream=sys.stdout) as flow:
+        _preview(_relocate_plan(), flow)
 
 
 def uninstall():
@@ -901,7 +946,9 @@ SCREENS = {'front': render_front_door,
            'remember': remember, 'correct': correct, 'revert': revert, 'backup': backup, 'send': send,
            'receive': receive, 'reclassify': reclassify, 'rebuild-word-index': rebuild_word_index,
            'refresh': refresh, 'restart': restart, 'enable': enable, 'disable': disable,
-           'relocate': relocate, 'uninstall': uninstall, 'help-pages': help_pages}
+           'relocate': relocate, 'relocate-waiting': relocate_waiting,
+           'relocate-restart-failed': relocate_restart_failed, 'relocate-refused': relocate_refused,
+           'relocate-preview': relocate_preview, 'uninstall': uninstall, 'help-pages': help_pages}
 # Timed demonstrations: never part of 'all' or the snapshot set.
 DEMOS = {'live': live}
 

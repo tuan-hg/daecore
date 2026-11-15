@@ -26,8 +26,10 @@ class HostInspection:
     customized_targets: int
     planning_failures: int
     identity_digest: str
-    targets_inside_home: int = 0
-    targets_naming_old_home: int = 0
+    # Host configuration files a person edited to launch from a Daecore home, or to name the
+    # folder the last move left: only the person can fix them, so they are named.
+    entries_inside_home: tuple[Path, ...] = ()
+    entries_naming_old_home: tuple[Path, ...] = ()
 
 
 _LAUNCH_KEYS = frozenset({'command', 'args', 'cwd', 'env'})
@@ -169,6 +171,7 @@ def inspect_host_integrations() -> HostInspection:
         MergeAction.STALE_REFRESH,
     }
     target_facts: dict[str, dict[str, object]] = {}
+    paths: dict[str, Path] = {}
     failures = 0
     daecore_home, old_home = home(), _old_home()
     plans = _plan_host_inventory()
@@ -190,6 +193,7 @@ def inspect_host_integrations() -> HostInspection:
                     "target": str(item.target_path.resolve(strict=False)).casefold(),
                 }
             )
+            paths[key] = item.target_path
             target_facts[key] = {
                 "host": plan.host,
                 "action": item.merge_plan.action.value,
@@ -201,6 +205,9 @@ def inspect_host_integrations() -> HostInspection:
                 "old_home": old_home is not None and _launch_names(item.target_path, old_home),
             }
     facts = tuple(target_facts[key] for key in sorted(target_facts))
+
+    def named(fact: str) -> tuple[Path, ...]:
+        return tuple(sorted(paths[key] for key, value in target_facts.items() if value[fact]))
     return HostInspection(
         managed_hosts=len(managed),
         targets=len(facts),
@@ -212,8 +219,8 @@ def inspect_host_integrations() -> HostInspection:
             fact["action"] == MergeAction.CUSTOMIZED.value for fact in facts
         ),
         planning_failures=failures,
-        targets_inside_home=sum(bool(fact["inside_home"]) for fact in facts),
-        targets_naming_old_home=sum(bool(fact["old_home"]) for fact in facts),
+        entries_inside_home=named("inside_home"),
+        entries_naming_old_home=named("old_home"),
         identity_digest=digest_identity(
             {
                 "schema": "daecore.host-assurance.v3",
@@ -277,8 +284,8 @@ class HostIntegrationsProvider:
             "managed_hosts": inspection.managed_hosts,
             "planning_failures": inspection.planning_failures,
             "targets": inspection.targets,
-            "targets_inside_home": inspection.targets_inside_home,
-            "targets_naming_old_home": inspection.targets_naming_old_home,
+            "targets_inside_home": len(inspection.entries_inside_home),
+            "targets_naming_old_home": len(inspection.entries_naming_old_home),
             "writes_without_model_evidence": evidence.without_evidence,
         }
         # The window of recent writes moves with every call, so how many it
@@ -288,10 +295,10 @@ class HostIntegrationsProvider:
             verdict, reason = ObservationVerdict.FAIL, "host_plan_failed"
         elif not inspection.managed_hosts and not inspection.targets:
             verdict, reason = ObservationVerdict.NOT_APPLICABLE, "host_integration_not_installed"
-        elif inspection.targets_naming_old_home:
+        elif inspection.entries_naming_old_home:
             # First: that tool cannot reach Daecore at all until its entry changes.
             verdict, reason = ObservationVerdict.WARN, "host_entry_names_old_home"
-        elif inspection.targets_inside_home:
+        elif inspection.entries_inside_home:
             # Named before drift: setup fixes its own entry, but only the person can fix their edit.
             verdict, reason = ObservationVerdict.WARN, "host_entry_inside_home"
         elif inspection.drifted_targets or inspection.customized_targets:

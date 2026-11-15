@@ -74,7 +74,8 @@ def emit_command_failure(args, error: BaseException, *, code: str, outcome_unkno
         from daecore.daemon.relocation.coordinator import RelocateResult
         from daecore.paths import home
 
-        payload = RelocateResult(home(), Path(args.to), moved=False, dry_run=args.dry_run, detail=message).to_dict()
+        payload = RelocateResult(home(), Path(args.path or args.to), moved=False, dry_run=args.dry_run,
+                                 detail=message).to_dict()
     else:
         raise ValueError(f'no machine failure contract for {route}')
     if outcome_unknown and route != 'search':

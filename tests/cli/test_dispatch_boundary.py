@@ -105,7 +105,8 @@ def _minimal_leaf_argv(
             continue
         action = group._group_actions[0]
         selected.add(action)
-        argv.append(action.option_strings[0])
+        if action.option_strings:  # A positional in the group is given by its value alone.
+            argv.append(action.option_strings[0])
         if action.nargs != 0:
             argv.append(_argument_value(action))
     for action in leaf._actions:
@@ -437,7 +438,7 @@ def test_store_fs_refusal_is_clean_failed_precondition_without_crash_log(
     def _refuse(_args):
         raise StoreFsUnsafeError(
             'rule=cloud-tag; final_path=X; remediation: move it with '
-            '`daecore relocate --to <local path>`',
+            '`daecore relocate <folder on a fixed local drive>`',
         )
 
     code = _run_main_with(
@@ -485,7 +486,7 @@ def test_real_memory_handler_fs_refusal_crosses_clean_dispatch_boundary(
     def _refuse(_config, **_kwargs):
         raise StoreFsUnsafeError(
             'rule=drive-remote; final_path=X; remediation: move it with '
-            '`daecore relocate --to <local path>`',
+            '`daecore relocate <folder on a fixed local drive>`',
         )
 
     monkeypatch.setattr(memory_store, 'MemoryStore', _refuse)

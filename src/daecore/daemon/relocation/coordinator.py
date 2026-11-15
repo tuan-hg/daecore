@@ -57,6 +57,8 @@ class RelocatePlan:
     action_hint: str
     residual: RelocationResidual | None = None
     capacity: CapacityAssessment | None = field(default=None, compare=False)
+    # The bytes of the files the move copies, from the same walk as the capacity.
+    payload_bytes: int | None = field(default=None, compare=False)
 
     def can_attempt(self, *, dry_run: bool = False) -> bool:
         """Only a known space shortfall may be retried through approved cleanup."""
@@ -71,48 +73,60 @@ class RelocatePlan:
             "reason": self.reason,
             "action_hint": self.action_hint,
             "capacity": self.capacity.to_dict() if self.capacity is not None else None,
+            "payload_bytes": self.payload_bytes,
         }
+
+
+# What runs Daecore at the new folder once the move is recorded.
+SERVICE_RUNNING = 'running'
+SERVICE_ON_DEMAND = 'on_demand'  # It was not running; an assistant app starts it when it needs it.
+SERVICE_DISABLED = 'disabled'  # Daecore was disabled before the move and stays so.
+SERVICE_FAILED = 'failed'
+_SERVICE_FINE = frozenset({SERVICE_RUNNING, SERVICE_ON_DEMAND, SERVICE_DISABLED})
+
+
+class MoveCommittedError(RelocationStateError):
+    """The move is recorded, so it stands, but finishing it here failed; Daecore finishes it when it next starts."""
 
 
 @dataclass(frozen=True)
 class RelocateResult:
     source: Path
     target: Path
+    # The copy is complete, verified and in place at the target.
     moved: bool
     dry_run: bool
     detail: str
-    backup: Path | None = None
-    marker: Path | None = None
-    daemon_stopped: bool = False
-    daemon_restarted: bool = False
+    # The location record names the target: the move's commit point.
     activated: bool = False
+    service: str | None = None
     recovery_required: bool = False
-    superseded_journal_id: str | None = None
     plan: RelocatePlan | None = None
-    cleanup: str = 'not_started'
+
+    @property
+    def storage_moved(self) -> bool:
+        return self.moved and self.activated and not self.recovery_required
 
     @property
     def successful(self) -> bool:
         if self.dry_run:
             return self.plan is not None and self.plan.allowed
-        return self.moved and self.activated and not self.recovery_required
+        return self.storage_moved and self.service in _SERVICE_FINE
 
-    def to_dict(self) -> dict[str, object]:
+    def to_dict(self, *, connections: tuple[Path, ...] = (), old_copy: dict | None = None) -> dict[str, object]:
+        """The four parts a move reports: storage and service from here, and from the command the
+        assistant-app files someone edited to point inside a Daecore folder and the old copy's state."""
         return {
             "ok": self.successful,
+            "dry_run": self.dry_run,
             "source": str(self.source),
             "target": str(self.target),
-            "moved": self.moved,
-            "dry_run": self.dry_run,
-            "detail": self.detail,
-            "backup": str(self.backup) if self.backup else None,
-            "marker": str(self.marker) if self.marker else None,
-            "daemon_stopped": self.daemon_stopped,
-            "daemon_restarted": self.daemon_restarted,
-            "activated": self.activated,
+            "storage": "moved" if self.storage_moved else "not_moved",
+            "service": self.service,
+            "connections": [str(path) for path in connections],
+            "old_copy": old_copy,
             "recovery_required": self.recovery_required,
-            "superseded_journal_id": self.superseded_journal_id,
-            "cleanup": self.cleanup,
+            "detail": self.detail,
             "plan": None if self.plan is None else self.plan.to_dict(),
         }
 
@@ -265,7 +279,7 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
         validate_external_control_dir(lifecycle_state_dir(), (source, target))
         from daecore.daemon.relocation.capacity import assess_relocation_capacity
 
-        capacity = assess_relocation_capacity(source, target)
+        capacity, payload_bytes = assess_relocation_capacity(source, target)
     except (OSError, RuntimeError, ValueError) as exc:
         return RelocatePlan(source, target, False, f'relocation prerequisites are unavailable: {exc}',
                             'Repair the named runtime or choose a target outside lifecycle control storage.')
@@ -291,8 +305,8 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
                 f"final path: {verdict.final_path}"
             ),
             action_hint=(
-                "Choose a local-only target and rerun `daecore relocate "
-                f"--to {target}` with the corrected path."
+                "Choose a folder on a fixed local drive that no sync client manages, and run "
+                "`daecore relocate <folder>` again."
             ),
         )
     drive = database.fixed_drive_refusal(probe_target)
@@ -303,13 +317,14 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
         )
     if capacity.sufficient is not True:
         shortfall, error = capacity.shortfall, capacity.error
-        reason = (f'relocation needs {shortfall.required_bytes} additional bytes on {shortfall.path}; '
-                  f'only {shortfall.free_bytes} are free; original files remain protected' if shortfall is not None else
+        reason = (f'the move needs {term.format_bytes(shortfall.required_bytes)} on {shortfall.path}, and only '
+                  f'{term.format_bytes(shortfall.free_bytes)} is free; nothing was changed' if shortfall is not None else
                   f'relocation capacity is unknown: {error.cause}' if error is not None else
                   'relocation storage requirements are incomplete')
         hint = ('Eligible cleanup is attempted only after approval; protected recovery files are kept.'
                 if shortfall is not None else 'Resolve the missing capacity information before relocating.')
-        return RelocatePlan(source, target, False, reason, hint, residual=residual, capacity=capacity)
+        return RelocatePlan(source, target, False, reason, hint, residual=residual, capacity=capacity,
+                            payload_bytes=payload_bytes)
     if residual is not None:
         return RelocatePlan(
             source=source,
@@ -322,6 +337,7 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
             action_hint="The owned residual will be discarded and recopied.",
             residual=residual,
             capacity=capacity,
+            payload_bytes=payload_bytes,
         )
     return RelocatePlan(
         source=source,
@@ -330,6 +346,7 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
         reason="target is local-only and available",
         action_hint="Every Daecore program finds the new folder as soon as the move is recorded.",
         capacity=capacity,
+        payload_bytes=payload_bytes,
     )
 
 
@@ -345,18 +362,18 @@ def restart_daemon(target: Path) -> bool:
 def move_home_payload(
     plan: RelocatePlan,
     *,
-    dry_run: bool = False,
     before_move: Callable[[], None] | None = None,
     journal_id: str | None = None,
+    copied_bytes: Callable[[int, int], None] | None = None,
 ) -> RelocateResult:
     """Move ``source`` (a populated Daecore home) to ``target``.
+
+    A dry run never gets here: it is the plan alone.
 
     Parameters
     ----------
     plan
         The exact resolved plan approved by the caller, revalidated before copying.
-    dry_run
-        Plan-only mode — no daemon ops, no filesystem mutation.
     before_move
         Optional coordinator callback invoked after the rollback backup is
         durable and immediately before the source or target is changed.
@@ -364,16 +381,12 @@ def move_home_payload(
         Maintenance journal id of the owning fenced operation, recorded in
         the backup's retired marker so a crashed move's backup binds to
         the exact operation that made it.
+    copied_bytes
+        Told the bytes copied so far and the total as the copy goes.
     """
     source, target = plan.source, plan.target
     if not plan.allowed:
-        return RelocateResult(
-            plan.source, plan.target, False, dry_run, plan.reason, plan=plan,
-        )
-    if dry_run:
-        return RelocateResult(
-            plan.source, plan.target, False, True, plan.reason, plan=plan,
-        )
+        return RelocateResult(plan.source, plan.target, False, False, plan.reason, plan=plan)
     current = plan_relocate_home(source, target)
     if current != plan:
         refused = replace(
@@ -444,7 +457,7 @@ def move_home_payload(
         # source again. The read-back below, and the list of what removal may later delete from
         # the old folder, both come from these entries.
         copied, entries = relocation_state.copy_relocation_payload(
-            source, staging, excluded=runtime_copy_exclusions(source))
+            source, staging, excluded=runtime_copy_exclusions(source), copied_bytes=copied_bytes)
         leases = plan_runtime_lease_copies(copied, target, runtimes)
         changes = list(runtime_relocation_changes(source, target))
         external = []
@@ -501,17 +514,7 @@ def move_home_payload(
         # Recording the new location belongs to the fenced coordinator, after
         # the relocated identity verifies.
         detail = f"copied and verified {target}; {source} stays the home until the new location is recorded"
-        return RelocateResult(
-            source=source,
-            target=target,
-            moved=True,
-            dry_run=False,
-            detail=detail,
-            backup=source,
-            marker=marker,
-            plan=plan,
-            cleanup='retained',
-        )
+        return RelocateResult(source=source, target=target, moved=True, dry_run=False, detail=detail, plan=plan)
 
 
 def maintenance_recovery_pending() -> bool:
@@ -533,7 +536,13 @@ def _relocation_identity_config(root: Path):
     )
 
 
-def relocate_home(plan: RelocatePlan) -> RelocateResult:
+def relocate_home(plan: RelocatePlan, *,
+                  copied_bytes: Callable[[int, int], None] | None = None) -> RelocateResult:
+    """Move the home as ``plan`` says, under the offline fence, and start Daecore again at the new folder.
+
+    After the location is recorded the move stands: a failure while finishing it raises
+    :class:`MoveCommittedError`, and Daecore finishes the move when it next starts.
+    """
     from daecore.artifact_cleanup import prepare_capacity
     from daecore.daemon.fence import enter_offline_maintenance
     from daecore.daemon.maintenance.records import MaintenancePhase
@@ -595,9 +604,9 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
             try:
                 result = move_home_payload(
                     plan,
-                    dry_run=False,
                     before_move=before_move,
                     journal_id=journal_id,
+                    copied_bytes=copied_bytes,
                 )
             except BaseException as exc:
                 if not cutover_started and fence.manifest.phase is MaintenancePhase.FENCED:
@@ -624,7 +633,6 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
 
             daemon_was_running = fence.daemon_was_running
             from daecore.daemon.candidate_checks import validate_runtime_candidate
-            from daecore.daemon.relocation.copy import read_relocation_record
             from daecore.daemon.relocation.recovery import finish_committed_move
             from daecore.relay_support.runtime_selection import select_runtime
 
@@ -646,8 +654,6 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
                     "operation_type": operation_type,
                     "journal_id": journal_id,
                     "outcome": "home-relocated",
-                    "source_preimage_retained": result.backup is not None,
-                    "superseded_relocation_journal_id": result.superseded_journal_id,
                     "activation_target": str(target),
                 }
                 from daecore.operations.recovery_contracts import operation_evidence_sha256
@@ -667,9 +673,9 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
                     except (OSError, ValueError):
                         committed = False
                     if committed:
-                        raise RelocationStateError(
+                        raise MoveCommittedError(
                             f'the new location was recorded but could not be confirmed ({exc}); '
-                            'the move finishes when Daecore next starts'
+                            'Daecore finishes the move when it next starts'
                         ) from exc
                     # Returning while still VERIFYING makes the fence arm its
                     # journal-bound rollback. No daemon serves a destination
@@ -678,8 +684,6 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
                     return replace(
                         result,
                         moved=True,
-                        daemon_stopped=daemon_was_running,
-                        daemon_restarted=False,
                         activated=False,
                         recovery_required=True,
                         detail=(
@@ -692,27 +696,19 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
                 os.environ.pop(HOME_ENV_VAR, None)
             # Committed. Everything from here only finishes forward, and recovery repeats it for
             # a move that stops before the fence reopens.
-            finish_committed_move(source, journal_id=journal_id)
-            fence.reopen()
-            daemon_restarted = False
-            if daemon_was_running and not file_probe.path_is_file(target / "disabled"):
-                daemon_restarted = restart_daemon(target)
-            result = replace(
-                result,
-                daemon_stopped=daemon_was_running,
-                daemon_restarted=daemon_restarted,
-                activated=True,
-            )
-        try:
-            record = read_relocation_record(journal_id)
-            retirement = record['retirement'] if record is not None else None
-            removed = retirement is not None and retirement.get('released') is True
-            retained = file_probe.path_exists(source, follow_symlinks=False)
-        except (OSError, RuntimeError, ValueError) as exc:
-            return replace(result, backup=None, cleanup='unknown',
-                           detail=f'copied, verified and activated {target}; cleanup state is unavailable ({exc})')
-        return replace(result, backup=source if retained else None,
-                       cleanup='removed' if removed else 'retained' if retained else 'deferred',
-                       detail=(f'copied, verified and activated {target}; previous copy removed' if removed else
-                               f'copied, verified and activated {target}; previous copy cleanup is pending; '
-                               f'{term.for_details("daecore status -v")}'))
+            try:
+                finish_committed_move(source, journal_id=journal_id)
+                fence.reopen()
+            except Exception as exc:
+                raise MoveCommittedError(
+                    f'the move to {target} is recorded, but finishing it failed ({exc}); '
+                    'Daecore finishes it when it next starts'
+                ) from exc
+            if file_probe.path_is_file(target / "disabled"):
+                service = SERVICE_DISABLED
+            elif not daemon_was_running:
+                service = SERVICE_ON_DEMAND
+            else:
+                service = SERVICE_RUNNING if restart_daemon(target) else SERVICE_FAILED
+            return replace(result, activated=True, service=service,
+                           detail=f'copied, verified and recorded {target} as Daecore\'s folder')

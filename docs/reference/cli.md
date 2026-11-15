@@ -154,22 +154,22 @@ Exit codes: 0 success; 1 failed; 2 invalid usage; 130 cancelled
 
 ## `daecore relocate`
 
-Advanced: `daecore --help --all` lists it.
+Move Daecore's folder to another folder on a fixed local drive
 
-Move the active Daecore home to a local-only path
-
-For a home Daecore refuses to use, such as a folder a cloud service syncs; that refusal prints this command.
+Daecore copies its folder once, checks the copy and records the new place; every program and assistant app finds it there without a restart, and the old copy is removed automatically.
 
 | Argument | Meaning |
 |---|---|
 | `-h, --help` | Show help |
-| `--to PATH` | New Daecore home path |
+| `PATH` | Folder to move Daecore to, on a fixed local drive; required unless --to gives it |
+| `--to PATH` | The same folder, as an option |
 | `--dry-run` | Preview the move without making changes |
 | `--yes` | Approve the resolved changes without prompting |
 | `--json` | Emit a JSON result; moving also requires --yes |
 
 ```bash
-daecore relocate --to D:/daecore-home --dry-run
+daecore relocate D:/Daecore --dry-run
+daecore relocate D:/Daecore
 ```
 
 Exit codes: 0 success; 1 failed; 2 invalid usage; 5 Daecore or this workspace is disabled, or its on/off state could not be read; 130 cancelled

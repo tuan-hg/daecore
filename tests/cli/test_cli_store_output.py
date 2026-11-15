@@ -90,7 +90,8 @@ def test_forget_prompt_interrupts_before_scheduling(monkeypatch):
 
 def _relocate_args(tmp_path, **overrides):
     fields = {
-        "to": str(tmp_path / "target"),
+        "path": str(tmp_path / "target"),
+        "to": None,
         "dry_run": True,
         "json": True,
         "yes": False,
@@ -99,56 +100,49 @@ def _relocate_args(tmp_path, **overrides):
     return SimpleNamespace(**fields)
 
 
-def _patch_relocate_seams(monkeypatch, tmp_path, payload):
-    """Pin the two routed seams the JSON path calls, and the resolved home."""
+def _patch_relocate_seams(monkeypatch, tmp_path):
+    """Pin the plan the JSON preview reports, and the resolved home; a preview never moves anything."""
     from daecore.daemon.relocation import coordinator
 
     plan = coordinator.RelocatePlan(
         allowed=True,
         source=tmp_path / "source",
         target=tmp_path / "target",
-        reason="",
+        reason="target is local-only and available",
         action_hint="",
-    )
-    result = SimpleNamespace(
-        moved=False,
-        dry_run=True,
-        recovery_required=False,
-        successful=True,
-        to_dict=lambda: payload,
     )
     monkeypatch.setattr(
         relocate_command, "daecore_home", lambda: tmp_path / "source"
     )
     monkeypatch.setattr(coordinator, "plan_relocate_home", lambda *_a, **_k: plan)
-    monkeypatch.setattr(coordinator, "move_home_payload", lambda *_a, **_k: result)
-    return result
+    monkeypatch.setattr(coordinator, "relocate_home", lambda *_a, **_k: pytest.fail("a preview moved the home"))
+    return plan
 
 
 def test_relocate_json_payload_uses_data_emitter(monkeypatch, tmp_path):
     from daecore.cli import data
+    from daecore.daemon.relocation.coordinator import RelocateResult
 
-    payload = {"schema_version": 1, "ok": True, "moved": False, "dry_run": True}
-    _patch_relocate_seams(monkeypatch, tmp_path, payload)
+    plan = _patch_relocate_seams(monkeypatch, tmp_path)
     emitted: list[dict[str, object]] = []
     monkeypatch.setattr(data, "emit_json", lambda value, **_kwargs: emitted.append(value))
 
     rc = relocate_command.cmd_relocate_home(_relocate_args(tmp_path))
 
     assert rc == exit_codes.OK
-    assert emitted == [payload]
+    assert emitted == [RelocateResult(plan.source, plan.target, moved=False, dry_run=True, detail=plan.reason,
+                                      plan=plan).to_dict()]
 
 
 def test_relocate_json_payload_is_pipe_clean(monkeypatch, tmp_path, capsys):
-
-    payload = {"schema_version": 1, "ok": True, "moved": False, "dry_run": True}
-    _patch_relocate_seams(monkeypatch, tmp_path, payload)
+    _patch_relocate_seams(monkeypatch, tmp_path)
 
     rc = relocate_command.cmd_relocate_home(_relocate_args(tmp_path))
 
     captured = capsys.readouterr()
     assert rc == exit_codes.OK
-    assert json.loads(captured.out) == payload
+    payload = json.loads(captured.out)
+    assert (payload["ok"], payload["dry_run"], payload["storage"]) == (True, True, "not_moved")
     assert "[" not in captured.out
     assert captured.err == ""
 
@@ -176,6 +170,6 @@ def test_relocate_json_refuses_a_live_move_without_an_approval(
     payload = json.loads(capsys.readouterr().out)
     assert rc == exit_codes.USAGE
     assert payload["ok"] is False
-    assert payload["moved"] is False
+    assert payload["storage"] == "not_moved"
     assert "--yes" in payload["detail"]
     assert moved == []

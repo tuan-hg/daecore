@@ -74,6 +74,20 @@ def test_a_recorded_copy_hashes_the_bytes_it_copies_and_opens_nothing_twice(tmp_
         ('nested/two.bin', b'\x00two'), ('record', b'original bytes'), ('skipped', b'left behind'))}
 
 
+def test_a_recorded_copy_reports_its_bytes_as_it_goes_and_ends_at_the_total(tmp_path):
+    """A progress bar fed from it rises with each file and reaches its end, skipped files left out."""
+    source, target = _tree(tmp_path / 'source'), tmp_path / 'target'
+    create_private_directory(target)
+    reports = []
+
+    copy_tree_recorded(source, target, excluded=frozenset({'skipped'}),
+                       copied_bytes=lambda done, total: reports.append((done, total)))
+
+    total = len(b'\x00two') + len(b'original bytes')
+    assert [done for done, _total in reports] == sorted(done for done, _total in reports)
+    assert {seen for _done, seen in reports} == {total} and reports[-1] == (total, total)
+
+
 def test_a_copy_that_reached_the_disk_differently_is_caught_by_reading_it_back(tmp_path):
     source, target = _tree(tmp_path / 'source'), tmp_path / 'target'
     create_private_directory(target)

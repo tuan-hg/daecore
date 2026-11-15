@@ -1,11 +1,58 @@
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
 
 import daecore.cli.commands.relocate as relocate_command
 from tests.term.shape import closing_verdicts
+
+
+def _args(target, **flags):
+    """The parsed arguments for `daecore relocate TARGET`, with any of its options."""
+    return SimpleNamespace(**{'path': str(target), 'to': None, 'dry_run': False, 'yes': False, 'json': False,
+                              **flags})
+
+
+def _allowed(source, target, **changes):
+    from daecore.daemon.relocation import coordinator
+
+    return coordinator.RelocatePlan(source=source, target=target, allowed=True, reason='local filesystem accepted',
+                                    action_hint=None, payload_bytes=2048, **changes)
+
+
+def _recorded(monkeypatch, tmp_path, *, service='running', raised=None):
+    """A move whose location was recorded, with the service in ``service``; the plan and the move are stubbed."""
+    from daecore.daemon.relocation import coordinator
+
+    source, target = tmp_path / 'source', tmp_path / 'target'
+    source.mkdir()
+    monkeypatch.setenv('DAECORE_HOME', str(source))
+    monkeypatch.setattr(coordinator, 'plan_relocate_home', lambda *_a: _allowed(source, target))
+
+    def relocate(plan, *, copied_bytes=None):
+        for done in (1024, 2048) if copied_bytes is not None else ():
+            copied_bytes(done, 2048)  # The terminal shows the copy's progress; JSON passes no reporter.
+        if raised is not None:
+            raise raised
+        return coordinator.RelocateResult(source, target, moved=True, dry_run=False, detail='recorded',
+                                          activated=True, service=service, plan=plan)
+
+    monkeypatch.setattr(coordinator, 'relocate_home', relocate)
+    return source, target
+
+
+def test_the_folder_is_given_as_an_argument_or_with_to():
+    from daecore.cli.parser.builder import build_parser
+
+    parser = build_parser()
+    for argv in (['relocate', 'D:/Daecore'], ['relocate', '--to', 'D:/Daecore']):
+        args = parser.parse_args(argv)
+        assert (args.path or args.to) == 'D:/Daecore'
+    for argv in (['relocate'], ['relocate', 'D:/Daecore', '--to', 'E:/Daecore']):
+        with pytest.raises(SystemExit):
+            parser.parse_args(argv)
 
 
 def test_relocation_keeps_the_plan_shown_before_approval(tmp_path, monkeypatch):
@@ -28,9 +75,7 @@ def test_relocation_keeps_the_plan_shown_before_approval(tmp_path, monkeypatch):
 
     monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: False)
     monkeypatch.setattr(approval, 'approve_binary', approve)
-    result = relocate_command.cmd_relocate_home(SimpleNamespace(
-        to=str(target), dry_run=False, yes=False, json=False,
-    ))
+    result = relocate_command.cmd_relocate_home(_args(target))
     assert result == 1
     assert (source / 'operator-note').read_bytes() == b'keep'
     assert not target.exists()
@@ -44,9 +89,7 @@ def test_relocation_refuses_in_a_terminal_that_sets_the_home_variable(tmp_path, 
     source.mkdir()
     monkeypatch.setenv('DAECORE_HOME', str(source))
 
-    result = relocate_command.cmd_relocate_home(SimpleNamespace(
-        to=str(target), dry_run=False, yes=True, json=False,
-    ))
+    result = relocate_command.cmd_relocate_home(_args(target, yes=True))
 
     captured = capsys.readouterr()
     assert result == 1 and not target.exists()
@@ -65,29 +108,26 @@ def test_a_lock_fault_goes_to_the_command_boundary_in_both_outputs(monkeypatch, 
 
     source, target = tmp_path / 'source', tmp_path / 'target'
     source.mkdir()
-    plan = coordinator.RelocatePlan(source=source, target=target, allowed=True,
-                                   reason='local filesystem accepted', action_hint=None)
     fault = OperationAdmissionLockError.from_fault('operation admission lock', OSError(errno.EACCES, 'denied'))
 
-    def denied(_plan):
+    def denied(_plan, **_kwargs):
         raise MaintenanceFenceError(f'offline maintenance entry failed: {fault}') from fault
 
     monkeypatch.setenv('DAECORE_HOME', str(source))
-    monkeypatch.setattr(coordinator, 'plan_relocate_home', lambda *_a: plan)
+    monkeypatch.setattr(coordinator, 'plan_relocate_home', lambda *_a: _allowed(source, target))
     monkeypatch.setattr(coordinator, 'relocate_home', denied)
     monkeypatch.setattr(approval, 'approve_binary',
                         lambda **_k: approval.ApprovalDecision(approval.ApprovalStatus.APPROVED))
     # Rerunning cannot cure it, so neither output reports it as an ordinary relocation failure.
     with pytest.raises(MaintenanceFenceError) as raised:
-        relocate_command.cmd_relocate_home(SimpleNamespace(to=str(target), dry_run=False, yes=True, json=as_json))
+        relocate_command.cmd_relocate_home(_args(target, yes=True, json=as_json))
     assert lock_fault(raised.value) is fault
     captured = capsys.readouterr()
-    assert 'Relocation failed' not in captured.err and '"moved"' not in captured.out
+    assert 'Move failed' not in captured.err and '"storage"' not in captured.out
 
 
 def test_a_lock_fault_before_relocation_begins_keeps_its_code_in_json(monkeypatch, tmp_path, capsys):
     import errno
-    import json
 
     from daecore._exclusive_lock import OperationAdmissionLockError
     from daecore.cli.results import emit_command_failure
@@ -95,133 +135,115 @@ def test_a_lock_fault_before_relocation_begins_keeps_its_code_in_json(monkeypatc
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'source'))
     fault = OperationAdmissionLockError.from_fault('operation admission gate', OSError(errno.EACCES, 'denied'))
     # Admission refused before the command began: the shape is relocation's own, and it still names the code.
-    emit_command_failure(SimpleNamespace(cmd='relocate', to=str(tmp_path / 'target'), dry_run=True), fault,
-                         code=fault.code, retryable=fault.retryable)
+    emit_command_failure(SimpleNamespace(cmd='relocate', path=str(tmp_path / 'target'), to=None, dry_run=True),
+                         fault, code=fault.code, retryable=fault.retryable)
     payload = json.loads(capsys.readouterr().out)
-    assert (payload['code'], payload['retryable'], payload['moved']) == ('operation_lock_failed', False, False)
+    assert (payload['code'], payload['retryable'], payload['storage']) == ('operation_lock_failed', False, 'not_moved')
     assert payload['detail'] == str(fault)
 
 
-def test_disallowed_relocation_never_enters_apply_stage(
-    monkeypatch,
-    tmp_path,
-    capsys,
-):
+def test_disallowed_relocation_never_enters_apply_stage(monkeypatch, tmp_path, capsys):
     from daecore.daemon.relocation import coordinator
 
-    source = tmp_path / "source"
-    target = tmp_path / "target"
-    refusal = coordinator.RelocatePlan(
-        source=source,
-        target=target,
-        allowed=False,
-        reason="target filesystem refused (drive-remote)",
-        action_hint="choose a local target",
-    )
-    monkeypatch.setattr(
-        coordinator,
-        "plan_relocate_home",
-        lambda _source, _target: refusal,
-    )
-    monkeypatch.setattr(
-        coordinator,
-        "move_home_payload",
-        lambda *_args, **_kwargs: pytest.fail("apply must not run"),
-    )
+    source, target = tmp_path / 'source', tmp_path / 'target'
+    refusal = coordinator.RelocatePlan(source=source, target=target, allowed=False,
+                                       reason='target filesystem refused (drive-remote)',
+                                       action_hint='choose a local target')
+    monkeypatch.setattr(coordinator, 'plan_relocate_home', lambda _source, _target: refusal)
+    monkeypatch.setattr(coordinator, 'relocate_home', lambda *_args, **_kwargs: pytest.fail('apply must not run'))
 
-    rc = relocate_command.cmd_relocate_home(
-        SimpleNamespace(
-            to=str(target),
-            dry_run=False,
-        )
-    )
+    rc = relocate_command.cmd_relocate_home(_args(target))
 
     captured = capsys.readouterr()
     assert rc == 1
-    assert "Relocation preflight refused" in captured.err
-    assert "apply:" not in captured.out
-    from tests.term.shape import closing_verdicts
-    assert any(row.startswith('Failed — Target filesystem refused') for row in closing_verdicts(captured.out))
+    assert 'Move refused — target filesystem refused (drive-remote)' in captured.err
+    assert any(row.startswith('Failed — Nothing was moved') for row in closing_verdicts(captured.out))
 
 
-def test_relocate_dry_run_has_one_connected_lifecycle_verdict(
-    monkeypatch,
-    tmp_path,
-    capsys,
-):
+def test_relocate_dry_run_has_one_connected_lifecycle_verdict(monkeypatch, tmp_path, capsys):
     from daecore.daemon.relocation import coordinator
 
-    source = tmp_path / "source"
-    target = tmp_path / "target"
+    source, target = tmp_path / 'source', tmp_path / 'target'
     source.mkdir()
-    plan = coordinator.RelocatePlan(
-        source=source,
-        target=target,
-        allowed=True,
-        reason="local filesystem accepted",
-        action_hint=None,
-    )
-    monkeypatch.setattr(coordinator, "plan_relocate_home", lambda *_a: plan)
-    monkeypatch.setattr(
-        coordinator,
-        "relocate_home",
-        lambda *_a, **_kw: pytest.fail('a preview must not enter the fenced workflow'),
-    )
+    monkeypatch.setattr(coordinator, 'plan_relocate_home', lambda *_a: _allowed(source, target))
+    monkeypatch.setattr(coordinator, 'relocate_home',
+                        lambda *_a, **_kw: pytest.fail('a preview must not enter the fenced workflow'))
 
-    code = relocate_command.cmd_relocate_home(
-        SimpleNamespace(
-            to=str(target),
-            dry_run=True,
-        )
-    )
+    code = relocate_command.cmd_relocate_home(_args(target, dry_run=True))
 
     rendered = capsys.readouterr().out
     assert code == 0
-    assert sum(line.startswith("Moving storage to ") for line in rendered.splitlines()) == 1
-    assert sum(v.startswith("Complete —") for v in closing_verdicts(rendered)) == 1
+    assert sum(line.startswith('Moving Daecore to ') for line in rendered.splitlines()) == 1
+    assert f'From — {source} (2 KiB)' in rendered
+    assert [verdict for verdict in closing_verdicts(rendered)] == ['Complete — Dry run: nothing was moved']
 
 
-def test_relocate_live_move_renders_one_success(
-    monkeypatch,
-    tmp_path,
-    capsys,
-):
-    from daecore.daemon.relocation import coordinator
+def test_relocate_live_move_renders_one_success_with_its_four_parts(monkeypatch, tmp_path, capsys):
+    from daecore.daemon.relocation import last_move
+    from daecore.setup import assurance_provider
 
-    source = tmp_path / "source"
-    target = tmp_path / "target"
-    source.mkdir()
-    plan = coordinator.RelocatePlan(
-        source=source,
-        target=target,
-        allowed=True,
-        reason="local filesystem accepted",
-        action_hint=None,
-    )
-    result = coordinator.RelocateResult(
-        source=source,
-        target=target,
-        moved=True,
-        dry_run=False,
-        detail=f"moved Daecore's home to {target}",
-        activated=True,
-    )
-    monkeypatch.setattr(coordinator, "plan_relocate_home", lambda *_a: plan)
-    monkeypatch.setattr(
-        coordinator,
-        "relocate_home",
-        lambda *_a, **_kw: result,
-    )
+    _source, target = _recorded(monkeypatch, tmp_path)
+    monkeypatch.setattr(assurance_provider, 'inspect_host_integrations', lambda: SimpleNamespace(
+        entries_inside_home=(), entries_naming_old_home=()))
+    monkeypatch.setattr(last_move, 'old_folder', lambda: None)
 
-    code = relocate_command.cmd_relocate_home(
-        SimpleNamespace(
-            to=str(target),
-            dry_run=False,
-            yes=True,
-            json=False,
-        )
-    )
+    code = relocate_command.cmd_relocate_home(_args(target, yes=True))
 
     rendered = capsys.readouterr().out
     assert code == 0
-    assert sum(v.startswith("Complete —") for v in closing_verdicts(rendered)) == 1
+    for row in (f'Storage — moved to {target}', 'Service — running at the new folder',
+                'Connections — assistant apps need no change'):
+        assert row in rendered
+    assert closing_verdicts(rendered) == [f'Complete — Daecore now runs from {target}']
+
+
+def test_the_result_names_hand_edited_entries_and_the_old_copy_in_both_outputs(monkeypatch, tmp_path, capsys):
+    from daecore.daemon.relocation import last_move
+    from daecore.setup import assurance_provider
+
+    source, target = _recorded(monkeypatch, tmp_path)
+    edited = tmp_path / 'host' / 'config.toml'
+    monkeypatch.setattr(assurance_provider, 'inspect_host_integrations', lambda: SimpleNamespace(
+        entries_inside_home=(), entries_naming_old_home=(edited,)))
+    waiting = last_move.OldFolder(path=source, moved_to=target, payload_bytes=2048, removed=False,
+                                  waiting='a file is open in another program', left=(), more=False)
+    monkeypatch.setattr(last_move, 'old_folder', lambda: waiting)
+
+    assert relocate_command.cmd_relocate_home(_args(target, yes=True)) == 0
+    rendered = capsys.readouterr().out
+    assert '1 file edited by hand still points inside a Daecore folder' in rendered and str(edited) in rendered
+    assert f'Old copy — {source} · being removed · 2 KiB · waiting: a file is open in another program' in rendered
+
+    assert relocate_command.cmd_relocate_home(_args(target, yes=True, json=True)) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert (payload['storage'], payload['service'], payload['connections']) == ('moved', 'running', [str(edited)])
+    assert payload['old_copy'] == waiting.as_dict()
+
+
+@pytest.mark.parametrize('as_json', [False, True])
+def test_a_service_that_does_not_start_after_the_move_fails_the_command(monkeypatch, tmp_path, capsys, as_json):
+    """The storage moved, so nothing is undone; the command says so and names the fix."""
+    _source, target = _recorded(monkeypatch, tmp_path, service='failed')
+
+    assert relocate_command.cmd_relocate_home(_args(target, yes=True, json=as_json)) == 1
+
+    rendered = capsys.readouterr().out
+    if as_json:
+        payload = json.loads(rendered)
+        assert (payload['ok'], payload['storage'], payload['service']) == (False, 'moved', 'failed')
+    else:
+        assert 'Service — did not start at the new folder; run `daecore restart`' in rendered
+        assert closing_verdicts(rendered) == ['Failed — Storage moved; the service needs attention: daecore restart']
+
+
+def test_a_failure_after_the_move_is_recorded_reports_the_storage_as_moved(monkeypatch, tmp_path, capsys):
+    """Past the commit point the move stands: it is finished when Daecore next starts, never undone."""
+    from daecore.daemon.relocation.coordinator import MoveCommittedError
+
+    _source, target = _recorded(monkeypatch, tmp_path, raised=MoveCommittedError('finishing it failed'))
+
+    assert relocate_command.cmd_relocate_home(_args(target, yes=True)) == 1
+
+    captured = capsys.readouterr()
+    assert f'Storage — moved to {target}' in captured.out and 'Move failed' not in captured.err
+    assert closing_verdicts(captured.out) == ['Failed — Storage moved; the service needs attention: daecore restart']

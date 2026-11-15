@@ -22,6 +22,7 @@ Installation
   disable    Disable Daecore entirely, or disable one workspace
   restart    Restart Daecore so settings read at start take effect
   uninstall  Remove this Daecore installation while preserving memory
+  relocate   Move Daecore's folder to another folder on a fixed local drive
 
 Options
   -h, --help  Show help

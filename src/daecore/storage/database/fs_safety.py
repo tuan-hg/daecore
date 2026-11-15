@@ -547,7 +547,7 @@ def ensure_active_store_fs(home: Path, *, ack_present: bool = False) -> None:
         remediation = (f'Daecore moved to {target}; use that folder' if target is not None else
                        "this is a set-aside copy; point Daecore at its real folder")
     else:
-        remediation = 'move it with `daecore relocate --to <local path>`'
+        remediation = 'move it with `daecore relocate <folder on a fixed local drive>`'
     raise StoreFsUnsafeError(
         'Daecore store filesystem refused active use: '
         f'rule={verdict.rule}; detail={verdict.detail}; '

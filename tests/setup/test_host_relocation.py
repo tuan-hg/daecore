@@ -36,7 +36,7 @@ def test_no_host_configuration_launches_from_the_home(wired, tmp_path, host, _se
     home = Path(os.environ['DAECORE_HOME'])
     assert not relay_script_path().is_relative_to(home)
     inspection = inspect_host_integrations()
-    assert inspection.targets and inspection.targets_inside_home == 0
+    assert inspection.targets and inspection.entries_inside_home == ()
 
 
 def test_doctor_names_an_entry_that_still_launches_from_the_home(wired, tmp_path, monkeypatch):
@@ -104,8 +104,10 @@ def test_doctor_names_an_entry_that_still_points_at_the_folder_the_last_move_lef
     assert check.reason_code == 'host_entry_names_old_home'
     assert check.counts['targets_naming_old_home'] == 1
     with operation_scope('daecore.cli.setup', initiator=Initiator.CLI):
-        # A result cached before the move must not be reused: the remembered folder is part of what was checked.
-        assert inspect_host_integrations().identity_digest != before.identity_digest
+        after = inspect_host_integrations()
+    # A result cached before the move must not be reused: the remembered folder is part of what was checked.
+    assert after.identity_digest != before.identity_digest
+    assert after.entries_naming_old_home == (path,), 'the file is named, so a person can find it'
 
 
 def test_a_folder_list_that_names_the_home_is_not_a_launch_path(wired, tmp_path, _setup_operation, monkeypatch):
@@ -115,7 +117,7 @@ def test_a_folder_list_that_names_the_home_is_not_a_launch_path(wired, tmp_path,
     path = wired.codex_config
     path.write_bytes(path.read_bytes() + f'\n[projects."{home.as_posix()}"]\ntrust_level = "trusted"\n'.encode())
 
-    assert inspect_host_integrations().targets_inside_home == 0
+    assert inspect_host_integrations().entries_inside_home == ()
 
 
 def test_a_home_move_leaves_every_host_file_as_it_was(wired, tmp_path, monkeypatch):

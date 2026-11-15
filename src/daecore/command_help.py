@@ -233,10 +233,10 @@ COMMANDS: Mapping[str, CommandHelp] = MappingProxyType({
         exits={_OK: None, _FAILED: None},
     ),
     'relocate': CommandHelp(
-        'Move the active Daecore home to a local-only path',
-        notes=('For a home Daecore refuses to use, such as a folder a cloud service syncs; that refusal '
-               'prints this command.',),
-        examples=('daecore relocate --to D:/daecore-home --dry-run',),
+        "Move Daecore's folder to another folder on a fixed local drive",
+        notes=('Daecore copies its folder once, checks the copy and records the new place; every program and '
+               'assistant app finds it there without a restart, and the old copy is removed automatically.',),
+        examples=('daecore relocate D:/Daecore --dry-run', 'daecore relocate D:/Daecore'),
         exits={_OK: None, _FAILED: None, _DISABLED: None},
     ),
 })

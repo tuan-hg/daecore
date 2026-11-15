@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -84,18 +85,29 @@ def _copy_stamps(root: Path, excluded: frozenset[str]) -> dict[str, tuple[int, i
 
 
 def copy_tree_recorded(source: Path, destination: Path, *, excluded: frozenset[str] = frozenset(),
+                       copied_bytes: Callable[[int, int], None] | None = None,
                        ) -> tuple[CopiedTree, tuple[TreeSnapshotEntry, ...]]:
     """Copy a tree into an existing private root in one pass, and describe what was copied.
 
     Each file is hashed as it is read, so the source is read once and never again. The entries
     come back in snapshot order. They say what was read, not what reached the disk: the caller
     proves the destination by reading it back once and comparing (:func:`tree_snapshot_entries`).
+    ``copied_bytes`` is told, after each file or link, the bytes copied so far and the total.
     """
     source, destination = Path(source), Path(destination)
     before = _copy_stamps(source, excluded)
+    total, done = sum(stamp[2] for stamp in before.values()), 0
     recorded: list[TreeSnapshotEntry] = []
-    copy_private_tree(source, destination, excluded=excluded,
-                      record=lambda *fields: recorded.append(TreeSnapshotEntry(*fields)))
+
+    def record(*fields) -> None:
+        nonlocal done
+        entry = TreeSnapshotEntry(*fields)
+        recorded.append(entry)
+        if copied_bytes is not None and entry.relative_path in before:
+            done += before[entry.relative_path][2]
+            copied_bytes(done, total)
+
+    copy_private_tree(source, destination, excluded=excluded, record=record)
     if before != _copy_stamps(source, excluded):
         raise RuntimeError('the copy source changed while it was copied')
     copied = CopiedTree(source, destination, MappingProxyType(before),

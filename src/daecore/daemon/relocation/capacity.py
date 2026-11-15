@@ -22,7 +22,8 @@ def link_survives_relocation(path: Path, link: Path, *, source: Path, target: Pa
         logical_path(source.resolve()))
 
 
-def assess_relocation_capacity(source: Path, target: Path) -> CapacityAssessment:
+def assess_relocation_capacity(source: Path, target: Path) -> tuple[CapacityAssessment, int]:
+    """The space a move needs on each volume, and the bytes of the files it copies, from one walk."""
     from daecore.daemon.relocation.copy import relocation_work_home
     from daecore.daemon.relocation.state import (
         RELOCATION_CONTROL_PATHS,
@@ -34,7 +35,7 @@ def assess_relocation_capacity(source: Path, target: Path) -> CapacityAssessment
     rebound_links = {change.relative_path for change in runtime_relocation_changes(source, target)
                      if change.symlink_target is not None}
     excluded = RELOCATION_CONTROL_PATHS | runtime_copy_exclusions(source)
-    additional = 1024 * 1024
+    additional, payload = 1024 * 1024, 0
     pending = [source]
     while pending:
         directory = pending.pop()
@@ -59,6 +60,7 @@ def assess_relocation_capacity(source: Path, target: Path) -> CapacityAssessment
                     pending.append(path)
                 elif stat.S_ISREG(info.st_mode):
                     additional += info.st_size
+                    payload += info.st_size
                 else:
                     raise RelocationStateError(f'capacity cannot be established for an unsupported entry: {path}')
 
@@ -75,4 +77,4 @@ def assess_relocation_capacity(source: Path, target: Path) -> CapacityAssessment
     metadata = 2 * RELOCATION_METADATA_MAX_BYTES + 1024 * 1024
     return assess_capacity(((existing(target), additional),
                             (source.parent, 2 * RELOCATION_METADATA_MAX_BYTES + 65536),
-                            (existing(relocation_work_home()), metadata)))
+                            (existing(relocation_work_home()), metadata))), payload

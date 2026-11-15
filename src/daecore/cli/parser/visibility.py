@@ -49,11 +49,9 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     # Install lifecycle & kill-switch
     'setup': VisibilityClass.OPERATOR,
     'uninstall': VisibilityClass.OPERATOR,
-    # Whole-home movement is a recovery operation, not routine storage
-    # management: nothing but a filesystem-safety refusal should move a home.
-    # It stays invocable by exact name; the refusal that establishes the need
-    # prints the complete runnable command.
-    'relocate': VisibilityClass.INTERNAL,
+    # Moving Daecore's folder, for example to a larger drive, is an ordinary
+    # choice a person makes, so it is listed.
+    'relocate': VisibilityClass.OPERATOR,
     'enable': VisibilityClass.OPERATOR,
     'disable': VisibilityClass.OPERATOR,
     # Versioning, update & daemon
@@ -148,13 +146,6 @@ _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
         'Update probes the new runtime for package-owned data migrations.',
         owner='cli/update_reconcile.py',
         evidence="'_drift-plan'",
-    ),
-    'relocate': RecoveryDisclosure(
-        DiscoveryKind.FINDING,
-        'Every filesystem-safety refusal that establishes the need prints the '
-        'exact command, including install, backup, restore, import, and MCP.',
-        owner='storage/database/fs_safety.py',
-        evidence='daecore relocate',
     ),
     'memory restore': RecoveryDisclosure(
         DiscoveryKind.FINDING,

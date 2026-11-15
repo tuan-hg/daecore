@@ -80,7 +80,6 @@ def test_internal_machine_bridges_never_appear_in_help() -> None:
     assert '_context-bind' not in commands
     # A hand-started `serve` bypasses the spawn guard and lifecycle lease.
     assert 'serve' not in commands
-    assert 'relocate' not in commands
 
     recovery = _run_cli('memory', 'restore', '--help')
     assert recovery.returncode == 0 and '--dry-run' in recovery.stdout

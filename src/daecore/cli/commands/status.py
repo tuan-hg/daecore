@@ -222,16 +222,10 @@ def _resource_rows(snapshot, dot):
 
 
 def _old_folder_rows(old, dot, *, verbose: bool):
-    """The folder the last move left: still being removed, or removed except for files that were never Daecore's."""
-    if not old:
-        return ()
-    if not old['removed']:
-        size = f" {dot} {term.format_bytes(old['payload_bytes'])}" if old['payload_bytes'] else ''
-        waiting = f" {dot} waiting: {old['waiting']}" if verbose and old['waiting'] else ''
-        return (('old folder', f"{old['path']} {dot} being removed{size}{waiting}"),)
-    names = ', '.join(old['left']) + (', and more' if old['more'] else '')
-    count = 'more than ' * old['more'] + term.count(len(old['left']), 'item')
-    return (('old folder', f"{old['path']} {dot} removed, except {count} not Daecore's: {names}"),)
+    """The folder the last move left, while it is still being removed or still holds files that were never Daecore's."""
+    from daecore.cli.old_folder import describe_old_folder
+
+    return (('old folder', describe_old_folder(old, dot, verbose=verbose)),) if old else ()
 
 
 def _retained_note(artifacts, stream) -> None:

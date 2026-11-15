@@ -262,20 +262,6 @@ def test_relocate_plan_normalizes_relative_paths_before_sealing(
     assert plan.target == tmp_path / "target"
 
 
-def test_relocate_home_dry_run_still_plans(tmp_path):
-    from daecore.daemon.relocation.coordinator import move_home_payload
-
-    current = tmp_path / "current"
-    current.mkdir()
-    target = tmp_path / "local" / "daecore"
-
-    result = move_home_payload(plan_relocate_home(current, target), dry_run=True)
-
-    assert result.moved is False
-    assert result.dry_run is True
-    assert not target.exists()
-
-
 def test_payload_move_preserves_files_backup_and_sealed_receipt(tmp_path):
     """Payload movement retains bytes, leaves the source untouched, and seals an exact receipt."""
     from daecore.daemon.relocation.coordinator import move_home_payload
@@ -295,7 +281,6 @@ def test_payload_move_preserves_files_backup_and_sealed_receipt(tmp_path):
 
     result = move_home_payload(
         plan_relocate_home(source, target),
-        dry_run=False,
     )
 
     assert result.moved is True
@@ -306,10 +291,8 @@ def test_payload_move_preserves_files_backup_and_sealed_receipt(tmp_path):
     assert not (source / 'daecore.retired.json').exists()
     assert (target / "memory" / "records.jsonl").exists()
 
-    # Marker written.
-    assert result.marker is not None
-    assert result.marker.exists()
-    marker_data = json.loads(result.marker.read_text(encoding="utf-8"))
+    # Receipt written.
+    marker_data = json.loads((target / "relocation.json").read_text(encoding="utf-8"))
     assert marker_data["source"] == str(source)
     assert marker_data["target"] == str(target)
     # The record of the location is the activation; the receipt tells nobody to set a variable.
@@ -321,10 +304,7 @@ def test_payload_move_preserves_files_backup_and_sealed_receipt(tmp_path):
     assert not relocation_staging_path(target).exists()
 
     # The original remains an independent copy at its original path, with nothing added to it.
-    assert result.backup is not None
-    assert result.backup.exists()
-    assert result.backup == source
-    assert (result.backup / "memory" / "records.jsonl").exists()
+    assert (source / "memory" / "records.jsonl").exists()
     assert sorted(path.name for path in source.iterdir()) == ['daemon.pid', 'memory']
 
 
@@ -348,8 +328,7 @@ def test_relocation_keeps_both_physical_copies_independent(
     assert result.moved is True
     assert source.is_dir()
     assert (target / "records.jsonl").read_text(encoding="utf-8") == '{"id":"m1"}\n'
-    assert result.backup is not None
-    assert (result.backup / "records.jsonl").is_file()
+    assert (source / "records.jsonl").is_file()
     assert (source / 'records.jsonl').stat().st_ino == original_identity
     assert (target / 'records.jsonl').stat().st_ino != original_identity
     (target / 'records.jsonl').write_bytes(b'new data')
@@ -448,7 +427,7 @@ def test_move_keeps_original_modes_and_creates_private_executable_copies(tmp_pat
         (runtime / name).write_bytes(b'runtime payload')
         (runtime / name).chmod(mode)
     result = coordinator.move_home_payload(coordinator.plan_relocate_home(source, target))
-    assert result.moved and result.backup is not None
+    assert result.moved and source.is_dir()
     for root, modes in ((target, (0o700, 0o600)), (source, (0o755, 0o644))):
         for name, mode in zip(('python', 'settings'), modes, strict=True):
             path = root / 'runtime/bin' / name
@@ -504,7 +483,6 @@ def test_new_maintenance_cannot_delete_a_forged_copying_marker(
     )
 
     assert result.moved is False
-    assert result.superseded_journal_id is None
     assert events == []
     assert (source / "records.jsonl").read_text(encoding='utf-8') == '{}\n'
     assert (target / "partial.bin").read_bytes() == b'partial'
@@ -579,7 +557,7 @@ def test_staging_residual_rerun_removes_an_allowed_empty_target_shell(
     assert (target / "records.jsonl").is_file()
 
 
-def test_empty_markerless_staging_rerun_completes_without_a_superseded_journal(
+def test_empty_markerless_staging_rerun_completes(
     monkeypatch,
     tmp_path,
 ):
@@ -605,7 +583,6 @@ def test_empty_markerless_staging_rerun_completes_without_a_superseded_journal(
     )
 
     assert result.moved is True
-    assert result.superseded_journal_id is None
     assert (target / "records.jsonl").is_file()
 
 
@@ -686,20 +663,22 @@ def test_fenced_relocation_moves_active_home_and_clears_barrier(
         lambda _target: pytest.fail("an inactive daemon must not be started"),
     )
     monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
+    reports = []
 
     result = coordinator.relocate_home(
         coordinator.plan_relocate_home(source, target),
+        copied_bytes=lambda done, total: reports.append((done, total)),
     )
 
     assert result.moved is True and result.activated is True
+    # The command's progress line is fed by the copy itself, which ends at the whole home's size.
+    assert reports and reports[-1][0] == reports[-1][1] >= len(b"preserve\n")
     # Every program finds the moved home through the record, and nothing inherits an override.
     assert home_location.daecore_home() == target
     assert "DAECORE_HOME" not in os.environ
-    assert result.daemon_stopped is False
-    assert result.daemon_restarted is False
+    # It was not running, so an assistant app starts it at the new folder when it needs it.
+    assert result.service == coordinator.SERVICE_ON_DEMAND and result.successful
     assert not source.exists()
-    assert result.cleanup == 'removed'
-    assert result.backup is None
     assert real_probe(target).status == 'safe'
     assert (target / "operator-note.txt").read_text(encoding="utf-8") == "preserve\n"
     assert read_maintenance_intent() is None
@@ -1033,7 +1012,6 @@ def test_relocate_home_moves_data_without_recording_the_location(tmp_path):
 
     result = move_home_payload(
         plan_relocate_home(source, target),
-        dry_run=False,
     )
 
     assert result.moved is True

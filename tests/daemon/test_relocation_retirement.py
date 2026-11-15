@@ -104,7 +104,7 @@ def _move(tmp_path, monkeypatch, *, runtime=False, internal_models=False, source
     with monkeypatch.context() as held:
         held.setattr(Path, 'rename', busy)
         result = coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
-    assert result.successful and result.cleanup == 'retained', result.detail
+    assert result.successful and source.exists(), result.detail
     records = [path for path in WorkArea(relocation_work_home()).root.iterdir()
                if path.name.startswith('relocation-') and not path.name.startswith('relocation-prune-')]
     assert len(records) == 1
@@ -155,8 +155,7 @@ def test_a_complete_move_leaves_nothing_at_the_old_place_and_never_hashes_it(tmp
 
     result = coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
 
-    assert result.successful and result.cleanup == 'removed', result.detail
-    assert not source.exists()
+    assert result.successful and not source.exists(), result.detail
     assert hashed == []
     assert (target / 'memory' / 'records.jsonl').read_bytes() == b'{}\n'
 
@@ -202,7 +201,7 @@ def test_the_last_move_is_remembered_until_the_next_one(tmp_path, monkeypatch):
 
     final = tmp_path / 'final'
     result = coordinator.relocate_home(coordinator.plan_relocate_home(middle, final))
-    assert result.successful and result.cleanup == 'removed', result.detail
+    assert result.successful and not middle.exists(), result.detail
     _collect()
 
     assert read_relocation_record(first) is None
@@ -379,7 +378,7 @@ def test_removal_takes_a_link_itself_and_never_what_it_points_at(tmp_path, monke
     swapped = False
     monkeypatch.setattr(Path, 'rename', busy)
     result = coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
-    assert result.successful and result.cleanup == 'retained', result.detail
+    assert result.successful and source.exists(), result.detail
     if replaced == 'folder':
         (source / 'memory' / 'records.jsonl').unlink()
         (source / 'memory').rmdir()
@@ -702,7 +701,7 @@ def test_low_or_unknown_space_refuses_before_cutover(tmp_path, monkeypatch, avai
 
     monkeypatch.setattr(disk_capacity, 'free_bytes', free)
     plan = coordinator.plan_relocate_home(source, target)
-    assert not plan.allowed and ('capacity' in plan.reason or 'additional bytes' in plan.reason)
+    assert not plan.allowed and ('capacity is unknown' in plan.reason or 'the move needs' in plan.reason)
     assert (source / 'accepted').read_bytes() == b'original'
     assert not target.exists() and not (source / 'daecore.retired.json').exists()
 
@@ -725,7 +724,8 @@ def test_relocation_capacity_cleanup_runs_only_on_approved_apply(tmp_path, monke
         log.write_bytes(b'completed failure diagnostics')
     monkeypatch.setattr(disk_capacity, 'free_bytes',
                         lambda _path: (1 << 40) if mode == 'freed' and not logs[0].exists() else 0)
-    code = cmd_relocate_home(argparse.Namespace(to=str(target), dry_run=mode == 'dry-run', json=True, yes=True))
+    code = cmd_relocate_home(argparse.Namespace(path=str(target), to=None, dry_run=mode == 'dry-run', json=True,
+                                                     yes=True))
     result = json.loads(capsys.readouterr().out)
     assert result['plan']['capacity']['sufficient'] is (mode == 'freed')
     if mode == 'freed':
@@ -753,10 +753,10 @@ def test_shared_volume_capacity_aggregates_exact_additional_demand(tmp_path, mon
     required = 2 * 1024 * 1024 + 4096 + 51 + 4 * RELOCATION_METADATA_MAX_BYTES + 65536
     calls = []
     monkeypatch.setattr(disk_capacity, 'free_bytes', lambda path: calls.append(path) or required)
-    assert assess_relocation_capacity(source, target).sufficient is True
+    assert assess_relocation_capacity(source, target)[0].sufficient is True
     assert len(calls) == 1
     monkeypatch.setattr(disk_capacity, 'free_bytes', lambda _path: required - 1)
-    assert assess_relocation_capacity(source, target).sufficient is False
+    assert assess_relocation_capacity(source, target)[0].sufficient is False
 
 
 @pytest.mark.parametrize('short_volume', ['source', 'control'])
@@ -785,7 +785,7 @@ def test_separate_metadata_volumes_must_fit_too(tmp_path, monkeypatch, short_vol
 
     monkeypatch.setattr(Path, 'stat', different_volume)
     monkeypatch.setattr(disk_capacity, 'free_bytes', lambda path: 0 if path == selected else 1024**4)
-    capacity = assess_relocation_capacity(source, target)
+    capacity, _payload = assess_relocation_capacity(source, target)
     assert capacity.sufficient is False and capacity.shortfall.path == selected
     assert not target.exists()
 

@@ -145,7 +145,10 @@ def _wire_lifecycle_verbs(sub):
         ),
     )
     relocate_p = _command(sub, 'relocate')
-    relocate_p.add_argument('--to', required=True, metavar='PATH', help='New Daecore home path')
+    destination = relocate_p.add_mutually_exclusive_group(required=True)
+    destination.add_argument('path', nargs='?', metavar='PATH',
+                             help='Folder to move Daecore to, on a fixed local drive; required unless --to gives it')
+    destination.add_argument('--to', metavar='PATH', help='The same folder, as an option')
     relocate_p.add_argument(
         '--dry-run', action='store_true',
         help='Preview the move without making changes',

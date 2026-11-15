@@ -882,7 +882,7 @@ def test_guard_converts_store_fs_refusal(monkeypatch, tmp_path):
     def _unsafe(_ctx=None):
         raise StoreFsUnsafeError(
             'rule=drive-remote; remediation: move it with '
-            '`daecore relocate --to <local path>`',
+            '`daecore relocate <folder on a fixed local drive>`',
         )
 
     wrapped = tool_runtime.mcp_tool_guard('remember')(_unsafe)

@@ -1,0 +1,6 @@
+Moving Daecore to E:\Daecore
+  ✗ Move refused — the target is not on a fixed local drive: E:\ is a drive attached over USB
+    fix: Choose a folder on a fixed local drive: Daecore stops working whenever its drive is unplugged.
+
+✗ Failed · <t>
+  Nothing was moved
