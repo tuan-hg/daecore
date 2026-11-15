@@ -369,6 +369,35 @@ def test_the_unlocked_undo_check_never_holds_a_damaged_record(store):
     assert conn.execute('SELECT COUNT(*) FROM record_holds').fetchone()[0] == 0
 
 
+def test_an_undo_holds_a_damaged_replacement_and_refuses_cleanly(store):
+    import json
+
+    from daecore.memory.canonical.errors import MemoryStoreIntegrityError
+    from daecore.memory.correction import CorrectionError
+
+    target = _remember(store, 'Original claim.')
+    winner = _hidden_winner(store, 'Corrected claim.', target.id)
+    correction = supersede_record(store, target.id, CorrectionRequest(
+        reason='Correct.', now=NOW,
+        expected_revisions=reviewed_revisions(store, target.id, winner=winner, winner_created=True),
+    ), replacement=Replacement(winner, created=True, activate=True))
+    conn = store.database._connection()
+    damaged = json.loads(conn.execute('SELECT payload FROM records WHERE id=?', (winner.id,)).fetchone()[0])
+    del damaged['schema_version']
+    with store._locked():
+        conn.execute('UPDATE records SET payload=? WHERE id=?', (json.dumps(damaged), winner.id))
+        conn.commit()
+
+    # The undo itself may isolate what it reads, as every writing call does; it then refuses with a reason,
+    # never a database error, and a retry finds the record already held.
+    for _attempt in range(2):
+        with pytest.raises((CorrectionError, MemoryStoreIntegrityError)) as refused:
+            revert_correction(store, correction['correction_id'])
+        assert 'transaction' not in str(refused.value)
+    assert [row[0] for row in conn.execute('SELECT record_id FROM record_holds')] == [winner.id]
+    assert store.get(target.id) is None or not store.get(target.id).is_current
+
+
 def test_undo_names_transitive_dependencies_in_safe_order_even_at_the_same_time(store):
     first = _remember(store, 'First claim.')
     second = _hidden_winner(store, 'Second claim.', first.id)

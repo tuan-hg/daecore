@@ -485,17 +485,19 @@ def _seal_cancellation(store, correction_id, *, at, author, authority, retry_dig
     return sealed, records, events, removals, result
 
 
-def _prove_before_locking(store, correction_id, *, author, source_references, deadline) -> bool:
-    """Run the undo's whole proof with no lock held and nothing written, so a refusal makes no write wait.
+def _prove_before_locking(store, correction_id, *, author, source_references, deadline, holds: bool) -> bool:
+    """Run the undo's whole proof with no lock held, so a refusal makes no write wait.
 
-    The writer runs the same proof again under its lock; what changed in between decides there. A damaged
-    record raises ``MemoryStoreIntegrityError`` here, unheld. Returns False, having decided nothing, while
-    an earlier cancellation still awaits recovery, which the writer runs first.
+    The writer runs the same proof again under its lock; what changed in between decides there. With
+    ``holds``, as the undo itself runs it, a damaged record is held here in its own short write, since the
+    writer's run is inside a transaction that cannot open another; without, as a read-only view runs it,
+    nothing is written and a damaged record raises ``MemoryStoreIntegrityError``. Returns False, having
+    decided nothing, while an earlier cancellation still awaits recovery, which the writer runs first.
     """
     from daecore.memory.canonical._record_reads import reads_without_holds
     from daecore.memory.canonical.erasure_ledger import ErasureAuthority
 
-    with reads_without_holds(), ErasureAuthority.open(
+    with nullcontext() if holds else reads_without_holds(), ErasureAuthority.open(
             store._access_home, key_config=store.authority_config, read_only=True) as authority:
         if authority.pending_cancellations():
             return False
@@ -513,7 +515,7 @@ def undo_dependents(store, correction_id: str) -> tuple[tuple[str, str], ...]:
     """
     with dependency_scope(store) as (source_references, deadline):
         try:
-            if not _prove_before_locking(store, correction_id, author=UNATTRIBUTED,
+            if not _prove_before_locking(store, correction_id, author=UNATTRIBUTED, holds=False,
                                          source_references=source_references, deadline=deadline):
                 raise CorrectionIsolationError('An earlier undo is still being recovered; check again shortly.',
                                                unavailable=True, retryable=True)
@@ -536,10 +538,7 @@ def revert_correction(
     from contextlib import ExitStack
 
     from daecore.memory.canonical.erasure_ledger import ErasureAuthority
-    from daecore.memory.canonical.errors import (
-        CancellationRecoveryPending,
-        MemoryStoreIntegrityError,
-    )
+    from daecore.memory.canonical.errors import CancellationRecoveryPending
     from daecore.memory.canonical.retry_outcomes import current_invocation
     from daecore.memory.publication import exclusive_publication
 
@@ -553,11 +552,8 @@ def revert_correction(
         proof = dependency_scope(store) if closing_winner else nullcontext((None, None))
         source_references, deadline = resources.enter_context(proof)
         if closing_winner:
-            try:
-                _prove_before_locking(store, correction_id, author=author, source_references=source_references,
-                                      deadline=deadline)
-            except MemoryStoreIntegrityError:
-                pass  # The writer's own run of the proof holds the damaged record and decides.
+            _prove_before_locking(store, correction_id, author=author, holds=True,
+                                  source_references=source_references, deadline=deadline)
         publication = exclusive_publication(timeout_seconds=store.lock_wait_seconds())
         try:
             if invocation is None:
