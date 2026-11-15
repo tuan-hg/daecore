@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from daecore.memory.records.contracts import normalize_correction_reason
-from daecore.memory.records.revisions import ObservedMemory, require_retirement_revision
+from daecore.memory.records.revisions import require_retirement_revision
 from daecore.memory.records.schema import MemoryRecord
 
 
@@ -38,12 +38,6 @@ class RememberWriteResult:
     disposition: RememberDisposition
     memory_revision: str
     warnings: tuple[str, ...] = ()
-    similar_memory_id: str | None = None
-    # The closest current memories, nearest first, as read under the writer
-    # lock: candidates to compare, never detected duplicates. Each one's
-    # cosine closeness to the new memory follows in the same order.
-    neighbors: tuple[ObservedMemory, ...] = ()
-    neighbor_closeness: tuple[float, ...] = ()
     adoption_event_id: str | None = None
 
     @property
@@ -66,8 +60,6 @@ class RememberWriteResult:
             "origin_subtype": self.record.origin_subtype,
             "warnings": list(self.warnings),
         }
-        if self.similar_memory_id is not None:
-            payload['similar_memory_id'] = self.similar_memory_id
         if self.adoption_event_id is not None:
             payload['adoption_event_id'] = self.adoption_event_id
         return payload

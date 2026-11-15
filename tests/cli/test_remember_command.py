@@ -166,24 +166,7 @@ def test_human_and_json_render_the_same_typed_disposition_and_full_reference(
     assert 'classification' not in payload and 'Classification' not in human
     assert 'schema_version' not in payload
     assert payload['ok'] is True
-    assert 'similar_memory_id' not in payload
     assert 'adoption_event_id' not in payload
-
-
-def test_optional_similar_memory_hint_preserves_the_saved_identity(capsys) -> None:
-    record = make_record('The newly saved body.')
-    similar = make_record('An older, different body.')
-    result = RememberWriteResult(record, RememberDisposition.CREATED, memory_revision=ABSENT_REVISION, similar_memory_id=similar.id)
-    _render_human(result)
-    human = capsys.readouterr().out
-    command._render_success(result, json_mode=True)
-    payload = json.loads(capsys.readouterr().out)
-
-    assert record.id in human and similar.id in human
-    assert 'Possible duplicate' in human
-    assert payload['memory_id'] == record.id
-    assert payload['similar_memory_id'] == similar.id
-    assert payload['disposition'] == 'created'
 
 
 def test_command_stamps_cli_provenance_and_returns_the_typed_result(

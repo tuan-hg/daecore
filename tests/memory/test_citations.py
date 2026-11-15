@@ -230,18 +230,6 @@ def test_an_unusable_citation_refuses_the_whole_write_before_any_effect(tmp_path
         store.remember('self reference', citations=(CitationInput(store.remember('self reference').record.id),))
 
 
-def test_similar_memory_hint_keeps_citations_on_the_new_body(tmp_path) -> None:
-    store = MemoryStore(_config(tmp_path))
-    existing = store.remember('the pool size is eight connections').record
-    evidence = store.remember('pool sizing was measured under load').record
-    store.configure_similar_memory_probe(threshold=0.5, probe=lambda _content: [(existing.id, 0.99)])
-    result = store.remember('the pool size is 8 connections', citations=(CitationInput(evidence.id),))
-    assert result.record.id != existing.id
-    assert result.similar_memory_id == existing.id
-    assert result.record.citations[0]['target_id'] == evidence.id
-    assert store.get(result.record.id).citations == result.record.citations
-    assert store.get(existing.id).citations == [] and 'alternate_phrasings' not in store.get(existing.id).metadata
-
 
 def test_update_citations_is_atomic_and_checked_against_the_memory_revision(tmp_path) -> None:
     store = MemoryStore(_config(tmp_path))

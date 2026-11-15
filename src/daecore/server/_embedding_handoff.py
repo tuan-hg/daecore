@@ -4,8 +4,6 @@ from __future__ import annotations
 import threading
 import time
 from collections import OrderedDict
-from contextlib import contextmanager
-from contextvars import ContextVar
 from dataclasses import dataclass
 
 import numpy as np
@@ -14,7 +12,6 @@ import numpy as np
 @dataclass(frozen=True)
 class _Entry:
     identity: object
-    producer: object
     record_id: str
     at: float
     dtype: str
@@ -25,10 +22,11 @@ class _Entry:
 class EmbeddingHandoff:
     """A hint saves inference, never a canonical read or publication check.
 
-    Entries exist before a writer can expose its outbox obligation. Failed
-    writers discard only their own entries; successful writers leave one use
-    for projection. Expiration, generation changes and bounds prune during
-    work. There is no timer, disk state, or inference on a cache miss.
+    A new memory's related-memory lookup embeds its text after the save
+    commits and leaves the vector for one use by projection. Projection that
+    runs first embeds the text itself, and the unused hint expires. Removing a
+    memory discards its hint. Expiration, generation changes and bounds prune
+    during work. There is no timer, disk state, or inference on a cache miss.
     """
 
     def __init__(self, *, max_bytes=1 << 20, max_entries=64, max_age=60., clock=time.monotonic):
@@ -38,7 +36,6 @@ class EmbeddingHandoff:
         self._entries = OrderedDict()
         self._bytes = 0
         self._closed = False
-        self._producer = ContextVar('embedding_hint_producer', default=None)
 
     def _remove(self, key):
         entry = self._entries.pop(key)
@@ -50,29 +47,7 @@ class EmbeddingHandoff:
             if now - entry.at >= self.max_age or entry.identity != identity:
                 self._remove(key)
 
-    @contextmanager
-    def producer(self):
-        owner = object()
-        token = self._producer.set(owner)
-
-        def discard_owned():
-            with self._lock:
-                for key, entry in list(self._entries.items()):
-                    if entry.producer is owner:
-                        self._remove(key)
-
-        try:
-            yield discard_owned
-        except BaseException:
-            discard_owned()
-            raise
-        finally:
-            self._producer.reset(token)
-
     def put(self, content, identity, vector, *, dimension, record_id):
-        producer = self._producer.get()
-        if producer is None:
-            return
         raw = content.encode('utf-8')
         array = np.asarray(vector)
         now = self.clock()
@@ -90,7 +65,7 @@ class EmbeddingHandoff:
                 self._remove(key)
             while self._entries and (len(self._entries) >= self.max_entries or self._bytes + size > self.max_bytes):
                 self._remove(next(iter(self._entries)))
-            self._entries[key] = _Entry(identity, producer, record_id, now, array.dtype.str, encoded, size)
+            self._entries[key] = _Entry(identity, record_id, now, array.dtype.str, encoded, size)
             self._bytes += size
 
     def take(self, content, identity, *, dimension):

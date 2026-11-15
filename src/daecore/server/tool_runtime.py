@@ -243,7 +243,7 @@ def run_mcp_tool[T](
     timeout_sec = prewait[1] if prewait is not None else protocol.TOOL_TIMEOUT_SEC
     deadline_started = prewait[0] if prewait is not None else time.perf_counter()
     if frozen is None and prewait is None:
-        _wait_until_ready(tool_name, content_readiness, timeout_sec, deadline_started)
+        _wait_until_ready(content_readiness, timeout_sec)
 
     serving = get_context()
     from daecore.agent_use.features import bind_features, current_features
@@ -256,7 +256,7 @@ def run_mcp_tool[T](
     return _settled(call, work.run if frozen is not None else work.admit_and_run, frozen=frozen, writes=writes)
 
 
-def _wait_until_ready(tool_name: str, content_readiness: bool, timeout_sec: float, deadline_started: float) -> None:
+def _wait_until_ready(content_readiness: bool, timeout_sec: float) -> None:
     """Wait, before taking a timed-worker slot, for what the tool's body needs to be ready."""
     if content_readiness:
         # Recall-class only: park on the readiness completion event BEFORE
@@ -266,10 +266,6 @@ def _wait_until_ready(tool_name: str, content_readiness: bool, timeout_sec: floa
         # same published cap, so a second full execution budget would let the
         # relay give up while the daemon later completed the call.
         content_access.wait_content_path_ready(timeout_sec)
-    elif tool_name == 'remember':
-        content_access.wait_similarity_ready(
-            max(0.0, timeout_sec - (time.perf_counter() - deadline_started)),
-        )
 
 
 @dataclass(frozen=True)

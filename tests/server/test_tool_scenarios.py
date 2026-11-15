@@ -392,8 +392,8 @@ def test_twelve_mixed_calls_match_serial_calls_with_workers_and_readers_full(wor
 
         # Substitute native model cost only. The real duplicate probe leases
         # a reader, scores projected memory, and returns actual neighbors.
-        current.store.configure_similar_memory_probe(
-            threshold=.94, probe=lambda text: reader.probe_memory_neighbors(text, Embedder(), limit=5))
+        serving_context().probe_similar_memory = lambda text, *, limit: reader.probe_memory_neighbors(
+            text, Embedder(), limit=limit)
         return reader, encoded
 
     def stable(value):
@@ -421,7 +421,7 @@ def test_twelve_mixed_calls_match_serial_calls_with_workers_and_readers_full(wor
                 result = await client.call_tool(name, args)
                 packet = json.loads(result.content[0].text)
                 assert not result.is_error, packet
-                assert 'similar_memory_probe_unavailable' not in json.dumps(packet)
+                assert 'related_memories_unavailable' not in json.dumps(packet)
                 return stable(packet)
 
             if not concurrent:

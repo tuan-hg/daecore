@@ -83,11 +83,13 @@ class ReadBudgetExceeded(BaseException):
 class ReadBudget:
     """One cooperative stop shared by SQL, Python and reader-pool admission."""
 
-    def __init__(self, *, clock=time.monotonic):
+    def __init__(self, *, clock=time.monotonic, within: float | None = None):
         self.clock = clock
         self.request = current_deadline()
         remaining = self.request.remaining() if self.request is not None else DIRECT_REQUEST_SECONDS
         self.stop = clock() + _less_reply_reserve(remaining)
+        if within is not None:
+            self.stop = min(self.stop, clock() + within)
 
     def remaining(self) -> float:
         return max(0.0, self.stop - self.clock())
@@ -103,13 +105,19 @@ _READ_BUDGET: ContextVar[ReadBudget | None] = ContextVar('read_budget', default=
 
 
 @contextmanager
-def read_budget(*, clock=time.monotonic):
-    """Reuse the enclosing read's stop, including across retries and sections."""
+def read_budget(*, clock=time.monotonic, within: float | None = None):
+    """Reuse the enclosing read's stop, including across retries and sections.
+
+    ``within`` starts a step whose reads stop that many seconds from now, or
+    with the enclosing read if that stops first.
+    """
     existing = _READ_BUDGET.get()
-    if existing is not None:
+    if existing is not None and within is None:
         yield existing
         return
-    budget = ReadBudget(clock=clock)
+    if existing is not None:
+        within = min(within, existing.remaining())
+    budget = ReadBudget(clock=clock, within=within)
     token = _READ_BUDGET.set(budget)
     try:
         yield budget

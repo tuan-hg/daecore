@@ -19,8 +19,7 @@ from .packet_contracts import (
 
 
 def remember_packet(*, memory_id: str | None = None, memory_revision: str | None = None,
-                    adoption_event_id: str | None = None,
-                    notices=(), neighbors=(), **status) -> RememberPacket:
+                    adoption_event_id: str | None = None, notices=(), **status) -> RememberPacket:
     packet = envelope('remember', **status)
     if memory_id is not None:
         packet['id'] = memory_id
@@ -28,38 +27,41 @@ def remember_packet(*, memory_id: str | None = None, memory_revision: str | None
         packet['memory_revision'] = memory_revision
     if adoption_event_id is not None:
         packet['adoption_event_id'] = adoption_event_id
-    if neighbors:
-        packet['neighbors'] = list(neighbors)
     if notices:
         packet['notices'] = list(notices)
     return packet
 
 
-def memory_neighbors(records, closeness=(), *, calendar: Calendar | None = None) -> list[MemoryNeighbor]:
-    """Candidates to compare with a new memory: id, closeness, save time, opening words and note count.
+def memory_neighbors(found, *, near_duplicate_at: float, calendar: Calendar | None = None) -> list[MemoryNeighbor]:
+    """Candidates to compare with a new memory, closest first: each with its edit token, closeness, save
+    time and, when earlier, when its claim was first recorded, its opening, its note count, and a mark when
+    it is close enough at ``near_duplicate_at`` to state the same claim.
 
-    ``closeness`` is each record's cosine similarity to the new memory, in
-    order. A replayed save lists its neighbors as they read now, without it.
-    ``calendar`` shows the save times.
+    ``found`` holds ``(observation, cosine)`` pairs; ``calendar`` shows the times.
     """
+    from daecore.memory.correction import first_recorded_at
+
     calendar = calendar or UTC_CALENDAR
-    records = list(records)
     shown = []
-    for observation, value in zip(records, closeness or (None,) * len(records), strict=True):
+    for observation, value in found:
         record = observation.record
         text = ' '.join(record.content.split())
         opening = text
         if _rendered_text_bytes(text) > limits.NEIGHBOR_EXCERPT_BYTES:
             opening = _rendered_prefix(text, limits.NEIGHBOR_EXCERPT_BYTES)
-        item: MemoryNeighbor = {'id': record.id, 'memory_revision': observation.memory_revision}
-        if value is not None:
-            item['closeness'] = round(float(value), 2)
-        item.update(recorded_at=calendar.show(record.created_at), content=opening)
+        item: MemoryNeighbor = {'id': record.id, 'memory_revision': observation.memory_revision,
+                                'closeness': round(float(value), 2), 'recorded_at': calendar.show(record.created_at)}
+        if (first := first_recorded_at(record)) < record.created_at:
+            item['first_recorded_at'] = calendar.show(first)
+        item['content'] = opening
         if opening != text:
             item['shortened'] = True
+            item['original_chars'] = len(record.content)
         # Only the count: a candidate to compare is read whole with inspect.
         if (notes := note_preview_block(annotation_previews(record))) is not None:
             item['annotations'] = notes
+        if value >= near_duplicate_at:
+            item['near_duplicate'] = True
         shown.append(item)
     return shown
 

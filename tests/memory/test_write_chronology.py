@@ -9,9 +9,7 @@ from daecore.memory.correction import revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.records.citations import CitationInput
 from daecore.memory.records.schema import format_time
-from daecore.memory.store import MemoryStore
 from tests._helpers.memory_revisions import reviewed_revisions
-from tests._helpers.memory_store import store_config
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 EARLY = datetime(2026, 1, 1, tzinfo=UTC)
@@ -201,44 +199,6 @@ def test_pending_replacement_checks_its_target_before_saving_anything(store):
         store.remember(body, now=EARLY, _pending_winner_for=parent.id)
     assert store.get(memory_id(body)) is None
     assert (store.get(parent.id).to_dict(), store.list_events()) == before
-
-
-@pytest.mark.parametrize('retired', [False, True])
-def test_suggested_candidate_clock_does_not_block_independent_creation(store, retired):
-    candidate = store.remember('A later-dated candidate.', now=LATE).record
-    if retired:
-        supersede_record(store, candidate.id, CorrectionRequest(
-            reason='Retired.', now=LATE, expected_revisions=reviewed_revisions(store, candidate.id),
-        ),
-        )
-    before = store.get(candidate.id).to_dict()
-    store.configure_similar_memory_probe(threshold=0.9, probe=lambda _content: [(candidate.id, 1.0)])
-
-    result = store.remember('An independent earlier observation.', now=EARLY)
-
-    assert result.record.id != candidate.id
-    assert result.record.created_at == EARLY
-    assert result.similar_memory_id == (None if retired else candidate.id)
-    assert store.get(candidate.id).to_dict() == before
-
-
-def test_concurrent_exact_winner_ignores_the_unused_suggested_candidate_clock(store, tmp_path):
-    from contextlib import closing
-
-    candidate = store.remember('The probe candidate has a later clock.', now=LATE).record
-    with closing(MemoryStore(store_config(tmp_path))) as concurrent:
-        def probe(content):
-            # The exact record appears after the optimistic lookup but before
-            # admission. It alone owns the ensuing reaffirmation.
-            concurrent.remember(content, now=EARLY)
-            return [(candidate.id, 1.0)]
-
-        store.configure_similar_memory_probe(threshold=0.9, probe=probe)
-        result = store.remember('The concurrently saved exact body.', now=EARLY)
-
-    assert result.record.content == 'The concurrently saved exact body.'
-    assert result.record.created_at == EARLY
-    assert store.get(candidate.id).to_dict() == candidate.to_dict()
 
 
 def test_a_receipt_starts_a_new_clock_for_everything_dated_before_it(store):

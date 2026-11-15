@@ -1,6 +1,4 @@
 """A volatile vector hint cannot replace canonical publication authority."""
-from concurrent.futures import ThreadPoolExecutor
-
 import numpy as np
 import pytest
 
@@ -8,9 +6,8 @@ from daecore.server._embedding_handoff import EmbeddingHandoff
 
 
 def put(owner, content='exact text', identity=('session', 0), vector=None):
-    with owner.producer():
-        owner.put(content, identity, np.array([1., 2.], dtype=np.float32) if vector is None else vector,
-                  dimension=2, record_id='record')
+    owner.put(content, identity, np.array([1., 2.], dtype=np.float32) if vector is None else vector,
+              dimension=2, record_id='record')
 
 
 def test_single_use_hint_keeps_exact_content_bytes_and_vector_bytes():
@@ -57,36 +54,12 @@ def test_work_prunes_expired_hints_and_enforces_both_bounds():
     assert owner.snapshot()['entries'] == 0
 
 
-def test_failed_writer_cleans_only_its_own_unconsumed_hint():
+def test_removal_and_shutdown_leave_no_hints():
     owner = EmbeddingHandoff()
-    with pytest.raises(RuntimeError, match='commit failed'):
-        with owner.producer():
-            owner.put('failed', ('session', 0), [1., 2.], dimension=2, record_id='failed')
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                pool.submit(put, owner, 'successful').result(timeout=5)
-            raise RuntimeError('commit failed')
-    assert owner.take('failed', ('session', 0), dimension=2) is None
-    assert owner.take('successful', ('session', 0), dimension=2) is not None
-
-
-def test_delayed_rollback_cannot_discard_a_newer_writer_for_the_same_content():
-    owner = EmbeddingHandoff()
-    with owner.producer() as discard_first:
-        owner.put('same', ('session', 0), [1., 2.], dimension=2, record_id='record')
-    put(owner, 'same', vector=np.array([3., 4.], dtype=np.float32))
-    discard_first()
-    discard_first()
-    assert owner.take('same', ('session', 0), dimension=2).tolist() == [3., 4.]
-
-
-def test_forget_shutdown_and_unowned_probe_cannot_leave_hints():
-    owner = EmbeddingHandoff()
-    owner.put('unowned', ('session', 0), [1., 2.], dimension=2, record_id='record')
-    assert owner.snapshot()['entries'] == 0
     put(owner)
+    put(owner, 'another memory', vector=np.array([3., 4.], dtype=np.float32))
     owner.discard_record('record')
     assert owner.snapshot()['entries'] == 0
-    with owner.producer():
-        owner.close()
-        owner.put('late', ('session', 0), [1., 2.], dimension=2, record_id='record')
+    owner.close()
+    put(owner, 'late')
     assert owner.snapshot()['entries'] == owner.snapshot()['bytes'] == 0

@@ -473,17 +473,6 @@ class ServingContext:
                     if not prepare:
                         return None
                     raise
-                # Advisory hints share the daemon's warm searcher. Disabling
-                # them avoids inference; neither mode suppresses distinct text.
-                mem_cfg = getattr(cfg, 'memory', None)
-                if mem_cfg is not None and getattr(mem_cfg, 'similar_memory_hints', False):
-                    configure_probe = getattr(ms, 'configure_similar_memory_probe', None)
-                    if callable(configure_probe):
-                        configure_probe(
-                            threshold=float(mem_cfg.similar_memory_threshold),
-                            probe=self._probe_similar_memory,
-                            write_scope=self._embedding_handoff.producer,
-                        )
                 self._memory_store = ms
             if prepare and self._outbox_drainer is None:
                 ms = self._memory_store
@@ -558,8 +547,10 @@ class ServingContext:
             return False
         return self.config().memory.similar_memory_hints
 
-    def _probe_similar_memory(self, content: str):
-        """Pin the current projection before the writer takes its canonical lock."""
+    def probe_similar_memory(self, content: str, *, limit: int) -> list[tuple[str, float]]:
+        """The ``limit`` projected owned memories closest to ``content``, as ``(memory_id, cosine)`` nearest
+        first. The saved text's embedding is handed to projection, which then need not compute it again
+        unless it ran first; a failure after the embedding leaves that hand-over in place."""
         with self.request():
             if not self._model_residency.primed:
                 raise RuntimeError('similarity resources are not ready')
@@ -575,22 +566,30 @@ class ServingContext:
                 from daecore.inference.model.registry import get_embed_spec
                 from daecore.memory.records.contracts import memory_id
 
-                self._embedding_handoff.put(
-                    content, identity, vector, dimension=get_embed_spec(self.config().embedder_model).dim,
-                    record_id=memory_id(content),
-                )
+                record_id = memory_id(content)
+                self._embedding_handoff.put(content, identity, vector,
+                                            dimension=get_embed_spec(self.config().embedder_model).dim,
+                                            record_id=record_id)
+                # The save committed first, so the memory may already be retired or erased, and its
+                # removal found nothing to discard. Read after the hand-over lands, the memory is current
+                # or the hand-over goes; a removal after this read discards it itself.
+                try:
+                    saved = self.memory_store(prepare=False).get(record_id)
+                except BaseException:
+                    self._embedding_handoff.discard_record(record_id)
+                    raise
+                if saved is None or not saved.is_current:
+                    self._embedding_handoff.discard_record(record_id)
 
             from daecore.inference.execution import inference_wait
-            from daecore.memory.writes import NEIGHBOR_CANDIDATES
 
             # The probe owns its read snapshot through inference. A concurrent
-            # reader retirement reaches the writer's optional-probe handler.
+            # reader retirement reaches the related step's handler.
             # The check needs milliseconds of model time, so it waits its turn
             # on a busy model queue as a query embedding does; only a model
             # that is not ready yet skips it.
             with inference_wait('required'):
-                return searcher.probe_memory_neighbors(content, model, limit=NEIGHBOR_CANDIDATES,
-                                                       on_embedding=save_vector)
+                return searcher.probe_memory_neighbors(content, model, limit=limit, on_embedding=save_vector)
 
 
     def _get_model(self, *, wait: bool = False, projection: bool = False):

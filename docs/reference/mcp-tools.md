@@ -2073,9 +2073,10 @@ constraints and open questions it will need, each on its own.
 
 Effective use: save one settled insight per call, citing the files,
 headings, passages or memories it rests on, so later changes to them
-surface as support flags. Then compare the reply's `related_memories` and
-any `near_duplicate` notice: if one states the same fact, merge them with
-`correct_memory`; neither establishes duplication by itself.
+surface as support flags. Then compare the reply's `related_memories`:
+if one states the same fact, merge them with `correct_memory`; closeness,
+even one marked `near_duplicate`, does not establish duplication by
+itself.
 Daecore manages
 lifecycle; no calls made just to earn credit are needed.
 
@@ -2084,11 +2085,16 @@ repeat) or `readopted`, with the short `id` and the `memory_revision`
 that later edits take. Readoption adds `adoption_event_id`: an audit
 handle, not an undo target. `outgoing_links` lists up to five citations
 and written links; mentions are not evidence.
-New memories list up to three owned `related_memories` with their
-similarity, never imported memory or documents; one with notes carries
-`annotations` counting them, read with `inspect`.
-Recall preserves selected passages and marks any cut. An identical retry
-within an hour replays the committed result (`retry.replayed`).
+A new memory lists up to three owned `related_memories`, looked up once
+it is saved, never imported memory or documents: each with its
+similarity, dates, first 300 bytes (`shortened` with `original_chars`
+when cut) and any `annotations` count, read whole with `inspect`; a
+notice says when they could not be looked up in time. An exact repeat
+or a readoption shows the memory's `annotations` and `support` flags,
+as recall does. A notice lists indexed `files` the text names without
+citing them. Recall preserves selected passages and marks any cut. An
+identical retry within an hour replays the committed result
+(`retry.replayed`).
 
 Refusals: exact retired wording (`memory_retired`): review the retirement
 details it returns, then pass `readopt` with its `retirement_revision` and

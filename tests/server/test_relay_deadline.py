@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import time
 from types import SimpleNamespace
 
 import pytest
@@ -54,24 +53,3 @@ def test_invalid_relay_allowance_refuses_without_dispatch(value):
     with pytest.raises(MCPError) as caught:
         asyncio.run(tool_requests.ToolRequestMiddleware()(context, forbidden))
     assert caught.value.code == MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE
-
-
-def test_readiness_wait_spends_relay_allowance_before_a_write(monkeypatch):
-    observed = []
-
-    async def ready(timeout):
-        observed.append(timeout)
-        time.sleep(.03)
-
-    monkeypatch.setattr(tool_requests.content_access, 'wait_similarity_ready_async', ready)
-    context = SimpleNamespace(method='tools/call', params={
-        'name': 'remember', '_meta': {'daecore/toolTimeoutSec': .01}})
-
-    async def dispatch(_ctx):
-        return tool_runtime.run_mcp_tool('remember', None, lambda: pytest.fail('expired write ran'))
-
-    with pytest.raises(MCPError) as caught:
-        asyncio.run(tool_requests.ToolRequestMiddleware()(context, dispatch))
-    assert 0 <= observed[0] <= .01
-    assert caught.value.code == MCP_TOOL_TIMEOUT_ERROR_CODE
-    assert 'nothing was changed' in caught.value.message

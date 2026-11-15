@@ -8,7 +8,6 @@ failure to its structured refusal.
 from __future__ import annotations
 
 import asyncio
-import time
 
 from mcp.shared.exceptions import MCPError
 
@@ -36,7 +35,6 @@ _STAGING_RETRY_AFTER_SEC = 30
 # 30 s deadline leaves a 20 s wait that covers an ordinary cached warm-up
 # without ever hiding a download (daemon model opens are read-only).
 _WARM_WAIT_RESERVE_SEC = 10.0
-_SIMILARITY_WARM_WAIT_SEC = 10.0
 
 
 def _pending_readiness(serving, tool_timeout_sec: float):
@@ -93,42 +91,6 @@ async def wait_content_path_ready_async(tool_timeout_sec: float) -> None:
             await asyncio.sleep(min(0.1, remaining))
             snap = coordinator.snapshot()
     except Exception:  # noqa: BLE001 — fail-open availability gate
-        return
-
-
-def _similarity_wait_budget(remaining_sec: float) -> float:
-    # Preserve time for the write itself; the hint is optional, so a call with
-    # little of its deadline left skips the wait.
-    return min(_SIMILARITY_WARM_WAIT_SEC, max(0.0, remaining_sec - _WARM_WAIT_RESERVE_SEC))
-
-
-def wait_similarity_ready(remaining_sec: float) -> None:
-    """Park a direct remember before worker admission and mutation reservation."""
-    serving = get_context()
-    try:
-        deadline = time.monotonic() + _similarity_wait_budget(remaining_sec)
-        while serving.similarity_warmup_pending():
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return
-            # The completion event wakes on failure or shutdown. Query priming
-            # can precede whole-serving readiness, so observe it between slices.
-            serving.readiness.wait(min(0.1, remaining))
-    except Exception:  # noqa: BLE001 - an optional hint cannot prevent the write
-        return
-
-
-async def wait_similarity_ready_async(remaining_sec: float) -> None:
-    """Park MCP remember without consuming an SDK thread or timed-worker slot."""
-    serving = get_context()
-    try:
-        deadline = asyncio.get_running_loop().time() + _similarity_wait_budget(remaining_sec)
-        while serving.similarity_warmup_pending():
-            remaining = deadline - asyncio.get_running_loop().time()
-            if remaining <= 0:
-                return
-            await asyncio.sleep(min(0.1, remaining))
-    except Exception:  # noqa: BLE001 - an optional hint cannot prevent the write
         return
 
 
@@ -556,6 +518,4 @@ __all__ = [
     'lock_fault_refusal',
     'wait_content_path_ready',
     'wait_content_path_ready_async',
-    'wait_similarity_ready',
-    'wait_similarity_ready_async',
 ]

@@ -538,8 +538,14 @@ def test_every_view_states_a_citation_and_its_repair_the_same_way(served):
     assert facts.items() <= entry.items()
     (row,) = [row for row in inspect(links=True, workspaces='all')['items'] if row['kind'] == 'cites']
     (flagged,) = rendered(tools['health'](include=['citations']))['citations']['recheck']
+    noted = shown_packet(tools['annotate_memory'](id=memory, memory_revision=view['memory_revision'],
+                                                  content='The installer guide moved to the archive.', model=None))
+    assert noted['ok'], noted
+    # Saving the same text again reports the memory as recall shows it, with its notes.
+    saved_again = rendered(tools['remember'](content='The installer runs twice.', model=None, ctx=_in_workspace()))
+    assert saved_again['outcome'] == 'reaffirmed' and saved_again['annotations']['total'] == 1
     repairs = {'recall': _recall(tools['recall'])['items'][0]['support'], 'inspect': view['support'],
-               'link row': row['repair'], 'health': flagged}
+               'link row': row['repair'], 'health': flagged, 'saved again': saved_again['support']}
     for place, repair in repairs.items():
         assert facts.items() <= repair.items(), place
         assert repair['edge_id'] == entry['edge_id'] and repair['tool'] == 'update_citations', place

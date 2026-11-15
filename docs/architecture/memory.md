@@ -57,8 +57,9 @@ that the claim is true.
 
 Similarity can suggest nearby memories, but it cannot silently merge a new body
 into one of them or reject it as redundant. A valid, distinct body is saved even
-if similar content exists. If similarity lookup is unavailable, the write can
-still proceed with a notice. Review the suggestions as possible relationships,
+if similar content exists. Nearby memories are looked up only after the save
+commits, for at most eight seconds; when the lookup fails or runs out of time,
+the saved memory stands and a notice says so. Review the suggestions as possible relationships,
 not an automatic correction decision. Conversely, remembering the exact text
 of a retired record does not revive it. Outside the retry window it is refused
 with `memory_retired`, naming the record, replacement and responsible correction
@@ -72,9 +73,9 @@ changing wording only to bypass the refusal does not resolve the conflict.
 
 The memory engine performs the stored change under the writer lock. Creation,
 its history events, citation changes supplied with the save, and the durable
-follow-up work are committed together. Rechecking state inside that boundary
-prevents an earlier similarity check from deciding a later write against stale
-records. If persistence fails, the tool reports that failure rather than
+follow-up work are committed together. The exact record is read again inside
+that boundary, so an insert, forget or correction that landed first decides the
+write. If persistence fails, the tool reports that failure rather than
 claiming a save. A write waits for a busy store as long as its call allows
 and only then returns a retryable result.
 

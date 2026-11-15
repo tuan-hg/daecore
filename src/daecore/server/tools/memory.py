@@ -20,7 +20,6 @@ from daecore.server.packets import (
     PendingToolResult,
     RememberPacket,
     citations_packet,
-    memory_neighbors,
     remember_packet,
 )
 from daecore.server.refusals import InvalidField
@@ -103,9 +102,10 @@ def remember(
 
     Effective use: save one settled insight per call, citing the files,
     headings, passages or memories it rests on, so later changes to them
-    surface as support flags. Then compare the reply's `related_memories` and
-    any `near_duplicate` notice: if one states the same fact, merge them with
-    `correct_memory`; neither establishes duplication by itself.
+    surface as support flags. Then compare the reply's `related_memories`:
+    if one states the same fact, merge them with `correct_memory`; closeness,
+    even one marked `near_duplicate`, does not establish duplication by
+    itself.
     Daecore manages
     lifecycle; no calls made just to earn credit are needed.
 
@@ -114,11 +114,16 @@ def remember(
     that later edits take. Readoption adds `adoption_event_id`: an audit
     handle, not an undo target. `outgoing_links` lists up to five citations
     and written links; mentions are not evidence.
-    New memories list up to three owned `related_memories` with their
-    similarity, never imported memory or documents; one with notes carries
-    `annotations` counting them, read with `inspect`.
-    Recall preserves selected passages and marks any cut. An identical retry
-    within an hour replays the committed result (`retry.replayed`).
+    A new memory lists up to three owned `related_memories`, looked up once
+    it is saved, never imported memory or documents: each with its
+    similarity, dates, first 300 bytes (`shortened` with `original_chars`
+    when cut) and any `annotations` count, read whole with `inspect`; a
+    notice says when they could not be looked up in time. An exact repeat
+    or a readoption shows the memory's `annotations` and `support` flags,
+    as recall does. A notice lists indexed `files` the text names without
+    citing them. Recall preserves selected passages and marks any cut. An
+    identical retry within an hour replays the committed result
+    (`retry.replayed`).
 
     Refusals: exact retired wording (`memory_retired`): review the retirement
     details it returns, then pass `readopt` with its `retirement_revision` and
@@ -139,9 +144,7 @@ def remember(
     from daecore.memory.records.citations import CitationError, normalize_citation_inputs
     from daecore.memory.records.remember import RememberWriteResult
     from daecore.memory.store import MemoryStoreWriteError
-    from daecore.time_utils import calendar as process_calendar
 
-    calendar = process_calendar()
     declared, refusal = admit_model(remember_packet, model)
     if refusal is not None:
         return refusal
@@ -189,43 +192,16 @@ def remember(
     if not isinstance(outcome, RememberWriteResult):
         raise TypeError("the memory writer did not return a typed result")
 
-    return _remember_result(outcome, calendar=calendar, notices=_uncited_files_notices(outcome))
+    return _remember_result(outcome)
 
 
-def _uncited_files_notices(outcome) -> list[dict]:
-    """The nudge for a new memory whose text names files of its workspace but
-    cites none. The index is read only for a body that writes links; a check
-    that cannot run is logged and leaves the nudge out, since the memory is
-    saved either way."""
-    from daecore.memory.records.remember import RememberDisposition
-    from daecore.server.notices import tool_notice
-    from daecore.server.reads.links import mentions_uncited_files
-
-    if outcome.disposition is not RememberDisposition.CREATED or outcome.workspace_id is None:
-        return []
-    try:
-        mentioned = mentions_uncited_files(
-            outcome.record, workspace_id=outcome.workspace_id,
-            searcher=lambda: get_context().searcher(allow_build=False),
-        )
-    except Exception:  # noqa: BLE001 - a nudge; the saved memory stands without it
-        logger.warning('the uncited-files check could not run', exc_info=True)
-        return []
-    return [tool_notice('files_mentioned_uncited')] if mentioned else []
-
-
-def _remember_result(outcome, *, calendar, notices=()):
-    """One projection of a committed write into its compact agent response,
-    with any ``notices`` about the saved memory."""
-    from daecore.server.notices import tool_notices
+def _remember_result(outcome):
+    """The committed write as its compact agent response. What the reply adds
+    once the save has committed comes after, from ``complete_remember_reply``."""
+    from daecore.server.scoping import memory_only_home
 
     stored = outcome.record
-    notices = [*tool_notices(outcome.warnings), *notices]
-    if outcome.similar_memory_id is not None:
-        notices.append({'code': 'similar_memory', 'memory_id': outcome.similar_memory_id, 'message':
-                        'Saved separately. Inspect this possible duplicate; merge equivalent claims '
-                        'or supersede an outdated one when appropriate.'})
-    from daecore.server.scoping import memory_only_home
+    notices = []
 
     if outcome.workspace_id is None and not memory_only_home():
         notices.append({'code': 'workspace_unattributed', 'message':
@@ -234,7 +210,7 @@ def _remember_result(outcome, *, calendar, notices=()):
         outcome=outcome.disposition.value, duration_ms=0,
         memory_id=stored.id, memory_revision=outcome.memory_revision,
         adoption_event_id=outcome.adoption_event_id,
-        notices=notices, neighbors=memory_neighbors(outcome.neighbors, outcome.neighbor_closeness, calendar=calendar),
+        notices=notices,
     ))
 
 

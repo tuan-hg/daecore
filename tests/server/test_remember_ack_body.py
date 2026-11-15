@@ -6,6 +6,7 @@ import json
 import pytest
 
 from daecore.memory.records.remember import RememberDisposition, RememberWriteResult
+from daecore.server.lifecycle import get_context
 from tests._helpers.evidence_ids import shown
 from tests._helpers.records import commit_test_records, make_record
 from tests.server import test_mutation_retries
@@ -24,6 +25,8 @@ def _body(harness, monkeypatch) -> str:
     commit_test_records(store.database, [record])
     outcome = RememberWriteResult(record, RememberDisposition.CREATED, store.observe(record.id).memory_revision)
     monkeypatch.setattr(store, 'remember', lambda *_a, **_kw: outcome)
+    # No memory is related to it.
+    monkeypatch.setattr(get_context(), 'probe_similar_memory', lambda _content, *, limit: [])
     result = manager.get_tool('remember').fn(content='a durable decision', model='provider/test-model')
     assert not result.is_error
     return result.content[0].text

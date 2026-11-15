@@ -131,46 +131,46 @@ def test_projection_wakeup_failure_keeps_the_successful_write(monkeypatch):
     assert len(get_context().memory_store().list_records()) == 1
 
 
-def test_similarity_notice_names_the_match_while_saving_the_new_text():
+def related_to(monkeypatch, *found):
+    """Make the serving lifetime's similarity probe find ``found``, as ``(memory_id, cosine)`` pairs."""
+    monkeypatch.setattr(get_context(), 'probe_similar_memory', lambda _content, *, limit: list(found))
+
+
+def test_a_near_duplicate_is_marked_in_the_list_while_the_new_text_is_saved(monkeypatch):
     from daecore.time_utils import calendar
 
     store = get_context().memory_store()
     kept = store.remember('the existing memory text').record
-    store.configure_similar_memory_probe(threshold=0.94, probe=lambda _content: [(kept.id, 0.99)])
+    related_to(monkeypatch, (kept.id, 0.99))
     packet = write('An alternate phrasing of the existing memory.')
     assert packet['outcome'] == 'created'
-    body = json.dumps(packet)
-    assert body.count(shown(kept.id)) == 2, 'the notice and the neighbor list each name the match once'
-    assert packet['neighbors'] == [{'id': shown(kept.id), 'closeness': 0.99,
+    assert json.dumps(packet).count(shown(kept.id)) == 1, 'the list names the match once; no notice repeats it'
+    assert packet['neighbors'] == [{'id': shown(kept.id), 'closeness': 0.99, 'near_duplicate': True,
                                     'memory_revision': store.observe(kept.id).memory_revision,
                                     'recorded_at': calendar().show(kept.created_at),
                                     'content': 'the existing memory text'}]
-    assert 'Saved separately' in body and 'Inspect' in body
-    assert 'merge' in body and 'supersede' in body and 'length:' not in body
+    # This test's home is no registered workspace; no notice repeats the match.
+    assert [notice['code'] for notice in packet['notices']] == ['workspace_unattributed']
     assert len(store.list_records()) == 2
     assert packet['id'] != shown(kept.id)
     events_before = store.list_events()
     replay = write('An alternate phrasing of the existing memory.')
     assert replay['id'] == packet['id'] and replay['outcome'] == 'created'
-    # Retry history keeps committed facts, not the suggestion; neighbors are read
-    # again, without the closeness only the original comparison measured.
-    assert 'notices' not in replay
-    assert replay['neighbors'] == [{key: value for key, value in item.items() if key != 'closeness'}
-                                   for item in packet['neighbors']]
+    # Retry history keeps the committed facts; the list is looked up again as memory reads now.
+    assert 'notices' not in replay and replay['neighbors'] == packet['neighbors']
     assert replay['retry']['replayed'] is True
     assert store.list_events() == events_before
 
 
-def test_a_retried_save_returns_its_neighbors_as_they_stand_now():
+def test_a_retried_save_returns_its_neighbors_as_they_stand_now(monkeypatch):
     from daecore.server.tools import correction
 
     store = get_context().memory_store()
     kept = store.remember('the neighbor that stays current').record
     gone = store.remember('the neighbor that is withdrawn later').record
-    store.configure_similar_memory_probe(threshold=0.94, probe=lambda _content: [(kept.id, 0.6), (gone.id, 0.5)])
+    related_to(monkeypatch, (kept.id, 0.6), (gone.id, 0.5))
     packet = write('A new memory beside two older ones.')
     assert [item['id'] for item in packet['neighbors']] == [shown(kept.id), shown(gone.id)]
-    assert 'similar_memory' not in json.dumps(packet.get('notices', [])), 'candidates, not a duplicate notice'
 
     ctx, _ = request_context('claude-code')
     retired = shown_packet(correction.correct_memory(
@@ -510,38 +510,57 @@ def test_a_replacement_reaches_the_worker_only_after_the_final_commit(monkeypatc
     assert winner in {item.record_id for item in store.database.pending_projection() if item.op == 'upsert'}
 
 
-def test_neighbors_are_compact_with_closeness_and_openings_cut_at_a_word():
+def test_neighbors_show_closeness_and_openings_cut_at_a_word(monkeypatch):
     store = get_context().memory_store()
-    long_text = ('The retry budget for the payment gateway was set to three attempts after the '
-                 'October incident review showed duplicate charges at five.')
+    long_text = ' '.join(['The retry budget for the payment gateway was set to three attempts after the '
+                          'October incident review showed duplicate charges at five.'] * 4)
     near = store.remember(long_text).record
     far = store.remember('Payments retry with jitter.').record
-    store.configure_similar_memory_probe(threshold=0.94, probe=lambda _content: [(near.id, 0.8312), (far.id, 0.4)])
+    related_to(monkeypatch, (near.id, 0.8312), (far.id, 0.4))
     packet = write('The payment gateway retries three times.')
     near_item, far_item = packet['neighbors']
     assert (near_item['closeness'], far_item['closeness']) == (0.83, 0.4)
-    assert near_item['shortened'] is True and len(near_item['content']) <= NEIGHBOR_EXCERPT_BYTES
+    assert near_item['shortened'] is True and near_item['original_chars'] == len(long_text)
+    assert len(json.dumps(near_item['content'], ensure_ascii=False).encode('utf-8')) - 2 <= NEIGHBOR_EXCERPT_BYTES
     # The opening is the text's own words, ending where a word ends.
     assert long_text.startswith(near_item['content']) and long_text[len(near_item['content'])] == ' '
     assert far_item['content'] == 'Payments retry with jitter.' and 'shortened' not in far_item
-    tokens = sum(len(json.dumps({'memory_revision': item['memory_revision']}, separators=(',', ':'))) - 1
-                 for item in packet['neighbors'])
-    assert len(json.dumps(packet['neighbors'], ensure_ascii=False, separators=(',', ':')).encode()) < 400 + tokens
 
 
 @pytest.mark.parametrize('long_text', [
-    # Three bytes a character: an 80-character opening would be 240 bytes.
-    '決済ゲートウェイの再試行回数は十月の障害レビューで重複請求が確認された後に三回へ減らされた',
-    '🚀' * 60,
+    # Three bytes a character: a 120-character opening would be 360 bytes.
+    '決済ゲートウェイの再試行回数は十月の障害レビューで重複請求が確認された後に三回へ減らされた' * 3,
+    '🚀' * 100,
     # Escapes render larger than the characters they stand for.
-    'C:' + chr(92) * 120 + ' payments',
+    'C:' + chr(92) * 200 + ' payments',
     'Control characters ' + chr(1) * 120 + ' then words',
 ])
-def test_a_neighbor_opening_is_bounded_in_rendered_bytes_in_any_script(long_text):
+def test_a_neighbor_opening_is_bounded_in_rendered_bytes_in_any_script(long_text, monkeypatch):
     store = get_context().memory_store()
     near = store.remember(long_text).record
-    store.configure_similar_memory_probe(threshold=0.94, probe=lambda _content: [(near.id, 0.8)])
+    related_to(monkeypatch, (near.id, 0.8))
     (item,) = write('The payment gateway retries three times.')['neighbors']
     rendered = json.dumps(item['content'], ensure_ascii=False).encode('utf-8')
     assert item['shortened'] is True and len(rendered) - 2 <= NEIGHBOR_EXCERPT_BYTES
     assert long_text.startswith(item['content']) and len(item['content']) > 10
+
+
+def test_related_memories_are_looked_up_after_the_save_commits_and_before_projection_wakes(monkeypatch):
+    from daecore.memory.records.contracts import memory_id
+
+    serving = get_context()
+    store = serving.memory_store()
+    order = []
+
+    def probe(content, *, limit):
+        order.append(('lookup', store.get(memory_id(content)) is not None))
+        return []
+
+    notify = serving.notify_projection
+    monkeypatch.setattr(serving, 'probe_similar_memory', probe)
+    monkeypatch.setattr(serving, 'notify_projection', lambda: order.append(('projection woken', True)) or notify())
+
+    assert write('Saved before its related memories are looked up.')['outcome'] == 'created'
+
+    # The lookup reads a committed memory, and its vector is waiting when projection wakes.
+    assert order == [('lookup', True), ('projection woken', True)]

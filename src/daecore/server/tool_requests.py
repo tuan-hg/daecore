@@ -182,10 +182,6 @@ class ToolRequestMiddleware:
                     await content_access.wait_content_path_ready_async(
                         max(0.0, timeout_sec - (time.perf_counter() - started)),
                     )
-                elif frozen is None and tool_name == 'remember':
-                    await content_access.wait_similarity_ready_async(
-                        max(0.0, timeout_sec - (time.perf_counter() - started)),
-                    )
                 with tool_runtime.request_deadline(started, timeout_sec):
                     result = await call_next(ctx)
                 return result

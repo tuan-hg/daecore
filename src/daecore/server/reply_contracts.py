@@ -50,7 +50,6 @@ PUBLIC_FIELD_NAMES = {
 # internal name, which no published schema accepts.
 PUBLIC_ORIGIN_DETAIL = {'authored': 'client', 'imported': 'source_provider',
                         'declared': 'discovered_by', 'discovered': 'discovered_by'}
-PUBLIC_NOTICE_CODES = {'similar_memory': 'near_duplicate'}
 # Server-built top-level sections that share a retained field's name; only the
 # stored data nested inside them stays exact.
 _BUILT_SECTIONS = {'inspect': frozenset({'provenance'})}
@@ -75,8 +74,6 @@ def public_names(value, tool: str | None = None):
                 key = PUBLIC_ORIGIN_DETAIL.get(node.get('origin'), key)
             else:
                 key = PUBLIC_FIELD_NAMES.get(key, key)
-            if key == 'code' and isinstance(item, str):
-                item = PUBLIC_NOTICE_CODES.get(item, item)
             retained = key in RETAINED_FIELDS and not (depth == 0 and key in sections)
             renamed[key] = item if retained else rename(item, depth + 1)
         return renamed

@@ -1,4 +1,4 @@
-"""Remember uses only warm, projected memory for advisory similarity hints."""
+"""A remember reply's related memories come from warm, projected memory, after the save commits."""
 from __future__ import annotations
 
 import threading
@@ -13,7 +13,9 @@ from daecore.inference.model import registry
 from daecore.memory.index_projection import record_to_chunk
 from daecore.memory.store import MemoryStore
 from daecore.server import lifecycle, model_residency
+from daecore.server.reads.remember_reply import complete_remember_reply
 from daecore.storage.index import chunk_projection, connections
+from daecore.time_utils import UTC_CALENDAR
 from tests._helpers.chunks import make_chunk, project_chunks
 from tests._helpers.records import commit_test_records, make_record
 from tests._helpers.serving_index import config_for_index, create_index
@@ -75,8 +77,25 @@ def duplicate_context(tmp_path, monkeypatch):
         context.close()
 
 
+def saved(context, store, text):
+    """Save ``text``, then add what its remember reply adds once the save has committed."""
+    result = store.remember(text)
+    packet = {'tool': 'remember', 'ok': True, 'outcome': result.disposition.value, 'id': result.record.id,
+              'memory_revision': result.memory_revision}
+    complete_remember_reply(packet, store=store, context=context, cwd=None, calendar=UTC_CALENDAR)
+    return result, packet
+
+
+def listed(packet):
+    return [item['id'] for item in packet.get('neighbors', ())]
+
+
+def codes(packet):
+    return [notice['code'] for notice in packet.get('notices', ())]
+
+
 @pytest.mark.parametrize('case', ['cold', 'reader-only', 'empty', 'corpus-only', 'imported-only', 'imported-nearest', 'missing-canonical', 'no-vectors', 'embed-fails', 'above-threshold', 'below-threshold'])
-def test_write_uses_raw_memory_cosine_and_keeps_degraded_paths_available(duplicate_context, monkeypatch, case):
+def test_related_memories_use_raw_memory_cosine_and_keep_degraded_paths_available(duplicate_context, monkeypatch, case):
     context, store, record = duplicate_context(
         project_memory=case not in ('empty', 'corpus-only', 'imported-only'),
         canonical_memory=case != 'missing-canonical',
@@ -102,14 +121,16 @@ def test_write_uses_raw_memory_cosine_and_keeps_degraded_paths_available(duplica
         assert context.readiness.wait(5).ready
     calls.clear()
     failed = case == 'embed-fails'
-    result = store.remember('a different phrasing')
-    matched = case in ('above-threshold', 'imported-nearest')
-    assert result.record.id != record.id
-    assert result.similar_memory_id == (record.id if matched else None)
-    assert result.disposition.value == 'created'
-    unavailable = case in ('cold', 'reader-only', 'no-vectors', 'embed-fails')
-    assert result.warnings == (('similar_memory_probe_unavailable',) if unavailable else ())
+    result, packet = saved(context, store, 'a different phrasing')
+    assert result.record.id != record.id and result.disposition.value == 'created'
     assert store.get(result.record.id).content == 'a different phrasing'
+    unavailable = case in ('cold', 'reader-only', 'no-vectors', 'embed-fails')
+    assert codes(packet) == (['related_memories_unavailable'] if unavailable else [])
+    # Owned memory alone, read as it stands now: a nearer import or passage never takes a place.
+    near = case in ('above-threshold', 'imported-nearest', 'below-threshold')
+    assert listed(packet) == ([record.id] if near else [])
+    if near:
+        assert packet['neighbors'][0].get('near_duplicate') is (None if case == 'below-threshold' else True)
     if case in ('cold', 'reader-only', 'empty', 'corpus-only', 'imported-only'):
         assert calls == [], 'no native inference is needed for this write'
     else:
@@ -122,41 +143,41 @@ def _toward(cosine):
     return [cosine, sqrt(1 - cosine * cosine)] + [0.0] * 766
 
 
-def _remember_beside(duplicate_context, monkeypatch, **memories):
+def _saved_beside(duplicate_context, monkeypatch, **memories):
     context, store, _record = duplicate_context(project_memory=False, **memories)
     monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: SimpleNamespace(
         embed=lambda texts, **_kwargs: [[1.0] + [0.0] * 767 for _ in texts]))
     context.readiness.begin()
     assert context.readiness.wait(5).ready
-    return store.remember('a new memory')
+    return saved(context, store, 'a new memory')[1]
 
 
 def test_a_new_memory_lists_its_nearest_current_memories_above_the_floor(duplicate_context, monkeypatch):
     # Inserted farthest first, so the order shown comes from similarity.
-    result = _remember_beside(duplicate_context, monkeypatch, others=[
+    packet = _saved_beside(duplicate_context, monkeypatch, others=[
         ('a distant memory', _toward(0.35)), ('a related memory', _toward(0.7)), ('a close memory', _toward(0.9)),
     ])
 
-    assert [neighbor.record.content for neighbor in result.neighbors] == ['a close memory', 'a related memory']
-    assert result.similar_memory_id is None
+    assert [item['content'] for item in packet['neighbors']] == ['a close memory', 'a related memory']
+    assert not any(item.get('near_duplicate') for item in packet['neighbors'])
 
 
 def test_memories_only_the_index_still_holds_leave_room_for_current_neighbors(duplicate_context, monkeypatch):
-    result = _remember_beside(duplicate_context, monkeypatch, unstored=[
+    packet = _saved_beside(duplicate_context, monkeypatch, unstored=[
         ('a forgotten memory', _toward(0.95)), ('a retired memory', _toward(0.92)),
     ], others=[('a close memory', _toward(0.9)), ('a related memory', _toward(0.7)), ('a near-topic memory', _toward(0.6))])
 
-    assert [neighbor.record.content for neighbor in result.neighbors] == [
+    assert [item['content'] for item in packet['neighbors']] == [
         'a close memory', 'a related memory', 'a near-topic memory']
 
 
-def test_write_does_not_run_inference_during_initial_warmup(duplicate_context, monkeypatch):
-    context, store, _record = duplicate_context()
+def test_the_lookup_waits_out_the_query_encoder_warm_up(duplicate_context, monkeypatch):
+    context, store, record = duplicate_context()
     started, release = threading.Event(), threading.Event()
     calls = []
 
-    def embed(texts, **kwargs):
-        calls.append((tuple(texts), threading.current_thread().name))
+    def embed(texts, **_kwargs):
+        calls.append(tuple(texts))
         if texts == ['warmup']:
             started.set()
             assert release.wait(5)
@@ -164,16 +185,50 @@ def test_write_does_not_run_inference_during_initial_warmup(duplicate_context, m
 
     monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: SimpleNamespace(embed=embed))
     context.readiness.begin()
+    assert started.wait(5) and not context.is_warm()
+    threading.Timer(0.2, release.set).start()
+
+    _result, packet = saved(context, store, 'write during warm-up')
+
+    assert listed(packet) == [record.id] and codes(packet) == []
+    assert calls == [('warmup',), ('write during warm-up',)]
+
+
+def test_a_warm_up_longer_than_the_allowance_runs_no_inference(duplicate_context, monkeypatch):
+    from daecore.server.reads import remember_reply
+
+    context, store, _record = duplicate_context()
+    started, release = threading.Event(), threading.Event()
+    calls = []
+
+    def embed(texts, **_kwargs):
+        calls.append(tuple(texts))
+        if texts == ['warmup']:
+            started.set()
+            assert release.wait(5)
+        return [[1.0] + [0.0] * 767 for _ in texts]
+
+    monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: SimpleNamespace(embed=embed))
+    monkeypatch.setattr(remember_reply, 'RELATED_SECONDS', 0.2)
+    context.readiness.begin()
     try:
         assert started.wait(5)
-        assert not context.is_warm()
-        result = store.remember('write during warm-up')
+        result, packet = saved(context, store, 'write during a long warm-up')
         assert result.disposition.value == 'created'
-        assert result.warnings == ('similar_memory_probe_unavailable',)
-        assert [texts for texts, _thread in calls] == [('warmup',)]
+        assert codes(packet) == ['related_memories_unavailable'] and calls == [('warmup',)]
     finally:
         release.set()
     assert context.readiness.wait(5).ready and context.is_warm()
+
+
+def test_the_lookup_never_starts_warm_up(duplicate_context, monkeypatch):
+    context, store, _record = duplicate_context()
+    monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: pytest.fail('the lookup loaded a model'))
+
+    _result, packet = saved(context, store, 'saved before any warm-up')
+
+    assert codes(packet) == ['related_memories_unavailable']
+    assert not context.readiness.begun
 
 
 def test_similarity_acquires_the_published_generation_without_loading_models(duplicate_context, monkeypatch):
@@ -192,10 +247,9 @@ def test_similarity_acquires_the_published_generation_without_loading_models(dup
     monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: SimpleNamespace(embed=embed))
     context.readiness.begin()
     assert context.readiness.wait(5).ready
-    first = store.remember('first similar phrasing')
-    assert first.similar_memory_id == record.id
+    assert listed(saved(context, store, 'first similar phrasing')[1]) == [record.id]
 
-    # A new, empty memory lane must replace the old projection for this write,
+    # A new, empty memory lane must replace the old projection for this lookup,
     # even though no recall or preload has acquired it yet.
     path = generations.begin_generation(context.config().index_path)
     create_index(path)
@@ -209,14 +263,13 @@ def test_similarity_acquires_the_published_generation_without_loading_models(dup
                         lambda **_kw: pytest.fail('similarity loaded an embedder'))
     monkeypatch.setattr(context.index_rebuilds, 'start_first_build',
                         lambda: pytest.fail('similarity started a build'))
-    result = store.remember('second similar phrasing')
+    result, packet = saved(context, store, 'second similar phrasing')
     assert result.disposition.value == 'created'
-    assert result.similar_memory_id is None
-    assert result.warnings == ()
+    assert 'neighbors' not in packet and codes(packet) == []
     assert calls == [], 'an empty memory lane needs no inference'
 
 
-def test_similarity_pins_its_snapshot_without_holding_the_writer_lock(duplicate_context, monkeypatch):
+def test_another_write_completes_while_the_lookup_holds_its_snapshot(duplicate_context, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
     from daecore.operations.contract import Initiator
@@ -243,12 +296,11 @@ def test_similarity_pins_its_snapshot_without_holding_the_writer_lock(duplicate_
     context.readiness.begin()
     assert context.readiness.wait(5).ready
     checking = True
-    result = store.remember('a similar phrasing beside another write')
-    assert result.similar_memory_id == record.id
-    assert result.warnings == ()
+    _result, packet = saved(context, store, 'a similar phrasing beside another write')
+    assert listed(packet) == [record.id] and codes(packet) == []
 
 
-def test_write_suggests_a_match_while_only_the_reranker_is_cold(duplicate_context, monkeypatch):
+def test_related_memories_are_listed_while_only_the_reranker_is_cold(duplicate_context, monkeypatch):
     context, store, record = duplicate_context()
     entered, release, embedded = threading.Event(), threading.Event(), threading.Event()
 
@@ -277,21 +329,18 @@ def test_write_suggests_a_match_while_only_the_reranker_is_cold(duplicate_contex
                 thread.join(timeout=2)
                 assert not thread.is_alive()
         assert not context.is_warm()
-        result = store.remember('a different phrasing')
-        assert result.disposition.value == 'created'
-        assert result.similar_memory_id == record.id
-        assert result.record.id != record.id
+        result, packet = saved(context, store, 'a different phrasing')
+        assert result.disposition.value == 'created' and result.record.id != record.id
+        assert listed(packet) == [record.id]
     finally:
         release.set()
     context.readiness.wait(5)
 
 
-def test_failed_query_warmup_ends_the_optional_wait_before_reranking_finishes(duplicate_context, monkeypatch):
+def test_a_failed_query_warm_up_ends_the_lookup_before_reranking_finishes(duplicate_context, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
-    from daecore.server import content_access
-
-    context, _store, _record = duplicate_context()
+    context, store, _record = duplicate_context()
     entered, release = threading.Event(), threading.Event()
 
     def embed(_texts, **_kwargs):
@@ -306,7 +355,6 @@ def test_failed_query_warmup_ends_the_optional_wait_before_reranking_finishes(du
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
     monkeypatch.setattr(type(searcher.reranker), 'prepare', prepare)
     monkeypatch.setattr(type(searcher.reranker), 'warm', lambda _self: None)
-    monkeypatch.setattr(content_access, 'get_context', lambda: context)
     context.readiness.begin()
     with ThreadPoolExecutor(1) as caller:
         try:
@@ -316,7 +364,8 @@ def test_failed_query_warmup_ends_the_optional_wait_before_reranking_finishes(du
                     thread.join(timeout=2)
                     assert not thread.is_alive()
             assert not context.readiness.snapshot().terminal
-            caller.submit(content_access.wait_similarity_ready, 30).result(1)
+            _result, packet = caller.submit(saved, context, store, 'after a failed warm-up').result(2)
+            assert codes(packet) == ['related_memories_unavailable']
             assert not context.readiness.snapshot().terminal
         finally:
             release.set()
@@ -349,14 +398,14 @@ def handoff_context(duplicate_context, monkeypatch):
     return context, store, existing, model, calls, vector, drainer
 
 
-@pytest.mark.parametrize('eager', [False, True])
-def test_remember_vector_is_ready_before_commit_exposes_projection(handoff_context, monkeypatch, eager):
+
+def test_the_lookup_hands_the_saved_text_vector_to_projection(handoff_context, monkeypatch):
     import numpy as np
 
     from daecore.memory import index_projection
 
     context, store, existing, _model, calls, vector, drainer = handoff_context
-    content = '\ufeffExact é bytes\r\nremain unchanged.'
+    content = '﻿Exact é bytes\r\nremain unchanged.'
     published = []
     project = index_projection.project_record
 
@@ -365,22 +414,13 @@ def test_remember_vector_is_ready_before_commit_exposes_projection(handoff_conte
         return project(conn, record, value)
 
     monkeypatch.setattr(index_projection, 'project_record', observed)
-    if eager:
-        commit = store.database.commit_remember
-
-        def immediate_projection(*args, **kwargs):
-            result = commit(*args, **kwargs)
-            assert drainer.drain_once() == 1
-            return result
-
-        monkeypatch.setattr(store.database, 'commit_remember', immediate_projection)
-    result = store.remember(content)
-    assert result.similar_memory_id == existing.id and result.warnings == ()
+    result, packet = saved(context, store, content)
+    assert listed(packet) == [existing.id] and codes(packet) == []
     assert store.get(result.record.id).content == content
-    if not eager:
-        assert [item.record.id for item in store.pending_projection_observations(limit=1)] == [result.record.id]
-        assert published == []
-        assert drainer.drain_once() == 1
+    assert [item.record.id for item in store.pending_projection_observations(limit=1)] == [result.record.id]
+    assert published == []
+    assert drainer.drain_once() == 1
+    # One embedding per save: the lookup's, which projection takes.
     assert published == [vector.tobytes()]
     assert calls == [((content,), 'passage')]
     assert store.pending_projection_observations(limit=1) == []
@@ -394,7 +434,7 @@ def test_remember_vector_is_ready_before_commit_exposes_projection(handoff_conte
 @pytest.mark.parametrize('change', ['generation', 'contract', 'expired', 'no_identity', 'no_hint'])
 def test_projection_recomputes_when_vector_handoff_cannot_be_validated(handoff_context, change):
     context, store, _existing, model, calls, _vector, drainer = handoff_context
-    result = store.remember('exact handoff input')
+    result, _packet = saved(context, store, 'exact handoff input')
     if change == 'generation':
         model.execution_identity = ('qualified-session', 1)
     elif change == 'contract':
@@ -409,77 +449,13 @@ def test_projection_recomputes_when_vector_handoff_cannot_be_validated(handoff_c
     assert calls == [(('exact handoff input',), 'passage')] * 2
 
 
-def test_failed_canonical_commit_discards_the_probe_vector(handoff_context, monkeypatch):
-    context, store, _existing, _model, calls, _vector, _drainer = handoff_context
-    from daecore.memory.records.contracts import memory_id
-
-    def failed(*args, **kwargs):
-        assert context._embedding_handoff.snapshot()['entries'] == 1
-        raise RuntimeError('canonical commit failed')
-
-    monkeypatch.setattr(store.database, 'commit_remember', failed)
-    with pytest.raises(RuntimeError, match='canonical commit failed'):
-        store.remember('must not publish')
-    assert len(calls) == 1 and context._embedding_handoff.snapshot()['entries'] == 0
-    assert store.get(memory_id('must not publish')) is None
-    assert store.database.pending_projection() == []
-
-
-def test_request_rollback_after_record_write_discards_its_probe_vector(handoff_context):
-    from daecore.memory.canonical.retry_outcomes import MutationInvocation
-    from daecore.memory.records.contracts import memory_id
-
-    context, store, _existing, _model, calls, _vector, _drainer = handoff_context
-    content = 'This write fails after its record update.'
-    with pytest.raises(RuntimeError, match='result rejected'):
-        with MutationInvocation(store, 'remember', {'content': content}):
-            store.remember(content)
-            assert context._embedding_handoff.snapshot()['entries'] == 1
-            raise RuntimeError('result rejected before the durable commit')
-    assert store.get(memory_id(content)) is None
-    assert store.database.pending_projection() == []
-    assert len(calls) == 1
-    assert context._embedding_handoff.snapshot()['entries'] == 0
-
-
-def test_uncompleted_request_discards_its_hint_without_a_python_error(handoff_context):
-    from daecore.memory.canonical.retry_outcomes import MutationInvocation
-    from daecore.memory.records.contracts import memory_id
-
-    context, store, _existing, _model, _calls, _vector, _drainer = handoff_context
-    content = 'This request returns without publishing its successful outcome.'
-    with MutationInvocation(store, 'remember', {'content': content}):
-        store.remember(content)
-        assert context._embedding_handoff.snapshot()['entries'] == 1
-    assert store.get(memory_id(content)) is None
-    assert store.database.pending_projection() == []
-    assert context._embedding_handoff.snapshot()['entries'] == 0
-
-
-def test_error_after_durable_completion_preserves_the_committed_hint(handoff_context):
-    from daecore.memory.canonical.retry_outcomes import MutationInvocation
-    from daecore.memory.records.contracts import memory_id
-
-    context, store, _existing, _model, _calls, vector, _drainer = handoff_context
-    content = 'This memory commits before a later caller error.'
-    with pytest.raises(RuntimeError, match='after commit'):
-        with MutationInvocation(store, 'remember', {'content': content}) as invocation:
-            result = store.remember(content)
-            invocation.complete({'tool': 'remember', 'ok': True, 'outcome': 'created', 'id': result.record.id},
-                                [result.record.id])
-            raise RuntimeError('caller failed after commit')
-    assert store.get(memory_id(content)) is not None
-    assert store.database.pending_projection()
-    assert context._embedding_handoff.take(content, ('qualified-session', 0), dimension=768).tobytes() == vector.tobytes()
-
-
-def test_forget_after_probe_cannot_publish_from_a_retained_vector(handoff_context, monkeypatch, forget_executor_authority):
+def test_forget_after_the_lookup_cannot_publish_from_a_retained_vector(handoff_context, monkeypatch, forget_executor_authority):
     context, store, _existing, _model, calls, _vector, _drainer = handoff_context
     from daecore.memory import index_projection
     from daecore.memory.forget import execute_due_forgets, plan_forget, schedule_forget
     from daecore.memory.projection_outbox import ProjectionDeferred
 
-    record = store.remember('forget before projection').record
+    record = saved(context, store, 'forget before projection')[0].record
     cfg = context.config()
     request = schedule_forget(cfg, plan_forget(cfg, reference=record.id))
     assert execute_due_forgets(cfg, now=request.execute_after, store=store)
@@ -490,16 +466,50 @@ def test_forget_after_probe_cannot_publish_from_a_retained_vector(handoff_contex
     assert len(calls) == 1 and context._embedding_handoff.snapshot()['entries'] == 0
 
 
-def test_similarity_lookup_failure_keeps_its_notice_and_can_reuse_the_valid_vector(handoff_context, monkeypatch):
+@pytest.mark.parametrize('removal', ['retired', 'erased'])
+def test_a_memory_removed_during_the_lookup_leaves_no_vector_behind(handoff_context, monkeypatch, removal,
+                                                                    forget_executor_authority):
+    from daecore.memory.correction import supersede_record
+    from daecore.memory.correction_request import CorrectionRequest
+    from daecore.memory.forget import execute_due_forgets, plan_forget, schedule_forget
+    from daecore.memory.records.contracts import memory_id
+    from tests._helpers.memory_revisions import reviewed_revisions
+
+    context, store, _existing, model, calls, _vector, _drainer = handoff_context
+    text = 'removed while its neighbors are looked up'
+    embed = model.embed
+
+    def removed_first(texts, **kwargs):
+        if not calls:
+            # The save has committed; it is removed, and projection's removal finds no
+            # hand-over yet, before the lookup's embedding is ready to hand over.
+            if removal == 'retired':
+                supersede_record(store, memory_id(text), CorrectionRequest(
+                    reason='Withdrawn at once.', expected_revisions=reviewed_revisions(store, memory_id(text))))
+            else:
+                cfg = context.config()
+                request = schedule_forget(cfg, plan_forget(cfg, reference=memory_id(text)))
+                assert execute_due_forgets(cfg, now=request.execute_after, store=store)
+            context._embedding_handoff.discard_record(memory_id(text))
+        return embed(texts, **kwargs)
+
+    monkeypatch.setattr(model, 'embed', removed_first)
+    saved(context, store, text)
+
+    assert len(calls) == 1 and not (store.get(memory_id(text)) or SimpleNamespace(is_current=False)).is_current
+    assert context._embedding_handoff.snapshot()['entries'] == 0
+
+
+def test_a_failed_neighbor_read_keeps_its_notice_and_the_valid_vector(handoff_context, monkeypatch):
     context, store, _existing, _model, calls, _vector, drainer = handoff_context
     monkeypatch.setattr(context._searcher, '_dense_retrieve', lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError('index busy')))
-    result = store.remember('vector before optional lookup failure')
-    assert result.warnings == ('similar_memory_probe_unavailable',)
+    _result, packet = saved(context, store, 'vector before optional lookup failure')
+    assert codes(packet) == ['related_memories_unavailable']
     assert drainer.drain_once() == 1
     assert len(calls) == 1
 
 
-def test_recovery_during_probe_does_not_publish_a_hint_for_the_old_generation(handoff_context, monkeypatch):
+def test_recovery_during_the_lookup_hands_over_no_vector_for_the_old_generation(handoff_context, monkeypatch):
     context, store, _existing, model, calls, _vector, drainer = handoff_context
     embed = model.embed
 
@@ -509,7 +519,7 @@ def test_recovery_during_probe_does_not_publish_a_hint_for_the_old_generation(ha
         return result
 
     monkeypatch.setattr(model, 'embed', recovered)
-    store.remember('recovered while probing')
+    saved(context, store, 'recovered while probing')
     assert context._embedding_handoff.snapshot()['entries'] == 0
     assert drainer.drain_once() == 1
     assert len(calls) == 2
@@ -519,7 +529,7 @@ def test_failed_projection_retries_without_reusing_a_consumed_hint(handoff_conte
     context, store, _existing, _model, calls, _vector, _drainer = handoff_context
     from daecore.memory import index_projection
 
-    record = store.remember('retry projection').record
+    record = saved(context, store, 'retry projection')[0].record
     project = index_projection.project_record
     failures = []
 
@@ -538,7 +548,7 @@ def test_failed_projection_retries_without_reusing_a_consumed_hint(handoff_conte
     assert len(calls) == 2 and store.get(record.id).content == record.content
 
 
-def test_normal_write_hands_its_vector_to_its_publication(handoff_context, monkeypatch):
+def test_an_ordinary_save_hands_its_vector_to_its_publication(handoff_context, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
     import numpy as np
@@ -555,7 +565,7 @@ def test_normal_write_hands_its_vector_to_its_publication(handoff_context, monke
         return project(conn, record, value)
 
     monkeypatch.setattr(index_projection, 'project_record', observed)
-    record = store.remember('ordinary asynchronous remember').record
+    record = saved(context, store, 'ordinary asynchronous remember')[0].record
     assert [item.op for item in store.database.pending_projection()] == ['upsert']
 
     def drain_in_worker():
@@ -569,3 +579,28 @@ def test_normal_write_hands_its_vector_to_its_publication(handoff_context, monke
     assert published == [vector.tobytes()]
     assert calls == [((record.content,), 'passage')]
     assert store.database.pending_projection() == []
+
+
+def test_the_lookup_takes_its_turn_on_a_busy_model_queue(duplicate_context, monkeypatch):
+    """The lookup needs milliseconds of model time, so it waits its turn on the shared queue,
+    within its own allowance, instead of giving up when the queue is busy."""
+    from daecore.inference.execution import inference_wait_policy
+    from daecore.retrieval.searcher import SemanticSearcher
+
+    context, store, record = duplicate_context()
+    monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: SimpleNamespace(
+        embed=lambda texts, **_kwargs: [[1.0] + [0.0] * 767 for _ in texts]))
+    context.readiness.begin()
+    assert context.readiness.wait(5).ready
+    policies = []
+    original = SemanticSearcher.probe_memory_neighbors
+
+    def probe(self, *args, **kwargs):
+        policies.append(inference_wait_policy())
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(SemanticSearcher, 'probe_memory_neighbors', probe)
+
+    _result, packet = saved(context, store, 'a check that waits its turn')
+
+    assert listed(packet) == [record.id] and policies == ['required']

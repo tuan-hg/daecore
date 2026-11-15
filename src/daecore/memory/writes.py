@@ -12,8 +12,6 @@ strength, half-life, decay sweep, working-set cap, or budget-driven dormancy.
 """
 from __future__ import annotations
 
-import logging
-import math
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -21,7 +19,6 @@ from datetime import datetime
 from functools import cache
 from typing import TYPE_CHECKING, Any
 
-from daecore import exception_text
 from daecore.evidence_identity import EvidenceKind, parse_canonical, require_canonical_kind
 from daecore.memory.citation_resolution import cite_record
 from daecore.memory.correction_errors import CorrectionTargetChangedError
@@ -60,22 +57,6 @@ from daecore.memory.records.validation import validate_record as _validate_recor
 
 if TYPE_CHECKING:
     from daecore.memory.store import MemoryStore
-
-logger = logging.getLogger(__name__)
-
-# A new memory's reply lists its closest current memories as candidates to
-# compare. Calibrated 2026-10-15 on 54 known pairs (a replacement or a fix note
-# beside the memory it updates): 49 ranked in the top three, and every one that
-# did scored at least 0.44, while unrelated memories scored 0.27 at the median.
-# The floor drops only clearly unrelated neighbors; a topically dense store
-# leaves near-topic ones, which the agent judges.
-NEIGHBORS_SHOWN = 3
-NEIGHBOR_MIN_COSINE = 0.40
-# The probe returns more than it shows: the index can still hold memories that
-# are held, retired or forgotten, which the writer leaves out.
-NEIGHBOR_CANDIDATES = 8
-
-_Neighbors = tuple[tuple[str, float], ...]
 
 
 @dataclass(frozen=True)
@@ -137,12 +118,6 @@ class MemoryWriter:
 
     def __init__(self, store: MemoryStore) -> None:
         self._store = store
-        # The daemon supplies optional hints from its warm searcher. Similarity
-        # never changes the saved body or mutates the suggested memory. Keep
-        # deliberate disabling distinct from an unavailable configured probe.
-        self._similar_memory_enabled: bool = False
-        self._similar_memory_threshold: float = 0.94
-        self._similar_memory_probe = None
 
     @property
     def _database(self):
@@ -207,74 +182,13 @@ class MemoryWriter:
         )
         return ObservedMemory(target, revisions[target.id])
 
-    def _similar_memory_probe_result(
-        self,
-        content: str,
-    ) -> tuple[_Neighbors, str | None]:
-        """Return projected neighbors and a fail-soft degradation code.
-
-        Consults the injected probe, which embeds ``content`` and returns the
-        nearest projected memories as ``(record_id, cosine)`` pairs, nearest
-        first. The caller invokes this before taking the canonical writer
-        lock, then re-fetches every candidate under that lock before using it.
-
-          * probe raised, or returned any malformed pair          -> unavailable
-          * no pairs, an idless pair, or a cosine below the floor -> skipped
-        """
-        neighbors: list[tuple[str, float]] = []
-        try:
-            # A malformed probe return (non-2-tuple, non-float cosine) must
-            # fail soft to INSERT, never raise out of the write path — so the
-            # unpack + validation stay INSIDE this guard, not after it.
-            for matched_id, cosine in self._similar_memory_probe(content) or ():
-                # Keep the id check ahead of the cosine parse: an idless hit must
-                # stay a plain no-match, not a parse failure reported as probe
-                # unavailability.
-                if not matched_id:
-                    continue
-                matched_id = require_canonical_kind(
-                    matched_id, EvidenceKind.MEMORY, operation='similar memory hint',
-                ).text
-                observed = float(cosine)
-                if isinstance(cosine, bool) or not math.isfinite(observed) or not -1.0 <= observed <= 1.0:
-                    raise ValueError('similarity probe returned an invalid cosine')
-                if observed >= min(NEIGHBOR_MIN_COSINE, float(self._similar_memory_threshold)):
-                    neighbors.append((matched_id, observed))
-        except Exception as exc:  # noqa: BLE001 — a probe error must never block a write
-            # The reply's notice cannot say why; the daemon log keeps the cause.
-            logger.warning('similar-memory hint skipped (%s)', exception_text.diagnostic_text(exc))
-            return (), 'similar_memory_probe_unavailable'
-        return tuple(neighbors), None
-
-    def _similar_memories(self, request: _RememberRequest) -> tuple[_Neighbors, list[str]]:
-        """Neighbors for a new memory, and any notice about finding them.
-
-        Inference stays outside the writer lock. An indexed exact-id read
-        avoids paying for it on a normal reaffirmation. Every decision is
-        revalidated after the lock is acquired, so a concurrent insert, forget,
-        or correction cannot make this optimistic preflight authoritative.
-        """
-        if (
-            request.pending_winner_for is not None
-            or not self._similar_memory_enabled
-            or self._database.get_record(request.record_id) is not None
-        ):
-            return (), []
-        if self._similar_memory_probe is None:
-            return (), ['similar_memory_probe_unavailable']
-        neighbors, degradation = self._similar_memory_probe_result(request.content)
-        return neighbors, [] if degradation is None else [degradation]
-
     @contextmanager
-    def _remember_write_state(self, record_id: str, candidate_ids):
-        """Hold the writer lock and read the exact record and suggested matches.
-
-        All are read under the lock, so an insert, forget, or correction that
-        landed after the unlocked preflight decides this write.
-        """
+    def _remember_write_state(self, record_id: str):
+        """Hold the writer lock and read the exact record under it, so an
+        insert, forget, or correction that landed before the lock decides this
+        write."""
         with self._store._locked():
-            existing = self._database.get_record(record_id)
-            yield existing, {candidate: self._database.observe_record(candidate) for candidate in candidate_ids}
+            yield self._database.get_record(record_id)
 
     def _require_pending_target(self, target_id: str, created_at: datetime) -> None:
         """Stage a correction's winner only while its target can still own it.
@@ -309,24 +223,8 @@ class MemoryWriter:
             )
         raise _retired_wording_error(self._database, existing.id)
 
-    def _create_locked(
-        self,
-        request: _RememberRequest,
-        neighbors: _Neighbors,
-        matched: dict[str, ObservedMemory | None],
-        warnings: list[str],
-        created_at: datetime,
-    ) -> RememberWriteResult:
-        """Create the new record, listing the suggested matches the lock still confirms."""
-        # Re-fetched under the lock, so a retired, held or erased candidate
-        # never becomes a hint or a neighbor. Neither grants lifecycle credit.
-        eligible = [(matched[candidate], cosine) for candidate, cosine in neighbors
-                    if matched[candidate] is not None and may_earn_lifecycle_events(matched[candidate].record)]
-        similar_memory_id = (
-            eligible[0][0].record.id if eligible and eligible[0][1] >= float(self._similar_memory_threshold) else None
-        )
-        closest = tuple((record, cosine) for record, cosine in eligible
-                        if cosine >= NEIGHBOR_MIN_COSINE)[:NEIGHBORS_SHOWN]
+    def _create_locked(self, request: _RememberRequest, created_at: datetime) -> RememberWriteResult:
+        """Create the new record."""
         author = request.author
         created_event = MemoryEvent(
             record_id=request.record_id,
@@ -370,15 +268,7 @@ class MemoryWriter:
         )
         _validate_record(record)
         revision = self._database.commit_remember(record, created_event, extra_events=citation_events)
-        return RememberWriteResult(
-            record=record,
-            disposition=RememberDisposition.CREATED,
-            memory_revision=revision,
-            warnings=tuple(warnings),
-            similar_memory_id=similar_memory_id,
-            neighbors=tuple(record for record, _cosine in closest),
-            neighbor_closeness=tuple(cosine for _record, cosine in closest),
-        )
+        return RememberWriteResult(record=record, disposition=RememberDisposition.CREATED, memory_revision=revision)
 
     def remember(
         self,
@@ -424,11 +314,7 @@ class MemoryWriter:
             evidence=evidence, linked_memory_ids=linked_memory_ids, metadata=dict(metadata or {}),
             citations=citations, corpus_resolver=corpus_resolver, pending_winner_for=_pending_winner_for,
         )
-        neighbors, warnings = self._similar_memories(request)
-
-        with self._remember_write_state(record_id, [candidate for candidate, _cosine in neighbors]) as (
-            existing, matched,
-        ):
+        with self._remember_write_state(record_id) as existing:
             # Admission, inference and lock waits can span another write. Use
             # the actual commit clock, while preserving an explicit test/import
             # timestamp verbatim for the chronological refusal below.
@@ -438,14 +324,13 @@ class MemoryWriter:
             if _pending_winner_for is not None:
                 self._require_pending_target(_pending_winner_for, created_at)
             if not existing:
-                return self._create_locked(request, neighbors, matched, warnings, created_at)
+                return self._create_locked(request, created_at)
             self._refuse_inactive_match(existing, _pending_winner_for)
             reinforced = self._reaffirm_existing_locked(existing, request, created_at)
             return RememberWriteResult(
                 record=reinforced.record,
                 disposition=RememberDisposition.REAFFIRMED,
                 memory_revision=reinforced.memory_revision,
-                warnings=tuple(warnings),
             )
 
     # ------------------------------------------------------------------

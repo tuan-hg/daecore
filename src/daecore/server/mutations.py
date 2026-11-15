@@ -30,7 +30,7 @@ from daecore.server.attribution import (
     resolve_model_attribution,
 )
 from daecore.server.lifecycle import get_context
-from daecore.server.packets import PendingToolResult, envelope, exception_outcome, memory_neighbors
+from daecore.server.packets import PendingToolResult, envelope, exception_outcome
 from daecore.server.rendering import ReplyView
 from daecore.server.scoping import resolve_request_workspace
 
@@ -130,6 +130,12 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
                 retry = {**result.packet['retry'], 'result_availability': 'unavailable'}
                 result = PendingToolResult(envelope(tool_name, outcome=result.packet['outcome'], duration_ms=0.0))
                 result.packet['retry'] = retry
+        # What a remember reply adds once the save has committed, built again for a replay. It runs before
+        # projection is woken, so projection usually finds the memory's embedding waiting.
+        from daecore.server.reads.remember_reply import complete_remember_reply
+
+        complete_remember_reply(result.packet, store=store, context=get_context(), cwd=request_cwd(ctx),
+                                calendar=calendar)
         # A notification is advisory and follows the authoritative commit. It
         # cannot change a successful write into an error or authorize replay.
         if not replayed and _projection_wakeup_deferred():
@@ -151,17 +157,7 @@ def _replayed_packet(tool_name: str, saved: dict, store, calendar) -> dict:
     before an update retired one of its fields still replays.
     """
     packet = envelope(tool_name, outcome=saved['outcome'], duration_ms=0.0)
-    packet.update({key: value for key, value in saved.items()
-                   if key not in packet and (key in _OUTCOME_FIELDS or key == 'neighbors')})
-    if packet.get('neighbors'):
-        # The ledger keeps neighbors by id; show those still current as they read now.
-        from daecore.memory.policy import may_earn_lifecycle_events
-
-        current = [store.observe(memory_id) for memory_id in packet.pop('neighbors')]
-        if shown := memory_neighbors(
-                (item for item in current if item is not None and may_earn_lifecycle_events(item.record)),
-                calendar=calendar):
-            packet['neighbors'] = shown
+    packet.update({key: value for key, value in saved.items() if key not in packet and key in _OUTCOME_FIELDS})
     return packet
 
 
@@ -179,7 +175,7 @@ def _changed_since_message(current: list[dict]) -> str:
 
 def _retained_outcome(packet: dict, attribution_notices: list) -> tuple[dict, set[str]]:
     """What the replay ledger keeps of a committed write, and the records whose loss makes that unavailable."""
-    unexpected = packet.keys() - _OUTCOME_FIELDS - {'duration_ms', 'notices', 'retry', 'neighbors'}
+    unexpected = packet.keys() - _OUTCOME_FIELDS - {'duration_ms', 'notices', 'retry'}
     if unexpected:
         raise ValueError('mutation result has no approved replay disclosure for: ' + ', '.join(sorted(unexpected)))
     retained = {key: value for key, value in packet.items() if key in _OUTCOME_FIELDS}
@@ -195,11 +191,6 @@ def _retained_outcome(packet: dict, attribution_notices: list) -> tuple[dict, se
     # it makes the saved result unavailable. A source target is no record.
     for name in ('citations_carried', 'citations_dropped'):
         references.update(target for target in retained.get(name, ()) if target.startswith(('mem_', 'imp_')))
-    if packet.get('neighbors'):
-        # An excerpt is body text, so only the ids enter the ledger. They
-        # are not references: forgetting one removes its id from the
-        # saved result and never hides the save itself.
-        retained['neighbors'] = [item['id'] for item in packet['neighbors']]
     return retained, references
 
 

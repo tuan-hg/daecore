@@ -18,7 +18,7 @@ from daecore._exclusive_lock import ExecutionQueueLockError
 from daecore.inference.hardware import CPU_PROVIDER
 from daecore.observability.timings import stage
 from daecore.relay_support.diagnostics import stderr_note
-from daecore.request_deadline import current_deadline
+from daecore.request_deadline import RequestDeadlineExceeded, current_deadline, read_budget
 
 AVAILABILITY_WAIT_SECONDS = 2.0
 NATIVE_OPERATION_SECONDS = 30.0
@@ -252,6 +252,32 @@ def _required_until(budget: RequestBudget) -> float | None:
     if budget.deadline is None:
         return time.perf_counter() + NATIVE_OPERATION_SECONDS
     return budget.deadline - RESPONSE_RESERVE_SECONDS
+
+
+@contextmanager
+def bounded_step(seconds: float):
+    """Work that gives up after ``seconds``, inside a call whose own deadline may come later: its model
+    waits, model calls and reads end at whichever comes first. Yields when that is, on the performance clock.
+
+    The one step allowed a shorter clock than its call is remember's look-up of related memories, optional
+    work that runs after the save.
+    """
+    outer = _REQUEST.get()
+    end = time.perf_counter() + seconds
+    if outer is not None and outer.deadline is not None:
+        end = min(end, outer.deadline - RESPONSE_RESERVE_SECONDS)
+    token = _REQUEST.set(RequestBudget(end + RESPONSE_RESERVE_SECONDS))
+    try:
+        with read_budget(within=end - time.perf_counter()):
+            yield end
+    except RequestDeadlineExceeded:
+        # A model wait that outlasts the step reports the call's deadline. While the call still has
+        # time, only the step's own clock ran out; the call's expiry goes on to the tool boundary.
+        if (deadline := current_deadline()) is None or deadline.remaining() <= 0:
+            raise
+        raise TimeoutError('the step ran out of its allowance') from None
+    finally:
+        _REQUEST.reset(token)
 
 
 @contextmanager

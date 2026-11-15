@@ -12,7 +12,10 @@ _MESSAGES = {
     ),
     'authoring_model_unknown': 'Model unknown; pass its name as your instructions give it, such as "Claude Opus 5.5".',
     'projection_wakeup_deferred': 'Saved durably; search publication will resume on the next background retry.',
-    'similar_memory_probe_unavailable': 'Saved without the similarity check; an existing memory may express the same claim.',
+    'related_memories_unavailable': (
+        'Saved. The memories closest to it were not looked up in time, so none is listed; an existing memory '
+        'may state the same claim: recall its opening words to compare.'
+    ),
     'search_suggestion_unavailable': (
         'The exact-search suggestion could not be built; browse the question\'s distinctive words instead.'
     ),
@@ -26,8 +29,8 @@ _MESSAGES = {
     'source_index_building': 'The source index is being built; source coverage is incomplete.',
     'calibration_rejected': 'Relevance calibration was rejected; returning best-available evidence.',
     'files_mentioned_uncited': (
-        'Saved; it names indexed files but cites none. Cite what it relies on (citations, or update_citations) '
-        'so a later change to those files reaches it.'
+        'Saved; it names the indexed `files` listed here but cites none. Cite what it relies on (citations, or '
+        'update_citations) so a later change to those files reaches it.'
     ),
     'links_incomplete': (
         'Citation statuses and written links were not counted in the time the other counts left; '

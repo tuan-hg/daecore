@@ -219,7 +219,6 @@ class MemoryStore:
             repo_root=location.repo_root,
         )
         self._writer = MemoryWriter(self)
-        self._similar_memory_scope = nullcontext
         self._thread_lock = threading.RLock()
         self._lock_depth = 0
         self._lock_handle = None
@@ -298,24 +297,6 @@ class MemoryStore:
     @property
     def database(self):
         return self._database
-
-    def configure_similar_memory_probe(
-        self,
-        *,
-        threshold: float,
-        probe,
-        write_scope=nullcontext,
-    ) -> None:
-        """Configure optional similarity hints using the daemon's warm searcher.
-
-        The scope may yield cleanup for its temporary hint. Direct failures
-        leave through that scope; an enclosing mutation retains the cleanup
-        until its durable outcome is known.
-        """
-        self._writer._similar_memory_enabled = True
-        self._writer._similar_memory_threshold = float(threshold)
-        self._writer._similar_memory_probe = probe
-        self._similar_memory_scope = write_scope
 
     # ------------------------------------------------------------------
     # Canonical encrypted-store paths.
@@ -543,7 +524,6 @@ class MemoryStore:
         _pending_winner_for: str | None = None,
         readopt: ReadoptionIntent | None = None,
     ) -> RememberWriteResult:
-        from daecore.memory.canonical.retry_outcomes import current_invocation
 
         if readopt is not None:
             from daecore.memory.correction import readopt_record
@@ -555,24 +535,17 @@ class MemoryStore:
                 content_byte_limit=content_byte_limit, citations=citations, corpus_resolver=corpus_resolver,
             )
 
-        # The scope catches a failed direct write. An MCP write joins its
-        # caller's transaction, which can still roll back after this method
-        # returns; its owner retains the same cleanup until the final commit.
-        with self._similar_memory_scope() as discard_hint:
-            invocation = current_invocation(self._database)
-            if invocation is not None and discard_hint is not None:
-                invocation.on_rollback(discard_hint)
-            return self._writer.remember(
-                content,
-                author=author,
-                evidence=evidence,
-                now=now,
-                linked_memory_ids=linked_memory_ids,
-                metadata=metadata, content_byte_limit=content_byte_limit,
-                citations=citations,
-                corpus_resolver=corpus_resolver,
-                _pending_winner_for=_pending_winner_for,
-            )
+        return self._writer.remember(
+            content,
+            author=author,
+            evidence=evidence,
+            now=now,
+            linked_memory_ids=linked_memory_ids,
+            metadata=metadata, content_byte_limit=content_byte_limit,
+            citations=citations,
+            corpus_resolver=corpus_resolver,
+            _pending_winner_for=_pending_winner_for,
+        )
 
     def has_records(self) -> bool:
         """Whether any memory identity exists, without decoding record bodies."""

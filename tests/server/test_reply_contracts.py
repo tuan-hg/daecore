@@ -48,14 +48,14 @@ def test_schema_generation_preserves_examples_and_does_not_expose_shared_mutable
 
 
 def test_public_names_rename_server_fields_and_leave_stored_data_exact():
-    stored = {'by': 'user', 'roles': ['mine'], 'origin_subtype': 'kept', 'code': 'similar_memory',
+    stored = {'by': 'user', 'roles': ['mine'], 'origin_subtype': 'kept', 'code': 'files_mentioned_uncited',
               'current': False, 'retired': True, 'file': 'literal/file', 'heading': 'literal heading'}
-    reply = {'neighbors': [{'id': 'mem_1', 'closeness': 0.5}], 'notices': [{'code': 'similar_memory'}],
+    reply = {'neighbors': [{'id': 'mem_1', 'closeness': 0.5}], 'notices': [{'code': 'files_mentioned_uncited'}],
              'error': {'by': 'agent'}, 'items': [{'origin': 'authored', 'origin_subtype': 'cli', 'roles': None},
                                                 {'origin': 'imported', 'origin_subtype': 'codex'}],
              'metadata': deepcopy(stored)}
     assert public_names(reply, 'remember') == {
-        'related_memories': [{'id': 'mem_1', 'similarity': 0.5}], 'notices': [{'code': 'near_duplicate'}],
+        'related_memories': [{'id': 'mem_1', 'similarity': 0.5}], 'notices': [{'code': 'files_mentioned_uncited'}],
         'error': {'action_by': 'agent'}, 'items': [{'origin': 'authored', 'client': 'cli', 'labels': None},
                                                    {'origin': 'imported', 'source_provider': 'codex'}],
         'metadata': stored}

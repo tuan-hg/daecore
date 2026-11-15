@@ -6,7 +6,7 @@ import pytest
 
 from daecore.documents.excerpts import bounded_prefix
 from daecore.retrieval.context_composer import fit_excerpts
-from daecore.server.packets import activity_packet, memory_neighbors
+from daecore.server.packets import NEIGHBOR_EXCERPT_BYTES, activity_packet, memory_neighbors
 from daecore.server.reads.link_presentation import EXCERPT_MAX
 from daecore.server.reads.link_presentation import excerpt as link_excerpt
 from daecore.storage.index.text_match import (
@@ -63,9 +63,10 @@ def test_recall_preserves_whole_words_between_punctuation():
 
 def test_neighbor_openings_use_whole_words_inside_the_rendered_byte_bound():
     body = 'boundary,' * 100
-    (neighbor,) = memory_neighbors([observation_fixture(make_record(body, created_at=datetime(2026, 10, 21, tzinfo=UTC)))])
+    (neighbor,) = memory_neighbors([(observation_fixture(make_record(body, created_at=datetime(2026, 10, 21, tzinfo=UTC))), .5)],
+                                   near_duplicate_at=.94)
     assert neighbor['content'].rstrip(',').endswith('boundary')
-    assert len(json.dumps(neighbor['content'], ensure_ascii=False).encode('utf-8')) - 2 <= 64
+    assert len(json.dumps(neighbor['content'], ensure_ascii=False).encode('utf-8')) - 2 <= NEIGHBOR_EXCERPT_BYTES
     assert neighbor['shortened'] is True
 
 
@@ -136,7 +137,8 @@ def test_a_character_whose_marks_exceed_the_bound_is_left_out_whole():
     assert bounded_prefix('árest', 1) == ''
     stacked = 'a' + '́' * 300 + ' and the rest of the body'
     assert bounded_prefix(stacked, 64, size=_utf8) == ''
-    (neighbor,) = memory_neighbors([observation_fixture(make_record(stacked, created_at=datetime(2026, 10, 21, tzinfo=UTC)))])
+    (neighbor,) = memory_neighbors([(observation_fixture(make_record(stacked, created_at=datetime(2026, 10, 21, tzinfo=UTC))), .5)],
+                                   near_duplicate_at=.94)
     assert neighbor['content'] == '' and neighbor['shortened'] is True
     atom = {'excerpt': stacked, 'original_length': len(stacked), 'excerpt_exact': True}
     fit_excerpts([atom], 64)

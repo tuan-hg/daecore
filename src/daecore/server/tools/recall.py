@@ -14,7 +14,6 @@ from daecore.classifier.labels import DEFAULT_FOCUS, FOCUS_VALUES
 
 # mcp is bound before tools is imported
 from daecore.read_vocabulary import ACTIVITY, RECORDS
-from daecore.request_deadline import ReadBudgetExceeded
 from daecore.server.attribution import extract_agent_attribution
 from daecore.server.attribution import request_cwd as extract_request_cwd
 from daecore.server.lifecycle import get_context
@@ -72,48 +71,22 @@ def _mark_support(bundle: dict, *, workspaces, cwd) -> list[dict]:
     probably moved, and name each item's connections; ranking and excerpts
     stay as they are. Returns the notice saying the flags could not be read,
     if they could not."""
-    import logging
-
-    from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.presentation import evidence_kind, evidence_reference
-    from daecore.retrieval.searcher import RetrievalDataChanged
     from daecore.server.notices import tool_notice
-    from daecore.server.reads.link_walks import SnapshotRetired
-    from daecore.server.reads.links import LinkReadError, reader_access, recall_support
-    from daecore.server.reads.retries import retry_read
+    from daecore.server.reads.links import read_support
 
     # A memory saved moments ago and not yet searchable carries the same support as a ranked one.
     pending = bundle.get('pending') or []
     if not bundle['items'] and not pending:
         return []
-    try:
-        access, _notices = reader_access(workspaces, cwd=cwd)
-        searcher = get_context().searcher(allow_build=False)
-        if searcher is None:
-            return [tool_notice('link_support_unavailable')]
-        def check_access():
-            if reader_access(workspaces, cwd=cwd)[0].epoch != access.epoch:
-                raise LinkReadError('links_unavailable', 'workspace access or consent changed during support lookup')
-
-        def read_support():
-            check_access()
-            revisions = {evidence_reference(atom): atom.get('memory_revision') for atom in bundle['items']
-                         if atom.get('memory_revision') is not None}
-            revisions.update((item['memory_id'], item['memory_revision']) for item in pending)
-            result = recall_support(
-                [*(evidence_reference(atom) for atom in bundle['items']), *(item['memory_id'] for item in pending)],
-                searcher=searcher, get_store=lambda: get_context().memory_store(prepare=False), access=access,
-                expected_revisions=revisions,
-            )
-            check_access()
-            return result
-
-        flags, connections = retry_read(read_support, retryable=lambda exc:
-            isinstance(exc, SnapshotRetired) and isinstance(exc.__cause__, (MemoryQueryChanged, RetrievalDataChanged)))
-    except (ReadBudgetExceeded, Exception):  # noqa: BLE001 - the served evidence stands; the notice says what is missing
-        if not read_posture.active():
-            logging.getLogger(__name__).exception('recall support flags could not be read')
+    revisions = {evidence_reference(atom): atom.get('memory_revision') for atom in bundle['items']
+                 if atom.get('memory_revision') is not None}
+    revisions.update((item['memory_id'], item['memory_revision']) for item in pending)
+    read = read_support([*(evidence_reference(atom) for atom in bundle['items']), *(item['memory_id'] for item in pending)],
+                        revisions, workspaces=workspaces, cwd=cwd)
+    if read is None:
         return [tool_notice('link_support_unavailable')]
+    flags, connections = read
     for atom in bundle['items']:
         reference = evidence_reference(atom)
         flag = flags.get(reference)

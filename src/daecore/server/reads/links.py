@@ -421,28 +421,70 @@ def recall_support(
 # -- remember: the uncited-files notice ----------------------------------------
 
 
-def mentions_uncited_files(record, *, workspace_id: str, searcher: Callable[[], Any]) -> bool:
-    """Whether a memory that cites nothing names a file of its workspace: a
+def read_support(references: Sequence[str], revisions: Mapping[str, str], *, workspaces, cwd,
+                 ) -> tuple[dict[str, dict], dict[str, dict[str, str]]] | None:
+    """Support flags and connections for returned items, as ``recall_support`` reads them, under the
+    request's workspace access: checked again once read, and read again when the snapshot retired because
+    memory or the index changed. ``revisions`` are the memory revisions the reply shows. None when they
+    could not be read, which the reply names with `link_support_unavailable`."""
+    import logging
+
+    from daecore import read_posture
+    from daecore.memory.canonical.errors import MemoryQueryChanged
+    from daecore.retrieval.searcher import RetrievalDataChanged
+    from daecore.server.lifecycle import get_context
+    from daecore.server.reads.retries import retry_read
+
+    try:
+        access, _notices = reader_access(workspaces, cwd=cwd)
+        searcher = get_context().searcher(allow_build=False)
+        if searcher is None:
+            return None
+
+        def check_access():
+            if reader_access(workspaces, cwd=cwd)[0].epoch != access.epoch:
+                raise LinkReadError('links_unavailable', 'workspace access or consent changed during support lookup')
+
+        def read():
+            check_access()
+            result = recall_support(references, searcher=searcher, access=access, expected_revisions=revisions,
+                                    get_store=lambda: get_context().memory_store(prepare=False))
+            check_access()
+            return result
+
+        return retry_read(read, retryable=lambda exc: isinstance(exc, SnapshotRetired)
+                          and isinstance(exc.__cause__, (MemoryQueryChanged, RetrievalDataChanged)))
+    except (ReadBudgetExceeded, Exception):  # noqa: BLE001 - the reply stands; its notice says what is missing
+        if not read_posture.active():
+            logging.getLogger(__name__).exception('support flags could not be read')
+        return None
+
+
+def uncited_files(record, *, workspace_id: str, searcher: Callable[[], Any]) -> tuple[str, ...]:
+    """The files of its workspace that a memory citing nothing names: each
     link or path in its body that resolves to an indexed file or heading
-    there. The index is read, through ``searcher`` (None while no index can
-    be read), only for a body that writes links."""
+    there, by the file's path, in the order first written. The index is read,
+    through ``searcher`` (None while no index can be read), only for a body
+    that writes links."""
     from daecore.documents.resolution import LinkSource
     from daecore.memory.index_projection import memory_link_owners
     from daecore.server.scoping import load_registry_or_none
     from daecore.storage.index.link_view import IndexLinkView
 
     if record.citations:
-        return False
+        return ()
     links = next((links for owner, _revision, links in memory_link_owners(record) if owner == 'body'), ())
     if not links:
-        return False
+        return ()
     served, registry = searcher(), load_registry_or_none()
     if served is None or registry is None:
-        return False
+        return ()
     roots = {entry.workspace_id: entry.root_path for entry in registry.workspaces if entry.root_path}
     with served.read_snapshot(workspace_ids=[workspace_id], include_vectors=False):
         view = IndexLinkView(served.conn, [workspace_id], roots=roots)
-        return any(view.resolve(link, LinkSource(), classify_unheld=False).resolved for link in links)
+        found = (view.resolve(link, LinkSource(), classify_unheld=False) for link in links)
+        return tuple(dict.fromkeys(resolution.document.path for resolution in found
+                                   if resolution.resolved and resolution.document is not None))
 
 
 __all__ = [
@@ -455,8 +497,9 @@ __all__ = [
     'inspect_links',
     'link_access',
     'link_snapshot',
-    'mentions_uncited_files',
     'optional_support_index',
+    'read_support',
     'reader_access',
     'recall_support',
+    'uncited_files',
 ]

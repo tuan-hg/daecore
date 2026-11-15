@@ -15,6 +15,7 @@ from daecore.memory.name_state import FileNameMatch
 from daecore.memory.name_support import NamesDetails
 from daecore.memory.read_facts import MemoryReadFacts
 from daecore.memory.records.annotations import NoteDisclosure, NotePreview
+from daecore.memory.support import MemorySupport
 from daecore.retrieval.presentation import (
     PresentedEvidence,
 )
@@ -120,6 +121,8 @@ class Notice(TypedDict):
     reason: NotRequired[str | None]
     count: NotRequired[int]
     action: NotRequired[str]
+    # The indexed files a saved memory names without citing them.
+    files: NotRequired[list[str]]
 
 
 class EvidenceItem(PresentedEvidence):
@@ -556,11 +559,17 @@ class MemoryNeighbor(TypedDict):
     # A current memory close to a new one: a candidate to compare, not a duplicate.
     id: str
     memory_revision: str
-    closeness: NotRequired[float]
+    closeness: float
     recorded_at: str
+    # When its claim was first recorded, shown when earlier than its save.
+    first_recorded_at: NotRequired[str]
     content: str
     shortened: NotRequired[bool]
+    # The length of the whole text, in characters, when ``content`` is its opening.
+    original_chars: NotRequired[int]
     annotations: NotRequired[NoteDisclosure]
+    # Close enough, at the configured bar, to state the same claim.
+    near_duplicate: NotRequired[bool]
 
 
 class LinkSummaryItem(TypedDict):
@@ -584,6 +593,9 @@ class LinkSummary(TypedDict):
 
 class RememberPacket(MutationPacket):
     id: NotRequired[str]
+    # For a memory that already held the text: its notes and its support flags, as recall shows them.
+    annotations: NotRequired[NoteDisclosure]
+    support: NotRequired[MemorySupport]
     neighbors: NotRequired[list[MemoryNeighbor]]
     outgoing: NotRequired[LinkSummary]
     adoption_event_id: NotRequired[str]
@@ -631,10 +643,9 @@ class AnnotationPacket(MutationPacket):
     still_flagged: NotRequired[int]
 
 
-# Enough opening words to tell whether a neighbor states the same claim,
-# counted in the bytes the reply renders, escapes included, so three neighbors
-# stay within about 500 bytes in any script; inspect reads one in full.
-NEIGHBOR_EXCERPT_BYTES = 64
+# Enough of a neighbor's opening to judge whether it states the same claim,
+# counted in the bytes the reply renders, escapes included; inspect reads one in full.
+NEIGHBOR_EXCERPT_BYTES = 300
 
 
 # --------------------------------------------------------------------------- #

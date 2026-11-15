@@ -102,8 +102,6 @@ def _render_success(result: RememberWriteResult, *, json_mode: bool, flow=None) 
         RememberDisposition.CREATED: "New memory saved",
         RememberDisposition.REAFFIRMED: "Existing memory reaffirmed",
     }
-    if result.similar_memory_id is not None:
-        term.step('info', 'Possible duplicate', detail=result.similar_memory_id, persistent=True, stream=sys.stdout)
     term.step('info', 'Workspace', detail=_workspace_label(payload['workspace_id']), persistent=True,
               stream=sys.stdout)
     for warning in result.warnings:

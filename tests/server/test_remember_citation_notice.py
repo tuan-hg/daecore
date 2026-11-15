@@ -60,10 +60,11 @@ def _codes(packet):
     return [notice['code'] for notice in packet.get('notices', [])]
 
 
-def test_a_new_memory_naming_an_indexed_file_without_citing_it_is_nudged(remember):
-    packet = remember('The installer runs twice; see [the guide](docs/guide.md).')
+def test_a_new_memory_naming_an_indexed_file_without_citing_it_is_nudged_with_the_file(remember):
+    packet = remember('The installer runs twice; see [the guide](docs/guide.md) and [twice](docs/guide.md#guide).')
     assert packet['outcome'] == 'created'
-    assert 'files_mentioned_uncited' in _codes(packet)
+    (nudge,) = [notice for notice in packet['notices'] if notice['code'] == 'files_mentioned_uncited']
+    assert nudge['files'] == ['docs/guide.md']
 
 
 def test_no_nudge_when_it_cites_or_names_nothing_indexed(remember):
@@ -80,7 +81,7 @@ def test_a_check_that_cannot_run_leaves_the_saved_memory_as_it_is(remember, monk
     def unreadable(*_args, **_kwargs):
         raise RuntimeError('the index went away')
 
-    monkeypatch.setattr('daecore.server.reads.links.mentions_uncited_files', unreadable)
+    monkeypatch.setattr('daecore.server.reads.links.uncited_files', unreadable)
     packet = remember('The installer runs twice; see [the guide](docs/guide.md).')
     assert packet['outcome'] == 'created'
     assert 'files_mentioned_uncited' not in _codes(packet)

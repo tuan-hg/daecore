@@ -92,10 +92,9 @@ def test_corpus_mutation_refusal_gives_the_source_repair_route_before_store_acce
     assert 'report the conflict and blocker' in result.message
 
 
-def test_remember_reports_creation_reaffirmation_and_optional_hint(tmp_path: Path) -> None:
+def test_remember_reports_creation_and_reaffirmation(tmp_path: Path) -> None:
     store = MemoryStore(store_config(tmp_path))
     first_text = "retry budgets must be bounded so an outage cannot amplify load"
-    near_text = "cap retry budgets because unlimited retries magnify an outage"
 
     first = _prepared(
         prepare_memory_action(
@@ -120,42 +119,6 @@ def test_remember_reports_creation_reaffirmation_and_optional_hint(tmp_path: Pat
     assert reinforced.disposition is RememberDisposition.REAFFIRMED
     assert reinforced.record.id == created.record.id
 
-    store._writer._similar_memory_enabled = True
-    store._writer._similar_memory_threshold = 0.94
-    store._writer._similar_memory_probe = lambda _content: [(created.record.id, 0.97)]
-    near = _prepared(
-        prepare_memory_action(
-            MemoryActionIntent.REMEMBER,
-            store=store,
-            content=near_text,
-            author=MemoryAuthor(producer_id='host-agent'),
-        )
-    )
-    near_result = _execute_remember(store, near)
-    assert near_result.disposition is RememberDisposition.CREATED
-    assert near_result.record.id != created.record.id
-    assert near_result.similar_memory_id == created.record.id
-
-
-def test_similarity_probe_failure_saves_with_a_warning(tmp_path: Path) -> None:
-    store = MemoryStore(store_config(tmp_path))
-    store._writer._similar_memory_enabled = True
-    store._writer._similar_memory_probe = lambda _content: (_ for _ in ()).throw(
-        RuntimeError("probe unavailable")
-    )
-    prepared = _prepared(
-        prepare_memory_action(
-            MemoryActionIntent.REMEMBER,
-            store=store,
-            content="a genuinely new durable observation",
-            author=MemoryAuthor(producer_id='host-agent'),
-        )
-    )
-
-    result = _execute_remember(store, prepared)
-
-    assert result.disposition is RememberDisposition.CREATED
-    assert result.warnings == ("similar_memory_probe_unavailable",)
 
 
 def test_annotate_allows_active_and_dormant_targets(

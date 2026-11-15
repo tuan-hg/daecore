@@ -74,6 +74,7 @@ def test_related_memories_count_notes_without_their_text(served):
     noted = remember(served, 'The installer keeps its log for a day.')
     plain = remember(served, 'The installer keeps its log for two days.')
     _annotate(store, noted, 'Checked again on Tuesday.')
-    first, second = memory_neighbors([store.observe(noted.id), store.observe(plain.id)], [0.9, 0.8])
+    first, second = memory_neighbors([(store.observe(noted.id), 0.9), (store.observe(plain.id), 0.8)],
+                                     near_duplicate_at=0.94)
     assert first['annotations'] == {'total': 1, 'items': [], 'hint': MORE_NOTES_HINT}
     assert 'annotations' not in second
