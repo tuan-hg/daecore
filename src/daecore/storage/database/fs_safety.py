@@ -32,6 +32,13 @@ FsSafetyRule = Literal[
 
 DRIVE_REMOTE = 4
 DRIVE_NO_ROOT_DIR = 1
+DRIVE_FIXED = 3
+_DRIVE_KINDS = {2: 'removable media', DRIVE_REMOTE: 'a network drive', 5: 'an optical drive', 6: 'a RAM disk'}
+# STORAGE_DEVICE_DESCRIPTOR from IOCTL_STORAGE_QUERY_PROPERTY: BusType is the
+# 32-bit field at byte 28, and BusTypeUsb is 7.
+_IOCTL_STORAGE_QUERY_PROPERTY = 0x002D1400
+_BUS_TYPE_OFFSET = 28
+_BUS_TYPE_USB = 7
 
 # Microsoft reparse-point tag values:
 # https://learn.microsoft.com/windows-hardware/drivers/ifs/reparse-point-tags
@@ -221,27 +228,21 @@ def _read_proc_mounts() -> str:
     return Path('/proc/mounts').read_text(encoding='utf-8')
 
 
-def _linux_mount_kind(final: Path) -> Literal['network', 'local', 'unknown']:
-    """Classify ``final``'s mount via /proc/mounts (longest-prefix match).
+def _linux_mount(final: Path) -> tuple[str, str] | None:
+    """The device and filesystem type of the mount holding ``final``, from /proc/mounts.
 
-    Parsed with ``PurePosixPath`` rather than ``Path`` so the matching
-    logic is the same POSIX-flavored comparison on every host platform,
-    not just on real Linux.
-
-    ``'unknown'`` covers an unreadable /proc/mounts AND the no-match case
-    (no listed mount is a prefix of ``final`` — should not happen with a
-    well-formed mounts table, but a missing root entry is not evidence of
-    "local"). Either way the caller must fail closed rather than treat
-    "could not determine" as "confirmed local" — that conflation was the
-    bug.
+    The longest listed mount that is a prefix of ``final`` wins. Parsed with
+    ``PurePosixPath`` rather than ``Path`` so the matching is the same
+    POSIX-flavored comparison on every host platform, not just on real Linux.
+    None covers an unreadable table and a table with no matching mount.
     """
     try:
         lines = _read_proc_mounts().splitlines()
     except OSError:
-        return 'unknown'
+        return None
 
     final_posix = PurePosixPath(str(final))
-    matches: list[tuple[int, str]] = []
+    matches: list[tuple[int, str, str]] = []
     for line in lines:
         fields = line.split()
         if len(fields) < 3:
@@ -251,11 +252,27 @@ def _linux_mount_kind(final: Path) -> Literal['network', 'local', 'unknown']:
             final_posix.relative_to(mount)
         except ValueError:
             continue
-        matches.append((len(mount.parts), fields[2].casefold()))
+        matches.append((len(mount.parts), _unescape_proc_mount_path(fields[0]), fields[2].casefold()))
     if not matches:
+        return None
+    _depth, device, fs_type = max(matches, key=lambda item: item[0])
+    return device, fs_type
+
+
+def _linux_mount_kind(final: Path) -> Literal['network', 'local', 'unknown']:
+    """Classify ``final``'s mount via /proc/mounts.
+
+    ``'unknown'`` covers an unreadable /proc/mounts AND the no-match case
+    (no listed mount is a prefix of ``final`` — should not happen with a
+    well-formed mounts table, but a missing root entry is not evidence of
+    "local"). Either way the caller must fail closed rather than treat
+    "could not determine" as "confirmed local" — that conflation was the
+    bug.
+    """
+    mount = _linux_mount(final)
+    if mount is None:
         return 'unknown'
-    _depth, fs_type = max(matches, key=lambda item: item[0])
-    return 'network' if fs_type in _NETWORK_FILESYSTEMS else 'local'
+    return 'network' if mount[1] in _NETWORK_FILESYSTEMS else 'local'
 
 
 class _MacOSStatfs(ctypes.Structure):
@@ -445,6 +462,79 @@ def probe_path_safety(path: Path) -> FsSafetyVerdict:
     return verdict
 
 
+def fixed_drive_refusal(path: Path) -> str | None:
+    """Why ``path`` is not on a fixed local drive, or None.
+
+    On Windows the volume must report a fixed drive that is not attached over
+    USB. A fixed drive whose bus cannot be read passes, since nothing then says
+    it can be unplugged. Elsewhere this is best effort: Linux reads the block
+    device's removable flag and its bus from sysfs, and on macOS
+    :func:`probe_path_safety` already refuses a mount that is not local.
+    """
+    final = Path(path).expanduser().absolute()
+    if _is_windows():
+        return _windows_fixed_drive_refusal(final)
+    if sys.platform.startswith('linux'):
+        return _linux_removable_refusal(final)
+    return None
+
+
+def _windows_fixed_drive_refusal(final: Path) -> str | None:
+    kernel32 = ctypes.windll.kernel32
+    buffer = ctypes.create_unicode_buffer(32768)
+    root = buffer.value if kernel32.GetVolumePathNameW(str(final), buffer, len(buffer)) else final.anchor
+    drive = int(kernel32.GetDriveTypeW(root))
+    if drive != DRIVE_FIXED:
+        kind = _DRIVE_KINDS.get(drive)
+        return f'{root} is {kind}' if kind else f'Windows cannot tell what kind of drive {root} is'
+    if _windows_bus_type(kernel32, root) == _BUS_TYPE_USB:
+        return f'{root} is a drive attached over USB'
+    return None
+
+
+def _windows_bus_type(kernel32, root: str) -> int | None:
+    """The bus the volume at ``root`` sits on, from its disk's descriptor, or None when it cannot be read."""
+    volume = ctypes.create_unicode_buffer(64)
+    if not kernel32.GetVolumeNameForVolumeMountPointW(root, volume, len(volume)):
+        return None
+    # No access rights are needed to query a device's properties.
+    handle = kernel32.CreateFileW(volume.value.rstrip('\\'), 0, 0x1 | 0x2, None, 3, 0, None)
+    if handle in {-1, 0, None}:
+        return None
+    try:
+        query = (ctypes.c_uint32 * 3)()  # StorageDeviceProperty, PropertyStandardQuery
+        descriptor = ctypes.create_string_buffer(1024)
+        returned = ctypes.c_uint32()
+        if not kernel32.DeviceIoControl(handle, _IOCTL_STORAGE_QUERY_PROPERTY, ctypes.byref(query),
+                                        ctypes.sizeof(query), descriptor, len(descriptor),
+                                        ctypes.byref(returned), None):
+            return None
+        if returned.value < _BUS_TYPE_OFFSET + 4:
+            return None
+        return int.from_bytes(descriptor.raw[_BUS_TYPE_OFFSET:_BUS_TYPE_OFFSET + 4], 'little')
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _linux_removable_refusal(final: Path) -> str | None:
+    mount = _linux_mount(final)
+    if mount is None or not mount[0].startswith('/dev/'):
+        return None
+    try:
+        block = (Path('/sys/class/block') / Path(mount[0]).resolve().name).resolve()
+        try:
+            removable = (block / 'removable').read_text(encoding='ascii')
+        except FileNotFoundError:  # A partition: the flag belongs to its disk.
+            removable = (block.parent / 'removable').read_text(encoding='ascii')
+    except OSError:
+        return None
+    if removable.strip() == '1':
+        return f'{mount[0]} is removable media'
+    if any(part.startswith('usb') for part in block.parts):
+        return f'{mount[0]} is a drive attached over USB'
+    return None
+
+
 def ensure_active_store_fs(home: Path, *, ack_present: bool = False) -> None:
     """Refuse a home that cannot safely serve an active writable store."""
     verdict = probe_path_safety(home)
@@ -480,6 +570,7 @@ __all__ = [
     'clear_cache',
     'ensure_active_config_filesystems',
     'ensure_active_store_fs',
+    'fixed_drive_refusal',
     'invalidate_path',
     'probe_path_safety',
 ]

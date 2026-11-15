@@ -457,3 +457,107 @@ def test_configuration_guard_probes_the_installation_home(monkeypatch, tmp_path)
     fs_safety.ensure_active_config_filesystems(object())
 
     assert probed == [(tmp_path, False)]
+
+
+_VOLUME_ROOT = 'D:\\'
+
+
+def _install_volume(monkeypatch, fs_safety, *, drive_type, bus_type=None):
+    """Answer the Windows volume and storage-property queries as a drive of this kind would."""
+
+    def volume_path(_path, buffer, _size):
+        buffer.value = _VOLUME_ROOT
+        return 1
+
+    def volume_name(_root, buffer, _size):
+        buffer.value = '\\\\?\\Volume{0}\\'
+        return 1
+
+    def device_control(_handle, _code, _query, _size, descriptor, _capacity, returned, _overlapped):
+        if bus_type is None:
+            return 0  # The query failed, as it can for an unusual storage driver.
+        payload = bytes(28) + bus_type.to_bytes(4, 'little')
+        ctypes.memmove(descriptor, payload, len(payload))
+        returned._obj.value = len(payload)
+        return 1
+
+    monkeypatch.setattr(fs_safety, 'os', SimpleNamespace(**{**vars(os), 'name': 'nt'}))
+    monkeypatch.setattr(ctypes, 'windll', SimpleNamespace(kernel32=SimpleNamespace(
+        GetVolumePathNameW=volume_path, GetDriveTypeW=lambda _root: drive_type,
+        GetVolumeNameForVolumeMountPointW=volume_name, CreateFileW=lambda *_args: 7,
+        DeviceIoControl=device_control, CloseHandle=lambda _handle: 1,
+    )), raising=False)
+
+
+@pytest.mark.parametrize('drive_type,bus_type,refusal', [
+    (2, None, f'{_VOLUME_ROOT} is removable media'),
+    (4, None, f'{_VOLUME_ROOT} is a network drive'),
+    (6, None, f'{_VOLUME_ROOT} is a RAM disk'),
+    (1, None, f'Windows cannot tell what kind of drive {_VOLUME_ROOT} is'),
+    (3, 7, f'{_VOLUME_ROOT} is a drive attached over USB'),
+    (3, 17, None),  # NVMe
+    (3, None, None),  # A fixed drive whose bus cannot be read: nothing says it can be unplugged.
+])
+def test_only_a_fixed_drive_not_attached_over_usb_counts_as_fixed(monkeypatch, drive_type, bus_type, refusal):
+    from daecore.storage.database import fs_safety
+
+    _install_volume(monkeypatch, fs_safety, drive_type=drive_type, bus_type=bus_type)
+
+    assert fs_safety.fixed_drive_refusal(Path('D:/Daecore')) == refusal
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='asks Windows about a real volume')
+def test_the_drive_check_reads_a_real_volume_bus(monkeypatch, tmp_path):
+    """The storage query really answers for this machine's temporary folder, which sits on a fixed internal drive."""
+    from daecore.storage.database import fs_safety
+
+    kernel32, answered = ctypes.windll.kernel32, []
+
+    def device_control(*args):
+        answered.append(kernel32.DeviceIoControl(*args))
+        return answered[-1]
+
+    monkeypatch.setattr(ctypes, 'windll', SimpleNamespace(kernel32=SimpleNamespace(
+        GetVolumePathNameW=kernel32.GetVolumePathNameW, GetDriveTypeW=kernel32.GetDriveTypeW,
+        GetVolumeNameForVolumeMountPointW=kernel32.GetVolumeNameForVolumeMountPointW,
+        CreateFileW=kernel32.CreateFileW, DeviceIoControl=device_control, CloseHandle=kernel32.CloseHandle,
+    )))
+
+    assert fs_safety.fixed_drive_refusal(tmp_path / 'new-home') is None
+    assert answered and answered[0], 'the disk answered the storage-property query'
+
+
+@pytest.mark.parametrize('device,removable,refusal', [
+    ('/sys/devices/pci0000:00/0000:00:14.0/usb2/2-1/2-1:1.0/host6/target6:0:0/6:0:0:0/block/sdb/sdb1', '0',
+     '/dev/sdb1 is a drive attached over USB'),
+    ('/sys/devices/platform/mmc0/mmc_host/mmc0/mmc0:0001/block/sdb/sdb1', '1', '/dev/sdb1 is removable media'),
+    ('/sys/devices/pci0000:00/0000:00:17.0/ata1/host0/target0:0:0/0:0:0:0/block/sdb/sdb1', '0', None),
+])
+def test_linux_reads_the_removable_flag_and_bus_of_the_disk_under_the_mount(monkeypatch, device, removable, refusal):
+    from daecore.storage.database import fs_safety
+
+    files = {
+        '/proc/mounts': _fake_mounts('/dev/root / ext4 rw 0 0', '/dev/sdb1 /data ext4 rw 0 0'),
+        f"{device.rsplit('/', 1)[0]}/removable": f'{removable}\n',  # The partition's disk carries the flag.
+    }
+    links = {'/sys/class/block/sdb1': device}
+
+    class SysfsPath(PurePosixPath):
+        def expanduser(self):
+            return self
+
+        def absolute(self):
+            return self
+
+        def resolve(self, strict=False):
+            return SysfsPath(links.get(str(self), str(self)))
+
+        def read_text(self, encoding=None):
+            if str(self) not in files:
+                raise FileNotFoundError(str(self))
+            return files[str(self)]
+
+    _configure_posix(monkeypatch, fs_safety, 'linux')
+    monkeypatch.setattr(fs_safety, 'Path', SysfsPath)
+
+    assert fs_safety.fixed_drive_refusal(SysfsPath('/data/daecore')) == refusal

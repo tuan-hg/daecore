@@ -25,6 +25,7 @@ from daecore.storage.database.fs_safety import (
     StoreFsUnsafeError,
     ensure_active_config_filesystems,
     ensure_active_store_fs,
+    fixed_drive_refusal,
     invalidate_path,
     probe_path_safety,
 )
@@ -55,6 +56,7 @@ __all__ = [
     'detect_virtualized_path',
     'ensure_active_config_filesystems',
     'ensure_active_store_fs',
+    'fixed_drive_refusal',
     'format_key_pragma',
     'invalidate_path',
     'is_database_interruption',

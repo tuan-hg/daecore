@@ -172,6 +172,21 @@ def _launcher_refusal() -> tuple[str, str] | None:
             'Run `daecore update`, which brings that command up to date, then retry.')
 
 
+def _kept_folder_refusal(target: Path) -> tuple[str, str] | None:
+    """Why ``target`` overlaps the per-user folder whose files outlive every home, if it does.
+
+    That folder holds the private Python and the relay script. A home inside it would carry them
+    away on its next move, and a purge of that home would delete them.
+    """
+    from _daecore_entry import managed_python_root
+
+    final, kept = target.resolve(strict=False), managed_python_root().parent.resolve(strict=False)
+    if final == kept or final.is_relative_to(kept) or kept.is_relative_to(final):
+        return (f"the target overlaps {kept}, which holds Daecore's private Python and the relay script",
+                'Choose a folder outside it: those files stay where they are when the home moves.')
+    return None
+
+
 def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
     """Resolve the complete relocation plan, refusing before anything is copied.
 
@@ -198,6 +213,9 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
             reason="source and target paths overlap",
             action_hint="Choose a target outside the current Daecore home tree.",
         )
+    refused = _kept_folder_refusal(target)
+    if refused is not None:
+        return RelocatePlan(source, target, False, *refused)
     if file_probe.path_is_symlink(source) or file_probe.path_is_junction(source) or not file_probe.path_is_dir(source):
         return RelocatePlan(
             source=source,
@@ -276,6 +294,12 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
                 "Choose a local-only target and rerun `daecore relocate "
                 f"--to {target}` with the corrected path."
             ),
+        )
+    drive = database.fixed_drive_refusal(probe_target)
+    if drive is not None:
+        return RelocatePlan(
+            source, target, False, f'the target is not on a fixed local drive: {drive}',
+            'Choose a folder on a fixed local drive: Daecore stops working whenever its drive is unplugged.',
         )
     if capacity.sufficient is not True:
         shortfall, error = capacity.shortfall, capacity.error

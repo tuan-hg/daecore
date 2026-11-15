@@ -78,6 +78,38 @@ def test_relocate_plan_refuses_indeterminate_target(monkeypatch, tmp_path):
     assert "resolve-failed" in plan.reason
 
 
+def test_relocate_plan_refuses_a_target_that_is_not_on_a_fixed_drive(monkeypatch, tmp_path):
+    from daecore.daemon.relocation import coordinator
+
+    current = tmp_path / "current"
+    current.mkdir()
+    target = tmp_path / "stick" / "daecore"
+    probed = []
+    monkeypatch.setattr(database, "fixed_drive_refusal", lambda path: probed.append(path) or "E: is removable media")
+
+    plan = coordinator.plan_relocate_home(current, target)
+
+    assert plan.allowed is False
+    assert plan.reason == "the target is not on a fixed local drive: E: is removable media"
+    assert probed == [target]
+
+
+@pytest.mark.parametrize("where", ["inside", "around"])
+def test_relocate_plan_refuses_the_folder_that_holds_the_private_python(tmp_path, where):
+    """Those files outlive every home: a home there would carry them on its next move, and its purge delete them."""
+    from _daecore_entry import managed_python_root
+
+    current = tmp_path / "current"
+    current.mkdir()
+    kept = managed_python_root().parent
+    target = kept / "home" if where == "inside" else kept.parent
+
+    plan = plan_relocate_home(current, target)
+
+    assert plan.allowed is False
+    assert plan.reason == f"the target overlaps {kept.resolve()}, which holds Daecore's private Python and the relay script"
+
+
 def test_relocate_plan_requires_original_recovery_for_a_sealed_residual(
     monkeypatch,
     tmp_path,
