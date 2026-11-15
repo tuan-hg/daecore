@@ -86,19 +86,19 @@ class RuntimeArtifacts:
         )
 
 
-def artifact_currency(root: Path, *, home: Path | None = None) -> RuntimeArtifacts:
+def artifact_currency(root: Path) -> RuntimeArtifacts:
     """Report whether the stable relay copy and the seed launcher match ``root``.
 
     Read-only and authority-free, so Doctor can run it against the runtime the
-    pointer selects. ``home`` locates the stable relay copy for an explicit
-    Daecore home; the default is the process home. The seed launcher belongs
-    to the invocation, not to a home: it is the tool seed this process came
-    through (``DAECORE_SEED_VENV``, or the interpreter's own pipx metadata),
-    assessed only when there is one, and its required protocol is read by
-    path from ``root``'s own entry module, never from whatever entry module
-    this process imported.
+    pointer selects. Neither artifact belongs to a home. The relay copy is the
+    account's one copy beside the private Python. The seed launcher belongs to
+    the invocation: it is the tool seed this process came through
+    (``DAECORE_SEED_VENV``, or the interpreter's own pipx metadata), assessed
+    only when there is one, and its required protocol is read by path from
+    ``root``'s own entry module, never from whatever entry module this process
+    imported.
     """
-    relay, relay_inputs = _relay_state(root, home)
+    relay, relay_inputs = _relay_state(root)
     launcher, launcher_inputs = _launcher_state(root)
     return RuntimeArtifacts(
         runtime_root=root,
@@ -108,8 +108,8 @@ def artifact_currency(root: Path, *, home: Path | None = None) -> RuntimeArtifac
     )
 
 
-def _relay_state(root: Path, home: Path | None) -> tuple[ArtifactState, tuple[Path, ...]]:
-    dest = relay_script_path(home)
+def _relay_state(root: Path) -> tuple[ArtifactState, tuple[Path, ...]]:
+    dest = relay_script_path()
     inputs = (dest, *_artifact_inputs(root, 'daecore/relay.py'))
     try:
         source = relay_source(root)

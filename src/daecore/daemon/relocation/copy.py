@@ -143,12 +143,11 @@ def record_relocation_retirement(record: dict, retirement: dict) -> dict:
     return _save_source_backup(Path(record['source']), {**record, 'retirement': retirement})
 
 
-def reserve_source_backup(source: Path, target: Path, *, journal_id: str, host_changes=()) -> dict:
+def reserve_source_backup(source: Path, target: Path, *, journal_id: str) -> dict:
     """Record the independent original files, and the location record as it stands, before any cutover."""
     from daecore.daemon.identity import runtime_fingerprint
     from daecore.paths import models_home
     from daecore.security.key_material import home_identity
-    from daecore.setup.relocation import host_changes_payload
 
     source, target = normalize_relocation_path(source), normalize_relocation_path(target)
     if file_probe.path_exists(source / RELOCATION_MARKER_NAME, follow_symlinks=False):
@@ -169,7 +168,6 @@ def reserve_source_backup(source: Path, target: Path, *, journal_id: str, host_c
         'runtime_fingerprint': runtime_fingerprint(),
         'model_home_relative': model_relative,
         'external_model_home': str(model) if model_relative is None else None,
-        'host_changes': host_changes_payload(host_changes),
         'retirement': None,
         'home_id': home_identity(home=source),
     }

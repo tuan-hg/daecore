@@ -215,13 +215,6 @@ class OperationContext:
             and effect is Effect.DESTROY
             and self._offline_phase in {"verifying", "reopening"}
         )
-        # External launch settings adopt the verified selection; changing
-        # them cannot change the data identity that was just verified.
-        host_activation = (
-            authority is Authority.HOST_INTEGRATION
-            and effect is Effect.MUTATE
-            and self._offline_phase in {"verifying", "reopening"}
-        )
         checkpoint_bookkeeping = (
             self._preparing_checkpoint
             and self._offline_phase == 'fenced'
@@ -236,7 +229,6 @@ class OperationContext:
             and self._offline_phase not in {"cutover", "rollback"}
             and not recovery_preparation
             and not recovery_finalization
-            and not host_activation
             and not checkpoint_bookkeeping
         ):
             raise OperationAuthorityError(

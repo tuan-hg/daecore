@@ -13,7 +13,7 @@ from daecore.relay_support.protocol import canonical_json_bytes, is_lower_hex
 from daecore.time_utils import parse_time
 from daecore.tree_copy import CopiedPathChange
 
-BACKUP_SCHEMA = 4
+BACKUP_SCHEMA = 5
 
 
 _BACKUP_KEYS = {
@@ -24,7 +24,6 @@ _BACKUP_KEYS = {
     'runtime_fingerprint',
     'model_home_relative',
     'external_model_home',
-    'host_changes',
     'retirement',
     'home_id',
 }
@@ -88,8 +87,7 @@ def _validate_seal(record):
 def _validate_collections(record):
     if (not isinstance(record['location_before'], str | None)
             or not isinstance(record['external_leases'], list)
-            or not isinstance(record['changes'], list)
-            or not isinstance(record['host_changes'], list)):
+            or not isinstance(record['changes'], list)):
         raise ValueError('invalid source-preimage binding')
 
 

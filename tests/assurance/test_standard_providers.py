@@ -168,7 +168,7 @@ def test_runtime_provider_reports_a_stale_runtime_artifact_for_attention(
     monkeypatch.setattr(sys, "executable", str(tmp_path / "plain" / "python"))
     (tmp_path / "daecore.toml").write_text("schema_version = 2\n", encoding="utf-8")
     _intact_runtime(tmp_path, b"# relay v2\n")
-    stable = relay_script_path(tmp_path)
+    stable = relay_script_path()
     stable.parent.mkdir(parents=True)
     stable.write_bytes(b"# relay v1\n")
     provider = RuntimeConfigurationProvider(tmp_path, document_loader=lambda path: _VALID_DOCUMENT)
@@ -597,7 +597,7 @@ def test_runtime_provider_reuses_its_artifact_verdict_until_an_input_changes(
     monkeypatch.setattr(sys, "executable", str(tmp_path / "plain" / "python"))
     (tmp_path / "daecore.toml").write_text("schema_version = 2\n", encoding="utf-8")
     _intact_runtime(tmp_path, b"# relay v2\n")
-    stable = relay_script_path(tmp_path)
+    stable = relay_script_path()
     stable.parent.mkdir(parents=True)
     stable.write_bytes(b"# relay v1\n")
     provider = RuntimeConfigurationProvider(tmp_path, document_loader=lambda path: _VALID_DOCUMENT)
@@ -632,7 +632,7 @@ def test_runtime_provider_notices_an_install_completed_under_an_existing_lib(
     monkeypatch.setattr(sys, "executable", str(tmp_path / "plain" / "python"))
     (tmp_path / "daecore.toml").write_text("schema_version = 2\n", encoding="utf-8")
     root, _relay = _intact_runtime(tmp_path)  # launchable; no relay module in any layout yet
-    stable = relay_script_path(tmp_path)
+    stable = relay_script_path()
     stable.parent.mkdir(parents=True)
     stable.write_bytes(b"# completed relay\n")
     provider = RuntimeConfigurationProvider(tmp_path, document_loader=lambda path: _VALID_DOCUMENT)
@@ -671,14 +671,14 @@ def test_runtime_provider_never_vouches_for_a_relay_replaced_during_its_read(
     monkeypatch.setattr(sys, "executable", str(tmp_path / "plain" / "python"))
     (tmp_path / "daecore.toml").write_text("schema_version = 2\n", encoding="utf-8")
     _intact_runtime(tmp_path, b"# relay v2\n")
-    stable = relay_script_path(tmp_path)
+    stable = relay_script_path()
     stable.parent.mkdir(parents=True)
     stable.write_bytes(published_first)
     provider = RuntimeConfigurationProvider(tmp_path, document_loader=lambda path: _VALID_DOCUMENT)
     real = runtime.artifact_currency
 
-    def replaced_during_read(target, *, home):
-        verdict = real(target, home=home)
+    def replaced_during_read(target):
+        verdict = real(target)
         stable.write_bytes(published_during)  # lands after custody read the copy
         return verdict
 

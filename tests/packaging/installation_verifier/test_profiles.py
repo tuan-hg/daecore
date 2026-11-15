@@ -1493,7 +1493,7 @@ def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
 
     class Drive:
         receipt = SimpleNamespace(open_claim=lambda **_kwargs: None)
-        box = SimpleNamespace(port=61234, home=home, root=tmp_path)
+        box = SimpleNamespace(port=61234, home=home, root=tmp_path, profile=tmp_path / 'profile')
 
         def run(self, *args, **kwargs):
             calls.append(args)

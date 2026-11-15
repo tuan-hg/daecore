@@ -65,6 +65,11 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
         ("persistent_unknown_names", "unknown event name", "unknown event names", False),
         ("unknown_name_issues", "affected event", "affected events", False),
     ),
+    "host_entry_inside_home": (
+        ("targets_inside_home", "file pointing inside Daecore's folder", "files pointing inside Daecore's folder",
+         False),
+        ("targets", "managed file", "managed files", False),
+    ),
     "host_integration_drift": (
         ("drifted_targets", "outdated file", "outdated files", False),
         ("customized_targets", "customized file", "customized files", False),
@@ -176,6 +181,10 @@ _REASON_MESSAGES = {
     "event_schema_patch_required": "Event records need a registered schema repair.",
     "event_schema_probe_crashed": "Event-record inspection could not complete.",
     "execution_queue_lock_failed": "Daecore could not acquire its model execution lock.",
+    "host_entry_inside_home": (
+        "An AI tool's configuration launches a file inside Daecore's folder, which stops working when the "
+        "folder moves."
+    ),
     "host_integration_drift": "Managed host files differ from the current Daecore templates.",
     "host_integration_not_installed": "No supported agent-host integration is installed.",
     "host_model_evidence_missing": (

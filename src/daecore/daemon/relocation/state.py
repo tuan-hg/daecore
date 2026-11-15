@@ -25,7 +25,7 @@ RELOCATION_STATE_SCHEMA_VERSION: Final[int] = 2
 RELOCATION_MARKER_NAME: Final[str] = "daecore.retired.json"
 RELOCATION_RECEIPT_NAME: Final[str] = "relocation.json"
 RELOCATION_METADATA_MAX_BYTES: Final[int] = 1024 * 1024
-# Backup markers include the exact bytes of each host configuration the move rewrites. This
+# Backup markers include the exact bytes of each file the move replaces inside the copy. This
 # budget is checked by their producer before any move, and by recovery before reading JSON.
 RELOCATION_BACKUP_METADATA_MAX_BYTES: Final[int] = 32 * 1024 * 1024
 RELOCATION_CONTROL_PATHS: Final[frozenset[str]] = frozenset(

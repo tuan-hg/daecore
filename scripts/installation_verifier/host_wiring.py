@@ -6,6 +6,7 @@ from pathlib import Path
 
 from installation_verifier import (
     runner,
+    sandbox,
 )
 
 
@@ -57,7 +58,7 @@ def _codex_host_readback(drive: runner.Runner) -> tuple[bool, dict[str, bool]]:
         )
     except (OSError, ValueError):
         cli_path_matches = False
-    relay = drive.box.home / "relay" / "mcp_relay.py"
+    relay = sandbox.stable_relay(drive.box)
     try:
         relay_transport_matches = bool(
             Path(str(command)).is_file()

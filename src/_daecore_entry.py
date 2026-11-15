@@ -1266,6 +1266,7 @@ def managed_python_root() -> Path:
 
     A home relocation does not move it, so a host configuration naming one of its
     interpreters stays valid, and an ordinary ``uv python uninstall`` does not look here.
+    The relay script hosts launch sits beside it, in ``relay``, for the same reason.
     """
     if os.name == 'nt':
         base = os.environ.get('LOCALAPPDATA')
@@ -1280,7 +1281,8 @@ def remove_managed_python(ran_on: Path | None) -> str | None:
     """After a purge, remove the managed Pythons if the runtime it removed ran on them.
 
     They belong to the one installation a user account has, so a runtime that ran on
-    another Python, such as a source checkout's, leaves them alone. A purge calls this from
+    another Python, such as a source checkout's, leaves them alone. The relay script beside
+    them belongs to that same installation and goes with them. A purge calls this from
     outside them on Windows, where a running interpreter cannot be deleted. They are moved
     aside before they are deleted: deleted in place, a Python some program still ran would
     keep only the files that program held, which uv neither starts nor installs over. Moved,
@@ -1301,6 +1303,10 @@ def remove_managed_python(ran_on: Path | None) -> str | None:
     except OSError as exc:
         # Whatever blocks the move would keep files through a delete as well, so the Python stays whole.
         return f'{root} remains: {exception_reason(exc)}'
+    import shutil
+
+    # A relay still running has read its script already, so the file can go under it.
+    shutil.rmtree(root.with_name('relay'), ignore_errors=True)
     left = sweep_moved_pythons(root)
     return f'files a program still uses remain in {", ".join(left)}' if left else None
 

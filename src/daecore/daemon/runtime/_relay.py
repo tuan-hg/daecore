@@ -1,7 +1,7 @@
 """The stable relay copy that every host's MCP configuration launches.
 
-The copy at ``daecore.paths.relay_script_path`` (``<home>/relay/mcp_relay.py``) runs on an interpreter
-outside any managed runtime. It must hold the relay of the runtime the pointer selects, because that is the
+The copy at ``daecore.paths.relay_script_path`` (``relay/mcp_relay.py`` beside the private Python) runs
+on an interpreter outside any managed runtime. It must hold the relay of the runtime the pointer selects, because that is the
 daemon hosts will reach (:func:`selected_relay_source`); only an installation with no selection yet
 publishes the relay this process runs. One rule finds a runtime root's relay (:func:`relay_source`), and
 one publisher writes only the bytes it verified.

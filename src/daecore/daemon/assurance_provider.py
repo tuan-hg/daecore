@@ -718,7 +718,7 @@ class RuntimeConfigurationProvider:
         if memo is None or memo[0] != target:
             # First sight of this selection: one read to learn which files the
             # verdict depends on; nothing is vouched for yet.
-            artifacts = artifact_currency(target, home=self._home)
+            artifacts = artifact_currency(target)
             self._artifacts_memo = (target, None, artifacts)
             return artifacts
         _target, signature, known = memo
@@ -731,7 +731,7 @@ class RuntimeConfigurationProvider:
         # the original, and that stale verdict would then be reused. Never more
         # than one read per observation.
         signature = self._signature(known.inputs)
-        artifacts = artifact_currency(target, home=self._home)
+        artifacts = artifact_currency(target)
         vouched = signature if tuple(artifacts.inputs) == tuple(known.inputs) else None
         self._artifacts_memo = (target, vouched, artifacts)
         return artifacts

@@ -23,14 +23,14 @@ def stable_relay_readback(
 ) -> tuple[bool, dict[str, object]]:
     """Compare the host-facing stable relay with the promoted runtime's copy.
 
-    Hosts spawn ``<home>/relay/mcp_relay.py``; runtime collection keeps only
+    Hosts spawn the stable copy (``sandbox.stable_relay``); runtime collection keeps only
     the active runtime and one predecessor, so a relay published anywhere
     under ``runtime/`` would dangle after two promotions. Publication must
     also track the promotion: a stale copy would speak an older contract to
     the daemon the pointer just selected.
     """
     home = drive.box.home
-    stable = home / "relay" / "mcp_relay.py"
+    stable = sandbox.stable_relay(drive.box)
     runtime_root = active_python.parent.parent
     sites = [runtime_root / "Lib" / "site-packages"]
     for base in ("lib", "lib64"):

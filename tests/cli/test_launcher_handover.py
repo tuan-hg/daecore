@@ -268,18 +268,30 @@ def python_root(tmp_path, monkeypatch):
         monkeypatch.setattr(entry.Path, 'home', lambda: tmp_path / 'local')
 
 
+def _relay_script() -> Path:
+    """The relay script hosts launch, which setup writes beside the managed Pythons."""
+    script = entry.managed_python_root().with_name('relay') / 'mcp_relay.py'
+    script.parent.mkdir(parents=True)
+    script.write_bytes(b'# relay')
+    return script
+
+
 def test_a_purge_removes_the_managed_python_its_runtime_ran_on(python_root):
     root = entry.managed_python_root()
+    relay = _relay_script()
     assert entry.remove_managed_python(_managed_python()) is None
     assert not root.exists() and not _set_aside(root)
+    assert not relay.parent.exists(), 'the relay script belongs to the same installation'
 
 
 @pytest.mark.parametrize('ran_on', [None, Path(sys.base_prefix)], ids=['no-runtime', 'another-python'])
 def test_a_runtime_that_ran_elsewhere_leaves_the_managed_python_alone(python_root, ran_on):
     """A scratch home from a source checkout, for one, never ran on it."""
     _managed_python()
+    relay = _relay_script()
     assert entry.remove_managed_python(ran_on) is None
     assert (entry.managed_python_root() / 'cpython-3.14.10').is_dir()
+    assert relay.is_file(), 'the installation that owns the relay was not the one removed'
 
 
 @pytest.mark.skipif(sys.platform != 'win32', reason='Windows alone refuses to delete a running program')

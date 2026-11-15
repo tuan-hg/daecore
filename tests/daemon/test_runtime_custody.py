@@ -244,6 +244,7 @@ class StableRelayPublicationTests:
         candidate = tmp_path / 'runtime' / 'daecore-0.2.0'
         _runtime_with_relay(candidate, b'# relay v2\n')
         folder = relay_script_path().parent
+        folder.parent.mkdir(parents=True)
         folder.write_bytes(b'not a folder\n')
 
         with pytest.raises(runtime.RuntimeCustodyError, match='cannot prepare the stable relay destination'):
@@ -718,11 +719,11 @@ class ArtifactCurrencyTests:
         home = tmp_path / 'home'
         root = home / 'runtime' / 'daecore-1'
         _runtime_with_relay(root, b'# relay\n')
-        stable = relay_script_path(home)
+        stable = relay_script_path()
         stable.parent.mkdir(parents=True)
         stable.write_bytes(b'# relay\n')
 
-        report = runtime.artifact_currency(root, home=home)
+        report = runtime.artifact_currency(root)
 
         assert report.stale == ()
         assert report.relay.current is True
@@ -733,11 +734,11 @@ class ArtifactCurrencyTests:
         root = home / 'runtime' / 'daecore-1'
         _runtime_with_relay(root, b'# relay v2\n')
 
-        missing = runtime.artifact_currency(root, home=home)
-        stable = relay_script_path(home)
+        missing = runtime.artifact_currency(root)
+        stable = relay_script_path()
         stable.parent.mkdir(parents=True)
         stable.write_bytes(b'# relay v1\n')
-        differs = runtime.artifact_currency(root, home=home)
+        differs = runtime.artifact_currency(root)
 
         assert missing.stale == ('relay',) and 'missing' in missing.relay.detail
         assert differs.stale == ('relay',) and 'differs' in differs.relay.detail
@@ -749,7 +750,7 @@ class ArtifactCurrencyTests:
         root = tmp_path / 'home' / 'runtime' / 'daecore-1'
         root.mkdir(parents=True)
 
-        report = runtime.artifact_currency(root, home=tmp_path / 'home')
+        report = runtime.artifact_currency(root)
 
         assert report.stale == ()
         assert report.unassessable == ('relay',)
@@ -763,11 +764,11 @@ class ArtifactCurrencyTests:
         home = tmp_path / 'home'
         root = home / 'runtime' / 'daecore-1'
         source = _runtime_with_relay(root, b'# relay\n')
-        stable = relay_script_path(home)
+        stable = relay_script_path()
         stable.parent.mkdir(parents=True)
         stable.write_bytes(b'# relay\n')
 
-        report = runtime.artifact_currency(root, home=home)
+        report = runtime.artifact_currency(root)
 
         assert set(report.inputs) == {
             stable, source, root, root / 'lib', root / 'lib64', root / 'Lib',
@@ -779,7 +780,7 @@ class ArtifactCurrencyTests:
         home = tmp_path / 'home'
         root = home / 'runtime' / 'daecore-1'
         _runtime_with_relay(root, b'# relay\n')
-        stable = relay_script_path(home)
+        stable = relay_script_path()
         stable.parent.mkdir(parents=True)
         stable.write_bytes(b'# relay\n')
         seed = tmp_path / 'seed'
@@ -792,9 +793,9 @@ class ArtifactCurrencyTests:
         monkeypatch.setattr(sys, 'executable', str(seed / 'Scripts/python.exe'))
 
         _entry_module(_site(root), 8)
-        behind = runtime.artifact_currency(root, home=home)
+        behind = runtime.artifact_currency(root)
         _entry_module(_site(root), 7)
-        current = runtime.artifact_currency(root, home=home)
+        current = runtime.artifact_currency(root)
 
         assert behind.stale == ('launcher',)
         assert behind.launcher.applicable and 'older than 8' in behind.launcher.detail
@@ -805,7 +806,7 @@ class ArtifactCurrencyTests:
         home = tmp_path / 'home'
         root = home / 'runtime' / 'daecore-1'
         _runtime_with_relay(root, b'# relay\n')
-        stable = relay_script_path(home)
+        stable = relay_script_path()
         stable.parent.mkdir(parents=True)
         stable.write_bytes(b'# relay\n')
         seed = tmp_path / 'seed'
@@ -817,7 +818,7 @@ class ArtifactCurrencyTests:
         (seed / 'pipx_metadata.json').write_bytes(json.dumps({'main_package': {'apps': ['daecore']}}).encode())
         monkeypatch.setattr(sys, 'executable', str(seed / 'Scripts/python.exe'))
 
-        report = runtime.artifact_currency(root, home=home)
+        report = runtime.artifact_currency(root)
 
         assert report.stale == ()
         assert report.unassessable == ('launcher',)
@@ -832,7 +833,7 @@ class ArtifactCurrencyTests:
         home = tmp_path / 'home'
         root = home / 'runtime' / 'daecore-1'
         _runtime_with_relay(root, b'# relay\n')
-        stable = relay_script_path(home)
+        stable = relay_script_path()
         stable.parent.mkdir(parents=True)
         stable.write_bytes(b'# relay\n')
         _entry_module(_site(root), 7)
@@ -845,7 +846,7 @@ class ArtifactCurrencyTests:
         (seed / 'pipx_metadata.json').write_bytes(json.dumps({'main_package': {'apps': ['daecore']}}).encode())
         monkeypatch.setattr(sys, 'executable', str(seed / 'Scripts/python.exe'))
 
-        report = runtime.artifact_currency(root, home=home)
+        report = runtime.artifact_currency(root)
 
         assert report.stale == ('launcher',)
         assert _site(seed) / '_daecore_entry.py' in report.inputs

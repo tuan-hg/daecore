@@ -31,7 +31,7 @@ def measure_process_memory(pid: int | None, home: Path) -> dict:
     workers = _workers(service) if service is not None else []
     parts = {name: [row for row in map(_measure, processes) if row is not None]
              for name, processes in (('service', services), ('workers', workers),
-                                     ('connections', _connections(home)))}
+                                     ('connections', _connections()))}
     gpu = None
     identities = [row['identity'] for name in ('service', 'workers') for row in parts[name]
                   if row['identity'] is not None]
@@ -61,8 +61,8 @@ def _workers(service) -> list:
     return [child for child in children if _name(child) != 'conhost.exe']
 
 
-def _connections(home: Path) -> list:
-    """The relay each agent app starts, found by this installation's relay script.
+def _connections() -> list:
+    """The relay each agent app starts, found by this account's relay script.
 
     Relays are children of the agent apps, not of the service, which keeps no
     record of them. Hosts run the script with a Python interpreter, so only
@@ -72,7 +72,7 @@ def _connections(home: Path) -> list:
 
     from daecore.paths import relay_script_path
 
-    script = os.path.normcase(os.path.abspath(relay_script_path(home)))
+    script = os.path.normcase(os.path.abspath(relay_script_path()))
     found = []
     for process in psutil.process_iter(['name']):
         if not (process.info.get('name') or '').casefold().startswith('python'):

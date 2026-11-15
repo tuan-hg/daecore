@@ -176,7 +176,7 @@ def _mcp_invocation(python_executable: str) -> tuple[str, list[str]]:
     The relay is invoked by SCRIPT PATH (not ``-m daecore...``) precisely because
     the non-venv interpreter cannot import ``daecore`` -- the standalone script
     needs no package on the path. That path is the STABLE, version-independent
-    ``relay_script_path()`` (``<home>/relay/mcp_relay.py``) -- NEVER the
+    ``relay_script_path()`` (beside the private Python, outside the home) -- NEVER the
     versioned runtime copy ``_resolve_relay_path`` locates, which the
     side-by-side updater's ordinary GC can sweep once that runtime is no
     longer current, leaving a wired host with a dangling script path ("cannot connect to Daecore MCP

@@ -577,21 +577,22 @@ def test_offline_context_allows_recovery_artifact_lifecycle(
 
 
 @pytest.mark.parametrize('phase', ['verifying', 'reopening'])
-def test_verified_relocation_can_publish_host_settings_but_cannot_change_data(isolated_control, phase):
+def test_a_verified_relocation_can_change_neither_data_nor_host_settings(isolated_control, phase):
+    """Recording the new location is the whole activation: no AI tool's configuration is touched."""
     context = admit_operation('daecore.cli.store.relocate.apply', initiator=Initiator.CLI)
     lease = acquire_operation_admission_lease(exclusive=True)
     assert lease is not None
     context.bind_admission_lease(lease)
     try:
-        context._set_offline_phase('fenced')
-        with pytest.raises(OperationAuthorityError, match='cutover or rollback'):
-            context.require(Authority.HOST_INTEGRATION, Effect.MUTATE)
         context._set_offline_phase(phase)
-        context.require(Authority.HOST_INTEGRATION, Effect.MUTATE)
         with pytest.raises(OperationAuthorityError, match='cutover or rollback'):
             context.require(Authority.CANONICAL_STORE, Effect.REPLACE)
         with pytest.raises(OperationAuthorityError, match='cutover or rollback'):
-            context.require(Authority.HOST_INTEGRATION, Effect.DESTROY)
+            context.require(Authority.HOST_INTEGRATION, Effect.MUTATE)
+        context._set_offline_phase('cutover')
+        context.require(Authority.CANONICAL_STORE, Effect.REPLACE)
+        with pytest.raises(OperationAuthorityError):
+            context.require(Authority.HOST_INTEGRATION, Effect.MUTATE)
     finally:
         context.close()
 

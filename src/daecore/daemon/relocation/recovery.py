@@ -151,7 +151,6 @@ class _HomeRelocationRecoveryAdapter:
     @staticmethod
     def apply(config, plan, *, operation_context, recovery_fence=None) -> None:
         from daecore.operations.contract import Authority, Effect
-        from daecore.setup.merge.types import SetupError
 
         if operation_context.descriptor.operation_type != OPERATION_TYPE:
             raise OperationRecoveryError('relocation recovery belongs to another operation')
@@ -164,13 +163,6 @@ class _HomeRelocationRecoveryAdapter:
             if _evidence(record, state) != plan.artifact_sha256:
                 raise OperationRecoveryError('relocation recovery evidence changed after adjudication')
             os.environ['DAECORE_HOME'] = str(source)
-            from daecore.setup.relocation import (
-                host_changes_from_payload,
-                publish_host_path_changes,
-            )
-
-            publish_host_path_changes(host_changes_from_payload(record['host_changes']),
-                                      owner_home=relocation_work_home(), restore=True)
             restore_location(record)
             if state['disposition'] in {'redundant', 'preserved'}:
                 path = Path(state['path'])
@@ -192,7 +184,7 @@ class _HomeRelocationRecoveryAdapter:
             invalidate_path(source)
             if state['path'] is not None:
                 invalidate_path(Path(state['path']))
-        except (OSError, RuntimeError, ValueError, SetupError) as exc:
+        except (OSError, RuntimeError, ValueError) as exc:
             raise OperationRecoveryError(f'home relocation rollback could not be applied: {exc}') from exc
 
     @staticmethod

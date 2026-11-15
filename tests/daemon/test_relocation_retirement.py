@@ -176,45 +176,6 @@ def test_missing_completion_proof_keeps_original_copy(tmp_path, monkeypatch):
     assert source.exists()
 
 
-@pytest.mark.parametrize('spelling', ['absolute', 'tilde', 'dot-segments', 'relative'])
-@pytest.mark.parametrize('env_key', ['DAECORE_HOME', *(['daecore_home'] if os.name == 'nt' else [])])
-def test_host_home_override_keeps_the_copy_until_reconfigured(tmp_path, monkeypatch, spelling, env_key):
-    import json
-    import sys
-
-    from daecore.paths import home
-
-    profile = Path.home()
-    monkeypatch.setenv('HOME', str(profile))
-    monkeypatch.setenv('USERPROFILE', str(profile))
-    profile.mkdir(parents=True, exist_ok=True)
-    source, target, journal = _move(profile, monkeypatch)
-    configured = {'absolute': str(source), 'tilde': '~/source',
-                  'dot-segments': str(source / '..' / 'source'), 'relative': 'source'}[spelling]
-    if spelling != 'relative':
-        with monkeypatch.context() as launched:
-            launched.setenv(env_key, configured)
-            assert home() == source
-    config_home = tmp_path / 'codex'
-    config_home.mkdir()
-    monkeypatch.setenv('CODEX_HOME', str(config_home))
-    config = config_home / 'config.toml'
-    body = ('[mcp_servers.daecore]\n'
-            f'command = {json.dumps(sys.executable)}\n'
-            'args = ["-m", "daecore.scripts.mcp_launcher"]\n'
-            '[mcp_servers.daecore.env]\n'
-            f'{env_key} = {json.dumps(configured)}\n')
-    config.write_text(body, encoding='utf-8')
-    outcomes = _collect()
-    assert source.exists() and read_relocation_record(journal) is not None, outcomes
-    assert config.read_text(encoding='utf-8') == body
-    assert any('host configuration' in item.reason for item in outcomes)
-    config.write_text(body.replace(json.dumps(configured), json.dumps(str(target))), encoding='utf-8')
-    outcomes = _collect()
-    assert not source.exists() and read_relocation_record(journal) is None, outcomes
-    assert (target / 'accepted').read_bytes() == b'original accepted data'
-
-
 @pytest.mark.parametrize('internal_models', [False, True])
 def test_detached_retry_keeps_recorded_model_custody(tmp_path, monkeypatch, internal_models):
     import json

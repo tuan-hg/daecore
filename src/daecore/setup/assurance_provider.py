@@ -1,6 +1,8 @@
 """Feature-owned assurance provider for managed host integrations."""
 from __future__ import annotations
 
+import os
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,6 +26,58 @@ class HostInspection:
     customized_targets: int
     planning_failures: int
     identity_digest: str
+    targets_inside_home: int = 0
+
+
+_LAUNCH_KEYS = frozenset({'command', 'args', 'cwd', 'env'})
+
+
+def _launch_values(document):
+    """Every string a host starts a program with: what sits under command, args, cwd or env, at any depth."""
+    pending = [(document, False)]
+    while pending:
+        value, launching = pending.pop()
+        if isinstance(value, dict):
+            pending.extend((item, launching or str(key).lower() in _LAUNCH_KEYS) for key, item in value.items())
+        elif isinstance(value, list):
+            pending.extend((item, launching) for item in value)
+        elif launching and isinstance(value, str):
+            yield value
+
+
+def _names_folder(text: str, folder: Path) -> bool:
+    """Whether a launch value names ``folder`` or a path inside it, however its slashes are written."""
+    text = text.replace('\\', '/')
+    prefix = str(folder).replace('\\', '/').rstrip('/')
+    if os.name == 'nt':
+        text, prefix = text.casefold(), prefix.casefold()
+    # The whole value, a descendant, or a quoted path inside a command line; never a sibling
+    # whose name merely starts the same way.
+    return re.search(re.escape(prefix) + r'''(?=$|[/\s"'])''', text) is not None
+
+
+def _launches_from_home(target: Path, home: Path) -> bool:
+    """Whether a host's configuration file starts a program from inside the home.
+
+    Nothing Daecore renders lives there, so such a path is a hand edit or an entry from before
+    the relay moved out, and it stops working when the home moves. Only launch settings count:
+    these files also keep lists of folders a person worked in, which may name the home.
+    """
+    import tomllib
+
+    from daecore.file_read import read_bounded_regular
+    from daecore.setup.merge.syntax import syntax_for_suffix
+
+    syntax = syntax_for_suffix(target.suffix)
+    if syntax is None and target.suffix != '.toml':
+        return False
+    try:
+        text = read_bounded_regular(target, max_bytes=1024 * 1024).decode('utf-8')
+        document = tomllib.loads(text) if syntax is None else syntax.loads(text)
+    except (OSError, ValueError, RuntimeError):
+        # Planning reports a file it cannot read; an unreadable file launches nothing known.
+        return False
+    return any(_names_folder(value, home) for value in _launch_values(document))
 
 
 def _plan_host_inventory():
@@ -90,6 +144,7 @@ def managed_host_sandboxes():
 
 def inspect_host_integrations() -> HostInspection:
     """Plan every managed host target without applying any merge."""
+    from daecore.paths import home
     from daecore.setup.merge.types import MergeAction
 
     drift_actions = {
@@ -102,6 +157,7 @@ def inspect_host_integrations() -> HostInspection:
     }
     target_facts: dict[str, dict[str, object]] = {}
     failures = 0
+    daecore_home = home()
     plans = _plan_host_inventory()
     owned = owned_hosts(plans)
     managed = set(owned)
@@ -128,6 +184,7 @@ def inspect_host_integrations() -> HostInspection:
                 "content_hash": item.expected_content_hash,
                 "template_hash": item.template_hash,
                 "preimage_error": bool(item.preimage_error),
+                "inside_home": _launches_from_home(item.target_path, daecore_home),
             }
     facts = tuple(target_facts[key] for key in sorted(target_facts))
     return HostInspection(
@@ -141,9 +198,10 @@ def inspect_host_integrations() -> HostInspection:
             fact["action"] == MergeAction.CUSTOMIZED.value for fact in facts
         ),
         planning_failures=failures,
+        targets_inside_home=sum(bool(fact["inside_home"]) for fact in facts),
         identity_digest=digest_identity(
             {
-                "schema": "daecore.host-assurance.v1",
+                "schema": "daecore.host-assurance.v2",
                 "managed_hosts": sorted(managed),
                 "targets": facts,
                 "planning_failures": failures,
@@ -180,8 +238,8 @@ def inspect_model_evidence(home: Path | None = None) -> ModelEvidenceInspection:
 
 class HostIntegrationsProvider:
     provider_id = "host.integrations.provider"
-    # 5: the recent writes counted are a measure, not an observation fact.
-    provider_version = "5"
+    # 6: a configuration that points inside the home is reported.
+    provider_version = "6"
 
     def __init__(
         self,
@@ -204,6 +262,7 @@ class HostIntegrationsProvider:
             "managed_hosts": inspection.managed_hosts,
             "planning_failures": inspection.planning_failures,
             "targets": inspection.targets,
+            "targets_inside_home": inspection.targets_inside_home,
             "writes_without_model_evidence": evidence.without_evidence,
         }
         # The window of recent writes moves with every call, so how many it
@@ -213,6 +272,9 @@ class HostIntegrationsProvider:
             verdict, reason = ObservationVerdict.FAIL, "host_plan_failed"
         elif not inspection.managed_hosts and not inspection.targets:
             verdict, reason = ObservationVerdict.NOT_APPLICABLE, "host_integration_not_installed"
+        elif inspection.targets_inside_home:
+            # Named before drift: setup fixes its own entry, but only the person can fix their edit.
+            verdict, reason = ObservationVerdict.WARN, "host_entry_inside_home"
         elif inspection.drifted_targets or inspection.customized_targets:
             verdict, reason = ObservationVerdict.WARN, "host_integration_drift"
         elif evidence.latest_without_evidence:

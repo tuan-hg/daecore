@@ -33,7 +33,7 @@ def _started(pid, script):
 
 
 def test_status_measures_the_service_its_workers_and_the_relays_agent_apps_start(tmp_path):
-    script = relay_script_path(tmp_path)
+    script = relay_script_path()
     script.parent.mkdir(parents=True)
     script.write_text('import time\ntime.sleep(60)\n', encoding='utf-8')
     # Hosts start the relay with a base interpreter; a venv launcher would add a second process.
@@ -103,7 +103,7 @@ def test_a_console_host_is_no_worker_and_gpu_use_counts_only_daecores_processes(
 
     worker, console = Fake(2, 'python.exe'), Fake(3, 'conhost.exe')
     service = Fake(1, 'pythonw.exe', children=[worker, console])
-    relay = Fake(4, 'pythonw.exe', cmdline=['pythonw.exe', str(relay_script_path(tmp_path))])
+    relay = Fake(4, 'pythonw.exe', cmdline=['pythonw.exe', str(relay_script_path())])
     elsewhere = Fake(5, 'python.exe', cmdline=['python.exe', str(tmp_path / 'other' / 'mcp_relay.py')])
     monkeypatch.setattr(psutil, 'Process', {fake.pid: fake for fake in (service, worker, console)}.__getitem__)
     monkeypatch.setattr(psutil, 'process_iter', lambda attrs=None: [relay, elsewhere, Fake(6, 'chrome.exe')])

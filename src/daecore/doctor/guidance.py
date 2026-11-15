@@ -67,6 +67,10 @@ _REASON_ACTIONS = {
         "resolve its reported prerequisite before trusting the audit."
     ),
     "event_schema_patch_required": "Update Daecore, then run `daecore doctor`.",
+    "host_entry_inside_home": (
+        "Run `daecore setup`. If you edited the entry yourself, point it at the relay script setup "
+        "names, outside Daecore's folder."
+    ),
     "host_integration_drift": "Run `daecore setup`.",
     "host_model_evidence_missing": "Check that the host is current and that its Daecore connection is the relay.",
     "host_plan_failed": "Run `daecore setup --check`.",

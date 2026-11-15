@@ -87,10 +87,6 @@
  ],
  "daemon->setup": [
   "daemon/candidate_checks.py",
-  "daemon/relocation/coordinator.py",
-  "daemon/relocation/copy.py",
-  "daemon/relocation/recovery.py",
-  "daemon/relocation/retirement.py",
   "daemon/trust.py",
   "daemon/uninstall_transaction.py"
  ],

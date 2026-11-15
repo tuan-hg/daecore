@@ -56,7 +56,6 @@ class RelocatePlan:
     reason: str
     action_hint: str
     residual: RelocationResidual | None = None
-    host_changes: tuple = ()
     capacity: CapacityAssessment | None = field(default=None, compare=False)
 
     def can_attempt(self, *, dry_run: bool = False) -> bool:
@@ -71,7 +70,6 @@ class RelocatePlan:
             "allowed": self.allowed,
             "reason": self.reason,
             "action_hint": self.action_hint,
-            "host_configuration_updates": [str(change.path) for change in self.host_changes],
             "capacity": self.capacity.to_dict() if self.capacity is not None else None,
         }
 
@@ -180,7 +178,6 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
     A move that some program would not follow is a stranded installation, so a variable that
     outranks the recorded location, or a command too old to read it, refuses here.
     """
-    from daecore.setup.merge.types import SetupError
 
     source = normalize_relocation_path(source)
     target = normalize_relocation_path(target)
@@ -280,13 +277,6 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
                 f"--to {target}` with the corrected path."
             ),
         )
-    try:
-        from daecore.setup.relocation import plan_host_path_changes
-
-        host_changes = plan_host_path_changes(source, target)
-    except (OSError, RuntimeError, ValueError, SetupError) as exc:
-        return RelocatePlan(source, target, False, f'host relocation could not be planned: {exc}',
-                            'Resolve the named host configuration before relocating.')
     if capacity.sufficient is not True:
         shortfall, error = capacity.shortfall, capacity.error
         reason = (f'relocation needs {shortfall.required_bytes} additional bytes on {shortfall.path}; '
@@ -295,8 +285,7 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
                   'relocation storage requirements are incomplete')
         hint = ('Eligible cleanup is attempted only after approval; protected recovery files are kept.'
                 if shortfall is not None else 'Resolve the missing capacity information before relocating.')
-        return RelocatePlan(source, target, False, reason, hint,
-                            residual=residual, host_changes=host_changes, capacity=capacity)
+        return RelocatePlan(source, target, False, reason, hint, residual=residual, capacity=capacity)
     if residual is not None:
         return RelocatePlan(
             source=source,
@@ -308,7 +297,6 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
             ),
             action_hint="The owned residual will be discarded and recopied.",
             residual=residual,
-            host_changes=host_changes,
             capacity=capacity,
         )
     return RelocatePlan(
@@ -317,7 +305,6 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
         allowed=True,
         reason="target is local-only and available",
         action_hint="Every Daecore program finds the new folder as soon as the move is recorded.",
-        host_changes=host_changes,
         capacity=capacity,
     )
 
@@ -407,7 +394,7 @@ def move_home_payload(
     move_journal_id = journal_id or uuid.uuid4().hex
     runtimes = relocation_runtimes(source)
     with control_directory(source.parent, trusted=True), control_directory(target.parent, create=True, trusted=True):
-        reserve_source_backup(source, target, journal_id=move_journal_id, host_changes=plan.host_changes)
+        reserve_source_backup(source, target, journal_id=move_journal_id)
         if before_move is not None:
             before_move()
         seal_source_backup(source, journal_id=move_journal_id)
@@ -515,7 +502,6 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
     from daecore.daemon.fence import enter_offline_maintenance
     from daecore.daemon.maintenance.records import MaintenancePhase
     from daecore.operations.runtime import domain_operation_scope
-    from daecore.setup.merge.types import SetupError
 
     source, target = plan.source, plan.target
     current_home = normalize_relocation_path(daecore_home())
@@ -564,7 +550,6 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
                     (Authority.CANONICAL_STORE, Effect.REPLACE),
                     (Authority.INDEX_GENERATION, Effect.REPLACE),
                     (Authority.RUNTIME, Effect.MUTATE),
-                    (Authority.HOST_INTEGRATION, Effect.MUTATE),
                     (Authority.RECOVERY_ARTIFACT, Effect.MUTATE),
                 ):
                     fence.operation_context.require(authority, effect)
@@ -605,11 +590,9 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
             from daecore.daemon.candidate_checks import validate_runtime_candidate
             from daecore.daemon.relocation.copy import (
                 read_relocation_record,
-                relocation_work_home,
                 restore_location,
             )
             from daecore.relay_support.runtime_selection import select_runtime
-            from daecore.setup.relocation import publish_host_path_changes
 
             # Until the location is recorded, only this process resolves the target, through
             # its own environment. Otherwise a log write during verification would land in the
@@ -636,15 +619,13 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
                 from daecore.operations.recovery_contracts import operation_evidence_sha256
 
                 # Verify the destination before recording it as the location.
-                # Host configuration may change after this proof; data may not.
                 fence.begin_verification(
                     select_captured=True,
                     operation_verification_sha256=operation_evidence_sha256(evidence),
                 )
                 try:
-                    publish_host_path_changes(result.plan.host_changes, owner_home=relocation_work_home())
                     home_pointer.record_home(target, journal=journal_id)
-                except (SetupError, OSError, RuntimeError, ValueError) as exc:
+                except (OSError, RuntimeError, ValueError) as exc:
                     # Returning while still VERIFYING makes the fence arm its
                     # journal-bound rollback. No daemon serves a destination
                     # that is not the recorded location, and the result keeps
@@ -669,12 +650,11 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
                 fence.reopen()
             except BaseException as exc:
                 try:
-                    publish_host_path_changes(result.plan.host_changes, owner_home=relocation_work_home(), restore=True)
                     record = read_relocation_record(journal_id)
                     if record is None:
                         raise RelocationStateError('the relocation record is gone')
                     restore_location(record)
-                except (SetupError, OSError, RuntimeError, ValueError) as rollback_exc:
+                except (OSError, RuntimeError, ValueError) as rollback_exc:
                     raise RelocationStateError(
                         'relocation could not reopen, and its recorded location '
                         f'could not be restored ({rollback_exc})'

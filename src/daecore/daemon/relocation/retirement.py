@@ -54,7 +54,6 @@ def _dependencies(root: Path, record: dict) -> None:
     for entry in load_registry().workspaces:
         if Path(entry.root_path).resolve().is_relative_to(root.resolve()):
             raise WorkError(f'a registered workspace still depends on this home: {entry.workspace_id}')
-    _require_host_independence(root)
 
 
 def _job_area(path: Path, root: Path) -> WorkArea:
@@ -386,18 +385,6 @@ def _require_runtime_independence(root):
         references.append(Path(update.source_path))
     if any(path is not None and path.resolve().is_relative_to(root.resolve()) for path in references):
         raise WorkError('runtime selection or a local update source still depends on this home')
-
-
-def _require_host_independence(root):
-    from daecore.setup.merge.types import SetupError
-    from daecore.setup.relocation import host_path_dependencies
-
-    try:
-        blockers = host_path_dependencies(root)
-    except SetupError as exc:
-        raise WorkError(f'host dependencies could not be checked: {exc}') from exc
-    if blockers:
-        raise WorkError('; '.join(blockers[:3]))
 
 
 def _invalid_retirement_envelope(value, fields):
