@@ -344,7 +344,8 @@ def _dependents(store, refusal) -> dict:
             'tool': 'correct_memory',
             'arguments': {'operation': 'replace', 'targets': [
                 {'id': refusal.replacement, 'memory_revision': observed.memory_revision}]},
-            'reason': 'Correct the replacement forward instead, with new text or retire; the work above stays.',
+            'reason': ('Correct the replacement forward instead, adding new_content, correction_reason and '
+                       'model, or retire it; the work above stays.'),
         }]
     return fields
 

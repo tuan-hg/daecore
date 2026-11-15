@@ -53,8 +53,10 @@ non-empty object within 64 KiB, with a memory predicate and no duplicate or unkn
 not approval.
 
 Literal text uses `contains` with `match: "all"`, `"any"` or `"phrase"`, as in
-browse and statistics. An omitted, null or blank `contains` adds no word
-restriction, and `match` alone is not an erasure predicate. Such a filter needs
+browse and statistics, but matches only a memory's own text: browse and
+statistics also read its notes, so they can count more than a dry run here
+lists. An omitted, null or blank `contains` adds no word restriction, and
+`match` alone is not an erasure predicate. Such a filter needs
 another qualifying memory predicate; use the explicit `--all` selector when
 erasing all owned memory is intended.
 

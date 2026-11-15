@@ -139,7 +139,7 @@ _STEPS: dict[str, NextStep] = {
     'document_text_unavailable': NextStep('A records file keeps no document text: inspect one of its passages '
                                           'instead.', _AGENT),
     'inspection_unavailable': NextStep(_RETRY_THEN_HEALTH, _AGENT),
-    'composition_failed': NextStep('Ask a narrower question, or lower the limit, so the reply fits.', _AGENT),
+    'composition_failed': NextStep('Ask a narrower question so the reply fits.', _AGENT),
     'metadata_unavailable': NextStep(_DOCTOR, _OPERATOR),
     'activity_unavailable': NextStep(_DOCTOR, _OPERATOR),
     'workspace_registry_unavailable': NextStep('The operator restores read access to the workspace registry, or '
