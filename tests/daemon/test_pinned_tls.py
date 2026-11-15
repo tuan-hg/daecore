@@ -125,17 +125,21 @@ def test_a_pause_right_after_connecting_still_reads_as_busy(monkeypatch):
     # The listener took the connection, so a stall on this side must not read
     # as nothing listening, which status reports as a stopped daemon.
     certificate, _key = generate_identity()
+    budget = 2.0
+    started = []
 
     class PausedClient(socket.socket):
         def connect(self, address):
             super().connect(address)
-            time.sleep(.35)
+            # Paused past the whole budget, counted from the call, so a worker paused before it
+            # connects still connects in time, as the listener-only case above allows for too.
+            time.sleep(max(0., started[0] + budget + .1 - time.monotonic()))
 
     with silent_listener() as port:
         monkeypatch.setattr(socket, 'socket', PausedClient)
-        assert identity.acquire_ticket_detail('127.0.0.1', port, 'secret', timeout=.3, certificate=certificate) == (
-            None, protocol.TICKET_TIMED_OUT,
-        )
+        started.append(time.monotonic())
+        assert identity.acquire_ticket_detail('127.0.0.1', port, 'secret', timeout=budget,
+                                              certificate=certificate) == (None, protocol.TICKET_TIMED_OUT)
 
 
 @pytest.mark.parametrize('error', [TimeoutError('handshake'), OSError(10038, 'not a socket')])

@@ -726,15 +726,24 @@ def test_a_stalled_timeout_record_never_delays_containment(stalled, monkeypatch,
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 1.0)
     monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '0.03')
     exits, errors, release = [], [], threading.Event()
-    monkeypatch.setattr(os, '_exit', exits.append)
+    stall_over = []
+
+    def stall(result=None):
+        # Held until the test ends, so an exit that waited for it could never arrive in time.
+        release.wait(60)
+        stall_over.append(True)
+        return result
+
+    # The exit notes whether the stall had ended by then: containment must never wait for it.
+    monkeypatch.setattr(os, '_exit', lambda code: exits.append((code, bool(stall_over))))
     if stalled == 'the record':
-        monkeypatch.setattr(tool_audit, 'emit_timeout', lambda *_args, **_kwargs: release.wait(10))
+        monkeypatch.setattr(tool_audit, 'emit_timeout', lambda *_args, **_kwargs: stall())
     else:
-        monkeypatch.setattr(sys, '_current_frames', lambda: release.wait(10) and {})
+        monkeypatch.setattr(sys, '_current_frames', lambda: stall({}))
 
     @tool_runtime.mcp_tool_guard('recall')
     def stuck(ctx=None):
-        release.wait(10)
+        release.wait(60)
         return 'too late'
 
     def call():
@@ -746,10 +755,11 @@ def test_a_stalled_timeout_record_never_delays_containment(stalled, monkeypatch,
     caller = threading.Thread(target=call, daemon=True)
     caller.start()
     try:
-        deadline = time.monotonic() + 3
+        # Waits for the exit itself, so a paused worker only delays it; the stall above never ends first.
+        deadline = time.monotonic() + 30
         while not exits and time.monotonic() < deadline:
             time.sleep(0.01)
-        assert exits == [MCP_TOOL_TIMEOUT_HARD_EXIT_CODE]
+        assert exits == [(MCP_TOOL_TIMEOUT_HARD_EXIT_CODE, False)]
     finally:
         release.set()
         caller.join(5)

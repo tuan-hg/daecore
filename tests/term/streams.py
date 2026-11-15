@@ -4,7 +4,9 @@ One fake per degradation tier, so every suite (term unit tests, dispatch
 boundary, verb shape tests) exercises the same three capability points:
 
   - ``ColorTTY``  — interactive + UTF-8: glyphs, ANSI (with FORCE_COLOR), live regions
-  - ``PlainTTY``  — interactive, no UTF-8: ASCII glyphs, in-place refresh, no color
+  - ``PlainTTY``  — interactive, no UTF-8: ASCII glyphs, in-place refresh; color follows
+    ``NO_COLOR`` and ``FORCE_COLOR`` as on a real terminal, so a test of its plain
+    text sets ``NO_COLOR`` itself
   - ``Plain``     — captured/piped: ASCII, append-only, zero escape codes
   - ``Utf8Pipe``  — captured/piped UTF-8, what agents receive: glyphs, no escapes
 """

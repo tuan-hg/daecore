@@ -163,6 +163,7 @@ def test_without_animation_each_step_that_passes_its_first_second_gets_one_line(
 
 
 def test_without_animation_a_titled_flow_gives_each_slow_step_one_line(monkeypatch):
+    monkeypatch.setenv('NO_COLOR', '1')
     stream = PlainTTY()
     monkeypatch.setattr(loader, 'DELAY', _NEVER)
     with term.lifecycle('Updating Daecore', stream=stream) as flow:
@@ -242,6 +243,7 @@ def test_a_finished_flow_never_shows_its_steps_again(monkeypatch, stream_type):
 def test_without_animation_a_held_line_shows_its_steps_newest_detail(monkeypatch):
     # The real second, so the new detail always arrives before the line is due.
     monkeypatch.setattr(loader, 'DELAY', 1.0)
+    monkeypatch.setenv('NO_COLOR', '1')
     stream = PlainTTY()
     with term.waiting('Downloading', stream=stream) as wait:
         wait.stage('apply', 'Downloading', detail='the embedding model')

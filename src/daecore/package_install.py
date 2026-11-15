@@ -119,8 +119,13 @@ def private_uv_project() -> Iterator[Path]:
     """An empty folder to run uv from, so it reads no ``uv.toml`` or ``[tool.uv]``
     from the operator's current folder or the folders above it. User, system and
     environment settings still apply. Resolution stays explicit on each command,
-    because a ``UV_RESOLUTION`` of ``lowest`` would otherwise pick an older package."""
-    with TemporaryDirectory(prefix='daecore-installer-') as directory:
+    because a ``UV_RESOLUTION`` of ``lowest`` would otherwise pick an older package.
+
+    Removing the folder is best effort: a helper the stopped installer started can
+    still hold it, and Windows then refuses to delete it. That leaves an empty
+    scratch folder in the temporary directory instead of replacing the
+    installer's own result or error with the removal's."""
+    with TemporaryDirectory(prefix='daecore-installer-', ignore_cleanup_errors=True) as directory:
         project = Path(directory)
         (project / 'uv.toml').write_text('', encoding='utf-8')
         (project / 'pyproject.toml').write_text(

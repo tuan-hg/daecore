@@ -204,6 +204,7 @@ def test_the_launchers_step_keeps_its_clock_and_its_line_across_the_handover(mon
 def test_the_handovers_step_keeps_its_clock_and_its_line_in_the_install_stage(monkeypatch, frozen):
     """First run shows Installing from the handover on; the install stage continues that row."""
     monkeypatch.setattr(install, 'DELAY', 0.0)
+    monkeypatch.setenv('NO_COLOR', '1')
     stream = PlainTTY()
     handover = install.Screen(stream, started=frozen['now'] - 10)
     handover.title('Setting up home')

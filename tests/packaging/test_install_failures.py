@@ -1,6 +1,7 @@
 """Installer policy and diagnostics stay correct beyond one accelerator wheel."""
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -62,15 +63,22 @@ def test_installer_timeout_preserves_its_output_without_retry(tmp_path, monkeypa
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setattr(package_install, 'uv_executable', lambda _: '/available/uv')
     original = subprocess.run
-    calls = []
+    calls, held = [], []
 
     def run(command, **kwargs):
         calls.append(command)
+        # A helper the stopped installer started can still hold its folder, as a stopped launcher's
+        # exiting interpreter does on a hosted runner; Windows then refuses to delete the folder.
+        held.append(open(Path(kwargs['cwd']) / 'held-by-a-helper', 'w'))  # noqa: SIM115 - closed below
         return original([sys.executable, '-u', '-c', "import time; print('download stalled'); time.sleep(3)"], **kwargs)
 
     monkeypatch.setattr(package_install.subprocess, 'run', run)
-    with pytest.raises(RuntimeError, match='timed out') as error:
-        package_install.install_packages(sys.executable, ('test-package',), timeout=.5)
+    try:
+        with pytest.raises(RuntimeError, match='timed out') as error:
+            package_install.install_packages(sys.executable, ('test-package',), timeout=.5)
+    finally:
+        for handle in held:
+            handle.close()
     assert isinstance(error.value.__cause__, subprocess.TimeoutExpired)
     assert 'download stalled' in str(error.value) and len(calls) == 1
     [log] = (tmp_path / 'update-errors').glob('*.log')
