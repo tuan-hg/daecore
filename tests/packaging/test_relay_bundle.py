@@ -41,7 +41,10 @@ _SOURCES = {
 
 
 def _tree(tmp_path: Path, bundle, **overrides: str) -> Path:
-    """A minimal source tree: the error-mode bootstrap and the source modules, any of them replaced."""
+    """A minimal source tree: the error-mode bootstrap and the source modules, any of them replaced.
+
+    The real definitions the seed launcher embeds are appended, so the seed generates from this tree.
+    """
     package = tmp_path / 'src' / 'daecore'
     (package / 'relay_support').mkdir(parents=True)
     (package / '_error_mode.py').write_bytes(_BOOTSTRAP.encode())
@@ -52,7 +55,8 @@ def _tree(tmp_path: Path, bundle, **overrides: str) -> Path:
     for name, body in {**_SOURCES, **overrides}.items():
         text = f'"""{name.title()}."""\nfrom __future__ import annotations\n\n{body}'
         (package / 'relay_support' / f'{name}.py').write_bytes(text.encode())
-    for source, names, _prefix in bundle.RUNTIME_CONTROL_SOURCES:
+    for source, names in (*((source, names) for source, names, _prefix in bundle.RUNTIME_CONTROL_SOURCES),
+                          *bundle.HOME_RENAME_SOURCES):
         path = tmp_path / source
         with path.open('a', encoding='utf-8', newline='\n') as stream:
             stream.write('\n\n' + bundle._entry_definitions(bundle.ROOT, source, names) + '\n')

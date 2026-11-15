@@ -134,6 +134,7 @@ def _copy_relay_build_inputs(root: Path, bundle) -> set[str]:
         'scripts/relay_build_hook.py', 'scripts/relay_bundle.py', 'src/_daecore_entry.py',
         'src/daecore/relay_support/__init__.py', bundle.ARTIFACT, bundle.BOOTSTRAP, bundle.FILE_PROBE,
         bundle.RUNTIME_USE, *(source for source, _names, _prefix in bundle.RUNTIME_CONTROL_SOURCES),
+        *(source for source, _names in bundle.HOME_RENAME_SOURCES),
         *bundle.SOURCES,
     ))
     for name in names:

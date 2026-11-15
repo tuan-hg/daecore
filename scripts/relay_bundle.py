@@ -47,6 +47,11 @@ RUNTIME_CONTROL_SOURCES = (
      ('_identity_sid_text', '_identity_windows_user', '_identity_windows_security'), '_runtime_custody'),
     ('src/daecore/private_files.py', ('_create_windows_private_directory_for_sid',), '_runtime_private'),
 )
+# The launcher's home-rename section: the lock recovery takes, then the rename (all of its definitions).
+HOME_RENAME_SOURCES = (
+    ('src/daecore/relay_support/protocol.py', ('LIFECYCLE_LOCK_NAME', 'LIFECYCLE_LOCK_BYTE')),
+    ('src/daecore/relay_support/home_rename.py', None),
+)
 SOURCE_PACKAGE = 'daecore.relay_support'
 SOURCE_NAMES = ('environment', 'diagnostics', 'protocol', 'home_location', 'custody', 'runtime_selection', 'pinned_http', 'processes', 'identity', 'startup_files', 'spawn_process', 'spawn_records', 'spawn_tracking', 'spawn_broker', 'startup', 'conversation', 'http_transport',
                 'readiness', 'jsonrpc', 'relay_state', 'handshake', 'forwarding', 'transport')
@@ -423,10 +428,8 @@ def generate_entry(root: Path = ROOT) -> bytes:
     text = _entry_section(text, 'RUNTIME USE',
                           _entry_definitions(root, 'src/daecore/runtime_use.py'))
     text = _entry_section(text, 'HOME LOCATION', _entry_definitions(root, HOME_LOCATION))
-    rename_constants = _entry_definitions(root, 'src/daecore/relay_support/protocol.py',
-                                          ('LIFECYCLE_LOCK_NAME', 'LIFECYCLE_LOCK_BYTE'))
-    text = _entry_section(text, 'HOME RENAME', rename_constants + '\n\n'
-                          + _entry_definitions(root, 'src/daecore/relay_support/home_rename.py'))
+    text = _entry_section(text, 'HOME RENAME', '\n\n'.join(
+        _entry_definitions(root, source, names) for source, names in HOME_RENAME_SOURCES))
     return text.encode('utf-8')
 
 
