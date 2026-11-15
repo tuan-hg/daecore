@@ -13,7 +13,7 @@ from daecore.reconcile import plan_reconciliations
 _EMPTY_INDEX_FINGERPRINTS = dict.fromkeys((
     'schema_version', 'embedder_fingerprint', 'embed_compat_contract',
     'corpus_embed_provider', 'corpus_embed_realization',
-    'query_embed_realization',
+    'query_embed_realization', 'chunking_contract_version', 'geometry_version',
 ))
 
 @pytest.fixture(autouse=True)
@@ -102,6 +102,39 @@ def test_old_index_plans_its_schema_rebuild(tmp_path, monkeypatch):
     assert [(rule.name, rule.command) for rule in plan] == [('schema', ['refresh', '--all'])]
 
 
+def test_the_update_rebuilds_an_index_whose_passages_were_cut_under_other_rules(tmp_path, monkeypatch):
+    from daecore.chunking.contract import passage_contract_meta
+    from daecore.storage.index import chunk_projection, connections, metadata
+
+    _prepare_home(tmp_path, monkeypatch)
+    config = load_config()
+    # Every marker the serving check reads names a rebuild here, so an update never starts a runtime
+    # that refuses the index it inherits.
+    assert {rule.meta_key: rule.command for rule in rc.RECONCILE_RULES if rule.meta_key in passage_contract_meta()} \
+        == dict.fromkeys(passage_contract_meta(), ['refresh', '--all'])
+
+    current = rc.package_fingerprints(rc.RECONCILE_RULES, config)
+    conn = connections.open_db(config.index_path)
+    try:
+        chunk_projection.init_schema(conn)
+        for key, value in current.items():
+            metadata.set_meta(conn, key, value)
+        conn.commit()
+    finally:
+        conn.close()
+    assert rc.plan_current(config) == ()
+
+    conn = connections.open_db(config.index_path)
+    try:
+        metadata.set_meta(conn, 'chunking_contract_version', '1')
+        metadata.set_meta(conn, 'geometry_version', 'hybrid-token-true-parent-child.v1')
+        conn.commit()
+    finally:
+        conn.close()
+    plan = rc.plan_current(config)
+    assert [(rule.name, rule.command) for rule in plan] == [('chunking-contract', ['refresh', '--all'])]
+
+
 def test_stored_fingerprints_read_the_index_anchors(tmp_path, monkeypatch):
     from daecore.storage.index import chunk_projection, connections, metadata, schema
     _prepare_home(tmp_path, monkeypatch)
@@ -145,7 +178,9 @@ def test_eligible_rules_with_an_index_are_every_rule(tmp_path, monkeypatch):
     finally:
         conn.close()
     names = [r.name for r in rc.eligible_rules(config)]
-    assert names == ['schema', 'embedder', 'embedding-compatibility', 'corpus-embedding-provider', 'corpus-embedding-realization', 'query-embedding-realization']
+    assert names == ['schema', 'embedder', 'embedding-compatibility', 'corpus-embedding-provider',
+                     'corpus-embedding-realization', 'query-embedding-realization', 'chunking-contract',
+                     'passage-geometry']
 
 
 def test_a_store_without_an_index_owes_no_migration(tmp_path, monkeypatch):

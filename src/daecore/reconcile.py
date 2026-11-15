@@ -91,6 +91,18 @@ def _query_realization_package_fp(config=None) -> str:
     )
 
 
+def _passage_contract_package_fp(key: str) -> Callable[..., str]:
+    # The serving check refuses an index whose passages were cut under other
+    # rules, so the update must rebuild it rather than start a runtime that
+    # cannot serve it.
+    def package_fp(config=None) -> str:
+        from daecore.chunking.contract import passage_contract_meta
+
+        return passage_contract_meta()[key]
+
+    return package_fp
+
+
 # The registry. Extensible: a future fingerprint is picked up by adding a
 # row here, never by editing `update`'s control flow. Declaration order is the
 # dependency rank: an earlier rule's command runs first.
@@ -129,6 +141,18 @@ RECONCILE_RULES: tuple[ReconcileRule, ...] = (
         name='query-embedding-realization',
         meta_key='query_embed_realization',
         package_fp=_query_realization_package_fp,
+        command=['refresh', '--all'],
+    ),
+    ReconcileRule(
+        name='chunking-contract',
+        meta_key='chunking_contract_version',
+        package_fp=_passage_contract_package_fp('chunking_contract_version'),
+        command=['refresh', '--all'],
+    ),
+    ReconcileRule(
+        name='passage-geometry',
+        meta_key='geometry_version',
+        package_fp=_passage_contract_package_fp('geometry_version'),
         command=['refresh', '--all'],
     ),
 )
