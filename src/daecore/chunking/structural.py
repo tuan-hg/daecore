@@ -84,6 +84,58 @@ def overlap_for_budget(max_chars: int) -> int:
     return min(SECTION_SPLIT_OVERLAP_CHARS, max_chars // 4)
 
 
+# Any Unicode space separates words, as the search index's tokenizer reads them; a no-break space too.
+_LAST_SPACE = re.compile(r'.*\s', re.DOTALL)
+_SPACE = re.compile(r'\s')
+_NOT_SPACE = re.compile(r'\S')
+
+
+def word_end(text: str, start: int, end: int, *, floor: int = 0) -> int:
+    """Where a piece of ``text[start:end]`` may end without cutting a word.
+
+    ``end`` when it already falls between words, else just after the last
+    space before it. A word longer than a whole piece is cut wherever the
+    piece ends, so ending before it would only add a piece without it: then,
+    and when the piece holds no space, ``end``. The piece keeps a word of its
+    own past ``floor``, where a header it repeats ends: a cut never leaves it
+    only a header or only spaces.
+    """
+    if end >= len(text) or text[end - 1].isspace() or text[end].isspace():
+        return end
+    floor = max(start, floor)
+    last = _LAST_SPACE.match(text, floor, end)
+    if last is None or _NOT_SPACE.search(text, floor, last.end() - 1) is None:
+        return end
+    cut = last.end()
+    # Only as far as needed to tell whether the cut word fits in a piece of its own.
+    limit = min(len(text), cut + (end - start) + 1)
+    after = _SPACE.search(text, end, limit)
+    return cut if (after.start() if after else limit) - cut <= end - start else end
+
+
+def word_start(text: str, start: int, end: int) -> int:
+    """Where a piece beginning at or after ``start`` may begin without cutting a word: ``start`` when a word
+    begins there, else just after the next space before ``end``, else ``end``."""
+    if start == 0 or text[start - 1].isspace() or text[start].isspace():
+        return start
+    space = _SPACE.search(text, start, end)
+    return space.end() if space else end
+
+
+def _split_words(value: str, max_chars: int) -> list[str]:
+    """Contiguous pieces of at most ``max_chars``, each ending after a space where it holds one.
+
+    Charged as the plain split is, with each cut's look back and look ahead.
+    """
+    charge(allocation=len(value) * 4 + 96 * ((len(value) + max_chars - 1) // max_chars + 1), work=len(value) * 3)
+    pieces, start = [], 0
+    while len(value) - start > max_chars:
+        end = word_end(value, start, start + max_chars)
+        pieces.append(value[start:end])
+        start = end
+    return [*pieces, value[start:]]
+
+
 def split_plain_value(value: str, max_chars: int) -> list[str]:
     """Split an opaque scalar without inventing Markdown atomic semantics."""
     if max_chars < 1:
@@ -336,7 +388,8 @@ def split_labeled_value(value: str, max_chars: int, label: str) -> list[str]:
     return [part.text for part in _split_labeled_parts(TextPart(value), max_chars, label)]
 
 
-def _split_labeled_parts(value: TextPart, max_chars: int, label: str) -> list[TextPart]:
+def _split_labeled_parts(value: TextPart, max_chars: int, label: str, *, words: bool = False) -> list[TextPart]:
+    """Contiguous labeled segments of ``value``; with ``words``, each ends after a space where it holds one."""
     if max_chars < len(label) + 16:
         raise ValueError("segment label leaves no content budget")
     total = max(2, (len(value.text) + max_chars - 1) // max_chars)
@@ -345,15 +398,19 @@ def _split_labeled_parts(value: TextPart, max_chars: int, label: str) -> list[Te
         content_budget = max_chars - len(marker) - 1
         if content_budget < 1:
             raise ValueError("segment marker leaves no content budget")
-        raw_parts = split_plain_value(value.text, content_budget)
-        if len(raw_parts) == total:
+        raw_parts = _split_words(value.text, content_budget) if words else split_plain_value(value.text, content_budget)
+        # Cuts between words do not shrink as the budget does, so their count can move either way; any count
+        # up to the one budgeted for writes a marker no longer than its budget, and the count it settles on only
+        # grows, so it converges.
+        if len(raw_parts) == total or words and len(raw_parts) < total:
+            total = len(raw_parts)
             parts = []
             start = 0
             for index, part in enumerate(raw_parts, start=1):
                 parts.append(value.slice(start, start + len(part)).framed(f"{label} segment {index}/{total}\n"))
                 start += len(part)
             return parts
-        total = len(raw_parts)
+        total = max(total, len(raw_parts)) if words else len(raw_parts)
     raise AssertionError("segment count did not converge")
 
 
@@ -761,6 +818,7 @@ def split_body_parts(
                     part.slice(start, start + len(line)),
                     max_chars,
                     f"line {absolute_line_number}",
+                    words=True,
                 )
             )
             line_number_offset += body[cursor:end].count("\n")
@@ -792,12 +850,17 @@ def split_body_parts(
                 end = in_atomic.start if in_atomic.start > pos else in_atomic.end
             else:
                 # Look back for a sentence → paragraph → line boundary, but never
-                # one that lands inside an atomic block.
+                # one that lands inside an atomic block; failing those, end
+                # after the last space, so no piece ends inside a word.
                 for needle in (". ", "\n\n", "\n"):
                     cut = body.rfind(needle, max(pos, end - 500), end)
                     if cut > pos and atomic_at(cut + len(needle), spans) is None:
                         end = cut + len(needle)
                         break
+                else:
+                    cut = word_end(body, pos, end, floor=part.header_length)
+                    if atomic_at(cut, spans) is None:
+                        end = cut
         parts.append(part.slice(pos, end).stripped())
         if end >= n:
             break
@@ -809,7 +872,8 @@ def split_body_parts(
         if following < len(spans) and spans[following].start == end:
             pos = end
         else:
-            nxt = max(end - overlap_for_budget(max_chars), pos + 1)
+            # Keep about the overlap's width of context, starting on a word.
+            nxt = word_start(body, max(end - overlap_for_budget(max_chars), pos + 1), end)
             landed = atomic_at(nxt, spans)
             pos = landed.end if landed is not None and landed.end <= end else nxt
     return [p for p in parts if p.text]
@@ -828,4 +892,6 @@ __all__ = [
     "split_labeled_value",
     "split_long_body",
     "split_plain_value",
+    "word_end",
+    "word_start",
 ]

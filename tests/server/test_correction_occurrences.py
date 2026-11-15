@@ -315,9 +315,11 @@ def test_source_link_crossing_canonical_sizing_still_blocks_undo(served, tmp_pat
                    for link in written_links(row['content'], markdown_text=False, id_mentions=True))
 
     # Exercise the parser's actual framing, then place the reference across a
-    # canonical boundary. Neither resulting unit can resolve the written ID.
+    # canonical boundary. Pieces end between words, so the reference sits in
+    # one word longer than a piece, the only word cut where the piece ends.
+    # Neither resulting unit can resolve the written ID.
     for padding in range(800, 1040):
-        payload = 'x' * padding + ' ' + shown(original.id) + ' ' + 'z' * 80
+        payload = 'x' * padding + '(' + shown(original.id) + ')' + 'z' * 80
         if suffix == '.csv':
             with path.open('w', newline='', encoding='utf-8') as handle:
                 csv.writer(handle).writerows([['field'], [payload]])

@@ -67,7 +67,8 @@ def test_geometry_rejects_invalid_header_boundaries_before_splitting(stage, offs
 @pytest.mark.parametrize(('content', 'header_length', 'limit', 'expected_bodies'), [
     ('HEADsameHEADbody', 4, 8, ['same', 'HEADbody']),
     ('LONGHEADERbody', 10, 8, ['', 'body']),
-    ('🧭Title\n\n🧭Title is body', 8, 8, ['', '🧭Title i', 's body']),
+    # A cut ends between words when the cut word fits in a piece of its own.
+    ('🧭Title\n\n🧭Title is body', 8, 8, ['', '🧭Title ', 'is body']),
 ])
 def test_exact_cuts_keep_partial_headers_and_never_hide_repeated_body_words(
     stage, content, header_length, limit, expected_bodies,
@@ -79,6 +80,117 @@ def test_exact_cuts_keep_partial_headers_and_never_hide_repeated_body_words(
     rows = result if stage == 'canonicalize' else result.passages
     assert [row['content'][row['header_length']:] for row in rows] == expected_bodies
     assert ''.join(row['content'] for row in rows) == content
+
+
+_WORDS = [f'w{index:05d}' for index in range(3000)]
+
+
+def _fragments(pieces, words=frozenset(_WORDS)):
+    """The parts of ``pieces`` that are not whole source words: a piece began or ended inside one."""
+    return sorted({token for piece in pieces for token in piece.split() if token not in words})
+
+
+@pytest.mark.parametrize('shape', ['no sentence end', 'one long line'])
+def test_no_piece_starts_or_ends_inside_a_word(shape):
+    from daecore.chunking.structural import TextPart, split_body_parts
+
+    if shape == 'one long line':
+        # Longer than a section: cut into labeled segments, each ending after a space.
+        body = ' '.join(_WORDS)
+    else:
+        # Lines shorter than a section, but no sentence end or line break near any cut.
+        body = '\n'.join(' '.join(_WORDS[start:start + 700]) for start in range(0, len(_WORDS), 700))
+    pieces = [part.text.split('\n', 1)[1] if part.text.startswith('line ') else part.text
+              for part in split_body_parts(TextPart(body))]
+
+    assert len(pieces) > 1
+    assert _fragments(pieces) == []
+    assert set(' '.join(pieces).split()) == set(_WORDS), 'every word kept'
+
+
+def test_the_last_resort_cut_ends_between_words():
+    geometry = HybridChunkGeometry(counter=_CharacterCounter(), max_total_tokens=40)
+    chunk = _projected_chunk(content=' '.join(_WORDS[:40]), source_path='notes.txt')
+
+    pieces = [str(row['content']) for row in geometry.project([chunk]).passages]
+
+    assert len(pieces) > 1
+    assert _fragments(pieces) == []
+    assert ''.join(pieces) == chunk['content'], 'the pieces still make up the text'
+
+
+def test_a_word_longer_than_a_piece_is_cut_where_the_piece_ends():
+    geometry = HybridChunkGeometry(counter=_CharacterCounter(), max_total_tokens=40)
+    content = 'short ' + 'x' * 100
+    chunk = _projected_chunk(content=content, source_path='notes.txt')
+
+    pieces = [str(row['content']) for row in geometry.project([chunk]).passages]
+
+    # Ending before the long word would only add a piece without it.
+    assert pieces[0].startswith('short x') and ''.join(pieces) == content
+
+
+def test_words_joined_by_any_unicode_space_are_never_cut():
+    from daecore.chunking.structural import TextPart, split_body_parts
+
+    body = '\u00a0'.join(_WORDS[:1000]) + '\u2003' + '\u202f'.join(_WORDS[1000:2000])
+    pieces = [part.text.split('\n', 1)[1] for part in split_body_parts(TextPart(body))]
+
+    assert len(pieces) > 1 and _fragments(pieces) == []
+
+
+def test_a_long_line_cut_between_words_settles_on_a_segment_count():
+    from daecore.chunking.structural import TextPart, split_body_parts
+
+    # Cut between words, these lengths make the count of segments alternate as the label's width changes.
+    body = ' '.join('x' * size for size in (11965, 5981, 6011, 5972, 5993, 5987))
+    parts = split_body_parts(TextPart(body))
+
+    assert ''.join(part.text.split('\n', 1)[1] for part in parts) == body
+    assert all(len(part.text) <= 6000 for part in parts)
+
+
+@pytest.mark.parametrize('shape', ['header', 'spaces'])
+def test_a_cut_never_leaves_a_piece_only_its_header_or_spaces(shape):
+    from daecore.chunking.structural import TextPart, split_body_parts
+
+    if shape == 'header':
+        geometry = HybridChunkGeometry(counter=_CharacterCounter(), max_total_tokens=40)
+        chunk = _projected_chunk(content='Title\n\n' + 'x' * 35, source_path='notes.txt')
+        chunk['header_length'] = 7
+        bodies = [str(row['content'])[int(row['header_length']):] for row in geometry.project([chunk]).passages]
+    else:
+        bodies = [part.text.split('\n', 1)[1] for part in split_body_parts(TextPart(' ' * 200 + 'x' * 5900))]
+
+    assert len(bodies) > 1 and all(body.strip() for body in bodies), bodies
+
+
+def test_cutting_a_long_line_between_words_is_charged_to_the_parse_budget():
+    from daecore import input_budget
+    from daecore.chunking.structural import TextPart, split_body_parts
+
+    with input_budget.parsing_budget('notes.md') as budget, pytest.raises(input_budget.DocumentLimitExceeded):
+        # Enough work for the scan that finds the line, not for cutting it too.
+        budget.work = 5000
+        split_body_parts(TextPart('word ' * 1000), max_chars=600)
+
+
+class _MergingCounter:
+    """A tokenizer that reads `one tw` as one token, so a shorter prefix can count more."""
+
+    identity = 'merging'
+
+    def count_total(self, text: str) -> int:
+        return 1 + len(text) - 6 if text.startswith('one tw') else len(text)
+
+
+def test_a_cut_moved_back_to_a_space_still_fits_the_token_limit():
+    counter = _MergingCounter()
+
+    pieces = split_structured_text_to_token_limit('one twox abc', counter=counter, max_total_tokens=1)
+
+    assert ''.join(pieces) == 'one twox abc'
+    assert all(counter.count_total(piece) <= 1 for piece in pieces), pieces
 
 
 def test_overlapping_structural_cuts_track_even_header_only_fragments():

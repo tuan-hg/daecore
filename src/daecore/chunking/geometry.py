@@ -20,6 +20,7 @@ from daecore.chunking.structural import (
     TextPart,
     split_body_parts,
     validate_header_length,
+    word_end,
 )
 
 _FRAMED_RECORD_SUFFIXES = frozenset({".csv", ".json", ".jsonl", ".ndjson"})
@@ -83,6 +84,11 @@ def _split_to_token_limit(
         )
         if end < 1:
             raise ValueError("one character exceeds the passage token envelope")
+        # The last resort still ends after a space when the piece holds one, past the header it repeats. A
+        # tokenizer can count a shorter prefix as more tokens, so the moved cut must still fit.
+        cut = word_end(remaining, 0, end, floor=max(part.header_length - start, 0))
+        if cut < end and counter.count_total(remaining[:cut]) <= max_total_tokens:
+            end = cut
         parts.append(part.slice(start, start + end))
         start += end
         remaining = remaining[end:]
