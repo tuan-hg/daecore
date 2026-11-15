@@ -59,9 +59,9 @@ def _names_folder(text: str, folder: Path) -> bool:
 def _launches_from_home(target: Path, home: Path) -> bool:
     """Whether a host's configuration file starts a program from inside the home.
 
-    Nothing Daecore renders lives there, so such a path is a hand edit or an entry from before
-    the relay moved out, and it stops working when the home moves. Only launch settings count:
-    these files also keep lists of folders a person worked in, which may name the home.
+    Nothing Daecore renders lives there, so such a path is a hand edit, and it stops working
+    when the home moves. Only launch settings count: these files also keep lists of folders a
+    person worked in, which may name the home.
     """
     import tomllib
 

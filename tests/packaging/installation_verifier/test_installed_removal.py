@@ -207,8 +207,8 @@ def test_removal_requires_retention_and_real_readback(tmp_path, monkeypatch, def
     python.touch()
     seed = tmp_path / 'daecore'
     seed.touch()
-    relay = home / 'relay/mcp_relay.py'
-    relay.parent.mkdir()
+    relay = sandbox.stable_relay(SimpleNamespace(profile=profile))
+    relay.parent.mkdir(parents=True)
     relay.touch()
     manifest = home / 'orphaned.json'
     calls, records = [], {}

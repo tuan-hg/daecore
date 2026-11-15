@@ -1488,8 +1488,9 @@ def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
     promoted_relay = runtime_root / "Lib" / "site-packages" / "daecore" / "relay.py"
     promoted_relay.parent.mkdir(parents=True)
     promoted_relay.write_text("# relay\n", encoding="utf-8")
-    (home / "relay").mkdir(parents=True)
-    (home / "relay" / "mcp_relay.py").write_text("# relay\n", encoding="utf-8")
+    stable_relay = sandbox.stable_relay(SimpleNamespace(profile=tmp_path / 'profile'))
+    stable_relay.parent.mkdir(parents=True)
+    stable_relay.write_text("# relay\n", encoding="utf-8")
 
     class Drive:
         receipt = SimpleNamespace(open_claim=lambda **_kwargs: None)
@@ -1912,7 +1913,7 @@ class _QuickDrive:
         codex = profile / "codex"
         codex.mkdir(parents=True)
         home = tmp_path / "home"
-        relay = home / "relay" / "mcp_relay.py"
+        relay = sandbox.stable_relay(SimpleNamespace(profile=profile))
         relay.parent.mkdir(parents=True)
         relay.write_text("# relay", encoding="utf-8")
         transport_python = tmp_path / "pythonw.exe"

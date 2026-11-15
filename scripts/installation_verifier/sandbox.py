@@ -1014,14 +1014,8 @@ def managed_python_root(sandbox: Sandbox) -> Path:
 
 
 def stable_relay(sandbox: Sandbox) -> Path:
-    """The relay script this sandbox's hosts must launch.
-
-    It sits beside the managed Python. A release from before it moved there keeps it in the
-    home, and writes nothing beside the Python, so that copy counts only while the other is
-    absent: once a newer release has written its own, every host entry must name that one.
-    """
-    current = managed_python_root(sandbox).parent / 'relay' / 'mcp_relay.py'
-    return current if current.is_file() else sandbox.home / 'relay' / 'mcp_relay.py'
+    """The relay script this sandbox's hosts must launch: beside the managed Python, outside the home."""
+    return managed_python_root(sandbox).parent / 'relay' / 'mcp_relay.py'
 
 
 def repository_root() -> Path:
