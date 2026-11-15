@@ -1,6 +1,7 @@
 """Bounded automatic adoption of an abandoned maintenance barrier."""
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
@@ -8,6 +9,7 @@ from typing import Any
 from daecore import exception_text
 from daecore.daemon.maintenance.status import read_maintenance_status
 from daecore.daemon.recovery import recover_offline_maintenance
+from daecore.relay_support.home_location import HOME_ENV_VAR
 
 
 class AutomaticRecoveryState(str, Enum):
@@ -115,7 +117,23 @@ def attempt_automatic_maintenance_recovery(
 
     With ``wait_for_update_recovery``, which only ``update`` asks for, a recovery another
     process is already running for an interrupted update is waited for, not refused.
+
+    A recovery may bind this process to the home it reopens through ``DAECORE_HOME``; the
+    binding ends with it, so the caller goes on finding its home the way it did before.
     """
+    bound = os.environ.get(HOME_ENV_VAR)
+    try:
+        return _attempt(config_override=config_override, restart_daemon=restart_daemon,
+                        wait_for_update_recovery=wait_for_update_recovery)
+    finally:
+        if bound is None:
+            os.environ.pop(HOME_ENV_VAR, None)
+        else:
+            os.environ[HOME_ENV_VAR] = bound
+
+
+def _attempt(*, config_override: Any | None, restart_daemon: bool,
+             wait_for_update_recovery: bool) -> AutomaticRecoveryResult:
     if wait_for_update_recovery:
         _wait_for_update_recovery()
     status = read_maintenance_status()

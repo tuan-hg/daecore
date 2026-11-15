@@ -100,6 +100,41 @@ def test_exact_recovery_runs_once_and_reports_the_adjudicated_owner(monkeypatch)
     assert "trusted checkpoint" in result.reason
 
 
+@pytest.mark.parametrize('chosen', [False, True])
+def test_the_home_a_recovery_binds_is_released_when_it_ends(tmp_path, monkeypatch, chosen):
+    """A recovery binds this process to the home it reopens; afterwards the caller finds its home as before.
+
+    Otherwise a later command in the same process would see the variable as one a person set,
+    and any service it started would inherit a home that outranks the recorded location.
+    """
+    import os
+
+    before = str(tmp_path / 'chosen-home') if chosen else None
+    if before is None:
+        monkeypatch.delenv('DAECORE_HOME', raising=False)
+    else:
+        monkeypatch.setenv('DAECORE_HOME', before)
+    recovered = str(tmp_path / 'recovered-home')
+    monkeypatch.setattr('daecore.daemon.automatic_recovery.read_maintenance_status', lambda: _status())
+
+    def binding_config(_override=None):
+        # As the home-move adapter does, so its diagnostics never land in a folder being set aside.
+        os.environ['DAECORE_HOME'] = recovered
+        return SimpleNamespace()
+
+    monkeypatch.setattr('daecore.daemon.automatic_recovery._recovery_config', binding_config)
+    seen = []
+    monkeypatch.setattr(
+        'daecore.daemon.automatic_recovery.recover_offline_maintenance',
+        lambda _config, *, apply, restart_daemon: seen.append(os.environ['DAECORE_HOME'])
+        or SimpleNamespace(operation_type='daecore.cli.store.relocate.apply', reason='rolled back'),
+    )
+
+    assert attempt_automatic_maintenance_recovery().recovered
+    assert seen == [recovered]
+    assert os.environ.get('DAECORE_HOME') == before
+
+
 def test_boot_update_recovery_defers_service_start_to_its_caller(monkeypatch):
     calls = []
     monkeypatch.setattr(
