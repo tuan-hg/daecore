@@ -1064,6 +1064,121 @@ def test_cmd_uninstall_purge_removes_bundle_and_keychain(tmp_path, monkeypatch):
     assert calls['n'] == 1  # keychain wiped exactly once
 
 
+def _pin_moves_left(monkeypatch, *, before, finish):
+    """Pin what home moves left, as the purge reads it from the relocation owner, which is tested on a real move."""
+    from daecore.daemon.relocation import retirement
+
+    monkeypatch.setattr(retirement, 'left_by_moves', lambda: before)
+    monkeypatch.setattr(retirement, 'remove_for_purge', finish)
+
+
+def _purge_ready(tmp_path, monkeypatch):
+    home = _make_home(tmp_path)
+    monkeypatch.setattr('daecore.paths.home', lambda: home)
+    import daecore.daemon.activation as _act
+    monkeypatch.setattr(_act, 'request_daemon_stop', lambda: True)
+    _stub_bundle_proof(monkeypatch)
+    import daecore.security.key_material as _km
+    monkeypatch.setattr(_km, 'credential_backend_available', lambda: True)
+    _stub_key_deletion(monkeypatch, {'os-keychain:daecore.main': 'removed'})
+    monkeypatch.setenv('COLUMNS', '400')
+    return home
+
+
+def _said(capsys) -> str:
+    captured = capsys.readouterr()
+    return ' '.join((captured.out + captured.err).split())
+
+
+def test_purge_finishes_what_home_moves_left_while_the_home_is_still_whole(tmp_path, monkeypatch, capsys):
+    """That removal checks the live installation, so it runs before the home is reduced or its keys go."""
+    from daecore.cli.commands import setup as setup_commands
+    from daecore.daemon.relocation.retirement import LeftFolder
+    from daecore.daemon.uninstall_transaction import read_uninstall_transaction
+
+    home = _purge_ready(tmp_path, monkeypatch)
+    old, busy, seen = tmp_path / 'old-home', tmp_path / 'other-old-home', []
+
+    def finish():
+        seen.append(((home / 'runtime').is_dir(), (home / '.keystore').is_dir()))
+        return (LeftFolder(busy, 'a file is open in another program', True),)
+
+    _pin_moves_left(monkeypatch, before=(LeftFolder(old, 'waiting', True), LeftFolder(busy, 'waiting', True)),
+                    finish=finish)
+
+    rc = setup_commands.cmd_uninstall(_uninstall_args(purge=True, yes=True, tmp=tmp_path))
+
+    assert rc == 0, 'a folder a file in use kept is named, and the purge still completes'
+    assert seen == [(True, True)]
+    said = _said(capsys)
+    assert f"Old folder in purge plan — Daecore's files left where the home was before a move {old}" in said
+    assert f"{busy} still holds Daecore's files (a file is open in another program); delete it once" in said
+    assert 'moves-finished' not in read_uninstall_transaction().completed_steps
+
+
+def test_purge_preview_names_what_home_moves_left_and_removes_nothing(tmp_path, monkeypatch, capsys):
+    from daecore.cli.commands import setup as setup_commands
+    from daecore.daemon.relocation.retirement import LeftFolder
+
+    _purge_ready(tmp_path, monkeypatch)
+    old, kept, removals = tmp_path / 'old-home', tmp_path / 'set-aside', []
+    _pin_moves_left(monkeypatch, before=(LeftFolder(old, 'waiting', True),
+                                         LeftFolder(kept, 'the retained copy changed; preserve it for review', False)),
+                    finish=lambda: removals.append('removed') or ())
+
+    rc = setup_commands.cmd_uninstall(_uninstall_args(purge=True, yes=True, tmp=tmp_path, dry_run=True))
+
+    assert rc == 0 and removals == []
+    said = _said(capsys)
+    assert f"Old folder in purge plan — Daecore's files left where the home was before a move {old}" in said
+    assert f'Old folder in purge plan — a copy an undone home move set aside; removed only if unchanged {kept}' in said
+
+
+def test_the_purge_prompt_names_the_folder_the_home_moved_from(tmp_path, monkeypatch):
+    from daecore import approval
+    from daecore.cli.commands import setup as setup_commands
+    from daecore.daemon.relocation.retirement import LeftFolder
+
+    home = _purge_ready(tmp_path, monkeypatch)
+    old, prompts = tmp_path / 'old-home', []
+    _pin_moves_left(monkeypatch, before=(LeftFolder(old, 'waiting', True),), finish=lambda: ())
+    monkeypatch.setattr(approval, 'approve_typed_intent', lambda **kwargs: prompts.append(kwargs['prompt']) or
+                        approval.ApprovalDecision(approval.ApprovalStatus.DECLINED, 'declined'))
+
+    assert setup_commands.cmd_uninstall(_uninstall_args(purge=True, yes=False, tmp=tmp_path)) != 0
+    assert f"It also deletes Daecore's files from {old}, where the home was before a move." in prompts[0]
+    assert (home / '.keystore').is_dir()
+
+
+def test_a_purge_that_cannot_read_what_home_moves_left_says_so_and_completes(tmp_path, monkeypatch, capsys):
+    from daecore.cli.commands import setup as setup_commands
+    from daecore.daemon.relocation import retirement
+
+    home = _purge_ready(tmp_path, monkeypatch)
+
+    def unreadable():
+        raise ValueError('relocation record is damaged')
+
+    monkeypatch.setattr(retirement, 'left_by_moves', unreadable)
+
+    assert setup_commands.cmd_uninstall(_uninstall_args(purge=True, yes=True, tmp=tmp_path)) == 0
+    said = _said(capsys)
+    assert 'what home moves left could not be checked' in said and 'relocation record is damaged' in said
+    assert not home.exists()
+
+
+def test_a_plain_uninstall_leaves_what_home_moves_left(tmp_path, monkeypatch):
+    """The kept memory bundle is adopted by the next setup, whose cleanup goes on with the removal."""
+    from daecore.cli.commands import setup as setup_commands
+
+    _purge_ready(tmp_path, monkeypatch)
+    reads = []
+    _pin_moves_left(monkeypatch, before=(), finish=lambda: reads.append('removed') or ())
+
+    assert setup_commands.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path)) == 0
+    assert reads == []
+
+
 def test_cmd_uninstall_purge_linked_store_residue_keeps_keys_and_recovers(
     tmp_path, monkeypatch,
 ):

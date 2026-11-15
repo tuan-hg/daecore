@@ -25,13 +25,21 @@ def _unfinished(outcomes):
             if item.status == 'failed' or (item.status == 'retained' and item.reason != REMEMBERED)]
 
 
-def _collect():
+def _as_cleanup(call):
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
     from daecore.operations.runtime import operation_scope
 
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
-        return relocation_retirement.collect_relocation_artifacts()
+        return call()
+
+
+def _collect():
+    return _as_cleanup(relocation_retirement.collect_relocation_artifacts)
+
+
+def _purge():
+    return _as_cleanup(relocation_retirement.remove_for_purge)
 
 
 def _source_home(tmp_path, monkeypatch, *, source_name='source'):
@@ -48,12 +56,16 @@ def _source_home(tmp_path, monkeypatch, *, source_name='source'):
     return source
 
 
-def _move(tmp_path, monkeypatch, *, runtime=False, internal_models=False, source_name='source'):
+def _move(tmp_path, monkeypatch, *, runtime=False, internal_models=False, source_name='source', notes=0):
     from daecore.daemon import candidate_checks
     from daecore.daemon.runtime import enroll_runtime, record_runtime_outcome
     from daecore.package_install import create_runtime, install_packages, runtime_executable
 
     source = _source_home(tmp_path, monkeypatch, source_name=source_name)
+    if notes:
+        (source / 'notes').mkdir()
+        for index in range(notes):
+            (source / 'notes' / f'{index}').write_bytes(b'n')
     target = tmp_path / 'target'
     if internal_models:
         monkeypatch.delenv('DAECORE_MODELS_HOME', raising=False)
@@ -246,6 +258,60 @@ def test_the_old_folder_is_reported_while_it_is_being_removed_and_while_it_holds
 
     shutil.rmtree(source)
     assert last_move.old_folder().visible is False
+
+
+def test_a_purge_removes_the_old_folder_in_one_go_and_forgets_the_move(tmp_path, monkeypatch):
+    """Nothing runs after a purge, so it repeats passes until the folder is gone, then drops the record."""
+    import time
+
+    from daecore.daemon.relocation.last_move import last_move_record, old_folder
+
+    source, target, journal = _move(tmp_path, monkeypatch, notes=12)
+    assert relocation_retirement.left_by_moves() == (
+        relocation_retirement.LeftFolder(source, 'injected busy original copy', True),)
+    unlink, collect, passes = Path.unlink, relocation_retirement.collect_relocation_artifacts, []
+
+    def slow(path, *args, **kwargs):
+        if path.parent.name == 'notes':
+            time.sleep(0.25)  # One pass deletes for two seconds at most, as the service's passes do.
+        return unlink(path, *args, **kwargs)
+
+    def counted(**kwargs):
+        passes.append(kwargs)
+        return collect(**kwargs)
+
+    with monkeypatch.context() as slowed:
+        slowed.setattr(Path, 'unlink', slow)
+        slowed.setattr(relocation_retirement, 'collect_relocation_artifacts', counted)
+        assert _purge() == ()
+
+    assert len(passes) >= 3, 'deleting the folder took more than one pass'
+    assert not source.exists() and read_relocation_record(journal) is None
+    assert last_move_record() is None and old_folder() is None
+    assert len(list((target / 'notes').iterdir())) == 12
+
+
+def test_a_purge_names_what_a_file_in_use_kept_and_finishes_when_retried(tmp_path, monkeypatch):
+    source, _target, journal = _move(tmp_path, monkeypatch)
+    rename = Path.rename
+
+    def in_use(path, destination):
+        if path == source / 'disabled':
+            raise PermissionError('injected: the file is open in another program')
+        return rename(path, destination)
+
+    with monkeypatch.context() as held:
+        held.setattr(Path, 'rename', in_use)
+        left = _purge()
+
+    # What sorts before the busy file was already taken out, into the removal's own folder beside the old one.
+    job = Path(read_relocation_record(journal)['retirement']['job'])
+    assert {(folder.path, folder.moved_from) for folder in left} == {(source, True), (job, True)}
+    assert all('open in another program' in folder.reason for folder in left)
+    assert read_relocation_record(journal) is not None, 'a retry still needs the list of what the move carried'
+
+    assert _purge() == ()
+    assert not source.exists() and not job.exists() and read_relocation_record(journal) is None
 
 
 def test_removal_stopped_by_a_file_in_use_goes_on_from_there_on_the_next_pass(tmp_path, monkeypatch):

@@ -44,6 +44,8 @@ class RemovalExecution:
         refused = self._stop_daemon()
         if refused is not None:
             return refused
+        if self.purge:
+            self._remove_moved_from_folders()
         self._unwire_and_reduce()
         self._initialize_outcomes()
         if self.purge and not self.reduction_refused:
@@ -88,6 +90,36 @@ class RemovalExecution:
                 detail=stop_detail, error_stream=False,
             )
             self.complete_step('daemon-stopped')
+
+    def _remove_moved_from_folders(self):
+        """Finish what home moves left outside the home: nothing runs after a purge to do it.
+
+        Their removal checks the live installation, so it runs before the home is taken apart.
+        What it cannot remove is named with its path, and the purge still completes. Preflight
+        names these folders in the purge plan.
+        """
+        from daecore.daemon.relocation.retirement import left_by_moves, remove_for_purge
+
+        if self.dry_run or 'moves-finished' in self.completed:
+            return
+        try:
+            before = left_by_moves()
+            left = remove_for_purge()
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.notify('warn', 'Old folder', detail=f'what home moves left could not be checked: {reason(exc)}')
+            return
+        remaining = {folder.path for folder in left}
+        for folder in before:
+            if folder.path not in remaining:
+                self.notify('ok', 'Old folder', detail=f'removed {folder.path}')
+        for folder in left:
+            self.notify('warn', 'Old folder', detail=(
+                f"{folder.path} still holds Daecore's files ({folder.reason}); delete it once nothing is using it"
+                if folder.moved_from else
+                f'{folder.path} was kept ({folder.reason}); it may hold data from before an undone home move, '
+                'so review it before deleting it'))
+        if not left:
+            self.complete_step('moves-finished')
 
     def _unwire_and_reduce(self):
         from daecore.setup.uninstall import apply_uninstall, reduce_home_to_bundle

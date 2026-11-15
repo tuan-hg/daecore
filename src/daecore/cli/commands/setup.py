@@ -60,6 +60,7 @@ def _confirm_uninstall(
     *,
     purge: bool,
     home_path: Path,
+    moved_from: tuple[Path, ...],
     assume_yes: bool,
     confirm_purge: str | None,
     dry_run: bool,
@@ -67,17 +68,20 @@ def _confirm_uninstall(
     """Interactive gate for `daecore uninstall`; return an exit code to abort
     or None to proceed. Both paths are destructive now — the default removes
     the whole system and keeps only the decryptable memory bundle; `--purge`
-    additionally destroys that bundle plus the OS-keychain entries."""
+    additionally destroys that bundle plus the OS-keychain entries, and
+    Daecore's files in any folder the home moved from."""
     from daecore import exit_codes
     from daecore.approval import approve_binary, approve_typed_intent
 
     if purge:
+        old = ''.join(f' It also deletes Daecore\'s files from {path}, where the home was before a move.'
+                      for path in moved_from)
         decision = approve_typed_intent(
             prompt=(
                 f'daecore uninstall --purge will PERMANENTLY delete the entire '
                 f'Daecore home {home_path} INCLUDING the encrypted memory store '
-                'and its keys, and remove this home\'s OS-keychain entries. '
-                'Nothing of this home survives. This cannot be undone.'
+                'and its keys, and remove this home\'s OS-keychain entries.'
+                f'{old} Nothing of this home survives. This cannot be undone.'
             ),
             expected_token='PURGE',
             assume_yes=assume_yes,
@@ -445,6 +449,14 @@ def _cmd_uninstall(args, *, flow):
             ),
             stream=sys.stdout,
         )
+    moves_left = _left_by_moves() if purge else ()
+    for folder in moves_left:
+        term.step(
+            'info', 'Old folder in purge plan',
+            detail=("Daecore's files left where the home was before a move" if folder.moved_from
+                    else 'a copy an undone home move set aside; removed only if unchanged'),
+            path=str(folder.path), stream=sys.stdout,
+        )
 
     # Confirmation follows complete read-only preflight. `--yes` only answers
     # the ordinary binary question; purge's unattended path additionally
@@ -465,6 +477,7 @@ def _cmd_uninstall(args, *, flow):
     rc = _confirm_uninstall(
         purge=purge,
         home_path=system_home,
+        moved_from=tuple(folder.path for folder in moves_left if folder.moved_from),
         assume_yes=skip_confirm,
         confirm_purge=confirm_purge,
         dry_run=dry_run,
@@ -547,6 +560,17 @@ def _cmd_uninstall(args, *, flow):
     if result.runtime_left:
         return REMOVE_HOME_EXIT if purge else REMOVE_RUNTIME_EXIT
     return apply_rc
+
+
+def _left_by_moves():
+    """What home moves left outside the home, for the purge plan. If their records cannot be read,
+    the plan shows nothing and the purge's own step warns that it could not check."""
+    from daecore.daemon.relocation.retirement import left_by_moves
+
+    try:
+        return left_by_moves()
+    except (OSError, RuntimeError, ValueError):
+        return ()
 
 
 def _render_uninstall_notice(notice: uninstall_types.UninstallNotice) -> None:

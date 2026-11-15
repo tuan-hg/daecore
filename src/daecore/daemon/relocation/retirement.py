@@ -10,6 +10,7 @@ import contextlib
 import json
 import os
 import stat
+from dataclasses import dataclass
 from pathlib import Path
 
 from daecore import file_probe, runtime_use
@@ -23,6 +24,7 @@ from daecore.daemon.relocation.copy import (
 from daecore.daemon.relocation.state import relocation_paths_equal
 from daecore.operation_files import WorkArea, WorkError, WorkResult
 from daecore.private_files import create_private_directory
+from daecore.relay_support.protocol import is_lower_hex
 from daecore.relay_support.startup_files import SET_ASIDE_MARKER_NAME
 
 
@@ -146,7 +148,12 @@ def release_relocation_copy(completion) -> tuple[WorkResult, ...]:
         return _retain_failed_retirement(record_path, exc)
 
 
-def collect_relocation_artifacts() -> tuple[WorkResult, ...]:
+def collect_relocation_artifacts(*, forget_last_move: bool = False) -> tuple[WorkResult, ...]:
+    """One bounded cleanup pass over what home moves left.
+
+    The last move's record is kept, so Doctor and status can still name its folder, unless
+    ``forget_last_move`` is set, as a purge sets it.
+    """
     from daecore.artifact_observation import ObservationBudget
     from daecore.daemon.maintenance.completion import (
         MAINTENANCE_RELEASE_KIND,
@@ -170,7 +177,8 @@ def collect_relocation_artifacts() -> tuple[WorkResult, ...]:
                 if not file_probe.path_exists(proof, follow_symlinks=False):
                     # A location record that cannot be read raises here, so nothing is released
                     # while it is unknown which move the location comes from.
-                    remembered = record['phase'] == 'activated' and last_move_journal() == journal
+                    remembered = (not forget_last_move and record['phase'] == 'activated'
+                                  and last_move_journal() == journal)
                     with area.open(path, timeout=0) as group:
                         if not remembered:
                             group.release(reason='completed relocation and copy retirement have both finished')
@@ -183,6 +191,69 @@ def collect_relocation_artifacts() -> tuple[WorkResult, ...]:
     results.extend(area.collect())
     results.extend(area.collect_publications())
     return tuple(results)
+
+
+@dataclass(frozen=True)
+class LeftFolder:
+    """A folder a home move left that still holds Daecore's files, and what keeps it."""
+
+    path: Path
+    reason: str
+    # The folder a finished move left, rather than a copy an undone move set aside.
+    moved_from: bool
+
+
+def left_by_moves() -> tuple[LeftFolder, ...]:
+    """What home moves left on disk and not yet removed: their folders, and what a stopped removal took out."""
+    from daecore.artifact_observation import ObservationBudget
+
+    owner, budget = WorkArea(relocation_work_home()), ObservationBudget(seconds=60)
+    left = []
+    for path in budget.children(owner.root):
+        journal = path.name.removeprefix('relocation-')
+        if journal == path.name or not is_lower_hex(journal, 32):
+            continue
+        record = read_relocation_record(journal)
+        retired = record['retirement'] if record else None
+        if record is None or retired and retired.get('released') is True:
+            continue
+        with owner.open(path, timeout=0) as group:
+            reason = group.reason
+        moved_from = record['phase'] == 'activated'
+        left.extend(LeftFolder(root, reason, moved_from) for root, identity, _preserved in _observation_copies(record)
+                    if _copy_is_present(root, identity, budget))
+        if retired and _holds_files(Path(retired['job']) / 'payload'):
+            left.append(LeftFolder(Path(retired['job']), reason, moved_from))
+    return tuple(left)
+
+
+def _holds_files(directory: Path) -> bool:
+    """Whether anything but empty folders is inside: removal makes its folders before it moves files in.
+
+    A link counts as content and is never entered.
+    """
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                info = entry.stat(follow_symlinks=False)
+                if (not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400
+                        or _holds_files(Path(entry.path))):
+                    return True
+    except FileNotFoundError:
+        return False
+    return False
+
+
+def remove_for_purge() -> tuple[LeftFolder, ...]:
+    """Finish removing what home moves left, and forget them, for a purge: nothing runs afterwards to do it.
+
+    Passes repeat while they delete something, so one command finishes what the service spreads
+    over several. The removal checks the live installation, so this runs before the home is
+    taken apart. Returns what is still left, with what keeps it.
+    """
+    while any(item.entries_removed for item in collect_relocation_artifacts(forget_last_move=True)):
+        pass
+    return left_by_moves()
 
 
 def observe_relocation_artifacts(budget):
