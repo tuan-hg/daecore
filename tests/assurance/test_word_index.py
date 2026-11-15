@@ -197,6 +197,54 @@ def test_a_note_that_cannot_be_read_leaves_the_rebuild_whole(store, tmp_path):
         assert _found(conn, 'lighthouse') == [memory_id(PLANTED)]
 
 
+@pytest.mark.parametrize('damage', ['note', 'payload'])
+@pytest.mark.parametrize('held', [True, False], ids=['held', 'not-yet-held'])
+def test_a_noted_memory_whose_notes_cannot_be_read_leaves_the_rebuild_whole(store, tmp_path, damage, held):
+    import json
+
+    from daecore.memory.canonical.record_holds import create_hold, decode_record
+
+    with _raw(tmp_path) as conn:
+        (payload,) = conn.execute('SELECT payload FROM records WHERE id=?', (memory_id(KEPT),)).fetchone()
+        damaged = (json.dumps({**json.loads(payload), 'metadata': {'annotations': [{}]}}) if damage == 'note'
+                   else payload[:-1])
+        conn.execute('UPDATE records SET payload=? WHERE id=?', (damaged, memory_id(KEPT)))
+        if held:
+            _record, failure = decode_record(memory_id(KEPT), damaged)
+            assert create_hold(conn, record_id=memory_id(KEPT), raw_payload=damaged, failure=failure,
+                               current_runtime_identity='test')
+        conn.commit()
+
+    # The damaged notes give no words to index, held or not: the rebuild leaves the memory no note
+    # entry, and no word-index check counts that as a fault; the payload checks report the damage.
+    assert store.repair_word_index(rebuild=True)['rebuilt'] is True
+    assert store.repair_word_index(rebuild=False) == {'entry_faults': 0, 'text_error': None, 'rebuilt': False}
+    with _raw(tmp_path) as conn:
+        assert _found_in_notes(conn, 'tide') == []
+        assert _found(conn, 'ferry') == [memory_id(KEPT)]
+
+
+def test_a_note_read_through_a_repeated_key_still_owes_its_entry(store, tmp_path):
+    import json
+
+    # A repeated key decodes to its last value, as the record reader and the rebuild read it.
+    with _raw(tmp_path) as conn:
+        (payload,) = conn.execute('SELECT payload FROM records WHERE id=?', (memory_id(KEPT),)).fetchone()
+        text = json.dumps(json.loads(payload))
+        note = '"content": ' + json.dumps(KEPT_NOTE)
+        assert text.count(note) == 1
+        conn.execute('UPDATE records SET payload=? WHERE id=?',
+                     (text.replace(note, '"content": 42, ' + note), memory_id(KEPT)))
+        _missing_note_entry(conn)
+        conn.commit()
+
+    assert store.repair_word_index(rebuild=False)['entry_faults'] == 1
+    assert store.repair_word_index(rebuild=True)['rebuilt'] is True
+    assert store.repair_word_index(rebuild=False) == {'entry_faults': 0, 'text_error': None, 'rebuilt': False}
+    with _raw(tmp_path) as conn:
+        assert _found_in_notes(conn, 'tide') == [memory_id(KEPT)]
+
+
 def test_the_note_index_follows_every_note_write(tmp_path, canonical_store_authority):
     from daecore.memory.annotation_writes import (
         annotate_record,

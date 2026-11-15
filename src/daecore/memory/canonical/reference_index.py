@@ -47,22 +47,33 @@ def reference_index_revision(conn: Any) -> int:
     return revision
 
 
+def stored_reference_rows(raw_payload: Any, *, event: bool = False) -> set[tuple[str, str, str]]:
+    """The rows the index keeps for one stored payload, whether or not it still decodes.
+
+    A held record's payload no longer decodes, but erasure and undo must still find
+    the references its text and structure give, so they stay indexed; a payload too
+    damaged to give any keeps none.
+    """
+    try:
+        payload = json.loads(raw_payload)
+        return indexed_reference_rows(payload, event=event) if isinstance(payload, dict) else set()
+    except (KeyError, TypeError, ValueError, RecursionError):
+        return set()
+
+
 def _reindex(conn: Any, rows: Iterable[Any], *, owner_kind: str, owner_column: str, event: bool,
              decode: Callable, write: Callable | None = None) -> None:
     """Index each payload's references, and with ``write`` its citations."""
     for row in rows:
-        references = set()
+        references = stored_reference_rows(row['payload'], event=event)
         try:
             payload = json.loads(row['payload'])
             if isinstance(payload, dict):
-                references = indexed_reference_rows(payload, event=event)
                 decode(payload)
                 if write is not None:
                     write(conn, payload)
         except (KeyError, TypeError, ValueError, RecursionError):
-            # Malformed citations cannot be navigated, but erasure must
-            # retain any structural references already extracted.
-            pass
+            pass  # Malformed citations cannot be navigated; the references above stay indexed.
         _rows.replace_reference_index(
             conn,
             owner_kind=owner_kind,

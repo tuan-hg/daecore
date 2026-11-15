@@ -12,8 +12,8 @@ _COMMAND = 'daecore memory rebuild-word-index'
 def cmd_rebuild_word_index(args):
     """Compare the word index with the stored memories, and rebuild it unless ``--check`` was given.
 
-    The index holds no text of its own, so a rebuild reads every memory and
-    changes none. Doctor names this command when the two disagree; ``--check``
+    The body index holds no text of its own and the note index only a copy of
+    each memory's notes, so a rebuild reads every memory and changes none. Doctor names this command when the two disagree; ``--check``
     also finds words changed behind the index, which Doctor's read-only
     comparison cannot see.
     """

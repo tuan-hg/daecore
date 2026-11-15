@@ -76,11 +76,13 @@ def inspect_memory_connection(
     }
     record_rows = connection.execute("SELECT * FROM records ORDER BY id").fetchall()
     records: dict[str, Any] = {}
+    undecoded: dict[str, Any] = {}
     payload_faults = 0
     for row in record_rows:
         record_id = str(row["id"])
         record, failure = decode_record(record_id, row["payload"])
         if failure is not None:
+            undecoded[record_id] = row["payload"]
             hold = holds.get(record_id)
             if (
                 hold is None
@@ -238,12 +240,19 @@ def inspect_memory_connection(
     from daecore.memory.canonical.reference_cleanup import (
         indexed_reference_rows,
     )
+    from daecore.memory.canonical.reference_index import stored_reference_rows
 
     expected_reference_rows = {
         ('record', record.id, owner, target_id, incarnation)
         for record in records.values()
         for owner, target_id, incarnation in indexed_reference_rows(record.to_dict())
     }
+    # A record that no longer decodes, such as a held one, keeps the rows its stored text still gives.
+    expected_reference_rows.update({
+        ('record', record_id, owner, target_id, incarnation)
+        for record_id, raw in undecoded.items()
+        for owner, target_id, incarnation in stored_reference_rows(raw)
+    })
     expected_reference_rows.update({
         ('event', event.event_id, owner, target_id, incarnation)
         for _rowid, event in parsed_events

@@ -400,6 +400,37 @@ def test_memory_lifecycle_validator_recomputes_the_reverse_reference_index() -> 
     connection.close()
 
 
+def test_a_held_record_keeps_the_references_its_text_still_gives() -> None:
+    from daecore.memory.assurance_provider import inspect_memory_connection
+    from daecore.memory.canonical.record_holds import create_hold, decode_record
+    from daecore.memory.canonical.reference_cleanup import indexed_reference_rows
+    from tests._helpers.annotations import make_annotation
+
+    # A note spells a memory id, so the index holds a written row for this record.
+    connection = _connection_with_record(
+        metadata={'annotations': [make_annotation('Compare mem_12345678.', at='2026-08-14T12:00:00Z')]})
+    payload = json.loads(connection.execute('SELECT payload FROM records').fetchone()[0])
+    connection.executemany(
+        "INSERT INTO durable_reference_index(owner_kind, owner_id, owner, target_id, target_incarnation_id) "
+        "VALUES ('record', ?, ?, ?, ?)",
+        [(_ASSURANCE_ID, *row) for row in indexed_reference_rows(payload)])
+    assert inspect_memory_connection(connection, record_count=1, projection_outbox_count=0).consistency_faults == 0
+
+    # A field unrelated to the text is damaged, and a reader holds the record, as it must.
+    del payload['schema_version']
+    damaged = json.dumps(payload)
+    connection.execute('UPDATE records SET payload=?', (damaged,))
+    _record, failure = decode_record(_ASSURANCE_ID, damaged)
+    assert create_hold(connection, record_id=_ASSURANCE_ID, raw_payload=damaged, failure=failure,
+                       current_runtime_identity='test')
+
+    # The rebuild keeps the rows a held record's text still gives, so the check expects them too.
+    inspection = inspect_memory_connection(connection, record_count=1, projection_outbox_count=0)
+    assert (inspection.payload_faults, inspection.hold_faults) == (0, 0)
+    assert (inspection.reference_index_faults, inspection.consistency_faults) == (0, 0)
+    connection.close()
+
+
 def _memory_health():
     from daecore.memory.assurance import assurance_declarations
 

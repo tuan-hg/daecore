@@ -9,9 +9,10 @@ by words it no longer holds, with nothing else noticing.
 
 Three comparisons exist because they need different access. ``entry_faults``
 reads only, so Doctor can run it: it finds a record without an entry and an
-entry without a record, in both indexes. ``note_faults`` decodes each noted
-record to compare its note entry with its notes, so only the full inspection
-and the repair run it. ``text_error`` is FTS5's own comparison of every
+entry without a record, in both indexes, decoding only noted records to learn
+which owe a note entry. ``note_faults`` decodes each noted record to compare
+its note entry with its notes, so only the full inspection and the repair run
+it. ``text_error`` is FTS5's own comparison of every
 indexed word with the text it was built from, then the note comparison;
 SQLite runs FTS5's only inside a write transaction, so it belongs to the
 callers that hold the store's write lock.
@@ -24,31 +25,39 @@ from daecore.storage.database import DB_ERRORS
 
 
 def entry_faults(conn) -> int:
-    """Records an index does not list, plus entries whose record is gone or has no notes."""
-    return int(conn.execute(
+    """Records an index does not list, plus entries whose record is gone or has no notes.
+
+    A noted record owes a note entry only when its stored payload still gives note words, read by
+    the same function the rebuild writes them with, so a damaged or held record whose notes no
+    longer read owes none.
+    """
+    body = int(conn.execute(
         'SELECT (SELECT COUNT(*) FROM (SELECT rowid FROM records EXCEPT SELECT id FROM records_fts_docsize))'
-        ' + (SELECT COUNT(*) FROM (SELECT id FROM records_fts_docsize EXCEPT SELECT rowid FROM records))'
-        ' + (SELECT COUNT(*) FROM (SELECT rowid FROM record_queries WHERE noted_at IS NOT NULL'
-        '    EXCEPT SELECT id FROM notes_fts_docsize))'
-        ' + (SELECT COUNT(*) FROM (SELECT id FROM notes_fts_docsize'
-        '    EXCEPT SELECT rowid FROM record_queries WHERE noted_at IS NOT NULL))',
+        ' + (SELECT COUNT(*) FROM (SELECT id FROM records_fts_docsize EXCEPT SELECT rowid FROM records))',
     ).fetchone()[0])
+    noted = {rowid: payload for rowid, payload in conn.execute(
+        'SELECT q.rowid, r.payload FROM record_queries q JOIN records r ON r.rowid = q.rowid'
+        ' WHERE q.noted_at IS NOT NULL')}
+    owed = {rowid for rowid, payload in noted.items() if _note_words(payload) is not None}
+    entries = {rowid for (rowid,) in conn.execute('SELECT id FROM notes_fts_docsize')}
+    return body + len(owed - entries) + len(entries - noted.keys())
+
+
+def _note_words(payload) -> str | None:
+    """A stored payload's note words as the note index holds them, or None when it gives none."""
+    from daecore.memory.canonical.query_projection import notes_text
+
+    try:
+        values = json.loads(payload)
+        return notes_text(values) if isinstance(values, dict) else None
+    except (ValueError, KeyError, TypeError):
+        return None
 
 
 def note_faults(conn) -> int:
     """Note entries whose words differ from the notes stored on their record."""
-    from daecore.memory.canonical.query_projection import notes_text
-
-    faults = 0
-    for payload, content in conn.execute(
-            'SELECT r.payload, n.content FROM notes_fts n JOIN records r ON r.rowid = n.rowid'):
-        try:
-            values = json.loads(payload)
-            text = notes_text(values) if isinstance(values, dict) else None
-        except (ValueError, KeyError, TypeError):
-            text = None
-        faults += text != content
-    return faults
+    return sum(_note_words(payload) != content for payload, content in conn.execute(
+        'SELECT r.payload, n.content FROM notes_fts n JOIN records r ON r.rowid = n.rowid'))
 
 
 def text_error(conn) -> str | None:
