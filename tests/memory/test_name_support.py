@@ -1,5 +1,4 @@
 """Public-read predicates join current scan proofs to real canonical history."""
-import json
 from contextlib import closing
 from dataclasses import replace
 from datetime import timedelta
@@ -12,10 +11,9 @@ from daecore.memory.correction import revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.name_state import ABSENCE_SECONDS, NameObservation
 from daecore.memory.name_support import (
-    NAMES_PREVIEW_BYTES,
     NameSupportRead,
+    names_count,
     names_details,
-    names_preview,
 )
 from daecore.storage.index import chunk_projection, connections
 from daecore.storage.index.name_inventory import InventoryWriter
@@ -314,13 +312,9 @@ def test_git_history_alone_cannot_claim_a_current_live_scan(observed):
 
 
 @pytest.mark.parametrize('text', ['short_name', '界' * 2000, 'a' + '\u0301' * 2000, '\\"\n\t' * 2000])
-def test_preview_bounds_bytes_without_losing_counts_dates_or_exact_details(observed, text):
-    from datetime import timezone
-
-    from daecore.local_zone import tzinfo_zone
-    from daecore.memory.name_support import NAME_SUPPORT_TIME_PATHS, NamesSupport
+def test_a_listing_counts_names_and_the_details_keep_each_one_exactly(observed, text):
+    from daecore.memory.name_support import NamesCount
     from daecore.server.reply_contracts import validate_result
-    from daecore.time_utils import LocalCalendar, shown_times
 
     seed(observed)
     sample = names(observed)[0]
@@ -329,23 +323,12 @@ def test_preview_bounds_bytes_without_losing_counts_dates_or_exact_details(obser
                 history=replace(sample.workspaces[0].history, moved_to=text + '/moved.py'))
         for workspace in range(10))) for number in range(12))
     complete = names_details(missing)
-    preview = names_preview(missing, observed.record.id)
-    assert validate_result(preview, NamesSupport, label='code_references') == preview
-    assert preview['status'] == 'gone' and preview['total'] == 12
-    assert 1 <= len(preview['items']) <= 5
-    for item in preview['items']:
-        assert item['workspaces_total'] == 10
-        assert all(workspace['missing_since'] == '2026-10-20T00:01:41Z' and workspace['missing_basis'] == 'scan'
-                   for workspace in item['workspaces'])
-        if item['reference'] != missing[0].name and len(text) > 100:
-            assert item['reference_truncated']
-    rendered = json.dumps(preview, ensure_ascii=False, separators=(',', ':'))
-    assert len(json.dumps(rendered, ensure_ascii=False).encode('utf-8')) <= NAMES_PREVIEW_BYTES
-    local = LocalCalendar(tzinfo_zone(timezone(timedelta(hours=5, minutes=45)), 'test'))
-    shown = shown_times({'support': {'code_references': preview}}, NAME_SUPPORT_TIME_PATHS, local)['support']['code_references']
-    rendered = json.dumps(shown, ensure_ascii=False, separators=(',', ':'))
-    assert len(json.dumps(rendered, ensure_ascii=False).encode('utf-8')) <= NAMES_PREVIEW_BYTES
-    assert names_details(missing) == complete
+    count = names_count(missing)
+    # A listing carries only the count, however long or many the names are.
+    assert count == {'missing': 12} and validate_result(count, NamesCount, label='code_references') == count
+    assert names_count(()) is None
+    assert all(workspace['missing_since'] == '2026-10-20T00:01:41Z' and workspace['missing_basis'] == 'scan'
+               for item in complete['items'] for workspace in item['workspaces'])
     assert complete['total'] == 12 and len(complete['items']) == 12
     assert complete['items'][-1]['reference'] == text + '11'
     assert complete['items'][-1]['workspaces'][-1]['workspace'] == text + '9'
@@ -374,15 +357,15 @@ def test_name_only_and_combined_support_keep_citation_repair_requirements(observ
         return memory_support(observation, judgments, **options)
 
     plain = support(observed.record.id, missing_names=names(observed))
-    assert set(plain) == {'code_references'}
+    assert plain == {'code_references': {'missing': len(names(observed))}}
     assert validate_result(plain, MemorySupport, label='support') == plain
     combined = support(source.id, missing_names=names(observed, source.id))
-    assert combined['status'] == 'gone' and combined['code_references']['status'] == 'gone'
+    assert combined['status'] == 'gone' and combined['code_references'] == {'missing': 1}
     assert validate_result(combined, MemorySupport, label='support') == combined
     legacy = support(source.id)
     assert 'code_references' not in legacy and validate_result(legacy, MemorySupport, label='support') == legacy
     unresolved = support(source.id, admit=lambda record: False, missing_names=names(observed, source.id))
-    assert unresolved['status'] == 'unresolved' and unresolved['code_references']['total'] == 1
+    assert unresolved['status'] == 'unresolved' and unresolved['code_references'] == {'missing': 1}
     assert validate_result(unresolved, MemorySupport, label='support') == unresolved
     for field in ('edge_id', 'memory_revision', 'target_id', 'tool'):
         malformed = {key: value for key, value in combined.items() if key != field}

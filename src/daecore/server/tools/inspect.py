@@ -108,9 +108,9 @@ def inspect(
     A citation shows `status` unless it is current, the file it cites
     (`target_path`) and `moved_to` when that file probably moved.
     `support` names known citation problems and their repair route, or says
-    the lookup was unavailable. `support.code_references` warns of written
-    file, function or flag names gone missing; ["code_references"] gives
-    spellings, workspaces, dates and exact-move hints.
+    the lookup was unavailable. `support.code_references.missing` counts
+    written file, function or flag names gone missing; ["code_references"]
+    lists them with spellings, workspaces, dates and exact-move hints.
     `workspace_offset` and `workspaces_total` describe split groups; `total`
     counts distinct references. Check current code before correcting. `more`
     lists omitted sections. A `corp_`

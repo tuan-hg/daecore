@@ -8,7 +8,7 @@ from tests._helpers.evidence_ids import mem_ref
 _MARKED = {
     'corrected': {'corrected': True},
     'whole': {'shortened': True},
-    'code_references': {'support': {'code_references': {'status': 'gone', 'items': [], 'total': 1}}},
+    'code_references': {'support': {'code_references': {'missing': 1}}},
     'provenance': {'origin_workspaces_total': 6},
 }
 

@@ -25,6 +25,7 @@ class RecallHint:
     """
 
     def __init__(self, conn, snapshot, access, *, reader):
+        from daecore.retrieval.name_history import current_name_support
         from daecore.storage.index.citation_reading import IndexCitationView
 
         self.conn, self.snapshot, self.access, self.reader = conn, snapshot, access, reader
@@ -32,6 +33,8 @@ class RecallHint:
         # canonical identity once, within the same read snapshot.
         self.observe = cache(snapshot.observe)
         self.view = IndexCitationView(conn, access.scopes, roots=access.roots)
+        # Code names are judged against every workspace's scan, whatever documents the reply selected.
+        self.names = current_name_support(reader, conn) if reader is not None else None
         self.flags: dict[str, dict] = {}
         self.connections: dict[str, dict[str, str]] = {}
 
@@ -82,10 +85,13 @@ class RecallHint:
 
         view, admit = self.view, self.access.admit
         view.prefetch(entry for record in records for _owner, entry in record_citations(record))
+        if self.names is not None:
+            self.names.prefetch(records)
         for record in records:
             judgments = citation_judgments(record.citations, view, self._record, admit)
-            # Recall carries no name-change signal; browse, inspect and health show it for upkeep.
-            repair = memory_support(self.observe(record.id), judgments)
+            # Like every listing, recall counts a memory's missing code names; inspect lists them.
+            repair = memory_support(self.observe(record.id), judgments,
+                                    missing_names=self.names.missing(record) if self.names is not None else ())
             if repair is not None:
                 self.flags[record.id] = repair
             # A citation the index has not judged yet needs its target looked up; one whose judgment

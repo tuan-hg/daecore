@@ -199,18 +199,17 @@ referrers, with an inspection route for more. These summaries follow the write
 and cannot undo it; an unavailable summary is reported separately.
 
 A memory's code references are the file paths, code names and command flags
-its text mentions. `support.code_references` warns when one was present after
-the memory was saved and has been absent across complete workspace scans for
-at least 24 hours. It shows up to five distinct references, missing dates, and
-a total. A reference still present in another registered workspace does not
+its text mentions. `support.code_references.missing` counts those present after
+the memory was saved and absent across complete workspace scans for at least
+24 hours, in recall, browse, recent_context and inspect alike. A reference
+still present in another registered workspace does not
 qualify. Unknown coverage, such as an interrupted scan or unavailable
 workspace, cannot establish absence. Scans run hourly while Daecore is
 running, so a warning can arrive later than 24 hours.
 
 Check the current code before deciding the claim is outdated. Use `inspect` with
 `include: ["code_references"]`, as the reply's `next` suggests, for exact references and all
-workspace details; follow its cursor when present. Explicit truncation flags
-mark shortened previews. A correction clears the warning and starts new
+workspace details; follow its cursor when present. A correction clears the warning and starts new
 observations for its replacement; a note alone does not. The warning changes
 neither ranking nor the memory's tier.
 

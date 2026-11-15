@@ -4,19 +4,19 @@ from __future__ import annotations
 from typing import TypedDict
 
 from daecore.memory.citation_upkeep import CitationRepair, CitationUnchecked, citation_support
-from daecore.memory.name_support import NamesSupport, names_preview
+from daecore.memory.name_support import NamesCount, names_count
 
 
 class CitationRepairSupport(CitationRepair, total=False):
-    code_references: NamesSupport
+    code_references: NamesCount
 
 
 class CitationUncheckedSupport(CitationUnchecked, total=False):
-    code_references: NamesSupport
+    code_references: NamesCount
 
 
 class NamesOnlySupport(TypedDict):
-    code_references: NamesSupport
+    code_references: NamesCount
 
 
 MemorySupport = CitationRepairSupport | CitationUncheckedSupport | NamesOnlySupport
@@ -28,7 +28,7 @@ def memory_support(observation, judgments, *, missing_names=()) -> MemorySupport
     ``judgments`` are the memory's citations as ``citation_judgments`` read them.
     """
     support = citation_support(observation, judgments)
-    names = names_preview(missing_names, observation.record.id)
+    names = names_count(missing_names)
     return {**(support or {}), 'code_references': names} if names is not None else support
 
 

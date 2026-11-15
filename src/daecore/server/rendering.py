@@ -113,11 +113,10 @@ def render(packet: dict, view: ReplyView | None = None) -> dict:
         if body.get(field):
             body[field] = [_item_workspace({key: value for key, value in item.items() if key != 'details'}, view)
                            for item in body[field]]
-    from daecore.memory.name_support import NAME_SUPPORT_TIME_PATHS
     from daecore.memory.read_facts import CORRECTION_TIME_PATHS
     from daecore.time_utils import UTC_CALENDAR, shown_times
 
-    facts = (*CORRECTION_TIME_PATHS, *NAME_SUPPORT_TIME_PATHS)
+    facts = CORRECTION_TIME_PATHS
     paths = (*facts, *(('items', '[]', *path) for path in facts),
              *(('pending', '[]', *path) for path in facts),
              ('lineage', 'events', '[]', 'at'), ('recorded_at',), ('files_checked_at',),

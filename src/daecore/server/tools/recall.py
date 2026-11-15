@@ -82,7 +82,9 @@ def _mark_support(bundle: dict, *, workspaces, cwd) -> list[dict]:
     from daecore.server.reads.links import LinkReadError, reader_access, recall_support
     from daecore.server.reads.retries import retry_read
 
-    if not bundle['items']:
+    # A memory saved moments ago and not yet searchable carries the same support as a ranked one.
+    pending = bundle.get('pending') or []
+    if not bundle['items'] and not pending:
         return []
     try:
         access, _notices = reader_access(workspaces, cwd=cwd)
@@ -95,11 +97,13 @@ def _mark_support(bundle: dict, *, workspaces, cwd) -> list[dict]:
 
         def read_support():
             check_access()
+            revisions = {evidence_reference(atom): atom.get('memory_revision') for atom in bundle['items']
+                         if atom.get('memory_revision') is not None}
+            revisions.update((item['memory_id'], item['memory_revision']) for item in pending)
             result = recall_support(
-                [evidence_reference(atom) for atom in bundle['items']], searcher=searcher,
-                get_store=lambda: get_context().memory_store(prepare=False), access=access,
-                expected_revisions={evidence_reference(atom): atom.get('memory_revision') for atom in bundle['items']
-                                    if atom.get('memory_revision') is not None},
+                [*(evidence_reference(atom) for atom in bundle['items']), *(item['memory_id'] for item in pending)],
+                searcher=searcher, get_store=lambda: get_context().memory_store(prepare=False), access=access,
+                expected_revisions=revisions,
             )
             check_access()
             return result
@@ -121,6 +125,12 @@ def _mark_support(bundle: dict, *, workspaces, cwd) -> list[dict]:
         if held:
             # A passage's connections are its file's; the key says so.
             atom['presentation']['file_links' if evidence_kind(reference) == 'corpus' else 'links'] = held
+    for item in pending:
+        flag = flags.get(item['memory_id'])
+        if flag is not None:
+            item['support'] = flag
+        else:
+            item.pop('support', None)
     return []
 
 
@@ -186,8 +196,10 @@ def recall(
     `moved`, with its edge id, its file (`target_path`, `moved_to`), repair
     tool and tokens (`more`: further flags;
     `unavailable`: support could not be checked): check the source, then
-    repair the citation or correct the claim. This never changes ranking or
-    proves the claim wrong; check current code before correcting.
+    repair the citation or correct the claim. `code_references.missing`
+    counts written code names gone from every workspace; inspect lists
+    them. This never changes ranking or proves the claim wrong; check
+    current code before correcting.
     `links` names a memory's
     `cites`, `points_to` and `mentions`, `file_links` the links in a passage's file.
     `workspace` and `origin_workspaces` name origins, not where an item

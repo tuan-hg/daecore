@@ -17,7 +17,7 @@ from dataclasses import dataclass
 
 from daecore.classifier.labels import evidence_roles
 from daecore.evidence_dates import passage_basis
-from daecore.memory.name_support import NAME_DETAILS_TIME_PATHS, NAME_SUPPORT_TIME_PATHS
+from daecore.memory.name_support import NAME_DETAILS_TIME_PATHS
 from daecore.memory.read_facts import CORRECTION_TIME_PATHS, MemoryDecisionFacts
 from daecore.memory.records.continuity_provenance import CONTINUITY_PROVENANCE_KEY
 from daecore.memory.records.contracts import EVENT_HEADER_TIME_PATHS
@@ -60,7 +60,7 @@ MEMORY_STATE_TIME_PATHS = (('retired_at',), ('adoption', 'at'))
 # every mapping value. A source's timestamps are stored only as UTC instants, so a passage's dates show
 # locally too; a date known only to the day names no offset and stays as written.
 _SHOWN_TIMES = (
-    *NAME_SUPPORT_TIME_PATHS, *NAME_DETAILS_TIME_PATHS,
+    *NAME_DETAILS_TIME_PATHS,
     *CORRECTION_TIME_PATHS, ('lineage', 'events', '[]', 'at'),
     *(('retirement', *path) for path in MEMORY_STATE_TIME_PATHS), ('adoption', 'at'),
     ('created_at',), ('first_recorded_at',), ('updated_at',), ('invalid_at',), ('revision_first_seen_at',),

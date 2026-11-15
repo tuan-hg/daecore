@@ -18,30 +18,13 @@ from daecore.storage.index.name_inventory import read_scan
 from daecore.time_utils import epoch_instant, format_time
 from daecore.workspace.scope import display_label
 
-NAMES_PREVIEW_BYTES = 1024
 NAMES_PREVIEW_LIMIT = 5
 
 
-class MissingWorkspacePreview(TypedDict):
-    workspace: str
-    missing_since: str
-    missing_basis: Literal['scan', 'git']
-    moved_to: NotRequired[str]
-    workspace_truncated: NotRequired[bool]
-    moved_to_truncated: NotRequired[bool]
-
-
-class MissingNamePreview(TypedDict):
-    reference: str
-    workspaces: list[MissingWorkspacePreview]
-    reference_truncated: NotRequired[bool]
-    workspaces_total: NotRequired[int]
-
-
-class NamesSupport(TypedDict):
-    status: Literal['gone']
-    items: list[MissingNamePreview]
-    total: int
+class NamesCount(TypedDict):
+    # Written names gone from every workspace for 24 hours; a listing shows only
+    # this count, and inspect's code_references section names each one.
+    missing: int
 
 
 class MissingWorkspaceDetail(TypedDict):
@@ -93,7 +76,6 @@ class NamesHealth(TypedDict):
     not_tracked: NotRequired[int | None]
 
 
-NAME_SUPPORT_TIME_PATHS = (('support', 'code_references', 'items', '[]', 'workspaces', '[]', 'missing_since'),)
 NAME_DETAILS_TIME_PATHS = (*(('code_references', 'items', '[]', 'workspaces', '[]', field)
                              for field in ('missing_since', 'first_seen', 'last_seen', 'checked_at')),
                            ('code_references', 'acknowledged', '[]', 'at'))
@@ -373,44 +355,12 @@ def shorten_field(item, field, limit):
     item[field + '_truncated'] = True
 
 
-def names_preview(missing, record_id: str) -> NamesSupport | None:
-    """Keep a byte-bounded warning, exact name count and dates in every reply."""
-    if not missing:
-        return None
-    items = []
-    for name in missing[:NAMES_PREVIEW_LIMIT]:
-        workspaces = [_workspace(item) for item in name.workspaces[:2]]
-        for workspace in workspaces:
-            shorten_field(workspace, 'workspace', 48)
-            if 'moved_to' in workspace:
-                shorten_field(workspace, 'moved_to', 80)
-        item = {'reference': name.name, 'workspaces': workspaces}
-        shorten_field(item, 'reference', 64)
-        if len(workspaces) < len(name.workspaces):
-            item['workspaces_total'] = len(name.workspaces)
-        items.append(item)
-    result = {'status': 'gone', 'items': items, 'total': len(missing)}
-
-    def size():
-        # Public rendering replaces UTC Z with the caller's local UTC offset.
-        # Reserve enough for even a timezone with seconds in its offset.
-        return _encoded_size(result) + 16 * sum(len(item['workspaces']) for item in items)
-
-    while size() > NAMES_PREVIEW_BYTES:
-        # Preserve distinct names before spending room on a second workspace.
-        for index, item in reversed(list(enumerate(items))):
-            if len(item['workspaces']) > 1:
-                item['workspaces'].pop()
-                item['workspaces_total'] = len(missing[index].workspaces)
-                break
-        else:
-            if len(items) == 1:
-                raise ValueError('one bounded name warning does not fit its declared budget')
-            items.pop()
-    return result
+def names_count(missing) -> NamesCount | None:
+    """How many of a memory's written names are gone from every workspace; ``inspect`` lists them."""
+    return {'missing': len(missing)} if missing else None
 
 
-__all__ = ['MissingWorkspace', 'MissingName', 'NameSupportRead', 'NamesAssessment', 'NamesSupport',
+__all__ = ['MissingWorkspace', 'MissingName', 'NameSupportRead', 'NamesAssessment', 'NamesCount',
            'NamesHealth',
-           'NamesDetails', 'names_preview', 'names_details', 'NAME_SUPPORT_TIME_PATHS', 'NAME_DETAILS_TIME_PATHS',
-           'NAMES_PREVIEW_BYTES', 'NAMES_PREVIEW_LIMIT']
+           'NamesDetails', 'names_count', 'names_details', 'NAME_DETAILS_TIME_PATHS',
+           'NAMES_PREVIEW_LIMIT']

@@ -1662,9 +1662,9 @@ not truth. An imported memory names its `source_path` and
 A citation shows `status` unless it is current, the file it cites
 (`target_path`) and `moved_to` when that file probably moved.
 `support` names known citation problems and their repair route, or says
-the lookup was unavailable. `support.code_references` warns of written
-file, function or flag names gone missing; ["code_references"] gives
-spellings, workspaces, dates and exact-move hints.
+the lookup was unavailable. `support.code_references.missing` counts
+written file, function or flag names gone missing; ["code_references"]
+lists them with spellings, workspaces, dates and exact-move hints.
 `workspace_offset` and `workspaces_total` describe split groups; `total`
 counts distinct references. Check current code before correcting. `more`
 lists omitted sections. A `corp_`
@@ -1815,8 +1815,10 @@ with notes): `total`, dated `items` shown, `hint` if some are cut.
 `moved`, with its edge id, its file (`target_path`, `moved_to`), repair
 tool and tokens (`more`: further flags;
 `unavailable`: support could not be checked): check the source, then
-repair the citation or correct the claim. This never changes ranking or
-proves the claim wrong; check current code before correcting.
+repair the citation or correct the claim. `code_references.missing`
+counts written code names gone from every workspace; inspect lists
+them. This never changes ranking or proves the claim wrong; check
+current code before correcting.
 `links` names a memory's
 `cites`, `points_to` and `mentions`, `file_links` the links in a passage's file.
 `workspace` and `origin_workspaces` name origins, not where an item
