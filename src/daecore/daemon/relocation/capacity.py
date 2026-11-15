@@ -25,8 +25,8 @@ def link_survives_relocation(path: Path, link: Path, *, source: Path, target: Pa
 def assess_relocation_capacity(source: Path, target: Path) -> CapacityAssessment:
     from daecore.daemon.relocation.copy import relocation_work_home
     from daecore.daemon.relocation.state import (
-        RELOCATION_BACKUP_METADATA_MAX_BYTES,
         RELOCATION_CONTROL_PATHS,
+        RELOCATION_METADATA_MAX_BYTES,
         RelocationStateError,
     )
     from daecore.daemon.runtime import runtime_copy_exclusions, runtime_relocation_changes
@@ -72,7 +72,7 @@ def assess_relocation_capacity(source: Path, target: Path) -> CapacityAssessment
     # The original source is already allocated: there is no second source
     # backup. External journal/publication metadata and source-volume disposal
     # bookkeeping each need headroom, even when all three volumes differ.
-    metadata = 2 * RELOCATION_BACKUP_METADATA_MAX_BYTES + 1024 * 1024
+    metadata = 2 * RELOCATION_METADATA_MAX_BYTES + 1024 * 1024
     return assess_capacity(((existing(target), additional),
-                            (source.parent, 2 * RELOCATION_BACKUP_METADATA_MAX_BYTES + 65536),
+                            (source.parent, 2 * RELOCATION_METADATA_MAX_BYTES + 65536),
                             (existing(relocation_work_home()), metadata)))

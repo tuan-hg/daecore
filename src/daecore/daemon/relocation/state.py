@@ -24,10 +24,9 @@ from daecore.tree_copy import remove_control_tree
 
 RELOCATION_STATE_SCHEMA_VERSION: Final[int] = 3
 RELOCATION_RECEIPT_NAME: Final[str] = "relocation.json"
+# One limit for a marker, a receipt and the move's record: what a writer may save is exactly
+# what every reader, the bounded status scan included, may read back.
 RELOCATION_METADATA_MAX_BYTES: Final[int] = 1024 * 1024
-# The move's record lists every file its owners replace inside the copy. This budget is
-# checked by the record's producer before any move, and by recovery before reading JSON.
-RELOCATION_BACKUP_METADATA_MAX_BYTES: Final[int] = 32 * 1024 * 1024
 RELOCATION_CONTROL_PATHS: Final[frozenset[str]] = frozenset(
     {SET_ASIDE_MARKER_NAME, RELOCATION_RECEIPT_NAME}
 )

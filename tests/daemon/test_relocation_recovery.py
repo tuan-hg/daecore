@@ -227,7 +227,7 @@ def test_recovery_diagnostics_can_change_without_modifying_data_authority(interr
 
 @pytest.mark.parametrize('damage', ['size', 'depth', 'integer', 'missing'])
 def test_unreadable_external_evidence_has_bounded_typed_refusal(interrupted_move, damage):
-    from daecore.daemon.relocation.state import RELOCATION_BACKUP_METADATA_MAX_BYTES
+    from daecore.daemon.relocation.state import RELOCATION_METADATA_MAX_BYTES
 
     config, source, target, request = interrupted_move
     payload = relocation_record_path(request.journal_id) / 'payload'
@@ -235,7 +235,7 @@ def test_unreadable_external_evidence_has_bounded_typed_refusal(interrupted_move
         payload.unlink()
     elif damage == 'size':
         with payload.open('wb') as stream:
-            stream.truncate(RELOCATION_BACKUP_METADATA_MAX_BYTES + 1)
+            stream.truncate(RELOCATION_METADATA_MAX_BYTES + 1)
     elif damage == 'depth':
         payload.write_bytes(b'[' * 50000 + b']' * 50000)
     else:

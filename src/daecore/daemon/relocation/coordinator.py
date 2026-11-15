@@ -21,7 +21,6 @@ from daecore.daemon.relocation import state as relocation_state
 from daecore.daemon.relocation.copy import (
     apply_copy_changes,
     bind_target_directory,
-    protected_exclusions,
     read_source_backup,
     record_copied_payload,
     record_relocation_phase,
@@ -395,7 +394,7 @@ def move_home_payload(
     move_journal_id = journal_id or uuid.uuid4().hex
     runtimes = relocation_runtimes(source)
     with control_directory(source.parent, trusted=True), control_directory(target.parent, create=True, trusted=True):
-        record = reserve_source_backup(source, target, journal_id=move_journal_id)
+        reserve_source_backup(source, target, journal_id=move_journal_id)
         if before_move is not None:
             before_move()
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -418,10 +417,10 @@ def move_home_payload(
             state='copying', payload_sha256=None,
         )
         # One pass over the source: each file is hashed as it is copied, and nothing reads the
-        # source again. Its record digest and the read-back below both come from these entries.
+        # source again. The read-back below, and the list of what removal may later delete from
+        # the old folder, both come from these entries.
         copied, entries = relocation_state.copy_relocation_payload(
             source, staging, excluded=runtime_copy_exclusions(source))
-        model_home_relative = record['model_home_relative']
         leases = plan_runtime_lease_copies(copied, target, runtimes)
         changes = list(runtime_relocation_changes(source, target))
         external = []
@@ -433,11 +432,7 @@ def move_home_payload(
                 external.append(lease)
         changes.extend(copied_diagnostic_changes(source / 'index.db', copied))
         record_copied_payload(
-            source, journal_id=move_journal_id, changes=changes, external_leases=external,
-            payload_sha256=tree_entries_sha256(
-                entries, label='relocation preimage', error=RelocationStateError,
-                excluded_relative_paths=protected_exclusions(source, model_home_relative=model_home_relative)),
-        )
+            source, journal_id=move_journal_id, entries=entries, changes=changes, external_leases=external)
         expected = {entry.relative_path: entry for entry in entries}
         for relative, written in apply_copy_changes(copied, changes, journal_id=move_journal_id).items():
             if written is None:

@@ -13,12 +13,12 @@ from daecore.relay_support.protocol import canonical_json_bytes, is_lower_hex
 from daecore.time_utils import parse_time
 from daecore.tree_copy import CopiedPathChange
 
-BACKUP_SCHEMA = 7
+BACKUP_SCHEMA = 8
 
 
 _BACKUP_KEYS = {
     'schema_version', 'source', 'target', 'journal_id', 'source_identity',
-    'payload_sha256', 'changes', 'external_leases', 'created_at', 'backup_hash',
+    'removable', 'payload_bytes', 'changes', 'external_leases', 'created_at', 'backup_hash',
     'target_identity', 'phase',
     'retained_target',
     'runtime_fingerprint',
@@ -68,11 +68,9 @@ def _validate_source_identity(record, source):
 
 def _validate_seal(record):
     # The source is described by the one pass that copies it, so a record opened before the
-    # copy has no digest yet.
-    described = record['payload_sha256'] is not None
+    # copy does not yet say what the old folder holds.
     if (not is_lower_hex(record['journal_id'], 32)
-            or (described and not is_lower_hex(record['payload_sha256'], 64))
-            or (not described and record['phase'] in {'copied', 'activated'})
+            or (record['removable'] is None and record['phase'] in {'copied', 'activated'})
             or not is_lower_hex(record['runtime_fingerprint'], 32)
             or parse_time(record['created_at']) is None
             or seal_record(record) != record):
@@ -82,6 +80,23 @@ def _validate_seal(record):
 def _validate_collections(record):
     if not isinstance(record['external_leases'], list) or not isinstance(record['changes'], list):
         raise ValueError('invalid source-preimage binding')
+
+
+def _validate_removable(record):
+    """What removal may delete from the old folder: sorted, confined relative paths, or nothing yet."""
+    removable, size = record['removable'], record['payload_bytes']
+    if removable is None:
+        if size is not None:
+            raise ValueError('invalid removal list')
+        return
+    if (not isinstance(removable, dict) or set(removable) != {'paths', 'subtrees'}
+            or type(size) is not int or size < 0):
+        raise ValueError('invalid removal list')
+    for values in removable.values():
+        if (not isinstance(values, list) or any(not isinstance(value, str) for value in values)
+                or values != sorted(set(values))
+                or any(CopiedPathChange(value).relative_path != value for value in values)):
+            raise ValueError('invalid removal list')
 
 
 def _validate_phase(record):
@@ -177,6 +192,7 @@ def validate_record(record, source: Path, journal_id: str, marker) -> dict:
     _validate_source_identity(record, source)
     _validate_seal(record)
     _validate_collections(record)
+    _validate_removable(record)
     _validate_phase(record)
     _validate_retained_target(record)
     _validate_marker(record, journal_id, marker)

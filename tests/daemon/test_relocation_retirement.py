@@ -71,7 +71,8 @@ def _move(tmp_path, monkeypatch, *, runtime=False, internal_models=False, source
     rename = Path.rename
 
     def busy(path, destination):
-        if path == source:
+        # Removal takes the old folder's entries out one by one; holding them keeps the folder.
+        if source in path.parents:
             raise PermissionError('injected busy original copy')
         return rename(path, destination)
 
@@ -96,19 +97,153 @@ def test_completion_cleanup_preserves_later_accepted_data(tmp_path, monkeypatch)
     assert not _collect()
 
 
-def test_divergent_original_is_visible_and_never_deleted(tmp_path, monkeypatch):
-    from daecore.artifact_observation import ObservationBudget
+def _listing(root):
+    return sorted(path.relative_to(root).as_posix() for path in root.rglob('*'))
 
-    source, target, _journal = _move(tmp_path, monkeypatch)
+
+def _alias(path, target):
+    if os.name == 'nt':
+        import _winapi
+        _winapi.CreateJunction(str(target), str(path))
+    else:
+        path.symlink_to(target, target_is_directory=True)
+
+
+def test_a_complete_move_leaves_nothing_at_the_old_place_and_never_hashes_it(tmp_path, monkeypatch):
+    """Nothing held the old folder, so the move's own completion removes it; and removal goes by the
+    list of what the move carried, so no file in the old folder is opened to be compared."""
+    from daecore.operations import tree_snapshot
+
+    source = _source_home(tmp_path, monkeypatch)
+    (source / 'memory').mkdir()
+    (source / 'memory' / 'records.jsonl').write_bytes(b'{}\n')
+    (source / 'relocation.json').write_bytes(b'the receipt an earlier move left here')
+    target = tmp_path / 'target'
+    hashed, real_hash = [], tree_snapshot.sha256_file
+
+    def hash_file(path):
+        if Path(path).is_relative_to(source):
+            hashed.append(Path(path).relative_to(source).as_posix())
+        return real_hash(path)
+
+    monkeypatch.setattr(tree_snapshot, 'sha256_file', hash_file)
+
+    result = coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
+
+    assert result.successful and result.cleanup == 'removed', result.detail
+    assert not source.exists()
+    assert hashed == []
+    assert (target / 'memory' / 'records.jsonl').read_bytes() == b'{}\n'
+
+
+def test_a_file_that_appeared_after_the_move_is_left_and_everything_carried_is_removed(tmp_path, monkeypatch):
+    """Removal deletes only what the new folder already has. A changed copy of a carried file is still
+    Daecore's and goes; a file nobody carried stays where it is, in a folder that stays set aside."""
+    from daecore.storage.database import probe_path_safety
+
+    source, target, journal = _move(tmp_path, monkeypatch)
+    (source / 'accepted').write_bytes(b'changed in the old folder after the move')
+    (source / 'daemon_events.jsonl.1').write_bytes(b'a log roll written during the move')
     (source / 'unique').write_bytes(b'preserve this')
+    (source / 'later').mkdir()
+    (source / 'later' / 'deep').write_bytes(b'and this')
+
     outcomes = _collect()
-    assert source.is_dir() and (source / 'unique').read_bytes() == b'preserve this'
-    assert any('changed' in item.reason for item in outcomes)
-    observations, roots = relocation_retirement.observe_relocation_artifacts(ObservationBudget(seconds=10))
-    item, = [item for item in observations if item.owner == 'relocation']
-    assert item.path == str(source) and item.cleanup == 'deferred'
-    assert any(root == source for _, root in roots)
+
+    assert _listing(source) == ['daecore.retired.json', 'later', 'later/deep', 'unique'], outcomes
+    assert (source / 'unique').read_bytes() == b'preserve this'
+    assert (source / 'later' / 'deep').read_bytes() == b'and this'
+    assert probe_path_safety(source).rule == 'retired-marker'
     assert (target / 'accepted').read_bytes() == b'original accepted data'
+    assert not any(item.status in {'failed', 'retained'} for item in outcomes), outcomes
+    # Removal is finished: later passes neither retry it nor touch what was left.
+    _collect()
+    assert _listing(source) == ['daecore.retired.json', 'later', 'later/deep', 'unique']
+
+
+def test_removal_stopped_by_a_file_in_use_goes_on_from_there_on_the_next_pass(tmp_path, monkeypatch):
+    source, target, _journal = _move(tmp_path, monkeypatch)
+    (target / 'accepted').write_bytes(b'accepted after the move')
+    rename = Path.rename
+
+    def in_use(path, destination):
+        if path == source / 'disabled':
+            raise PermissionError('injected: the file is open in another program')
+        return rename(path, destination)
+
+    with monkeypatch.context() as held:
+        held.setattr(Path, 'rename', in_use)
+        outcomes = _collect()
+    # The pass stops at the file it could not take: what sorts before it is gone, the rest waits.
+    partial = _listing(source)
+    assert 'accepted' not in partial and {'daecore.retired.json', 'disabled'} <= set(partial), outcomes
+    assert any('open in another program' in item.reason for item in outcomes)
+
+    outcomes = _collect()
+
+    assert not source.exists(), outcomes
+    assert (target / 'accepted').read_bytes() == b'accepted after the move'
+
+
+def test_a_carried_name_that_is_there_again_after_it_was_taken_is_left(tmp_path, monkeypatch):
+    """Its original is already out of the folder, so what holds the name now appeared after the move."""
+    source, _target, _journal = _move(tmp_path, monkeypatch)
+    rename = Path.rename
+
+    def in_use(path, destination):
+        if path == source / 'disabled':
+            raise PermissionError('injected: the file is open in another program')
+        return rename(path, destination)
+
+    with monkeypatch.context() as held:
+        held.setattr(Path, 'rename', in_use)
+        _collect()
+    (source / 'accepted').write_bytes(b'written here by someone else, after the original was taken')
+
+    outcomes = _collect()
+
+    assert _listing(source) == ['accepted', 'daecore.retired.json'], outcomes
+    assert (source / 'accepted').read_bytes() == b'written here by someone else, after the original was taken'
+
+
+@pytest.mark.parametrize('replaced', ['file', 'folder'])
+def test_removal_takes_a_link_itself_and_never_what_it_points_at(tmp_path, monkeypatch, replaced):
+    """A carried path that is now a link to somewhere outside is removed as a link."""
+    source = _source_home(tmp_path, monkeypatch)
+    (source / 'memory').mkdir()
+    (source / 'memory' / 'records.jsonl').write_bytes(b'{}\n')
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / 'precious').write_bytes(b'not part of Daecore')
+    target = tmp_path / 'target'
+    rename = Path.rename
+
+    def busy(path, destination):
+        if source in path.parents and not swapped:
+            raise PermissionError('injected busy original copy')
+        return rename(path, destination)
+
+    swapped = False
+    monkeypatch.setattr(Path, 'rename', busy)
+    result = coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
+    assert result.successful and result.cleanup == 'retained', result.detail
+    if replaced == 'folder':
+        (source / 'memory' / 'records.jsonl').unlink()
+        (source / 'memory').rmdir()
+        _alias(source / 'memory', outside)
+    else:
+        (source / 'accepted').unlink()
+        try:
+            (source / 'accepted').symlink_to(outside / 'precious')
+        except OSError:
+            pytest.skip('this account cannot create a file symlink')
+    swapped = True
+
+    outcomes = _collect()
+
+    assert not source.exists(), outcomes
+    assert (outside / 'precious').read_bytes() == b'not part of Daecore'
+    assert _listing(outside) == ['precious']
 
 
 def test_unrenderable_copy_metadata_keeps_its_verified_measurement_root(tmp_path, monkeypatch):
@@ -250,7 +385,7 @@ def test_a_second_move_does_not_strand_the_first_copy(tmp_path, monkeypatch):
     rename = Path.rename
 
     def busy(path, destination):
-        if path == middle:
+        if middle in path.parents:
             raise PermissionError('second copy is temporarily busy')
         return rename(path, destination)
 
@@ -456,13 +591,13 @@ def test_shared_volume_capacity_aggregates_exact_additional_demand(tmp_path, mon
     from daecore import disk_capacity
     from daecore.daemon.relocation.capacity import assess_relocation_capacity
     from daecore.daemon.relocation.state import (
-        RELOCATION_BACKUP_METADATA_MAX_BYTES,
+        RELOCATION_METADATA_MAX_BYTES,
     )
 
     source, target = tmp_path / 'source', tmp_path / 'target'
     source.mkdir()
     (source / 'data').write_bytes(b'x' * 51)
-    required = 2 * 1024 * 1024 + 4096 + 51 + 4 * RELOCATION_BACKUP_METADATA_MAX_BYTES + 65536
+    required = 2 * 1024 * 1024 + 4096 + 51 + 4 * RELOCATION_METADATA_MAX_BYTES + 65536
     calls = []
     monkeypatch.setattr(disk_capacity, 'free_bytes', lambda path: calls.append(path) or required)
     assert assess_relocation_capacity(source, target).sufficient is True

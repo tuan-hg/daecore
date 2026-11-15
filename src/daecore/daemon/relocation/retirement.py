@@ -1,8 +1,15 @@
-"""Completion-authorized retirement of exact relocation copies."""
+"""Removal of what a home move leaves behind, once its completion authorizes it.
+
+The folder a finished move left is removed by the list of what the move carried: its content is
+never compared, and anything the list does not name stays where it is. A copy an undone move set
+aside is evidence, so it is removed only while it still matches its recorded digest.
+"""
 from __future__ import annotations
 
 import contextlib
 import json
+import os
+import stat
 from pathlib import Path
 
 from daecore import file_probe, runtime_use
@@ -21,7 +28,7 @@ from daecore.relay_support.startup_files import SET_ASIDE_MARKER_NAME
 
 def _candidate(record):
     if record['phase'] == 'activated':
-        return Path(record['source']), record['source_identity'], record['payload_sha256']
+        return Path(record['source']), record['source_identity'], None
     retained = record['retained_target']
     if record['phase'] == 'rolled-back' and retained is not None:
         if retained['disposition'] == 'absent':
@@ -98,10 +105,21 @@ def _drain_job(group, value, record) -> None:
     if not file_probe.path_exists(group.payload, follow_symlinks=False):
         create_private_directory(group.payload)
     with contextlib.ExitStack() as held:
-        if not file_probe.path_exists(detached, follow_symlinks=False):
-            _detach_copy(held, root, detached, value, record)
-        if runtime_use.runtime_directory_identity(detached) != tuple(value['identity']):
-            raise WorkError('the detached home was replaced')
+        if record['phase'] == 'activated':
+            # Path by path, so one file in use stops this pass with the rest still to move:
+            # every pass goes on while the folder at the old place is still the one that moved.
+            # Its marker leaves last, so a marker already taken means that folder is gone and
+            # whatever is at the old place now belongs to someone else.
+            present = file_probe.path_exists(root, follow_symlinks=False)
+            if present and runtime_use.runtime_directory_identity(root) == tuple(value['identity']):
+                _detach_copy(held, root, detached, value, record)
+            elif present and not file_probe.path_exists(detached / SET_ASIDE_MARKER_NAME, follow_symlinks=False):
+                raise WorkError('the retained home was replaced')
+        else:
+            if not file_probe.path_exists(detached, follow_symlinks=False):
+                _detach_copy(held, root, detached, value, record)
+            if runtime_use.runtime_directory_identity(detached) != tuple(value['identity']):
+                raise WorkError('the detached home was replaced')
     _release_runtime_members(group, root, detached, value)
     group.release(reason='verified relocation copy has no remaining dependencies')
 
@@ -219,18 +237,21 @@ def _detach_copy(held, root, detached, value, record):
     if runtime_use.runtime_directory_identity(root) != tuple(value['identity']):
         raise WorkError('the retained home was replaced')
     for name, device, inode in value['members']:
+        member = root / 'runtime' / name
+        if not file_probe.path_exists(member, follow_symlinks=False):
+            continue  # An earlier pass already moved it out; its release pins it where it is now.
         try:
-            pin = held.enter_context(runtime_use.RuntimeUsePin(root / 'runtime' / name, exclusive=True))
+            pin = held.enter_context(runtime_use.RuntimeUsePin(member, exclusive=True))
         except OSError as exc:
             raise WorkError(f'active use or unverified process ownership keeps runtime {name}: {exc}') from exc
         if pin.identity != (device, inode):
             raise WorkError('a retained runtime was replaced')
     _dependencies(root, record)
-    if not file_probe.path_exists(root / SET_ASIDE_MARKER_NAME, follow_symlinks=False):
+    decaying = record['phase'] == 'activated'
+    if not any(file_probe.path_exists(place / SET_ASIDE_MARKER_NAME, follow_symlinks=False)
+               for place in ((root, detached) if decaying else (root,))):
         raise WorkError('the retained home is no longer inert')
-    if protected_payload_sha256(root, model_home_relative=value['model_home_relative']) != value['sha256']:
-        raise WorkError('the retained copy changed; preserve it for review')
-    if record['phase'] == 'activated':
+    if decaying:
         from daecore.daemon.relocation.copy import read_source_backup
 
         if read_source_backup(root, journal_id=record['journal_id']) is None:
@@ -238,14 +259,69 @@ def _detach_copy(held, root, detached, value, record):
     else:
         from daecore.daemon.relocation.state import read_relocation_marker
 
+        if protected_payload_sha256(root, model_home_relative=value['model_home_relative']) != value['sha256']:
+            raise WorkError('the retained copy changed; preserve it for review')
         marker = read_relocation_marker(root)
         if marker is None or marker.journal_id != record['journal_id']:
             raise WorkError('the retained target belongs to another operation')
     _dependencies(root, record)
     if runtime_use.runtime_directory_identity(root) != tuple(value['identity']):
         raise WorkError('the retained home changed before detachment')
-    root.rename(detached)
+    if decaying:
+        _detach_carried(root, detached, record['removable'])
+    else:
+        root.rename(detached)
     crashpoint('relocation-copy-detached')
+
+
+def _detach_carried(root: Path, detached: Path, removable: dict) -> None:
+    """Move what the move carried out of the old folder, for deletion; leave anything else in place.
+
+    Content is never compared: a log that changed since the move is still Daecore's. A link is
+    moved as the link it is and never entered. A name that is there again after its original was
+    taken appeared after the move, so it stays. The marker leaves last, and only then is the
+    folder itself removed; while anything else is left, the marker stays beside it.
+    """
+    paths, subtrees = set(removable['paths']), set(removable['subtrees'])
+    parents = {'/'.join(parts[:depth]) for value in paths | subtrees
+               for parts in [value.split('/')] for depth in range(1, len(parts))}
+
+    def clear(directory: Path, prefix: str, destination: Path) -> bool:
+        """Whether ``directory`` holds nothing once its carried entries are moved out."""
+        with os.scandir(directory) as entries:
+            children = sorted(entries, key=lambda entry: entry.name)
+        empty = True
+        for entry in children:
+            relative, taken = prefix + entry.name, destination / entry.name
+            if not prefix and entry.name == SET_ASIDE_MARKER_NAME:
+                continue
+            info = entry.stat(follow_symlinks=False)
+            # A real directory only: a symlink or a junction is taken as the link it is.
+            enterable = stat.S_ISDIR(info.st_mode) and not getattr(info, 'st_file_attributes', 0) & 0x400
+            if relative in subtrees or (relative in paths and not enterable):
+                if file_probe.path_exists(taken, follow_symlinks=False):
+                    empty = False
+                    continue
+                destination.mkdir(parents=True, exist_ok=True)
+                Path(entry.path).rename(taken)
+            elif enterable and (relative in paths or relative in parents):
+                if clear(Path(entry.path), f'{relative}/', taken):
+                    os.rmdir(entry.path)
+                else:
+                    empty = False
+            else:
+                empty = False
+        return empty
+
+    marker, taken = root / SET_ASIDE_MARKER_NAME, detached / SET_ASIDE_MARKER_NAME
+    if clear(root, '', detached):
+        if file_probe.path_exists(marker, follow_symlinks=False):
+            detached.mkdir(parents=True, exist_ok=True)
+            marker.rename(taken)
+        root.rmdir()
+    elif not file_probe.path_exists(marker, follow_symlinks=False):
+        # Something appeared after the marker was taken: the folder stays, so it stays set aside.
+        taken.rename(marker)
 
 
 def _release_runtime_members(group, root, detached, value):

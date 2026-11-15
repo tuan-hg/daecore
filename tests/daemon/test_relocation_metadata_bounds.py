@@ -27,21 +27,52 @@ def test_the_moves_record_is_private_outside_both_homes_and_leaves_the_source_un
     with control_descriptor(relocation_record_path(journal_id) / 'payload', private=True):
         pass
     record = read_source_backup(source, journal_id=journal_id)
-    assert record['phase'] == 'prepared' and record['payload_sha256'] is None
+    assert record['phase'] == 'prepared' and record['removable'] is None
     assert not relocation_record_path(journal_id).is_relative_to(tmp_path)
     assert list(source.iterdir()) == [] and read_source_backup(source) is None
 
 
-def test_backup_writer_refuses_unrecoverable_metadata_before_publication(tmp_path, monkeypatch):
+def test_a_record_too_large_to_read_back_is_refused_before_it_is_written(tmp_path, monkeypatch):
     from daecore.daemon.relocation import copy as relocation_copy
     from daecore.private_files import create_private_directory
 
     backup = tmp_path / 'backup'
     create_private_directory(backup)
-    monkeypatch.setattr(relocation_copy, 'RELOCATION_BACKUP_METADATA_MAX_BYTES', 100)
-    with pytest.raises(RelocationStateError, match='metadata budget'):
+    monkeypatch.setattr(relocation_copy, 'RELOCATION_METADATA_MAX_BYTES', 100)
+    with pytest.raises(RelocationStateError, match='size limit'):
         relocation_copy.reserve_source_backup(backup, tmp_path / 'target', journal_id='b' * 32)
     assert list(backup.iterdir()) == []
+    assert not relocation_copy.relocation_record_path('b' * 32).exists()
+
+
+def test_a_home_with_too_many_paths_to_list_fails_at_the_copy_and_a_listed_one_stays_readable(tmp_path):
+    """The list of what removal may delete is saved before the move commits, within the one limit every
+    reader uses, with room left for what later steps add; so no record is ever saved that cannot be read."""
+    from daecore.daemon.relocation import copy as relocation_copy
+    from daecore.operations.tree_snapshot import TreeSnapshotEntry
+
+    source = tmp_path / 'source'
+    source.mkdir()
+
+    def entries(count):
+        return tuple(TreeSnapshotEntry(f'memory/{index:06d}-' + 'x' * 80, 'file', size=3, content_sha256='0' * 64)
+                     for index in range(count))
+
+    relocation_copy.reserve_source_backup(source, tmp_path / 'target', journal_id='e' * 32)
+    with pytest.raises(RelocationStateError, match='size limit'):
+        relocation_copy.record_copied_payload(source, journal_id='e' * 32, entries=entries(12_000))
+    assert relocation_copy.read_relocation_record('e' * 32)['removable'] is None
+
+    record = relocation_copy.record_copied_payload(source, journal_id='e' * 32, entries=entries(9_000))
+    assert len(record['removable']['paths']) > 9_000 and record['payload_bytes'] == 27_000
+
+    def bounded(path, *, max_bytes):
+        assert max_bytes == RELOCATION_METADATA_MAX_BYTES
+        raw = path.read_bytes()
+        assert len(raw) <= max_bytes - 64 * 1024
+        return raw
+
+    assert relocation_copy.read_relocation_record('e' * 32, read_metadata=bounded) == record
 
 
 @pytest.mark.parametrize('relative', [
@@ -59,7 +90,7 @@ def test_copied_metadata_cannot_claim_reserved_paths(tmp_path, monkeypatch, rela
     # Recorded before anything is written into the copy, so the refusal changes nothing.
     with pytest.raises(RelocationStateError, match='reserved copied metadata'):
         relocation_copy.record_copied_payload(
-            source, journal_id='c' * 32, payload_sha256='1' * 64,
+            source, journal_id='c' * 32, entries=(),
             changes=(CopiedPathChange(relative, contents=b'forbidden'),))
 
 
@@ -72,7 +103,7 @@ def test_completed_record_remains_readable_without_source(tmp_path):
     from daecore.tree_copy import CopiedPathChange
 
     record = relocation_copy.record_copied_payload(
-        source, journal_id='d' * 32, payload_sha256='1' * 64,
+        source, journal_id='d' * 32, entries=(),
         changes=(CopiedPathChange('update-state.json', contents=b'{}'),))
     relocation_copy.mark_source_moved(source, journal_id='d' * 32)
     (source / SET_ASIDE_MARKER_NAME).unlink()

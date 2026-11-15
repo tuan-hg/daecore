@@ -12,8 +12,9 @@ from daecore import file_probe
 from daecore._atomic_file import publication_area
 from daecore.daemon.relocation import _backup as backup
 from daecore.daemon.relocation.state import (
-    RELOCATION_BACKUP_METADATA_MAX_BYTES,
     RELOCATION_CONTROL_PATHS,
+    RELOCATION_METADATA_MAX_BYTES,
+    RELOCATION_RECEIPT_NAME,
     RelocationStateError,
     normalize_relocation_path,
     read_relocation_marker,
@@ -81,11 +82,15 @@ def _publish(root: Path, path: Path, *, contents: bytes | None = None, link: str
         sync_parent(path)
 
 
-def _save_source_backup(source: Path, record: dict, *, create: bool = False) -> dict:
+# What the record may still grow by after the copy: the target's identity and what removal notes.
+_RECORD_GROWTH_RESERVE = 64 * 1024
+
+
+def _save_source_backup(source: Path, record: dict, *, create: bool = False, reserve: int = 0) -> dict:
     sealed = backup.seal_record(record)
     raw = canonical_json_bytes(sealed) + b'\n'
-    if len(raw) > RELOCATION_BACKUP_METADATA_MAX_BYTES:
-        raise RelocationStateError('relocation backup exceeds its metadata budget')
+    if len(raw) > RELOCATION_METADATA_MAX_BYTES - reserve:
+        raise RelocationStateError("the move's record exceeds its size limit")
     area = WorkArea(relocation_work_home())
     path = relocation_record_path(record['journal_id'])
     if not create:
@@ -130,7 +135,7 @@ def read_source_backup(source: Path, *, journal_id: str | None = None, check_mar
             if group.reference is None or not relocation_paths_equal(group.reference, source):
                 raise ValueError('relocation work reference names another source')
             reader = read_control_bytes if read_metadata is None else read_metadata
-            raw = reader(group.payload, max_bytes=RELOCATION_BACKUP_METADATA_MAX_BYTES)
+            raw = reader(group.payload, max_bytes=RELOCATION_METADATA_MAX_BYTES)
         return backup.validate_record(json.loads(raw), source, journal_id, marker)
     except (OSError, ValueError, TypeError, KeyError, RecursionError, RuntimeError) as exc:
         raise RelocationStateError(f'relocation source backup is unreadable or unsupported: {exc}') from exc
@@ -172,7 +177,7 @@ def reserve_source_backup(source: Path, target: Path, *, journal_id: str) -> dic
         'schema_version': backup.BACKUP_SCHEMA,
         'source': str(source), 'target': str(target), 'journal_id': journal_id,
         'source_identity': [info.st_dev, info.st_ino],
-        'payload_sha256': None,
+        'removable': None, 'payload_bytes': None,
         'changes': [], 'external_leases': [], 'created_at': format_time(utc_now()),
         'target_identity': None, 'phase': 'prepared',
         'retained_target': None,
@@ -182,9 +187,6 @@ def reserve_source_backup(source: Path, target: Path, *, journal_id: str) -> dic
         'retirement': None,
         'home_id': home_identity(home=source),
     }
-    raw = canonical_json_bytes(backup.seal_record(record))
-    if len(raw) > RELOCATION_BACKUP_METADATA_MAX_BYTES:
-        raise RelocationStateError('relocation backup exceeds its metadata budget; nothing was changed')
     return _save_source_backup(source, record, create=True)
 
 
@@ -240,17 +242,44 @@ def _change_entries(changes) -> list[dict]:
     return entries
 
 
-def record_copied_payload(source: Path, *, journal_id: str, payload_sha256: str, changes=(),
-                          external_leases=()) -> dict:
-    """Record what the one copy pass read from the source and what its owners will change in the copy.
+def _removable(source: Path, entries, *, model_home_relative: str | None) -> dict:
+    """What may later be deleted from the old folder: what this move carried, and what it chose not to.
+
+    Removal deletes nothing else, so a file that appears in the old folder after the copy pass,
+    which the new folder therefore does not have, is never deleted. The runtimes and the package
+    cache are Daecore's whole: each is one subtree, bytecode a running program adds included. The
+    reserved log and lock names, and an earlier move's receipt, are Daecore's although no copy
+    carries them.
+    """
+    from daecore.daemon.runtime import relocation_runtimes, runtime_copy_exclusions
+
+    subtrees = ({runtime.relative_to(source).as_posix() for runtime in relocation_runtimes(source)}
+                | runtime_copy_exclusions(source))
+    subtrees = {value for value in subtrees
+                if not any(value.startswith(f'{other}/') for other in subtrees)}
+    paths = ({entry.relative_path for entry in entries} | backup.mutable_paths(model_home_relative)
+             | {RELOCATION_RECEIPT_NAME})
+    paths = {value for value in paths
+             if not any(value == subtree or value.startswith(f'{subtree}/') for subtree in subtrees)}
+    return {'paths': sorted(paths), 'subtrees': sorted(subtrees)}
+
+
+def record_copied_payload(source: Path, *, journal_id: str, entries, changes=(), external_leases=()) -> dict:
+    """Record what the one copy pass carried and what its owners will change in the copy.
 
     The changes are recorded before they are applied, so an undone move can still tell a copy
     that holds only its source's files and these replacements from one that holds anything else.
+    A home too large to describe within the record's limit fails here, before anything is
+    activated.
     """
     record = require_source_backup(source, journal_id=journal_id)
-    return _save_source_backup(source, {**record, 'payload_sha256': payload_sha256,
-                                        'changes': _change_entries(changes),
-                                        'external_leases': list(external_leases)})
+    return _save_source_backup(source, {
+        **record,
+        'removable': _removable(source, entries, model_home_relative=record['model_home_relative']),
+        'payload_bytes': sum(entry.size or 0 for entry in entries if entry.kind == 'file'),
+        'changes': _change_entries(changes),
+        'external_leases': list(external_leases),
+    }, reserve=_RECORD_GROWTH_RESERVE)
 
 
 def require_source_backup(source: Path, *, journal_id: str | None = None) -> dict:
