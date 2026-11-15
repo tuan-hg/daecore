@@ -197,7 +197,7 @@ def test_a_note_that_cannot_be_read_leaves_the_rebuild_whole(store, tmp_path):
         assert _found(conn, 'lighthouse') == [memory_id(PLANTED)]
 
 
-@pytest.mark.parametrize('damage', ['note', 'payload'])
+@pytest.mark.parametrize('damage', ['note', 'note-list', 'unstorable-note', 'payload'])
 @pytest.mark.parametrize('held', [True, False], ids=['held', 'not-yet-held'])
 def test_a_noted_memory_whose_notes_cannot_be_read_leaves_the_rebuild_whole(store, tmp_path, damage, held):
     import json
@@ -206,7 +206,8 @@ def test_a_noted_memory_whose_notes_cannot_be_read_leaves_the_rebuild_whole(stor
 
     with _raw(tmp_path) as conn:
         (payload,) = conn.execute('SELECT payload FROM records WHERE id=?', (memory_id(KEPT),)).fetchone()
-        damaged = (json.dumps({**json.loads(payload), 'metadata': {'annotations': [{}]}}) if damage == 'note'
+        notes = {'note': [{}], 'note-list': 42, 'unstorable-note': [{'content': '\ud800'}]}.get(damage)
+        damaged = (json.dumps({**json.loads(payload), 'metadata': {'annotations': notes}}) if notes is not None
                    else payload[:-1])
         conn.execute('UPDATE records SET payload=? WHERE id=?', (damaged, memory_id(KEPT)))
         if held:
@@ -235,6 +236,20 @@ def test_a_note_read_through_a_repeated_key_still_owes_its_entry(store, tmp_path
         assert text.count(note) == 1
         conn.execute('UPDATE records SET payload=? WHERE id=?',
                      (text.replace(note, '"content": 42, ' + note), memory_id(KEPT)))
+        _missing_note_entry(conn)
+        conn.commit()
+
+    assert store.repair_word_index(rebuild=False)['entry_faults'] == 1
+    assert store.repair_word_index(rebuild=True)['rebuilt'] is True
+    assert store.repair_word_index(rebuild=False) == {'entry_faults': 0, 'text_error': None, 'rebuilt': False}
+    with _raw(tmp_path) as conn:
+        assert _found_in_notes(conn, 'tide') == [memory_id(KEPT)]
+
+
+def test_a_noted_memory_that_lost_its_note_time_still_owes_its_entry(store, tmp_path):
+    # A query row without its note time is that row's own fault; the note index follows the payload.
+    with _raw(tmp_path) as conn:
+        conn.execute('UPDATE record_queries SET noted_at=NULL WHERE rowid=?', (_kept_rowid(conn),))
         _missing_note_entry(conn)
         conn.commit()
 

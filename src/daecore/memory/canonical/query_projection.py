@@ -225,9 +225,21 @@ def notes_text(values: Mapping) -> str | None:
 
     metadata = values.get('metadata')
     notes = (metadata if isinstance(metadata, Mapping) else {}).get(ANNOTATIONS_KEY) or ()
-    # A held record's damaged note has no words to search.
-    words = [note['content'] for note in notes if isinstance(note, Mapping) and isinstance(note.get('content'), str)]
+    # A held record's damaged notes, or a damaged list of them, have no words to search.
+    if not isinstance(notes, (list, tuple)):
+        return None
+    words = [note['content'] for note in notes
+             if isinstance(note, Mapping) and isinstance(note.get('content'), str) and _storable(note['content'])]
     return '\n'.join(words) if words else None
+
+
+def _storable(text: str) -> bool:
+    """Whether the index can store this text: a lone surrogate a damaged payload decodes to has no UTF-8 form."""
+    try:
+        text.encode('utf-8')
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def write_record_notes(conn, rowid: int, values: Mapping) -> None:
