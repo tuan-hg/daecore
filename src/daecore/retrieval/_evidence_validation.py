@@ -155,12 +155,14 @@ def _item_dates_and_origins(item):
     nullable_string(item['recorded_at'], field='recorded_at')
     if item['time_basis'] is not None and item['time_basis'] not in TIME_BASES:
         raise RetrievalContractError('retrieval time basis must identify its stored date source')
+    # Which origins a memory lists is its read's rule: several, or the one that saved the text again when the
+    # memory itself has no workspace. The contract checks only their shape.
     origins = item['origin_workspace_ids']
     if origins is not None and (
-        not isinstance(origins, list) or len(origins) < 2 or len(set(origins)) != len(origins)
+        not isinstance(origins, list) or not origins or len(set(origins)) != len(origins)
         or not all(isinstance(origin, str) and origin for origin in origins)
     ):
-        raise RetrievalContractError('origin workspaces must be two or more distinct ids, or null')
+        raise RetrievalContractError('origin workspaces must be distinct ids, or null')
 
 
 def _item_provenance(item):

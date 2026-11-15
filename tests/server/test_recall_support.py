@@ -81,6 +81,18 @@ def _remember(store, base, content, *citations):
     return record.id
 
 
+def _in_workspace():
+    """A request made from inside the test workspace."""
+    import os
+    from pathlib import Path
+
+    from daecore.server.attribution import CWD_META_KEY
+    from tests._helpers.mcp_context import request_context
+
+    ctx, _ = request_context('codex', meta={CWD_META_KEY: str(Path(os.environ['DAECORE_HOME']) / 'workspace')})
+    return ctx
+
+
 def _recall(recall, query='installer') -> dict:
     result = recall(query, workspaces='all')
     assert TypeAdapter(get_type_hints(recall)['return']).validate_python(
@@ -778,3 +790,14 @@ def test_corpus_link_hints_batch_reads_and_cache_repeated_destinations(served, m
     # Two batch reads plus at most four target lookups, regardless of the
     # number of files repeating these destinations (two or twenty here).
     assert len(reads) <= 6, reads
+
+
+def test_a_memory_saved_without_a_workspace_names_the_one_that_saved_it_again(served):
+    tools, base, store = served
+    memory = _remember(store, base, 'The installer runs twice.')
+    again = rendered(tools['remember'](content='The installer runs twice.', model=None, ctx=_in_workspace()))
+    assert again['outcome'] == 'reaffirmed'
+
+    (item,) = [item for item in _recall(tools['recall'])['items'] if item['id'] == shown(memory)]
+
+    assert (item['workspace_id'], item['origin_workspace_ids']) == (None, ['ws-test'])
