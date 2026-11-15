@@ -80,9 +80,8 @@ class RelocatePlan:
 # What runs Daecore at the new folder once the move is recorded.
 SERVICE_RUNNING = 'running'
 SERVICE_ON_DEMAND = 'on_demand'  # It was not running; an assistant app starts it when it needs it.
-SERVICE_DISABLED = 'disabled'  # Daecore was disabled before the move and stays so.
 SERVICE_FAILED = 'failed'
-_SERVICE_FINE = frozenset({SERVICE_RUNNING, SERVICE_ON_DEMAND, SERVICE_DISABLED})
+_SERVICE_FINE = frozenset({SERVICE_RUNNING, SERVICE_ON_DEMAND})
 
 
 class MoveCommittedError(RelocationStateError):
@@ -113,9 +112,13 @@ class RelocateResult:
             return self.plan is not None and self.plan.allowed
         return self.storage_moved and self.service in _SERVICE_FINE
 
-    def to_dict(self, *, connections: tuple[Path, ...] = (), old_copy: dict | None = None) -> dict[str, object]:
+    def to_dict(self, *, connections: tuple[Path, ...] = (), connections_error: str | None = None,
+                old_copy: dict | None = None) -> dict[str, object]:
         """The four parts a move reports: storage and service from here, and from the command the
-        assistant-app files someone edited to point inside a Daecore folder and the old copy's state."""
+        assistant-app files someone edited to point inside a Daecore folder and the old copy's state.
+
+        Connections that could not be checked read as null with the reason, never as an empty list.
+        """
         return {
             "ok": self.successful,
             "dry_run": self.dry_run,
@@ -123,7 +126,8 @@ class RelocateResult:
             "target": str(self.target),
             "storage": "moved" if self.storage_moved else "not_moved",
             "service": self.service,
-            "connections": [str(path) for path in connections],
+            "connections": None if connections_error is not None else [str(path) for path in connections],
+            "connections_error": connections_error,
             "old_copy": old_copy,
             "recovery_required": self.recovery_required,
             "detail": self.detail,
@@ -704,9 +708,8 @@ def relocate_home(plan: RelocatePlan, *,
                     f'the move to {target} is recorded, but finishing it failed ({exc}); '
                     'Daecore finishes it when it next starts'
                 ) from exc
-            if file_probe.path_is_file(target / "disabled"):
-                service = SERVICE_DISABLED
-            elif not daemon_was_running:
+            # A disabled Daecore is never moved: the kill switch refuses the command before it starts.
+            if not daemon_was_running:
                 service = SERVICE_ON_DEMAND
             else:
                 service = SERVICE_RUNNING if restart_daemon(target) else SERVICE_FAILED

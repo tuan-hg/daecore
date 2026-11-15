@@ -313,6 +313,76 @@ def test_a_purge_names_what_a_file_in_use_kept_and_finishes_when_retried(tmp_pat
     assert not source.exists() and not job.exists() and read_relocation_record(journal) is None
 
 
+def test_a_move_through_the_command_reports_all_four_parts(tmp_path, monkeypatch, capsys):
+    """Run as a person runs it, so each part is read under the move's own operation, not a test's."""
+    import json
+    import sys
+
+    from daecore.cli.entry import main
+
+    source = _source_home(tmp_path, monkeypatch)
+    (source / 'disabled').unlink()
+    target = tmp_path / 'target'
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'relocate', str(target), '--yes', '--json'])
+
+    with pytest.raises(SystemExit) as stopped:
+        main()
+
+    payload = json.loads(capsys.readouterr().out)
+    assert stopped.value.code == 0, payload
+    # The service was not running, so an assistant app starts it at the new folder when it needs it.
+    assert (payload['storage'], payload['service'], payload['connections'], payload['connections_error']) == (
+        'moved', 'on_demand', [], None)
+    assert (payload['old_copy']['path'], payload['old_copy']['removed']) == (str(source), True)
+    assert not source.exists() and (target / 'accepted').read_bytes() == b'original accepted data'
+
+
+def test_a_disabled_daecore_is_not_moved(tmp_path, monkeypatch, capsys):
+    """The kill switch lets through only what shows or lifts it; enabling first is the way to move."""
+    import sys
+
+    from daecore import exit_codes
+    from daecore.cli.entry import main
+
+    source = _source_home(tmp_path, monkeypatch)
+    target = tmp_path / 'target'
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'relocate', str(target), '--yes'])
+
+    with pytest.raises(SystemExit) as stopped:
+        main()
+
+    assert stopped.value.code == exit_codes.DISABLED
+    assert 'daecore enable' in capsys.readouterr().err
+    assert (source / 'accepted').read_bytes() == b'original accepted data' and not target.exists()
+
+
+def test_a_real_purge_removes_the_folder_the_move_left_and_its_record(tmp_path, monkeypatch, capsys):
+    """Through the uninstall command, so the removal runs with the authority and at the point a purge gives it."""
+    import argparse
+
+    from daecore.cli.commands import setup as setup_commands
+    from daecore.daemon import activation
+    from daecore.security import key_material
+
+    source, target, journal = _move(tmp_path, monkeypatch)
+    assert source.exists(), 'the old folder is still being removed when the purge starts'
+    monkeypatch.setattr(activation, 'request_daemon_stop', lambda: True)
+    monkeypatch.setattr(key_material, 'credential_backend_available', lambda: True)
+    # The key store is the operating system's; this test is about the folder the move left.
+    monkeypatch.setattr(key_material, 'plan_key_deletion', lambda **_kwargs: key_material.KeyDeletionPlan(None, ()))
+    monkeypatch.setattr(key_material, 'execute_key_deletion',
+                        lambda _plan: key_material.KeyDeletionOutcome((), complete=True))
+    monkeypatch.setattr(key_material, 'revalidate_key_deletion_plan', lambda _plan, **_kwargs: None)
+
+    code = setup_commands.cmd_uninstall(argparse.Namespace(
+        project_root=str(tmp_path), dry_run=False, purge=True, yes=True, confirm_purge='PURGE'))
+
+    said = capsys.readouterr()
+    assert code == 0, said.out + said.err
+    assert not source.exists() and not target.exists()
+    assert read_relocation_record(journal) is None
+
+
 def test_removal_stopped_by_a_file_in_use_goes_on_from_there_on_the_next_pass(tmp_path, monkeypatch):
     source, target, _journal = _move(tmp_path, monkeypatch)
     (target / 'accepted').write_bytes(b'accepted after the move')

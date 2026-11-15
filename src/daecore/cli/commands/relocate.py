@@ -13,7 +13,6 @@ from daecore._exclusive_lock import lock_fault
 from daecore.cli import data
 from daecore.daemon.relocation import coordinator
 from daecore.daemon.relocation.coordinator import (
-    SERVICE_DISABLED,
     SERVICE_FAILED,
     SERVICE_ON_DEMAND,
     MoveCommittedError,
@@ -25,7 +24,6 @@ from daecore.paths import home as daecore_home
 
 _SERVICE_TEXT = {
     SERVICE_ON_DEMAND: ('ok', 'starts when an assistant app needs it'),
-    SERVICE_DISABLED: ('info', 'disabled, as it was before the move'),
     SERVICE_FAILED: ('fail', "did not start at the new folder; run `daecore restart`"),
 }
 
@@ -208,8 +206,9 @@ def _run_json(source: Path, target: Path, *, dry_run: bool) -> int:
         result = RelocateResult(source, target, moved=False, dry_run=False, detail=str(exc),
                                 recovery_required=coordinator.maintenance_recovery_pending(), plan=plan)
     if result.storage_moved:
-        connections, _error = _connections()
-        data.emit_json(result.to_dict(connections=connections, old_copy=_old_copy()))
+        connections, connections_error = _connections()
+        data.emit_json(result.to_dict(connections=connections, connections_error=connections_error,
+                                      old_copy=_old_copy()))
     else:
         data.emit_json(result.to_dict())
     return exit_codes.OK if result.successful else exit_codes.FAILED
