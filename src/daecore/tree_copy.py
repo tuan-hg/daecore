@@ -1,9 +1,11 @@
 """Copy recovery trees into private storage without traversing destination aliases."""
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import stat
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -54,7 +56,9 @@ def _held_child(path: Path, parent: int | None, *, directory: bool):
         os.close(held)
 
 
-def _copy_file(source: Path, target: Path, source_parent: int | None, target_parent: int | None) -> None:
+def _copy_file(source: Path, target: Path, source_parent: int | None, target_parent: int | None, *,
+               digest=None) -> int:
+    """Copy one regular file and return its size; ``digest`` is fed every block as it is read."""
     with _held_child(source, source_parent, directory=False) as input_fd:
         before = os.fstat(input_fd)
         if not stat.S_ISREG(before.st_mode):
@@ -68,6 +72,8 @@ def _copy_file(source: Path, target: Path, source_parent: int | None, target_par
                 if not block:
                     raise OSError(f'recovery source changed during copy: {source}')
                 stream.write(block)
+                if digest is not None:
+                    digest.update(block)
                 remaining -= len(block)
             stream.flush()
             if os.name != 'nt':
@@ -78,15 +84,22 @@ def _copy_file(source: Path, target: Path, source_parent: int | None, target_par
         after = os.fstat(input_fd)
         if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
             raise OSError(f'recovery source changed during copy: {source}')
+        return before.st_size
 
 
-def copy_private_tree(source: Path, target: Path, *, excluded: frozenset[str] = frozenset()) -> None:
+def copy_private_tree(source: Path, target: Path, *, excluded: frozenset[str] = frozenset(),
+                      record: Callable[[str, str, int | None, str | None, str | None], None] | None = None) -> None:
     """Populate an existing private root; every payload entry must be new.
 
     Exclusions name exact source-relative paths, including root metadata.
     Symlinks are copied as links; directory reparse points are refused. POSIX
     operations use held directory descriptors, Windows holds each physical
     parent against rename. A partial copy remains private for owner recovery.
+
+    ``record`` is told each entry as it is copied: its relative path, its kind (``file``,
+    ``directory`` or ``symlink``), and for a file its size and the SHA-256 of the bytes that
+    were read, or for a link its target. A caller that needs a description of what was copied
+    gets it from this one read of the source.
     """
     source, target = Path(source), Path(target)
     excluded = frozenset(CopiedPathChange(value).relative_path for value in excluded)
@@ -95,13 +108,16 @@ def copy_private_tree(source: Path, target: Path, *, excluded: frozenset[str] = 
         with os.scandir(src_fd if src_fd is not None else src) as entries:
             for entry in entries:
                 source_path, target_path = src / entry.name, dst / entry.name
-                if source_path.relative_to(source).as_posix() in excluded:
+                relative = source_path.relative_to(source).as_posix()
+                if relative in excluded:
                     continue
                 info = entry.stat(follow_symlinks=False)
                 if stat.S_ISLNK(info.st_mode):
                     link = os.readlink(source_path if src_fd is None else entry.name, dir_fd=src_fd)
                     os.symlink(link, target_path if dst_fd is None else entry.name, dir_fd=dst_fd,
                                target_is_directory=bool(getattr(info, 'st_file_attributes', 0) & 0x10))
+                    if record is not None:
+                        record(relative, 'symlink', None, None, link)
                 elif getattr(info, 'st_file_attributes', 0) & 0x400:
                     raise OSError(f'recovery tree contains a directory alias: {source_path}')
                 elif stat.S_ISDIR(info.st_mode):
@@ -109,11 +125,16 @@ def copy_private_tree(source: Path, target: Path, *, excluded: frozenset[str] = 
                         create_private_directory(target_path)
                     else:
                         os.mkdir(entry.name, 0o700, dir_fd=dst_fd)
+                    if record is not None:
+                        record(relative, 'directory', None, None, None)
                     with (_held_child(source_path, src_fd, directory=True) as child_src,
                           _held_child(target_path, dst_fd, directory=True) as child_dst):
                         walk(source_path, target_path, child_src, child_dst)
                 elif stat.S_ISREG(info.st_mode):
-                    _copy_file(source_path, target_path, src_fd, dst_fd)
+                    digest = hashlib.sha256() if record is not None else None
+                    size = _copy_file(source_path, target_path, src_fd, dst_fd, digest=digest)
+                    if record is not None:
+                        record(relative, 'file', size, digest.hexdigest(), None)
                 else:
                     raise OSError(f'recovery tree contains an unsupported file: {source_path}')
 

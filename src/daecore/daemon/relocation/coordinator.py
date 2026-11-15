@@ -1,10 +1,11 @@
 """Plan, move, verify and activate a home under the shared maintenance fence.
 
-The fence owns daemon shutdown and admission. The payload mover preserves an
-inert backup, verifies staging and publishes a sealed receipt. The coordinator
-then verifies the destination, records it as Daecore's location, reopens and
-restores service. Recording the location is the whole activation: every
-Daecore program reads that record again each time it looks for the home.
+The fence owns daemon shutdown and admission. The payload mover copies the home
+once, hashing as it reads, reads the copy back once, and publishes it with a
+sealed receipt. The coordinator then verifies the destination and records it as
+Daecore's location. That record is the commit point: every Daecore program reads
+it again each time it looks for the home, so before it is written the source is
+still the home, untouched, and after it the move is only ever finished forward.
 """
 from __future__ import annotations
 
@@ -19,19 +20,18 @@ from daecore import exception_text, file_probe, home_pointer, term
 from daecore.daemon.relocation import state as relocation_state
 from daecore.daemon.relocation.copy import (
     apply_copy_changes,
-    bind_copy_changes,
     bind_target_directory,
+    protected_exclusions,
     read_source_backup,
+    record_copied_payload,
     record_relocation_phase,
     reserve_source_backup,
-    seal_source_backup,
 )
 from daecore.daemon.relocation.state import (
     RelocationResidual,
     RelocationStateError,
     classify_relocation_residual,
     normalize_relocation_path,
-    payload_tree_sha256,
     publish_final_receipt,
     publish_relocation_marker,
     read_final_receipt,
@@ -388,16 +388,15 @@ def move_home_payload(
         runtime_relocation_changes,
     )
     from daecore.inference.model.cache import apply_runtime_lease_copies, plan_runtime_lease_copies
-    from daecore.operations.tree_snapshot import verify_tree_copy
+    from daecore.operations.tree_snapshot import tree_entries_sha256, tree_snapshot_entries
     from daecore.storage.index.diagnostics import copied_diagnostic_changes
 
     move_journal_id = journal_id or uuid.uuid4().hex
     runtimes = relocation_runtimes(source)
     with control_directory(source.parent, trusted=True), control_directory(target.parent, create=True, trusted=True):
-        reserve_source_backup(source, target, journal_id=move_journal_id)
+        record = reserve_source_backup(source, target, journal_id=move_journal_id)
         if before_move is not None:
             before_move()
-        seal_source_backup(source, journal_id=move_journal_id)
         target.parent.mkdir(parents=True, exist_ok=True)
         if plan.residual is not None:
             relocation_state.remove_relocation_residual(
@@ -412,15 +411,16 @@ def move_home_payload(
 
         staging = relocation_staging_path(target)
         create_private_directory(staging)
-        bind_target_directory(source, staging)
+        bind_target_directory(source, staging, journal_id=move_journal_id)
         publish_relocation_marker(
             staging, source=source, target=target, journal_id=move_journal_id,
             state='copying', payload_sha256=None,
         )
-        excluded = runtime_copy_exclusions(source)
-        relocation_state.copy_relocation_payload(source, staging, excluded=excluded)
-        copied = verify_tree_copy(source, staging, excluded=(
-            relocation_state.RELOCATION_CONTROL_PATHS | excluded | runtime_copy_exclusions(source)))
+        # One pass over the source: each file is hashed as it is copied, and nothing reads the
+        # source again. Its record digest and the read-back below both come from these entries.
+        copied, entries = relocation_state.copy_relocation_payload(
+            source, staging, excluded=runtime_copy_exclusions(source))
+        model_home_relative = record['model_home_relative']
         leases = plan_runtime_lease_copies(copied, target, runtimes)
         changes = list(runtime_relocation_changes(source, target))
         external = []
@@ -431,9 +431,25 @@ def move_home_payload(
             else:
                 external.append(lease)
         changes.extend(copied_diagnostic_changes(source / 'index.db', copied))
-        bind_copy_changes(source, changes, external_leases=external)
-        apply_copy_changes(copied, changes)
-        staged_payload_sha256 = payload_tree_sha256(staging)
+        record_copied_payload(
+            source, journal_id=move_journal_id, changes=changes, external_leases=external,
+            payload_sha256=tree_entries_sha256(
+                entries, label='relocation preimage', error=RelocationStateError,
+                excluded_relative_paths=protected_exclusions(source, model_home_relative=model_home_relative)),
+        )
+        expected = {entry.relative_path: entry for entry in entries}
+        for relative, written in apply_copy_changes(copied, changes, journal_id=move_journal_id).items():
+            if written is None:
+                expected.pop(relative, None)
+            else:
+                expected[relative] = written
+        # One pass over the copy: what the disk now holds must be what was read and written.
+        staged = tree_snapshot_entries(
+            staging, label='relocation payload', error=RelocationStateError,
+            excluded_relative_paths=relocation_state.RELOCATION_CONTROL_PATHS, allow_empty=True)
+        if {entry.relative_path: entry for entry in staged} != expected:
+            raise RelocationStateError('the copy read back differently from what was copied; nothing was activated')
+        staged_payload_sha256 = tree_entries_sha256(staged, label='relocation payload', error=RelocationStateError)
         publish_relocation_marker(
             staging,
             source=source,
@@ -464,7 +480,7 @@ def move_home_payload(
 
         # Recording the new location belongs to the fenced coordinator, after
         # the relocated identity verifies.
-        detail = f"copied and verified {target}; source retained as the recovery copy at {source}"
+        detail = f"copied and verified {target}; {source} stays the home until the new location is recorded"
         return RelocateResult(
             source=source,
             target=target,
@@ -588,10 +604,8 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
 
             daemon_was_running = fence.daemon_was_running
             from daecore.daemon.candidate_checks import validate_runtime_candidate
-            from daecore.daemon.relocation.copy import (
-                read_relocation_record,
-                restore_location,
-            )
+            from daecore.daemon.relocation.copy import read_relocation_record
+            from daecore.daemon.relocation.recovery import finish_committed_move
             from daecore.relay_support.runtime_selection import select_runtime
 
             # Until the location is recorded, only this process resolves the target, through
@@ -626,10 +640,21 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
                 try:
                     home_pointer.record_home(target, journal=journal_id)
                 except (OSError, RuntimeError, ValueError) as exc:
+                    # The record is the commit point, so only what it says now decides: a write
+                    # that landed before failing is a finished move.
+                    try:
+                        committed = home_pointer.moved_by(journal_id) is not None
+                    except (OSError, ValueError):
+                        committed = False
+                    if committed:
+                        raise RelocationStateError(
+                            f'the new location was recorded but could not be confirmed ({exc}); '
+                            'the move finishes when Daecore next starts'
+                        ) from exc
                     # Returning while still VERIFYING makes the fence arm its
                     # journal-bound rollback. No daemon serves a destination
-                    # that is not the recorded location, and the result keeps
-                    # the physical truth: the move did happen.
+                    # that is not the recorded location, and the source was
+                    # never marked or changed.
                     return replace(
                         result,
                         moved=True,
@@ -638,28 +663,17 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
                         activated=False,
                         recovery_required=True,
                         detail=(
-                            f"{result.detail}; the home moved but its new location could not be "
-                            f"recorded ({exc}). Daecore remains closed until the sealed relocation "
-                            "recovery runs."
+                            f"{result.detail}; the copy is complete but its location could not be "
+                            f"recorded ({exc}). Daecore remains closed until recovery sets the copy "
+                            "aside and reopens the original home."
                         ),
                     )
             finally:
                 os.environ.pop(HOME_ENV_VAR, None)
-            record_relocation_phase(source, journal_id=journal_id, phase='activated')
-            try:
-                fence.reopen()
-            except BaseException as exc:
-                try:
-                    record = read_relocation_record(journal_id)
-                    if record is None:
-                        raise RelocationStateError('the relocation record is gone')
-                    restore_location(record)
-                except (OSError, RuntimeError, ValueError) as rollback_exc:
-                    raise RelocationStateError(
-                        'relocation could not reopen, and its recorded location '
-                        f'could not be restored ({rollback_exc})'
-                    ) from exc
-                raise
+            # Committed. Everything from here only finishes forward, and recovery repeats it for
+            # a move that stops before the fence reopens.
+            finish_committed_move(source, journal_id=journal_id)
+            fence.reopen()
             daemon_restarted = False
             if daemon_was_running and not file_probe.path_is_file(target / "disabled"):
                 daemon_restarted = restart_daemon(target)

@@ -12,14 +12,14 @@ from typing import Any, Final, Literal
 from daecore import file_probe
 from daecore._atomic_file import atomic_write_bytes
 from daecore.file_read import read_bounded_regular
-from daecore.operations.tree_snapshot import tree_snapshot_sha256
+from daecore.operations.tree_snapshot import copy_tree_recorded, tree_snapshot_sha256
 from daecore.relay_support.protocol import (
     canonical_json_bytes,
     is_lower_hex,
     is_unicode_scalar_text,
 )
 from daecore.time_utils import format_time, parse_time, utc_now
-from daecore.tree_copy import copy_private_tree, remove_control_tree
+from daecore.tree_copy import remove_control_tree
 
 RELOCATION_STATE_SCHEMA_VERSION: Final[int] = 2
 RELOCATION_MARKER_NAME: Final[str] = "daecore.retired.json"
@@ -183,14 +183,18 @@ def payload_tree_sha256(root: Path) -> str:
     )
 
 
-def copy_relocation_payload(source: Path, staging: Path, *, excluded: frozenset[str] = frozenset()) -> None:
-    """Copy a home payload into pre-marked staging without control files."""
+def copy_relocation_payload(source: Path, staging: Path, *, excluded: frozenset[str] = frozenset()):
+    """Copy a home payload once into pre-marked staging, without control files.
+
+    Returns the copy and the entries that were read, hashed as they were read: the one pass
+    over the source that a move makes.
+    """
     source = Path(source)
     staging = Path(staging)
     _require_real_directory(source, label="relocation source")
     _require_real_directory(staging, label="relocation staging")
 
-    copy_private_tree(source, staging, excluded=RELOCATION_CONTROL_PATHS | excluded)
+    return copy_tree_recorded(source, staging, excluded=RELOCATION_CONTROL_PATHS | excluded)
 
 
 def _marker_from_dict(value: dict[str, Any]) -> RelocationMarker:

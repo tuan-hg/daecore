@@ -1,4 +1,4 @@
-"""A home move killed after its new location was recorded must put the exact record back too."""
+"""A home move killed at any point is undone before its new location is recorded, and finished after."""
 from __future__ import annotations
 
 import textwrap
@@ -29,11 +29,13 @@ _DRIVER = textwrap.dedent('''
     os.environ.pop('DAECORE_HOME')
     if home_location.read_home_pointer() is None:
         home_pointer.record_home(source, journal='0' * 32)
+    def recorded_journal():
+        return json.loads(home_location.home_pointer_path().read_bytes())['journal']
+
     if action == 'lose-evidence':
         from daecore.daemon.relocation.copy import relocation_record_path
 
-        locator = json.loads((source / 'daecore.retired.json').read_bytes())
-        (relocation_record_path(locator['journal_id']) / 'payload').unlink()
+        (relocation_record_path(recorded_journal()) / 'payload').unlink()
     os.environ['DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK'] = '1'
     key_material.provisioning_order = tuple
     identity.tcp_alive = lambda *_a, **_k: False
@@ -105,76 +107,108 @@ _DRIVER = textwrap.dedent('''
         coordinator.move_home_payload = crash_before_payload
         coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
         raise AssertionError('move never reached its fenced payload stage')
-    if action == 'move':
-        def crash_after_recording(fence):
-            assert home_location.read_home_pointer() == target
-            os._exit(97)
-
-        OfflineMaintenanceFence.reopen = crash_after_recording
-        coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
-        raise AssertionError('move never recorded its new location')
-    if action == 'restore-finalized':
-        from daecore.daemon.relocation.recovery import HOME_RELOCATION_RECOVERY_ADAPTER
-        real_finalize = HOME_RELOCATION_RECOVERY_ADAPTER.finalize
-
-        def finalize_then_crash(*args, **kwargs):
-            real_finalize(*args, **kwargs)
-            os._exit(97)
-
-        HOME_RELOCATION_RECOVERY_ADAPTER.finalize = finalize_then_crash
-    if action.startswith('restore-'):
+    if action.startswith('move-'):
         from daecore.daemon.relocation import recovery
-        real_restore = recovery.restore_location
+        from daecore.daemon.relocation import state as relocation_state
 
-        def interrupted_restore(record):
-            if action == 'restore-before':
-                os._exit(97)
-            if action == 'restore-during':
-                from daecore import _atomic_file
-                real_write = _atomic_file.publish_bytes
-
-                def write_then_crash(path, body, **kwargs):
-                    assert real_write(path, body, **kwargs)
-                    os._exit(97)
-
-                _atomic_file.publish_bytes = write_then_crash
-            real_restore(record)
-            if action == 'restore-after':
+        if action == 'move-copy':
+            # Killed inside the one copy pass: the staging directory holds its marker and nothing else.
+            relocation_state.copy_relocation_payload = lambda *_a, **_k: os._exit(97)
+        elif action == 'move-published':
+            # Killed with the copy verified and renamed into place, the location not yet recorded.
+            def crash_before_recording(home, **_kwargs):
+                assert home == target and (target / 'relocation.json').is_file()
                 os._exit(97)
 
-        recovery.restore_location = interrupted_restore
+            home_pointer.record_home = crash_before_recording
+        elif action == 'move-recorded':
+            # Killed right after the commit, before the old copy is marked.
+            def crash_after_recording(*_a, **_k):
+                assert home_location.read_home_pointer() == target
+                os._exit(97)
+
+            recovery.finish_committed_move = crash_after_recording
+        else:
+            # Killed with the old copy marked, before the fence reopens.
+            def crash_before_reopen(fence):
+                assert home_location.read_home_pointer() == target
+                assert (source / 'daecore.retired.json').is_file()
+                os._exit(97)
+
+            OfflineMaintenanceFence.reopen = crash_before_reopen
+        coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
+        raise AssertionError('move never reached its crash point')
+    if action.startswith('forward-'):
+        from daecore.daemon.relocation import recovery
+        real_finish = recovery.finish_committed_move
+
+        def interrupted_finish(*args, **kwargs):
+            if action == 'forward-before':
+                os._exit(97)
+            real_finish(*args, **kwargs)
+            os._exit(97)
+
+        recovery.finish_committed_move = interrupted_finish
     recovered = attempt_automatic_maintenance_recovery(restart_daemon=False)
     print('RESULT ' + json.dumps({
         'recovered': recovered.recovered,
         'reason': recovered.reason,
         'recorded': str(home_location.read_home_pointer()),
-        'journal': json.loads(home_pointer.read_record())['journal'],
+        'journal': recorded_journal(),
         'barrier': read_maintenance_manifest() is not None,
     }))
 ''')
 
 
-@pytest.mark.parametrize('recovery_cut', [None, 'before', 'during', 'after', 'finalized'])
-def test_crash_after_the_location_is_recorded_restores_the_home_and_the_exact_record(tmp_path, recovery_cut):
+def _inert_or_absent(path):
+    return not path.exists() or (path / 'daecore.retired.json').is_file()
+
+
+@pytest.mark.parametrize('cut', ['copy', 'published'])
+def test_a_crash_before_the_location_is_recorded_is_undone(tmp_path, cut):
+    """The source was never marked or changed, and the record it was found through is untouched."""
     source = tmp_path / 'source'
     source.mkdir()
     (source / 'operator-note').write_bytes(b'preserved content')
 
-    assert_crashed(run_driver(_DRIVER, source, 'move'), 'location recorded before reopen')
+    assert_crashed(run_driver(_DRIVER, source, 'move-' + cut), f'move killed at {cut}')
     assert (source / 'operator-note').read_bytes() == b'preserved content'
-    assert (source / 'daecore.retired.json').is_file()
-    assert (tmp_path / 'target' / 'operator-note').read_bytes() == b'preserved content'
-
-    if recovery_cut is not None:
-        assert_crashed(run_driver(_DRIVER, source, 'restore-' + recovery_cut),
-                       f'recovery interrupted {recovery_cut} restoring the recorded location')
+    assert not (source / 'daecore.retired.json').exists()
 
     recovered = result(run_driver(_DRIVER, source, 'recover'))
     assert recovered['recovered'], recovered['reason']
     assert recovered['barrier'] is False
-    assert (source / 'operator-note').read_bytes() == b'preserved content'
-    # The record the move replaced is back, as it was: every program resolves the original home.
     assert recovered['recorded'] == str(source) and recovered['journal'] == '0' * 32
+    assert (source / 'operator-note').read_bytes() == b'preserved content'
+    assert not (source / 'daecore.retired.json').exists()
+    # Whatever is left where the copy was made can never be opened as a home.
+    assert _inert_or_absent(tmp_path / 'target') and _inert_or_absent(tmp_path / '.target.daecore-relocate-staging')
+
+
+@pytest.mark.parametrize('cut', ['recorded', 'marked'])
+@pytest.mark.parametrize('recovery_cut', [None, 'before', 'after'])
+def test_a_crash_after_the_location_is_recorded_is_finished_forward(tmp_path, cut, recovery_cut):
+    """Recording the location commits the move: recovery completes it at the target, however often it dies."""
+    source, target = tmp_path / 'source', tmp_path / 'target'
+    source.mkdir()
+    (source / 'operator-note').write_bytes(b'preserved content')
+
+    assert_crashed(run_driver(_DRIVER, source, 'move-' + cut), f'move killed at {cut}')
+    assert (target / 'operator-note').read_bytes() == b'preserved content'
+    assert (source / 'daecore.retired.json').is_file() is (cut == 'marked')
+
+    if recovery_cut is not None:
+        assert_crashed(run_driver(_DRIVER, source, 'forward-' + recovery_cut),
+                       f'recovery interrupted {recovery_cut} finishing the move')
+
+    recovered = result(run_driver(_DRIVER, source, 'recover'))
+    assert recovered['recovered'], recovered['reason']
+    assert recovered['barrier'] is False
+    assert recovered['recorded'] == str(target) and recovered['journal'] != '0' * 32
+    assert (target / 'operator-note').read_bytes() == b'preserved content'
+    assert not (target / 'daecore.retired.json').exists()
+    # The old copy is marked as moved, or already removed: it is never left looking like a home.
+    assert _inert_or_absent(source)
 
 
 @pytest.mark.parametrize('recovery_deaths', [0, 1, 2])
@@ -226,11 +260,11 @@ def test_refused_relocation_recovers_without_a_backup_even_after_another_crash(t
     assert (tmp_path / 'target' / 'foreign').read_bytes() == b'keep foreign data'
 
 
-def test_a_recorded_relocation_with_missing_backup_evidence_stays_closed(tmp_path):
+def test_a_recorded_relocation_with_missing_evidence_stays_closed(tmp_path):
     source = tmp_path / 'source'
     source.mkdir()
     (source / 'operator-note').write_bytes(b'keep')
-    assert_crashed(run_driver(_DRIVER, source, 'move'), 'location recorded before reopen')
+    assert_crashed(run_driver(_DRIVER, source, 'move-marked'), 'location recorded before reopen')
     recovered = result(run_driver(_DRIVER, source, 'lose-evidence'))
     assert recovered['recovered'] is False
     assert recovered['barrier'] is True

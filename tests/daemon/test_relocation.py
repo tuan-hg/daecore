@@ -245,7 +245,7 @@ def test_relocate_home_dry_run_still_plans(tmp_path):
 
 
 def test_payload_move_preserves_files_backup_and_sealed_receipt(tmp_path):
-    """Payload movement retains bytes, inert backup, and exact receipt identity."""
+    """Payload movement retains bytes, leaves the source untouched, and seals an exact receipt."""
     from daecore.daemon.relocation.coordinator import move_home_payload
 
     source = tmp_path / "source-home"
@@ -269,9 +269,9 @@ def test_payload_move_preserves_files_backup_and_sealed_receipt(tmp_path):
     assert result.moved is True
     assert result.dry_run is False
 
-    # Files relocated.
+    # Files copied. Until the new location is recorded the source is still the home, unmarked.
     assert source.is_dir()
-    assert (source / 'daecore.retired.json').is_file()
+    assert not (source / 'daecore.retired.json').exists()
     assert (target / "memory" / "records.jsonl").exists()
 
     # Marker written.
@@ -288,16 +288,12 @@ def test_payload_move_preserves_files_backup_and_sealed_receipt(tmp_path):
 
     assert not relocation_staging_path(target).exists()
 
-    # The original remains the independent backup, at its original path.
+    # The original remains an independent copy at its original path, with nothing added to it.
     assert result.backup is not None
     assert result.backup.exists()
     assert result.backup == source
     assert (result.backup / "memory" / "records.jsonl").exists()
-    retired = json.loads((result.backup / "daecore.retired.json").read_text(encoding="utf-8"))
-    assert retired["retired"] is True
-    assert retired["reason"] == "relocate-backup"
-    assert retired["source"] == str(source)
-    assert len(retired['journal_id']) == 32
+    assert sorted(path.name for path in source.iterdir()) == ['daemon.pid', 'memory']
 
 
 def test_relocation_keeps_both_physical_copies_independent(
@@ -328,31 +324,83 @@ def test_relocation_keeps_both_physical_copies_independent(
     assert (source / 'records.jsonl').read_bytes() == original_body
 
 
-def test_relocation_uses_one_verified_staging_copy(
-    monkeypatch,
-    tmp_path,
-):
+def test_a_move_reads_the_source_once_and_the_copy_once(monkeypatch, tmp_path):
+    """One read of the source, one write, one read of the copy.
+
+    The source is hashed only by the pass that copies it, so the file hasher never opens it, and
+    the hasher opens each copied file exactly once, for the read-back.
+    """
     from daecore.daemon.relocation import coordinator
+    from daecore.operations import tree_snapshot
 
     source = tmp_path / "source-home"
-    source.mkdir()
+    (source / "memory").mkdir(parents=True)
     (source / "records.jsonl").write_text('{"id":"m1"}\n', encoding="utf-8")
+    (source / "memory" / "a.bin").write_bytes(b'a' * 100_000)
     target = tmp_path / "target-home"
+    staging = coordinator.relocation_staging_path(target)
     copied: list[tuple[Path, Path]] = []
+    reads: dict[str, list[str]] = {'source': [], 'copy': [], 'elsewhere': []}
     real_copy = relocation_state.copy_relocation_payload
-    def observe_copy(copy_source: Path, staging: Path, **kwargs) -> None:
-        copied.append((copy_source, staging))
-        real_copy(copy_source, staging, **kwargs)
+    real_hash = tree_snapshot.sha256_file
+
+    def observe_copy(copy_source: Path, copy_staging: Path, **kwargs):
+        copied.append((copy_source, copy_staging))
+        return real_copy(copy_source, copy_staging, **kwargs)
+
+    def side(path: Path) -> tuple[str, str]:
+        for name, root in (('source', source), ('copy', staging)):
+            if Path(path).is_relative_to(root):
+                return name, Path(path).relative_to(root).as_posix()
+        return 'elsewhere', str(path)
+
+    def hash_file(path):
+        name, relative = side(path)
+        reads[name].append(relative)
+        return real_hash(path)
 
     monkeypatch.setattr(relocation_state, "copy_relocation_payload", observe_copy)
+    monkeypatch.setattr(tree_snapshot, 'sha256_file', hash_file)
 
     result = coordinator.move_home_payload(
         coordinator.plan_relocate_home(source, target),
     )
 
     assert result.moved is True
-    assert copied == [(source, coordinator.relocation_staging_path(target))]
+    assert copied == [(source, staging)]
     assert (target / "records.jsonl").is_file()
+    assert reads['source'] == [], 'the source was hashed outside its one copy pass'
+    assert sorted(set(reads['copy'])) == sorted(reads['copy']), 'a copied file was read twice'
+    assert {'memory/a.bin', 'records.jsonl'} <= set(reads['copy'])
+    assert reads['elsewhere'] == []
+
+
+def test_a_copy_that_does_not_read_back_as_copied_is_never_published(monkeypatch, tmp_path):
+    """The read-back is the only proof the bytes reached the disk, so a mismatch stops before the rename."""
+    from daecore.daemon.relocation import coordinator
+    from daecore.daemon.relocation.state import RelocationStateError
+
+    source = tmp_path / "source-home"
+    source.mkdir()
+    (source / "records.jsonl").write_text('{"id":"m1"}\n', encoding="utf-8")
+    target = tmp_path / "target-home"
+    real_copy = relocation_state.copy_relocation_payload
+
+    def damaged_on_disk(copy_source: Path, staging: Path, **kwargs):
+        result = real_copy(copy_source, staging, **kwargs)
+        info = (staging / "records.jsonl").stat()
+        (staging / "records.jsonl").write_text('{"id":"mX"}\n', encoding="utf-8")
+        os.utime(staging / "records.jsonl", ns=(info.st_atime_ns, info.st_mtime_ns))
+        return result
+
+    monkeypatch.setattr(relocation_state, "copy_relocation_payload", damaged_on_disk)
+
+    with pytest.raises((RelocationStateError, RuntimeError)):
+        coordinator.move_home_payload(coordinator.plan_relocate_home(source, target))
+
+    assert not target.exists()
+    assert (source / "records.jsonl").read_text(encoding="utf-8") == '{"id":"m1"}\n'
+    assert not (source / 'daecore.retired.json').exists()
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='POSIX runtime executable permissions')
@@ -662,7 +710,8 @@ def test_a_location_that_cannot_be_recorded_keeps_the_physical_move_truth_and_ar
     assert result.successful is False
     assert home_location.daecore_home() == source
     assert (source / 'operator-note.txt').read_bytes() == original_body
-    assert (source / 'daecore.retired.json').is_file()
+    # Nothing committed: the source was never marked, and it is still the recorded home.
+    assert not (source / 'daecore.retired.json').exists()
     assert (target / 'operator-note.txt').is_file()
     assert read_maintenance_intent() is not None
     assert read_maintenance_manifest() is not None
@@ -682,7 +731,7 @@ def test_fenced_relocation_records_nothing_before_the_moved_home_verifies(
     (source / "records.jsonl").write_text("{}\n", encoding="utf-8")
     target = tmp_path / "target-home"
     home_pointer.record_home(source)
-    before = home_pointer.read_record()
+    before = home_location.home_pointer_path().read_bytes()
     monkeypatch.setattr(
         database,
         "probe_path_safety",
@@ -730,13 +779,14 @@ def test_fenced_relocation_records_nothing_before_the_moved_home_verifies(
     with pytest.raises(RuntimeError, match="verification failure"):
         coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
 
-    assert home_pointer.read_record() == before
+    assert home_location.home_pointer_path().read_bytes() == before
     assert "DAECORE_HOME" not in os.environ
 
 
-def test_reopen_failure_restores_the_recorded_location_and_keeps_recovery_closed(
+def test_a_reopen_failure_after_the_location_is_recorded_is_finished_forward(
     tmp_path, monkeypatch,
 ):
+    """Recording the location commits the move: a failure after it never sends anyone back."""
     from daecore.daemon.fence import OfflineMaintenanceFence
     from daecore.daemon.maintenance.manifest import read_maintenance_manifest
     from daecore.daemon.maintenance.records import MaintenancePhase
@@ -748,7 +798,6 @@ def test_reopen_failure_restores_the_recorded_location_and_keeps_recovery_closed
     (source / 'operator-note').write_bytes(b'preserve')
     target = tmp_path / 'target-home'
     home_pointer.record_home(source, journal='0' * 32)
-    before = home_pointer.read_record()
     monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: False)
     real_reopen = OfflineMaintenanceFence.reopen
 
@@ -761,11 +810,10 @@ def test_reopen_failure_restores_the_recorded_location_and_keeps_recovery_closed
     with pytest.raises(RuntimeError, match='reopen failed after the location was recorded'):
         coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
 
+    # Committed: every program already resolves the moved home, and the old copy is marked.
+    assert home_location.read_home_pointer() == target
     assert database.probe_path_safety(source).rule == 'retired-marker'
-    assert (source / 'operator-note').read_bytes() == b'preserve'
     assert (target / 'operator-note').read_bytes() == b'preserve'
-    # The exact record the move replaced is back, so no program follows a home that never reopened.
-    assert home_pointer.read_record() == before
     assert read_maintenance_manifest().phase is MaintenancePhase.RECOVERY_REQUIRED
 
     from daecore.daemon.automatic_recovery import attempt_automatic_maintenance_recovery
@@ -773,11 +821,44 @@ def test_reopen_failure_restores_the_recorded_location_and_keeps_recovery_closed
     monkeypatch.setattr(OfflineMaintenanceFence, 'reopen', real_reopen)
     recovered = attempt_automatic_maintenance_recovery(restart_daemon=False)
     assert recovered.recovered, recovered.reason
+    assert home_location.daecore_home() == target
+    assert database.probe_path_safety(target).status == 'safe'
+    assert (target / 'operator-note').read_bytes() == b'preserve'
+    assert read_maintenance_manifest() is None
+
+
+def test_a_move_stopped_before_the_location_is_recorded_is_undone(tmp_path, monkeypatch):
+    """Before the commit the source was never marked or changed, so undoing only sets the copy aside."""
+    from daecore.daemon.automatic_recovery import attempt_automatic_maintenance_recovery
+    from daecore.daemon.maintenance.manifest import read_maintenance_manifest
+    from daecore.daemon.relocation import coordinator
+    from daecore.relay_support import identity
+
+    source = tmp_path / 'source-home'
+    source.mkdir()
+    (source / 'operator-note').write_bytes(b'preserve')
+    target = tmp_path / 'target-home'
+    home_pointer.record_home(source, journal='0' * 32)
+    before = home_location.home_pointer_path().read_bytes()
+    monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: False)
+    real_record = home_pointer.record_home
+    monkeypatch.setattr(home_pointer, 'record_home',
+                        lambda *_a, **_k: (_ for _ in ()).throw(OSError('the control folder refused the write')))
+
+    result = coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
+    assert result.recovery_required and not result.activated
+
+    monkeypatch.setattr(home_pointer, 'record_home', real_record)
+    recovered = attempt_automatic_maintenance_recovery(restart_daemon=False)
+
+    assert recovered.recovered, recovered.reason
+    assert home_location.home_pointer_path().read_bytes() == before
     assert home_location.daecore_home() == source
-    assert not target.exists()
-    assert database.probe_path_safety(source).status == 'safe'
     assert (source / 'operator-note').read_bytes() == b'preserve'
-    assert home_pointer.read_record() == before
+    assert not (source / 'daecore.retired.json').exists()
+    assert database.probe_path_safety(source).status == 'safe'
+    # Whatever is left where the copy was made can never be opened as a home.
+    assert not target.exists() or database.probe_path_safety(target).rule == 'retired-marker'
     assert read_maintenance_manifest() is None
 
 
@@ -909,7 +990,7 @@ def test_relocate_home_moves_data_without_recording_the_location(tmp_path):
 
     assert result.moved is True
     assert result.activated is False
-    assert home_pointer.read_record() is None
+    assert home_location.read_home_pointer() is None
 
 
 
@@ -920,17 +1001,14 @@ def test_relocate_home_moves_data_without_recording_the_location(tmp_path):
 
 
 
-# --- A relocation backup must be inert from its first byte ---
+# --- An unpublished copy must be inert from its first byte ---
 
 
-def test_relocate_backup_survives_crash_mid_copy_as_inert(monkeypatch, tmp_path):
-    """A crash mid-copytree must still leave the backup dir INERT (its
-    retired marker present and valid) even though the payload copy never
-    finished — proving the marker-before-copy ordering, not just the
-    happy-path end state.
+def test_a_crash_mid_copy_leaves_the_copy_inert_and_the_source_untouched(monkeypatch, tmp_path):
+    """The staging directory carries its marker before the first byte is copied, so a half-made
+    copy can never be opened as a home. The source is still the home and carries nothing new.
     """
     from daecore.daemon.relocation import coordinator
-    from daecore.daemon.relocation.state import normalize_relocation_path
     from daecore.storage import database
 
     source = tmp_path / "source-home"
@@ -949,26 +1027,17 @@ def test_relocate_backup_survives_crash_mid_copy_as_inert(monkeypatch, tmp_path)
             coordinator.plan_relocate_home(source, target),
         )
 
-    backup = source
-
-    # Marker is complete despite the content copy never finishing.
-    marker = json.loads((backup / "daecore.retired.json").read_text(encoding="utf-8"))
-    assert marker["retired"] is True
-    assert marker["reason"] == "relocate-backup"
-    assert marker["source"] == str(normalize_relocation_path(source))
-    verdict = database.probe_path_safety(backup)
+    staging = relocation_state.relocation_staging_path(target)
+    marker = json.loads((staging / 'daecore.retired.json').read_text(encoding="utf-8"))
+    assert marker["state"] == "copying"
+    assert not (staging / 'records.jsonl').exists()
+    verdict = database.probe_path_safety(staging)
     assert verdict.status == "unsafe"
     assert verdict.rule == "retired-marker"
 
-    # The original is the backup and was never moved or recopied.
-    assert (backup / "records.jsonl").read_bytes() == original_body
-    staging = relocation_state.relocation_staging_path(target)
-    assert (staging / 'daecore.retired.json').is_file()
-    assert not (staging / 'records.jsonl').exists()
-
-    # Source is untouched — the crash happened before the move step.
-    assert source.exists()
-    assert (source / "records.jsonl").exists()
+    assert [path.name for path in source.iterdir()] == ['records.jsonl']
+    assert (source / "records.jsonl").read_bytes() == original_body
+    assert not target.exists()
 
 
 def test_relocate_backup_with_corrupted_marker_refused_for_active_use(tmp_path):

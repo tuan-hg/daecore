@@ -16,6 +16,7 @@ from types import MappingProxyType
 
 from daecore import file_probe
 from daecore.file_hash import sha256_file
+from daecore.tree_copy import copy_private_tree
 
 #: ``st_file_attributes`` bit of a Windows reparse point, such as a directory junction.
 _REPARSE_POINT = 0x400
@@ -31,8 +32,8 @@ class TreeSnapshotEntry:
 
 
 @dataclass(frozen=True)
-class VerifiedTreeCopy:
-    """Equal tree contents plus the physical files observed during verification."""
+class CopiedTree:
+    """A tree copy's two roots and the physical files observed in each once it was made."""
 
     source: Path
     destination: Path
@@ -82,18 +83,24 @@ def _copy_stamps(root: Path, excluded: frozenset[str]) -> dict[str, tuple[int, i
     return result
 
 
-def verify_tree_copy(source: Path, destination: Path, *, excluded: frozenset[str] = frozenset()) -> VerifiedTreeCopy:
-    """Verify independent copy contents before any owner rebinds file identity."""
+def copy_tree_recorded(source: Path, destination: Path, *, excluded: frozenset[str] = frozenset(),
+                       ) -> tuple[CopiedTree, tuple[TreeSnapshotEntry, ...]]:
+    """Copy a tree into an existing private root in one pass, and describe what was copied.
+
+    Each file is hashed as it is read, so the source is read once and never again. The entries
+    come back in snapshot order. They say what was read, not what reached the disk: the caller
+    proves the destination by reading it back once and comparing (:func:`tree_snapshot_entries`).
+    """
     source, destination = Path(source), Path(destination)
     before = _copy_stamps(source, excluded)
-    copied = _copy_stamps(destination, excluded)
-    original_entries = tree_snapshot_entries(source, label='copy source', excluded_relative_paths=excluded, allow_empty=True)
-    copied_entries = tree_snapshot_entries(destination, label='copied payload', excluded_relative_paths=excluded, allow_empty=True)
-    if original_entries != copied_entries:
-        raise RuntimeError('copied payload does not match its source')
-    if before != _copy_stamps(source, excluded) or copied != _copy_stamps(destination, excluded):
-        raise RuntimeError('copied payload changed during verification')
-    return VerifiedTreeCopy(source, destination, MappingProxyType(before), MappingProxyType(copied))
+    recorded: list[TreeSnapshotEntry] = []
+    copy_private_tree(source, destination, excluded=excluded,
+                      record=lambda *fields: recorded.append(TreeSnapshotEntry(*fields)))
+    if before != _copy_stamps(source, excluded):
+        raise RuntimeError('the copy source changed while it was copied')
+    copied = CopiedTree(source, destination, MappingProxyType(before),
+                        MappingProxyType(_copy_stamps(destination, excluded)))
+    return copied, tuple(sorted(recorded, key=lambda entry: tuple(entry.relative_path.split('/'))))
 
 
 def _checked_exclusions(values, *, label: str, error: type[Exception]) -> set[str]:
@@ -210,23 +217,42 @@ def tree_snapshot_sha256(
     deliberately excluded. Exclusions are exact POSIX-style relative paths;
     excluding a directory excludes its complete subtree.
     """
-    entries = tree_snapshot_entries(
+    return tree_entries_sha256(tree_snapshot_entries(
         snapshot_root,
         label=label,
         error=error,
         excluded_relative_paths=excluded_relative_paths,
         allow_empty=allow_empty,
-    )
+    ), label=label, error=error)
+
+
+def tree_entries_sha256(
+    entries,
+    *,
+    label: str,
+    error: type[Exception] = RuntimeError,
+    excluded_relative_paths: set[str] | frozenset[str] = frozenset(),
+) -> str:
+    """Digest entries in snapshot order exactly as :func:`tree_snapshot_sha256` digests their tree.
+
+    Entries already in hand, from a recorded copy or one read of a tree, need no second read.
+    An excluded path leaves out its whole subtree, as it does when a tree is walked.
+    """
+    excluded = _checked_exclusions(excluded_relative_paths, label=label, error=error)
     digest = hashlib.sha256()
     for entry in entries:
+        parts = entry.relative_path.split('/')
+        if any('/'.join(parts[:depth]) in excluded for depth in range(1, len(parts) + 1)):
+            continue
         _digest_entry(digest, entry, label=label, error=error)
     return digest.hexdigest()
 
 
 __all__ = [
+    "CopiedTree",
     "TreeSnapshotEntry",
-    "VerifiedTreeCopy",
+    "copy_tree_recorded",
+    "tree_entries_sha256",
     "tree_snapshot_entries",
     "tree_snapshot_sha256",
-    "verify_tree_copy",
 ]

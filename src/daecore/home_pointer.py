@@ -6,6 +6,7 @@ directory's custody rules, and the report needs the account's saved variables; b
 """
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,27 +31,21 @@ def record_home(home: Path, *, journal: str | None = None) -> None:
         raise OSError(f"the record of Daecore's location did not read back: {home_location.home_pointer_path()}")
 
 
-def read_record() -> bytes | None:
-    """The record's exact bytes, or ``None`` without one, for a move to put back if it is undone."""
+def moved_by(journal: str) -> Path | None:
+    """The home the record names, when the move with this journal id is what wrote it.
+
+    A move commits by writing the record, so this is how its recovery tells a finished move from
+    one that never got that far. ``None`` covers no record, another folder's record and a record
+    another writer made since. A damaged record raises ``ValueError``.
+    """
     from daecore.private_files import read_control_bytes
 
     try:
-        return read_control_bytes(home_location.home_pointer_path(), max_bytes=home_location.HOME_POINTER_MAX_BYTES)
+        raw = read_control_bytes(home_location.home_pointer_path(), max_bytes=home_location.HOME_POINTER_MAX_BYTES)
     except FileNotFoundError:
         return None
-
-
-def restore_record(before: bytes | None, *, undoing: Path) -> bool:
-    """Put back the record a move to ``undoing`` replaced, unless the location changed again since.
-
-    Returns whether the record was put back. A record naming some third folder belongs to whoever
-    wrote it and is left alone.
-    """
-    current = home_location.read_home_pointer()
-    if not _same_folder(current if current is not None else home_location.default_home(), Path(undoing)):
-        return False
-    _publish(before)
-    return True
+    home = home_location.decode_home_pointer(raw)
+    return home if json.loads(raw).get('journal') == journal else None
 
 
 def forget_home(home: Path) -> bool:

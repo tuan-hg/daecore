@@ -1,4 +1,4 @@
-"""Source-preimage authority and journaled metadata changes for home copies."""
+"""The record of one home move, kept outside both homes, and the changes its owners make to the copy."""
 from __future__ import annotations
 
 import hashlib
@@ -8,7 +8,7 @@ import stat
 from dataclasses import asdict
 from pathlib import Path
 
-from daecore import file_probe, home_pointer
+from daecore import file_probe
 from daecore._atomic_file import publication_area
 from daecore.daemon.relocation import _backup as backup
 from daecore.daemon.relocation.state import (
@@ -21,7 +21,11 @@ from daecore.daemon.relocation.state import (
 )
 from daecore.lifecycle_gate import lifecycle_state_dir
 from daecore.operation_files import WorkArea, replace_file, sync_parent
-from daecore.operations.tree_snapshot import tree_snapshot_entries, tree_snapshot_sha256
+from daecore.operations.tree_snapshot import (
+    TreeSnapshotEntry,
+    tree_snapshot_entries,
+    tree_snapshot_sha256,
+)
 from daecore.private_files import control_directory, open_private, read_control_bytes
 from daecore.relay_support.protocol import canonical_json_bytes, is_lower_hex
 from daecore.time_utils import format_time, utc_now
@@ -144,7 +148,12 @@ def record_relocation_retirement(record: dict, retirement: dict) -> dict:
 
 
 def reserve_source_backup(source: Path, target: Path, *, journal_id: str) -> dict:
-    """Record the independent original files, and the location record as it stands, before any cutover."""
+    """Open the move's record before any cutover: which home is moving where, with nothing copied yet.
+
+    The source is not read here. It is described by the one pass that copies it
+    (:func:`record_copied_payload`), and it stays the active home, unmarked, until the location
+    record names the target.
+    """
     from daecore.daemon.identity import runtime_fingerprint
     from daecore.paths import models_home
     from daecore.security.key_material import home_identity
@@ -153,15 +162,13 @@ def reserve_source_backup(source: Path, target: Path, *, journal_id: str) -> dic
     if file_probe.path_exists(source / RELOCATION_MARKER_NAME, follow_symlinks=False):
         raise RelocationStateError('the source already carries relocation authority')
     info = source.stat()
-    location = home_pointer.read_record()
     model = models_home().resolve()
     model_relative = model.relative_to(source).as_posix() if model.is_relative_to(source) else None
     record = {
         'schema_version': backup.BACKUP_SCHEMA, 'retired': True, 'reason': 'relocate-backup',
         'source': str(source), 'target': str(target), 'journal_id': journal_id,
         'source_identity': [info.st_dev, info.st_ino],
-        'payload_sha256': protected_payload_sha256(source, model_home_relative=model_relative),
-        'location_before': location.decode('utf-8') if location is not None else None,
+        'payload_sha256': None,
         'changes': [], 'external_leases': [], 'created_at': format_time(utc_now()),
         'target_identity': None, 'phase': 'prepared',
         'retained_target': None,
@@ -177,7 +184,12 @@ def reserve_source_backup(source: Path, target: Path, *, journal_id: str) -> dic
     return _save_source_backup(source, record, create=True)
 
 
-def seal_source_backup(source: Path, *, journal_id: str) -> dict:
+def mark_source_moved(source: Path, *, journal_id: str) -> dict:
+    """Mark the old copy as moved, once the location record names the target.
+
+    From then on every store refuses it, and its removal can find the move's record from it.
+    Marking twice is harmless, so recovery can finish a move that stopped right after this.
+    """
     from daecore.storage.database import invalidate_path
 
     record = require_source_backup(source, journal_id=journal_id)
@@ -189,8 +201,8 @@ def seal_source_backup(source: Path, *, journal_id: str) -> dict:
     return record
 
 
-def bind_target_directory(source: Path, staging: Path) -> None:
-    record = require_source_backup(source)
+def bind_target_directory(source: Path, staging: Path, *, journal_id: str) -> None:
+    record = require_source_backup(source, journal_id=journal_id)
     info = staging.stat()
     _save_source_backup(source, {**record, 'target_identity': [info.st_dev, info.st_ino]})
 
@@ -219,13 +231,25 @@ def _change_entries(changes) -> list[dict]:
     return entries
 
 
-def bind_copy_changes(source: Path, changes, *, external_leases=()) -> dict:
-    record = require_source_backup(source)
-    return _save_source_backup(source, {**record, 'changes': _change_entries(changes),
+def record_copied_payload(source: Path, *, journal_id: str, payload_sha256: str, changes=(),
+                          external_leases=()) -> dict:
+    """Record what the one copy pass read from the source and what its owners will change in the copy.
+
+    The changes are recorded before they are applied, so an undone move can still tell a copy
+    that holds only its source's files and these replacements from one that holds anything else.
+    """
+    record = require_source_backup(source, journal_id=journal_id)
+    return _save_source_backup(source, {**record, 'payload_sha256': payload_sha256,
+                                        'changes': _change_entries(changes),
                                         'external_leases': list(external_leases)})
 
 
 def require_source_backup(source: Path, *, journal_id: str | None = None) -> dict:
+    """The move's record, with the source still the directory it names.
+
+    Contents are never read here: the offline fence keeps the source closed while it moves, and
+    the copy is proved by reading it back, not by hashing the source again.
+    """
     record = read_source_backup(source, journal_id=journal_id)
     if record is None or (journal_id is not None and record['journal_id'] != journal_id):
         raise RelocationStateError('the exact relocation source backup is unavailable')
@@ -233,15 +257,19 @@ def require_source_backup(source: Path, *, journal_id: str | None = None) -> dic
     if (not file_probe.path_is_dir(source) or file_probe.path_is_junction(source)
             or file_probe.path_is_symlink(source) or record['source_identity'] != [info.st_dev, info.st_ino]):
         raise RelocationStateError('the relocation source directory identity changed')
-    if protected_payload_sha256(source, model_home_relative=record['model_home_relative']) != record['payload_sha256']:
-        raise RelocationStateError('the relocation source changed after its preimage was sealed')
     return record
 
 
-def apply_copy_changes(copy, changes) -> None:
-    record = require_source_backup(copy.source)
+def apply_copy_changes(copy, changes, *, journal_id: str) -> dict[str, TreeSnapshotEntry | None]:
+    """Write each recorded replacement into the copy; return what each changed path now holds.
+
+    ``None`` means the path was removed. The caller folds these into what it expects to read
+    back, so the bytes written here are proved by the same single read as everything copied.
+    """
+    record = require_source_backup(copy.source, journal_id=journal_id)
     if record['changes'] != _change_entries(changes):
         raise RelocationStateError('copied metadata differs from the journaled postimages')
+    written: dict[str, TreeSnapshotEntry | None] = {}
     for change in changes:
         path = copy.destination / change.relative_path
         expected = copy.destination_stamps.get(change.relative_path)
@@ -257,14 +285,27 @@ def apply_copy_changes(copy, changes) -> None:
         with control_directory(path.parent, trusted=True):
             if change.contents is None and change.symlink_target is None:
                 path.unlink(missing_ok=True)
-            else:
-                _publish(copy.destination, path, contents=change.contents, link=change.symlink_target)
+                written[change.relative_path] = None
+                continue
+            _publish(copy.destination, path, contents=change.contents, link=change.symlink_target)
+            written[change.relative_path] = (
+                TreeSnapshotEntry(change.relative_path, 'file', size=len(change.contents),
+                                  content_sha256=hashlib.sha256(change.contents).hexdigest())
+                if change.contents is not None else
+                # The link is read as the system stores it, which is how a tree walk reads it too.
+                TreeSnapshotEntry(change.relative_path, 'symlink', symlink_target=os.readlink(path)))
+    return written
 
 
 def target_is_redundant(source: Path, target: Path, *, journal_id: str) -> bool:
+    """Whether an unpublished copy holds nothing but its source's files and the recorded replacements.
+
+    Only an undone move asks, to decide between discarding the copy and keeping it for review.
+    It reads both trees, which the move itself never does.
+    """
     record = require_source_backup(source, journal_id=journal_id)
     original = {entry.relative_path: asdict(entry) for entry in tree_snapshot_entries(
-        source, label='relocation source backup',
+        source, label='relocation source',
         excluded_relative_paths=protected_exclusions(source, model_home_relative=record['model_home_relative']), allow_empty=True)}
     changed = {entry['relative_path']: entry for entry in record['changes']}
     for entry in tree_snapshot_entries(target, label='relocation target',
@@ -273,26 +314,3 @@ def target_is_redundant(source: Path, target: Path, *, journal_id: str) -> bool:
         if value != original.get(entry.relative_path) and value != changed.get(entry.relative_path):
             return False
     return True
-
-
-def restore_location(record: dict) -> bool:
-    """Put back the location record this move replaced; see :func:`home_pointer.restore_record`."""
-    before = record['location_before']
-    return home_pointer.restore_record(before.encode('utf-8') if before is not None else None,
-                                       undoing=Path(record['target']))
-
-
-def reactivate_source(source: Path, *, journal_id: str) -> None:
-    from daecore.storage.database import invalidate_path
-
-    record = require_source_backup(source, journal_id=journal_id)
-    # Retained target runtimes may still be executing, including this recovery
-    # process. Their model leases survive until the runtime owner retires them.
-    marker = source / RELOCATION_MARKER_NAME
-    if file_probe.path_exists(marker, follow_symlinks=False):
-        with control_directory(source, trusted=True):
-            if json.loads(read_control_bytes(marker, max_bytes=16384)) != backup.record_locator(record):
-                raise RelocationStateError('the source marker belongs to another operation')
-            marker.unlink()
-            sync_parent(marker)
-            invalidate_path(source)

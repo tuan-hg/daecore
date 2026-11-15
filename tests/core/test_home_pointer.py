@@ -123,29 +123,24 @@ def test_a_purged_home_is_forgotten_and_another_installations_record_is_kept(tmp
     assert home_pointer.forget_home(tmp_path / 'home') is False
 
 
-def test_an_undone_move_gets_its_exact_record_back(tmp_path):
-    home_pointer.record_home(tmp_path / 'before', journal='1' * 32)
-    before = home_pointer.read_record()
+def test_a_move_is_known_to_have_committed_only_by_the_record_it_wrote(tmp_path):
+    """Recovery finishes a move forward exactly when the record names its target under its journal id."""
+    journal = '2' * 32
+    assert home_pointer.moved_by(journal) is None
 
-    home_pointer.record_home(tmp_path / 'target', journal='2' * 32)
-    assert home_pointer.restore_record(before, undoing=tmp_path / 'target')
+    home_pointer.record_home(tmp_path / 'target', journal=journal)
+    assert home_pointer.moved_by(journal) == tmp_path / 'target'
+    assert home_pointer.moved_by('3' * 32) is None
 
-    assert home_pointer.read_record() == before
-
-
-def test_an_undone_move_from_the_default_location_leaves_no_record(tmp_path):
-    assert home_pointer.read_record() is None
+    # Setup recording the same folder later is another writer: the move no longer owns the record.
     home_pointer.record_home(tmp_path / 'target')
-
-    assert home_pointer.restore_record(None, undoing=tmp_path / 'target')
-
-    assert home_pointer.read_record() is None
+    assert home_pointer.moved_by(journal) is None
 
 
-def test_undoing_a_move_leaves_a_record_someone_else_wrote_since(tmp_path):
-    home_pointer.record_home(tmp_path / 'target')
-    home_pointer.record_home(tmp_path / 'third')
+def test_a_damaged_record_never_reads_as_a_committed_move(tmp_path):
+    pointer = home_location.home_pointer_path()
+    pointer.parent.mkdir(parents=True)
+    pointer.write_bytes(b'damaged')
 
-    assert not home_pointer.restore_record(None, undoing=tmp_path / 'target')
-
-    assert home_location.daecore_home() == tmp_path / 'third'
+    with pytest.raises(ValueError):
+        home_pointer.moved_by('2' * 32)

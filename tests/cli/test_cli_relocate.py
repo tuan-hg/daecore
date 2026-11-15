@@ -12,13 +12,13 @@ def test_relocation_keeps_the_plan_shown_before_approval(tmp_path, monkeypatch):
     """What changed after the preview is never moved under the old approval."""
     from daecore import approval, home_pointer
     from daecore.daemon.maintenance.manifest import read_maintenance_manifest
-    from daecore.relay_support import identity
+    from daecore.relay_support import home_location, identity
 
     source, target = tmp_path / 'source', tmp_path / 'target'
     source.mkdir()
     (source / 'operator-note').write_bytes(b'keep')
     home_pointer.record_home(source)
-    before = home_pointer.read_record()
+    before = home_location.home_pointer_path().read_bytes()
 
     def approve(**_kwargs):
         # Another program saves the variable for the account while the preview is on screen.
@@ -36,7 +36,7 @@ def test_relocation_keeps_the_plan_shown_before_approval(tmp_path, monkeypatch):
     assert not target.exists()
     assert not (source / 'daecore.retired.json').exists()
     assert read_maintenance_manifest() is None
-    assert home_pointer.read_record() == before
+    assert home_location.home_pointer_path().read_bytes() == before
 
 
 def test_relocation_refuses_in_a_terminal_that_sets_the_home_variable(tmp_path, monkeypatch, capsys):

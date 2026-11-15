@@ -108,7 +108,7 @@ def _index_observations(home, budget):
 
 
 def _relocation_observations(home, budget):
-    from daecore.daemon.relocation.copy import reserve_source_backup, seal_source_backup
+    from daecore.daemon.relocation.copy import mark_source_moved, reserve_source_backup
     from daecore.daemon.relocation.retirement import observe_relocation_artifacts
 
     source = home.parent / 'previous-home'
@@ -118,7 +118,7 @@ def _relocation_observations(home, budget):
                    'XDG_STATE_HOME': str(home.parent / 'xdg-state')}
     with patch.dict(os.environ, environment):
         reserve_source_backup(source, home, journal_id='f' * 32)
-        seal_source_backup(source, journal_id='f' * 32)
+        mark_source_moved(source, journal_id='f' * 32)
         observed, _roots = observe_relocation_artifacts(budget)
     return tuple(item for item in observed if item.owner == 'relocation')
 

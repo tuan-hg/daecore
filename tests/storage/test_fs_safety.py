@@ -269,14 +269,14 @@ def test_cached_safe_verdict_reprobes_after_ttl(monkeypatch, tmp_path):
 
 
 def test_retired_marker_writer_invalidates_cached_safe_verdict(monkeypatch, tmp_path):
-    from daecore.daemon.relocation.copy import reserve_source_backup, seal_source_backup
+    from daecore.daemon.relocation.copy import mark_source_moved, reserve_source_backup
     from daecore.storage.database import fs_safety
 
     _configure_safe_windows(monkeypatch, fs_safety)
     assert fs_safety.probe_path_safety(tmp_path).status == 'safe'
 
     reserve_source_backup(tmp_path, tmp_path.with_name('destination'), journal_id='e' * 32)
-    seal_source_backup(tmp_path, journal_id='e' * 32)
+    mark_source_moved(tmp_path, journal_id='e' * 32)
 
     verdict = fs_safety.probe_path_safety(tmp_path)
     assert verdict.status == 'unsafe'

@@ -1,10 +1,14 @@
-"""Tree digests are durable journal values, and copies are proved before their identity is rebound."""
+"""Tree digests are durable journal values, and a copy is described by the one pass that makes it."""
 
 import pytest
 
-from daecore.operations.tree_snapshot import tree_snapshot_sha256, verify_tree_copy
+from daecore.operations.tree_snapshot import (
+    copy_tree_recorded,
+    tree_entries_sha256,
+    tree_snapshot_entries,
+    tree_snapshot_sha256,
+)
 from daecore.private_files import create_private_directory
-from daecore.tree_copy import copy_private_tree
 
 
 def test_the_digest_recipe_stays_exact(tmp_path):
@@ -21,28 +25,60 @@ def test_the_digest_recipe_stays_exact(tmp_path):
     )
 
 
-def test_verified_copy_binds_original_and_destination_file_identities(tmp_path):
-    source, target = tmp_path / 'source', tmp_path / 'target'
-    source.mkdir()
+def _tree(root):
+    (root / 'nested' / 'empty').mkdir(parents=True)
+    (root / 'nested' / 'two.bin').write_bytes(b'\x00two')
+    (root / 'record').write_bytes(b'original bytes')
+    (root / 'skipped').write_bytes(b'left behind')
+    return root
+
+
+def test_a_recorded_copy_describes_the_source_exactly_as_a_walk_of_it_does(tmp_path):
+    """The entries stand in for a second read of the source, so they must be what that read would find."""
+    source, target = _tree(tmp_path / 'source'), tmp_path / 'target'
     create_private_directory(target)
-    (source / 'record').write_bytes(b'original bytes')
-    copy_private_tree(source, target)
-    proof = verify_tree_copy(source, target)
+
+    copied, entries = copy_tree_recorded(source, target, excluded=frozenset({'skipped'}))
+
+    assert entries == tree_snapshot_entries(source, label='source', excluded_relative_paths={'skipped'})
+    assert entries == tree_snapshot_entries(target, label='target')
+    assert tree_entries_sha256(entries, label='entries') == tree_snapshot_sha256(target, label='target')
+    assert tree_entries_sha256(entries, label='entries', excluded_relative_paths={'nested'}) == (
+        tree_snapshot_sha256(target, label='target', excluded_relative_paths={'nested'}))
     before = (source / 'record').stat()
     expected = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
     after = (target / 'record').stat()
-    assert proof.copied_identity('record', expected) == (
+    assert copied.copied_identity('record', expected) == (
         after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
     (target / 'record').write_bytes(b'changed bytes')
     with pytest.raises(RuntimeError, match='changed after verification'):
-        proof.copied_identity('record', expected)
+        copied.copied_identity('record', expected)
 
 
-def test_copy_proof_refuses_equal_sized_changed_content(tmp_path):
-    source, target = tmp_path / 'source', tmp_path / 'target'
-    source.mkdir()
-    target.mkdir()
-    (source / 'record').write_bytes(b'original')
-    (target / 'record').write_bytes(b'changed!')
-    with pytest.raises(RuntimeError, match='does not match'):
-        verify_tree_copy(source, target)
+def test_a_recorded_copy_hashes_the_bytes_it_copies_and_opens_nothing_twice(tmp_path, monkeypatch):
+    """One pass: every digest comes from the copy itself, and the file hasher is never called."""
+    import hashlib
+
+    from daecore.operations import tree_snapshot
+
+    source, target = _tree(tmp_path / 'source'), tmp_path / 'target'
+    create_private_directory(target)
+    rereads = []
+    monkeypatch.setattr(tree_snapshot, 'sha256_file', lambda path: rereads.append(path))
+
+    _copied, entries = copy_tree_recorded(source, target)
+
+    assert rereads == []
+    files = {entry.relative_path: (entry.size, entry.content_sha256) for entry in entries if entry.kind == 'file'}
+    assert files == {relative: (len(body), hashlib.sha256(body).hexdigest()) for relative, body in (
+        ('nested/two.bin', b'\x00two'), ('record', b'original bytes'), ('skipped', b'left behind'))}
+
+
+def test_a_copy_that_reached_the_disk_differently_is_caught_by_reading_it_back(tmp_path):
+    source, target = _tree(tmp_path / 'source'), tmp_path / 'target'
+    create_private_directory(target)
+    _copied, entries = copy_tree_recorded(source, target)
+
+    (target / 'record').write_bytes(b'original bytez')
+
+    assert tree_snapshot_entries(target, label='target') != entries

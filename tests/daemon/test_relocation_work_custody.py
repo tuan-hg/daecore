@@ -90,4 +90,5 @@ def test_empty_work_bookkeeping_survives_a_home_move(tmp_path, monkeypatch, safe
         group.payload.write_bytes(b'new')
     assert group.cleanup.status == 'removed'
     assert source.is_dir()
-    assert (source / 'daecore.retired.json').is_file()
+    # Still the home until the new location is recorded, so nothing was written into it.
+    assert not (source / 'daecore.retired.json').exists()

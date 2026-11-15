@@ -1,4 +1,4 @@
-"""Sealed relocation backup records and their ordered validation rules."""
+"""The sealed record of one home move and its ordered validation rules."""
 from __future__ import annotations
 
 import hashlib
@@ -13,12 +13,12 @@ from daecore.relay_support.protocol import canonical_json_bytes, is_lower_hex
 from daecore.time_utils import parse_time
 from daecore.tree_copy import CopiedPathChange
 
-BACKUP_SCHEMA = 5
+BACKUP_SCHEMA = 6
 
 
 _BACKUP_KEYS = {
     'schema_version', 'retired', 'reason', 'source', 'target', 'journal_id', 'source_identity',
-    'payload_sha256', 'location_before', 'changes', 'external_leases', 'created_at', 'backup_hash',
+    'payload_sha256', 'changes', 'external_leases', 'created_at', 'backup_hash',
     'target_identity', 'phase',
     'retained_target',
     'runtime_fingerprint',
@@ -76,8 +76,12 @@ def _validate_source_identity(record, source):
 
 
 def _validate_seal(record):
+    # The source is described by the one pass that copies it, so a record opened before the
+    # copy has no digest yet.
+    described = record['payload_sha256'] is not None
     if (not is_lower_hex(record['journal_id'], 32)
-            or not is_lower_hex(record['payload_sha256'], 64)
+            or (described and not is_lower_hex(record['payload_sha256'], 64))
+            or (not described and record['phase'] in {'copied', 'activated'})
             or not is_lower_hex(record['runtime_fingerprint'], 32)
             or parse_time(record['created_at']) is None
             or seal_record(record) != record):
@@ -85,9 +89,7 @@ def _validate_seal(record):
 
 
 def _validate_collections(record):
-    if (not isinstance(record['location_before'], str | None)
-            or not isinstance(record['external_leases'], list)
-            or not isinstance(record['changes'], list)):
+    if not isinstance(record['external_leases'], list) or not isinstance(record['changes'], list):
         raise ValueError('invalid source-preimage binding')
 
 

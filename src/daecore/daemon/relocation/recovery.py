@@ -1,4 +1,9 @@
-"""Restore the original home while retaining target copies until users exit."""
+"""Finish an interrupted home move: forward once its new location is recorded, back before that.
+
+The location record is the commit point. It is written only after the target verified, so a
+move that recorded the target is completed there, and one that never did is undone: its source
+was never marked or changed, and only the unpublished copy has to be set aside.
+"""
 from __future__ import annotations
 
 import hashlib
@@ -8,22 +13,24 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
-from daecore import file_probe
+from daecore import file_probe, home_pointer
 from daecore.daemon.relocation.copy import (
+    mark_source_moved,
     protected_payload_sha256,
-    reactivate_source,
     read_source_backup,
+    record_relocation_phase,
     record_rollback_target,
     relocation_record_path,
     relocation_work_home,
     require_source_backup,
-    restore_location,
     target_is_redundant,
 )
 from daecore.daemon.relocation.state import (
     RELOCATION_MARKER_NAME,
     payload_tree_sha256,
     publish_relocation_marker,
+    read_final_receipt,
+    relocation_paths_equal,
     relocation_staging_path,
 )
 from daecore.operation_files import WorkArea
@@ -49,7 +56,22 @@ def _record_for_journal(journal_id: str) -> dict | None:
         raise OperationRecoveryError(f'relocation recovery evidence is unavailable: {exc}') from exc
 
 
+def location_committed(record: dict) -> bool:
+    """Whether this move wrote the location record: it names the target under this move's journal id."""
+    try:
+        moved = home_pointer.moved_by(record['journal_id'])
+    except (OSError, ValueError) as exc:
+        raise OperationRecoveryError(f"the record of Daecore's location cannot be read: {exc}") from exc
+    return moved is not None and relocation_paths_equal(moved, record['target'])
+
+
 def _target_state(source: Path, record: dict) -> dict:
+    """What sits where the unpublished copy was made.
+
+    The directory this move created is redundant only while it holds nothing but its source's
+    files and the recorded replacements; anything else there is kept for review. A different
+    directory at that path is not ours.
+    """
     target = Path(record['target'])
     present = [path for path in (relocation_staging_path(target), target)
                if file_probe.path_exists(path, follow_symlinks=False)]
@@ -74,10 +96,26 @@ def _target_state(source: Path, record: dict) -> dict:
 
 
 def _evidence(record: dict, state: dict) -> str:
+    # Only what no recovery step rewrites: the record's own seal changes with its phase.
     return hashlib.sha256(json.dumps(
-        {'backup_hash': record['backup_hash'], 'target': state},
+        {'journal_id': record['journal_id'], 'source': record['source'], 'target': record['target'],
+         'source_identity': record['source_identity'], 'target_identity': record['target_identity'],
+         'state': state},
         sort_keys=True, separators=(',', ':'), ensure_ascii=True,
     ).encode('ascii')).hexdigest()
+
+
+def _require_recorded_target(record: dict) -> Path:
+    """The moved home the location record names, proved to be the directory this move published."""
+    target = Path(record['target'])
+    info = target.lstat()
+    if (not file_probe.path_is_dir(target) or file_probe.path_is_symlink(target) or file_probe.path_is_junction(target)
+            or [info.st_dev, info.st_ino] != record['target_identity']):
+        raise OperationRecoveryError('the recorded home is not the directory this relocation published')
+    receipt = read_final_receipt(target)
+    if receipt is None or receipt.journal_id != record['journal_id']:
+        raise OperationRecoveryError('the recorded home carries no receipt for this relocation')
+    return target
 
 
 class _HomeRelocationRecoveryAdapter:
@@ -98,6 +136,10 @@ class _HomeRelocationRecoveryAdapter:
     ) -> bool:
         if request.manifest_phase == 'fenced':
             return False
+        record = _record_for_journal(request.journal_id)
+        if record is not None and location_committed(record):
+            # The move is committed: only its journal knows the old copy still has to be marked.
+            return True
         cancelled = (
             request.manifest_phase in {'verifying', 'reopening', 'recovery_required'}
             and (
@@ -113,10 +155,12 @@ class _HomeRelocationRecoveryAdapter:
         from daecore.paths import home
 
         record = _record_for_journal(journal_id)
-        root = Path(record['source']) if record is not None else home()
-        # The source is never renamed or removed before completion. Binding
-        # this process to it first keeps recovery diagnostics out of the
-        # retained target, whichever folder the location record names by now.
+        if record is None:
+            root = home()
+        else:
+            root = Path(record['target'] if location_committed(record) else record['source'])
+        # Bind this process to the home recovery will reopen, so its diagnostics never land in
+        # the copy that is being set aside or marked as moved.
         os.environ['DAECORE_HOME'] = str(root)
         return SimpleNamespace(repo_root=root, memory_root=root / 'memory', index_path=root / 'index.db')
 
@@ -124,12 +168,24 @@ class _HomeRelocationRecoveryAdapter:
     def inspect(config, request):
         if request.operation_type != OPERATION_TYPE or request.journal_kind != JOURNAL_KIND:
             raise OperationRecoveryError('home relocation recovery lineage is unsupported')
-        source = Path(config.repo_root)
+        record = _record_for_journal(request.journal_id)
+        if record is None:
+            raise OperationRecoveryError('relocation has no exact source-preimage record')
         try:
+            if location_committed(record):
+                _require_recorded_target(record)
+                return OperationRecoveryPlan(
+                    request=request, disposition='roll_forward', resume_phase='cutover',
+                    expected_identity_sha256=None,
+                    artifact_sha256=_evidence(record, {'disposition': 'committed'}),
+                    reason='the recorded location names the moved home; finish the move there and mark the old copy',
+                    verification_mode='post_commit_reobservation',
+                )
             from daecore.daemon.maintenance.identity import capture_installation_identity
             from daecore.daemon.maintenance.verification import installation_identity_sha256
             from daecore.daemon.runtime import require_relocation_execution
 
+            source = Path(config.repo_root)
             record = require_source_backup(source, journal_id=request.journal_id)
             state = _target_state(source, record)
             require_relocation_execution(source, Path(record['target']), record['runtime_fingerprint'])
@@ -138,12 +194,12 @@ class _HomeRelocationRecoveryAdapter:
             if installation_identity_sha256(original) != request.frozen_identity_sha256:
                 raise OperationRecoveryError('the unchanged source does not match its frozen installation identity')
         except (OSError, RuntimeError, ValueError) as exc:
-            raise OperationRecoveryError(f'relocation source preimage cannot be proved: {exc}') from exc
+            raise OperationRecoveryError(f'relocation recovery cannot be proved: {exc}') from exc
         return OperationRecoveryPlan(
             request=request, disposition='roll_back', resume_phase='rollback',
             expected_identity_sha256=installation_identity_sha256(current),
             artifact_sha256=_evidence(record, state),
-            reason='restore the unchanged source and its recorded location; keep target files inert until their final users exit',
+            reason='the new location was never recorded; keep the source as the home and set the copy aside',
             runtime_copy_fingerprint=(current.runtime_fingerprint
                                       if current.runtime_fingerprint != record['runtime_fingerprint'] else None),
         )
@@ -151,19 +207,27 @@ class _HomeRelocationRecoveryAdapter:
     @staticmethod
     def apply(config, plan, *, operation_context, recovery_fence=None) -> None:
         from daecore.operations.contract import Authority, Effect
+        from daecore.storage.database import invalidate_path
 
         if operation_context.descriptor.operation_type != OPERATION_TYPE:
             raise OperationRecoveryError('relocation recovery belongs to another operation')
-        source = Path(config.repo_root)
+        record = _record_for_journal(plan.request.journal_id)
+        if record is None:
+            raise OperationRecoveryError('relocation has no exact source-preimage record')
+        source = Path(record['source'])
         try:
-            operation_context.require(Authority.CONFIGURATION, Effect.REPLACE)
             operation_context.require(Authority.RECOVERY_ARTIFACT, Effect.MUTATE)
+            if plan.disposition == 'roll_forward':
+                if _evidence(record, {'disposition': 'committed'}) != plan.artifact_sha256:
+                    raise OperationRecoveryError('relocation recovery evidence changed after adjudication')
+                target = _require_recorded_target(record)
+                finish_committed_move(source, journal_id=plan.request.journal_id)
+                invalidate_path(target)
+                return
             record = require_source_backup(source, journal_id=plan.request.journal_id)
             state = _target_state(source, record)
             if _evidence(record, state) != plan.artifact_sha256:
                 raise OperationRecoveryError('relocation recovery evidence changed after adjudication')
-            os.environ['DAECORE_HOME'] = str(source)
-            restore_location(record)
             if state['disposition'] in {'redundant', 'preserved'}:
                 path = Path(state['path'])
                 marker = path / RELOCATION_MARKER_NAME
@@ -178,17 +242,40 @@ class _HomeRelocationRecoveryAdapter:
                         path, source=source, target=Path(record['target']), journal_id=plan.request.journal_id,
                         state='preserved', payload_sha256=digest, reason='relocate-residual',
                     )
-            reactivate_source(source, journal_id=plan.request.journal_id)
-            from daecore.storage.database import invalidate_path
-
             invalidate_path(source)
             if state['path'] is not None:
                 invalidate_path(Path(state['path']))
         except (OSError, RuntimeError, ValueError) as exc:
-            raise OperationRecoveryError(f'home relocation rollback could not be applied: {exc}') from exc
+            raise OperationRecoveryError(f'home relocation recovery could not be applied: {exc}') from exc
+
+    @staticmethod
+    def verify(config, plan):
+        """Re-observe a move finished forward: the home recovery reopens is the recorded, published target."""
+        from daecore.daemon.maintenance.identity import capture_installation_identity
+        from daecore.daemon.maintenance.verification import installation_identity_sha256
+        from daecore.operations.recovery_contracts import (
+            OperationRecoveryVerification,
+            operation_evidence_sha256,
+        )
+
+        record = _record_for_journal(plan.request.journal_id)
+        if record is None or not location_committed(record):
+            raise OperationRecoveryError('the moved home is no longer the recorded location')
+        try:
+            target = _require_recorded_target(record)
+        except OSError as exc:
+            raise OperationRecoveryError(f'the recorded home cannot be read: {exc}') from exc
+        if not relocation_paths_equal(target, Path(config.repo_root)):
+            raise OperationRecoveryError('recovery is not bound to the recorded home')
+        identity = installation_identity_sha256(capture_installation_identity(config))
+        return OperationRecoveryVerification(identity, operation_evidence_sha256({
+            'relocation': record['journal_id'], 'outcome': 'home-relocated', 'identity': identity,
+        }))
 
     @staticmethod
     def finalize(config, plan, *, operation_context) -> None:
+        if plan.disposition == 'roll_forward':
+            return  # Applying it already marked the old copy and set the record's phase.
         source = Path(config.repo_root)
         try:
             record = require_source_backup(source, journal_id=plan.request.journal_id)
@@ -202,6 +289,16 @@ class _HomeRelocationRecoveryAdapter:
             record_rollback_target(source, journal_id=plan.request.journal_id, target=state)
         except (OSError, RuntimeError, ValueError) as exc:
             raise OperationRecoveryError(f'home relocation rollback could not be finalized: {exc}') from exc
+
+
+def finish_committed_move(source: Path, *, journal_id: str) -> None:
+    """What remains once the location record names the target: mark the old copy and say so in the record.
+
+    The move itself runs this, and recovery runs it again for a move that stopped before it
+    finished; both steps are safe to repeat.
+    """
+    mark_source_moved(source, journal_id=journal_id)
+    record_relocation_phase(source, journal_id=journal_id, phase='activated')
 
 
 HOME_RELOCATION_RECOVERY_ADAPTER = _HomeRelocationRecoveryAdapter()

@@ -57,7 +57,8 @@ def test_payload_relocation_keeps_original_runtime_and_selects_the_copy(tmp_path
     import subprocess
 
     from daecore.daemon.relocation.coordinator import move_home_payload, plan_relocate_home
-    from daecore.daemon.relocation.copy import read_source_backup
+    from daecore.daemon.relocation.copy import read_relocation_record
+    from daecore.daemon.relocation.state import read_final_receipt
     from daecore.daemon.update.state import UpdateState, read_update_state, update_state_payload
     from daecore.package_install import runtime_executable
     from daecore.relay_support.runtime_selection import read_runtime_pointer
@@ -81,7 +82,7 @@ def test_payload_relocation_keeps_original_runtime_and_selects_the_copy(tmp_path
     assert result.moved, result.detail
     moved = target / 'runtime' / runtime.name
     assert read_runtime_pointer(target / 'runtime' / 'current') == moved
-    assert read_source_backup(source)['target'] == str(target)
+    assert read_relocation_record(read_final_receipt(target).journal_id)['target'] == str(target)
     assert read_update_state(target / 'update-state.json').runtime_target == str(moved)
     copied_state = read_update_state(target / 'update-state.json')
     assert copied_state.source_path == (str(target / 'local-tree') if source_kind == 'local' else str(origin))
@@ -172,11 +173,14 @@ def test_relocation_leaves_the_package_cache_behind(tmp_path, monkeypatch):
     assert cached.is_file()
 
 
-def test_executing_original_can_import_after_copy_without_invalidating_recovery(tmp_path, monkeypatch):
+def test_executing_original_can_import_after_copy_without_making_the_copy_look_changed(tmp_path, monkeypatch):
+    """A runtime still running from the source writes bytecode there; an undone move must still
+    see the copy as holding nothing the source lacks."""
     import subprocess
 
     from daecore.daemon.relocation.coordinator import move_home_payload, plan_relocate_home
-    from daecore.daemon.relocation.copy import require_source_backup
+    from daecore.daemon.relocation.copy import target_is_redundant
+    from daecore.daemon.relocation.state import read_final_receipt
     from daecore.subprocesses import no_window_kwargs
 
     source, target = tmp_path / 'source', tmp_path / 'target'
@@ -200,10 +204,10 @@ def test_executing_original_can_import_after_copy_without_invalidating_recovery(
         assert child.returncode == 0, errors
         assert output.strip() == 'imported after relocation'
         assert list((sites[0] / '__pycache__').glob('delayed_import.cpython-*.pyc'))
-        require_source_backup(source)
-        (sites[0] / '__pycache__/operator-note').write_bytes(b'not disposable bytecode')
-        with pytest.raises(RuntimeError, match='source changed'):
-            require_source_backup(source)
+        journal_id = read_final_receipt(target).journal_id
+        assert target_is_redundant(source, target, journal_id=journal_id)
+        (target / 'accepted-later').write_bytes(b'something the source never held')
+        assert not target_is_redundant(source, target, journal_id=journal_id)
     finally:
         if child.poll() is None:
             child.kill()
@@ -260,13 +264,9 @@ def test_model_ownership_follows_real_copied_runtime_and_survives_rollback(tmp_p
         snapshot = inspect_model_cache(runtime_targets=lambda: (copied_runtime,))
     assert snapshot.protected_bundles == 1
     assert not snapshot.blockers
-    # Source and target runtime leases are deliberately retained together.
-    # Rollback's source reactivation must not delete a still-running copy's lease.
-    from daecore.daemon.relocation.copy import reactivate_source, read_source_backup
-
-    record = read_source_backup(source)
-    reactivate_source(source, journal_id=record['journal_id'])
-    assert [json.loads(path.read_bytes()) for path in (models_home() / 'leases').glob('*.json')] == leases
+    # Source and target runtime leases are deliberately retained together: an undone move
+    # never touches the source, so a still-running copy keeps its lease.
+    assert original_lease.read_bytes() == original_bytes
 
 
 def test_copied_diagnostic_identity_changes_but_retention_evidence_does_not(tmp_path, monkeypatch):

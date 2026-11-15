@@ -1,4 +1,4 @@
-"""Recovery restores the unchanged original and never moves executing copies."""
+"""An undone move leaves the original as it was, and never discards a copy that holds more than it."""
 from __future__ import annotations
 
 import json
@@ -73,14 +73,18 @@ def _recover(config, request, context):
     return plan
 
 
-def test_rollback_reactivates_original_without_replacing_any_payload(interrupted_move, relocate_authority):
+def test_rollback_leaves_the_original_untouched_and_sets_the_copy_aside(interrupted_move, relocate_authority):
     config, source, target, request = interrupted_move
     original = source / 'memory/records.jsonl'
     identity, body = original.stat().st_ino, original.read_bytes()
     target_identity = target.stat().st_ino
+    # The source was never marked: it stayed the home for the whole interrupted move.
+    assert probe_path_safety(source).status == 'safe'
+    assert not (source / RELOCATION_MARKER_NAME).exists()
     _recover(config, request, relocate_authority)
     assert original.stat().st_ino == identity and original.read_bytes() == body
     assert probe_path_safety(source).status == 'safe'
+    assert not (source / RELOCATION_MARKER_NAME).exists()
     assert probe_path_safety(target).rule == 'retired-marker'
     assert target.stat().st_ino == target_identity
     assert (target / 'memory/records.jsonl').read_bytes() == body
@@ -89,23 +93,6 @@ def test_rollback_reactivates_original_without_replacing_any_payload(interrupted
     assert record['retained_target']['disposition'] == 'redundant'
     _recover(config, request, relocate_authority)
     assert original.stat().st_ino == identity
-
-
-def test_target_is_inert_before_source_reactivation(interrupted_move, relocate_authority, monkeypatch):
-    from daecore.daemon.relocation import recovery as relocation_recovery
-
-    config, source, target, request = interrupted_move
-    real_reactivate = relocation_recovery.reactivate_source
-    observed = []
-
-    def observe(*args, **kwargs):
-        observed.append(probe_path_safety(target).rule)
-        assert probe_path_safety(source).rule == 'retired-marker'
-        return real_reactivate(*args, **kwargs)
-
-    monkeypatch.setattr(relocation_recovery, 'reactivate_source', observe)
-    _recover(config, request, relocate_authority)
-    assert observed == ['retired-marker']
 
 
 @pytest.mark.parametrize('change', ['extra', 'divergent', 'corrupt-receipt', 'unsealed-receipt', 'corrupt-marker'])
@@ -130,21 +117,41 @@ def test_rollback_preserves_every_changed_target_in_place(interrupted_move, relo
         assert record['retained_target']['disposition'] == 'preserved'
 
 
-@pytest.mark.parametrize('change', ['bytes', 'missing', 'empty-directory', 'process-directory', 'source-marker'])
-def test_changed_source_refuses_without_overwriting_either_copy(interrupted_move, relocate_authority, change):
+@pytest.mark.parametrize('change', ['bytes', 'missing', 'empty-directory'])
+def test_a_source_that_changed_stays_the_home_and_the_copy_that_differs_is_kept(
+    interrupted_move, relocate_authority, change,
+):
+    """The source is the live home throughout, so recovery never overwrites it or judges it.
+
+    The copy no longer holds only what its source holds, so it is kept for review, not discarded.
+    """
     config, source, target, request = interrupted_move
-    plan = ADAPTER.inspect(config, request)
     if change == 'bytes':
         (source / 'operator-note').write_bytes(b'later source data')
     elif change == 'missing':
         (source / 'operator-note').unlink()
-    elif change == 'empty-directory':
-        (source / 'empty-state').rmdir()
-    elif change == 'process-directory':
-        (source / 'daemon.lock').mkdir()
-        (source / 'daemon.lock/payload').write_bytes(b'user data')
     else:
-        (source / RELOCATION_MARKER_NAME).write_bytes(b'{')
+        (source / 'empty-state').rmdir()
+
+    def payload(root):
+        return {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob('*')
+                if path.is_file() and path.name != RELOCATION_MARKER_NAME}
+
+    before = payload(source), payload(target)
+    _recover(config, request, relocate_authority)
+    assert (payload(source), payload(target)) == before
+    assert probe_path_safety(source).status == 'safe'
+    assert probe_path_safety(target).rule == 'retired-marker'
+    record = read_source_backup(source, journal_id=request.journal_id)
+    assert record['retained_target']['disposition'] == 'preserved'
+
+
+def test_a_marker_someone_placed_in_the_source_stops_recovery_without_changing_either_copy(
+    interrupted_move, relocate_authority,
+):
+    config, source, target, request = interrupted_move
+    plan = ADAPTER.inspect(config, request)
+    (source / RELOCATION_MARKER_NAME).write_bytes(b'{')
     before = {str(path): path.read_bytes() for root in (source, target) for path in root.rglob('*') if path.is_file()}
     with pytest.raises(OperationRecoveryError):
         ADAPTER.apply(config, plan, operation_context=relocate_authority)
@@ -157,7 +164,7 @@ def test_changed_target_after_adjudication_requires_a_new_plan(interrupted_move,
     (target / 'operator-note').write_bytes(b'later')
     with pytest.raises(OperationRecoveryError, match='changed after adjudication'):
         ADAPTER.apply(config, plan, operation_context=relocate_authority)
-    assert probe_path_safety(source).rule == 'retired-marker'
+    assert probe_path_safety(source).status == 'safe'
     _recover(config, request, relocate_authority)
     assert (target / 'operator-note').read_bytes() == b'later'
 
@@ -241,7 +248,7 @@ def test_another_journal_and_neighboring_copy_never_grant_recovery(interrupted_m
     config, source, target, request = interrupted_move
     neighbor = source.with_name('source.backup-unowned')
     neighbor.mkdir()
-    (neighbor / RELOCATION_MARKER_NAME).write_bytes((source / RELOCATION_MARKER_NAME).read_bytes())
+    (neighbor / RELOCATION_MARKER_NAME).write_bytes((target / 'relocation.json').read_bytes())
     with pytest.raises(OperationRecoveryError):
         ADAPTER.inspect(config, replace(request, journal_id='f' * 32))
     assert ADAPTER.inspect(config, request).disposition == 'roll_back'
