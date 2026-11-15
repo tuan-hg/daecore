@@ -22,6 +22,7 @@ from daecore.memory.canonical.citation_index import CITATION_INDEX_DDL
 from daecore.memory.canonical.name_schema import NAME_HISTORY_INDEXES, NAME_HISTORY_TABLES
 from daecore.memory.canonical.query_projection import (
     EVENT_ACTIVITY_DDL,
+    NOTES_FTS_DDL,
     QUERY_DDL,
     QUERY_INDEX_DDL,
     QUERY_TABLES,
@@ -55,7 +56,8 @@ from daecore.sqlite_identity import sql_contract_tokens
 # Store 33 retains readers' acknowledgments of disappeared names.
 # Store 34 retains every physical file candidate for a name observation, and
 # requires the payload-22 correction events, whose reasons cite nothing.
-ENCRYPTED_SCHEMA_VERSION = 34
+# Store 35 indexes the memory IDs written in text and the words of notes.
+ENCRYPTED_SCHEMA_VERSION = 35
 
 def _table_name(value: str) -> str:
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) is None:
@@ -394,7 +396,9 @@ def durable_reference_index_ddl(
     find only affected survivors instead of decoding the whole store while
     holding the writer transaction. ``owner`` says which part of the
     row's record or event makes the reference: a body's citations, any
-    other structural pointer, or an exact succession binding.
+    other structural pointer, an exact succession binding, or a memory ID
+    its decoded text spells, shortened or not, which only marks text for a
+    reader to parse. Erasure never rewrites text, so it leaves those rows.
     """
 
     table = _table_name(table)
@@ -404,10 +408,11 @@ CREATE TABLE {existence}{table} (
     owner_kind TEXT NOT NULL CHECK (owner_kind IN ('record', 'event')),
     owner_id   TEXT NOT NULL,
     owner      TEXT NOT NULL CHECK (
-        owner IN ('body', 'structure', 'succession')
+        owner IN ('body', 'structure', 'succession', 'written')
     ),
     target_id  TEXT NOT NULL CHECK (
-        {sql_reference_check("target_id", _MEMORY_KINDS)}
+        (owner='written' AND {sql_reference_check("target_id", EvidenceKind.MEMORY, lookup=True)})
+        OR (owner!='written' AND {sql_reference_check("target_id", _MEMORY_KINDS)})
     ),
     target_incarnation_id TEXT NOT NULL DEFAULT '' CHECK (
         (owner='succession' AND length(target_incarnation_id)=64
@@ -768,6 +773,7 @@ def validate_encrypted_structure(conn: Any) -> None:
         ("records", records_ddl(if_not_exists=False)),
         ("events", events_ddl(if_not_exists=False)),
         ("records_fts", RECORDS_FTS_DDL.replace('IF NOT EXISTS ', '', 1)),
+        ("notes_fts", NOTES_FTS_DDL.replace('IF NOT EXISTS ', '', 1)),
         ("record_queries", RECORD_QUERIES_DDL.replace('IF NOT EXISTS ', '', 1)),
         ("event_activity", EVENT_ACTIVITY_DDL.replace('IF NOT EXISTS ', '', 1)),
         ("canonical_citations", CITATION_INDEX_DDL.replace('IF NOT EXISTS ', '', 1)),

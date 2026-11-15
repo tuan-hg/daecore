@@ -14,10 +14,12 @@ from daecore.operations.contract import Authority, Effect
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 
 _DIRECT_STORE_MUTATION = INTERNAL_OPERATION_TYPES["canonical-store-mutation"]
-DURABLE_REFERENCE_INDEX_REVISION = 9
+DURABLE_REFERENCE_INDEX_REVISION = 10
 """Semantic revision of the reconstructible durable-reference projection.
 
-Revision 9: a correction's reason cites nothing, so no row is a reason's."""
+Revision 10: a memory ID spelled in a body, note, retained wording or event
+reason has a ``written`` row, so an undo reads only the items that may name
+its replacement."""
 _REFERENCE_INDEX_STATE_KEY = 'durable_reference_index_revision'
 
 

@@ -1,8 +1,8 @@
-"""The word index exact-word reads search must agree with the records, and be repairable when it does not.
+"""The word indexes exact-word reads search must agree with the records, and be repairable when they do not.
 
-Triggers keep the index in step, so each case plants what a writer that bypassed them would leave: a
-record with no entry, an entry with no record, and text changed behind the index. Doctor reads only,
-so it sees the first two; the repair command holds the write lock and sees all three.
+Triggers and the record writer keep the indexes in step, so each case plants what a writer that bypassed
+them would leave: a record with no entry, an entry with no record, and text changed behind the index.
+Doctor reads only, so it sees the first two; the repair command holds the write lock and sees all three.
 """
 from __future__ import annotations
 
@@ -15,15 +15,39 @@ from daecore.memory.records.contracts import MemoryEventType, memory_id
 from daecore.memory.records.coordinates import Origin
 from daecore.memory.records.schema import MemoryEvent, MemoryRecord
 from daecore.security.key_material import derive_memory_key
+from tests._helpers.annotations import make_annotation
 
 MASTER = b'm' * 32
 KEPT, PLANTED = 'The harbour ferry leaves at dawn.', 'The lighthouse keeper logs every storm.'
+KEPT_NOTE = 'The tide turns at noon.'
 
 
 def _found(conn, word: str) -> list[str]:
     return [row[0] for row in conn.execute(
         'SELECT r.id FROM records_fts JOIN records r ON r.rowid = records_fts.rowid '
         'WHERE records_fts MATCH ? ORDER BY r.id', (word,))]
+
+
+def _found_in_notes(conn, word: str) -> list[str]:
+    return [row[0] for row in conn.execute(
+        'SELECT r.id FROM notes_fts JOIN records r ON r.rowid = notes_fts.rowid '
+        'WHERE notes_fts MATCH ? ORDER BY r.id', (word,))]
+
+
+def _kept_rowid(conn) -> int:
+    return conn.execute('SELECT rowid FROM records WHERE id=?', (memory_id(KEPT),)).fetchone()[0]
+
+
+def _missing_note_entry(conn) -> None:
+    conn.execute('DELETE FROM notes_fts WHERE rowid=?', (_kept_rowid(conn),))
+
+
+def _leftover_note_entry(conn) -> None:
+    conn.execute("INSERT INTO notes_fts(rowid, content) VALUES (987654321, 'a note that was withdrawn')")
+
+
+def _changed_note_words(conn) -> None:
+    conn.execute("UPDATE notes_fts SET content='The tide never turns.' WHERE rowid=?", (_kept_rowid(conn),))
 
 
 def _missing_entry(conn) -> None:
@@ -50,7 +74,8 @@ def store(tmp_path, canonical_store_authority):
     now = datetime(2026, 11, 11, tzinfo=UTC)
     for text in (KEPT, PLANTED):
         record = MemoryRecord(id=memory_id(text), content=text, origin=Origin.AUTHORED, origin_subtype='test',
-                              created_at=now, updated_at=now)
+                              created_at=now, updated_at=now,
+                              metadata={'annotations': [make_annotation(KEPT_NOTE)]} if text == KEPT else {})
         database.commit_remember(record, MemoryEvent(record_id=record.id, event_type=MemoryEventType.CREATED,
                                                      created_at=now))
     yield database
@@ -123,6 +148,92 @@ def test_each_disagreement_is_found_and_a_rebuild_ends_it(store, tmp_path, plant
     with _raw(tmp_path) as conn:
         assert _found(conn, word) == after
         assert _found(conn, 'ferry') == [memory_id(KEPT)]
+
+
+@pytest.mark.parametrize(('plant', 'doctor_sees'), [
+    (_missing_note_entry, 1),
+    (_leftover_note_entry, 1),
+    # Changed words leave every entry in place: only the comparisons that decode the notes see them.
+    (_changed_note_words, 0),
+], ids=['noted-record-without-entry', 'entry-without-notes', 'note-words-changed-behind-the-index'])
+def test_each_note_index_disagreement_is_found_and_a_rebuild_ends_it(store, tmp_path, plant, doctor_sees):
+    from daecore.memory.assurance_provider import (
+        inspect_memory_lifecycle,
+        inspect_memory_lifecycle_full,
+    )
+
+    with _raw(tmp_path) as conn:
+        assert _found_in_notes(conn, 'tide') == [memory_id(KEPT)]
+        plant(conn)
+        conn.commit()
+
+    assert inspect_memory_lifecycle(tmp_path, MASTER).word_index_faults == doctor_sees
+    assert inspect_memory_lifecycle_full(tmp_path, MASTER).word_index_faults == 1
+    checked = store.repair_word_index(rebuild=False)
+    assert checked['entry_faults'] == doctor_sees
+    assert (checked['text_error'] is not None) == (plant is _changed_note_words)
+
+    assert store.repair_word_index(rebuild=True)['rebuilt'] is True
+    assert store.repair_word_index(rebuild=False) == {'entry_faults': 0, 'text_error': None, 'rebuilt': False}
+    assert inspect_memory_lifecycle_full(tmp_path, MASTER).word_index_faults == 0
+    with _raw(tmp_path) as conn:
+        assert _found_in_notes(conn, 'tide') == [memory_id(KEPT)]
+        assert _found_in_notes(conn, 'withdrawn') == [] and _found_in_notes(conn, 'never') == []
+
+
+def test_a_note_that_cannot_be_read_leaves_the_rebuild_whole(store, tmp_path):
+    import json
+
+    with _raw(tmp_path) as conn:
+        (payload,) = conn.execute('SELECT payload FROM records WHERE id=?', (memory_id(PLANTED),)).fetchone()
+        damaged = {**json.loads(payload), 'metadata': {'annotations': [{}]}}
+        conn.execute('UPDATE records SET payload=? WHERE id=?', (json.dumps(damaged), memory_id(PLANTED)))
+        _missing_entry(conn)
+        conn.commit()
+
+    # The damaged note has no words to index; the body index is still rebuilt.
+    assert store.repair_word_index(rebuild=True)['rebuilt'] is True
+    with _raw(tmp_path) as conn:
+        assert _found(conn, 'lighthouse') == [memory_id(PLANTED)]
+
+
+def test_the_note_index_follows_every_note_write(tmp_path, canonical_store_authority):
+    from daecore.memory.annotation_writes import (
+        annotate_record,
+        edit_annotation,
+        withdraw_annotation,
+    )
+    from daecore.memory.store import MemoryStore
+    from tests._helpers.memory_revisions import reviewed_revisions
+    from tests._helpers.memory_store import store_config
+
+    with closing(MemoryStore(store_config(tmp_path), encryption_key=b'o' * 32)) as store:
+        noted = store.remember('A memory that gathers notes.').record
+        other = store.remember('A memory without notes.').record
+        conn = store.database._connection()
+
+        def write(action, **arguments):
+            return action(store, noted.id, expected_revisions=reviewed_revisions(store, noted.id), **arguments)
+
+        first = write(annotate_record, content='The pier closes in winter.')['note_id']
+        write(annotate_record, content='Ask the harbour master first.')
+        assert _found_in_notes(conn, 'pier') == _found_in_notes(conn, 'harbour') == [noted.id]
+        # A phrase spanning two notes is only a candidate: readers confirm the words within one note.
+        assert _found_in_notes(conn, '"winter ask"') == [noted.id]
+
+        write(edit_annotation, note_id=first, content='The pier opens in spring.')
+        assert _found_in_notes(conn, 'winter') == [] and _found_in_notes(conn, 'spring') == [noted.id]
+        for note in store.get(noted.id).metadata['annotations']:
+            write(withdraw_annotation, note_id=note['note_id'])
+        assert _found_in_notes(conn, 'pier') == [] and _found_in_notes(conn, 'harbour') == []
+        assert conn.execute('SELECT COUNT(*) FROM notes_fts').fetchone()[0] == 0
+
+        annotate_record(store, other.id, content='A note on a memory that then leaves.',
+                        expected_revisions=reviewed_revisions(store, other.id))
+        with store._locked():
+            conn.execute('DELETE FROM records WHERE id=?', (other.id,))
+            conn.commit()
+        assert _found_in_notes(conn, 'leaves') == []
 
 
 def test_doctor_names_the_rebuild_command_for_a_word_index_finding():

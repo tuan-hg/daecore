@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.documents import links
 from daecore.documents.links import written_links
 from daecore.documents.text import normalize_document_text
 from daecore.evidence_identity import EvidenceIdentityError, EvidenceKind, parse_lookup
@@ -61,7 +62,7 @@ def test_text_that_cannot_spell_the_memory_is_not_parsed(monkeypatch):
     def refuse(*_args, **_kwargs):
         raise AssertionError('parsed text that cannot name the memory')
 
-    monkeypatch.setattr(dependencies, 'written_links', refuse)
+    monkeypatch.setattr(links, 'written_links', refuse)
     assert _found(f'A note about {OTHER[:20]}, 50% of [x](y) & more.') == set()
 
 
@@ -72,7 +73,7 @@ def test_documents_are_parsed_only_when_they_can_name_a_requested_memory(monkeyp
         ('unit-3', 'doc_3', 'text', 'digest-3', 'No memory is named here.'),
     ]
     parsed = []
-    monkeypatch.setattr(dependencies, 'written_links',
+    monkeypatch.setattr(links, 'written_links',
                         lambda text, **options: parsed.append(text) or written_links(text, **options))
 
     references = dependencies.source_dependencies(texts, deadline=None)

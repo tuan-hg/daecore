@@ -73,7 +73,8 @@ def scrub_references(
     """
     if not keep_citations:
         redact_invocation_results(conn, erased)
-    linked = "AND owner='structure'" if keep_citations else ''
+    # Text naming a leaving memory is never rewritten, so its written rows find no survivor to scrub.
+    linked = "AND owner='structure'" if keep_citations else "AND owner!='written'"
     affected_records: set[str] = set()
     affected_events: set[str] = set()
     excluded = successions or {}
@@ -409,7 +410,7 @@ def apply(conn, prepared: PreparedErasure, *, erasure_generation) -> ErasureComm
             _rows.enqueue_projection(conn, record_id, 'delete')
         conn.execute(
             'DELETE FROM durable_reference_index '
-            f'WHERE target_id IN ({placeholders})',
+            f"WHERE target_id IN ({placeholders}) AND owner!='written'",
             batch,
         )
     _returns.remove_links(

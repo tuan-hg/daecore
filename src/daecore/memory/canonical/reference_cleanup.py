@@ -3,8 +3,9 @@
 A record's BODIES are exact user evidence: the canonical ``content``, every
 preserved alternate phrasing, and the exact text of an additive annotation. A
 ``mem_`` token that appears inside one is text the user wrote, not a durable
-link, so it is neither collected as a reference nor rewritten when its referent
-is erased. A citation entry is structural as a whole: when its target is erased the
+link, so it is never rewritten when its referent is erased; the index keeps
+it as a written row only so an undo can find the text that names a memory.
+A citation entry is structural as a whole: when its target is erased the
 entire entry goes, on the record and inside the change event that added it,
 while the exact quotes it carries are never rewritten. Everything else on
 the record -- links, supersession, evidence, event reasons, and
@@ -15,11 +16,21 @@ memory leaving the store.
 """
 from __future__ import annotations
 
+import html
+import json
 import re
 from collections.abc import Callable, Collection
 from hashlib import sha256
 from typing import Any
+from urllib.parse import unquote
 
+from daecore.evidence_identity import (
+    CANONICAL_BODY_LENGTH,
+    MINIMUM_LOOKUP_LENGTH,
+    EvidenceIdentityError,
+    EvidenceKind,
+    parse_lookup,
+)
 from daecore.memory.records.contracts import (
     ALTERNATE_PHRASINGS_KEY,
     ANNOTATIONS_KEY,
@@ -530,17 +541,20 @@ def written_body_parts(payload: dict[str, Any], *, event: bool = False):
     searchable. Hashes distinguish retained wordings without array-position
     identities; notes and historical events keep their own handles.
     """
-    protected = _structural_event_payload(payload) if event else _structural_payload(payload)
+    for body in _written_bodies(payload, event=event):
+        for text in body.value if isinstance(body.value, list) else [body.value]:
+            if not isinstance(text, str):
+                raise ValueError('a retained written body is not text')
+            identity = (payload['event_id'] if event else body.identity if body.kind == 'note'
+                        else payload['incarnation_id'] + ':' + sha256(text.encode('utf-8')).hexdigest())
+            yield body.kind, identity, text
 
+
+def _written_bodies(payload: dict[str, Any], *, event: bool = False):
+    """Every protected written body or note of a record or event, as the marker holding its text."""
     def visit(value):
         if isinstance(value, _WrittenBody):
-            texts = value.value if isinstance(value.value, list) else [value.value]
-            for text in texts:
-                if not isinstance(text, str):
-                    raise ValueError('a retained written body is not text')
-                identity = (payload['event_id'] if event else value.identity if value.kind == 'note'
-                            else payload['incarnation_id'] + ':' + sha256(text.encode('utf-8')).hexdigest())
-                yield value.kind, identity, text
+            yield value
         elif isinstance(value, dict):
             for child in value.values():
                 yield from visit(child)
@@ -548,7 +562,82 @@ def written_body_parts(payload: dict[str, Any], *, event: bool = False):
             for child in value:
                 yield from visit(child)
 
-    yield from visit(protected)
+    yield from visit(_structural_event_payload(payload) if event else _structural_payload(payload))
+
+
+MEMORY_SPELLING = f'{EvidenceKind.MEMORY.value}_'
+
+
+def decoded_text(text: str) -> str:
+    """Text with every decoding the link parser can apply to a written ID.
+
+    Link destinations resolve HTML entities and backslash escapes, then percent
+    escapes; mentions match the text as written. Any memory ID the parser reads
+    therefore appears in this view, so text whose view lacks an ID's shortest
+    spelling cannot name that ID and needs no parse.
+    """
+    if '&' in text:
+        text = html.unescape(text)
+    if '%' in text:
+        text = unquote(text)
+    return text.replace('\\', '')
+
+
+def written_memory_references(text: str, *, markdown: bool = True) -> list[tuple[str, str]]:
+    """Each memory ID the text writes, as written (possibly shortened), with the link's signature.
+
+    The signature fingerprints the link's destination, fragment and section, so
+    two links to one memory stay distinct dependencies.
+    """
+    from daecore.documents.links import written_links
+    from daecore.documents.text import normalize_document_text
+
+    found = []
+    for link in written_links(normalize_document_text(text), markdown_text=markdown, id_mentions=True):
+        if link.target_kind not in {'id', 'path', 'name'}:
+            continue
+        try:
+            parsed = parse_lookup(link.target)
+        except EvidenceIdentityError:
+            continue
+        if parsed.kind is EvidenceKind.MEMORY:
+            # An explicit link whose whole decoded destination is a memory ID
+            # must also prevent deletion, even where general document navigation
+            # currently treats that spelling as a relative path or wiki name.
+            # An ambiguous prefix that includes this target is a dependency too;
+            # ambiguity never supplies proof that no saved work refers to it.
+            signature = sha256(json.dumps([link.target, link.fragment, link.section],
+                                          ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+            found.append((parsed.text, signature))
+    return found
+
+
+def written_texts(payload: dict[str, Any], *, event: bool = False) -> list[str]:
+    """Every text of a record or event that can write a memory ID: its bodies, notes and an event's reason.
+
+    Needs nothing but the texts, so a damaged held payload still gives every text it has.
+    """
+    texts = [text for body in _written_bodies(payload, event=event)
+             for text in (body.value if isinstance(body.value, list) else [body.value]) if isinstance(text, str)]
+    reason = payload.get('reason') if event else None
+    if isinstance(reason, str):
+        texts.append(reason)
+    return texts
+
+
+# A memory ID as text can spell it once decoded: the namespace, then the shortest lookup up to a full id.
+_SPELLED_ID = re.compile(rf'{MEMORY_SPELLING}[0-9a-f]{{{MINIMUM_LOOKUP_LENGTH},{CANONICAL_BODY_LENGTH}}}')
+
+
+def written_reference_rows(payload: dict[str, Any], *, event: bool = False) -> set[tuple[str, str]]:
+    """Each memory ID a record's or event's decoded text spells, as ``('written', spelling)``.
+
+    Found in one linear pass on every write. Every ID the link parser reads
+    there starts one of these spellings, so a reader finds the text by an
+    ID's first digits and parses only that text to decide what it names.
+    """
+    return {('written', match.group()) for text in written_texts(payload, event=event)
+            for match in _SPELLED_ID.finditer(decoded_text(text))}
 
 
 def _citation_rows(entries: Any, owner: str) -> set[tuple[str, str]]:
@@ -607,8 +696,9 @@ def durable_record_references(payload: dict[str, Any]) -> set[str]:
 
 
 def indexed_reference_rows(payload: dict[str, Any], *, event: bool = False) -> set[tuple[str, str, str]]:
-    """One reverse index owns both bare references and exact succession bindings."""
+    """One reverse index owns bare references, exact succession bindings and IDs written in text."""
     references = event_reference_rows(payload) if event else record_reference_rows(payload)
+    references |= written_reference_rows(payload, event=event)
     return {(owner, target, '') for owner, target in references} | {
         ('succession', identity, incarnation) for identity, incarnation in succession_instances(payload, event=event)
     }

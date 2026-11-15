@@ -299,7 +299,7 @@ def inspect_memory_connection(
         hold_faults=hold_faults,
         correction_faults=correction_faults,
         reference_index_faults=reference_index_faults,
-        word_index_faults=word_index.entry_faults(connection),
+        word_index_faults=word_index.entry_faults(connection) + word_index.note_faults(connection),
     )
 
 

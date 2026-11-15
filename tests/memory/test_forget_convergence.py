@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.memory import name_state
+from daecore.memory.canonical.reference_cleanup import indexed_reference_rows
 from daecore.memory.canonical.reference_index import rebuild_reference_index
 from daecore.memory.forget import (
     FORGET_DELAY,
@@ -159,10 +160,17 @@ def test_erasure_scrubs_record_and_event_references_via_reverse_index(tmp_path):
     assert target.id not in str(event_row['reason'])
     assert '[erased-memory-reference]' in str(event_row['reason'])
     assert target.id not in str(event_row['payload'])
-    assert store.database._connection().execute(
-        'SELECT COUNT(*) FROM durable_reference_index WHERE target_id = ?',
-        (target.id,),
-    ).fetchone()[0] == 0
+    conn = store.database._connection()
+    # Only the kept note still names it, as text no erasure rewrites.
+    assert [tuple(row) for row in conn.execute(
+        'SELECT owner_kind, owner_id, owner FROM durable_reference_index WHERE target_id = ?', (target.id,),
+    )] == [('record', survivor.id, 'written')]
+    expected = {('record', str(row[0]), *reference) for row in conn.execute('SELECT id, payload FROM records')
+                for reference in indexed_reference_rows(json.loads(row[1]))}
+    expected |= {('event', str(row[0]), *reference) for row in conn.execute('SELECT event_id, payload FROM events')
+                 for reference in indexed_reference_rows(json.loads(row[1]), event=True)}
+    assert {tuple(row) for row in conn.execute(
+        'SELECT owner_kind, owner_id, owner, target_id, target_incarnation_id FROM durable_reference_index')} == expected
 
 
 @pytest.mark.parametrize('merged', [False, True], ids=['supersede', 'merge'])
@@ -255,8 +263,9 @@ def test_erasure_finds_a_malformed_citation_in_a_held_record(tmp_path):
         assert conn.execute('SELECT payload_sha256 FROM record_holds WHERE record_id=?',
                             (survivor.id,)).fetchone()[0] == payload_sha256(remaining)
         assert store.get(target.id) is None
-        assert conn.execute('SELECT COUNT(*) FROM durable_reference_index WHERE target_id=?',
-                            (target.id,)).fetchone()[0] == 0
+        # The held body still quotes it, as text no erasure rewrites.
+        assert [tuple(row) for row in conn.execute('SELECT owner_id, owner FROM durable_reference_index '
+                                                   'WHERE target_id=?', (target.id,))] == [(survivor.id, 'written')]
 
 
 def test_erasure_removes_a_held_record_s_citation_rows_for_the_erased_memory(tmp_path):

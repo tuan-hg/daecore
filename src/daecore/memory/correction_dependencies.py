@@ -7,24 +7,18 @@ writer lock is acquired; unindexed files remain outside this proof.
 """
 from __future__ import annotations
 
-import html
 import json
 import time
 from contextlib import closing, contextmanager
 from hashlib import sha256
-from urllib.parse import unquote
 
-from daecore.documents.links import written_links
-from daecore.documents.text import normalize_document_text
-from daecore.evidence_identity import (
-    MINIMUM_LOOKUP_LENGTH,
-    EvidenceIdentityError,
-    EvidenceKind,
-    parse_lookup,
-)
+from daecore.evidence_identity import MINIMUM_LOOKUP_LENGTH
 from daecore.memory.canonical.reference_cleanup import (
+    MEMORY_SPELLING,
+    decoded_text,
     structural_reference_signatures,
     written_body_parts,
+    written_memory_references,
 )
 from daecore.memory.records.cancellation import dependency_commitments
 from daecore.memory.records.contracts import ASSERTION_EVENT_TYPES, MemoryEventType
@@ -60,54 +54,15 @@ def _proof_deadline(store, context):
     return time.monotonic() + store.lock_timeout_seconds
 
 
-def _decoded(text):
-    """Text with every decoding the link parser can apply to a written ID.
-
-    Link destinations resolve HTML entities and backslash escapes, then percent
-    escapes; mentions match the text as written. Any memory ID the parser reads
-    therefore appears in this view, so text whose view lacks an ID's shortest
-    spelling cannot name that ID and needs no parse.
-    """
-    if '&' in text:
-        text = html.unescape(text)
-    if '%' in text:
-        text = unquote(text)
-    return text.replace('\\', '')
-
-
 def _shortest_spelling(target_id):
     prefix, _, body = target_id.partition('_')
     return f'{prefix}_{body[:MINIMUM_LOOKUP_LENGTH]}'
 
 
-_MEMORY_SPELLING = f'{EvidenceKind.MEMORY.value}_'
-
-
-def _written_memory_references(text, *, markdown=True):
-    found = []
-    for link in written_links(normalize_document_text(text), markdown_text=markdown, id_mentions=True):
-        if link.target_kind not in {'id', 'path', 'name'}:
-            continue
-        try:
-            parsed = parse_lookup(link.target)
-        except EvidenceIdentityError:
-            continue
-        if parsed.kind is EvidenceKind.MEMORY:
-            # An explicit link whose whole decoded destination is a memory ID
-            # must also prevent deletion, even where general document navigation
-            # currently treats that spelling as a relative path or wiki name.
-            # An ambiguous prefix that includes this target is a dependency too;
-            # ambiguity never supplies proof that no saved work refers to it.
-            signature = sha256(json.dumps([link.target, link.fragment, link.section],
-                                          ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
-            found.append((parsed.text, signature))
-    return found
-
-
 def _written_signatures(text, target_id, *, markdown=True):
-    if _shortest_spelling(target_id) not in _decoded(text):
+    if _shortest_spelling(target_id) not in decoded_text(text):
         return set()
-    return {signature for reference, signature in _written_memory_references(text, markdown=markdown)
+    return {signature for reference, signature in written_memory_references(text, markdown=markdown)
             if target_id.startswith(reference)}
 
 
@@ -145,8 +100,8 @@ def source_dependencies(texts, *, deadline):
     units = []
     for unit, document_id, source_format, digest, content in texts:
         require_proof_budget(deadline)
-        decoded = _decoded(content)
-        if _MEMORY_SPELLING in decoded:
+        decoded = decoded_text(content)
+        if MEMORY_SPELLING in decoded:
             units.append((unit, document_id, source_format == 'markdown', digest, content, decoded))
     require_proof_budget(deadline)
     parsed = {}
@@ -158,7 +113,7 @@ def source_dependencies(texts, *, deadline):
             if spelling not in decoded:
                 continue
             if index not in parsed:
-                parsed[index] = _written_memory_references(content, markdown=markdown)
+                parsed[index] = written_memory_references(content, markdown=markdown)
             found.update(('document', unit, document_id, sha256((digest + signature).encode()).hexdigest())
                          for reference, signature in parsed[index] if target.startswith(reference))
         return found

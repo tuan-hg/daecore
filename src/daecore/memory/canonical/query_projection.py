@@ -88,6 +88,13 @@ RECORDS_FTS_DDL = """CREATE VIRTUAL TABLE IF NOT EXISTS records_fts USING fts5(
     content, content='records', content_rowid='rowid', tokenize='unicode61'
 )"""
 
+# The words of a memory's notes, one row per memory that has any, under the
+# record's rowid. It only chooses candidates: a reader confirms the words in
+# one note of the stored record, so a phrase spanning two notes never matches.
+NOTES_FTS_DDL = """CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
+    content, tokenize='unicode61'
+)"""
+
 
 def records_phrase_query(text: str) -> str:
     """The query matching one exact word sequence in a record body.
@@ -143,6 +150,7 @@ QUERY_TRIGGERS = (
     """CREATE TRIGGER IF NOT EXISTS records_fts_delete AFTER DELETE ON records
         BEGIN
             DELETE FROM record_queries WHERE rowid=OLD.rowid;
+            DELETE FROM notes_fts WHERE rowid=OLD.rowid;
             DELETE FROM canonical_citations WHERE holder_id=OLD.id;
             INSERT INTO records_fts(records_fts, rowid, content)
                 VALUES ('delete', OLD.rowid, OLD.content);
@@ -177,7 +185,8 @@ QUERY_TRIGGERS = (
 )
 
 
-QUERY_DDL = (RECORD_QUERIES_DDL, EVENT_ACTIVITY_DDL, CITATION_INDEX_DDL, RECORDS_FTS_DDL, *QUERY_TRIGGERS)
+QUERY_DDL = (RECORD_QUERIES_DDL, EVENT_ACTIVITY_DDL, CITATION_INDEX_DDL, RECORDS_FTS_DDL, NOTES_FTS_DDL,
+             *QUERY_TRIGGERS)
 QUERY_INDEX_DDL = (
     *CITATION_INDEXES,
     'CREATE INDEX IF NOT EXISTS idx_records_timeline ON record_queries(timeline_at, id)',
@@ -191,8 +200,9 @@ QUERY_INDEX_DDL = (
 )
 
 QUERY_TABLES = frozenset({
-    'record_queries', 'event_activity', 'canonical_citations', 'records_fts',
+    'record_queries', 'event_activity', 'canonical_citations', 'records_fts', 'notes_fts',
     *(f'records_fts_{suffix}' for suffix in ('data', 'idx', 'docsize', 'config')),
+    *(f'notes_fts_{suffix}' for suffix in ('data', 'idx', 'content', 'docsize', 'config')),
 })
 
 _RECORD_INSERT_SQL = (
@@ -206,6 +216,30 @@ _RECORD_INSERT_SQL = (
 
 def write_record_query(conn, rowid: int, record_id: str, values: Mapping) -> None:
     conn.execute(_RECORD_INSERT_SQL, (rowid, record_id, *record_query_values(values)))
+    write_record_notes(conn, rowid, values)
+
+
+def notes_text(values: Mapping) -> str | None:
+    """The words of a record's notes as the note word index holds them, or None when it has none."""
+    from daecore.memory.records.contracts import ANNOTATIONS_KEY
+
+    metadata = values.get('metadata')
+    notes = (metadata if isinstance(metadata, Mapping) else {}).get(ANNOTATIONS_KEY) or ()
+    # A held record's damaged note has no words to search.
+    words = [note['content'] for note in notes if isinstance(note, Mapping) and isinstance(note.get('content'), str)]
+    return '\n'.join(words) if words else None
+
+
+def write_record_notes(conn, rowid: int, values: Mapping) -> None:
+    """Keep the record's row of the note word index equal to its notes; an unchanged row is left alone."""
+    text = notes_text(values)
+    held = conn.execute('SELECT content FROM notes_fts WHERE rowid=?', (rowid,)).fetchone()
+    if (held[0] if held is not None else None) == text:
+        return
+    if held is not None:
+        conn.execute('DELETE FROM notes_fts WHERE rowid=?', (rowid,))
+    if text is not None:
+        conn.execute('INSERT INTO notes_fts(rowid, content) VALUES (?, ?)', (rowid, text))
 
 
 def write_event_activity(conn, rowid: int, values: Mapping) -> None:

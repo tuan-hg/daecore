@@ -443,6 +443,8 @@ def resolve(
 def sql_reference_check(
     column: str,
     kinds: EvidenceKind | Iterable[EvidenceKind],
+    *,
+    lookup: bool = False,
 ) -> str:
     """Render a SQLite CHECK expression admitting only typed references.
 
@@ -451,7 +453,8 @@ def sql_reference_check(
     a path that bypassed the application layer. The expression is explicitly
     false for NULL: a SQLite CHECK passes on NULL, and a TEXT PRIMARY KEY does
     not imply NOT NULL, so a column relying on this alone would otherwise
-    accept a missing identity -- repeatedly.
+    accept a missing identity -- repeatedly. With ``lookup`` the reference may
+    be shortened as ``parse_lookup`` allows.
     """
     accepted = (
         (kinds,) if isinstance(kinds, EvidenceKind) else tuple(dict.fromkeys(kinds))
@@ -462,8 +465,10 @@ def sql_reference_check(
     for kind in accepted:
         width = len(kind.prefix) + CANONICAL_BODY_LENGTH
         start = len(kind.prefix) + 1
+        length = (f"length({column}) BETWEEN {len(kind.prefix) + MINIMUM_LOOKUP_LENGTH} AND {width}"
+                  if lookup else f"length({column}) = {width}")
         clauses.append(
-            f"({column} IS NOT NULL AND length({column}) = {width}"
+            f"({column} IS NOT NULL AND {length}"
             f" AND substr({column}, 1, {len(kind.prefix)}) = '{kind.prefix}'"
             f" AND substr({column}, {start}) NOT GLOB '*[^0-9a-f]*')"
         )

@@ -90,7 +90,7 @@ def test_reference_owners_survive_rebuild_and_independent_citation_edits(tmp_pat
         target = store.remember('Reference evidence.').record
         source = store.remember('Reference owner.', linked_memory_ids=[target.id],
                                 citations=(CitationInput(target.id),)).record
-        # A note naming the target is a mention, never a durable reference.
+        # A note naming the target is text: it keeps a written row, never a body or structural reference.
         annotate_record(store, source.id, content=f'A separate note naming {target.id}.',
             expected_revisions=reviewed_revisions(store, source.id),
         )
@@ -103,11 +103,12 @@ def test_reference_owners_survive_rebuild_and_independent_citation_edits(tmp_pat
         conn = store.database._connection()
         sql = 'SELECT owner_kind, owner_id, owner, target_id FROM durable_reference_index'
         written = {tuple(row) for row in conn.execute(sql)}
-        assert {row[2] for row in written if row[1] == source.id and row[3] == target.id} == {'body', 'structure'}
+        assert {row[2] for row in written if row[1] == source.id and row[3] == target.id} == {
+            'body', 'structure', 'written'}
         events = {event.event_id: event.event_type.value
                   for record_id in (source.id, retired.id) for event in store.subject_events_for_record(record_id)}
         assert {(events[row[1]], row[2]) for row in written if row[0] == 'event' and row[3] == target.id} == {
-            ('citations_changed', 'body'), ('superseded', 'structure'),
+            ('citations_changed', 'body'), ('superseded', 'structure'), ('superseded', 'written'),
         }
         with store._locked():
             conn.execute('DELETE FROM durable_reference_index')
@@ -121,7 +122,51 @@ def test_reference_owners_survive_rebuild_and_independent_citation_edits(tmp_pat
                                remove=(source.citations[0]['edge_id'],),
             memory_revision=store.observe(source.id).memory_revision,
         )
-        assert {row[2] for row in conn.execute(sql) if row[1] == source.id and row[3] == target.id} == {'structure'}
+        assert {row[2] for row in conn.execute(sql) if row[1] == source.id and row[3] == target.id} == {
+            'structure', 'written'}
+
+
+def test_written_rows_need_no_parse_and_survive_a_damaged_payload(monkeypatch) -> None:
+    from daecore.documents import links
+    from daecore.memory.canonical.reference_cleanup import indexed_reference_rows
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError('a write parsed links to index its spelled ids')
+
+    monkeypatch.setattr(links, 'written_links', refuse)
+    # A held record can lack the fields an identity needs: its links and spelled ids are kept all the same.
+    payload = {'id': 'mem_' + 'c3' * 32, 'linked_memory_ids': [LINKED],
+               'content': f'Follows `{QUOTED[:20]}`, [x](mem%5F{QUOTED[4:30]}) and mem_a1a1a1a.'}
+    assert indexed_reference_rows(payload) == {
+        ('structure', LINKED, ''), ('written', QUOTED[:20], ''), ('written', 'mem_' + QUOTED[4:30], '')}
+
+
+def test_text_naming_a_memory_keeps_a_written_row_with_its_spelling(tmp_path, canonical_store_authority):
+    from contextlib import closing
+
+    from daecore.memory.annotation_writes import annotate_record
+    from daecore.memory.store import MemoryStore
+
+    with closing(MemoryStore(store_config(tmp_path), encryption_key=b'o' * 32)) as store:
+        target = store.remember('Reference evidence.').record
+        short = target.id[:20]
+        # A mention, a link and a link through an escape all name it; a spelling too short to look up does not.
+        source = store.remember(f'See {short}, [the record]({target.id}) and {target.id[:11]}.').record
+        escaped = store.remember(f'Also [this](mem%5F{target.id[4:24]}) and plain words.').record
+        plain = store.remember('Nothing here names a memory.').record
+        annotate_record(store, plain.id, content=f'A later note naming {short}.',
+                        expected_revisions=reviewed_revisions(store, plain.id))
+        conn = store.database._connection()
+
+        def written(owner_id):
+            return {row[0] for row in conn.execute(
+                "SELECT target_id FROM durable_reference_index WHERE owner_kind='record' AND owner_id=? "
+                "AND owner='written'", (owner_id,))}
+
+        assert written(source.id) == {short, target.id}
+        assert written(escaped.id) == {'mem_' + target.id[4:24]}
+        assert written(plain.id) == {short}
+        assert written(target.id) == set()
 
 
 def _document_citation() -> dict:
@@ -296,14 +341,16 @@ def test_an_older_reference_projection_converges_to_the_body_policy(
     reopened = CanonicalDatabase(memory_dir, key)
     current = reopened._connection()
     rows = {
-        (str(row['owner_kind']), str(row['owner_id']), str(row['target_id']))
+        (str(row['owner_kind']), str(row['owner_id']), str(row['owner']), str(row['target_id']))
         for row in current.execute(
-            'SELECT owner_kind, owner_id, target_id FROM durable_reference_index'
+            'SELECT owner_kind, owner_id, owner, target_id FROM durable_reference_index'
         )
     }
-    assert ('record', record.id, QUOTED) not in rows
-    assert ('event', event.event_id, QUOTED) not in rows
-    assert ('record', record.id, target.id) in rows
+    assert ('record', record.id, 'structure', QUOTED) not in rows
+    assert ('event', event.event_id, 'structure', QUOTED) not in rows
+    # The note quoting it keeps only the row that says its text names it.
+    assert {row for row in rows if row[3] == QUOTED} == {('record', record.id, 'written', QUOTED)}
+    assert ('record', record.id, 'structure', target.id) in rows
     assert current.execute(
         'SELECT value FROM runtime_state WHERE key = ?',
         ('durable_reference_index_revision',),
