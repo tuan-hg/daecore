@@ -201,12 +201,13 @@ must not expose an unfinished replacement as current. The transaction also
 queues the necessary search updates. With omitted `citations`, the
 correction carries the targets' citations that still resolve. It keeps their
 original evidence bindings, so changed support still reads `changed` instead
-of appearing newly verified. A source quote that no longer matches the new body
-uniquely is let go while the target citation can remain. Stale citations,
-citations to records the correction retires and citations beyond the remaining
-capacity are dropped; the reply lists `citations_carried` and
-`citations_dropped`. An unreadable citation index produces a retryable failure
-instead of silently dropping support.
+of appearing newly verified. A citation bound to quoted words carries only when
+the new body holds those words exactly once. Citations to records the
+correction retires, quoted citations whose words are gone, stale citations and
+citations beyond the remaining capacity are dropped; the reply lists
+`citations_carried`, and `citations_dropped` with each one's reason. An
+unreadable citation index produces a retryable failure instead of silently
+dropping support.
 
 Supply a citation list to choose the replacement's support explicitly, or `[]`
 to carry none. An existing memory reused as the replacement keeps its own

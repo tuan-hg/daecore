@@ -13,7 +13,7 @@ from daecore.inference.model import registry
 from daecore.memory.index_projection import record_to_chunk
 from daecore.memory.store import MemoryStore
 from daecore.server import lifecycle, model_residency
-from daecore.server.reads.remember_reply import complete_remember_reply
+from daecore.server.reads.write_reply import complete_write_reply
 from daecore.storage.index import chunk_projection, connections
 from daecore.time_utils import UTC_CALENDAR
 from tests._helpers.chunks import make_chunk, project_chunks
@@ -82,7 +82,7 @@ def saved(context, store, text):
     result = store.remember(text)
     packet = {'tool': 'remember', 'ok': True, 'outcome': result.disposition.value, 'id': result.record.id,
               'memory_revision': result.memory_revision}
-    complete_remember_reply(packet, store=store, context=context, cwd=None, calendar=UTC_CALENDAR)
+    complete_write_reply(packet, store=store, context=context, cwd=None, calendar=UTC_CALENDAR)
     return result, packet
 
 
@@ -195,7 +195,7 @@ def test_the_lookup_waits_out_the_query_encoder_warm_up(duplicate_context, monke
 
 
 def test_a_warm_up_longer_than_the_allowance_runs_no_inference(duplicate_context, monkeypatch):
-    from daecore.server.reads import remember_reply
+    from daecore.server.reads import write_reply
 
     context, store, _record = duplicate_context()
     started, release = threading.Event(), threading.Event()
@@ -209,7 +209,7 @@ def test_a_warm_up_longer_than_the_allowance_runs_no_inference(duplicate_context
         return [[1.0] + [0.0] * 767 for _ in texts]
 
     monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: SimpleNamespace(embed=embed))
-    monkeypatch.setattr(remember_reply, 'RELATED_SECONDS', 0.2)
+    monkeypatch.setattr(write_reply, 'RELATED_SECONDS', 0.2)
     context.readiness.begin()
     try:
         assert started.wait(5)

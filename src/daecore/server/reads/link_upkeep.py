@@ -1,8 +1,6 @@
 """Bounded, fresh link summaries added only after a memory mutation commits."""
 from __future__ import annotations
 
-import logging
-
 from daecore.documents.resolution import LinkSource
 from daecore.link_contract import owner_fields
 from daecore.memory.citation_lookup import incoming_citations
@@ -10,7 +8,7 @@ from daecore.memory.citation_upkeep import read_citation
 from daecore.memory.index_projection import link_revisions, memory_link_owners
 from daecore.memory.policy import canonical_selection_sql, indexed_memory_selection
 from daecore.memory.records.citations import record_citations
-from daecore.request_deadline import ReadBudgetExceeded, read_budget
+from daecore.request_deadline import read_budget
 from daecore.storage.index.citation_reading import IndexCitationView
 from daecore.storage.index.link_view import IndexLinkView
 
@@ -107,10 +105,12 @@ def current_referrers(targets, conn, snapshot, access):
 
 @read_budget()
 def add_mutation_link_summary(packet, *, store, context, cwd) -> None:
-    """An unavailable advisory read must never recast a committed write as failed.
+    """The links a committed write touched: a new memory's outgoing links, or the current referrers of
+    the memories a correction or an undo retired.
 
     Replays recompute these summaries from current visibility; summaries are not
-    copied into the durable retry outcome.
+    copied into the durable retry outcome. A read that cannot finish raises,
+    for the caller's step to report without failing the write.
     """
     tool = packet['tool']
     targets = packet.get('retired', ())
@@ -119,29 +119,22 @@ def add_mutation_link_summary(packet, *, store, context, cwd) -> None:
         return
     from daecore.server.reads.links import link_snapshot, reader_access
 
-    try:
+    if tool == 'remember':
+        record = store.get(packet['id'])
+        if record is None or not record.is_current:
+            return
+        if not record_citations(record) and not any(links for _, _, links in memory_link_owners(record)):
+            # Canonical text proves there is nothing to summarize. A
+            # memory-only save needs neither an index nor repair advice.
+            return
+    access, _ = reader_access('current', cwd=cwd)
+    searcher = context.searcher(allow_build=False)
+    if searcher is None:
+        raise RuntimeError('no index is available for link summaries')
+    with link_snapshot(searcher, store, access) as (conn, snapshot):
         if tool == 'remember':
-            record = store.get(packet['id'])
-            if record is None or not record.is_current:
-                return
-            if not record_citations(record) and not any(links for _, _, links in memory_link_owners(record)):
-                # Canonical text proves there is nothing to summarize. A
-                # memory-only save needs neither an index nor repair advice.
-                return
-        access, _ = reader_access('current', cwd=cwd)
-        searcher = context.searcher(allow_build=False)
-        if searcher is None:
-            raise RuntimeError('no index is available for link summaries')
-        with link_snapshot(searcher, store, access) as (conn, snapshot):
-            if tool == 'remember':
-                record = snapshot.get(packet['id'])
-                if record is not None and record.is_current and access.admit(record):
-                    packet['outgoing'] = outgoing_links(record, conn, snapshot, access)
-            else:
-                packet['referrers'] = current_referrers(targets, conn, snapshot, access)
-    except (ReadBudgetExceeded, Exception):  # noqa: BLE001 - the authoritative mutation is already committed
-        logging.getLogger(__name__).warning('post-write link summary could not be read', exc_info=True)
-        packet.setdefault('notices', []).append({
-            'code': 'link_upkeep_unavailable',
-            'message': 'The write succeeded; its current link summary could not be read. Inspect links when available.',
-        })
+            record = snapshot.get(packet['id'])
+            if record is not None and record.is_current and access.admit(record):
+                packet['outgoing'] = outgoing_links(record, conn, snapshot, access)
+        else:
+            packet['referrers'] = current_referrers(targets, conn, snapshot, access)

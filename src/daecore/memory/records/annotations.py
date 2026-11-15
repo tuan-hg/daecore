@@ -101,8 +101,33 @@ def latest_change_order(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(entries, key=lambda entry: (parse_time(entry['at']), entry['note_id']), reverse=True)
 
 
+# A correction lists the notes its retired memories keep, latest first, up to this many in all.
+NOTES_LEFT_SHOWN = 16
+
+
+def notes_left(records) -> dict[str, NoteDisclosure]:
+    """The notes each retired memory keeps, by its id. Notes describe a memory's own wording, so none moves
+    to a replacement. Each memory with notes shows its count and, across all of them, up to
+    ``NOTES_LEFT_SHOWN`` notes, latest first; one with notes left unshown carries the hint."""
+    left: dict[str, NoteDisclosure] = {}
+    room = NOTES_LEFT_SHOWN
+    for record in records:
+        notes = latest_change_order(annotation_previews(record))
+        if not notes:
+            continue
+        shown = notes[:room]
+        room -= len(shown)
+        block: NoteDisclosure = {'total': len(notes)}
+        if shown:
+            block['items'] = shown
+        set_note_hint(block, len(shown))
+        left[record.id] = block
+    return left
+
+
 __all__ = [
     'MORE_NOTES_HINT',
+    'NOTES_LEFT_SHOWN',
     'AnnotationError',
     'NoteDisclosure',
     'NotePreview',
@@ -111,5 +136,6 @@ __all__ = [
     'build_note_entry',
     'latest_change_order',
     'note_preview_block',
+    'notes_left',
     'set_note_hint',
 ]

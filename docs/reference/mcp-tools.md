@@ -714,8 +714,10 @@ with its dated context; any later replacement must also be a target.
 Reading the reply: `outcome` is `replaced`, `retired` or `merged`, with
 `correction_id` (what `revert_correction` takes), the `retired` targets
 and, with a replacement, its short `id` and `memory_revision`.
-`citations_dropped` names stale citations, any citing a target and any
-past the limit; `notes_left` counts the notes left on targets.
+`citations_dropped` gives each citation not carried with its `reason`:
+`cites_retired_memory`, `cites_replacement`, `quote_not_in_new_text`
+(its quoted words are not once in the new text), `stale` or
+`over_limit`. `notes_left` shows the notes each target keeps.
 `referrers` shows up to five current citations or mentions of retired
 targets. An identical retry within an hour replays the committed result
 (`retry.replayed`).
@@ -745,7 +747,7 @@ instead.
   "additionalProperties": false,
   "properties": {
     "citations": {
-      "description": "Evidence this text rests on, up to 32 objects: `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a read tool returned), optional `source_quote` (words occurring exactly once in this text) and optional `target_quote` (unambiguous source words, without added display titles); the spacing and line breaks between quoted words need not match, and a document quote is kept as the document spaces it. A quoted citation of a document is flagged only when its words, their spacing, the text right beside them or the headings above them change, so quote the words the claim rests on. Without a target quote, `mem_` cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or whole file, flagged when anything in it changes. A records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A citation is a link, never proof. Cite only what the text rests on; to refer to a memory it replaces, overturns or only names, write its id in the text instead (a mention, never evidence). Omitted, the citations of the memories being corrected that still resolve carry over, as they were made; a list, even [], takes their place.",
+      "description": "Evidence this text rests on, up to 32 objects: `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a read tool returned), optional `source_quote` (words occurring exactly once in this text) and optional `target_quote` (unambiguous source words, without added display titles); the spacing and line breaks between quoted words need not match, and a document quote is kept as the document spaces it. A quoted citation of a document is flagged only when its words, their spacing, the text right beside them or the headings above them change, so quote the words the claim rests on. Without a target quote, `mem_` cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or whole file, flagged when anything in it changes. A records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A citation is a link, never proof. Cite only what the text rests on; to refer to a memory it replaces, overturns or only names, write its id in the text instead (a mention, never evidence). Omitted, the citations of the memories being corrected that still resolve carry over, as they were made, one bound to quoted words only if the new text holds them once; a list, even [], takes their place.",
       "items": {
         "additionalProperties": false,
         "properties": {

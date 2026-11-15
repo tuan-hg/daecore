@@ -42,7 +42,6 @@ from daecore.memory.correction_errors import (
 )
 from daecore.memory.correction_state import resolve_successor, review_retirement
 from daecore.memory.correction_undo import revert_correction
-from daecore.memory.records.annotations import active_annotations
 from daecore.memory.records.authorship import (
     UNATTRIBUTED,
     MemoryAuthor,
@@ -236,11 +235,6 @@ def _participant_ids(result: dict[str, Any]) -> tuple[str, ...]:
 # --------------------------------------------------------------------------
 # Supersede (SAC entry point)
 # --------------------------------------------------------------------------
-
-def _notes_left(retired: list[MemoryRecord]) -> dict[str, int]:
-    """Active notes each retired memory keeps; they describe its wording, so none moves to a replacement."""
-    return {record.id: len(notes) for record in retired if (notes := active_annotations(record))}
-
 
 def _require_correction_winner(
     expected: MemoryRecord,
@@ -530,7 +524,6 @@ class _CorrectionWrite:
             **({'target_ids': list(self.targets)} if self.merge else {'target_id': self.targets[0]}),
             'winner_id': self.winner_id,
             'mode': self.mode,
-            'notes_left': _notes_left(change.targets),
         }
         if carried is not None:
             result['citations_carried'], result['citations_dropped'] = carried.carried, carried.dropped
@@ -690,9 +683,9 @@ def supersede_record(
     Emits one rich ``SUPERSEDED`` event carrying ``correction_id`` and the revert
     snapshot.
 
-    Returns ``{correction_id, target_id, winner_id, mode, notes_left}`` where mode is
-    ``retire`` or ``replace`` and ``notes_left`` counts the target's active notes;
-    a carrying replacement adds ``citations_carried`` and ``citations_dropped``.
+    Returns ``{correction_id, target_id, winner_id, mode}`` where mode is
+    ``retire`` or ``replace``; a carrying replacement adds ``citations_carried``
+    and ``citations_dropped``.
     """
     reason = _required_reason(request.reason)
 
@@ -729,8 +722,7 @@ def merge_records(
     ``SUPERSEDED`` event per target (all sharing ``correction_id`` and carrying
     ``mode='merge'`` and that target's prior state). One group header keeps the
     winner's prior state and effect identities. Returns
-    ``{correction_id, target_ids, winner_id, mode='merge', notes_left}``,
-    with each target's active-note count in ``notes_left``. ``carry_citations``
+    ``{correction_id, target_ids, winner_id, mode='merge'}``. ``carry_citations``
     works as in :func:`supersede_record`, over every target.
     """
     reason = _required_reason(request.reason)

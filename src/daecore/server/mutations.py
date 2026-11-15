@@ -42,7 +42,7 @@ _OUTCOME_FIELDS = frozenset({
     'removed_count',
     'tool', 'ok', 'outcome', 'id', 'added', 'removed', 'reasserted', 'edited',
     'correction_id', 'retired', 'restored', 'citations_removed', 'citations_carried', 'citations_dropped',
-    'note_id', 'active_notes', 'notes_left',
+    'note_id', 'active_notes',
     # A count only: flagged names are fragments of the memory's text.
     'still_flagged',
     'memory_revision', 'memory_revisions',
@@ -130,28 +130,25 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
                 retry = {**result.packet['retry'], 'result_availability': 'unavailable'}
                 result = PendingToolResult(envelope(tool_name, outcome=result.packet['outcome'], duration_ms=0.0))
                 result.packet['retry'] = retry
-        # What a remember reply adds once the save has committed, built again for a replay. It runs before
-        # projection is woken, so projection usually finds the memory's embedding waiting.
-        from daecore.server.reads.remember_reply import complete_remember_reply
+        # What a write's reply adds once its commit stands, built again for a replay. It runs before
+        # projection is woken, so projection usually finds a new memory's embedding waiting.
+        from daecore.server.reads.write_reply import complete_write_reply
 
-        complete_remember_reply(result.packet, store=store, context=get_context(), cwd=request_cwd(ctx),
-                                calendar=calendar)
+        complete_write_reply(result.packet, store=store, context=get_context(), cwd=request_cwd(ctx),
+                             calendar=calendar)
         # A notification is advisory and follows the authoritative commit. It
         # cannot change a successful write into an error or authorize replay.
         if not replayed and _projection_wakeup_deferred():
             from daecore.server.notices import tool_notices
 
             result.packet.setdefault('notices', []).extend(tool_notices(['projection_wakeup_deferred']))
-        from daecore.server.reads.link_upkeep import add_mutation_link_summary
-
-        add_mutation_link_summary(result.packet, store=store, context=get_context(), cwd=request_cwd(ctx))
         return audited(result)
     except _FAILURES as exc:
         return audited(PendingToolResult(_failure_packet(tool_name, exc, calendar)))
 
 
 def _replayed_packet(tool_name: str, saved: dict, store, calendar) -> dict:
-    """The reply an identical earlier call left in the replay ledger, with its neighbors as they read now.
+    """The reply an identical earlier call left in the replay ledger.
 
     It returns only the fields the ledger discloses now, so a reply saved
     before an update retired one of its fields still replays.
@@ -189,8 +186,9 @@ def _retained_outcome(packet: dict, attribution_notices: list) -> tuple[dict, se
     references.update(retained.get('memory_revisions', ()))
     # A carried or dropped memory is disclosed like a retired one: forgetting
     # it makes the saved result unavailable. A source target is no record.
-    for name in ('citations_carried', 'citations_dropped'):
-        references.update(target for target in retained.get(name, ()) if target.startswith(('mem_', 'imp_')))
+    cited = [*retained.get('citations_carried', ()),
+             *(dropped['target_id'] for dropped in retained.get('citations_dropped', ()))]
+    references.update(target for target in cited if target.startswith(('mem_', 'imp_')))
     return retained, references
 
 

@@ -15,8 +15,8 @@ from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.records.contracts import SAC_FIRST_RECORDED_KEY, memory_id
 from daecore.memory.store import MemoryStore
 from daecore.server.packets import NEIGHBOR_EXCERPT_BYTES, memory_neighbors
-from daecore.server.reads import remember_reply
-from daecore.server.reads.remember_reply import complete_remember_reply
+from daecore.server.reads import write_reply
+from daecore.server.reads.write_reply import complete_write_reply
 from daecore.time_utils import UTC_CALENDAR, utc_now
 from tests._helpers.memory_revisions import observation_fixture, reviewed_revisions
 from tests._helpers.memory_state import set_exact_record_state
@@ -64,7 +64,7 @@ def completed(store, serving, result):
     """The reply of the committed save ``result``, with what it adds afterwards."""
     packet = {'tool': 'remember', 'ok': True, 'outcome': result.disposition.value, 'id': result.record.id,
               'memory_revision': result.memory_revision}
-    complete_remember_reply(packet, store=store, context=serving, cwd=None, calendar=UTC_CALENDAR)
+    complete_write_reply(packet, store=store, context=serving, cwd=None, calendar=UTC_CALENDAR)
     return packet
 
 
@@ -87,7 +87,7 @@ def test_a_new_memory_lists_the_closest_current_memories_once_it_is_saved(store)
     assert (first['closeness'], second['closeness']) == (0.95, 0.6)
     assert first['near_duplicate'] is True and 'near_duplicate' not in second
     assert first['memory_revision'] == store.observe(near.id).memory_revision
-    assert serving.probed == [(text, remember_reply.RELATED_CANDIDATES)]
+    assert serving.probed == [(text, write_reply.RELATED_CANDIDATES)]
     assert 'notices' not in packet
 
 
@@ -179,7 +179,7 @@ def test_the_lookup_waits_for_a_warming_query_encoder(store):
 
 
 def test_an_encoder_still_warming_past_the_allowance_ends_the_lookup(store, monkeypatch):
-    monkeypatch.setattr(remember_reply, 'RELATED_SECONDS', 0.05)
+    monkeypatch.setattr(write_reply, 'RELATED_SECONDS', 0.05)
     serving = Serving([], warming=True)
     started = time.perf_counter()
 
@@ -215,7 +215,7 @@ def test_a_read_waiting_inside_the_lookup_ends_with_its_allowance(store, tmp_pat
     from daecore.request_deadline import RequestDeadline, bind_deadline, current_read_budget
     from daecore.storage.database import ReadPool, open_encrypted_db
 
-    monkeypatch.setattr(remember_reply, 'RELATED_SECONDS', 0.2)
+    monkeypatch.setattr(write_reply, 'RELATED_SECONDS', 0.2)
     with closing(ReadPool(lambda: open_encrypted_db(tmp_path / 'pool.enc', b'b' * 32), capacity=1)) as pool, \
             pool.acquire():
 
@@ -304,4 +304,6 @@ def test_a_failed_read_after_the_save_leaves_the_reply_saved_and_says_so(store, 
     packet = completed(store, Serving([]), result)
 
     assert result.disposition.value == outcome
-    assert codes(packet) == ['related_memories_unavailable' if outcome == 'created' else 'link_support_unavailable']
+    # Every step that reads the saved memory says it could not; the link summary is the last of them.
+    assert codes(packet) == ['related_memories_unavailable' if outcome == 'created' else 'link_support_unavailable',
+                             'link_upkeep_unavailable']

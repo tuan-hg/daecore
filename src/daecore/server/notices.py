@@ -12,6 +12,13 @@ _MESSAGES = {
     ),
     'authoring_model_unknown': 'Model unknown; pass its name as your instructions give it, such as "Claude Opus 5.5".',
     'projection_wakeup_deferred': 'Saved durably; search publication will resume on the next background retry.',
+    'notes_left_unavailable': (
+        'The correction is saved; the notes its retired memories keep could not be read. Inspect each retired '
+        'memory for notes worth carrying.'
+    ),
+    'link_upkeep_unavailable': (
+        'The write succeeded; its current link summary could not be read. Inspect links when available.'
+    ),
     'related_memories_unavailable': (
         'Saved. The memories closest to it were not looked up in time, so none is listed; an existing memory '
         'may state the same claim: recall its opening words to compare.'

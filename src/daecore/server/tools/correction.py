@@ -109,8 +109,10 @@ def correct_memory(
     Reading the reply: `outcome` is `replaced`, `retired` or `merged`, with
     `correction_id` (what `revert_correction` takes), the `retired` targets
     and, with a replacement, its short `id` and `memory_revision`.
-    `citations_dropped` names stale citations, any citing a target and any
-    past the limit; `notes_left` counts the notes left on targets.
+    `citations_dropped` gives each citation not carried with its `reason`:
+    `cites_retired_memory`, `cites_replacement`, `quote_not_in_new_text`
+    (its quoted words are not once in the new text), `stale` or
+    `over_limit`. `notes_left` shows the notes each target keeps.
     `referrers` shows up to five current citations or mentions of retired
     targets. An identical retry within an hour replays the committed result
     (`retry.replayed`).
@@ -233,7 +235,7 @@ def _apply(packet, operation, targets, request, *, new_content, replacement_revi
         return failed_from(packet, exc)
     winner = applied.winner_id
     return finish(packet, outcome=applied.outcome, correction_id=applied.result['correction_id'],
-                  target_ids=applied.target_ids, memory_id=winner, notes_left=applied.result['notes_left'],
+                  target_ids=applied.target_ids, memory_id=winner,
                   memory_revisions=applied.result['memory_revisions'], carried=_carried(applied.result))
 
 

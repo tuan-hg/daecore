@@ -85,7 +85,9 @@ def test_a_replacement_shows_what_it_did_and_leaves_the_reference_check_to_the_u
     assert view['replacement'] == {'id': done['id'], 'disposition': 'created', 'state': 'current'}
     assert view['citations_added'] == [shown(source.id)] == done['citations_carried']
     assert _same_reply(_view(tools, _whole(store, done['correction_id'])), view)
-    assert view['notes_left'] == {shown(old.id): 1}
+    (block,) = view['notes_left'].values()
+    assert list(view['notes_left']) == [shown(old.id)] and block['total'] == 1
+    assert [item['content'] for item in block['items']] == ['Confirmed against the configuration.']
     # Undoing would remove the replacement, and only the undo checks what else relies on it.
     assert view['undo'] == {'state': 'unchecked', 'note': UNCHECKED_NOTE}
     assert 'undone' not in view

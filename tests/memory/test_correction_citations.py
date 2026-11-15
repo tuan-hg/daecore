@@ -195,7 +195,8 @@ def test_a_reused_winner_keeps_its_citations_and_takes_only_what_fits(store) -> 
     after = store.get(winner.id)
     assert len(after.citations) == limit and {s.id for s in sources[limit:]} <= set(_targets(after))
     assert result['citations_carried'] == [s.id for s in sources[:limit - 2]]
-    assert result['citations_dropped'] == [s.id for s in sources[limit - 2:limit]]
+    assert result['citations_dropped'] == [{'target_id': s.id, 'reason': 'over_limit'}
+                                           for s in sources[limit - 2:limit]]
 
 
 def test_another_occurrence_of_a_cited_section_leaves_the_winners_citation_as_made(store) -> None:
@@ -363,8 +364,10 @@ def test_carry_judges_no_more_documents_than_the_replacement_can_keep(store) -> 
     assert judged == list(quotes[:3])
     carried = [entry['target_quote'] for entry in store.get(winner.id).citations if entry['target_id'] == pools]
     assert carried == list(quotes[1:3])
-    # Each cited target is named once, though two of its citations were carried and two dropped.
-    assert (result['citations_carried'], result['citations_dropped']) == ([pools], [pools])
+    # A cited target is named once as carried and once per reason it was dropped: one judged stale, and one
+    # past the room, never judged.
+    assert (result['citations_carried'], result['citations_dropped']) == (
+        [pools], [{'target_id': pools, 'reason': 'stale'}, {'target_id': pools, 'reason': 'over_limit'}])
 
 
 def test_a_failed_document_lookup_refuses_the_correction_instead_of_dropping_evidence(store) -> None:

@@ -68,7 +68,7 @@ def memory_neighbors(found, *, near_duplicate_at: float, calendar: Calendar | No
 
 def correction_packet(tool: str, *, correction_id: str | None = None, target_ids=(),
                       memory_id: str | None = None, restored=(),
-                      retired=(), citations_removed=(), notes_left=None, notices=(), carried=None,
+                      retired=(), citations_removed=(), notices=(), carried=None,
                       memory_revisions=None, removed_count=None, **status) -> CorrectionPacket:
     packet = envelope(tool, **status)
     if correction_id is not None:
@@ -83,8 +83,6 @@ def correction_packet(tool: str, *, correction_id: str | None = None, target_ids
             packet['memory_revisions'] = revisions
     if packet['ok'] and packet['outcome'] in {'retired', 'replaced', 'merged'}:
         packet['retired'] = list(target_ids)
-        if notes_left:
-            packet['notes_left'] = dict(notes_left)
     if restored:
         packet['restored'] = list(restored)
     if removed_count is not None:
@@ -94,8 +92,10 @@ def correction_packet(tool: str, *, correction_id: str | None = None, target_ids
     if citations_removed:
         packet['citations_removed'] = list(citations_removed)
     if carried is not None and packet['ok']:
-        # What a correction that named no citations carried, and what it let go.
-        packet['citations_carried'], packet['citations_dropped'] = (list(ids) for ids in carried)
+        # What a correction that named no citations carried, and what it let go and why.
+        carried_ids, dropped = carried
+        packet['citations_carried'] = list(carried_ids)
+        packet['citations_dropped'] = [dict(entry) for entry in dropped]
     if notices:
         packet['notices'] = list(notices)
     return packet

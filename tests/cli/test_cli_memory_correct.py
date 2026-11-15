@@ -55,6 +55,24 @@ def test_replace_applies_once_and_the_identical_command_reports_its_first_result
     assert len(store.list_events()) == events
 
 
+def test_the_notes_a_replaced_memory_keeps_are_read_again_on_every_run(store, capsys):
+    from daecore.memory.annotation_writes import annotate_record, withdraw_annotation
+    from tests._helpers.memory_revisions import reviewed_revisions
+
+    target = store.remember('The cache holds 256 entries.').record
+    note = annotate_record(store, target.id, content='Measured on the staging host.',
+                           expected_revisions=reviewed_revisions(store, target.id))
+
+    first = json.loads(_run(capsys, _args(target.id, replace='The cache holds 512 entries.'))[1])
+    block = first['notes_left'][target.id]
+    assert block['total'] == 1 and [item['content'] for item in block['items']] == ['Measured on the staging host.']
+
+    withdraw_annotation(store, target.id, note_id=note['note_id'], expected_revisions=reviewed_revisions(store, target.id))
+    again = json.loads(_run(capsys, _args(target.id, replace='The cache holds 512 entries.'))[1])
+    # The rerun reports the first result but reads the notes now: none was stored with it.
+    assert again['replayed'] is True and 'notes_left' not in again
+
+
 def test_retire_and_merge_each_apply_one_correction(store, capsys):
     from daecore.memory.records.contracts import memory_id
 

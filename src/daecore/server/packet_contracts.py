@@ -613,16 +613,24 @@ class CitationsPacket(MutationPacket):
     edited: NotRequired[list[CitationChange]]
 
 
+class DroppedCitation(TypedDict):
+    """A target's citation a correction did not carry, and the first reason that applied."""
+
+    target_id: str
+    reason: Literal['cites_retired_memory', 'cites_replacement', 'quote_not_in_new_text', 'stale', 'over_limit']
+
+
 class CorrectionPacket(MutationPacket):
     id: NotRequired[str]
     correction_id: NotRequired[str]
     retired: NotRequired[list[str]]
-    notes_left: NotRequired[dict[str, int]]
+    # The notes each retired memory keeps, read after the commit.
+    notes_left: NotRequired[dict[str, NoteDisclosure]]
     restored: NotRequired[list[str]]
     removed_count: NotRequired[int]
     citations_removed: NotRequired[list[str]]
     citations_carried: NotRequired[list[str]]
-    citations_dropped: NotRequired[list[str]]
+    citations_dropped: NotRequired[list[DroppedCitation]]
     referrers: NotRequired[LinkSummary]
 
 

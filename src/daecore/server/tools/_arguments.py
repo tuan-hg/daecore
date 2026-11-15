@@ -251,7 +251,8 @@ Citations = Annotated[list[Citation] | None, Field(description=_CITATIONS)]
 # A correction's list, where omitted and [] differ: omitting evidence keeps what still holds.
 CarriedCitations = Annotated[list[Citation] | None, Field(description=(
     f'{_CITATIONS} Omitted, the citations of the memories being corrected that still resolve carry over, as '
-    'they were made; a list, even [], takes their place.'
+    'they were made, one bound to quoted words only if the new text holds them once; a list, even [], takes '
+    'their place.'
 ))]
 # A list whose absence cites nothing.
 CitationList = Annotated[Sequence[Citation], Field(description=_CITATIONS)]

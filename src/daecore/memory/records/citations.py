@@ -389,13 +389,14 @@ def build_citation_entry(
     }
 
 
-def rebind_citation_entry(entry: dict[str, Any], *, source_record: Any) -> dict[str, Any]:
+def rebind_citation_entry(entry: dict[str, Any], *, source_record: Any) -> dict[str, Any] | None:
     """Carry one body citation onto another memory, its target binding unchanged.
 
     The target is not judged again, so a citation whose target has changed
     since still reads ``modified``. The source span is recomputed and the edge
-    re-minted for the new owner; a source quote the new body does not hold
-    exactly once is let go, so the citation covers the whole body.
+    re-minted for the new owner. A citation bound to quoted words carries only
+    when the new body holds them exactly once; otherwise it has nothing to stay
+    bound to, and None says it does not carry.
     """
     source_quote = entry.get('source_quote')
     source_span = None
@@ -404,7 +405,7 @@ def rebind_citation_entry(entry: dict[str, Any], *, source_record: Any) -> dict[
             source_span = quote_span(source_record.content, source_quote, role='source_quote',
                                      within="the replacement's body")
         except CitationError:
-            source_quote = None
+            return None
     target = CitationTarget(id=entry['target_id'], content='', binding=dict(entry['target_binding']))
     return {
         **entry,

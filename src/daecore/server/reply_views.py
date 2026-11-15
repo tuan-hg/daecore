@@ -396,7 +396,8 @@ def inspection_view(packet: dict, *, include: frozenset[str], extras: Inspection
                 **({'continuation': page['continuation']} if page.get('continuation') else {})}
         return _result(packet, shown_times(view, (('of', 'recorded_at'),), calendar), LinkInspectionView)
     if payload.get('lane') == 'correction':
-        return _result(packet, shown_times(deepcopy(payload['correction']), (('at',), ('undone_at',)), calendar),
+        return _result(packet, shown_times(deepcopy(payload['correction']), (
+            ('at',), ('undone_at',), ('notes_left', '*', 'items', '[]', 'at')), calendar),
                        CorrectionInspectionView)
     if 'document' in payload:
         document = payload['document']

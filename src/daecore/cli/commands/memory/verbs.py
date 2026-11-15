@@ -162,15 +162,32 @@ def _correction_receipt(applied):
             receipt['memory_revision'] = revisions.pop(applied.winner_id)
     if revisions:
         receipt['memory_revisions'] = revisions
-    if result.get('notes_left'):
-        receipt['notes_left'] = dict(result['notes_left'])
     if 'citations_carried' in result:
         receipt['citations_carried'] = list(result['citations_carried'])
-        receipt['citations_dropped'] = list(result['citations_dropped'])
+        receipt['citations_dropped'] = [dict(entry) for entry in result['citations_dropped']]
     records = {*applied.target_ids, *revisions}
     if applied.winner_id is not None:
         records.add(applied.winner_id)
     return receipt, records
+
+
+def _with_notes_left(store, action):
+    """``action`` whose result also holds the notes each retired memory keeps, read after its commit and
+    never stored with it. A read that fails leaves them out and says so; the correction stands."""
+    from daecore.memory.records.annotations import notes_left
+
+    def run():
+        replayed, stored = action()
+        # The notes shown are the ones read now, whatever a stored result holds.
+        result = {key: value for key, value in stored.items() if key != 'notes_left'}
+        try:
+            left = notes_left(record for identity in result.get('retired', ())
+                              if (record := store.get(identity)) is not None)
+        except Exception:  # noqa: BLE001 - the committed correction is the result
+            return replayed, {**result, 'notes_left_unavailable': True}
+        return replayed, {**result, **({'notes_left': left} if left else {})}
+
+    return run
 
 
 def _close_quietly(store) -> None:
@@ -298,7 +315,7 @@ def cmd_memory_correct(args):
                         return recorded(started)
 
                 with term.loading("Reading this command's earlier result", flow=flow):
-                    (replayed, result), warning = complete_memory_write(store, action)
+                    (replayed, result), warning = complete_memory_write(store, _with_notes_left(store, action))
             else:
                 # What this command shows is the reviewed state: a change after the
                 # prompt refuses instead of applying to text nobody reviewed.
@@ -344,7 +361,7 @@ def cmd_memory_correct(args):
                         return False, receipt
 
                 with term.loading('Applying the correction', flow=flow):
-                    (replayed, result), warning = complete_memory_write(store, action)
+                    (replayed, result), warning = complete_memory_write(store, _with_notes_left(store, action))
         except KeyboardInterrupt:
             note = 'a completed correction may remain; inspect the memory before retrying'
             if json_mode:
@@ -429,6 +446,9 @@ def _show_corrected(result: dict, replayed: bool) -> None:
     if result.get('notes_left'):
         term.step('warn', 'Notes stay on the retired memory', detail=', '.join(result['notes_left']),
                   fix='add what still holds to the new memory', persistent=True, stream=sys.stdout)
+    elif result.get('notes_left_unavailable'):
+        term.step('warn', 'Notes on the retired memories could not be read',
+                  fix='daecore memory inspect each one for notes worth carrying', persistent=True, stream=sys.stdout)
     if result.get('correction_id'):
         term.step('info', 'Undo', fix=f'daecore memory revert {result["correction_id"]}', persistent=True,
                   stream=sys.stdout)

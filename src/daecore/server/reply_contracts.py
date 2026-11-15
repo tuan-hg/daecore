@@ -444,7 +444,7 @@ class CorrectionInspectionView(TypedDict):
     replacement: NotRequired[CorrectionReplacement]
     # Every source the correction put on its replacement, carried over or named in the request.
     citations_added: NotRequired[list[str]]
-    notes_left: NotRequired[dict[str, int]]
+    notes_left: NotRequired[dict[str, NoteDisclosure]]
     undone: NotRequired[Literal[True]]
     undone_at: NotRequired[str]
     undo: NotRequired[CorrectionUndo]

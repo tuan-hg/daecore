@@ -13,7 +13,7 @@ from typing import Any
 
 from daecore.evidence_identity import EvidenceKind, UnknownEvidenceReference, require_kind
 from daecore.memory.correction_blockers import read_undo_check
-from daecore.memory.records.annotations import active_annotations
+from daecore.memory.records.annotations import notes_left
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.correction_occurrences import (
     CORRECTION_HISTORY_TYPES,
@@ -103,9 +103,7 @@ def inspect_correction(store, reference: str) -> dict[str, Any]:
         if winner is not None and occurrence.winner_disposition in _DISPOSITIONS:
             shown['replacement'] = {'id': winner.id, 'disposition': _DISPOSITIONS[occurrence.winner_disposition],
                                     'state': _state(winner)}
-        notes = {identity: len(found) for identity, record in targets.items()
-                 if record is not None and (found := active_annotations(record))}
-        if notes:
+        if notes := notes_left(record for record in targets.values() if record is not None):
             shown['notes_left'] = notes
         if occurrence.canceled:
             undone = [event.created_at for event in history if event.event_type is MemoryEventType.CORRECTION_REVERTED]

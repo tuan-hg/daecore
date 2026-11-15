@@ -1,11 +1,13 @@
-"""What a remember reply adds once its save has committed.
+"""What a write's reply adds once its commit stands.
 
 A new memory is shown the memories closest to it and the files it names
 without citing them; a memory that already held the text shows its notes and
-support flags. None of it can fail the save: a step that cannot finish leaves
-the reply without it, and only the call's own expiry reaches the tool
-boundary, whose reply says an identical retry is safe. A replayed call builds
-it all again from the store as it reads now.
+support flags. A correction shows the notes its retired memories keep. Every
+write shows the links its commit touched. None of it can fail the write: a
+step that cannot finish leaves the reply without it and says so, and only the
+call's own expiry reaches the tool boundary, whose reply says an identical
+retry is safe. A replayed call builds it all again from the store as it reads
+now, so the replay ledger keeps none of it.
 """
 from __future__ import annotations
 
@@ -14,7 +16,9 @@ import time
 from contextlib import contextmanager
 
 from daecore import read_posture
+from daecore.memory.records.annotations import notes_left
 from daecore.request_deadline import ReadBudgetExceeded
+from daecore.time_utils import parse_time
 
 logger = logging.getLogger(__name__)
 
@@ -34,10 +38,24 @@ RELATED_CANDIDATES = 9
 RELATED_SECONDS = 8.0
 
 
-def complete_remember_reply(packet: dict, *, store, context, cwd, calendar) -> None:
-    """Add to a successful remember reply what its committed save needs beside it."""
-    if packet['tool'] != 'remember' or not packet['ok'] or 'id' not in packet:
+def complete_write_reply(packet: dict, *, store, context, cwd, calendar) -> None:
+    """Add to a successful write's reply what its commit needs beside it."""
+    from daecore.server.reads.link_upkeep import add_mutation_link_summary
+
+    if not packet['ok']:
         return
+    if packet['tool'] == 'remember' and 'id' in packet:
+        _remembered(packet, store=store, context=context, cwd=cwd, calendar=calendar)
+    elif packet['tool'] == 'correct_memory' and packet.get('retired'):
+        with _step(packet, 'notes_left_unavailable'):
+            _notes_left(packet, store=store, calendar=calendar)
+    with _step(packet, 'link_upkeep_unavailable'):
+        add_mutation_link_summary(packet, store=store, context=context, cwd=cwd)
+
+
+def _remembered(packet: dict, *, store, context, cwd, calendar) -> None:
+    """A new memory's closest memories and uncited files, or the notes and support of the memory that
+    already held the text."""
     created = packet['outcome'] == 'created'
     record = None
     with _step(packet, 'related_memories_unavailable' if created else 'link_support_unavailable'):
@@ -57,13 +75,13 @@ def complete_remember_reply(packet: dict, *, store, context, cwd, calendar) -> N
 
 @contextmanager
 def _step(packet: dict, unavailable: str | None):
-    """One step after the save: on failure, or when its read budget ends, the reply goes without it and
+    """One step after the commit: on failure, or when its read budget ends, the reply goes without it and
     says so with the ``unavailable`` notice."""
     try:
         yield
     except (ReadBudgetExceeded, Exception):
         if not read_posture.active():
-            logger.warning('a remember reply step could not run', exc_info=True)
+            logger.warning('a step after the write could not run', exc_info=True)
         if unavailable is not None:
             from daecore.server.notices import tool_notice
 
@@ -123,6 +141,15 @@ def _uncited_files(packet: dict, record, *, context) -> None:
         _notice(packet, {**tool_notice('files_mentioned_uncited'), 'files': list(files)})
 
 
+def _notes_left(packet: dict, *, store, calendar) -> None:
+    """The notes each memory the correction retired keeps, as they read now: none moves to its replacement."""
+    left = notes_left(record for identity in packet['retired'] if (record := store.get(identity)) is not None)
+    if left:
+        packet['notes_left'] = {identity: {**block, **({'items': [
+            {**item, 'at': calendar.show(parse_time(item['at']))} for item in block['items']]}
+            if 'items' in block else {})} for identity, block in left.items()}
+
+
 def _held(packet: dict, record, *, cwd) -> None:
     """A memory that already held the text, as recall shows it: its notes and its support flags."""
     from daecore.memory.records.annotations import annotation_previews, note_preview_block
@@ -138,4 +165,4 @@ def _held(packet: dict, record, *, cwd) -> None:
         packet['support'] = flag
 
 
-__all__ = ['RELATED_SECONDS', 'RELATED_SHOWN', 'complete_remember_reply']
+__all__ = ['RELATED_SECONDS', 'RELATED_SHOWN', 'complete_write_reply']

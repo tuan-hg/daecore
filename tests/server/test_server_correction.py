@@ -218,7 +218,7 @@ class CitationCarryOverTests(_CorrectionToolCase):
         store = self._fresh_store()
         evidence = store.remember('The deployment record says the outbox polls every 10 seconds.').record
         target = self._cited('The outbox polls every 60s per the deployment record.',
-                             (evidence.id, 'polls every 60s', 'every 10 seconds'))
+                             (evidence.id, 'per the deployment record', 'every 10 seconds'))
         reply = json.loads(_text(server_tools_correction.correct_memory(
             model='claude-test', operation='replace', correction_reason='the record says ten seconds',
             new_content='The outbox polls every 10s per the deployment record.',
@@ -226,9 +226,9 @@ class CitationCarryOverTests(_CorrectionToolCase):
         )))
         assert reply['citations_carried'] == [shown(evidence.id)] and 'citations_dropped' not in reply
         (entry,) = self._winner(reply).citations
-        # The old source quote is not in the new text, so the citation covers the whole body.
+        # The quoted words occur once in the new text, so the citation stays bound to them.
         assert (entry['target_id'], entry['source_quote'], entry['target_quote']) == (
-            evidence.id, None, 'every 10 seconds')
+            evidence.id, 'per the deployment record', 'every 10 seconds')
 
         other = self._cited('The outbox interval is sixty seconds.', (evidence.id,))
         reply = json.loads(_text(server_tools_correction.correct_memory(
@@ -285,13 +285,44 @@ class CitationCarryOverTests(_CorrectionToolCase):
         reply = json.loads(_text(server_tools_correction.correct_memory(
             model='claude-test', operation='replace', correction_reason='the cap is now seven',
             new_content='Retries back off and stop after seven attempts.', **reviewed)))
-        assert (reply['citations_carried'], reply['citations_dropped']) == ([shown(kept.id)], [shown(gone.id)])
+        dropped = [{'target_id': shown(gone.id), 'reason': 'stale'}]
+        assert (reply['citations_carried'], reply['citations_dropped']) == ([shown(kept.id)], dropped)
         # An identical retry within the hour replays what was carried and dropped.
         replay = json.loads(_text(server_tools_correction.correct_memory(
             model='claude-test', operation='replace', correction_reason='the cap is now seven',
             new_content='Retries back off and stop after seven attempts.', **reviewed)))
         assert replay['retry']['replayed'] is True
-        assert (replay['citations_carried'], replay['citations_dropped']) == ([shown(kept.id)], [shown(gone.id)])
+        assert (replay['citations_carried'], replay['citations_dropped']) == ([shown(kept.id)], dropped)
+
+    def test_a_citation_bound_to_words_the_new_text_lacks_or_repeats_is_dropped_with_its_reason(self):
+        store = self._fresh_store()
+        quoted, repeated, whole = (store.remember(text).record for text in (
+            'The record says the outbox polls every 10 seconds.', 'Operations confirmed the outbox interval.',
+            'The runbook covers the outbox.'))
+        target = self._cited('The outbox polls every 60s; ops checked it.',
+                             (quoted.id, 'polls every 60s'), (repeated.id, 'ops checked it'), (whole.id,))
+        text = 'The outbox polls every 10s; ops checked it, and ops checked it again.'
+        reply = json.loads(_text(server_tools_correction.correct_memory(
+            model='claude-test', operation='replace', correction_reason='ten seconds', new_content=text,
+            **correction_arguments(target.id, text),
+        )))
+        assert reply['citations_carried'] == [shown(whole.id)]
+        # One no longer holds the quoted words and the other holds them twice: neither can stay bound to them.
+        assert reply['citations_dropped'] == [{'target_id': shown(quoted.id), 'reason': 'quote_not_in_new_text'},
+                                              {'target_id': shown(repeated.id), 'reason': 'quote_not_in_new_text'}]
+        assert [entry['target_id'] for entry in self._winner(reply).citations] == [whole.id]
+
+    def test_a_dropped_citation_gives_the_first_reason_that_applies(self):
+        store = self._fresh_store()
+        second = store.remember('The cache keeps entries for an hour.').record
+        first = self._cited('The cache holds 512 entries for an hour.', (second.id, 'for an hour'))
+        text = 'The cache holds 512 entries, each kept sixty minutes.'
+        reply = json.loads(_text(server_tools_correction.correct_memory(
+            model='claude-test', operation='merge', correction_reason='one fact', new_content=text,
+            **correction_arguments([first.id, second.id], text),
+        )))
+        # It cites a memory this merge retires, and its quoted words are gone too: the first reason is given.
+        assert reply['citations_dropped'] == [{'target_id': shown(second.id), 'reason': 'cites_retired_memory'}]
 
     def test_a_merge_carries_the_union_once_and_drops_what_it_retires(self):
         store = self._fresh_store()
@@ -305,7 +336,7 @@ class CitationCarryOverTests(_CorrectionToolCase):
             **correction_arguments([first.id, second.id], 'The cache holds 512 entries, each kept for one hour.'),
         )))
         assert sorted(reply['citations_carried']) == sorted([shown(shared.id), shown(own.id)])
-        assert reply['citations_dropped'] == [shown(second.id)]
+        assert reply['citations_dropped'] == [{'target_id': shown(second.id), 'reason': 'cites_retired_memory'}]
         assert sorted(entry['target_id'] for entry in self._winner(reply).citations) == sorted([shared.id, own.id])
 
     def test_a_merge_carries_at_most_the_citation_limit(self):
@@ -320,7 +351,10 @@ class CitationCarryOverTests(_CorrectionToolCase):
             new_content='Every reference fact, one list.',
             **correction_arguments([first.id, second.id], 'Every reference fact, one list.'),
         )))
-        assert len(reply['citations_carried']) == CITATION_DELTA_MAX and len(reply['citations_dropped']) == 1
+        assert len(reply['citations_carried']) == CITATION_DELTA_MAX
+        # The merge reads its targets in id order, so the citation left without room is either target's.
+        (dropped,) = reply['citations_dropped']
+        assert dropped['reason'] == 'over_limit' and dropped['target_id'] in {shown(record.id) for record in cited}
 
     def test_reverting_a_carried_correction_restores_the_target_with_its_citations(self):
         store = self._fresh_store()
@@ -384,13 +418,24 @@ class SupersedeEndToEndTests(_CorrectionToolCase):
                 **tool_revision_arguments(rec.id),
             )))['outcome'] == 'annotated'
 
+        arguments = correction_arguments(rec.id, 'The web portal runs on port 3000.')
         reply = json.loads(_text(server_tools_correction.correct_memory(model='claude-test',
             operation='replace', correction_reason='Web portal is 3000.',
-            new_content='The web portal runs on port 3000.',
-            **correction_arguments(rec.id, 'The web portal runs on port 3000.'),
+            new_content='The web portal runs on port 3000.', **arguments,
         )))
 
-        assert reply['notes_left'] == {shown(rec.id): 2}
+        (block,) = reply['notes_left'].values()
+        assert list(reply['notes_left']) == [shown(rec.id)] and block['total'] == 2 and 'hint' not in block
+        # The notes themselves, so the agent can carry what still holds without another read.
+        assert sorted(item['content'] for item in block['items']) == [
+            'Applies to the internal portal only.', 'Checked on the staging host.']
+        assert all(item['note_id'] and item['at'] for item in block['items'])
+        # A replay lists them again as they read now; the replay ledger keeps no note text.
+        replay = json.loads(_text(server_tools_correction.correct_memory(model='claude-test',
+            operation='replace', correction_reason='Web portal is 3000.',
+            new_content='The web portal runs on port 3000.', **arguments,
+        )))
+        assert replay['retry']['replayed'] is True and replay['notes_left'] == reply['notes_left']
         store = self._fresh_store()
         winner = store.get(store.get(rec.id).superseded_by)
         assert len(store.get(rec.id).metadata['annotations']) == 2, 'the retired memory keeps its notes'
@@ -398,6 +443,47 @@ class SupersedeEndToEndTests(_CorrectionToolCase):
         inspected = json.loads(_text(server_tools_inspect.inspect(id=winner.id, include=['lineage'])))
         (event,) = inspected['lineage']['events']
         assert (event['replacement'], event['replaces']) == (shown(winner.id), [shown(rec.id)])
+
+    def test_a_merge_lists_a_bounded_number_of_notes_and_counts_the_rest(self):
+        from daecore.memory.records.annotations import NOTES_LEFT_SHOWN
+
+        store = self._fresh_store()
+        targets = [store.remember(f'Fragment {index} of the merged fact.').record for index in range(5)]
+        for record in targets:
+            for number in range(4):
+                assert json.loads(_text(server_tools_annotation.annotate_memory(
+                    model='claude-test', id=record.id, content=f'Note {number} on {record.id}.',
+                    **tool_revision_arguments(record.id),
+                )))['outcome'] == 'annotated'
+
+        reply = json.loads(_text(server_tools_correction.correct_memory(model='claude-test',
+            operation='merge', correction_reason='one fact', new_content='The merged fact.',
+            **correction_arguments([record.id for record in targets], 'The merged fact.'),
+        )))
+
+        blocks = reply['notes_left']
+        assert len(blocks) == 5 and all(block['total'] == 4 for block in blocks.values())
+        assert sum(len(block.get('items', ())) for block in blocks.values()) == NOTES_LEFT_SHOWN < 20
+        # A memory whose notes are not all shown says so.
+        assert all(('hint' in block) == (len(block.get('items', ())) < 4) for block in blocks.values())
+
+    def test_notes_that_cannot_be_read_after_the_correction_leave_it_applied_and_say_so(self, monkeypatch):
+        from daecore.server.reads import write_reply
+
+        rec = self._fresh_store().remember('The API listens on 8080.').record
+
+        def unreadable(_records):
+            raise RuntimeError('the notes could not be read')
+
+        monkeypatch.setattr(write_reply, 'notes_left', unreadable)
+        reply = json.loads(_text(server_tools_correction.correct_memory(model='claude-test',
+            operation='replace', correction_reason='8081 now', new_content='The API listens on 8081.',
+            **correction_arguments(rec.id, 'The API listens on 8081.'),
+        )))
+
+        assert reply['outcome'] == 'replaced' and not self._fresh_store().get(rec.id).is_current
+        assert 'notes_left_unavailable' in [notice['code'] for notice in reply['notices']]
+        assert 'notes_left' not in reply
 
     def test_projection_wakeup_failure_does_not_recast_a_committed_correction(self):
         from unittest import mock
@@ -1130,7 +1216,8 @@ class MergeToolTests(_CorrectionToolCase):
         ))
 
         assert json.loads(result)['outcome'] == 'merged'
-        assert json.loads(result)['notes_left'] == {shown(a.id): 1}, 'only a target with notes is listed'
+        left = json.loads(result)['notes_left']
+        assert list(left) == [shown(a.id)] and left[shown(a.id)]['total'] == 1, 'only a target with notes is listed'
         assert 'corr_' in result
         after = self._fresh_store()
         assert not after.get(a.id).is_current

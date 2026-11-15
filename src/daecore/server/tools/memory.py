@@ -197,7 +197,7 @@ def remember(
 
 def _remember_result(outcome):
     """The committed write as its compact agent response. What the reply adds
-    once the save has committed comes after, from ``complete_remember_reply``."""
+    once the save has committed comes after, from ``complete_write_reply``."""
     from daecore.server.scoping import memory_only_home
 
     stored = outcome.record
