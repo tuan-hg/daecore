@@ -12,7 +12,7 @@ from typing import Any
 
 from daecore.documents.locators import locate_citation, passage_span
 from daecore.documents.outline import OutlineEntry
-from daecore.documents.resolution import VisibleDocument, fold_path, resolve_fragment
+from daecore.documents.resolution import VisibleDocument
 from daecore.evidence_dates import ContentDate, source_date
 from daecore.memory.policy import record_is_consented
 from daecore.memory.records.schema import MemoryRecord
@@ -289,40 +289,12 @@ class WalkItems:
 
     def _path(self, spec: str) -> str:
         """Exact path, unique suffix, then unique filename in selected roots."""
-        import posixpath
+        from daecore.documents.resolution import DocumentPathError, document_at_path
 
-        path, _, anchor = spec.partition('#')
-        path = posixpath.normpath(path.replace('\\', '/'))
-        workspaces = self.request.workspaces
-        absolute = path.startswith('/') or len(path) >= 3 and path[1:3] == ':/'
-        if absolute:
-            located = self.view.locate(None, path)
-            if located is None:
-                raise WalkRootError('not_indexed', 'No indexed document matches this path in the selected workspaces.')
-            workspace, path = located
-            workspaces = (workspace,)
-        found = []
-        for kind, value, folded in (('path', path, False), ('path', fold_path(path), True),
-                                     ('suffix', fold_path(path), True),
-                                     ('any_file', fold_path(posixpath.basename(path)), True)):
-            found = [document for workspace in workspaces
-                     for document in self.view.find_documents(workspace, '', kind, (value,), case_insensitive=folded)]
-            if found:
-                break
-        if not found:
-            raise WalkRootError('not_indexed', 'No indexed document matches this path in the selected workspaces.')
-        if len(found) > 1:
-            raise WalkRootError(
-                'ambiguous_name',
-                'root matches several paths: ' + ', '.join(document.path for document in found[:3])
-                + '; select one workspace or give a longer path',
-            )
-        if not anchor:
-            return found[0].id
-        landed = resolve_fragment(found[0], anchor, self.view)
-        if landed is None or not landed.resolved:
-            raise WalkRootError('not_found', 'root names a heading its file does not have')
-        return landed.target
+        try:
+            return document_at_path(self.view, spec, self.request.workspaces)
+        except DocumentPathError as exc:
+            raise WalkRootError(exc.code, str(exc)) from exc
 
 
 __all__ = ['WalkDocument', 'WalkItems']

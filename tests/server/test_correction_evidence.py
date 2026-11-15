@@ -160,10 +160,12 @@ def test_a_citation_list_reads_one_generation_and_reuses_duplicate_targets(corre
             yield value
 
     monkeypatch.setattr(searcher, 'read_snapshot', counted)
-    result = _cite(store, target, [{'target_id': ref} for ref in [*refs, refs[0]]])
+    # A file named by its path is read in the same snapshot as the ids.
+    result = _cite(store, target, [*({'target_id': ref} for ref in [*refs, refs[0]]),
+                                   {'target_path': f"{chunks[0]['source_path']}"}])
     assert result['ok'] is True
     assert len(snapshots) == 1
-    assert len(store.get(target.id).citations) == 3
+    assert len(store.get(target.id).citations) == 4
 
 
 @pytest.mark.usefixtures('generation_publication_authority')
@@ -233,6 +235,192 @@ def _publish_guide(serving, text):
         conn.commit()
     with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
         gens.commit_generation(base, path)
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+def test_a_citation_names_an_indexed_file_by_its_path_as_explore_link_reads_one(correction_store):
+    from daecore.documents.identity import document_id, heading_id
+
+    serving, store, target = correction_store
+    _publish_guide(serving, '# Guide\n\n## Install\n\nRun the installer.\n')
+    install = heading_id('ws-test', 'docs/guide.md', ('Guide', 'Install'), 0)
+
+    cited = _cite(store, target, [
+        {'target_path': 'docs/guide.md#Install', 'target_quote': 'Run the installer.'},
+        {'target_path': 'notes.md'},
+        # Folders that do not match still find the one file of that name, as explore_link does.
+        {'target_path': 'elsewhere/guide.md'},
+    ])
+
+    assert cited['ok'] is True, cited
+    # Stored and judged as citations given by id: the heading's id and each file's.
+    assert [entry['target_id'] for entry in store.get(target.id).citations] == [
+        install, document_id('ws-test', 'docs/notes.md'), document_id('ws-test', 'docs/guide.md')]
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+@pytest.mark.parametrize(('citation', 'code', 'field'), [
+    ({'target_id': 'doc_' + '0' * 16, 'target_path': 'docs/guide.md'}, 'invalid_request', 'add[0]'),
+    ({'target_quote': 'Run the installer.'}, 'invalid_request', 'add[0]'),
+    ({'target_path': 'src/app.py'}, 'not_indexed', None),
+    ({'target_path': 'docs/guide.md#Uninstall'}, 'not_found', None),
+])
+def test_a_path_that_names_no_single_indexed_target_is_refused(correction_store, citation, code, field):
+    serving, store, target = correction_store
+    _publish_guide(serving, '# Guide\n\n## Install\n\nRun the installer.\n')
+    before = store.get(target.id).to_dict()
+
+    refused = _cite(store, target, [citation])
+
+    assert (refused['ok'], refused['code'], refused.get('field')) == (False, code, field), refused
+    assert field is not None or refused['error'].startswith('add[0]: ')
+    assert store.get(target.id).to_dict() == before
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+def test_a_stale_call_citing_a_path_is_refused_as_changed_before_the_index_is_read(correction_store, monkeypatch):
+    serving, store, target = correction_store
+    _publish_guide(serving, '# Guide\n\n## Install\n\nRun the installer.\n')
+    arguments = tool_revision_arguments(target.id)
+    _cite(store, target, [{'target_id': store.remember('Evidence saved after the read.').record.id}])
+    monkeypatch.setattr(serving, 'searcher', lambda **_: pytest.fail('a stale call read the source index'))
+
+    result = shown_packet(memory.update_citations(
+        target.id, model='claude-test', add=[{'target_path': 'docs/guide.md'}], **arguments))
+
+    assert (result['ok'], result['code']) == (False, 'memory_changed')
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+def test_remember_correct_memory_and_an_edit_each_cite_a_file_by_its_path(correction_store):
+    from daecore.documents.identity import document_id, heading_id
+
+    serving, store, _target = correction_store
+    _publish_guide(serving, '# Guide\n\n## Install\n\nRun the installer.\n')
+
+    saved = shown_packet(memory.remember('The installer is documented.', model='claude-test',
+                                         citations=[{'target_path': 'docs/guide.md'}]))
+    assert saved['ok'] is True, saved
+    saved_id = stored(store, saved['id'])
+    assert [entry['target_id'] for entry in store.get(saved_id).citations] == [document_id('ws-test', 'docs/guide.md')]
+
+    replacement = 'The installer and its notes are documented.'
+    corrected = shown_packet(correction.correct_memory(
+        operation='replace', correction_reason='Notes too.', model='claude-test', new_content=replacement,
+        citations=[{'target_path': 'docs/notes.md'}], **correction_arguments(saved_id, replacement)))
+    assert corrected['ok'] is True, corrected
+    replacement_id = stored(store, corrected['id'])
+    (made,) = store.get(replacement_id).citations
+    assert made['target_id'] == document_id('ws-test', 'docs/notes.md')
+
+    edited = shown_packet(memory.update_citations(
+        replacement_id, model='claude-test', edit=[{'edge_id': made['edge_id'], 'target_path': 'docs/guide.md#Install'}],
+        **tool_revision_arguments(replacement_id)))
+    assert edited['ok'] is True, edited
+    assert [entry['target_id'] for entry in store.get(replacement_id).citations] == [
+        heading_id('ws-test', 'docs/guide.md', ('Guide', 'Install'), 0)]
+
+
+def _publish_two_readmes(serving):
+    """Register a second workspace and publish a README.md in each; returns the workspace homes."""
+    import os
+    from pathlib import Path
+
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+
+    home = Path(os.environ['DAECORE_HOME'])
+    other = home / 'other'
+    other.mkdir()
+    register_workspace(WorkspaceEntry(workspace_id='ws-other', display_name='other', root_path=str(other)))
+    base = serving.config().index_path
+    path = gens.begin_generation(base)
+    create_index(path)
+    with closing(connections.open_db(path)) as conn:
+        for workspace in ('ws-test', 'ws-other'):
+            write_source_document(conn, workspace_id=workspace, source_path='README.md', text='# Readme\n\nHello.\n')
+        conn.commit()
+    with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
+        gens.commit_generation(base, path)
+    return home / 'workspace', other
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+def test_a_relative_path_is_read_in_the_callers_own_workspace(correction_store):
+    from daecore.documents.identity import document_id
+    from daecore.server.attribution import CWD_META_KEY
+    from tests._helpers.mcp_context import request_context
+
+    serving, store, target = correction_store
+    own, other = _publish_two_readmes(serving)
+
+    def cite(written, cwd):
+        ctx, _ = request_context('codex', meta={CWD_META_KEY: cwd} if cwd else None)
+        return shown_packet(memory.update_citations(
+            target.id, model='claude-test', add=[{'target_path': written}], ctx=ctx,
+            **tool_revision_arguments(target.id)))
+
+    # Both workspaces hold README.md: the caller's own is meant, and an absolute path names the other.
+    assert cite('README.md', str(own))['ok'] is True
+    assert cite(str(other / 'README.md'), str(own))['ok'] is True
+    assert [entry['target_id'] for entry in store.get(target.id).citations] == [
+        document_id('ws-test', 'README.md'), document_id('ws-other', 'README.md')]
+
+    # A caller outside every workspace reads it in all of them, and is told the fix that works.
+    outside = cite('README.md', None)
+    assert (outside['ok'], outside['code']) == (False, 'ambiguous_name'), outside
+    assert outside['error'].startswith('add[0]: ') and 'absolute' in outside['error']
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+def test_a_relative_path_finds_nothing_once_the_callers_workspace_stops_serving(correction_store):
+    from dataclasses import replace
+
+    from daecore.memory.records.citations import CitationError, CitationInput
+    from daecore.server.tools._evidence import corpus_citation_resolver
+    from daecore.workspace.registry import load_registry, save_registry
+
+    serving, _store, _target = correction_store
+    _publish_two_readmes(serving)
+    # The caller's workspace stops serving after its call began; another workspace still holds a README.md.
+    registry = load_registry()
+    save_registry(replace(registry, workspaces=tuple(
+        replace(entry, availability='missing', missing_since=1.0, availability_revision=entry.availability_revision + 1)
+        if entry.workspace_id == 'ws-test' else entry for entry in registry.workspaces)))
+    citation = CitationInput(None, entry='add[0]', target_path='README.md')
+
+    with pytest.raises(CitationError) as refused:
+        corpus_citation_resolver((citation,), home='ws-test')(('path', 'README.md'))
+
+    assert refused.value.code == 'not_indexed'
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+def test_a_file_whose_name_holds_a_hash_is_found_whole_before_a_heading_is_read(correction_store):
+    from daecore.documents.identity import document_id, heading_id
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    serving, store, target = correction_store
+    base = serving.config().index_path
+    path = gens.begin_generation(base)
+    create_index(path)
+    with closing(connections.open_db(path)) as conn:
+        write_source_document(conn, workspace_id='ws-test', source_path='docs/release.md',
+                              text='# Release\n\n## draft.md\n\nNotes.\n')
+        write_source_document(conn, workspace_id='ws-test', source_path='docs/release.md#draft.md',
+                              text='# Draft\n\nWords.\n')
+        conn.commit()
+    with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
+        gens.commit_generation(base, path)
+
+    cited = _cite(store, target, [{'target_path': 'docs/release.md#draft.md'},
+                                  {'target_path': 'docs/release.md#Release'}])
+
+    assert cited['ok'] is True, cited
+    assert [entry['target_id'] for entry in store.get(target.id).citations] == [
+        document_id('ws-test', 'docs/release.md#draft.md'), heading_id('ws-test', 'docs/release.md', ('Release',), 0)]
 
 
 @pytest.mark.usefixtures('generation_publication_authority')

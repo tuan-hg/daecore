@@ -749,7 +749,7 @@ instead.
   "additionalProperties": false,
   "properties": {
     "citations": {
-      "description": "Evidence this text rests on, up to 32 objects: `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a read tool returned), optional `source_quote` (words occurring exactly once in this text) and optional `target_quote` (unambiguous source words, without added display titles); the spacing and line breaks between quoted words need not match, and a document quote is kept as the document spaces it. A quoted citation of a document is flagged only when its words, their spacing, the text right beside them or the headings above them change, so quote the words the claim rests on. Without a target quote, `mem_` cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or whole file, flagged when anything in it changes. A records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A citation is a link, never proof. Cite only what the text rests on; to refer to a memory it replaces, overturns or only names, write its id in the text instead (a mention, never evidence). Omitted, the citations of the memories being corrected that still resolve carry over, as they were made, one bound to quoted words only if the new text holds them once; a list, even [], takes their place.",
+      "description": "Evidence this text rests on, up to 32 objects, each naming its target by exactly one of `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a read tool returned) or `target_path` (an indexed file in an enabled workspace, as explore_link takes a root path, optionally `path#heading`; a relative path is read in your own workspace), with optional `source_quote` (words occurring exactly once in this text) and optional `target_quote` (unambiguous source words, without added display titles); the spacing and line breaks between quoted words need not match, and a document quote is kept as the document spaces it. A quoted citation of a document is flagged only when its words, their spacing, the text right beside them or the headings above them change, so quote the words the claim rests on. Without a target quote, `mem_` cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or whole file, flagged when anything in it changes. A records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A citation is a link, never proof. Cite only what the text rests on; to refer to a memory it replaces, overturns or only names, write its id in the text instead (a mention, never evidence). Omitted, the citations of the memories being corrected that still resolve carry over, as they were made, one bound to quoted words only if the new text holds them once; a list, even [], takes their place.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -759,13 +759,13 @@ instead.
           "target_id": {
             "type": "string"
           },
+          "target_path": {
+            "type": "string"
+          },
           "target_quote": {
             "type": "string"
           }
         },
-        "required": [
-          "target_id"
-        ],
         "type": "object"
       },
       "type": "array"
@@ -2120,7 +2120,7 @@ as named, or null. Errors say whether a retry can help.
   "properties": {
     "citations": {
       "default": [],
-      "description": "Evidence this text rests on, up to 32 objects: `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a read tool returned), optional `source_quote` (words occurring exactly once in this text) and optional `target_quote` (unambiguous source words, without added display titles); the spacing and line breaks between quoted words need not match, and a document quote is kept as the document spaces it. A quoted citation of a document is flagged only when its words, their spacing, the text right beside them or the headings above them change, so quote the words the claim rests on. Without a target quote, `mem_` cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or whole file, flagged when anything in it changes. A records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A citation is a link, never proof. Cite only what the text rests on; to refer to a memory it replaces, overturns or only names, write its id in the text instead (a mention, never evidence).",
+      "description": "Evidence this text rests on, up to 32 objects, each naming its target by exactly one of `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a read tool returned) or `target_path` (an indexed file in an enabled workspace, as explore_link takes a root path, optionally `path#heading`; a relative path is read in your own workspace), with optional `source_quote` (words occurring exactly once in this text) and optional `target_quote` (unambiguous source words, without added display titles); the spacing and line breaks between quoted words need not match, and a document quote is kept as the document spaces it. A quoted citation of a document is flagged only when its words, their spacing, the text right beside them or the headings above them change, so quote the words the claim rests on. Without a target quote, `mem_` cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or whole file, flagged when anything in it changes. A records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A citation is a link, never proof. Cite only what the text rests on; to refer to a memory it replaces, overturns or only names, write its id in the text instead (a mention, never evidence).",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -2130,13 +2130,13 @@ as named, or null. Errors say whether a retry can help.
           "target_id": {
             "type": "string"
           },
+          "target_path": {
+            "type": "string"
+          },
           "target_quote": {
             "type": "string"
           }
         },
-        "required": [
-          "target_id"
-        ],
         "type": "object"
       },
       "type": "array"
@@ -2318,7 +2318,7 @@ text or repeated in it: fix the quote.
   "additionalProperties": false,
   "properties": {
     "add": {
-      "description": "Evidence this text rests on, up to 32 objects: `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a read tool returned), optional `source_quote` (words occurring exactly once in this text) and optional `target_quote` (unambiguous source words, without added display titles); the spacing and line breaks between quoted words need not match, and a document quote is kept as the document spaces it. A quoted citation of a document is flagged only when its words, their spacing, the text right beside them or the headings above them change, so quote the words the claim rests on. Without a target quote, `mem_` cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or whole file, flagged when anything in it changes. A records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A citation is a link, never proof. Cite only what the text rests on; to refer to a memory it replaces, overturns or only names, write its id in the text instead (a mention, never evidence).",
+      "description": "Evidence this text rests on, up to 32 objects, each naming its target by exactly one of `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a read tool returned) or `target_path` (an indexed file in an enabled workspace, as explore_link takes a root path, optionally `path#heading`; a relative path is read in your own workspace), with optional `source_quote` (words occurring exactly once in this text) and optional `target_quote` (unambiguous source words, without added display titles); the spacing and line breaks between quoted words need not match, and a document quote is kept as the document spaces it. A quoted citation of a document is flagged only when its words, their spacing, the text right beside them or the headings above them change, so quote the words the claim rests on. Without a target quote, `mem_` cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or whole file, flagged when anything in it changes. A records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A citation is a link, never proof. Cite only what the text rests on; to refer to a memory it replaces, overturns or only names, write its id in the text instead (a mention, never evidence).",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -2328,19 +2328,19 @@ text or repeated in it: fix the quote.
           "target_id": {
             "type": "string"
           },
+          "target_path": {
+            "type": "string"
+          },
           "target_quote": {
             "type": "string"
           }
         },
-        "required": [
-          "target_id"
-        ],
         "type": "object"
       },
       "type": "array"
     },
     "edit": {
-      "description": "This memory's citations to change in place, up to 32 objects: `edge_id`, one of its citations as inspect or a `support` block shows it, with its new `target_id` and optional `source_quote` and `target_quote`, read as in `add`. A changed one is replaced under a new edge id; to bind one again to its source as it reads now, name it in `renew`.",
+      "description": "This memory's citations to change in place, up to 32 objects: `edge_id`, one of its citations as inspect or a `support` block shows it, with its new `target_id` or `target_path` and optional `source_quote` and `target_quote`, read as in `add`. A changed one is replaced under a new edge id; to bind one again to its source as it reads now, name it in `renew`.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -2353,13 +2353,15 @@ text or repeated in it: fix the quote.
           "target_id": {
             "type": "string"
           },
+          "target_path": {
+            "type": "string"
+          },
           "target_quote": {
             "type": "string"
           }
         },
         "required": [
-          "edge_id",
-          "target_id"
+          "edge_id"
         ],
         "type": "object"
       },

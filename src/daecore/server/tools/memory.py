@@ -175,7 +175,7 @@ def remember(
             prepared.content,
             author=prepared.author,
             citations=requested_citations,
-            corpus_resolver=corpus_citation_resolver(requested_citations),
+            corpus_resolver=corpus_citation_resolver(requested_citations, home=prepared.author.workspace_id),
             readopt=intent,
         )
     except (CitationError, MemoryRetiredError, MemoryWriteTimeError) as exc:
@@ -363,12 +363,13 @@ def update_citations(
     store = get_context().memory_store()
     # A renewal binds a citation's own target again, so its source joins the one lookup this write makes.
     renewed = _renewed_targets(store.get(memory_id) if renewals else None, renewals)
+    author = mutation_author(ctx, declared)
     try:
         result = store.update_citations(
             memory_id, memory_revision=memory_revision,
             add=additions, remove=tuple(removals), edit=tuple(zip(replaced, changes, strict=True)),
-            renew=tuple(renewals), corpus_resolver=corpus_citation_resolver((*additions, *changes, *renewed)),
-            author=mutation_author(ctx, declared),
+            renew=tuple(renewals), author=author,
+            corpus_resolver=corpus_citation_resolver((*additions, *changes, *renewed), home=author.workspace_id),
         )
     except (CitationError, MemoryWriteTimeError) as exc:
         return failed_from(citations_packet, exc)

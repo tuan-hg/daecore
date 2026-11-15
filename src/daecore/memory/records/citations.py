@@ -55,7 +55,9 @@ CITATION_ENTRY_FIELDS = frozenset({
     'target_quote', 'target_span', 'at',
 })
 _RECORD_BINDING_FIELDS = frozenset({'incarnation_id', 'content_revision'})
-_CITATION_INPUT_FIELDS = frozenset({'target_id', 'source_quote', 'target_quote'})
+_CITATION_INPUT_FIELDS = frozenset({'target_id', 'target_path', 'source_quote', 'target_quote'})
+# The longest path a citation may name, as a file system takes it.
+CITATION_PATH_MAX_CHARS = 1024
 CITATIONS_EVENT_FIELDS = frozenset({
     'operation', 'added', 'removed', 'reasserted', 'client', 'model',
     'session', 'correction_id', 'previous_revision', 'revision',
@@ -97,11 +99,13 @@ class CitationRevertConflict(CitationError):
 class CitationInput:
     """One normalized citation request: a target and optional exact quotes."""
 
-    target_id: str
+    target_id: str | None
     source_quote: str | None = None
     target_quote: str | None = None
     # Where the request wrote it, such as `citations[0]`; absent for a citation the server builds.
     entry: str | None = field(default=None, compare=False)
+    # A workspace file path naming the target instead of ``target_id``, read as a link root is.
+    target_path: str | None = None
 
 
 @dataclass(frozen=True)
@@ -188,6 +192,18 @@ def normalize_citation_inputs(raw: object, *, field: str = 'citations') -> tuple
                 'invalid_request',
                 f'{entry} carries unknown field(s): ' + ', '.join(sorted(map(str, unknown))), field=entry,
             )
+        quotes = dict(source_quote=_normalize_quote(item.get('source_quote'), name=f'{entry}.source_quote'),
+                      target_quote=_normalize_quote(item.get('target_quote'), name=f'{entry}.target_quote'))
+        if ('target_id' in item) == ('target_path' in item):
+            raise CitationError('invalid_request', f'{entry} gives exactly one of target_id and target_path',
+                                field=entry)
+        if 'target_path' in item:
+            path = item['target_path']
+            if not isinstance(path, str) or not path.strip() or len(path) > CITATION_PATH_MAX_CHARS:
+                raise CitationError('invalid_request', f'{entry}.target_path must be a file path of at most '
+                                    f'{CITATION_PATH_MAX_CHARS} characters', field=f'{entry}.target_path')
+            inputs.append(CitationInput(None, entry=entry, target_path=path.strip(), **quotes))
+            continue
         target = item.get('target_id')
         if not isinstance(target, str) or not target.strip():
             raise CitationError('invalid_request', f'{entry}.target_id must be a non-empty string',
@@ -202,12 +218,7 @@ def normalize_citation_inputs(raw: object, *, field: str = 'citations') -> tuple
                 f'{entry}.target_id {parsed.text} is {parsed.kind.label} and cannot be cited; '
                 'cite a memory, a corpus passage or a document',
             )
-        inputs.append(CitationInput(
-            target_id=parsed.text,
-            source_quote=_normalize_quote(item.get('source_quote'), name=f'{entry}.source_quote'),
-            target_quote=_normalize_quote(item.get('target_quote'), name=f'{entry}.target_quote'),
-            entry=entry,
-        ))
+        inputs.append(CitationInput(target_id=parsed.text, entry=entry, **quotes))
     return tuple(inputs)
 
 

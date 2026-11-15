@@ -123,6 +123,65 @@ class LinkView(Protocol):
         """The first written anchor of this name, including the file root."""
 
 
+class DocumentPathError(ValueError):
+    """A path that names no single indexed document or heading; ``code`` is stable."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def document_at_path(view: LinkView, spec: str, workspaces: Sequence[str]) -> str:
+    """The indexed document or heading id a path names in ``workspaces``.
+
+    The path is absolute or workspace-relative, a unique suffix or a unique
+    filename, optionally with ``#heading``: tried as an exact path, then
+    case-insensitively, then as a suffix, then as a filename. A file whose
+    own name holds ``#`` is found by its whole path first, so the text after
+    ``#`` names a heading only when no such file is indexed. Every tool that
+    takes a path reads it here.
+    """
+    found = _documents_at(view, spec, workspaces, whole=True) if '#' in spec else []
+    path, anchor = (spec, '') if found else spec.partition('#')[::2]
+    found = found or _documents_at(view, path, workspaces, whole=False)
+    if not found:
+        raise DocumentPathError('not_indexed', 'No indexed document matches this path in the selected workspaces.')
+    if len(found) > 1:
+        raise DocumentPathError(
+            'ambiguous_name',
+            'the path matches several files: ' + ', '.join(document.path for document in found[:3])
+            + '; give a longer or absolute path',
+        )
+    if not anchor:
+        return found[0].id
+    landed = resolve_fragment(found[0], anchor, view)
+    if landed is None or not landed.resolved:
+        raise DocumentPathError('not_found', 'the path names a heading its file does not have')
+    return landed.target
+
+
+def _documents_at(view: LinkView, path: str, workspaces: Sequence[str], *, whole: bool) -> list[VisibleDocument]:
+    """The indexed documents ``path`` names: its exact spelling, then without case, and unless ``whole``
+    asks for that exact file, then as a suffix and as a filename."""
+    import posixpath
+
+    path = posixpath.normpath(path.replace('\\', '/'))
+    if path.startswith('/') or len(path) >= 3 and path[1:3] == ':/':
+        located = view.locate(None, path)
+        if located is None:
+            return []
+        workspace, path = located
+        workspaces = (workspace,)
+    tiers = [('path', path, False), ('path', fold_path(path), True)]
+    if not whole:
+        tiers += [('suffix', fold_path(path), True), ('any_file', fold_path(posixpath.basename(path)), True)]
+    for kind, value, folded in tiers:
+        if found := [document for workspace in workspaces
+                     for document in view.find_documents(workspace, '', kind, (value,), case_insensitive=folded)]:
+            return found
+    return []
+
+
 @dataclass(frozen=True, slots=True)
 class LinkSource:
     """Where the linking text lives: a document, or memory or note text."""

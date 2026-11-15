@@ -47,7 +47,8 @@ CorrectionOperation = Literal['replace', 'retire', 'merge']
 
 @with_config(ConfigDict(extra='forbid'))
 class Citation(TypedDict):
-    target_id: str
+    target_id: NotRequired[str]
+    target_path: NotRequired[str]
     source_quote: NotRequired[str | None]
     target_quote: NotRequired[str | None]
 
@@ -235,8 +236,11 @@ ReplacementRevision = Annotated[str | None, Field(description=(
 ))]
 
 _CITATIONS = (
-    'Evidence this text rests on, up to 32 objects: `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a '
-    'read tool returned), optional `source_quote` (words occurring exactly once in this text) and optional '
+    'Evidence this text rests on, up to 32 objects, each naming its target by exactly one of `target_id` (a '
+    '`mem_`, `imp_`, `corp_` or `doc_` id a read tool returned) or `target_path` (an indexed file in an enabled '
+    'workspace, as explore_link takes a root path, optionally `path#heading`; a relative path is read in your '
+    'own workspace), with optional `source_quote` '
+    '(words occurring exactly once in this text) and optional '
     '`target_quote` (unambiguous source words, without added display titles); the spacing and line breaks '
     'between quoted words need not match, and a document quote is kept as the document spaces it. A quoted '
     'citation of a document is flagged only when its words, their spacing, the text right beside them or the '
@@ -261,14 +265,16 @@ CitationList = Annotated[Sequence[Citation], Field(description=_CITATIONS)]
 @with_config(ConfigDict(extra='forbid'))
 class CitationEdit(TypedDict):
     edge_id: str
-    target_id: str
+    target_id: NotRequired[str]
+    target_path: NotRequired[str]
     source_quote: NotRequired[str | None]
     target_quote: NotRequired[str | None]
 
 
 CitationEdits = Annotated[list[CitationEdit] | None, Field(description=(
     "This memory's citations to change in place, up to 32 objects: `edge_id`, one of its citations as inspect "
-    'or a `support` block shows it, with its new `target_id` and optional `source_quote` and `target_quote`, '
+    'or a `support` block shows it, with its new `target_id` or `target_path` and optional `source_quote` and '
+    '`target_quote`, '
     'read as in `add`. A changed one is replaced under a new edge id; to bind one again to its source as it '
     'reads now, name it in `renew`.'
 ))]

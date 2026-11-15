@@ -212,10 +212,11 @@ def _admit_correction(packet, operation, targets, new_content, *, reason, model,
         require_citable(citations, new_content, merge=merge)
     except CorrectionRefused as refused:
         return None, failed(packet, refused.code, str(refused), refused=refused.refused, field=refused.field)
+    author = mutation_author(ctx, model)
     return CorrectionRequest(
         reason=reason, expected_revisions={target['id']: target['memory_revision'] for target in targets},
-        author=mutation_author(ctx, model), citations=citations,
-        carry_citations=carry, corpus_resolver_for=corpus_citation_resolver, judge_documents=judge_document_citations,
+        author=author, citations=citations, carry_citations=carry, judge_documents=judge_document_citations,
+        corpus_resolver_for=functools.partial(corpus_citation_resolver, home=author.workspace_id),
     ), None
 
 

@@ -31,23 +31,27 @@ _CURRENT_OCCURRENCE = "memory_id IS NULL AND invalid_at IS NULL AND corpus_state
 _CITABLE_KINDS = (EvidenceKind.CORPUS, EvidenceKind.DOCUMENT)
 
 
-def corpus_citation_resolver(inputs: Sequence[CitationInput]) -> Callable[[str], dict | None]:
+def corpus_citation_resolver(
+    inputs: Sequence[CitationInput], *, home: str | None = None,
+) -> Callable[[str | tuple[str, str]], dict | None]:
     """Lazily read a write's corpus and document targets together, before its durable commit.
 
     Creating the resolver does no IO: a stale write token can refuse first.
     The first lookup completes and verifies one snapshot, then all citations
     in this write share its bounded results. Never retain it across writes.
+    ``home`` is the request's own workspace, where a relative path is read.
     """
-    references = tuple(dict.fromkeys(item.target_id for item in inputs
-                                    if parse_lookup(item.target_id).kind in _CITABLE_KINDS))
+    references = tuple(dict.fromkeys(
+        ('path', item.target_path) if item.target_path is not None else item.target_id for item in inputs
+        if item.target_path is not None or parse_lookup(item.target_id).kind in _CITABLE_KINDS))
     resolved = None
 
-    def resolve(ref: str) -> dict | None:
+    def resolve(ref: str | tuple[str, str]) -> dict | None:
         nonlocal resolved
         if ref not in references:
             raise CitationError('citation_lookup_failed', 'citation target was not included in this write\'s lookup batch')
         if resolved is None:
-            resolved = _resolve_corpus_targets(references)
+            resolved = _resolve_corpus_targets(references, home)
         # An id nothing citable carries refuses when its own citation is checked.
         if isinstance(found := resolved[ref], CitationError):
             raise found
@@ -150,11 +154,37 @@ def _document_handle_target(conn, canonical: str, read_file, *, membership: str,
     return _document_target(stored, target_id=canonical, content='', entry=entry)
 
 
-def _resolve_corpus_targets(references: tuple[str, ...]) -> dict[str, dict | CitationError | None]:
+def _paths_named(conn, paths, workspaces, home: str | None) -> dict[tuple, str | CitationError]:
+    """The indexed document or heading id each ``('path', spec)`` names, read as a link root is.
+
+    An absolute path may name a file in any of ``workspaces``. A relative one
+    is read in ``home``, the request's own workspace, so a name every
+    workspace holds, such as README.md, means the caller's, and a home that
+    stopped serving finds nothing; a request outside every workspace reads it
+    in all of them.
+    """
+    from daecore.documents.resolution import DocumentPathError, document_at_path
+    from daecore.server.scoping import require_registry
+    from daecore.storage.index.link_view import IndexLinkView
+
+    roots = {entry.workspace_id: entry.root_path for entry in require_registry().workspaces if entry.root_path}
+    view = IndexLinkView(conn, workspaces, roots=roots)
+    relative_to = workspaces if home is None else (home,) if home in workspaces else ()
+    named: dict[tuple, str | CitationError] = {}
+    for key in paths:
+        try:
+            named[key] = document_at_path(view, key[1], relative_to)
+        except DocumentPathError as exc:
+            named[key] = CitationError(exc.code, str(exc))
+    return named
+
+
+def _resolve_corpus_targets(references: tuple, home: str | None) -> dict:
     """Resolve one complete list; a retired snapshot retries the whole list.
 
-    Each reference maps to its target, to the refusal for an id nothing citable
-    carries, or to None when it matched but its occurrence was gone when read.
+    Each reference, an id or a ``('path', spec)``, maps to its target, to the
+    refusal for one nothing citable carries, or to None when it matched but
+    its occurrence was gone when read. Paths read the same snapshot.
     """
     from functools import cache
 
@@ -166,7 +196,8 @@ def _resolve_corpus_targets(references: tuple[str, ...]) -> dict[str, dict | Cit
         try:
             workspaces = resolve_workspace_selection('all').workspace_ids
             if not workspaces:
-                return {ref: CitationError('not_found', f'no workspace serves sources, so nothing matches {ref}')
+                return {ref: CitationError('not_found', 'no workspace serves sources, so nothing matches '
+                                           + (ref[1] if isinstance(ref, tuple) else ref))
                         for ref in references}
             membership = f"workspace_id IN ({','.join('?' for _ in workspaces)})"
             searcher = get_context().searcher(allow_build=False)
@@ -182,9 +213,17 @@ def _resolve_corpus_targets(references: tuple[str, ...]) -> dict[str, dict | Cit
                     return read_document_by_id(connection, doc_id, include_text=True, include_navigation=False)
 
                 canonical_by_ref, refused, rows, handles = {}, {}, {}, {}
+                paths = _paths_named(conn, [ref for ref in references if isinstance(ref, tuple)], workspaces, home)
                 for ref in references:
+                    if isinstance(ref, tuple):
+                        if isinstance(paths[ref], CitationError):
+                            refused[ref] = paths[ref]
+                            continue
+                        ref_id = paths[ref]
+                    else:
+                        ref_id = ref
                     try:
-                        canonical = _reference.resolve_evidence_reference(ref, index_conn=conn, selections={
+                        canonical = _reference.resolve_evidence_reference(ref_id, index_conn=conn, selections={
                             EvidenceKind.CORPUS: (
                                 f'SELECT id FROM chunks WHERE {_CURRENT_OCCURRENCE} AND {membership}', workspaces,
                             ),

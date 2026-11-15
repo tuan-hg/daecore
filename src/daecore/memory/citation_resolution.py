@@ -68,12 +68,13 @@ def _consent_snapshot():
 
 
 def resolve_citation_target(
-    reference: str,
+    reference: str | None,
     *,
     store: Any,
     corpus_resolver: Any | None,
     consent: Any = None,
     mirrored_files: Any = None,
+    path: str | None = None,
 ) -> CitationTarget:
     """Resolve a cited id to its current target.
 
@@ -85,6 +86,9 @@ def resolve_citation_target(
     returns the document to place the citation in: ``id``, ``content``,
     ``scope``, ``path``, ``outline``, ``input_digest``, ``near`` and ``entry``.
     """
+    if path is not None:
+        # A path names an indexed document or heading, which the index resolver reads with the ids it reads.
+        return _indexed_target(corpus_resolver, ('path', path), 'the file at target_path')
     parsed = parse_lookup(reference)
     if parsed.kind in (EvidenceKind.MEMORY, EvidenceKind.IMPORTED):
         from daecore.memory.policy import memory_context_filter_reason
@@ -119,17 +123,22 @@ def resolve_citation_target(
 
             return _mirrored_target(record, mirrored_files if mirrored_files is not None else MirroredFiles())
         return CitationTarget(id=record.id, content=record.content, binding=record_binding(record))
+    return _indexed_target(corpus_resolver, parsed.text, parsed.text)
+
+
+def _indexed_target(corpus_resolver: Any | None, key: Any, named: str) -> CitationTarget:
+    """A passage, document or heading the index resolver reads under ``key``; ``named`` names it in a refusal."""
     if corpus_resolver is None:
         raise CitationError(
             'citation_lookup_failed',
-            f'{parsed.text} cannot be cited: no serving source index is available; retry when the index is ready',
+            f'{named} cannot be cited: no serving source index is available; retry when the index is ready',
             retryable=True,
         )
-    resolved = corpus_resolver(parsed.text)
+    resolved = corpus_resolver(key)
     if resolved is None:
         raise CitationError(
             'stale_id',
-            f'{parsed.text} is not a current source occurrence and cannot be cited; {REFIND_PASSAGE}',
+            f'{named} is not a current source occurrence and cannot be cited; {REFIND_PASSAGE}',
         )
     return CitationTarget(
         id=str(resolved['id']),
@@ -162,7 +171,7 @@ def _resolve_entries(
         try:
             target = resolve_citation_target(
                 item.target_id, store=store, corpus_resolver=corpus_resolver, consent=consent,
-                mirrored_files=mirrored_files,
+                mirrored_files=mirrored_files, path=item.target_path,
             )
             entry = build(target=target, source_quote=item.source_quote, target_quote=item.target_quote)
         except CitationError as exc:

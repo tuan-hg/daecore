@@ -46,7 +46,8 @@ _STEPS: dict[str, NextStep] = {
     'invalid_request': NextStep('Fix the request as the error says and call again.', _AGENT),
     # Paths and sources.
     'ambiguous_name': NextStep('Call again naming one of the paths the error lists, or narrow the workspaces.', _AGENT),
-    'not_indexed': NextStep('Use browse with the named_file condition to find memories naming this file.', _AGENT),
+    'not_indexed': NextStep('The file is no indexed document: browse with the named_file condition finds memories '
+                            'naming it, and a memory whose text names it has it watched.', _AGENT),
     'source_disconnected': NextStep('Its source is disconnected: use other evidence, or ask the operator to reconnect '
                                     'the source.', _AGENT),
     # Saving and correcting memory.
