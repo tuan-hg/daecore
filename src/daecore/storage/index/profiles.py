@@ -27,18 +27,11 @@ def _geometry_contract_faults(conn: sqlite3.Connection) -> list[str]:
 
     # Imported when called: chunking imports the index schema at module level,
     # so a module-level import here would close a loop between the packages.
-    from daecore.chunking.contract import (
-        CHUNKING_CONTRACT_VERSION,
-        GEOMETRY_VERSION,
-    )
+    from daecore.chunking.contract import passage_contract_meta
 
-    expected = {
-        "chunking_contract_version": str(CHUNKING_CONTRACT_VERSION),
-        "geometry_version": GEOMETRY_VERSION,
-    }
     faults = [
         f"{key}={get_meta(conn, key)!r} (expected {value!r})"
-        for key, value in expected.items()
+        for key, value in passage_contract_meta().items()
         if get_meta(conn, key) != value
     ]
     counter_sha = get_meta(conn, "passage_counter_sha256")

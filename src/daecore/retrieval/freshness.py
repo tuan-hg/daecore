@@ -446,12 +446,11 @@ def build_contract_meta_values(geometry) -> dict[str, str]:
     decides what a document's outline and anchors are. These cannot be mixed within one generation,
     so a mismatch needs a whole-index rebuild.
     """
-    from daecore.chunking.contract import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
+    from daecore.chunking.contract import passage_contract_meta
     from daecore.documents.text import RESOLVER_CONTRACT_VERSION
 
     return {
-        "chunking_contract_version": str(CHUNKING_CONTRACT_VERSION),
-        "geometry_version": GEOMETRY_VERSION,
+        **passage_contract_meta(),
         "passage_counter_sha256": geometry.counter.identity,
         "passage_total_tokens": str(geometry.max_total_tokens),
         "resolver_contract_version": str(RESOLVER_CONTRACT_VERSION),

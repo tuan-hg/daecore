@@ -169,46 +169,22 @@ def plan_reconciliations(
 
 
 def index_fingerprints(config) -> tuple[dict[str, str | None], bool]:
-    """Read the index-side anchors with pure reads that never open the store.
+    """Read the index-side anchor of every registered rule with pure reads that never open the store.
 
-    Returns ``(fingerprints, has_index)`` where ``fingerprints`` holds
-    ``schema_version`` + ``embedder_fingerprint`` + the complete embedding
-    execution identity. On a memory-only workspace (no corpus index) the
-    fingerprints are ``None`` and ``has_index`` is False.
+    Returns ``(fingerprints, has_index)``, keyed by each rule's ``meta_key``. On
+    a memory-only workspace (no corpus index) the fingerprints are ``None`` and
+    ``has_index`` is False.
     """
     from daecore.storage.index import connections, metadata
     from daecore.storage.index.generations import index_exists
 
-    fingerprints: dict[str, str | None] = {
-        'schema_version': None,
-        'embedder_fingerprint': None,
-        'embed_compat_contract': None,
-        'corpus_embed_provider': None,
-        'corpus_embed_realization': None,
-        'query_embed_realization': None,
-    }
+    fingerprints: dict[str, str | None] = dict.fromkeys(rule.meta_key for rule in RECONCILE_RULES)
     if not index_exists(config.index_path):
         return fingerprints, False
     conn = connections.open_db_readonly(config.index_path, allow_wal=True)
     try:
-        fingerprints['schema_version'] = metadata.get_meta(conn, 'schema_version')
-        fingerprints['embedder_fingerprint'] = metadata.get_meta(
-            conn,
-            'embedder_fingerprint',
-        )
-        fingerprints['embed_compat_contract'] = metadata.get_meta(
-            conn,
-            'embed_compat_contract',
-        )
-        fingerprints['corpus_embed_provider'] = metadata.get_meta(
-            conn, 'corpus_embed_provider',
-        )
-        fingerprints['corpus_embed_realization'] = metadata.get_meta(
-            conn, 'corpus_embed_realization',
-        )
-        fingerprints['query_embed_realization'] = metadata.get_meta(
-            conn, 'query_embed_realization',
-        )
+        for key in fingerprints:
+            fingerprints[key] = metadata.get_meta(conn, key)
     finally:
         conn.close()
     return fingerprints, True
