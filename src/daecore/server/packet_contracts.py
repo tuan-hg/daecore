@@ -667,8 +667,7 @@ class AnnotationPacket(MutationPacket):
     id: NotRequired[str]
     note_id: NotRequired[str]
     active_notes: NotRequired[int]
-    # A full memory's notes, on the refusal that names them.
-    # A full memory's notes, latest first, so one can be chosen without a read.
+    # On a full memory's refusal, its notes, latest first, so one can be chosen without a read.
     notes: NotRequired[list[NotePreview]]
     # On a refused acknowledgment, the references it could not apply to.
     references: NotRequired[list[str]]
