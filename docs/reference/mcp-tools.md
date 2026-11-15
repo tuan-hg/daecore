@@ -115,7 +115,7 @@ inspect with include ["code_references"] again.
       "type": "string"
     },
     "references": {
-      "description": "For acknowledge, and for withdraw of an acknowledgment instead of a note: the missing code references exactly as health or inspect shows them.",
+      "description": "For acknowledge, and for withdraw of an acknowledgment instead of a note: the missing code references exactly as inspect shows them.",
       "items": {
         "type": "string"
       },
@@ -1567,25 +1567,19 @@ retry.
 Description:
 
 ```text
-Report Daecore's own state: whether memory and document search can
-serve, content counts, pending search updates, models, citations needing
-a recheck with their repairs, memories whose code references (written
-file, function and flag names) went missing, and problems found.
-`code_references.flagged_memories` counts memories with a reference gone
-from every workspace for 24 hours; `recently_missing` counts references
-gone for less, and `unchecked` those some workspace has not checked since
-the memory was saved. `review` lists the first flagged memories with
-their missing references, and `review_more` counts the rest. Read-only;
-no model runs.
+Report whether Daecore can serve: memory and document search
+readiness, content counts, pending search updates, models and problems
+found. On request it adds the two review queues and the operator's
+figures. Read-only; no model runs.
 
 Use when retrieval is unexpectedly empty, incomplete, slow or refused, or
 a write could not confirm its outcome, and to find memories whose
 citations need rechecking or whose code references disappeared. A missing
 reference is evidence, not a verdict: dated reports and still-valid history
-often name code that later moved. It is not a routine check or a prerequisite for
-recall, and a healthy report does not prove that relevant evidence exists.
-Not for counting memory or passages by filters (`fetch_stats`); the
-operator's `daecore doctor` checks integrity.
+often name code that later moved. It is not a routine check or a
+prerequisite for recall, and a healthy report does not prove that relevant
+evidence exists. Not for counting memory or passages by filters
+(`fetch_stats`); the operator's `daecore doctor` checks integrity.
 
 Effective use: after an empty or failed recall, read `readiness`,
 `memory_search` and `notices` before concluding that nothing relevant
@@ -1598,22 +1592,25 @@ These are indexed support judgments, within this reader's visibility.
 
 Reading the reply: `outcome` is `healthy`, `degraded`, or `unavailable`
 when neither memory nor the document index can serve, with `notices`
-naming each problem. `readiness` says whether memory and the index can
-serve; `content` counts current memories and the passages recall can
-return; `memory_search` shows search updates still
-pending or failed; `models` names each model and its configured routes,
-not a fresh inference test. `citations` counts current memory
-citations needing rechecking (`gone`, `changed` or probably `moved`;
-`pending` is not yet judged), and `recheck` lists the first five memories
-holding them, worst first, each with the repair its worst citation needs:
-the citation, its file, the repair tool and its revision tokens, as recall's
-`support` shows them. A memory in `recheck` or `code_references.review` that has
-notes carries `annotations` counting them; `inspect` shows them. A block
-that could not be read is left out rather than guessed, and a count that
-could not be read is null.
-
-Health reports the problems it finds in `notices` rather than refusing
-over them.
+naming each problem; it describes the service, not the review queues.
+`readiness` says whether memory and the index can serve; `content`
+counts current memories and the passages recall can return;
+`memory_search` shows search updates still pending or failed; `models`
+names each model and its configured routes, not a fresh inference test.
+`citations` counts current memory citations needing rechecking (`gone`,
+`changed` or probably `moved`; `pending` is not yet judged), and
+`recheck` gives the first five memories holding them, owned first, worst
+first, then newest, each with the repair its worst citation needs: the
+citation, its file, the repair tool and its revision tokens, as recall's
+`support` shows them. `code_references` counts `flagged_memories`, whose
+written file, function or flag names are gone from every workspace for
+24 hours, and `recently_missing` names gone for less; `complete` is
+false while some workspace has no current full scan, when nothing can be
+flagged yet. `review` gives the first five flagged memories, owned first
+and most recently missing first, with how many names each is `missing`.
+A memory listed with notes carries `annotations` counting them. A queue
+that could not be read is named in `notices`; a count that could not be
+read is null. During an integrity breach nothing is read but the breach.
 ```
 
 <details>
@@ -1623,10 +1620,18 @@ over them.
 {
   "additionalProperties": false,
   "properties": {
-    "telemetry": {
-      "default": false,
-      "description": "Add the operator's figures: recent call latency (`performance`), `faults`, disk `storage`, search `capacity`, the `index` generation and `code_references.not_tracked`, references no workspace ever held. Omit for the report an agent acts on.",
-      "type": "boolean"
+    "include": {
+      "default": [],
+      "description": "Blocks to add: `citations` to recheck and `code_references` gone missing, each with its counts, first five memories and a `next` that lists them all; `telemetry`, the operator's figures. Omit for the service diagnosis alone.",
+      "items": {
+        "enum": [
+          "citations",
+          "code_references",
+          "telemetry"
+        ],
+        "type": "string"
+      },
+      "type": "array"
     }
   },
   "type": "object"

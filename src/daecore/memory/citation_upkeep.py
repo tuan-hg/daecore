@@ -102,7 +102,15 @@ class FlaggedMemory(TypedDict):
     status: LinkProblem
     content: str
     repair: CitationRepair
+    # Whether the memory is owned, and when it was saved: owned memories come first, the newest first.
+    owned: bool
+    saved_at: float
     annotations: NotRequired[NoteDisclosure]
+
+
+def empty_backlog() -> CitationBacklog:
+    """The backlog of a store holding no citations."""
+    return dict.fromkeys(('needs_rechecking', *SUPPORT_PRIORITY, 'pending', 'current', 'checked'), 0)
 
 
 def support_state(status: str | None, *, moved: bool = False) -> str:
@@ -271,7 +279,7 @@ def citation_backlog(store_conn, index_conn, *, scopes, roots, consent,
     from daecore.storage.index.citation_reading import IndexCitationView
 
     eligible, params = canonical_selection_sql(consent, current=True)
-    counts = dict.fromkeys(('needs_rechecking', *SUPPORT_PRIORITY, 'pending', 'current', 'checked'), 0)
+    counts = empty_backlog()
 
     after = ''
     while True:
@@ -312,7 +320,8 @@ def citation_backlog(store_conn, index_conn, *, scopes, roots, consent,
                 worst, entry, moved_to = min(found, key=lambda item: SUPPORT_PRIORITY.index(item[0]))
                 item = {'id': record.id, 'status': worst, 'content': record.content,
                         'repair': citation_repair(observation, entry, worst, moved_to=moved_to,
-                                                  more=len(found) > 1)}
+                                                  more=len(found) > 1),
+                        'owned': record.is_owned, 'saved_at': record.created_at.timestamp()}
                 if (notes := note_preview_block(annotation_previews(observation.record))) is not None:
                     item['annotations'] = notes
                 flagged.append(item)
@@ -324,13 +333,15 @@ def citation_backlog(store_conn, index_conn, *, scopes, roots, consent,
 def read_citation_upkeep(store, index_path, *, config, flagged: list[FlaggedMemory] | None = None) -> CitationBacklog:
     """The visible citation backlog in one canonical snapshot and one index read.
 
-    The citing memory must be visible, and so must the scope it cites: a
-    disconnected source's files are not this reader's. Nothing is read while a
+    The citing memory must be visible, and so must the scope it cites, as
+    every read with all workspaces sees it: a disabled or unavailable
+    workspace's files, and a disconnected source's, are not this reader's, so
+    a citation of them is unresolved here. Nothing is read while a
     forget is due or not yet applied, since its memories must be erased before
     any read shows them, and a forget applied during the read discards it.
     ``store`` is an open canonical store, ``index_path`` the index holding the
     support judgments and ``config`` the settings naming the erasure ledger.
-    ``flagged`` receives the memories to recheck, worst first and then by id.
+    ``flagged`` receives the memories to recheck: owned first, worst first, then newest first.
     Errors propagate so each caller keeps its own read policy.
     """
     from daecore.memory.consent import consent_state
@@ -341,14 +352,15 @@ def read_citation_upkeep(store, index_path, *, config, flagged: list[FlaggedMemo
     consent = consent_state()
     registry = load_registry_cached()
     scopes = frozenset((*consented_source_ids(consent),
-                        *(entry.workspace_id for entry in registry.workspaces if not entry.disabled)))
+                        *(entry.workspace_id for entry in registry.serving_workspaces())))
     roots = {entry.workspace_id: entry.root_path for entry in registry.workspaces if entry.root_path}
     found: list[FlaggedMemory] = []
     with upkeep_snapshot(store, index_path, config=config, withdrawals_only=True) as (reader, conn):
         counts = citation_backlog(reader._connection(), conn, scopes=scopes, roots=roots,
                                   consent=consent, flagged=found, observe=reader.observe_record)
     if flagged is not None:
-        flagged.extend(sorted(found, key=lambda item: (SUPPORT_PRIORITY.index(item['status']), item['id'])))
+        flagged.extend(sorted(found, key=lambda item: (not item['owned'], SUPPORT_PRIORITY.index(item['status']),
+                                                       -item['saved_at'], item['id'])))
     return counts
 
 

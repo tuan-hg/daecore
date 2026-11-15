@@ -31,9 +31,10 @@ Its outcomes are `healthy`, `degraded` and `unavailable`; a healthy report does
 not establish that particular evidence exists. On a readable, compatible index,
 `content.corpus_chunks` counts current passages from serving workspaces that
 recall can return. Unknown counts are null. With no workspace registered, memory alone is a normal setup: a missing
-index is expected there, and the count is 0. Ask for `telemetry: true` only when
-latency, faults, disk, capacity or index figures help diagnose the problem.
-Health does not run models or replace Doctor's integrity checks.
+index is expected there, and the count is 0. Add `include: ["telemetry"]` only
+when latency, faults, disk, capacity or index figures help diagnose the problem;
+`citations` and `code_references` add the two review queues. Health does not run
+models or replace Doctor's integrity checks.
 
 Status counts recorded MCP requests from agent apps and scripts, including
 retries, refusals and failures. A batch inspection can therefore add many calls

@@ -327,7 +327,7 @@ def test_recent_activity_and_operational_state_are_read_only_views(world):
         # Fewer than a page of changes: no continuation to follow.
         assert 'cursor' not in recent
 
-        state = await call('health')
+        state = await call('health', include=['citations'])
         assert state['content']['current_memories'] == 1
         assert 'archive' not in state
         assert set(state['citations']) == {'needs_rechecking', 'gone', 'changed', 'unresolved', 'moved', 'pending', 'current', 'checked'}

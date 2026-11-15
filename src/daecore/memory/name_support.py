@@ -20,8 +20,6 @@ from daecore.storage.index.name_inventory import read_scan
 from daecore.time_utils import epoch_instant, format_time
 from daecore.workspace.scope import display_label
 
-NAMES_PREVIEW_LIMIT = 5
-
 
 class NamesCount(TypedDict):
     # Written names gone from every workspace for 24 hours; a listing shows only
@@ -300,27 +298,19 @@ class NameSupportRead:
         return NamesAssessment(tuple(sorted(gone, key=lambda item: item.name)), len(recent), unchecked, untracked,
                                tuple(sorted(recent)))
 
-    def counts(self, records, *, flagged: list | None = None, recent: list | None = None) -> NamesHealth:
+    def counts(self, records, *, recent: list | None = None) -> NamesHealth:
         """Count an admitted page, then release its decoded event/history data.
 
-        ``flagged`` receives ``(record_id, names, notes)`` for each flagged memory, in
-        page order, where ``notes`` is the memory's note disclosure or None.
         ``recent`` receives ``(record_id, name, since)`` for each recently missing
         name, ``since`` being when its day began.
         """
-        from daecore.memory.records.annotations import annotation_previews, note_preview_block
-
         records = tuple(records)
         totals = dict.fromkeys(('flagged_memories', 'recently_missing', 'unchecked', 'not_tracked'), 0)
         try:
             self.prefetch(records)
             for record in records:
                 found = self.assess(record, exhaustive=True)
-                if found.gone:
-                    totals['flagged_memories'] += 1
-                    if flagged is not None:
-                        flagged.append((record.id, tuple(name.name for name in found.gone),
-                                        note_preview_block(annotation_previews(record))))
+                totals['flagged_memories'] += bool(found.gone)
                 totals['recently_missing'] += found.recently_missing
                 if recent is not None:
                     recent.extend((record.id, name, since) for name, since in found.recent)
@@ -462,5 +452,4 @@ def names_count(missing) -> NamesCount | None:
 __all__ = ['MissingWorkspace', 'MissingName', 'NameSupportRead', 'NamesAssessment', 'QueuedMemory',
            'NamesQueue', 'flagged_queue', 'NamesCount',
            'NamesHealth',
-           'NamesDetails', 'names_count', 'names_details', 'NAME_DETAILS_TIME_PATHS',
-           'NAMES_PREVIEW_LIMIT']
+           'NamesDetails', 'names_count', 'names_details', 'NAME_DETAILS_TIME_PATHS']

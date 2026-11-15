@@ -215,21 +215,25 @@ neither ranking nor the memory's tier. To list every flagged memory, browse
 with `where: {"code_references": "flagged"}`; `fetch_stats` counts them with
 the same condition.
 
-`health` and `daecore memory health` also count the memories with a missing
-code reference, the references missing everywhere for less than a day, and the
-references some workspace has not checked since the memory was saved; after a
-restart, references read as not checked until Daecore finishes fresh scans.
-Only a flagged memory or a count that could not be read (null) needs
-attention. `daecore memory health -v` and `health` with `telemetry` also count
-the references no registered workspace ever held, which are never a problem.
+`health` reads its two review queues only when `include` names them. With
+`code_references` it counts the flagged memories and the references missing
+everywhere for less than a day, shows the first five flagged memories, owned
+first and most recently missing first, and says `complete: false` while some
+workspace has no current full scan, as after a restart until Daecore finishes
+fresh scans. `daecore memory health` counts them too, with the references some
+workspace has not checked since the memory was saved. `daecore memory health -v`
+and `health` with `telemetry` also count those and the references no registered
+workspace ever held, which are never a problem.
 
-`health` and `daecore memory health` count visible current citations whose
-support is changed, gone or probably moved. Pending evaluation is separate.
-`health` gives the first five memories holding them, worst first, each with the
-repair its worst citation needs: the citation, its file, the repair tool and its
-revision tokens. `daecore memory health -v` lists every one. These counts
-describe indexed support, not verified truth. While a forget is due but not
-yet applied, both leave citations out rather than read memory it will erase.
+With `citations`, `health` and `daecore memory health` count visible current
+citations whose support is changed, gone or probably moved. Pending evaluation
+is separate. `health` gives the first five memories holding them, owned first,
+worst first, then newest, each with the repair its worst citation needs: the
+citation, its file, the repair tool and its revision tokens; its `next` names
+the `browse` call that lists them all, and `daecore memory health -v` lists
+every one. These counts describe indexed support, not verified truth. While a
+forget is due but not yet applied, both leave citations out rather than read
+memory it will erase, and `health` names the queue it could not read.
 
 `recent_context` is for a task that needs recent changes, not a session-start
 routine. A memory retired without replacement appears as `retired_outright`

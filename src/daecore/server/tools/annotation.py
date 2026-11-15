@@ -88,7 +88,7 @@ def _references_problem(operation, references) -> InvalidField | None:
             if operation == 'acknowledge' else None
     if not (isinstance(references, list) and references
             and all(isinstance(reference, str) and reference for reference in references)):
-        return InvalidField('references', "references must list flagged code references as health or inspect shows them.")
+        return InvalidField('references', "references must list flagged code references as inspect shows them.")
     return InvalidField('references', "references applies only to acknowledge and withdraw.") \
         if operation in {'add', 'edit'} else None
 
@@ -172,7 +172,7 @@ def annotate_memory(
     ))] = None,
     references: Annotated[list[str] | None, Field(description=(
         'For acknowledge, and for withdraw of an acknowledgment instead of a note: the missing code '
-        'references exactly as health or inspect shows them.'
+        'references exactly as inspect shows them.'
     ))] = None,
     ctx: Context | None = None,
 ) -> AnnotationPacket:

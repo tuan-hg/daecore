@@ -525,7 +525,7 @@ def test_every_view_states_a_citation_and_its_repair_the_same_way(served):
     (entry,) = view['citations']
     assert facts.items() <= entry.items()
     (row,) = [row for row in inspect(links=True, workspaces='all')['items'] if row['kind'] == 'cites']
-    (flagged,) = rendered(tools['health']())['citations']['recheck']
+    (flagged,) = rendered(tools['health'](include=['citations']))['citations']['recheck']
     repairs = {'recall': _recall(tools['recall'])['items'][0]['support'], 'inspect': view['support'],
                'link row': row['repair'], 'health': flagged}
     for place, repair in repairs.items():

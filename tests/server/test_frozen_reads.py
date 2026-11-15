@@ -597,27 +597,29 @@ def test_health_upkeep_is_read_once_when_the_window_is_first_asked(frozen_world)
     world = frozen_world
     # Opening the window builds no report: an update would wait for one nobody may read.
     assert world.health_reads == []
-    # The first request reads citations through the shared reader, its erasure check included.
-    assert 'citations' in internal_packet(world.view.call('health'))
+    # The first request for the citation queue reads it through the shared reader, its erasure check included.
+    assert 'citations' in internal_packet(world.view.call('health', include=['citations']))
     assert world.health_reads == [1]
-    assert 'citations' in internal_packet(world.view.call('health'))
+    assert 'citations' in internal_packet(world.view.call('health', include=['citations']))
     assert world.health_reads == [1], 'health reopened live evidence instead of using the window report'
+    # The service diagnosis alone reads no queue.
+    assert 'citations' not in internal_packet(world.view.call('health'))
+    assert world.health_reads == [1]
 
 
 def test_a_frozen_health_report_adds_the_operator_figures_only_on_request(frozen_world):
-    from daecore.server.tools.admin import TELEMETRY, TELEMETRY_FIELDS
+    from daecore.server.tools.admin import TELEMETRY
 
     world = frozen_world
     default = internal_packet(world.view.call('health'))
-    full = internal_packet(world.view.call('health', telemetry=True))
+    full = internal_packet(world.view.call('health', include=['telemetry']))
     assert not set(TELEMETRY) & default.keys() and {'performance', 'faults', 'storage'} <= full.keys()
-    for block, field in TELEMETRY_FIELDS:
-        assert field not in default.get(block, {})
-        full.get(block, {}).pop(field, None)
-    # One report, trimmed to each request: only the figures and the timing differ.
+    # The names figures are the operator's too.
+    assert 'code_references' not in default and set(full.pop('code_references')) == {'unchecked', 'not_tracked'}
+    # Only the figures and the timing differ, and neither report reads a review queue.
     assert ({key: value for key, value in full.items() if key not in (*TELEMETRY, 'duration_ms')}
             == {key: value for key, value in default.items() if key != 'duration_ms'})
-    assert len(world.health_reads) == 1, 'health reopened live evidence instead of using the window report'
+    assert world.health_reads == []
 
 
 @pytest.mark.parametrize('tool', ['browse', 'health'])

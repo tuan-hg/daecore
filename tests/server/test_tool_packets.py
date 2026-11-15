@@ -1260,7 +1260,7 @@ def test_health_packets_report_state_without_failing_the_call(index_present, mon
 
     server, toml_path = _health_server(index_present)
     try:
-        result = server_tools_admin.health(telemetry=True)
+        result = server_tools_admin.health(include=['telemetry'])
         packet = _checked(server_tools_admin.health, result, tool='health')
         readiness = parse_health_readiness(result.meta[HEALTH_READINESS_META_KEY])
         assert packet['ok'] is True and result.is_error is False

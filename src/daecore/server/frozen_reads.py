@@ -96,9 +96,9 @@ class FrozenReads:
         self._forget_thread = None
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='daecore-frozen-read')
         self._store = self._searcher = self._model = None
-        # The window's health report, with the operator's figures. The first request
-        # builds it on the snapshot worker; the health tool trims it to each request.
-        self.health_report = None
+        # The window's health reports, one per set of requested blocks, each built by
+        # the first request that asks for it and served for the rest of the window.
+        self.health_reports = {}
 
     @classmethod
     def open(cls, serving, capability, *, owner_check=None):

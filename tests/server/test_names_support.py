@@ -89,14 +89,15 @@ def test_every_listing_counts_the_missing_names_and_inspect_lists_them(served, m
     assert inspected['code_references']['total'] == 2
     assert inspected['code_references']['items'][0]['workspaces'][0]['first_seen_basis'] == 'scan'
     assert inspected['code_references']['items'][0]['workspaces'][0]['checked_at'].endswith('-05:00')
-    health = rendered(tools['health']())
-    assert health['code_references'] == {'flagged_memories': 1, 'recently_missing': 0, 'unchecked': 0, 'review': [{
-        'id': shown(record.id), 'references': ['OldInstaller', 'old.py'], 'total': 2}]}
-    # One call, given a reviewed memory's id, shows each reference's history.
-    assert [(call['tool'], call['arguments']) for call in health['next']] == [('inspect', {'include': ['code_references']})]
+    health = rendered(tools['health'](include=['code_references']))
+    assert health['code_references'] == {'flagged_memories': 1, 'recently_missing': 0, 'complete': True,
+                                         'review': [{'id': shown(record.id), 'missing': 2}]}
+    # One call lists every flagged memory.
+    assert [(call['tool'], call['arguments']) for call in health['next']] == [
+        ('browse', {'query': {'where': {'code_references': 'flagged'}}})]
 
 
-def test_health_names_the_first_flagged_memories_and_counts_the_rest(served):
+def test_health_shows_the_first_flagged_memories_and_browse_lists_them_all(served):
     from daecore.memory.annotation_writes import annotate_record
     from daecore.memory.records.annotations import MORE_NOTES_HINT
     from tests._helpers.memory_revisions import reviewed_revisions
@@ -108,10 +109,11 @@ def test_health_names_the_first_flagged_memories_and_counts_the_rest(served):
     for record in records[::2]:
         annotate_record(store, record.id, content='Checked against the release notes.',
                         expected_revisions=reviewed_revisions(store, record.id))
-    names = rendered(tools['health']())['code_references']
-    assert names['flagged_memories'] == 7
-    assert len(names['review']) == 5 and names['review_more'] == 2
-    assert all(item['total'] == 1 and item['references'][0].startswith('OldInstaller') for item in names['review'])
+    names = rendered(tools['health'](include=['code_references']))['code_references']
+    assert names['flagged_memories'] == 7 and len(names['review']) == 5
+    assert all(item['missing'] == 1 for item in names['review'])
+    listed = rendered(tools['browse'](query={'where': {'code_references': 'flagged'}}))
+    assert {item['id'] for item in listed['items']} == {shown(record.id) for record in records}
     # Each review item counts its memory's notes, which inspect shows; no count means none.
     for item in names['review']:
         expected = {'total': 1, 'items': [], 'hint': MORE_NOTES_HINT} if item['id'] in noted else None
@@ -137,7 +139,7 @@ def test_presence_clears_every_view_without_changing_revisions_or_recall_order(s
     assert revisions == (store.database.query_revision(), store.observe(first.id).memory_revision)
     for name, item in _views(tools, first.id):
         assert 'code_references' not in item.get('support', {}), name
-    assert rendered(tools['health']())['code_references'] == {'flagged_memories': 0, 'recently_missing': 0, 'unchecked': 0}
+    assert rendered(tools['health'](include=['code_references']))['code_references'] == {'flagged_memories': 0, 'recently_missing': 0, 'complete': True}
 
 
 def test_a_round_cut_short_flags_no_stale_name_and_the_next_round_finishes_it(served, monkeypatch):
@@ -146,7 +148,7 @@ def test_a_round_cut_short_flags_no_stale_name_and_the_next_round_finishes_it(se
     tools, _, _ = served
     records = [remember(served, f'The installer uses `OldInstaller{number}`.') for number in range(2)]
     flag(served)
-    assert rendered(tools['health']())['code_references']['flagged_memories'] == 2
+    assert rendered(tools['health'](include=['code_references']))['code_references']['flagged_memories'] == 2
 
     # The names came back, but the job dies after one batch, so no cleanup runs.
     checks = iter([False, True])
@@ -158,7 +160,7 @@ def test_a_round_cut_short_flags_no_stale_name_and_the_next_round_finishes_it(se
         for name, item in _views(tools, record.id):
             assert 'code_references' not in item.get('support', {}), name
     observe(served, present=True)
-    assert rendered(tools['health']())['code_references'] == {'flagged_memories': 0, 'recently_missing': 0, 'unchecked': 0}
+    assert rendered(tools['health'](include=['code_references']))['code_references'] == {'flagged_memories': 0, 'recently_missing': 0, 'complete': True}
 
 
 @pytest.mark.parametrize('lost', ['boot', 'partial'])
@@ -169,7 +171,10 @@ def test_lost_coverage_suppresses_the_warning_and_counts_the_name_unchecked(serv
     observe(served, boot='previous-process' if lost == 'boot' else None, complete=lost != 'partial')
     for name, item in _views(tools, record.id):
         assert 'code_references' not in item.get('support', {}), name
-    assert rendered(tools['health']())['code_references'] == {'flagged_memories': 0, 'recently_missing': 0, 'unchecked': 1}
+    # Nothing can be flagged until every workspace has a current full scan; the operator's figures count the name.
+    assert rendered(tools['health'](include=['code_references']))['code_references'] == {
+        'flagged_memories': 0, 'recently_missing': 0, 'complete': False}
+    assert rendered(tools['health'](include=['telemetry']))['code_references'] == {'unchecked': 1, 'not_tracked': 0}
 
 
 def test_exact_names_continue_without_duplicates_and_reject_changed_evidence(served):
@@ -242,7 +247,7 @@ def test_operator_count_requires_the_published_live_daemon_and_matches_mcp(serve
     publish()
     assert build_memory_health(store=store)['code_references'] == {'state': 'available', 'flagged_memories': 1, 'recently_missing': 0,
                                                        'unchecked': 0, 'not_tracked': 0, 'recently_missing_references': []}
-    assert rendered(tools['health']())['code_references']['flagged_memories'] == 1
+    assert rendered(tools['health'](include=['code_references']))['code_references']['flagged_memories'] == 1
 
 
 def test_import_consent_and_due_erasure_bound_the_health_count(served, tmp_path):
@@ -276,15 +281,20 @@ def test_import_consent_and_due_erasure_bound_the_health_count(served, tmp_path)
     flag(served)
     publish()
     assert rendered(tools['inspect'](id=imported.id))['support']['code_references'] == {'missing': 1}
-    assert rendered(tools['health']())['code_references']['flagged_memories'] == 2
+    names = rendered(tools['health'](include=['code_references']))['code_references']
+    # Owned memory leads the review, ahead of an import flagged at the same moment.
+    assert names['flagged_memories'] == 2
+    assert [item['id'] for item in names['review']] == [shown(owned.id), shown(imported.id)]
     apply_disconnect(plan_disconnect(consent_state()['imported:codex']['source_ref']))
-    assert rendered(tools['health']())['code_references']['flagged_memories'] == 1
+    assert rendered(tools['health'](include=['code_references']))['code_references']['flagged_memories'] == 1
     config = get_context().config()
     asked = utc_now() - FORGET_DELAY - timedelta(minutes=1)
     with operation_scope('daecore.cli.forget.schedule', initiator=Initiator.CLI):
         schedule_forget(config, plan_forget(config, reference=owned.id, now=asked), now=asked)
     assert build_memory_health(store=store)['code_references']['state'] == 'unavailable'
-    assert 'code_references' not in rendered(tools['health']())
+    refused = rendered(tools['health'](include=['code_references']))
+    assert 'code_references' not in refused
+    assert 'code_reference_queue_unavailable' in {notice['code'] for notice in refused['notices']}
 
 
 def test_one_name_can_page_its_complete_workspace_group(served, tmp_path):
@@ -355,7 +365,9 @@ def test_unreadable_names_inventory_keeps_all_memory_views_readable(served, monk
     for tool, item in _views(tools, record.id):
         assert item['content'] == record.content, tool
         assert 'code_references' not in item.get('support', {}), tool
-    assert rendered(tools['health']())['code_references'] == {'flagged_memories': None, 'recently_missing': None, 'unchecked': None}
+    unknown = rendered(tools['health'](include=['code_references']))
+    assert 'code_references' not in unknown
+    assert 'code_reference_queue_unavailable' in {notice['code'] for notice in unknown['notices']}
 
 
 def test_unreadable_canonical_history_is_still_an_inspection_failure(served, monkeypatch):
@@ -402,18 +414,18 @@ def test_acknowledged_names_leave_every_view_until_withdrawn(served):
     reply = _acknowledge(tools, record, store, ['OldInstaller'])
     assert (reply['outcome'], reply['still_flagged']) == ('acknowledged', 1) and 'references' not in reply
     assert reply['memory_revision'] == revision == store.observe(record.id).memory_revision
-    assert rendered(tools['health']())['code_references']['review'][0]['references'] == ['old.py']
+    assert rendered(tools['health'](include=['code_references']))['code_references']['review'][0]['missing'] == 1
     inspected = rendered(tools['inspect'](id=record.id, include=['code_references']))['code_references']
     assert inspected['total'] == 1 and [row['reference'] for row in inspected['items']] == ['old.py']
     [acknowledged] = inspected['acknowledged']
     assert (acknowledged['reference'], acknowledged['reason']) == ('OldInstaller', 'Dated report; the code moved later.')
     assert _acknowledge(tools, record, store, ['old.py'])['still_flagged'] == 0
-    assert rendered(tools['health']())['code_references'] == {'flagged_memories': 0, 'recently_missing': 0, 'unchecked': 0}
+    assert rendered(tools['health'](include=['code_references']))['code_references'] == {'flagged_memories': 0, 'recently_missing': 0, 'complete': True}
     for name, item in _views(tools, record.id):
         assert 'code_references' not in item.get('support', {}), name
     reply = _acknowledge(tools, record, store, ['old.py'], operation='withdraw')
     assert (reply['outcome'], reply['still_flagged']) == ('withdrawn', 1)
-    assert rendered(tools['health']())['code_references']['review'][0]['references'] == ['old.py']
+    assert rendered(tools['health'](include=['code_references']))['code_references']['review'][0]['missing'] == 1
 
 
 def test_an_acknowledgment_covers_only_names_flagged_now_and_only_their_sighting(served):
@@ -436,7 +448,7 @@ def test_an_acknowledgment_covers_only_names_flagged_now_and_only_their_sighting
         record.id, memory_revision=store.observe(record.id).memory_revision,
         assertion_id=assertion_basis(store.get(record.id), events).identity,
         entries={target.key: NameReview(1.0, 'An older disappearance.', 2.0, None, None)})
-    assert rendered(tools['health']())['code_references']['flagged_memories'] == 1
+    assert rendered(tools['health'](include=['code_references']))['code_references']['flagged_memories'] == 1
     # A memory that is no longer current flags nothing, so it has nothing to acknowledge.
     retired = rendered(tools['correct_memory'](
         operation='retire', correction_reason='The installer was replaced.', model=None,
@@ -469,7 +481,7 @@ def test_a_withdrawn_acknowledgment_counts_its_name_only_if_flagged_again(served
     reply = _acknowledge(tools, record, store, ['OldInstaller'], operation='withdraw')
 
     assert (reply['outcome'], reply['still_flagged']) == ('withdrawn', 0), reply
-    assert rendered(tools['health']())['code_references']['flagged_memories'] == 0
+    assert rendered(tools['health'](include=['code_references']))['code_references']['flagged_memories'] == 0
 
 
 def test_acknowledgment_changes_always_run_so_a_repeat_follows_the_latest_change(served):
@@ -485,7 +497,7 @@ def test_acknowledgment_changes_always_run_so_a_repeat_follows_the_latest_change
         return reply['outcome'], reply['still_flagged']
 
     def flagged():
-        return rendered(tools['health']())['code_references']['flagged_memories']
+        return rendered(tools['health'](include=['code_references']))['code_references']['flagged_memories']
 
     assert change('acknowledge') == ('acknowledged', 0)
     assert change('withdraw') == ('withdrawn', 1)
@@ -563,7 +575,7 @@ def test_the_flagged_condition_lists_and_counts_exactly_the_memories_health_flag
 
     assert {item['id'] for item in page['items']} == {shown(first.id), shown(second.id)}
     assert page['totals'] == counted['totals'] and 'notices' not in page
-    assert rendered(tools['health']())['code_references']['flagged_memories'] == 2
+    assert rendered(tools['health'](include=['code_references']))['code_references']['flagged_memories'] == 2
 
 
 def test_the_flagged_condition_says_flags_are_unknown_while_a_workspace_lacks_a_full_scan(served):

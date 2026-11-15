@@ -81,10 +81,4 @@ def item_next(item: dict, *, shown: frozenset[str] | set[str] = frozenset()) -> 
     return calls[:NEXT_LIMIT]
 
 
-def review_next() -> NextCall:
-    """The fuller read for a memory health lists for review."""
-    return _inspect(('code_references',),
-                    'For a memory listed under review, add its id: each missing code reference and where it went.')
-
-
-__all__ = ['NEXT_LIMIT', 'NextCall', 'item_next', 'items_next', 'review_next']
+__all__ = ['NEXT_LIMIT', 'NextCall', 'item_next', 'items_next']

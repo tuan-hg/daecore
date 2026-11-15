@@ -22,9 +22,13 @@ from tests._helpers.serving_index import create_index
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 
+def _served(result):
+    return json.loads('\n'.join(item.text for item in result.content if getattr(item, 'text', None)))
+
+
 def surfaces(**arguments):
     result = health(**arguments)
-    return json.loads('\n'.join(item.text for item in result.content if getattr(item, 'text', None))), result.meta[HEALTH_READINESS_META_KEY]
+    return _served(result), result.meta[HEALTH_READINESS_META_KEY]
 
 
 @pytest.fixture
@@ -60,7 +64,7 @@ def test_health_shows_its_index_and_fault_times_in_the_request_calendar(indexed,
         conn.commit()
     monkeypatch.setattr(rolling.time, 'time', lambda: 1700000600.5)
     rolling.FAULTS.record('provider_fault')
-    packet, _readiness = surfaces(telemetry=True)
+    packet, _readiness = surfaces(include=['telemetry'])
     # Stored as epoch seconds; shown to the second with the offset then in force.
     assert packet['index']['indexed_at'] == '2023-11-14T17:13:20-05:00'
     assert packet['faults']['last_at'] == '2023-11-14T17:23:20-05:00'
@@ -97,17 +101,17 @@ def test_reranker_distinguishes_live_faults_recent_failures_and_disabled(indexed
 
 def test_the_operator_figures_appear_only_on_request_while_their_notices_always_do(indexed, monkeypatch):
     from daecore.observability.rolling import health_windows
-    from daecore.server.tools.admin import TELEMETRY, TELEMETRY_FIELDS
+    from daecore.server.tools.admin import TELEMETRY
 
     windows = health_windows()
     windows['rerank_attempts']['objective']['breached'] = True
     monkeypatch.setattr('daecore.observability.rolling.health_windows', lambda: windows)
     default, _ = surfaces()
-    full, _ = surfaces(telemetry=True)
+    full, _ = surfaces(include=['telemetry'])
     assert not set(TELEMETRY) & default.keys() and set(TELEMETRY) <= full.keys()
-    for block, field in TELEMETRY_FIELDS:
-        assert field not in default[block] and field in full[block]
-        full[block].pop(field)
+    # The names figures come from a pass over every memory, so only a request for them reads it.
+    assert 'code_references' not in default
+    assert full.pop('code_references') == {'unchecked': 0, 'not_tracked': 0}
     assert {key: value for key, value in full.items() if key not in (*TELEMETRY, 'duration_ms')} == {
         key: value for key, value in default.items() if key != 'duration_ms'}
     # A problem the figures reveal is still named without them.
@@ -128,12 +132,32 @@ def test_health_names_a_breach_that_is_refusing_reads(indexed):
     assert 'breach_active' in {notice['code'] for notice in refused['notices']}
 
 
+def test_during_a_breach_health_reads_nothing_and_names_each_queue_it_could_not_read(indexed, monkeypatch):
+    from daecore.assurance.integrity.breach import BreachWatcher
+    from daecore.paths import home
+
+    BreachWatcher(home()).record_page_integrity_failure('storage_breach_detected')
+
+    def refused(*_args, **_kwargs):
+        raise AssertionError('health read memory or documents during a breach')
+
+    monkeypatch.setattr(profiles, 'read_index_profile', refused)
+    monkeypatch.setattr(get_context(), 'inspection_store', refused)
+    packet, readiness = surfaces(include=['citations', 'code_references', 'telemetry'])
+
+    codes = [notice['code'] for notice in packet['notices']]
+    assert packet['outcome'] == 'unavailable' and codes[0] == 'breach_active'
+    assert sorted(codes[1:]) == ['citation_queue_unavailable', 'code_reference_queue_unavailable']
+    assert 'citations' not in packet and 'code_references' not in packet and 'next' not in packet
+    assert (readiness['memory'], readiness['index']) == ('unavailable', 'unavailable')
+
+
 def test_health_measures_the_resolved_index_volume(indexed, tmp_path, monkeypatch):
     current = replace(profiles.read_index_profile(indexed.index_path), resolved_index_path=tmp_path / 'mounted-volume' / 'generation.enc')
     monkeypatch.setattr(profiles, 'read_index_profile', lambda _path: current)
     probes = []
     monkeypatch.setattr('shutil.disk_usage', lambda path: (probes.append(path) or SimpleNamespace(free=12, total=34)))
-    packet, _ = surfaces(telemetry=True)
+    packet, _ = surfaces(include=['telemetry'])
     assert probes == [current.resolved_index_path.parent.resolve()]
     assert packet['storage'] == {'free_bytes': 12, 'total_bytes': 34}
 
@@ -147,7 +171,7 @@ def test_health_keeps_old_schema_diagnostics_but_refuses_install_readiness(index
         chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1.] + [0.] * (EMBED_DIM - 1), now_epoch=1)
         metadata.set_meta(conn, 'schema_version', '1')
         conn.commit()
-    packet, readiness = surfaces(telemetry=True)
+    packet, readiness = surfaces(include=['telemetry'])
     assert packet['index']['schema_version'] == 1
     assert readiness['index'] == 'unavailable' and readiness['chunk_count'] == 0
     # An index recall cannot read gives no count of what recall can return.
@@ -255,7 +279,7 @@ def test_health_reports_last_index_duration(indexed):
     with closing(connections.open_db(indexed.index_path)) as conn:
         metadata.set_meta(conn, LAST_INDEX_DURATION_MS_META, '1234.500')
         conn.commit()
-    packet, _ = surfaces(telemetry=True)
+    packet, _ = surfaces(include=['telemetry'])
     assert packet['index']['last_index_duration_ms'] == 1234.5
 
 
@@ -271,7 +295,7 @@ def test_health_and_index_resource_pin_the_resolved_generation(configured, monke
         conn.commit()
     commit_generation(configured.index_path, generation)
     monkeypatch.setattr(capacity, 'VERIFIED_MAX_CHUNKS', None)
-    packet, _ = surfaces(telemetry=True)
+    packet, _ = surfaces(include=['telemetry'])
     resource = json.loads(application.resource_index_stats())
     assert str(generation) not in json.dumps(packet)
     assert packet['index']['generation'] == 1
@@ -304,7 +328,7 @@ _REPAIR_KEYS = {'status', 'memory_id', 'memory_revision', 'edge_id', 'target_id'
 
 def _citations(packet=None):
     """Health's citation block, each recheck entry reduced to whom and how bad once it proves complete."""
-    shown = (packet or surfaces()[0])['citations']
+    shown = (packet or surfaces(include=['citations'])[0])['citations']
     if 'recheck' not in shown:
         return shown
     for entry in shown['recheck']:
@@ -322,7 +346,9 @@ def test_health_reports_immediate_upkeep_under_its_visibility(indexed, monkeypat
         repair = {'status': status, 'memory_id': memory_id, 'memory_revision': ABSENT_REVISION,
                   'edge_id': 'edge_' + f'{number:02x}' * 8, 'target_id': 'corp_' + '1' * 32,
                   'tool': 'update_citations'}
-        memories.append({'id': memory_id, 'status': status, 'content': 'A cited claim.', 'repair': repair})
+        # Every third memory is imported; a higher number was saved later.
+        memories.append({'id': memory_id, 'status': status, 'content': 'A cited claim.', 'repair': repair,
+                         'owned': number % 3 != 0, 'saved_at': float(number)})
 
     def count(store_conn, index_conn, *, scopes, roots, consent, flagged=None, observe=None):
         assert roots['ws-test'] == (indexed.repo_root / 'workspace').as_posix()
@@ -332,15 +358,22 @@ def test_health_reports_immediate_upkeep_under_its_visibility(indexed, monkeypat
         return _backlog(gone=4, changed=4, moved=4, pending=3, current=3)
 
     monkeypatch.setattr('daecore.memory.citation_upkeep.citation_backlog', count)
-    packet, _ = surfaces()
-    # The first five to recheck, worst first, each with its repair.
-    worst = sorted(memories, key=lambda item: (('gone', 'changed', 'moved').index(item['status']), item['id']))
+    packet, _ = surfaces(include=['citations'])
+    # The first five to recheck: owned before imported, worst first, then the newest, each with its repair.
+    first = sorted(memories, key=lambda item: (not item['owned'], ('gone', 'changed', 'moved').index(item['status']),
+                                                -item['saved_at']))
     assert _citations(packet) == {
         **_backlog(gone=4, changed=4, moved=4, pending=3, current=3),
-        'recheck': [{'memory_id': item['id'][:20], 'status': item['status']} for item in worst[:5]],
+        'recheck': [{'memory_id': item['id'][:20], 'status': item['status']} for item in first[:5]],
         'recheck_more': 7,
     }
     assert len(observed) == 1
+    # The reply names the call that lists every memory to recheck.
+    (listing,) = packet['next']
+    assert listing['tool'] == 'browse' and listing['arguments']['query']['where']['links'] == [
+        {'kind': 'cites', 'direction': 'out', 'status': ['gone', 'changed', 'unresolved', 'moved']}]
+    # Without the request, nothing reads the citations.
+    assert 'citations' not in surfaces()[0] and len(observed) == 1
 
 
 def test_an_unreadable_citation_count_leaves_the_rest_of_health(indexed, monkeypatch):
@@ -348,8 +381,12 @@ def test_an_unreadable_citation_count_leaves_the_rest_of_health(indexed, monkeyp
         raise RuntimeError('no status cache')
 
     monkeypatch.setattr('daecore.memory.citation_upkeep.citation_backlog', unreadable)
-    packet, _ = surfaces()
+    packet, _ = surfaces(include=['citations'])
     assert 'citations' not in packet and packet['readiness']['index'] == 'ready'
+    # The queue is named, and the service it describes stays as healthy as it is.
+    assert [(notice['code'], notice['reason']) for notice in packet['notices']] == [
+        ('citation_queue_unavailable', 'no status cache')]
+    assert packet['outcome'] == surfaces()[0]['outcome']
 
 
 def test_a_recheck_entry_is_enough_to_repair_its_citation(indexed):
@@ -392,8 +429,21 @@ def test_a_recheck_entry_is_enough_to_repair_its_citation(indexed):
             index_projection.project_record(conn, record, [0.25] * EMBED_DIM)
             delete_document(conn, 'ws-test', 'guide.md')
             conn.commit()
-    (entry,) = surfaces()[0]['citations']['recheck']
+    packet, _ = surfaces(include=['citations'])
+    (entry,) = packet['citations']['recheck']
     assert (entry['status'], entry['tool']) == ('gone', 'update_citations')
+    # The reply's next call lists the whole queue, and fetch_stats counts the same citations.
+    from daecore.server.tools.browse import browse, fetch_stats
+
+    (listing,) = packet['next']
+    listed = _served(browse(**listing['arguments']))
+    assert [item['id'] for item in listed['items']] == [entry['memory_id']]
+    counted = _served(fetch_stats(query={'where': {'id_prefix': ['mem_', 'imp_']}, 'reports': ['links']},
+                                  workspaces='all'))['links']['citations']
+    assert {status: counted.get(status, 0) for status in ('current', 'gone', 'changed', 'moved', 'unresolved',
+                                                           'pending')} == {
+        status: packet['citations'][status] for status in ('current', 'gone', 'changed', 'moved', 'unresolved',
+                                                            'pending')}
     # The memory's note count travels with its repair; inspect shows the note.
     assert entry['annotations'] == {'total': 1, 'items': [], 'hint': MORE_NOTES_HINT}
     result = update_citations(id=entry['memory_id'], memory_revision=entry['memory_revision'],
@@ -601,6 +651,7 @@ def test_a_passive_citation_count_does_not_recreate_a_missing_index(indexed, mon
         return profile
 
     monkeypatch.setattr(profiles, 'read_index_profile', disappears)
-    packet, _ = surfaces()
+    packet, _ = surfaces(include=['citations'])
     assert 'citations' not in packet
+    assert 'citation_queue_unavailable' in {notice['code'] for notice in packet['notices']}
     assert not indexed.index_path.exists()

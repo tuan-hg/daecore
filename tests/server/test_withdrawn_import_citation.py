@@ -94,7 +94,7 @@ def test_the_citation_stays_and_every_count_reads_it_as_unresolved(cited, surfac
         assert not result.is_error, counted
         assert counted['links']['citations']['unresolved'] == 1, counted['links']['citations']
     elif surface == 'health':
-        result = tools['health']()
+        result = tools['health'](include=['citations'])
         health = rendered(result)
         assert not result.is_error, health
         assert health['citations']['unresolved'] == 1, health['citations']

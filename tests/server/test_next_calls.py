@@ -1,7 +1,7 @@
 """A reply's suggested calls: each one valid as written, at most three, in a fixed order."""
 from __future__ import annotations
 
-from daecore.server.next_calls import NEXT_LIMIT, item_next, items_next, review_next
+from daecore.server.next_calls import NEXT_LIMIT, item_next, items_next
 from tests._helpers.evidence_ids import mem_ref
 
 # One item carrying each mark that a fuller read answers.
@@ -29,7 +29,6 @@ def test_every_suggested_call_is_valid_as_written_once_given_the_id_it_leaves_ou
     calls = [
         recall_next('Why does MemoryStore retry BM25 writes?', workspaces=['alpha-docs'], id_prefix=('mem_',),
                     recorded_from='2026-09-01', recorded_to='2026-09-30'),
-        review_next(),
     ]
     for mark in _MARKED.values():
         calls += items_next([{'id': memory, **mark}])

@@ -40,6 +40,10 @@ _MESSAGES = {
     'reports_omitted': 'Optional reports were omitted to fit the reply. Request those reports separately.',
     'reports_empty': ('Reports with no records of the kinds they measure were left out; their absence is not a '
                       'count of zero.'),
+    'citation_queue_unavailable': 'Citations to recheck could not be read; that queue is unknown here, not empty.',
+    'code_reference_queue_unavailable': (
+        'Memories whose code references went missing could not be read; that queue is unknown here, not empty.'
+    ),
     'code_references_incomplete': (
         'Some workspace has no current full scan, so no code name can be judged missing yet; memories '
         'flagged for missing code names are unknown here, not absent.'

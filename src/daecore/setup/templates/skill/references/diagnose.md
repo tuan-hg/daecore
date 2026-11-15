@@ -12,8 +12,9 @@ Establish which boundary failed before changing anything:
   that configuration. A configured file does not prove a live connection.
 - **Daecore is reachable:** read MCP `health` and `daecore status` for the
   current service and readiness state. Health's default report includes readiness,
-  backlog, model routes and notices; request `telemetry: true` when operator
-  figures such as latency, faults or capacity matter. Unknown counts are null.
+  content counts, pending search updates, model routes and notices; add
+  `include: ["telemetry"]` when operator figures such as latency, faults or
+  capacity matter. Unknown counts are null.
   A CPU
   profile's recall `relevance` of `unconfirmed_no_reranker` is its normal posture.
   If an operation is still progressing,

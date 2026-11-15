@@ -12,7 +12,7 @@ from daecore.link_contract import (
 )
 from daecore.memory.citation_upkeep import CitationBacklog, CitationFacts, CitationRepair
 from daecore.memory.name_state import FileNameMatch
-from daecore.memory.name_support import NamesDetails, NamesHealth
+from daecore.memory.name_support import NamesDetails
 from daecore.memory.read_facts import MemoryReadFacts
 from daecore.memory.records.annotations import NoteDisclosure, NotePreview
 from daecore.retrieval.presentation import (
@@ -487,19 +487,24 @@ class HealthCitations(CitationBacklog):
 
 
 class NamesReview(TypedDict):
-    # A flagged memory to review: its id, the first of its disappeared code
-    # references and how many there are; the reply's `next` shows each one's history.
+    # A flagged memory to review: its id and how many of its code references are missing.
     id: str
-    references: list[str]
-    total: int
+    missing: int
     annotations: NotRequired[NoteDisclosure]
 
 
-class HealthNames(NamesHealth):
-    # The first flagged memories to review, in store order.
-    review: NotRequired[list[NamesReview]]
-    # How many more flagged memories than `review` names.
-    review_more: NotRequired[int]
+class HealthNames(TypedDict, total=False):
+    # The review queue, when asked for: memories a code reference gone from every workspace for
+    # 24 hours flags, references gone for less, and whether every workspace has a current full scan.
+    flagged_memories: int
+    recently_missing: int
+    complete: bool
+    # The first flagged memories, owned first and most recently missing first.
+    review: list[NamesReview]
+    # The operator's figures, with telemetry: references some workspace has not checked since the
+    # memory was saved, and references no workspace ever held.
+    unchecked: int | None
+    not_tracked: int | None
 
 
 class HealthPacket(ToolPacket):

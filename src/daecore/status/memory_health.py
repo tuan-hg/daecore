@@ -86,17 +86,17 @@ class _NotApplicable(Exception):
 def _citations(store, config) -> dict:
     """Every visible citation needing rechecking, and each memory holding one."""
     from daecore.documents.excerpts import bounded_prefix
-    from daecore.memory.citation_upkeep import read_citation_upkeep
+    from daecore.memory.citation_upkeep import empty_backlog, read_citation_upkeep
     from daecore.storage.index import profiles
 
     if store is None:
-        return {'counts': _empty_backlog(), 'memories': []}
+        return {'counts': empty_backlog(), 'memories': []}
     # The same index MCP health reads its support judgments from.
     profile = profiles.read_index_profile(config.index_path)
     if not profile.exists:
         # Support judgments live in the index; memory alone has none to read.
         raise _NotApplicable('no search index has been built yet')
-    flagged = []  # worst first, as MCP health lists them
+    flagged = []  # owned first, worst first, then newest, as MCP health lists them
     counts = read_citation_upkeep(store, profile.resolved_index_path, config=config, flagged=flagged)
     memories = []
     for item in flagged:
@@ -105,10 +105,6 @@ def _citations(store, config) -> dict:
         memories.append({'id': item['id'], 'status': item['status'],
                          'opening': opening if opening == text else opening.rstrip() + '…'})
     return {'counts': dict(counts), 'memories': memories}
-
-
-def _empty_backlog() -> dict:
-    return dict.fromkeys(('needs_rechecking', 'gone', 'changed', 'unresolved', 'moved', 'pending', 'current', 'checked'), 0)
 
 
 def _names(store, config) -> dict:

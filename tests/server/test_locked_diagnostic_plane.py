@@ -71,3 +71,21 @@ def test_locked_health_snapshot_does_not_try_to_open_index(monkeypatch, tmp_path
 
     assert server_health.build_health_snapshot()['last_index_duration_ms'] is None
     assert calls == []
+
+
+def test_locked_health_reads_no_review_queue_and_says_why(monkeypatch):
+    import json
+
+    from daecore.server.tools.admin import health
+    from tests._server_test_helpers import text_of
+
+    monkeypatch.setattr(serving_context(), 'inspection_store',
+                        lambda: pytest.fail('locked health must not open the memory store'))
+    lock_state.set_locked('test key unavailable')
+
+    packet = json.loads(text_of(health(include=['citations', 'code_references'])))
+
+    assert packet['readiness']['memory'] == 'locked'
+    reasons = {notice['code']: notice.get('reason') for notice in packet['notices']}
+    assert reasons['citation_queue_unavailable'] == 'the memory store is locked'
+    assert reasons['code_reference_queue_unavailable'] == 'the memory store is locked'
