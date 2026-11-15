@@ -166,10 +166,12 @@ def _resolve_entries(
             )
             entry = build(target=target, source_quote=item.source_quote, target_quote=item.target_quote)
         except CitationError as exc:
-            # A citation's own argument, such as its target_quote, is named where the request wrote it.
-            if exc.field is not None and item.entry is not None:
-                exc.field = f'{item.entry}.{exc.field}'
-            raise
+            if item.entry is None:
+                raise
+            # A refusal names the citation where the request wrote it; a malformed argument, such as its
+            # target_quote, is named as the field at fault.
+            raise CitationError(exc.code, f'{item.entry}: {exc}', retryable=exc.retryable, memory_id=exc.memory_id,
+                                field=f'{item.entry}.{exc.field}' if exc.field is not None else None) from exc
         if entry['edge_id'] in seen:
             continue
         seen.add(entry['edge_id'])

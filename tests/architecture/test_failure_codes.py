@@ -139,7 +139,10 @@ def test_a_handler_that_passes_on_a_failure_code_passes_on_its_field():
         if not caught & carriers:
             continue
         inner = [sub for statement in node.body for sub in ast.walk(statement)]
-        read = {sub.attr for sub in inner if isinstance(sub, ast.Attribute) and _name(sub.value) == node.name}
+        # A code read only to decide, as in a comparison, passes nothing on: such a handler re-raises its own error.
+        compared = {id(part) for sub in inner if isinstance(sub, ast.Compare) for part in ast.walk(sub)}
+        read = {sub.attr for sub in inner if isinstance(sub, ast.Attribute) and _name(sub.value) == node.name
+                and id(sub) not in compared}
         # A handler for several kinds may look the field up, since not every kind it catches carries one.
         read |= {'field' for sub in inner if isinstance(sub, ast.Call) and _name(sub.func) == 'getattr'
                  and len(sub.args) > 1 and _name(sub.args[0]) == node.name

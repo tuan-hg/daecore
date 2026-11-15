@@ -194,9 +194,11 @@ def _resolve_corpus_targets(references: tuple[str, ...]) -> dict[str, dict | Cit
                             ),
                         })
                     except AmbiguousEvidenceReference as exc:
-                        raise CitationError(
+                        # Refused when its own citation is checked, so the refusal names that citation.
+                        refused[ref] = CitationError(
                             exc.code, f'{ref} names several sources ({", ".join(exc.matches)}); cite one exact id',
-                        ) from exc
+                        )
+                        continue
                     except EvidenceIdentityError as exc:
                         refused[ref] = CitationError(exc.code, str(exc))
                         continue

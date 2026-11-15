@@ -2268,8 +2268,9 @@ Description:
 
 ```text
 Add, edit, remove or renew citations on one current owned memory
-without changing its text: attach newly found evidence, repoint one whose
-source changed or moved, or drop one that should no longer count.
+without changing its text: attach newly found evidence, renew one whose
+source changed but still supports the claim, repoint one whose source
+moved, or drop one that should no longer count.
 
 Use when a memory's claim still holds but the evidence behind it changed,
 including after a `support` flag from recall, browse, inspect or health.
@@ -2280,21 +2281,27 @@ body, creator, lifecycle and notes stay as they were.
 Effective use: read the memory's claim, unless already reviewed, and the
 cited source first; indexed targets are snapshots, not a live check. If
 the claim no longer holds, correct it with `correct_memory` instead. To
-repair a flagged citation, edit it: its `edge_` id with the target and
-quotes it should have now. An unchanged edit, or re-adding a citation,
-renews its recorded support, which still cannot prove the source's
-claims. All changes in one call apply or none do. Citations you do not
-mention stay; removing one retracts only the link.
+repair a flagged citation: `changed`, renew it once the source still
+supports the claim; moved, edit it to the target and quotes it should
+have now; `gone`, remove it, which is the repair when the source no
+longer exists. Renewing records support again; it cannot prove the
+source's claims. All changes in one call apply or none do, and each
+citation is named once. Citations you do not mention stay; removing one
+retracts only the link.
 
 Reading the reply: `outcome` is `updated`, with the new full
-`memory_revision`, the `edge_` ids `added`, `removed` and `reasserted`,
-and `edited`, which pairs each edited citation's old id (`from`) with its
-id now (`to`, the same when renewed). An identical retry within an hour
-replays the committed result (`retry.replayed`).
+`memory_revision`, the `edge_` ids `added`, `removed` and `reasserted`
+(renewed in place), `edited`, which pairs each citation's old id
+(`from`) with its id now (`to`) when an edit, or a renewal of respaced
+quoted words, changed it, and `active_citations`, the memory's citations
+now, at most 32. An identical retry within an hour replays the committed
+result (`retry.replayed`).
 
-Refusals: no `add`, `remove` or `edit` (`empty_request`): name a change.
-An `edge_id` that is not one of this memory's citations
-(`citation_edge_unknown`): copy it from inspect. A changed memory
+Refusals name the citation where the call wrote it, such as `renew[0]`.
+No `add`, `remove`, `edit` or `renew` (`empty_request`): name a change. An `edge_id` that is not one of this
+memory's citations (`citation_edge_unknown`): copy it from inspect. A
+renewal whose source is gone, or whose quote no longer occurs exactly
+once: remove or edit that citation instead. A changed memory
 (`memory_changed`): read it again before deciding. A retired memory
 (`target_retired`): `retirement` names its replacement; change that one.
 Imported memory (`authority_denied`): its evidence changes at its source.
@@ -2333,7 +2340,7 @@ text or repeated in it: fix the quote.
       "type": "array"
     },
     "edit": {
-      "description": "This memory's citations to change in place, up to 32 objects: `edge_id`, one of its citations as inspect or a `support` block shows it, with its new `target_id` and optional `source_quote` and `target_quote`, read as in `add`. An unchanged citation is renewed; a changed one is replaced under a new edge id.",
+      "description": "This memory's citations to change in place, up to 32 objects: `edge_id`, one of its citations as inspect or a `support` block shows it, with its new `target_id` and optional `source_quote` and `target_quote`, read as in `add`. A changed one is replaced under a new edge id; to bind one again to its source as it reads now, name it in `renew`.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -2379,6 +2386,13 @@ text or repeated in it: fix the quote.
     },
     "remove": {
       "description": "`edge_` ids of this memory's citations to retract, as a `support` block or inspect shows them. Omitted or [] removes nothing.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "renew": {
+      "description": "`edge_` ids of this memory's citations to bind again to their sources as they read now, each keeping its target and quotes, as a `support` block or inspect shows them. Omitted or [] renews nothing.",
       "items": {
         "type": "string"
       },

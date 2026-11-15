@@ -181,9 +181,12 @@ file probably moved) and the memory's `memory_revision` for `update_citations`.
 citation is current, `target_path` and `moved_to`. A repair block cuts a path
 longer than 160 bytes and marks it `target_path_truncated` or
 `moved_to_truncated`; `inspect` shows the path whole.
-Edit a citation in place, by its edge id with the target and quotes it should
-have now; an unchanged edit renews it. A citation can also be removed without a
-replacement. Correct the memory when its claim is wrong.
+A `changed` citation whose source still supports the claim is renewed by its
+edge id (`renew`): it is bound again to the source as it reads now, with its
+target and quotes. A moved one is edited in place, by its edge id with the
+target and quotes it should have now. A `gone` one is removed; that is the
+repair when its source no longer exists. Correct the memory when its claim is
+wrong.
 
 A note carries no citations: it points at a memory, passage or document by
 writing its id, a mention, and evidence for the claim belongs in the memory's

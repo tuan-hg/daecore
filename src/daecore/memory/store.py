@@ -699,12 +699,13 @@ class MemoryStore:
         add: tuple[Any, ...] = (),
         remove: tuple[str, ...] = (),
         edit: tuple[tuple[str, Any], ...] = (),
+        renew: tuple[str, ...] = (),
         corpus_resolver: Any | None = None,
         author: MemoryAuthor = UNATTRIBUTED,
         now=None,
     ) -> dict[str, Any]:
         """Edit one current owned memory's citations; see ``memory/citation_updates.py``."""
         return update_citations(
-            self, record_id, memory_revision=memory_revision, add=add,
-            remove=remove, edit=edit, corpus_resolver=corpus_resolver, author=author, now=now,
+            self, record_id, memory_revision=memory_revision, add=add, remove=remove, edit=edit, renew=renew,
+            corpus_resolver=corpus_resolver, author=author, now=now,
         )

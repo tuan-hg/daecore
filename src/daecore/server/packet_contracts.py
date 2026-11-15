@@ -611,6 +611,8 @@ class CitationsPacket(MutationPacket):
     removed: NotRequired[list[str]]
     reasserted: NotRequired[list[str]]
     edited: NotRequired[list[CitationChange]]
+    # The memory's citations after the change; it holds at most 32.
+    active_citations: NotRequired[int]
 
 
 class DroppedCitation(TypedDict):

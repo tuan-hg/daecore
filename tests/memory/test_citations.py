@@ -318,6 +318,70 @@ def test_an_edit_replaces_a_changed_citation_and_renews_an_unchanged_one(tmp_pat
         [current[new.id]], [edges[old.id]], [edges[kept.id]])
 
 
+def test_renewing_a_citation_whose_source_is_unchanged_keeps_it_as_made(tmp_path) -> None:
+    from datetime import timedelta
+
+    from daecore.time_utils import parse_time
+
+    store = MemoryStore(_config(tmp_path))
+    evidence = store.remember('The pool holds ten connections under load.').record
+    record = store.remember('The pool size is ten.', citations=(
+        CitationInput(evidence.id, source_quote='ten', target_quote='ten connections'),)).record
+    (made,) = record.citations
+    later = parse_time(made['at']) + timedelta(days=1)
+
+    result = store.update_citations(record.id, renew=(made['edge_id'][:21],), now=later,
+                                    memory_revision=store.observe(record.id).memory_revision)
+
+    (renewed,) = store.get(record.id).citations
+    assert result['reasserted'] == [made['edge_id']] and (result['added'], result['removed']) == ([], [])
+    assert result['active_citations'] == 1
+    # Bound again to a source that reads as it did, the citation stands as made; the renewal is recorded.
+    assert renewed == made
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_a_renewal_whose_source_is_gone_refuses_naming_the_citation(tmp_path) -> None:
+    store = MemoryStore(_config(tmp_path))
+    evidence = store.remember('The pool holds ten connections.').record
+    record = store.remember('The pool size is ten.', citations=(
+        CitationInput(evidence.id, target_quote='ten connections'),)).record
+    supersede_record(store, evidence.id, CorrectionRequest(
+        reason='twelve now', expected_revisions=reviewed_revisions(store, evidence.id)))
+    before = store.get(record.id).to_dict()
+
+    with pytest.raises(CitationError) as refused:
+        store.update_citations(record.id, renew=(record.citations[0]['edge_id'],),
+                               memory_revision=store.observe(record.id).memory_revision)
+
+    assert refused.value.code == 'target_retired' and str(refused.value).startswith('renew[0]: ')
+    assert store.get(record.id).to_dict() == before
+
+
+def test_each_refused_citation_is_named_where_the_call_wrote_it(tmp_path) -> None:
+    """Only a malformed argument is a refusal's field; any other refusal names the citation in its message."""
+    store = MemoryStore(_config(tmp_path))
+    evidence = store.remember('The pool holds ten connections.').record
+    record = store.remember('The pool size is ten.', citations=(CitationInput(evidence.id),)).record
+    (edge,) = (entry['edge_id'] for entry in record.citations)
+
+    def refused(**change):
+        with pytest.raises(CitationError) as caught:
+            store.update_citations(record.id, memory_revision=store.observe(record.id).memory_revision, **change)
+        return caught.value.code, caught.value.field, str(caught.value).partition(':')[0]
+
+    assert refused(add=(CitationInput(evidence.id, entry='add[0]'),
+                        CitationInput(evidence.id, source_quote='eleven', entry='add[1]'))) == (
+        'quote_not_found', None, 'add[1]')
+    assert refused(add=(CitationInput(mem_ref('missing'), entry='add[0]'),)) == ('not_found', None, 'add[0]')
+    assert refused(remove=('edge_' + 'f' * 64,)) == ('citation_edge_unknown', None, 'remove[0]')
+    assert refused(renew=('edge_' + 'e' * 64,)) == ('citation_edge_unknown', None, 'renew[0]')
+    # A citation named twice in one call is a malformed request, so its field is named.
+    assert refused(remove=(edge,), renew=(edge,)) == ('invalid_request', 'renew[0]', 'renew[0] names the citation '
+                                                                                    'remove[0] already names; name '
+                                                                                    'each citation once')
+
+
 @pytest.mark.parametrize('short', [False, True], ids=['full-id', 'short-id'])
 def test_batch_citation_changes_keep_unmentioned_evidence_and_refuse_partial_updates(tmp_path, short) -> None:
     store = MemoryStore(_config(tmp_path))
@@ -548,7 +612,7 @@ def test_a_stale_memory_revision_is_refused_before_any_target_is_resolved(tmp_pa
     assert looked_up == [], 'a stale token refuses before the corpus index is read'
 
     reviewed = store.observe(record.id).memory_revision
-    with pytest.raises(CitationError, match='at least one addition, removal or edit'):
+    with pytest.raises(CitationError, match='at least one addition, removal, edit or renewal'):
         store.update_citations(record.id, corpus_resolver=resolver, memory_revision=reviewed)
 
     result = store.update_citations(record.id, add=(CitationInput(PASSAGE),), corpus_resolver=resolver,

@@ -92,6 +92,28 @@ def test_an_absent_reference_never_schedules_an_index_build(correction_store, mo
     assert result['retryable'] is True
 
 
+def test_a_stale_citation_change_is_refused_as_changed_before_any_source_is_read(correction_store, monkeypatch):
+    serving, store, target = correction_store
+    arguments = tool_revision_arguments(target.id)
+    store.remember('Evidence saved after the read.')
+    _cite(store, target, [{'target_id': store.remember('More evidence.').record.id}])
+    monkeypatch.setattr(serving, 'searcher', lambda **_: pytest.fail('a stale call read the source index'))
+
+    result = shown_packet(memory.update_citations(
+        target.id, model='claude-test', add=[{'target_id': corp_ref('passage')}], **arguments))
+
+    assert (result['ok'], result['code']) == (False, 'memory_changed')
+
+
+def test_a_citation_change_counts_the_memorys_citations(correction_store):
+    _serving, store, target = correction_store
+    evidence = store.remember('Supporting evidence.').record
+
+    result = _cite(store, target, [{'target_id': evidence.id}])
+
+    assert result['ok'] and result['active_citations'] == 1
+
+
 def test_an_unprepared_citation_target_is_a_typed_error_before_any_index_read(correction_store, monkeypatch):
     from daecore.memory.records.citations import CitationError, CitationInput
     from daecore.server.tools._evidence import corpus_citation_resolver
@@ -195,6 +217,153 @@ def test_a_document_handle_cites_its_file_its_heading_or_a_records_file_whole(co
     # A records file keeps no document text, so it cannot be quoted.
     refused = _cite(store, target, [{'target_id': records, 'target_quote': '"id"'}])
     assert (refused['ok'], refused['code'], refused['field']) == (False, 'invalid_request', 'add[0].target_quote')
+
+
+def _publish_guide(serving, text):
+    """Publish an index generation holding one guide with ``text``, and a notes file beside it."""
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    base = serving.config().index_path
+    path = gens.begin_generation(base)
+    create_index(path)
+    with closing(connections.open_db(path)) as conn:
+        write_source_document(conn, workspace_id='ws-test', source_path='docs/guide.md', text=text)
+        write_source_document(conn, workspace_id='ws-test', source_path='docs/notes.md', text='# Notes\n\nKept.\n')
+        conn.commit()
+    with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
+        gens.commit_generation(base, path)
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+def test_renewing_a_document_citation_binds_it_to_the_document_as_it_reads_now(correction_store, monkeypatch):
+    from daecore.documents.identity import document_id, heading_id
+    from daecore.storage.index import document_reads
+
+    serving, store, target = correction_store
+    _publish_guide(serving, '# Guide\n\n## Install\n\nRun the installer.\n')
+    install = heading_id('ws-test', 'docs/guide.md', ('Guide', 'Install'), 0)
+    guide, notes = document_id('ws-test', 'docs/guide.md'), document_id('ws-test', 'docs/notes.md')
+    assert _cite(store, target, [{'target_id': install, 'target_quote': 'Run the installer.'},
+                                 {'target_id': notes}])['ok'] is True
+    made, _notes = store.get(target.id).citations
+    read, reader = [], document_reads.read_document_by_id
+
+    def recorded(connection, doc_id, **options):
+        read.append(doc_id)
+        return reader(connection, doc_id, **options)
+
+    monkeypatch.setattr(document_reads, 'read_document_by_id', recorded)
+
+    # The section changes around the quoted words, which still occur once.
+    _publish_guide(serving, '# Guide\n\n## Install\n\nFirst download it. Run the installer.\n')
+    renewed = shown_packet(memory.update_citations(
+        target.id, model='claude-test', renew=[made['edge_id']], **tool_revision_arguments(target.id)))
+
+    assert renewed['ok'] is True and renewed['reasserted'] == [shown(made['edge_id'])]
+    assert (renewed['added'], renewed['removed'], renewed['active_citations']) == ([], [], 2)
+    # Only the renewed citation's source was read, not every document the memory cites.
+    assert set(read) == {guide}
+    (now,) = [entry for entry in store.get(target.id).citations if entry['edge_id'] == made['edge_id']]
+    assert (now['edge_id'], now['target_quote']) == (made['edge_id'], made['target_quote'])
+    assert now['target_binding'] != made['target_binding'], 'the citation now records the section as it reads'
+
+    # Quoted words that occur twice cannot stay bound: the renewal refuses and names the citation's quote.
+    _publish_guide(serving, '# Guide\n\n## Install\n\nRun the installer. If it fails, Run the installer.\n')
+    refused = shown_packet(memory.update_citations(
+        target.id, model='claude-test', renew=[made['edge_id']], **tool_revision_arguments(target.id)))
+    assert (refused['ok'], refused['code']) == (False, 'ambiguous_quote')
+    assert refused['error'].startswith('renew[0]: ') and 'field' not in refused
+    assert now in store.get(target.id).citations
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+def test_renewing_quoted_words_the_document_respaced_pairs_the_old_id_with_the_new(correction_store):
+    from daecore.documents.identity import heading_id
+
+    serving, store, target = correction_store
+    _publish_guide(serving, '# Guide\n\n## Install\n\nRun the installer.\n')
+    install = heading_id('ws-test', 'docs/guide.md', ('Guide', 'Install'), 0)
+    assert _cite(store, target, [{'target_id': install, 'target_quote': 'Run the installer.'}])['ok'] is True
+    (made,) = store.get(target.id).citations
+
+    # The quoted words are respaced; a document quote is kept as the document spaces it.
+    _publish_guide(serving, '# Guide\n\n## Install\n\nRun  the installer.\n')
+    renewed = shown_packet(memory.update_citations(
+        target.id, model='claude-test', renew=[made['edge_id']], **tool_revision_arguments(target.id)))
+
+    (now,) = store.get(target.id).citations
+    assert renewed['ok'] is True and now['target_quote'] == 'Run  the installer.'
+    assert renewed['edited'] == [{'from': shown(made['edge_id']), 'to': shown(now['edge_id'])}]
+    assert renewed['reasserted'] == []
+
+
+def _publish_passage(serving, text):
+    """Publish a generation whose one file is indexed as one passage, returning the passage's id."""
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    base = serving.config().index_path
+    path = gens.begin_generation(base)
+    create_index(path)
+    chunk = project_chunks([make_chunk(text, source_path='docs/runbook.md', section_path='')])[0]
+    with closing(connections.open_db(path)) as conn:
+        chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1.0] + [0.0] * 767, now_epoch=1)
+        write_source_document(conn, workspace_id=chunk['workspace_id'], source_path='docs/runbook.md',
+                              text=f'{text}\n')
+        conn.commit()
+        (passage,) = [row['id'] for row in conn.execute('SELECT id FROM chunks')]
+    with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
+        gens.commit_generation(base, path)
+    return passage
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+def test_a_quoted_passage_reindexed_under_a_new_id_renews_in_the_text_that_holds_it(correction_store):
+    from daecore.documents.identity import document_id
+
+    serving, store, target = correction_store
+    first = _publish_passage(serving, 'Restart the worker after each deploy.')
+    assert _cite(store, target, [{'target_id': first, 'target_quote': 'Restart the worker'}])['ok'] is True
+    (made,) = store.get(target.id).citations
+
+    # The passage changes, so it is indexed again under a new id; its quoted words are still there.
+    second = _publish_passage(serving, 'Restart the worker after each deploy. Restart the worker first.')
+    assert second != first
+    refused = shown_packet(memory.update_citations(
+        target.id, model='claude-test', renew=[made['edge_id']], **tool_revision_arguments(target.id)))
+    assert (refused['ok'], refused['code']) == (False, 'ambiguous_quote'), 'the words occur twice in the file'
+
+    _publish_passage(serving, 'Always: Restart the worker after each deploy.')
+    renewed = shown_packet(memory.update_citations(
+        target.id, model='claude-test', renew=[made['edge_id']], **tool_revision_arguments(target.id)))
+
+    assert renewed['ok'] is True and renewed['reasserted'] == [shown(made['edge_id'])], (renewed.get('code'), renewed.get('error'))
+    (now,) = store.get(target.id).citations
+    assert (now['edge_id'], now['target_quote']) == (made['edge_id'], made['target_quote'])
+    assert now['target_id'] == document_id('ws-test', 'docs/runbook.md')
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+def test_an_ambiguous_id_is_refused_for_the_citation_that_names_it(correction_store, monkeypatch):
+    from daecore.evidence_identity import AmbiguousEvidenceReference
+    from daecore.memory import reference
+
+    serving, store, target = correction_store
+    passage = _publish_passage(serving, 'Restart the worker after each deploy.')
+    ambiguous = 'corp_' + 'a' * 8
+    resolve = reference.resolve_evidence_reference
+
+    def several(ref, **kwargs):
+        if ref == ambiguous:
+            raise AmbiguousEvidenceReference('several match', ('corp_' + 'a' * 64, 'corp_' + 'a' * 63 + 'b'))
+        return resolve(ref, **kwargs)
+
+    monkeypatch.setattr(reference, 'resolve_evidence_reference', several)
+    refused = _cite(store, target, [{'target_id': passage}, {'target_id': ambiguous}])
+
+    assert (refused['ok'], refused['code']) == (False, 'ambiguous_id')
+    assert refused['error'].startswith('add[1]: '), refused['error']
 
 
 @pytest.mark.usefixtures('generation_publication_authority')

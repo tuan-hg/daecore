@@ -269,7 +269,8 @@ class CitationEdit(TypedDict):
 CitationEdits = Annotated[list[CitationEdit] | None, Field(description=(
     "This memory's citations to change in place, up to 32 objects: `edge_id`, one of its citations as inspect "
     'or a `support` block shows it, with its new `target_id` and optional `source_quote` and `target_quote`, '
-    'read as in `add`. An unchanged citation is renewed; a changed one is replaced under a new edge id.'
+    'read as in `add`. A changed one is replaced under a new edge id; to bind one again to its source as it '
+    'reads now, name it in `renew`.'
 ))]
 
 __all__ = [
