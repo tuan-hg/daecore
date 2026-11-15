@@ -159,8 +159,8 @@ bundle = {'query':'which gate?', 'items':[{'memory_id':record.id, 'kind':'owned_
     'memory_revision':store.observe(record.id).memory_revision,
     'revision_identity':record.correction_revision_identity, 'incarnation_id':record.incarnation_id}]}
 bundle['items'][0].update(channel='generated_memory', excerpt=body, excerpt_exact=True,
-    original_length=len(body), selection_confident=True, usefulness_probability=0.9)
-bundle['items'].append(dict(bundle['items'][0], memory_id=weak_record.id,
+    original_length=len(body), selection_confident=True, usefulness_probability=0.9, rank=1)
+bundle['items'].append(dict(bundle['items'][0], memory_id=weak_record.id, rank=2,
     memory_revision=store.observe(weak_record.id).memory_revision,
     revision_identity=weak_record.correction_revision_identity, incarnation_id=weak_record.incarnation_id,
     selection_confident=False, usefulness_probability=0.2))

@@ -26,18 +26,22 @@ def credit_eligible(atom: dict[str, Any], rank: int) -> bool:
 
 
 def returned_links(bundle: dict[str, Any]) -> tuple[dict[str, Any], ...]:
-    """Keep the final visible order, including non-creditable source links."""
+    """Keep the final visible order, including non-creditable source links.
+
+    Each link keeps the rank the composer gave its item, so a cursor page's
+    results stay at the ranks they were shown at, from 21, and earn no credit.
+    """
     return tuple(
         {
             "memory_id": evidence_reference(atom),
             "revision_identity": atom.get("revision_identity"),
             "incarnation_id": atom.get("incarnation_id"),
             "kind": atom.get("kind", "source_projection"),
-            "final_rank": rank,
+            "final_rank": atom["rank"],
             "score_kind": atom.get("score_kind"),
-            "lifecycle_credit": credit_eligible(atom, rank),
+            "lifecycle_credit": credit_eligible(atom, atom["rank"]),
         }
-        for rank, atom in enumerate(bundle.get("items") or (), start=1)
+        for atom in bundle.get("items") or ()
     )
 
 

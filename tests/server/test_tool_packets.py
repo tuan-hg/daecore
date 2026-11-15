@@ -52,7 +52,7 @@ def test_packet_credit_matches_the_durable_return_rule(monkeypatch, confidence):
 
     monkeypatch.setattr(return_credit, 'LIFECYCLE_CREDIT_RANK_MAX', 2)
     atom = {'memory_id': mem_ref('credit'), 'kind': 'owned_memory', 'selection_confident': confidence, 'usefulness_probability': .8}
-    links = return_credit.returned_links({'items': [atom] * 3})
+    links = return_credit.returned_links({'items': [{**atom, 'rank': rank} for rank in (1, 2, 3)]})
     for rank, link in enumerate(links, 1):
         item = present_evidence(atom, rank, 'general')
         assert link['lifecycle_credit'] is (confidence is True and rank <= 2)

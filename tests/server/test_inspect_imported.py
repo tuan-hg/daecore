@@ -187,7 +187,7 @@ def test_sections_only_owned_memory_has_are_absent_and_deliveries_are_shown(tmp_
     _home, config, _note = _import(tmp_path, monkeypatch)
     second = _pieces(config)['Second']
     at = utc_now()
-    delivered_piece = {'memory_id': second.id, 'incarnation_id': second.incarnation_id,
+    delivered_piece = {'memory_id': second.id, 'incarnation_id': second.incarnation_id, 'rank': 1,
                        'revision_identity': second.correction_revision_identity}
     with closing(MemoryStore(config)) as store:
         written = record_against_current_corpus(

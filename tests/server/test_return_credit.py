@@ -30,12 +30,13 @@ def _links(record, rank=1):
             {
                 "items": [
                     *[
-                        {"memory_id": corp_ref(str(i)), "kind": "source_projection"}
+                        {"memory_id": corp_ref(str(i)), "kind": "source_projection", "rank": i + 1}
                         for i in range(rank - 1)
                     ],
                     {
                         "memory_id": record.id,
                         "kind": "owned_memory",
+                        "rank": rank,
                         "selection_confident": True,
                         "incarnation_id": record.incarnation_id,
                         "revision_identity": record.correction_revision_identity,
@@ -56,7 +57,7 @@ def _occurrence(name="one", at=NOW):
 
 def test_below_threshold_fill_is_recorded_without_lifecycle_credit(store):
     record = store.remember('supporting evidence below the cutoff', now=NOW - timedelta(days=1)).record
-    bundle = {'items': [{'memory_id': record.id, 'kind': 'owned_memory',
+    bundle = {'items': [{'memory_id': record.id, 'kind': 'owned_memory', 'rank': 1,
                          'incarnation_id': record.incarnation_id,
                          'revision_identity': record.correction_revision_identity,
                          'selection_confident': False}]}
@@ -160,6 +161,33 @@ def test_the_writer_applies_the_rank_cut_even_to_a_link_marked_for_credit(store)
     result = store.record_return(response_id="resp_far", occurrence=_occurrence(), links=links, now=NOW)
     assert result["credited"] == []
     assert result["links"][-1]["lifecycle_credit"] is False
+
+
+def test_a_cursor_page_keeps_the_ranks_it_showed_and_earns_no_credit(store):
+    first, second = (store.remember(f'evidence a cursor page showed, number {n}', now=NOW - timedelta(days=1)).record
+                     for n in (1, 2))
+    page = {'items': [{'memory_id': record.id, 'kind': 'owned_memory', 'rank': rank, 'selection_confident': True,
+                       'incarnation_id': record.incarnation_id,
+                       'revision_identity': record.correction_revision_identity}
+                      for rank, record in ((21, first), (22, second))]}
+    links = list(returned_links(page))
+    assert [(link['final_rank'], link['lifecycle_credit']) for link in links] == [(21, False), (22, False)]
+
+    # Even a link marked for credit: only ranks 1 to 10 earn it, and the history keeps the ranks shown.
+    links[0]['lifecycle_credit'] = True
+    result = store.record_return(response_id='resp_page', occurrence=_occurrence(), links=links, now=NOW)
+    assert result['credited'] == []
+    assert [link['final_rank'] for link in result['links']] == [21, 22]
+
+
+def test_a_page_whose_ranks_do_not_run_on_is_refused_before_any_write(store):
+    record = store.remember('ranks run on from the first', now=NOW).record
+    before = store.database.read_identity_snapshot()
+    links = _links(record, 2)
+    links[-1]['final_rank'] = 3
+    with pytest.raises(ValueError, match='integer ranks'):
+        store.record_return(response_id='resp_gap', occurrence=_occurrence(), links=links, now=NOW)
+    assert store.database.read_identity_snapshot() == before
 
 
 def test_only_a_delivered_source_projection_may_be_withdrawn(store):

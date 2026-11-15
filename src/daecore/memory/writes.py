@@ -96,11 +96,12 @@ def _retired_wording_error(database: Any, record_id: str) -> Exception:
 
 
 def _require_delivered_rank(link: dict[str, Any], expected_rank: int) -> None:
-    """Accept only the issuer's numbering: contiguous, in delivered order.
+    """Accept only the issuer's numbering: contiguous from the reply's first rank, in delivered order.
 
-    Requiring that exact shape prevents ``True`` (an ``int`` subclass) or a
-    duplicated or out-of-order rank from making the response ledger claim
-    credit the lifecycle derivation correctly refuses.
+    A first reply starts at rank 1 and a recall cursor page past it. Requiring
+    that exact shape prevents ``True`` (an ``int`` subclass) or a duplicated or
+    out-of-order rank from making the response ledger claim credit the
+    lifecycle derivation correctly refuses.
     """
     raw_rank = link.get('final_rank')
     if type(raw_rank) is not int or raw_rank != expected_rank:
@@ -421,7 +422,9 @@ class MemoryWriter:
             events: list[MemoryEvent] = []
             updated: list[MemoryRecord] = []
             credited_ids: list[str] = []
-            for expected_rank, link in enumerate(links, start=1):
+            first = links[0].get('final_rank') if links else 1
+            # A malformed first rank is checked against 1 and refused like any other.
+            for expected_rank, link in enumerate(links, start=first if type(first) is int and first >= 1 else 1):
                 link_id = str(link['memory_id'])
                 _require_delivered_rank(link, expected_rank)
                 if link_id in withdrawn_ids:
