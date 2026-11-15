@@ -1,7 +1,8 @@
 """Complete dependency evidence for a correction's selective inverse.
 
-The canonical reference owner supplies structural references. The existing
-written-link parser supplies body and note references, including retained versions.
+The canonical reference index names every record and event whose structure
+or text names a memory, so the proof reads only those; the written-link
+parser then decides what each one's bodies, notes and retained versions name.
 The index generation lease pins the retained source snapshot before the memory
 writer lock is acquired; unindexed files remain outside this proof.
 """
@@ -33,12 +34,17 @@ from daecore.time_utils import format_time
 
 
 class CorrectionIsolationError(ValueError):
-    """The complete proof refused, before any correction effects were applied."""
+    """The complete proof refused, before any correction effects were applied.
 
-    def __init__(self, message: str, *, unavailable: bool = False, retryable: bool = False):
+    ``dependents`` names what relies on the replacement, as ``(kind, id)`` pairs.
+    """
+
+    def __init__(self, message: str, *, unavailable: bool = False, retryable: bool = False,
+                 dependents: tuple[tuple[str, str], ...] = ()):
         super().__init__(message)
         self.code = 'correction_isolation_unavailable' if unavailable else 'correction_not_isolated'
         self.retryable = retryable
+        self.dependents = dependents
 
 
 def require_proof_budget(deadline):
@@ -48,10 +54,9 @@ def require_proof_budget(deadline):
                                        unavailable=True, retryable=True)
 
 
-def _proof_deadline(store, context):
-    if context is not None and context.deadline_monotonic is not None:
-        return context.deadline_monotonic
-    return time.monotonic() + store.lock_timeout_seconds
+def _proof_deadline(context):
+    """The call's own deadline; a proof run outside a call has none."""
+    return context.deadline_monotonic if context is not None else None
 
 
 def _shortest_spelling(target_id):
@@ -137,8 +142,7 @@ def _pinned_sources(store):
         index_exists,
     )
 
-    context = current_operation_context()
-    deadline = _proof_deadline(store, context)
+    deadline = _proof_deadline(current_operation_context())
     try:
         with generation_lease(store.correction_index_path):
             references = source_dependencies((), deadline=deadline)
@@ -156,9 +160,7 @@ def _pinned_sources(store):
                     unavailable=True,
                 ) from exc
             require_proof_budget(deadline)
-            # Reading every retained source can use most of its budget; the
-            # proof that follows under the writer lock gets a budget of its own.
-            yield references, _proof_deadline(store, context)
+            yield references, deadline
     except GenerationLeaseHeldError as exc:
         raise CorrectionIsolationError('Source publication is busy; retry the dependency check when it finishes.',
                                        unavailable=True, retryable=True) from exc
@@ -189,7 +191,8 @@ def canonical_dependencies(store, target_id, *, omitted_events=frozenset(), omit
                                        unavailable=True)
     found = set()
     asserted_references = {}
-    for payload in store.database.correction_reference_records():
+    records, events = store.database.reference_candidates(target_id)
+    for payload in records:
         require_proof_budget(deadline)
         try:
             record = MemoryRecord.from_dict(json.loads(payload))
@@ -214,7 +217,7 @@ def canonical_dependencies(store, target_id, *, omitted_events=frozenset(), omit
     # Reasserted citations, assertion chains and reasons are held by events and
     # survive retirement; notes were read with their records above.
     cited_edges = set()
-    for payload in store.database.correction_reference_events(target_id):
+    for payload in events:
         require_proof_budget(deadline)
         try:
             event = MemoryEvent.from_dict(json.loads(payload))
@@ -248,12 +251,11 @@ _AUTOMATIC_EVENTS = frozenset({
 
 def _canceled_bookkeeping(store, target_id, later, source_references, deadline, exclusions):
     """Prove the closure of canceled descendants instead of exempting labels."""
+    # Only an undone correction leaves effects to pass over or a retained winner to set aside: start
+    # from every one, and from the corrections that later changed this memory.
     pending = [event.metadata.get('correction_id') for event in later]
-    from daecore.memory.records.schema import MemoryEvent
-
-    for payload in store.database.correction_reference_events(target_id):
-        require_proof_budget(deadline)
-        pending.append(MemoryEvent.from_dict(json.loads(payload)).metadata.get('correction_id'))
+    pending.extend(store.database.canceled_correction_ids())
+    pending.extend(exclusions.cancellations)
     visited, omitted, detours, cancellations = set(), set(), set(), set()
     while pending:
         require_proof_budget(deadline)
@@ -366,17 +368,47 @@ def prove_winner_isolation(store, winner, *, correction_id, owned_events, restor
     detours.update(removing_instances)
     if (any(event.event_id not in omitted and event.event_type not in _AUTOMATIC_EVENTS for event in later)
             or _noted_since(store, winner, correction_id, later)):
-        raise CorrectionIsolationError('Later authored work on the winner must be preserved; this accident cannot be undone cleanly.')
+        raise CorrectionIsolationError(
+            'Later authored work on the winner must be preserved; this accident cannot be undone cleanly.',
+            dependents=(('replacement', winner.id),))
     omitted.update(owned_events)
     references = source_references(winner.id) | canonical_dependencies(
         store, winner.id, omitted_events=omitted, omitted_records=detours,
         restored_targets=restored_targets, deadline=deadline,
     )
-    if set(dependency_commitments(references)) - set(incoming_before):
-        raise CorrectionIsolationError('Other retained work depends on the winner; undo would invalidate that work.')
+    prior = set(incoming_before)
+    relying = named_dependents(entry for entry in references if dependency_commitments([entry])[0] not in prior)
+    if relying:
+        raise CorrectionIsolationError(
+            f'{dependents_sentence(len(relying))} the replacement {winner.id}; undo would invalidate that work.',
+            dependents=relying,
+        )
     require_proof_budget(deadline)
     return cancellations
 
 
-__all__ = ['CorrectionIsolationError', 'canonical_dependencies', 'decode_dependencies',
-           'dependency_scope', 'encode_dependencies', 'prove_winner_isolation', 'require_proof_budget']
+# What relies on a replacement, by the kind of saved work an agent can open: the memory whose text,
+# citations or links name it, the memory a note on it names it in, the memory whose history names it,
+# or the indexed file that names it.
+_DEPENDENT_KINDS = {'record': 'memory', 'body': 'memory', 'note': 'note', 'event': 'history', 'document': 'file'}
+# Later work on the replacement itself, such as a note, a citation or a reaffirmation, comes first.
+DEPENDENT_ORDER = ('replacement', 'memory', 'note', 'history', 'file')
+
+
+def named_dependents(entries) -> tuple[tuple[str, str], ...]:
+    """Each piece of saved work the entries come from, once, as ``(kind, id)``: memories first."""
+    order = {kind: position for position, kind in enumerate(DEPENDENT_ORDER)}
+    named = {(_DEPENDENT_KINDS[kind], subject) for kind, _identity, subject, _signature in entries}
+    # A memory's history that only repeats what the memory itself names, such as the event that added its
+    # citation, is the same work: name the memory once.
+    named -= {('history', subject) for kind, subject in named if kind == 'memory'}
+    return tuple(sorted(named, key=lambda item: (order[item[0]], item[1])))
+
+
+def dependents_sentence(count: int) -> str:
+    return 'One piece of saved work relies on' if count == 1 else f'{count} pieces of saved work rely on'
+
+
+__all__ = ['CorrectionIsolationError', 'canonical_dependencies', 'decode_dependencies', 'dependency_scope',
+           'dependents_sentence', 'encode_dependencies', 'named_dependents', 'prove_winner_isolation',
+           'require_proof_budget']

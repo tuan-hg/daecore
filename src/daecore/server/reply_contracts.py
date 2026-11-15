@@ -19,13 +19,13 @@ from daecore.memory.name_support import NamesDetails
 from daecore.memory.read_facts import MemoryDecisionFacts
 from daecore.memory.records.annotations import NoteDisclosure
 from daecore.server.next_calls import NextCall
-from daecore.server.packet_contracts import LinkRowItem
+from daecore.server.packet_contracts import LinkRowItem, UndoBlockerView
 
 ENVELOPE_FIELDS = ('tool', 'ok', 'outcome', 'duration_ms', 'code', 'error', 'retryable', 'notices')
 # Packet fields no reply shows: recall states `metadata_omitted` as a notice instead.
 INTERNAL_FIELDS = ('tool', 'ok', 'metadata_omitted')
 # A failed reply keeps next-action facts, never an empty successful result.
-FAILURE_DETAIL_FIELDS = ('notices', 'notes', 'references', 'retirement')
+FAILURE_DETAIL_FIELDS = ('notices', 'notes', 'references', 'retirement', 'blockers', 'blockers_total', 'next')
 # Stored-text lanes receive the evidence boundary and public workspace names.
 EVIDENCE_FIELDS = {'recall': ('items', 'pending'), 'recent_context': ('items',), 'browse': ('items',),
                    'explore_link': ('items',), 'remember': ('neighbors',)}  # internal names
@@ -424,9 +424,10 @@ class CorrectionReplacement(TypedDict):
 
 
 class CorrectionUndo(TypedDict):
-    # `unchecked`: nothing read blocks the undo, and the one check only revert_correction runs is still open.
+    # `unchecked`: nothing read blocks the undo, but the evidence on what relies on the replacement could
+    # not be read now; `note` says why.
     state: Literal['possible', 'blocked', 'unchecked']
-    blockers: NotRequired[list[dict[str, Any]]]
+    blockers: NotRequired[list[UndoBlockerView]]
     blockers_total: NotRequired[int]
     note: NotRequired[str]
 

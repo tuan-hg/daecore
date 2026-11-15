@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from daecore.memory._correction_inspection import UNCHECKED_NOTE, inspect_correction
+from daecore.memory._correction_inspection import FROZEN_NOTE, dependents_shown, inspect_correction
 from daecore.memory._inspection_contract import (
     DisconnectedSourceReference,
     DocumentTextUnavailable,
@@ -213,14 +213,15 @@ def _require_source_consent(record) -> None:
 
 
 __all__ = [
+    'FROZEN_NOTE',
     'OWNED_ONLY_NOTE',
     'OWNED_ONLY_SECTIONS',
     'SOURCE_CONTEXT_UNAVAILABLE',
-    'UNCHECKED_NOTE',
     'DocumentTextUnavailable',
     'InspectionOptions',
     'InvalidContinuation',
     'StaleEvidenceReference',
+    'dependents_shown',
     'inspect_correction',
     'inspect_evidence',
 ]

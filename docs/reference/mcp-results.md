@@ -190,7 +190,9 @@ withdrawal and use exact `remember` wording with explicit `readopt`, its
 `revert_correction` only cancels an accidental correction. It takes the
 correction ID, not a memory ID or explanation. It refuses if deleting the newly
 created replacement would break saved links/citations or discard later authored
-work, or if required dependency checks cannot finish. Merely reading the
+work, or if required dependency checks cannot finish. Such a refusal names up to
+five pieces of that work in `blockers`, with `blockers_total`, and `next` offers
+the forward correction instead. Merely reading the
 replacement does not block undo. Reused records are preserved and return to their
 prior state. A mistaken revert needs a new correction; revert does not undo itself.
 See [memory behavior](../architecture/memory.md#correct-the-claim-that-is-already-saved).

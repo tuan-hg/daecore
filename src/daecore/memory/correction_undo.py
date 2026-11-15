@@ -284,7 +284,7 @@ def _prove_winner_isolated(store, decision, winner: _InverseWinner, targets, evi
     except CorrectionIsolationError as exc:
         if exc.code == 'correction_isolation_unavailable':
             raise
-        raise CorrectionDependencyError(str(exc)) from exc
+        raise CorrectionDependencyError(str(exc), dependents=exc.dependents, replacement=winner.record.id) from exc
 
 
 def _record_reader(store, participants):
@@ -485,6 +485,45 @@ def _seal_cancellation(store, correction_id, *, at, author, authority, retry_dig
     return sealed, records, events, removals, result
 
 
+def _prove_before_locking(store, correction_id, *, author, source_references, deadline) -> bool:
+    """Run the undo's whole proof with no lock held and nothing written, so a refusal makes no write wait.
+
+    The writer runs the same proof again under its lock; what changed in between decides there. A damaged
+    record raises ``MemoryStoreIntegrityError`` here, unheld. Returns False, having decided nothing, while
+    an earlier cancellation still awaits recovery, which the writer runs first.
+    """
+    from daecore.memory.canonical._record_reads import reads_without_holds
+    from daecore.memory.canonical.erasure_ledger import ErasureAuthority
+
+    with reads_without_holds(), ErasureAuthority.open(
+            store._access_home, key_config=store.authority_config, read_only=True) as authority:
+        if authority.pending_cancellations():
+            return False
+        _seal_cancellation(store, correction_id, at=utc_now(), author=author, authority=authority, retry_digest=None,
+                           evidence=InverseEvidence(authority.exclusions(), source_references, deadline))
+    return True
+
+
+def undo_dependents(store, correction_id: str) -> tuple[tuple[str, str], ...]:
+    """What relies on the replacement an undo of ``correction_id`` would remove or retire again, as ``(kind, id)``.
+
+    The undo's own proof, with no lock held and nothing written. Evidence it
+    cannot read raises ``CorrectionIsolationError``; any other refusal the undo
+    would meet is raised as the undo raises it.
+    """
+    with dependency_scope(store) as (source_references, deadline):
+        try:
+            if not _prove_before_locking(store, correction_id, author=UNATTRIBUTED,
+                                         source_references=source_references, deadline=deadline):
+                raise CorrectionIsolationError('An earlier undo is still being recovered; check again shortly.',
+                                               unavailable=True, retryable=True)
+        except CorrectionDependencyError as exc:
+            if exc.dependents:
+                return exc.dependents
+            raise
+    return ()
+
+
 def revert_correction(
     store: Any, correction_id: str, *, author: MemoryAuthor = UNATTRIBUTED, now: datetime | None = None,
 ) -> dict[str, Any]:
@@ -497,7 +536,10 @@ def revert_correction(
     from contextlib import ExitStack
 
     from daecore.memory.canonical.erasure_ledger import ErasureAuthority
-    from daecore.memory.canonical.errors import CancellationRecoveryPending
+    from daecore.memory.canonical.errors import (
+        CancellationRecoveryPending,
+        MemoryStoreIntegrityError,
+    )
     from daecore.memory.canonical.retry_outcomes import current_invocation
     from daecore.memory.publication import exclusive_publication
 
@@ -505,6 +547,17 @@ def revert_correction(
     closing_winner = prepared.winner_disposition in {WinnerDisposition.CREATED, WinnerDisposition.REOPENED_RETIRED}
     invocation = current_invocation(store.database)
     with ExitStack() as resources:
+        # Every indexed file is read first, and the source index stays still until the commit. The whole
+        # proof then runs with no lock held, so a refusal makes no write wait; under the writer lock it
+        # runs again, over only the items that name the replacement.
+        proof = dependency_scope(store) if closing_winner else nullcontext((None, None))
+        source_references, deadline = resources.enter_context(proof)
+        if closing_winner:
+            try:
+                _prove_before_locking(store, correction_id, author=author, source_references=source_references,
+                                      deadline=deadline)
+            except MemoryStoreIntegrityError:
+                pass  # The writer's own run of the proof holds the damaged record and decides.
         publication = exclusive_publication(timeout_seconds=store.lock_wait_seconds())
         try:
             if invocation is None:
@@ -514,8 +567,6 @@ def revert_correction(
         except TimeoutError as exc:
             raise CorrectionIsolationError('Content publication is busy; retry cancellation.',
                                            unavailable=True, retryable=True) from exc
-        proof = dependency_scope(store) if closing_winner else nullcontext((None, None))
-        source_references, deadline = resources.enter_context(proof)
         with store._locked():
             # Taken only now: a write that lands while this waits must precede it.
             at = now or utc_now()

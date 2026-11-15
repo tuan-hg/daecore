@@ -32,9 +32,19 @@ class PendingCorrectionCollisionError(CorrectionTargetChangedError):
 
 
 class CorrectionDependencyError(CorrectionError):
-    """An undo would invalidate independent work or lacks retained inverse facts."""
+    """An undo would invalidate independent work or lacks retained inverse facts.
+
+    ``dependents`` names the saved work that relies on the replacement, as
+    ``(kind, id)`` pairs, and ``replacement`` that memory; other causes leave both empty.
+    """
 
     code = 'correction_has_dependents'
+
+    def __init__(self, message: str, *, dependents: tuple[tuple[str, str], ...] = (),
+                 replacement: str | None = None) -> None:
+        super().__init__(message)
+        self.dependents = dependents
+        self.replacement = replacement
 
 
 

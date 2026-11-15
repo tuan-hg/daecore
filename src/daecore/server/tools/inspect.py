@@ -125,10 +125,10 @@ def inspect(
     `operation`, `at`, `reason` and `created_by`; the memories it `retired`
     with their state now; its `replacement` (created, reused or reopened);
     `citations_added` to the replacement; `notes_left` on the retired
-    memories; and `undo`: `possible` when nothing read blocks it, `blocked`
-    with up to five `blockers`, or `unchecked` when only `revert_correction`
-    can check what relies on the replacement. One that was undone shows
-    `undone` and `undone_at`, without its reason.
+    memories; and `undo`: `possible`, `blocked` with up to five
+    `blockers` (saved work relying on the replacement among them), or
+    `unchecked` with a `note` when that work cannot be read now. One that
+    was undone shows `undone` and `undone_at`, without its reason.
 
     Refusals: a malformed or wrong-kind id (`invalid_id`): copy the id exactly
     from a read reply. Nothing you can read has the id (`not_found`): check it

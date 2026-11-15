@@ -12,7 +12,8 @@ from __future__ import annotations
 from typing import Any
 
 from daecore.evidence_identity import EvidenceKind, UnknownEvidenceReference, require_kind
-from daecore.memory.correction_blockers import read_undo_check
+from daecore.memory.correction_blockers import UndoBlocker, dependent_blockers, read_undo_check
+from daecore.memory.correction_errors import CorrectionDependencyError, CorrectionError
 from daecore.memory.records.annotations import notes_left
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.correction_occurrences import (
@@ -27,8 +28,6 @@ from daecore.time_utils import format_time
 UNDO_BLOCKERS_SHOWN = 5
 _DISPOSITIONS = {WinnerDisposition.CREATED: 'created', WinnerDisposition.REUSED_CURRENT: 'reused',
                  WinnerDisposition.REOPENED_RETIRED: 'reopened'}
-UNCHECKED_NOTE = ('Nothing read here blocks the undo. Only revert_correction checks whether other saved work '
-                  'relies on the replacement, which it would remove or retire again.')
 _OPERATION = 'correction inspection'
 
 
@@ -64,14 +63,39 @@ def _read_once(get_record):
     return read
 
 
-def _undo(check) -> dict[str, Any]:
-    if check.blockers:
-        shown = [{'kind': blocker.kind, 'message': blocker.message, **({'id': blocker.id} if blocker.id else {})}
-                 for blocker in check.blockers[:UNDO_BLOCKERS_SHOWN]]
-        return {'state': 'blocked', 'blockers': shown, 'blockers_total': len(check.blockers)}
-    if check.references_unread:
-        return {'state': 'unchecked', 'note': UNCHECKED_NOTE}
-    return {'state': 'possible'}
+FROZEN_NOTE = ('Reads are frozen for an update, so what relies on the replacement is not checked now; '
+               'ask again once the update finishes.')
+
+
+def shown_blockers(blockers) -> dict[str, Any]:
+    """The first blockers, each with its id when it names one, and how many there are."""
+    return {'blockers': [{'kind': blocker.kind, 'message': blocker.message, **({'id': blocker.id} if blocker.id else {})}
+                         for blocker in blockers[:UNDO_BLOCKERS_SHOWN]],
+            'blockers_total': len(blockers)}
+
+
+def _undo(store, correction_id, check) -> dict[str, Any]:
+    """Whether the undo is possible now; with a replacement to close, the undo's own proof decides last."""
+    from daecore import read_posture
+    from daecore.memory.canonical.erasure_ledger import ErasureAuthorityError
+    from daecore.memory.canonical.errors import MemoryStoreIntegrityError, MemoryWriteTimeError
+    from daecore.memory.correction import undo_dependents
+    from daecore.memory.correction_dependencies import CorrectionIsolationError
+    from daecore.memory.records.citations import CitationError
+
+    blockers = list(check.blockers)
+    if not blockers and check.references_unread:
+        if read_posture.current() is not None:
+            return {'state': 'unchecked', 'note': FROZEN_NOTE}
+        try:
+            blockers = dependent_blockers(undo_dependents(store, correction_id))
+        except (CorrectionIsolationError, MemoryStoreIntegrityError, MemoryWriteTimeError, CitationError,
+                ErasureAuthorityError) as exc:
+            # The undo would stop here too, before deciding: say why, and that the check is still open.
+            return {'state': 'unchecked', 'note': str(exc)}
+        except CorrectionError as exc:
+            blockers = [UndoBlocker('later_work', getattr(exc, 'code', CorrectionDependencyError.code), str(exc))]
+    return {'state': 'blocked', **shown_blockers(blockers)} if blockers else {'state': 'possible'}
 
 
 def inspect_correction(store, reference: str) -> dict[str, Any]:
@@ -118,8 +142,16 @@ def inspect_correction(store, reference: str) -> dict[str, Any]:
                     shown['created_by'] = author
             if winner is not None:
                 shown['citations_added'] = _added_citations(reader, occurrence)
-            shown['undo'] = _undo(read_undo_check(reader, correction_id, get_record=get_record))
+            check = read_undo_check(reader, correction_id, get_record=get_record)
+    if 'undone' not in shown:
+        # Outside the read snapshot: the proof reads every indexed file and the store as the undo would.
+        shown['undo'] = _undo(store, correction_id, check)
     return {'kind': 'correction_inspection', 'lane': 'correction', 'correction': shown}
 
 
-__all__ = ['UNCHECKED_NOTE', 'UNDO_BLOCKERS_SHOWN', 'inspect_correction']
+def dependents_shown(dependents) -> dict[str, Any]:
+    """The blockers a refused undo names for the saved work relying on its replacement, given as ``(kind, id)``."""
+    return shown_blockers(dependent_blockers(dependents))
+
+
+__all__ = ['FROZEN_NOTE', 'UNDO_BLOCKERS_SHOWN', 'dependents_shown', 'inspect_correction', 'shown_blockers']

@@ -335,7 +335,7 @@ def test_created_replacement_cannot_be_undone_when_alternate_wording_relies_on_i
     }).record
     before = store.list_events()
 
-    with pytest.raises(CorrectionDependencyError, match='depends on the winner'):
+    with pytest.raises(CorrectionDependencyError, match='relies on the replacement'):
         revert_correction(store, correction['correction_id'], now=NOW)
 
     assert store.list_events() == before and store.get(winner.id).is_current

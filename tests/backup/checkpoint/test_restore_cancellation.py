@@ -111,7 +111,7 @@ def test_restore_checks_one_source_snapshot_and_preserves_the_previous_state_on_
             assert texts and all(removed[0] not in text for *_metadata, text in texts)
     else:
         edit()
-        with pytest.raises(CheckpointError, match='depends on the winner'):
+        with pytest.raises(CheckpointError, match='relies on the replacement'):
             _restore(engine, config, checkpoint)
     with closing(MemoryStore(config)) as store:
         assert all(store.get(identity).is_current for identity in current)

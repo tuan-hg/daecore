@@ -633,9 +633,22 @@ class DroppedCitation(TypedDict):
     reason: Literal['cites_retired_memory', 'cites_replacement', 'quote_not_in_new_text', 'stale', 'over_limit']
 
 
+class UndoBlockerView(TypedDict):
+    """One reason an undo is refused: its kind, the sentence, and the item it names."""
+
+    kind: str
+    message: str
+    id: NotRequired[str]
+
+
 class CorrectionPacket(MutationPacket):
     id: NotRequired[str]
     correction_id: NotRequired[str]
+    # An undo refused because saved work relies on the replacement: the first of that work, how much there
+    # is, and the forward correction to make instead.
+    blockers: NotRequired[list[UndoBlockerView]]
+    blockers_total: NotRequired[int]
+    next: NotRequired[list[NextCall]]
     retired: NotRequired[list[str]]
     # The notes each retired memory keeps, read after the commit.
     notes_left: NotRequired[dict[str, NoteDisclosure]]

@@ -290,10 +290,12 @@ def revert_correction(
     cannot be read (`correction_unrecoverable`): make a new correction
     instead. Later corrections, authored edits, citations or
     written references that rely on the replacement
-    (`correction_has_dependents`): make a new correction instead; reads and
-    deliveries never block. A complete check covers retained memory, note
-    history and indexed sources; incomplete or busy evidence refuses with
-    `correction_isolation_unavailable` and a repair or retry action.
+    (`correction_has_dependents`): `blockers` names up to five, with
+    `blockers_total`, and `next` corrects the replacement forward instead;
+    reads and deliveries never block. A complete check covers retained
+    memory, note history and indexed sources; incomplete or busy evidence
+    refuses with `correction_isolation_unavailable` and a repair or retry
+    action.
     """
     packet = functools.partial(correction_packet, 'revert_correction')
     if not correction_id or not isinstance(correction_id, str):
@@ -329,6 +331,24 @@ def _undoable_correction(packet, store, correction_id: str):
     return prepared.correction_id, None
 
 
+def _dependents(store, refusal) -> dict:
+    """The saved work a refused undo would invalidate, and the forward correction of the replacement instead."""
+    from daecore.memory.evidence_inspection import dependents_shown
+
+    if not refusal.dependents:
+        return {}
+    fields = dependents_shown(refusal.dependents)
+    observed = store.observe(refusal.replacement) if refusal.replacement else None
+    if observed is not None:
+        fields['next_calls'] = [{
+            'tool': 'correct_memory',
+            'arguments': {'operation': 'replace', 'targets': [
+                {'id': refusal.replacement, 'memory_revision': observed.memory_revision}]},
+            'reason': 'Correct the replacement forward instead, with new text or retire; the work above stays.',
+        }]
+    return fields
+
+
 def _undo(packet, store, correction_id: str, *, ctx, model) -> PendingToolResult:
     """Undo the correction and describe what it restored."""
     from daecore.memory.correction import CorrectionDependencyError, CorrectionError
@@ -340,7 +360,7 @@ def _undo(packet, store, correction_id: str, *, ctx, model) -> PendingToolResult
     except CancellationRecoveryPending:
         raise
     except CorrectionDependencyError as exc:
-        return failed(packet, exc.code, str(exc), refused=True)
+        return failed(packet, exc.code, str(exc), refused=True, **_dependents(store, exc))
     except (CitationError, MemoryWriteTimeError, CorrectionIsolationError) as exc:
         return failed_from(packet, exc)
     except MEMORY_STORE_ACQUISITION_ERRORS:

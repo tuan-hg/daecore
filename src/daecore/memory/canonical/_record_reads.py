@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from typing import Any
 
@@ -41,6 +43,21 @@ _OBSERVED_RECORDS_SQL = (
 )
 
 
+
+# A check that only reads, and decides again under the writer lock, must not write: there a damaged
+# record raises instead of being held, and the writer's own read holds it.
+_READS_WITHOUT_HOLDS: ContextVar[bool] = ContextVar('canonical_reads_without_holds', default=False)
+
+
+@contextmanager
+def reads_without_holds() -> Iterator[None]:
+    """Within this scope, reading a damaged record raises ``MemoryStoreIntegrityError`` and writes nothing."""
+    token = _READS_WITHOUT_HOLDS.set(True)
+    try:
+        yield
+    finally:
+        _READS_WITHOUT_HOLDS.reset(token)
+
 class RecordReads:
     """The canonical database's record queries.
 
@@ -53,7 +70,8 @@ class RecordReads:
 
     def _decode_or_hold(self, row: Any) -> MemoryRecord | None:
         """Decode one row or atomically isolate its exact malformed payload."""
-        return decode_or_hold(row, connection=self._connection, read_only=self._mode == 'recovery-ro')
+        return decode_or_hold(row, connection=self._connection,
+                              read_only=self._mode == 'recovery-ro' or _READS_WITHOUT_HOLDS.get())
 
     def require_write_time(self, record_ids: Iterable[str], at: datetime) -> None:
         """Refuse a local change earlier than its records, current notes or retained events."""

@@ -41,7 +41,7 @@ from daecore.memory.correction_errors import (
     PendingCorrectionCollisionError,
 )
 from daecore.memory.correction_state import resolve_successor, review_retirement
-from daecore.memory.correction_undo import revert_correction
+from daecore.memory.correction_undo import revert_correction, undo_dependents
 from daecore.memory.records.authorship import (
     UNATTRIBUTED,
     MemoryAuthor,
@@ -369,7 +369,8 @@ class _CorrectionWrite:
                 before = winner_snapshot(fresh_winner)
         incoming_before = None
         if disposition is WinnerDisposition.REOPENED_RETIRED:
-            if self.proof_deadline is None:
+            # A replacement found retired only now had no sources read for it before the lock.
+            if self.source_references is None:
                 raise CorrectionTargetChangedError('replacement changed after preparation; read it again',
                                                    code='memory_changed')
             incoming_before = encode_dependencies(self.source_references(fresh_winner.id) | canonical_dependencies(
@@ -768,6 +769,7 @@ def correction_summary(record: MemoryRecord) -> dict[str, Any] | None:
 
 
 __all__ = [
+    'undo_dependents',
     'CorrectionDependencyError',
     'CorrectionError',
     'CorrectionTargetChangedError',

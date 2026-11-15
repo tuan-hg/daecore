@@ -1696,10 +1696,10 @@ A `corr_` id takes no other argument and shows one correction: its
 `operation`, `at`, `reason` and `created_by`; the memories it `retired`
 with their state now; its `replacement` (created, reused or reopened);
 `citations_added` to the replacement; `notes_left` on the retired
-memories; and `undo`: `possible` when nothing read blocks it, `blocked`
-with up to five `blockers`, or `unchecked` when only `revert_correction`
-can check what relies on the replacement. One that was undone shows
-`undone` and `undone_at`, without its reason.
+memories; and `undo`: `possible`, `blocked` with up to five
+`blockers` (saved work relying on the replacement among them), or
+`unchecked` with a `note` when that work cannot be read now. One that
+was undone shows `undone` and `undone_at`, without its reason.
 
 Refusals: a malformed or wrong-kind id (`invalid_id`): copy the id exactly
 from a read reply. Nothing you can read has the id (`not_found`): check it
@@ -2224,10 +2224,12 @@ left to undo. One with no saved state to return to, or a target that
 cannot be read (`correction_unrecoverable`): make a new correction
 instead. Later corrections, authored edits, citations or
 written references that rely on the replacement
-(`correction_has_dependents`): make a new correction instead; reads and
-deliveries never block. A complete check covers retained memory, note
-history and indexed sources; incomplete or busy evidence refuses with
-`correction_isolation_unavailable` and a repair or retry action.
+(`correction_has_dependents`): `blockers` names up to five, with
+`blockers_total`, and `next` corrects the replacement forward instead;
+reads and deliveries never block. A complete check covers retained
+memory, note history and indexed sources; incomplete or busy evidence
+refuses with `correction_isolation_unavailable` and a repair or retry
+action.
 ```
 
 <details>

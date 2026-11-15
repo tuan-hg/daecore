@@ -10,13 +10,12 @@ from jsonschema import Draft202012Validator
 from daecore.agent_use.features import AgentFeatures
 from daecore.memory.annotation_writes import annotate_record
 from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
-from daecore.memory.evidence_inspection import UNCHECKED_NOTE
 from daecore.memory.records.citations import CitationInput
 from daecore.memory.reference import resolve_correction_reference
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.result_catalog import public_result_schema
 from daecore.time_utils import utc_now
-from tests._helpers.evidence_ids import shown
+from tests._helpers.evidence_ids import shown, stored
 from tests._helpers.memory_revisions import correction_arguments, reviewed_revisions
 from tests._helpers.replies import rendered
 from tests.server.test_recall_support import served as served
@@ -66,7 +65,7 @@ def _same_reply(first, second):
     return {**first, 'duration_ms': 0} == {**second, 'duration_ms': 0}
 
 
-def test_a_replacement_shows_what_it_did_and_leaves_the_reference_check_to_the_undo(served):
+def test_a_replacement_shows_what_it_did_and_whether_anything_relies_on_it(served):
     tools, _base, store = served
     source = store.remember('The configuration documents port 3001.').record
     old = store.remember('Use port 3001.', citations=(CitationInput(source.id),)).record
@@ -88,8 +87,8 @@ def test_a_replacement_shows_what_it_did_and_leaves_the_reference_check_to_the_u
     (block,) = view['notes_left'].values()
     assert list(view['notes_left']) == [shown(old.id)] and block['total'] == 1
     assert [item['content'] for item in block['items']] == ['Confirmed against the configuration.']
-    # Undoing would remove the replacement, and only the undo checks what else relies on it.
-    assert view['undo'] == {'state': 'unchecked', 'note': UNCHECKED_NOTE}
+    # Undoing would remove the replacement; the undo's own check finds nothing relying on it.
+    assert view['undo'] == {'state': 'possible'}
     assert 'undone' not in view
 
 
@@ -178,10 +177,151 @@ def test_the_view_names_the_blockers_the_undo_refuses_with(served):
     # The undo refuses for the same correction, named in the order to revert.
     assert refusal['error']['code'] == 'correction_has_dependents'
     assert f"Revert these first, in order: {blocker['id']}" in refusal['error']['message']
-    # Once the later correction is undone, nothing read here blocks the first.
+    # Once the later correction is undone, nothing blocks the first.
     assert _revert(tools, second['correction_id'])['outcome'] == 'reverted'
-    assert _view(tools, first['correction_id'])['undo']['state'] == 'unchecked'
+    assert _view(tools, first['correction_id'])['undo'] == {'state': 'possible'}
     assert _revert(tools, first['correction_id'])['outcome'] == 'reverted'
+
+
+def test_saved_work_relying_on_a_replacement_is_named_in_the_view_and_the_refusal(served):
+    tools, _base, store = served
+    old = store.remember('Use port 3001.').record
+    done = _correct(tools, 'replace', old.id, 'The port policy changed.', new_content='Use port 3002.')
+    replacement = stored(store, done['id'])
+    # Text names it in its shown form or any spelling at least eight hexadecimal digits long, a citation
+    # cites it, a note names it, and a later correction's reason names it.
+    memories = [store.remember(f'Deployment step {step} follows {done["id"]}.').record.id for step in range(4)]
+    memories.append(store.remember('The runbook cites the port policy.',
+                                   citations=(CitationInput(replacement),)).record.id)
+    memories.append(store.remember(f'The firewall rule uses {replacement[:12]} too.').record.id)
+    holder = store.remember('The release checklist.').record
+    annotate_record(store, holder.id, content=f'Port as in {done["id"]}.',
+                    expected_revisions=reviewed_revisions(store, holder.id))
+    retired = store.remember('Use whichever port is free.').record
+    _correct(tools, 'retire', retired.id, f'The port is fixed by {done["id"]} now.')
+    before = [record.to_dict() for record in store.list_records(include_inactive=True)], store.list_events()
+
+    undo = _view(tools, done['correction_id'])['undo']
+    refusal = _revert(tools, done['correction_id'])
+
+    assert (undo['state'], undo['blockers_total'], len(undo['blockers'])) == ('blocked', 8, 5)
+    # Memories naming or citing it come first, by id; the note and the history follow.
+    assert [blocker['id'] for blocker in undo['blockers']] == sorted(shown(identity) for identity in memories)[:5]
+    assert {blocker['kind'] for blocker in undo['blockers']} == {'relies_on_replacement'}
+    assert refusal['error']['code'] == 'correction_has_dependents'
+    assert '8 pieces of saved work' in refusal['error']['message']
+    assert (refusal['blockers'], refusal['blockers_total']) == (undo['blockers'], 8)
+    # Instead of the undo, the replacement can be corrected forward; the work relying on it stays.
+    (step,) = refusal['next']
+    assert (step['tool'], step['arguments']) == ('correct_memory', {'operation': 'replace', 'targets': [
+        {'id': done['id'], 'memory_revision': store.observe(replacement).memory_revision}]})
+    assert ([record.to_dict() for record in store.list_records(include_inactive=True)], store.list_events()) == before
+
+
+def test_later_work_on_the_replacement_itself_is_named_in_the_refusal(served):
+    tools, _base, store = served
+    old = store.remember('Use port 3001.').record
+    done = _correct(tools, 'replace', old.id, 'The port policy changed.', new_content='Use port 3002.')
+    replacement = stored(store, done['id'])
+    annotate_record(store, replacement, content='Checked on the staging host.',
+                    expected_revisions=reviewed_revisions(store, replacement))
+
+    refusal = _revert(tools, done['correction_id'])
+
+    assert refusal['error']['code'] == 'correction_has_dependents'
+    assert refusal['blockers'] == [{'kind': 'relies_on_replacement', 'id': done['id'],
+                                    'message': 'The replacement holds later work of its own, such as a note or a '
+                                               'citation.'}]
+    assert refusal['next'][0]['tool'] == 'correct_memory'
+    assert _view(tools, done['correction_id'])['undo']['blockers'] == refusal['blockers']
+
+
+@pytest.mark.parametrize('refusal', ['busy', 'clock', 'citation', 'authority'])
+def test_a_check_the_undo_could_not_finish_leaves_the_view_unchecked(served, monkeypatch, refusal):
+    import daecore.memory.correction as correction
+    from daecore.memory.canonical.erasure_ledger import ErasureAuthorityError
+    from daecore.memory.canonical.errors import MemoryWriteTimeError
+    from daecore.memory.correction_dependencies import CorrectionIsolationError
+    from daecore.memory.records.citations import CitationError
+
+    tools, _base, store = served
+    old = store.remember('Use port 3001.').record
+    done = _correct(tools, 'replace', old.id, 'The port policy changed.', new_content='Use port 3002.')
+    raised = {'busy': CorrectionIsolationError('An earlier undo is still being recovered; check again shortly.',
+                                               unavailable=True, retryable=True),
+              'clock': MemoryWriteTimeError('The clock reads earlier than the correction.'),
+              'citation': CitationError('stale', 'A citation could not be read.', retryable=True),
+              'authority': ErasureAuthorityError('Erasure state could not be read.')}[refusal]
+
+    def stops(*_arguments, **_keywords):
+        raise raised
+
+    monkeypatch.setattr(correction, 'undo_dependents', stops)
+
+    assert _view(tools, done['correction_id'])['undo'] == {'state': 'unchecked', 'note': str(raised)}
+
+
+def test_frozen_update_reads_leave_the_reference_check_open(served):
+    from types import SimpleNamespace
+
+    from daecore import read_posture
+    from daecore.memory.evidence_inspection import FROZEN_NOTE, inspect_correction
+
+    tools, _base, store = served
+    old = store.remember('Use port 3001.').record
+    done = _correct(tools, 'replace', old.id, 'The port policy changed.', new_content='Use port 3002.')
+
+    with read_posture.bind(SimpleNamespace(frozen_at=utc_now())):
+        shown = inspect_correction(store, _whole(store, done['correction_id']))['correction']
+
+    assert shown['undo'] == {'state': 'unchecked', 'note': FROZEN_NOTE}
+
+
+def test_a_refused_undo_makes_no_write_wait(served, monkeypatch):
+    import daecore.memory.publication as publication
+
+    tools, _base, store = served
+    old = store.remember('Use port 3001.').record
+    done = _correct(tools, 'replace', old.id, 'The port policy changed.', new_content='Use port 3002.')
+    relying = store.remember(f'The deployment follows {done["id"]}.').record
+
+    def no_lock(**_arguments):
+        raise AssertionError('a refused undo made writes wait')
+
+    monkeypatch.setattr(publication, 'exclusive_publication', no_lock)
+    refusal = _revert(tools, done['correction_id'])
+
+    assert refusal['error']['code'] == 'correction_has_dependents'
+    assert [blocker['id'] for blocker in refusal['blockers']] == [shown(relying.id)]
+
+
+def test_work_saved_after_the_unlocked_check_still_refuses_the_undo(served, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import contextmanager
+
+    import daecore.memory.publication as publication
+
+    tools, _base, store = served
+    old = store.remember('Use port 3001.').record
+    done = _correct(tools, 'replace', old.id, 'The port policy changed.', new_content='Use port 3002.')
+    held, late = publication.exclusive_publication, []
+
+    @contextmanager
+    def then_saved(**arguments):
+        # Another caller saves work naming the replacement after the check that takes no lock,
+        # before the undo makes writes wait.
+        with ThreadPoolExecutor(max_workers=1) as other:
+            late.append(other.submit(
+                lambda: store.remember(f'A later step follows {done["id"]}.').record.id).result(timeout=60))
+        with held(**arguments):
+            yield
+
+    monkeypatch.setattr(publication, 'exclusive_publication', then_saved)
+    refusal = _revert(tools, done['correction_id'])
+
+    assert refusal['error']['code'] == 'correction_has_dependents'
+    assert [blocker['id'] for blocker in refusal['blockers']] == [shown(late[0])]
+    assert store.get(stored(store, done['id'])).is_current and not store.get(old.id).is_current
 
 
 def test_five_blockers_are_named_in_the_order_to_undo_them_and_the_rest_counted(served):

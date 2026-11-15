@@ -235,7 +235,10 @@ the states restored, so an old reason cannot expose a deleted replacement.
 
 The engine refuses an undo that would break saved links or citations, delete
 later authored work, or rely on an incomplete dependency check. Reading alone
-does not block it. Later accidental corrections may need to be undone first;
+does not block it. The check reads only the memories, histories and indexed
+files that name or cite the replacement, which the store's reference index
+finds, and runs before any write has to wait; it runs again while the undo
+holds the write lock. Later accidental corrections may need to be undone first;
 genuine later decisions must remain. Recovery applies these same checks before
 publishing restored or transferred memory. An interrupted accepted undo finishes
 forward, and ordinary writes cannot proceed until recovery finishes.

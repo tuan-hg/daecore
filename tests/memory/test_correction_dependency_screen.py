@@ -85,15 +85,15 @@ def test_documents_are_parsed_only_when_they_can_name_a_requested_memory(monkeyp
     assert parsed == [texts[0][4], texts[1][4]]
 
 
-def test_the_proof_under_the_writer_lock_gets_its_own_budget(tmp_path, monkeypatch):
-    clock = [100.0]
-    monkeypatch.setattr(dependencies, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+def test_the_proof_keeps_the_call_s_deadline_and_has_no_clock_of_its_own(tmp_path, monkeypatch):
+    import time
 
-    def slow_read(_texts, *, deadline):
-        clock[0] += 4.9  # Reading every retained source used most of its budget.
-        return lambda _target: set()
-
-    monkeypatch.setattr(dependencies, 'source_dependencies', slow_read)
-    store = SimpleNamespace(correction_index_path=tmp_path / 'index.db', lock_timeout_seconds=5.0, database=object())
+    store = SimpleNamespace(correction_index_path=tmp_path / 'index.db', database=object())
+    # Outside a call nothing limits the proof's time.
     with dependencies.dependency_scope(store) as (_references, deadline):
-        assert deadline == pytest.approx(104.9 + 5.0)
+        assert deadline is None
+    # Inside one, reading every source and the proof under the writer lock share the call's deadline.
+    call = SimpleNamespace(deadline_monotonic=time.monotonic() + 3600, active=True)
+    monkeypatch.setattr(dependencies, 'current_operation_context', lambda: call)
+    with dependencies.dependency_scope(store) as (_references, deadline):
+        assert deadline == call.deadline_monotonic

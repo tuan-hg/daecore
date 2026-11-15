@@ -103,28 +103,52 @@ class HistoryReads:
         )
         return [MemoryEvent.from_dict(json.loads(row[0])) for row in rows]
 
-    def correction_reference_records(self) -> Iterable[str]:
-        """Every retained body and note, including retired and unprojected rows.
+    def reference_candidates(self, target_id: str) -> tuple[list[str], list[str]]:
+        """The stored records and events that can rely on ``target_id``: records by id, events in append order.
 
-        A raw substring predicate in SQL cannot cover the written-link parser's
-        URL escapes and HTML entities, so every body is read; the dependency
-        proof decodes those spellings before deciding which bodies to parse.
+        The reference index names every record and event whose structure
+        names the memory, and every one whose text spells an ID beginning with
+        its first eight digits, the shortest lookup the link parser accepts;
+        the proof parses that text to decide. The assertion and citation events
+        of the records found come too: an assertion relies on what its record
+        names, and a citation event can reassert an edge to the memory without
+        naming it.
         """
-        rows = self._connection().execute('SELECT payload FROM records ORDER BY id')
-        yield from (str(row[0]) for row in rows)
-
-    def correction_reference_events(self, target_id: str) -> Iterable[str]:
-        """Retained event references and relevant assertion chains, in append order."""
+        from daecore.evidence_identity import MINIMUM_LOOKUP_LENGTH
         from daecore.memory.records.contracts import ASSERTION_EVENT_TYPES
 
-        event_types = sorted({event.value for event in ASSERTION_EVENT_TYPES} | {'citations_changed'})
-        slots = ','.join('?' for _ in event_types)
-        rows = self._connection().execute(
-            'SELECT e.payload FROM events e WHERE EXISTS (SELECT 1 FROM durable_reference_index d '
-            "WHERE d.owner_kind='event' AND d.owner_id=e.event_id AND d.target_id=?) "
-            f'OR e.event_type IN ({slots}) OR e.reason IS NOT NULL ORDER BY e.rowid', (target_id, *event_types),
-        )
-        yield from (str(row[0]) for row in rows)
+        prefix, _, body = target_id.partition('_')
+        owners = ('owners AS (SELECT owner_kind, owner_id FROM durable_reference_index WHERE target_id=:target '
+                  "UNION SELECT owner_kind, owner_id FROM durable_reference_index WHERE owner='written' "
+                  'AND target_id >= :shortest AND target_id < :beyond)')
+        # Every spelling that starts with the shortest lookup sorts before the same text followed by 'g',
+        # which follows every hexadecimal digit.
+        shortest = f'{prefix}_{body[:MINIMUM_LOOKUP_LENGTH]}'
+        found = {'target': target_id, 'shortest': shortest, 'beyond': shortest + 'g'}
+        conn = self._connection()
+        records = [str(row[0]) for row in conn.execute(
+            f'WITH {owners} SELECT payload FROM records '
+            "WHERE id IN (SELECT owner_id FROM owners WHERE owner_kind='record') ORDER BY id", found)]
+        relying = ', '.join(f"'{kind}'" for kind in sorted(
+            {event.value for event in ASSERTION_EVENT_TYPES} | {MemoryEventType.CITATIONS_CHANGED.value}))
+        events = [str(row[0]) for row in conn.execute(
+            f'WITH {owners}, '
+            "named AS (SELECT owner_id AS event_id FROM owners WHERE owner_kind='event'), "
+            "holders AS (SELECT owner_id AS record_id FROM owners WHERE owner_kind='record' "
+            'UNION SELECT e.record_id FROM named n JOIN events e ON e.event_id=n.event_id) '
+            'SELECT payload FROM events WHERE rowid IN ('
+            'SELECT e.rowid FROM named n JOIN events e ON e.event_id=n.event_id '
+            f'UNION SELECT e.rowid FROM holders h JOIN events e ON e.record_id=h.record_id AND e.event_type IN ({relying})'
+            ') ORDER BY rowid', found)]
+        return records, events
+
+    def canceled_correction_ids(self) -> list[str]:
+        """Every correction that was undone, the only ones whose effects an undo proof passes over."""
+        return [str(row[0]) for row in self._connection().execute(
+            "SELECT DISTINCT json_extract(payload, '$.metadata.correction_id') FROM events "
+            'WHERE event_type IN (?, ?) ORDER BY 1',
+            (MemoryEventType.CORRECTION_REVERTED.value, MemoryEventType.CANCELED_CORRECTION.value),
+        ) if row[0] is not None]
 
     def retirement_event(self, record_id: str, correction_id: str) -> MemoryEvent | None:
         """The unique indexed closing event; missing or ambiguous history proves none."""

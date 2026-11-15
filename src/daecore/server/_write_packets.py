@@ -71,7 +71,8 @@ def memory_neighbors(found, *, near_duplicate_at: float, calendar: Calendar | No
 def correction_packet(tool: str, *, correction_id: str | None = None, target_ids=(),
                       memory_id: str | None = None, restored=(),
                       retired=(), citations_removed=(), notices=(), carried=None, watched_files=(),
-                      memory_revisions=None, removed_count=None, **status) -> CorrectionPacket:
+                      memory_revisions=None, removed_count=None, blockers=(), blockers_total=None, next_calls=(),
+                      **status) -> CorrectionPacket:
     packet = envelope(tool, **status)
     if correction_id is not None:
         packet['correction_id'] = correction_id
@@ -100,6 +101,12 @@ def correction_packet(tool: str, *, correction_id: str | None = None, target_ids
         packet['citations_dropped'] = [dict(entry) for entry in dropped]
     if watched_files:
         packet['watched_files'] = list(watched_files)
+    if blockers:
+        # An undo refused because saved work relies on the replacement.
+        packet['blockers'] = [dict(blocker) for blocker in blockers]
+        packet['blockers_total'] = blockers_total
+    if next_calls:
+        packet['next'] = [dict(call) for call in next_calls]
     if notices:
         packet['notices'] = list(notices)
     return packet

@@ -158,6 +158,7 @@ def test_reopening_undo_preserves_new_retained_references(served, kind):
     tools, base, store = served
     original, _replacement, _citing, _retired, _first, second = _return_to_retained(tools, store)
     holder = store.remember('A later decision depends on the chosen port.').record
+    named = holder
     if kind in {'citation', 'retired_citation'}:
         holder = store.remember(holder.content, citations=(CitationInput(original.id),)).record
         if kind == 'retired_citation':
@@ -170,11 +171,11 @@ def test_reopening_undo_preserves_new_retained_references(served, kind):
         reference = shown(original.id)
         if kind == 'encoded_body':
             reference = f'[port]({reference.replace("_", "%5F")})'
-        store.remember(f'The new startup procedure follows {reference}.')
+        named = store.remember(f'The new startup procedure follows {reference}.').record
     elif kind == 'alternate':
-        store.remember('A retained deployment instruction.', metadata={
+        named = store.remember('A retained deployment instruction.', metadata={
             'alternate_phrasings': [f'The deployment follows {shown(original.id)}.'],
-        })
+        }).record
     elif kind in {'note', 'encoded_note'}:
         reference = shown(original.id)
         if kind == 'encoded_note':
@@ -191,6 +192,14 @@ def test_reopening_undo_preserves_new_retained_references(served, kind):
     refused = shown_packet(tools['revert_correction'](correction_id=second['correction_id'], model=None))
 
     assert not refused['ok'] and refused['code'] == 'correction_has_dependents', refused
+    # The refusal names the work by its kind: a memory, a note on one, or an indexed file.
+    found = {(blocker['message'], blocker.get('id')) for blocker in refused['blockers']}
+    if kind == 'source':
+        assert any(message == 'This indexed file names the replacement.' for message, _id in found), found
+    else:
+        sentence = ('A note on this memory names the replacement.' if kind in {'note', 'encoded_note'}
+                    else 'This memory names, cites or links to the replacement.')
+        assert (sentence, shown(named.id)) in found, found
     assert ([record.to_dict() for record in store.list_records(include_inactive=True)], store.list_events()) == before
 
 

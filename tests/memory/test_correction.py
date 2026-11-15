@@ -344,6 +344,31 @@ def test_undo_refuses_dependents_atomically_and_safe_order_restores_state(store,
         assert store.get(newer.id) is None
 
 
+def test_the_unlocked_undo_check_never_holds_a_damaged_record(store):
+    import json
+
+    from daecore.memory.canonical.errors import MemoryStoreIntegrityError
+    from daecore.memory.correction import undo_dependents
+
+    target = _remember(store, 'Original claim.')
+    winner = _hidden_winner(store, 'Corrected claim.', target.id)
+    correction = supersede_record(store, target.id, CorrectionRequest(
+        reason='Correct.', now=NOW,
+        expected_revisions=reviewed_revisions(store, target.id, winner=winner, winner_created=True),
+    ), replacement=Replacement(winner, created=True, activate=True))
+    conn = store.database._connection()
+    damaged = json.loads(conn.execute('SELECT payload FROM records WHERE id=?', (winner.id,)).fetchone()[0])
+    del damaged['schema_version']
+    with store._locked():
+        conn.execute('UPDATE records SET payload=? WHERE id=?', (json.dumps(damaged), winner.id))
+        conn.commit()
+
+    # The check outside the writer lock reads only: the damaged replacement is reported, not held.
+    with pytest.raises(MemoryStoreIntegrityError):
+        undo_dependents(store, correction['correction_id'])
+    assert conn.execute('SELECT COUNT(*) FROM record_holds').fetchone()[0] == 0
+
+
 def test_undo_names_transitive_dependencies_in_safe_order_even_at_the_same_time(store):
     first = _remember(store, 'First claim.')
     second = _hidden_winner(store, 'Second claim.', first.id)

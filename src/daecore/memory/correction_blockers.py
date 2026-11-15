@@ -151,6 +151,21 @@ def _participant_blockers(occurrence, *, get_record: Any) -> list[UndoBlocker]:
     return blockers
 
 
+_RELIES = {
+    'replacement': 'The replacement holds later work of its own, such as a note or a citation.',
+    'memory': 'This memory names, cites or links to the replacement.',
+    'note': 'A note on this memory names the replacement.',
+    'history': "This memory's history names the replacement.",
+    'file': 'This indexed file names the replacement.',
+}
+
+
+def dependent_blockers(dependents) -> list[UndoBlocker]:
+    """One blocker for each piece of saved work that relies on the replacement, given as ``(kind, id)``."""
+    return [UndoBlocker('relies_on_replacement', CorrectionDependencyError.code, _RELIES[kind], identity)
+            for kind, identity in dependents]
+
+
 def read_undo_check(reader, correction_id: str, *, get_record: Any) -> UndoCheck:
     """Every blocker a read can establish for undoing ``correction_id``, which must exist.
 
@@ -178,5 +193,6 @@ def read_undo_check(reader, correction_id: str, *, get_record: Any) -> UndoCheck
 
 
 __all__ = ['HISTORY_INCOMPLETE', 'HISTORY_UNREADABLE', 'OWNERSHIP_LOST', 'REPLACEMENT_UNAVAILABLE',
-           'UndoBlocker', 'UndoCheck', 'closing_winner', 'dependent_corrections', 'effect_blockers', 'read_undo_check',
+           'UndoBlocker', 'UndoCheck', 'closing_winner', 'dependent_blockers', 'dependent_corrections', 'effect_blockers',
+           'read_undo_check',
            'retired_by', 'retirement_route']

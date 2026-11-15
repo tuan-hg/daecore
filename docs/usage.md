@@ -162,11 +162,14 @@ building on it: its operation, time, reason and author, the memories it retired
 with their state now, its replacement and whether the correction created, reused
 or reopened it, the citations it added to the replacement, and how many notes
 stay on the retired memories. `undo` says whether `revert_correction` would go
-through: `possible` when nothing the read can check blocks it, `blocked` with up
-to five blockers and their total, or `unchecked` when the correction created or
-reopened its replacement, because only the undo itself checks whether other
-saved work relies on that replacement. The undo still makes its own final checks
-when it runs. The store keeps the citations a correction added without recording
+through: `possible`, or `blocked` with up to five blockers and their total. When
+the correction created or reopened its replacement, the view runs the undo's own
+check, so saved work that relies on that replacement is named among the
+blockers: a memory that names or cites it, a note, a memory's history or an
+indexed file. `unchecked`, with a `note`, means that work could not be read now,
+as while an update runs. The undo repeats its checks when it runs, and its
+refusal names the same work, with `next` offering a forward correction of the
+replacement instead. The store keeps the citations a correction added without recording
 whether each was carried over or named in the request, and does not keep the
 ones it dropped: `correct_memory`'s reply is the only place those two lists
 appear. A memory the read cannot open is counted, not named, and a correction
