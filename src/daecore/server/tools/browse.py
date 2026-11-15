@@ -156,11 +156,11 @@ def browse(
     answer is a number or a split, recall for the best few answers, and
     inspect for one item in full.
 
-    query holds from, where, order and include; the schema names every key
-    and value. Without a query it lists current memory and the selected
-    workspaces' passages, newest first. workspaces selects whose documents
-    and named files count; memory comes from every workspace. Broaden it
-    only for a reason in the task; an empty result alone is not one.
+    The schema names every key and value. Without a query it lists current
+    memory and the selected workspaces' passages, newest first. workspaces
+    selects whose documents and named files count; memory comes from every
+    workspace. Broaden it only for a reason in the task; an empty result
+    alone is not one.
 
     What the schema cannot say:
     - Every key in where must hold; a kind of record that cannot carry a
@@ -189,13 +189,13 @@ def browse(
       when resolution names it. status, resolution, target and target_in (a
       doc_ id) describe links the record writes. items bounds the distinct
       held items linked, occurrences the links; absent true means none.
-    - from links lists one row per link, under every selected record it
-      joins: from, to, direction, owner, status or resolution, and the text
-      written.
+    - from links lists one row per link under each selected record it
+      joins: its ends, direction, owner, status or resolution, and text.
     - named_file is a path or filename in the selected workspaces; a bare
       name in a memory applies only to its own workspace and is never a
       clear match. source_path is a file's exact path; format and heading
-      (an exact title) hold for whole documents only.
+      (an exact title) hold for whole documents only. code_references
+      flagged is health's code-name queue.
     - order is by recorded_at, undated passages last either way; or by a
       number, largest first unless desc is false, among the kinds of record
       that carry it. Each item then shows that number.
@@ -266,11 +266,11 @@ def _rows_read(totals: dict) -> int:
 @read_budget()
 def fetch_stats(
     query: Annotated[StatsQuery | None, Field(description=(
-        'What to count: conditions that must all hold, up to two groupings, a measure and reports.'
+        'What to count: conditions, up to two groupings, a measure and reports.'
     ))] = None,
     workspaces: ReadWorkspaces = 'current',
     cursor: Annotated[str | None, Field(description=(
-        "The previous group page's `cursor`, with the same query and workspaces. Omit to start."
+        "The last group page's `cursor`, with the same query and workspaces."
     ))] = None,
     ctx: Context | None = None,
 ) -> StatsPacket:
@@ -353,7 +353,7 @@ def fetch_stats(
         selected = request.where
         store, searcher = _lanes(selected, linked=selected.links is not None or request.link_split is not None,
                                  reported='links' in request.reports,
-                                 names=selected.named_file is not None or 'named_file' in request.group)
+                                 names=selected.reads_names or 'named_file' in request.group)
         result = _fetch_stats(
             request, searcher=searcher, memory_database=store.database if store else None,
             selection=selection, policy_snapshot=policy_snapshot, cursor=cursor,

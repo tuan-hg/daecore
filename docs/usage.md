@@ -211,7 +211,9 @@ Check the current code before deciding the claim is outdated. Use `inspect` with
 `include: ["code_references"]`, as the reply's `next` suggests, for exact references and all
 workspace details; follow its cursor when present. A correction clears the warning and starts new
 observations for its replacement; a note alone does not. The warning changes
-neither ranking nor the memory's tier.
+neither ranking nor the memory's tier. To list every flagged memory, browse
+with `where: {"code_references": "flagged"}`; `fetch_stats` counts them with
+the same condition.
 
 `health` and `daecore memory health` also count the memories with a missing
 code reference, the references missing everywhere for less than a day, and the

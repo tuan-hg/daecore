@@ -78,9 +78,11 @@ def insert_event(conn: Any, event: MemoryEvent) -> None:
     if event.event_type in ASSERTION_EVENT_TYPES:
         # An intentional assertion is new authored work even when the body
         # and metadata stay equal. Delivery/classifier events do not do this.
+        from daecore.memory.canonical import _name_history
         from daecore.memory.canonical._revisions import advance_record
 
         advance_record(conn, event.record_id)
+        _name_history.assertion_changed(conn)
 
 
 def write_event_projections(conn: Any, event: MemoryEvent, rowid: int, payload: dict) -> None:

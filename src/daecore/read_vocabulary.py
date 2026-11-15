@@ -111,6 +111,8 @@ WHERE: tuple[Field, ...] = (
     Field('links', 'links', LINKED),
     Field('named_file', 'text', MEMORY, limit=4096),
     Field('named_file_match', 'choice', MEMORY, values=NAME_MATCHES, requires='named_file'),
+    # Memories whose written code names are gone from every workspace: the review queue health counts.
+    Field('code_references', 'choice', MEMORY, values=('flagged',)),
     # A path is matched as stored, spaces included, so it is never trimmed as other text is.
     Field('source_path', 'exact', SOURCES, limit=4096),
     Field('format', 'choices', (DOCUMENT,), values=FORMATS),

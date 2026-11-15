@@ -23,6 +23,9 @@ from daecore.named_references import NamedReference
 _HISTORY_COLUMNS = tuple(field.name for field in fields(NameHistory) if field.name != 'coverage')
 _TARGET_COLUMNS = 'record_id,incarnation_id,assertion_id,asserted_at,content_digest,value,kinds,name_key'
 _REVISION_KEY = 'name_history_revision'
+# Rises with each authored assertion, which restarts its memory's name checks. Name rounds do not guard on it:
+# a round's stale assertion is judged unchecked, never flagged.
+_ASSERTION_KEY = 'name_assertion_revision'
 _UNUSED_COVERAGE = ('SELECT coverage_hash FROM name_coverage WHERE coverage_hash NOT IN '
                     '(SELECT coverage_hash FROM name_observations WHERE coverage_hash IS NOT NULL)')
 _NAME_KEY_COLUMNS = 'record_id,assertion_id,name_key,workspace_id'
@@ -79,6 +82,19 @@ def _advance_observations(conn, changed, *, completed=()) -> bool:
     return advanced
 
 
+def missing_everywhere(conn, workspace_ids) -> list[str]:
+    """The memories that can hold a name missing from every workspace: one some workspace once held, now
+    absent, and seen present by none of ``workspace_ids``. Each flagged memory is among them; a reader still
+    judges each against the current scans."""
+    marks = ','.join('?' for _ in workspace_ids)
+    return [row[0] for row in conn.execute(
+        "SELECT DISTINCT o.record_id FROM name_observations o "
+        "WHERE o.state='absent' AND o.missing_since IS NOT NULL AND o.first_seen IS NOT NULL "
+        "AND NOT EXISTS (SELECT 1 FROM name_observations p WHERE p.record_id=o.record_id "
+        "AND p.assertion_id=o.assertion_id AND p.name_key=o.name_key AND p.state='present' "
+        f"AND p.workspace_id IN ({marks})) ORDER BY o.record_id", tuple(workspace_ids))]
+
+
 def revision(conn) -> int:
     row = conn.execute('SELECT value FROM runtime_state WHERE key=?', (_REVISION_KEY,)).fetchone()
     if row is None:
@@ -87,6 +103,23 @@ def revision(conn) -> int:
     if not isinstance(value, str) or not value.isascii() or not value.isdigit() or str(int(value)) != value:
         raise MemoryStoreIntegrityError('name history revision is malformed')
     return next_revision(int(value), changed=False)
+
+
+def assertion_changed(conn) -> None:
+    """Record that an authored assertion restarted its memory's name checks."""
+    conn.execute('INSERT INTO runtime_state(key,value) VALUES(?,?) '
+                 'ON CONFLICT(key) DO UPDATE SET value=CAST(runtime_state.value AS INTEGER)+1',
+                 (_ASSERTION_KEY, '1'))
+
+
+def assertion_revision(conn) -> int:
+    """How many authored assertions have restarted name checks; 0 before the first."""
+    row = conn.execute('SELECT value FROM runtime_state WHERE key=?', (_ASSERTION_KEY,)).fetchone()
+    if row is None:
+        return 0
+    if not str(row[0]).isdecimal():
+        raise MemoryStoreIntegrityError('the name assertion revision is malformed')
+    return int(row[0])
 
 
 def _advance_revision(conn) -> None:

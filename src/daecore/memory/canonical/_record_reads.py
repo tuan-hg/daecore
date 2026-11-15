@@ -397,6 +397,20 @@ class RecordReads:
     def name_history_revision(self):
         return _name_history.revision(self._connection())
 
+    def name_assertion_revision(self) -> int:
+        return _name_history.assertion_revision(self._connection())
+
+    def name_flag_candidates(self, workspace_ids):
+        return _name_history.missing_everywhere(self._connection(), workspace_ids)
+
+    def publication_epoch(self) -> str:
+        """The store's identity across a restore or transfer, which rotates it."""
+        from daecore.memory.canonical._revisions import PUBLICATION_EPOCH_KEY, checked_epoch
+
+        row = self._connection().execute('SELECT value FROM daecore_meta WHERE key=?',
+                                         (PUBLICATION_EPOCH_KEY,)).fetchone()
+        return checked_epoch(row[0] if row is not None else None)
+
     def name_observation_markers(self, workspace_ids):
         return _name_history.observation_markers(self._connection(), workspace_ids)
 

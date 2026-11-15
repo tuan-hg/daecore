@@ -145,11 +145,11 @@ recorded, which memories have a broken citation. Use fetch_stats when the
 answer is a number or a split, recall for the best few answers, and
 inspect for one item in full.
 
-query holds from, where, order and include; the schema names every key
-and value. Without a query it lists current memory and the selected
-workspaces' passages, newest first. workspaces selects whose documents
-and named files count; memory comes from every workspace. Broaden it
-only for a reason in the task; an empty result alone is not one.
+The schema names every key and value. Without a query it lists current
+memory and the selected workspaces' passages, newest first. workspaces
+selects whose documents and named files count; memory comes from every
+workspace. Broaden it only for a reason in the task; an empty result
+alone is not one.
 
 What the schema cannot say:
 - Every key in where must hold; a kind of record that cannot carry a
@@ -178,13 +178,13 @@ What the schema cannot say:
   when resolution names it. status, resolution, target and target_in (a
   doc_ id) describe links the record writes. items bounds the distinct
   held items linked, occurrences the links; absent true means none.
-- from links lists one row per link, under every selected record it
-  joins: from, to, direction, owner, status or resolution, and the text
-  written.
+- from links lists one row per link under each selected record it
+  joins: its ends, direction, owner, status or resolution, and text.
 - named_file is a path or filename in the selected workspaces; a bare
   name in a memory applies only to its own workspace and is never a
   clear match. source_path is a file's exact path; format and heading
-  (an exact title) hold for whole documents only.
+  (an exact title) hold for whole documents only. code_references
+  flagged is health's code-name queue.
 - order is by recorded_at, undated passages last either way; or by a
   number, largest first unless desc is false, among the kinds of record
   that carry it. Each item then shows that number.
@@ -220,7 +220,7 @@ cursor without it.
       "description": "What to list: conditions that must all hold, the order and what to show beside each item.",
       "properties": {
         "from": {
-          "description": "records (default) or links: each link the one links condition matches",
+          "description": "records (default) or links matching its one links condition",
           "enum": [
             "records",
             "links"
@@ -285,6 +285,10 @@ cursor without it.
                 }
               },
               "type": "object"
+            },
+            "code_references": {
+              "const": "flagged",
+              "type": "string"
             },
             "contains": {
               "type": "string"
@@ -671,7 +675,7 @@ cursor without it.
         }
       ],
       "default": "current",
-      "description": "`current` (default), `all`, or a list of enabled workspace names: whose documents count."
+      "description": "`current` (default), `all` or enabled workspace names: whose documents count."
     }
   },
   "type": "object"
@@ -1054,15 +1058,15 @@ retry.
   "additionalProperties": false,
   "properties": {
     "cursor": {
-      "description": "The previous group page's `cursor`, with the same query and workspaces. Omit to start.",
+      "description": "The last group page's `cursor`, with the same query and workspaces.",
       "type": "string"
     },
     "query": {
       "additionalProperties": false,
-      "description": "What to count: conditions that must all hold, up to two groupings, a measure and reports.",
+      "description": "What to count: conditions, up to two groupings, a measure and reports.",
       "properties": {
         "from": {
-          "description": "records (default) or links: each link the one links condition matches",
+          "description": "records (default) or links matching its one links condition",
           "enum": [
             "records",
             "links"
@@ -1159,6 +1163,10 @@ retry.
                 }
               },
               "type": "object"
+            },
+            "code_references": {
+              "const": "flagged",
+              "type": "string"
             },
             "contains": {
               "type": "string"
@@ -1545,7 +1553,7 @@ retry.
         }
       ],
       "default": "current",
-      "description": "`current` (default), `all`, or a list of enabled workspace names: whose documents count."
+      "description": "`current` (default), `all` or enabled workspace names: whose documents count."
     }
   },
   "type": "object"

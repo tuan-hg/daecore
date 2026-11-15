@@ -40,6 +40,10 @@ _MESSAGES = {
     'reports_omitted': 'Optional reports were omitted to fit the reply. Request those reports separately.',
     'reports_empty': ('Reports with no records of the kinds they measure were left out; their absence is not a '
                       'count of zero.'),
+    'code_references_incomplete': (
+        'Some workspace has no current full scan, so no code name can be judged missing yet; memories '
+        'flagged for missing code names are unknown here, not absent.'
+    ),
     'files_unchecked': ('Some paths lack a completed file scan. They remain unresolved until a scan can '
                         'distinguish outside files from missing targets.'),
     'delivered_queries_unavailable': 'Delivery history could not be read; it is unknown here, not empty.',

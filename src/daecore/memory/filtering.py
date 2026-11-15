@@ -73,6 +73,8 @@ class Filters:
     links: tuple[Mapping[str, Any], ...] | None = None
     named_file: str | None = None
     named_file_match: str | None = None
+    # `flagged` selects the memories a code name gone from every workspace flags.
+    code_references: str | None = None
     # Numbers, each as the inclusive range asked for; an open end is None.
     size: tuple[int | None, int | None] | None = None
     lineage_members: tuple[int | None, int | None] | None = None
@@ -107,6 +109,11 @@ class Filters:
     def wants_sources(self) -> bool:
         """Whether the selection reads the source index: its passages, its whole documents or both."""
         return self.wants_corpus or self.wants_documents
+
+    @property
+    def reads_names(self) -> bool:
+        """Whether a condition reads the code names memories write: a named file, or flagged ones."""
+        return self.named_file is not None or self.code_references is not None
 
     @property
     def needs_confirmation(self) -> bool:

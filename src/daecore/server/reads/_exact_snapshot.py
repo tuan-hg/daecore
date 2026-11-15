@@ -37,6 +37,8 @@ class Needs:
     support: bool = False
     withdrawals_only: bool = False
     names: bool = False
+    # Selecting the memories a missing code name flags: a cursor binds the queue's own state.
+    flagged: bool = False
 
 
 def read_snapshot(sources: Sources, needs: Needs, read, *, retry=True, may_retry=None):
@@ -90,10 +92,13 @@ class Snapshot:
                                       else None)
         self.name_markers = self.reader.name_observation_markers(sources.selection.workspace_ids) if needs.names and self.reader else None
         self._name_read = None
+        self._flagged = None
+        flagged_state = self.flagged_names().state if needs.flagged else None
         from dataclasses import asdict
 
         self.state = digest([index_state, self.memory_store_revision, self.contract, self.label_revision, self._access,
-                             {key: asdict(value) for key, value in self.name_markers.items()} if self.name_markers is not None else None])
+                             {key: asdict(value) for key, value in self.name_markers.items()} if self.name_markers is not None else None,
+                             flagged_state])
         self.index_revision = index_state[2] if index_state else None
         self._memory_database = database if reads_store else None
         self._policy_snapshot = sources.policy_snapshot
@@ -221,6 +226,19 @@ class Snapshot:
             if filters.named_file is not None:
                 self._name_read.select(filters.named_file, filters.named_file_match)
         return self._name_read
+
+    def flagged_names(self):
+        """The memories a missing code name flags, read once per snapshot and reused while unchanged."""
+        from daecore.memory.name_support import flagged_queue
+        from daecore.retrieval.name_history import current_name_support
+
+        if self._flagged is None:
+            view = (current_name_support(self.reader, self.searcher.conn if self.searcher else None)
+                    if self.reader is not None else None)
+            self._flagged = flagged_queue(view, self.policy['consent'])
+            if not self._flagged.complete:
+                self.degradations.append('code_references_incomplete')
+        return self._flagged
 
     def name_metadata(self):
         return self._name_read.metadata() if self._name_read is not None and self._name_read.ready else None

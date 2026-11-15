@@ -34,7 +34,7 @@ def remember(served, text, *, project=True):
     return record
 
 
-def observe(served, *, present=False, age=0, boot=None, complete=True, cancelled=None):
+def observe(served, *, present=False, age=0, boot=None, complete=True, cancelled=None, before_commit=None):
     _, base, store = served
     registry = load_registry()
     registry = Registry(tuple(replace(entry, root_identity=root_identity(Path(entry.root_path)))
@@ -50,6 +50,9 @@ def observe(served, *, present=False, age=0, boot=None, complete=True, cancelled
                 policy_hash=resolve_workspace_policy(authority, entry.workspace_id).policy_hash)
             scans.append(writer.finish(finished_at=start + .01, coverage_hash='a' * 64,
                          error=None if complete else 'interrupted', files_read=0))
+    # The scan is published; the store has not yet recorded what it saw.
+    if before_commit is not None:
+        before_commit()
     capture = store.capture_name_targets()
     store.commit_name_observations(capture, {target: tuple(NameObservation(
         scan.workspace_id, scan.scan_id, scan.boot_id, scan.started_at, scan.finished_at,
@@ -544,3 +547,110 @@ def test_inspect_judges_each_name_once_and_details_only_what_it_shows(served, mo
     calls.update(assess=0, details=0)
     inspected = rendered(tools['inspect'](id=record.id, include=['code_references']))
     assert inspected['code_references']['total'] == 2 and calls == {'assess': 1, 'details': 1}
+
+
+def test_the_flagged_condition_lists_and_counts_exactly_the_memories_health_flags(served):
+    tools, _, _ = served
+    first = remember(served, 'The installer uses `OldInstaller`.')
+    second = remember(served, 'The builder uses `old_builder.py`.')
+    flag(served)
+    # Saved after the scans, its name is unchecked rather than missing.
+    remember(served, 'The runner uses `FreshRunner`.')
+    where = {'id_prefix': ['mem_'], 'code_references': 'flagged'}
+
+    page = rendered(tools['browse'](query={'where': where, 'include': ['totals']}, workspaces='all'))
+    counted = rendered(tools['fetch_stats'](query={'where': where}, workspaces='all'))
+
+    assert {item['id'] for item in page['items']} == {shown(first.id), shown(second.id)}
+    assert page['totals'] == counted['totals'] and 'notices' not in page
+    assert rendered(tools['health']())['code_references']['flagged_memories'] == 2
+
+
+def test_the_flagged_condition_says_flags_are_unknown_while_a_workspace_lacks_a_full_scan(served):
+    tools, _, _ = served
+    remember(served, 'The installer uses `OldInstaller`.')
+    flag(served)
+    observe(served, complete=False)
+
+    page = rendered(tools['browse'](query={'where': {'code_references': 'flagged'}}, workspaces='all'))
+
+    assert not page.get('items')
+    assert 'code_references_incomplete' in [notice['code'] for notice in page['notices']]
+
+
+def test_the_flagged_queue_is_read_once_until_a_memory_or_its_names_change(served, monkeypatch):
+    from daecore.memory import name_support
+
+    tools, _, store = served
+    record = remember(served, 'The installer uses `OldInstaller`.')
+    flag(served)
+    reads = []
+    queue = name_support.NameSupportRead.queue
+
+    def counted(view, consent):
+        reads.append(view)
+        return queue(view, consent)
+
+    monkeypatch.setattr(name_support.NameSupportRead, 'queue', counted)
+    flagged = {'query': {'where': {'code_references': 'flagged'}}, 'workspaces': 'all'}
+
+    for _ in range(2):
+        assert [item['id'] for item in rendered(tools['browse'](**flagged))['items']] == [shown(record.id)]
+    assert len(reads) == 1
+    # A new memory changes what could be flagged, so the queue is read again.
+    remember(served, 'The builder uses `old_builder.py`.')
+    assert [item['id'] for item in rendered(tools['browse'](**flagged))['items']] == [shown(record.id)]
+    assert len(reads) == 2
+    # An acknowledged disappearance no longer flags the memory.
+    assert _acknowledge(tools, record, store, ['OldInstaller'])['outcome'] == 'acknowledged'
+    assert not rendered(tools['browse'](**flagged)).get('items')
+    assert len(reads) == 3
+
+
+def test_the_queue_takes_in_what_a_round_commits_before_it_finishes(served, monkeypatch):
+    monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 1)
+    monkeypatch.setattr(name_state, 'ROUND_BATCH_PAUSE_SECONDS', 0)
+    tools, _, _ = served
+    records = [remember(served, f'The installer uses `OldInstaller{number}`.') for number in range(2)]
+    flag(served)
+    flagged = {'query': {'where': {'code_references': 'flagged'}}, 'workspaces': 'all'}
+
+    def listed():
+        return {item['id'] for item in rendered(tools['browse'](**flagged)).get('items', ())}
+
+    assert listed() == {shown(record.id) for record in records}
+    # A new scan publishes and the queue is read before the store records what it saw: nothing can be
+    # judged against it yet. The round then dies after its first batch, before it finishes.
+    seen, checks = [], iter([False, True])
+    with pytest.raises(InterruptedError):
+        observe(served, cancelled=lambda: next(checks), before_commit=lambda: seen.append(listed()))
+    assert seen == [set()]
+    # The batch it did commit judges one memory against the new scan, and the queue shows it.
+    assert len(listed()) == 1
+
+
+def test_saving_a_flagged_memory_again_waits_for_a_new_check_of_its_names(served):
+    tools, _, store = served
+    record = remember(served, 'The installer uses `OldInstaller`.')
+    flag(served)
+    flagged = {'query': {'where': {'code_references': 'flagged'}}, 'workspaces': 'all'}
+    assert [item['id'] for item in rendered(tools['browse'](**flagged))['items']] == [shown(record.id)]
+
+    # The same text saved again is a new assertion, which the next scan must check.
+    assert store.remember('The installer uses `OldInstaller`.').disposition.value == 'reaffirmed'
+
+    assert not rendered(tools['browse'](**flagged)).get('items')
+
+
+def test_a_cursor_through_the_flagged_queue_ends_when_the_queue_changes(served):
+    tools, _, store = served
+    records = [remember(served, f'The installer uses `OldInstaller{number}`.') for number in range(21)]
+    flag(served)
+    flagged = {'query': {'where': {'code_references': 'flagged'}}, 'workspaces': 'all'}
+    first = rendered(tools['browse'](**flagged))
+    assert len(first['items']) == 20 and first['cursor']
+
+    assert _acknowledge(tools, records[0], store, ['OldInstaller0'])['outcome'] == 'acknowledged'
+    stale = rendered(tools['browse'](**flagged, cursor=first['cursor']))
+
+    assert stale['error']['code'] == 'cursor_stale', stale

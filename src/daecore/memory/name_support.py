@@ -1,8 +1,10 @@
 """Read assertion-bound missing names from admitted store and index snapshots."""
 from __future__ import annotations
 
+import hashlib
 import json
-from dataclasses import dataclass
+import threading
+from dataclasses import asdict, dataclass, replace
 from typing import Literal, NotRequired, TypedDict
 
 from daecore.documents.excerpts import bounded_prefix
@@ -115,6 +117,34 @@ class NamesAssessment:
     not_tracked: int = 0
     # Each recently missing name with the moment its day began.
     recent: tuple[tuple[str, float], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class QueuedMemory:
+    id: str
+    owned: bool
+    # The latest sighting among its missing names: when the most recent of them disappeared.
+    missing_at: float | None
+    names: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class NamesQueue:
+    """The memories a code name gone from every workspace flags, owned first and most recently missing first.
+
+    ``complete`` is false while some workspace has no current full scan or the scans cannot be read: then no
+    name can be judged missing, and the queue is empty. ``recently_missing`` counts names missing from every
+    workspace for less than 24 hours.
+    """
+    complete: bool
+    flagged: tuple[QueuedMemory, ...] = ()
+    recently_missing: int = 0
+    # A digest of every fact the queue was read from, which a listing's cursor binds; None while it is unknown.
+    state: str | None = None
+
+    @property
+    def ids(self) -> list[str]:
+        return [memory.id for memory in self.flagged]
 
 
 class NameSupportRead:
@@ -298,17 +328,86 @@ class NameSupportRead:
                 totals['not_tracked'] += found.not_tracked
             return totals
         finally:
-            self.events.clear()
-            self.histories.clear()
-            self.reviews.clear()
-            self.targets.clear()
-            self.acknowledged.clear()
+            self._release()
+
+    def queue(self, consent) -> NamesQueue:
+        """The review queue, judged only for the memories that can hold a name missing everywhere."""
+        from daecore.memory.policy import record_is_consented
+
+        if not self.readable or not self.complete:
+            return NamesQueue(complete=False)
+        flagged, recent = [], 0
+        candidates = self.reader.name_flag_candidates(tuple(self.entries))
+        for offset in range(0, len(candidates), 400):
+            # A retired memory's observations stay in the store but never flag it: skip reading its history.
+            records = [record for record in map(self.reader.get_record, candidates[offset:offset + 400])
+                       if record is not None and record.is_current and not record.pending_winner_for
+                       and record_is_consented(record, consent)]
+            try:
+                self.prefetch(records)
+                for record in records:
+                    found = self.assess(record)
+                    recent += found.recently_missing
+                    if found.gone:
+                        sightings = [name.last_seen for name in found.gone if name.last_seen is not None]
+                        flagged.append(QueuedMemory(record.id, record.is_owned, max(sightings, default=None),
+                                                     tuple(name.name for name in found.gone)))
+            finally:
+                self._release()
+        flagged.sort(key=lambda memory: (not memory.owned, memory.missing_at is None, -(memory.missing_at or 0),
+                                         memory.id))
+        return NamesQueue(True, tuple(flagged), recent)
+
+    def queue_state(self, consent) -> str:
+        """A digest of every fact the queue is read from, so an equal state reads an equal queue: the store,
+        its text and eligibility, its name history (rounds and acknowledgments), the assertions names are
+        judged for, each workspace's observations so far, even of a round not yet finished, consent, the
+        serving process and the workspaces with their current scans."""
+        reader = self.reader
+        markers = reader.name_observation_markers(tuple(sorted(self.entries)))
+        facts = (reader.publication_epoch(), reader.query_revision(), reader.name_history_revision(),
+                 reader.name_assertion_revision(),
+                 sorted((key, asdict(marker)) for key, marker in markers.items()), consent, self.boot_id,
+                 sorted((key, entry.root_identity) for key, entry in self.entries.items()),
+                 sorted((key, scan.scan_id, scan.boot_id, scan.coverage_hash, scan.policy_hash, scan.started_at,
+                         scan.finished_at) for key, scan in self.scans.items()))
+        return hashlib.sha256(json.dumps(facts, sort_keys=True, default=str).encode('utf-8')).hexdigest()
+
+    def _release(self) -> None:
+        """Drop a page's decoded event and history data."""
+        self.events.clear()
+        self.histories.clear()
+        self.reviews.clear()
+        self.targets.clear()
+        self.acknowledged.clear()
 
     @staticmethod
     def _matches(history, scan):
         return (history.checked_basis == 'scan' and history.scan_id == scan.scan_id
                 and history.boot_id == scan.boot_id and history.checked_coverage_hash == scan.coverage_hash
                 and history.checked_start == scan.started_at and history.checked_finish == scan.finished_at)
+
+
+_reused: NamesQueue | None = None
+_reuse_lock = threading.Lock()
+
+
+def flagged_queue(view: NameSupportRead | None, consent) -> NamesQueue:
+    """``view``'s review queue, reused while every fact it was read from is unchanged.
+
+    ``view`` is None when no index or serving process can judge names, which leaves the queue unknown.
+    """
+    global _reused
+    if view is None or not view.readable or not view.complete:
+        return NamesQueue(complete=False)
+    state = view.queue_state(consent)
+    with _reuse_lock:
+        if _reused is not None and _reused.state == state:
+            return _reused
+    queue = replace(view.queue(consent), state=state)
+    with _reuse_lock:
+        _reused = queue
+    return queue
 
 
 def _date(value):
@@ -360,7 +459,8 @@ def names_count(missing) -> NamesCount | None:
     return {'missing': len(missing)} if missing else None
 
 
-__all__ = ['MissingWorkspace', 'MissingName', 'NameSupportRead', 'NamesAssessment', 'NamesCount',
+__all__ = ['MissingWorkspace', 'MissingName', 'NameSupportRead', 'NamesAssessment', 'QueuedMemory',
+           'NamesQueue', 'flagged_queue', 'NamesCount',
            'NamesHealth',
            'NamesDetails', 'names_count', 'names_details', 'NAME_DETAILS_TIME_PATHS',
            'NAMES_PREVIEW_LIMIT']

@@ -125,7 +125,7 @@ def query_type(tool: str, *, where, group, parts) -> type:
     parts = list[Literal[tuple(parts)]] | None
     keys = {
         'from': Annotated[Literal[vocabulary.ROWS] | None, Field(description=(
-            'records (default) or links: each link the one links condition matches'))],
+            'records (default) or links matching its one links condition'))],
         'where': conditions_type('Where', where) | None,
         'order': Literal[vocabulary.ORDERS] | NumberOrder,
         'include': parts,
@@ -181,7 +181,7 @@ Workspaces = _workspaces(
 )
 # The exact reads say what the choice means in their descriptions, and keep their schema for the query.
 ReadWorkspaces = _workspaces(
-    '`current` (default), `all`, or a list of enabled workspace names: whose documents count.'
+    '`current` (default), `all` or enabled workspace names: whose documents count.'
 )
 
 # Every argument that takes memory text ends with this: it binds at the moment of writing,

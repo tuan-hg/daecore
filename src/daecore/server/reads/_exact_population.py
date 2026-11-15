@@ -195,6 +195,9 @@ class MemoryPopulation:
                 raise ValueError('a named-file filter requires its canonical presence read')
             predicate += ' AND r.id IN (SELECT value FROM json_each(?))'
             params.append(json.dumps(self.name_read.matching_ids()))
+        if filters.code_references == 'flagged':
+            predicate += ' AND r.id IN (SELECT value FROM json_each(?))'
+            params.append(json.dumps(self.snapshot.flagged_names().ids))
         if after is not None:
             comparison = '<' if direction == 'DESC' else '>'
             predicate += f' AND ({_RECORDED_KEY}, r.id) {comparison} (?, ?)'

@@ -245,7 +245,8 @@ class _CountRead:
             labels=requires_labels(filters) or bool(set(include) & {'classification', 'labels'})
                    or bool(set(group_by) & {'label', 'strict_label'}),
             support='links' in include, withdrawals_only=True,
-            names=filters.wants_memory and (filters.named_file is not None or 'named_file' in group_by))
+            names=filters.wants_memory and (filters.reads_names or 'named_file' in group_by),
+            flagged=filters.wants_memory and filters.code_references is not None)
 
     def count(self, snapshot, _stack) -> dict[str, Any]:
         """The reply's counts, groups and reports, read inside ``snapshot``."""

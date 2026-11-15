@@ -273,7 +273,8 @@ def read_exact_page(request: Request, *, sources: Sources,
     read = _PageRead(request, sources.selection, cursor, limits)
     filters = request.where
     needs = Needs(memory=filters.wants_memory, corpus=filters.wants_sources, links=filters.links is not None,
-                  labels=requires_labels(filters), support=True, names=filters.named_file is not None)
+                  labels=requires_labels(filters), support=True, names=filters.reads_names,
+                  flagged=filters.code_references is not None)
     def scan(snapshot, stack):
         read.scan(snapshot, stack)
         if request.of_links:

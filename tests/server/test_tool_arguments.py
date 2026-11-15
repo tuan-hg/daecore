@@ -53,10 +53,12 @@ def _branch(schema: dict, kind: str) -> dict:
 
 
 def _values(schema: dict) -> tuple:
-    """The enum a schema, or the items of its array, accepts."""
+    """The enum a schema, or the items of its array, accepts; a single value is published as its const."""
     for branch in schema.get('anyOf', [schema]):
         if 'enum' in branch:
             return tuple(branch['enum'])
+        if 'const' in branch:
+            return (branch['const'],)
         if branch.get('type') == 'array':
             return _values(branch['items'])
     raise AssertionError(schema)
