@@ -21,7 +21,7 @@ from daecore.evidence_identity import (
     parse_lookup,
 )
 from daecore.memory import reference as _reference
-from daecore.memory.records.citations import CitationError, CitationInput
+from daecore.memory.records.citations import CitationError, CitationInput, WatchedFile
 from daecore.server.lifecycle import get_context
 from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 
@@ -31,15 +31,31 @@ _CURRENT_OCCURRENCE = "memory_id IS NULL AND invalid_at IS NULL AND corpus_state
 _CITABLE_KINDS = (EvidenceKind.CORPUS, EvidenceKind.DOCUMENT)
 
 
+def text_names(text: str | None, inputs: Sequence[CitationInput]):
+    """The names the code-name watch reads from ``text``, when a citation names a path that may be a watched
+    file. Read before the write, so the extraction never runs under its lock."""
+    if text is None or not any(item.target_path is not None for item in inputs):
+        return None
+    from daecore.name_presence import NameMatcher
+    from daecore.named_references import extract_names
+
+    return NameMatcher(extract_names(text))
+
+
 def corpus_citation_resolver(
-    inputs: Sequence[CitationInput], *, home: str | None = None,
-) -> Callable[[str | tuple[str, str]], dict | None]:
+    inputs: Sequence[CitationInput], *, home: str | None = None, names=None, watched: dict[str, str] | None = None,
+) -> Callable[[str | tuple[str, str]], dict | WatchedFile | None]:
     """Lazily read a write's corpus and document targets together, before its durable commit.
 
     Creating the resolver does no IO: a stale write token can refuse first.
     The first lookup completes and verifies one snapshot, then all citations
     in this write share its bounded results. Never retain it across writes.
     ``home`` is the request's own workspace, where a relative path is read.
+    ``names`` are the names the memory's text writes (``text_names``), which
+    decide whether a file no index holds is watched. ``watched`` receives each
+    such path the text names, with what the last scans saw of it, for the
+    write's reply: each lookup replaces what an earlier one in the same call
+    put there, so a correction's commit, not its pre-check, decides.
     """
     references = tuple(dict.fromkeys(
         ('path', item.target_path) if item.target_path is not None else item.target_id for item in inputs
@@ -51,7 +67,11 @@ def corpus_citation_resolver(
         if ref not in references:
             raise CitationError('citation_lookup_failed', 'citation target was not included in this write\'s lookup batch')
         if resolved is None:
-            resolved = _resolve_corpus_targets(references, home)
+            resolved = _resolve_corpus_targets(references, home, names)
+            if watched is not None:
+                watched.clear()
+                watched.update((ref[1], found.state) for ref, found in resolved.items()
+                               if isinstance(found, WatchedFile) and found.named)
         # An id nothing citable carries refuses when its own citation is checked.
         if isinstance(found := resolved[ref], CitationError):
             raise found
@@ -154,8 +174,9 @@ def _document_handle_target(conn, canonical: str, read_file, *, membership: str,
     return _document_target(stored, target_id=canonical, content='', entry=entry)
 
 
-def _paths_named(conn, paths, workspaces, home: str | None) -> dict[tuple, str | CitationError]:
-    """The indexed document or heading id each ``('path', spec)`` names, read as a link root is.
+def _paths_named(conn, paths, workspaces, home: str | None, names) -> dict[tuple, str | WatchedFile | CitationError]:
+    """The indexed document or heading id each ``('path', spec)`` names, read as a link root is, or the
+    workspace file it names when no index holds one.
 
     An absolute path may name a file in any of ``workspaces``. A relative one
     is read in ``home``, the request's own workspace, so a name every
@@ -166,20 +187,61 @@ def _paths_named(conn, paths, workspaces, home: str | None) -> dict[tuple, str |
     from daecore.documents.resolution import DocumentPathError, document_at_path
     from daecore.server.scoping import require_registry
     from daecore.storage.index.link_view import IndexLinkView
+    from daecore.storage.index.name_inventory import ScannedFiles
 
     roots = {entry.workspace_id: entry.root_path for entry in require_registry().workspaces if entry.root_path}
     view = IndexLinkView(conn, workspaces, roots=roots)
+    scanned = ScannedFiles(conn)
     relative_to = workspaces if home is None else (home,) if home in workspaces else ()
-    named: dict[tuple, str | CitationError] = {}
+    named: dict[tuple, str | WatchedFile | CitationError] = {}
     for key in paths:
         try:
             named[key] = document_at_path(view, key[1], relative_to)
         except DocumentPathError as exc:
-            named[key] = CitationError(exc.code, str(exc))
+            named[key] = (_watched_file(view, scanned, key[1], relative_to, roots, names)
+                          if exc.code == 'not_indexed' else CitationError(exc.code, str(exc)))
     return named
 
 
-def _resolve_corpus_targets(references: tuple, home: str | None) -> dict:
+def _watched_file(view, scanned, spec: str, relative_to, roots, names) -> WatchedFile | CitationError:
+    """The workspace file ``spec`` names when no index holds it, judged as the code-name watch judges it.
+
+    The watch matches the names a memory's text writes against each scanned
+    file's path under its workspace root, in its case. So each workspace's copy
+    is named or not on its own, and only the named copies' scans decide the
+    state, each asked for the path exactly as written: a misspelled path reads
+    `not_seen`.
+    """
+    import posixpath
+
+    from daecore.file_read import lexical_path
+
+    path, _, anchor = spec.partition('#')
+    if anchor:
+        return CitationError('not_indexed', f'{spec} names a heading, but no index holds the file')
+    if names is None:
+        return CitationError('not_indexed', f'{spec} is no indexed document')
+    path = posixpath.normpath(path.replace('\\', '/'))
+    absolute = path.startswith('/') or len(path) >= 3 and path[1:3] == ':/'
+    found = [view.locate(None, path)] if absolute else [view.locate(workspace, path) for workspace in relative_to]
+    held = [(workspace, relative) for workspace, relative in filter(None, found)
+            if relative != './' and workspace in roots]
+    if not held:
+        return CitationError('not_indexed', f'{spec} is in no enabled workspace')
+    seen = [scanned.seen(workspace, relative) for workspace, relative in held
+            if names.in_file((lexical_path(roots[workspace]) / relative).as_posix())]
+    state = 'present' if True in seen else 'unknown' if None in seen else 'not_seen'
+    return WatchedFile(bool(seen), state)
+
+
+def watched_files(inputs: Sequence[CitationInput], states: dict[str, str]) -> list[dict[str, str]]:
+    """Each citation entry the write took as a watched file, where the request wrote it, with what the last
+    scan saw of it: positions and states only, never the path text."""
+    return [{'entry': item.entry, 'state': states[item.target_path]}
+            for item in inputs if item.target_path is not None and item.target_path in states]
+
+
+def _resolve_corpus_targets(references: tuple, home: str | None, names) -> dict:
     """Resolve one complete list; a retired snapshot retries the whole list.
 
     Each reference, an id or a ``('path', spec)``, maps to its target, to the
@@ -213,10 +275,12 @@ def _resolve_corpus_targets(references: tuple, home: str | None) -> dict:
                     return read_document_by_id(connection, doc_id, include_text=True, include_navigation=False)
 
                 canonical_by_ref, refused, rows, handles = {}, {}, {}, {}
-                paths = _paths_named(conn, [ref for ref in references if isinstance(ref, tuple)], workspaces, home)
+                paths = _paths_named(conn, [ref for ref in references if isinstance(ref, tuple)], workspaces, home,
+                                     names)
                 for ref in references:
                     if isinstance(ref, tuple):
-                        if isinstance(paths[ref], CitationError):
+                        if not isinstance(paths[ref], str):
+                            # A refusal, or a file no index holds, which is watched rather than read.
                             refused[ref] = paths[ref]
                             continue
                         ref_id = paths[ref]
@@ -278,4 +342,4 @@ def _resolve_corpus_targets(references: tuple, home: str | None) -> dict:
     )
 
 
-__all__ = ['corpus_citation_resolver', 'judge_document_citations']
+__all__ = ['corpus_citation_resolver', 'judge_document_citations', 'text_names', 'watched_files']

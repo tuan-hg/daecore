@@ -591,6 +591,15 @@ class LinkSummary(TypedDict):
     hint: str
 
 
+class WatchedFileEntry(TypedDict):
+    """A citation entry that named a file no index holds, which the memory's text keeps watched."""
+
+    # Where the request wrote it, such as `citations[1]` or `add[0]`.
+    entry: str
+    # What the last completed scan saw of the path as written.
+    state: Literal['present', 'not_seen', 'unknown']
+
+
 class RememberPacket(MutationPacket):
     id: NotRequired[str]
     # For a memory that already held the text: its notes and its support flags, as recall shows them.
@@ -599,6 +608,7 @@ class RememberPacket(MutationPacket):
     neighbors: NotRequired[list[MemoryNeighbor]]
     outgoing: NotRequired[LinkSummary]
     adoption_event_id: NotRequired[str]
+    watched_files: NotRequired[list[WatchedFileEntry]]
 
 
 # One edited citation's edge id before (``from``) and after (``to``); the same when renewed.
@@ -613,6 +623,7 @@ class CitationsPacket(MutationPacket):
     edited: NotRequired[list[CitationChange]]
     # The memory's citations after the change; it holds at most 32.
     active_citations: NotRequired[int]
+    watched_files: NotRequired[list[WatchedFileEntry]]
 
 
 class DroppedCitation(TypedDict):
@@ -628,6 +639,7 @@ class CorrectionPacket(MutationPacket):
     retired: NotRequired[list[str]]
     # The notes each retired memory keeps, read after the commit.
     notes_left: NotRequired[dict[str, NoteDisclosure]]
+    watched_files: NotRequired[list[WatchedFileEntry]]
     restored: NotRequired[list[str]]
     removed_count: NotRequired[int]
     citations_removed: NotRequired[list[str]]
@@ -690,6 +702,8 @@ class InspectionPayload(TypedDict, total=False):
     correction: dict[str, Any]
     # By citation id: a citation's condition unless current, the file it names and where that file moved.
     citation_facts: dict[str, CitationFacts]
+    # The file paths and names the code-name watch stored for the memory's current text.
+    watched_files: list[str]
     expanded_bodies: dict[str, str]
     body_dates: dict[str, ContentDate]
     other_wording: bool

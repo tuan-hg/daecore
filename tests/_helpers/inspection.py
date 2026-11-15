@@ -51,6 +51,10 @@ class CurrentInspectionStore:
     def subject_events_for_record(self, identity):
         return deepcopy(self._events) if identity == self._record.id else []
 
+    def name_assertion_targets(self, _record_ids, *, assertion_ids=None):
+        # No name pass has read this record yet.
+        return {}
+
     def latest_transition_for_record(self, _identity, *, after=0):
         return None
 

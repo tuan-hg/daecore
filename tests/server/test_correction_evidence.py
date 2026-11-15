@@ -262,7 +262,9 @@ def test_a_citation_names_an_indexed_file_by_its_path_as_explore_link_reads_one(
 @pytest.mark.parametrize(('citation', 'code', 'field'), [
     ({'target_id': 'doc_' + '0' * 16, 'target_path': 'docs/guide.md'}, 'invalid_request', 'add[0]'),
     ({'target_quote': 'Run the installer.'}, 'invalid_request', 'add[0]'),
-    ({'target_path': 'src/app.py'}, 'not_indexed', None),
+    # A file no index holds is watched only when the memory's text names it, which this one does not.
+    ({'target_path': 'src/app.py'}, 'invalid_request', 'add[0].target_path'),
+    ({'target_path': '/nowhere/app.py'}, 'not_indexed', None),
     ({'target_path': 'docs/guide.md#Uninstall'}, 'not_found', None),
 ])
 def test_a_path_that_names_no_single_indexed_target_is_refused(correction_store, citation, code, field):

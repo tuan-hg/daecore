@@ -17,6 +17,7 @@ from daecore.memory.records.citations import (
     CitationInput,
     CitationTarget,
     DocumentTarget,
+    WatchedFile,
     build_citation_entry,
     record_binding,
     refuse_retired_targets,
@@ -75,7 +76,7 @@ def resolve_citation_target(
     consent: Any = None,
     mirrored_files: Any = None,
     path: str | None = None,
-) -> CitationTarget:
+) -> CitationTarget | WatchedFile:
     """Resolve a cited id to its current target.
 
     Memory targets come from the canonical store and must be current and
@@ -85,9 +86,11 @@ def resolve_citation_target(
     when the id matched but no current occurrence carries it, and otherwise
     returns the document to place the citation in: ``id``, ``content``,
     ``scope``, ``path``, ``outline``, ``input_digest``, ``near`` and ``entry``.
+    A ``path`` names an indexed document or heading, or a workspace file no
+    index holds, which is watched instead of cited.
     """
     if path is not None:
-        # A path names an indexed document or heading, which the index resolver reads with the ids it reads.
+        # The index resolver reads a path with the ids it reads.
         return _indexed_target(corpus_resolver, ('path', path), 'the file at target_path')
     parsed = parse_lookup(reference)
     if parsed.kind in (EvidenceKind.MEMORY, EvidenceKind.IMPORTED):
@@ -126,8 +129,9 @@ def resolve_citation_target(
     return _indexed_target(corpus_resolver, parsed.text, parsed.text)
 
 
-def _indexed_target(corpus_resolver: Any | None, key: Any, named: str) -> CitationTarget:
-    """A passage, document or heading the index resolver reads under ``key``; ``named`` names it in a refusal."""
+def _indexed_target(corpus_resolver: Any | None, key: Any, named: str) -> CitationTarget | WatchedFile:
+    """A passage, document or heading the index resolver reads under ``key``, or the unindexed file a path
+    names; ``named`` names it in a refusal."""
     if corpus_resolver is None:
         raise CitationError(
             'citation_lookup_failed',
@@ -135,6 +139,8 @@ def _indexed_target(corpus_resolver: Any | None, key: Any, named: str) -> Citati
             retryable=True,
         )
     resolved = corpus_resolver(key)
+    if isinstance(resolved, WatchedFile):
+        return resolved
     if resolved is None:
         raise CitationError(
             'stale_id',
@@ -160,6 +166,7 @@ def _resolve_entries(
     *,
     store: Any,
     corpus_resolver: Any | None,
+    watching: bool,
 ) -> list[dict[str, Any]]:
     from daecore.memory.mirrored_documents import MirroredFiles
 
@@ -173,6 +180,9 @@ def _resolve_entries(
                 item.target_id, store=store, corpus_resolver=corpus_resolver, consent=consent,
                 mirrored_files=mirrored_files, path=item.target_path,
             )
+            if isinstance(target, WatchedFile):
+                _require_watchable(item, target, watching=watching)
+                continue
             entry = build(target=target, source_quote=item.source_quote, target_quote=item.target_quote)
         except CitationError as exc:
             if item.entry is None:
@@ -188,6 +198,22 @@ def _resolve_entries(
     return entries
 
 
+def _require_watchable(item: CitationInput, watched: WatchedFile, *, watching: bool) -> None:
+    """A path no index holds is watched, not cited: never in place of a citation, without quotes, and only
+    when the memory's text names it, since the watch reads its names from that text."""
+    unindexed = f'{item.target_path} is no indexed document, so it is watched, not cited'
+    if not watching:
+        raise CitationError('invalid_request', f'{unindexed}, and cannot replace a citation; give an indexed '
+                            'target, or remove the citation', field='target_path')
+    for quote in ('source_quote', 'target_quote'):
+        if getattr(item, quote) is not None:
+            raise CitationError('invalid_request', f'{unindexed}, and takes no quote', field=quote)
+    if not watched.named:
+        raise CitationError('invalid_request', f'{unindexed} through the memory text, which does not name it; '
+                            "write the path into the text (correct_memory changes a saved memory's text)",
+                            field='target_path')
+
+
 def resolve_citation_entries(
     inputs: tuple[CitationInput, ...],
     *,
@@ -195,12 +221,18 @@ def resolve_citation_entries(
     store: Any,
     corpus_resolver: Any | None,
     now: Any,
+    watching: bool = True,
 ) -> list[dict[str, Any]]:
-    """Resolve every requested body citation against current evidence, or refuse all."""
+    """Resolve every requested body citation against current evidence, or refuse all.
+
+    A path naming a file no index holds yields no entry: the memory's text
+    must name it, and with ``watching`` false, where the entry would replace a
+    citation, it refuses.
+    """
     return _resolve_entries(
         inputs,
         lambda **quotes: build_citation_entry(source_record=source_record, now=now, **quotes),
-        store=store, corpus_resolver=corpus_resolver,
+        store=store, corpus_resolver=corpus_resolver, watching=watching,
     )
 
 
@@ -228,6 +260,9 @@ def cite_record(
     entries = resolve_citation_entries(
         citations, source_record=record, store=store, corpus_resolver=corpus_resolver, now=now,
     )
+    if not entries:
+        # Every one named a watched file, which the write keeps nothing for.
+        return []
     refuse_retired_targets(entries, retired)
     return [apply_citation_delta(
         record, operation=operation, added=entries, author=author, now=now, correction_id=correction_id,

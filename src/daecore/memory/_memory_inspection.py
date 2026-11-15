@@ -125,6 +125,7 @@ def inspect_memory(store, observation, view: MemoryView) -> dict[str, Any]:
         payload['citation_facts'] = stated
     if view.reads('code_references'):
         payload['code_references'] = read.names_details(record)
+    payload['watched_files'] = _watched_files(store, record, events)
     payload['read_state'] = [observation.memory_revision]
     payload['annotations'] = _annotations_payload(record)
     payload['delivered_queries'] = _delivered_queries_payload(
@@ -132,6 +133,23 @@ def inspect_memory(store, observation, view: MemoryView) -> dict[str, Any]:
     payload.update(_owned_history(store, observation, read=read, state=state, view=view)
                    if record.is_owned else _mirrored_piece(store, record, read))
     return payload
+
+
+# A memory's watched files shown, as many as the citations it may hold.
+WATCHED_FILES_SHOWN = 32
+
+
+def _watched_files(store, record: MemoryRecord, events) -> list[str]:
+    """The file paths and file names the code-name watch tracks for the memory's current text, as its last
+    pass stored them: none until a pass has read this text. A dotted name that may as well be code is left
+    out. The names are read, never extracted again here, so a long text costs one indexed read."""
+    from daecore.memory.name_state import assertion_basis
+
+    basis = assertion_basis(record, events)
+    stored = store.name_assertion_targets([record.id], assertion_ids={record.id: basis.identity})
+    files = {target.reference.value for target in stored.get((record.id, basis.identity), ())
+             if 'path' in target.reference.kinds or target.reference.kinds == {'filename'}}
+    return sorted(files)[:WATCHED_FILES_SHOWN]
 
 
 def _record_payload(record: MemoryRecord, *, show=None) -> dict[str, Any]:

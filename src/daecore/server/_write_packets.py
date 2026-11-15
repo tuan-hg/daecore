@@ -19,7 +19,7 @@ from .packet_contracts import (
 
 
 def remember_packet(*, memory_id: str | None = None, memory_revision: str | None = None,
-                    adoption_event_id: str | None = None, notices=(), **status) -> RememberPacket:
+                    adoption_event_id: str | None = None, watched_files=(), notices=(), **status) -> RememberPacket:
     packet = envelope('remember', **status)
     if memory_id is not None:
         packet['id'] = memory_id
@@ -27,6 +27,8 @@ def remember_packet(*, memory_id: str | None = None, memory_revision: str | None
         packet['memory_revision'] = memory_revision
     if adoption_event_id is not None:
         packet['adoption_event_id'] = adoption_event_id
+    if watched_files:
+        packet['watched_files'] = list(watched_files)
     if notices:
         packet['notices'] = list(notices)
     return packet
@@ -68,7 +70,7 @@ def memory_neighbors(found, *, near_duplicate_at: float, calendar: Calendar | No
 
 def correction_packet(tool: str, *, correction_id: str | None = None, target_ids=(),
                       memory_id: str | None = None, restored=(),
-                      retired=(), citations_removed=(), notices=(), carried=None,
+                      retired=(), citations_removed=(), notices=(), carried=None, watched_files=(),
                       memory_revisions=None, removed_count=None, **status) -> CorrectionPacket:
     packet = envelope(tool, **status)
     if correction_id is not None:
@@ -96,6 +98,8 @@ def correction_packet(tool: str, *, correction_id: str | None = None, target_ids
         carried_ids, dropped = carried
         packet['citations_carried'] = list(carried_ids)
         packet['citations_dropped'] = [dict(entry) for entry in dropped]
+    if watched_files:
+        packet['watched_files'] = list(watched_files)
     if notices:
         packet['notices'] = list(notices)
     return packet
@@ -103,7 +107,7 @@ def correction_packet(tool: str, *, correction_id: str | None = None, target_ids
 
 def citations_packet(*, memory_id: str | None = None, memory_revision: str | None = None,
                      added=(), removed=(), reasserted=(), edited=(), active_citations: int | None = None,
-                     notices=(), **status) -> CitationsPacket:
+                     watched_files=(), notices=(), **status) -> CitationsPacket:
     packet = envelope('update_citations', **status)
     if memory_id is not None and packet['ok']:
         packet['id'] = memory_id
@@ -116,6 +120,8 @@ def citations_packet(*, memory_id: str | None = None, memory_revision: str | Non
         packet['edited'] = [{'from': change['from'], 'to': change['to']} for change in edited]
     if active_citations is not None:
         packet['active_citations'] = active_citations
+    if watched_files:
+        packet['watched_files'] = list(watched_files)
     if notices:
         packet['notices'] = list(notices)
     return packet

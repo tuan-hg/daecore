@@ -35,6 +35,8 @@ from daecore.server.tools._arguments import (
 from daecore.server.tools._evidence import (
     corpus_citation_resolver,
     judge_document_citations,
+    text_names,
+    watched_files,
 )
 from daecore.server.tools._mutation_replies import (
     admit_model,
@@ -137,11 +139,13 @@ def correct_memory(
     problem = _correction_shape_problem(operation, targets, new_content, replacement_revision)
     if problem is not None:
         return failed(packet, problem.code, str(problem), field=problem.field)
+    watched: dict[str, str] = {}
     request, refusal = _admit_correction(packet, operation, targets, new_content, reason=correction_reason, model=model,
-                                         citations=citations, ctx=ctx)
+                                         citations=citations, watched=watched, ctx=ctx)
     if refusal is not None:
         return refusal
-    return _apply(packet, operation, targets, request, new_content=new_content, replacement_revision=replacement_revision)
+    return _apply(packet, operation, targets, request, new_content=new_content, replacement_revision=replacement_revision,
+                  watched=watched)
 
 
 def _correction_shape_problem(operation, targets, new_content, replacement_revision):
@@ -187,8 +191,9 @@ def _revision_tokens_problem(targets, replacement_revision) -> InvalidField | No
     return revision_problem(replacement_revision, 'replacement_revision') if replacement_revision is not None else None
 
 
-def _admit_correction(packet, operation, targets, new_content, *, reason, model, citations, ctx):
-    """The request this call makes, or its refusal, before the store is opened."""
+def _admit_correction(packet, operation, targets, new_content, *, reason, model, citations, watched, ctx):
+    """The request this call makes, or its refusal, before the store is opened; ``watched`` receives the
+    files its citations name that no index holds."""
     from daecore.memory.correction_request import (
         CorrectionRefused,
         CorrectionRequest,
@@ -216,11 +221,13 @@ def _admit_correction(packet, operation, targets, new_content, *, reason, model,
     return CorrectionRequest(
         reason=reason, expected_revisions={target['id']: target['memory_revision'] for target in targets},
         author=author, citations=citations, carry_citations=carry, judge_documents=judge_document_citations,
-        corpus_resolver_for=functools.partial(corpus_citation_resolver, home=author.workspace_id),
+        corpus_resolver_for=functools.partial(
+            corpus_citation_resolver, home=author.workspace_id, watched=watched,
+            names=text_names(new_content if isinstance(new_content, str) else None, citations or ())),
     ), None
 
 
-def _apply(packet, operation, targets, request, *, new_content, replacement_revision) -> PendingToolResult:
+def _apply(packet, operation, targets, request, *, new_content, replacement_revision, watched) -> PendingToolResult:
     """Apply one correction through the memory layer and describe it in the tool's reply."""
     from daecore.memory.correction_request import CorrectionRefused, apply_correction
     from daecore.memory.records.citations import CitationError
@@ -237,7 +244,8 @@ def _apply(packet, operation, targets, request, *, new_content, replacement_revi
     winner = applied.winner_id
     return finish(packet, outcome=applied.outcome, correction_id=applied.result['correction_id'],
                   target_ids=applied.target_ids, memory_id=winner,
-                  memory_revisions=applied.result['memory_revisions'], carried=_carried(applied.result))
+                  memory_revisions=applied.result['memory_revisions'], carried=_carried(applied.result),
+                  watched_files=watched_files(request.citations, watched))
 
 
 @mcp_tool_guard('revert_correction')

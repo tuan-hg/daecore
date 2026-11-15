@@ -363,6 +363,8 @@ class MemoryInspectionView(_EvidenceView, MemoryDecisionFacts, total=False):
     origin_workspaces_total: int
     linked_memory_ids: list[str]
     citations: list[dict[str, Any]]
+    # The file paths and names the code-name watch tracks for the text, as its last pass stored them: at most 32.
+    watched_files: list[str]
     notes: list[dict[str, Any]]
     events: dict[str, Any]
     delivered_queries: dict[str, Any]

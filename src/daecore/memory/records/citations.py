@@ -21,7 +21,7 @@ import hashlib
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from daecore.documents.locators import (
     LocatorError,
@@ -106,6 +106,20 @@ class CitationInput:
     entry: str | None = field(default=None, compare=False)
     # A workspace file path naming the target instead of ``target_id``, read as a link root is.
     target_path: str | None = None
+
+
+@dataclass(frozen=True)
+class WatchedFile:
+    """A workspace file a citation names by path that no index holds.
+
+    It is never a citation and is never stored: the code-name watch reads the
+    names in a memory's text, so a write accepts it only when that text names
+    it (``named``), and it stays watched while the text does. ``state`` is what
+    the last completed scans say of the copies the text names.
+    """
+
+    named: bool
+    state: Literal['present', 'not_seen', 'unknown']
 
 
 @dataclass(frozen=True)
@@ -819,6 +833,7 @@ __all__ = [
     'CitationRevertConflict',
     'CitationTarget',
     'DocumentTarget',
+    'WatchedFile',
     'build_citation_entry',
     'citations_match',
     'citations_revision_for',

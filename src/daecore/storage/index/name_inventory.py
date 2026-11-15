@@ -150,13 +150,23 @@ class ScannedFiles:
     def __init__(self, conn) -> None:
         self._conn = conn
         self._scans: dict[str, str | None] = {}
-        self._present: dict[tuple[str, str], bool] = {}
+        self._seen: dict[tuple[str, str], bool] = {}
         self._folded: dict[str, frozenset[str]] = {}
 
     def present(self, workspace_id: str, path: str) -> bool | None:
         """Whether the workspace's completed scan saw ``path``; None while it has none."""
         from daecore.documents.resolution import fold_path
 
+        if (seen := self.seen(workspace_id, path)) is not False:
+            return seen
+        return fold_path(path) in self._folded_paths(workspace_id, self._scans[workspace_id])
+
+    def seen(self, workspace_id: str, path: str) -> bool | None:
+        """Whether the workspace's completed scan saw ``path`` spelled exactly so; None while it has none.
+
+        The code-name watch matches a written name in its case, so this, not
+        ``present``, says whether it will see a file a memory names.
+        """
         if workspace_id not in self._scans:
             row = self._conn.execute('SELECT scan_id FROM name_scans WHERE workspace_id=? AND complete=1',
                                      (workspace_id,)).fetchone()
@@ -165,11 +175,11 @@ class ScannedFiles:
         if scan_id is None:
             return None
         key = workspace_id, path
-        if key not in self._present:
-            exact = self._conn.execute('SELECT 1 FROM name_files WHERE workspace_id=? AND path=? AND scan_id=?',
-                                       (workspace_id, path, scan_id)).fetchone()
-            self._present[key] = exact is not None or fold_path(path) in self._folded_paths(workspace_id, scan_id)
-        return self._present[key]
+        if key not in self._seen:
+            self._seen[key] = self._conn.execute(
+                'SELECT 1 FROM name_files WHERE workspace_id=? AND path=? AND scan_id=?', (workspace_id, path, scan_id),
+            ).fetchone() is not None
+        return self._seen[key]
 
     def _folded_paths(self, workspace_id: str, scan_id: str) -> frozenset[str]:
         from contextlib import closing

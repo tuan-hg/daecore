@@ -90,7 +90,7 @@ def inspect(
     correction reasons, dates and branches, and every other retained wording;
     ["provenance", "events"] for authorship; ["occurrence"] for passage
     location. Follow `cursor`
-    until absent, keeping `include` unchanged. Events, lineage, bodies and
+    until absent. Events, lineage, bodies and
     code_references share it; bodies page up to 32 whole records toward 24,000 bytes,
     dated in `body_dates`. Items keep `recorded_at` and `time_basis`.
     links=true lists every held link, followed or not, with status, reasons
@@ -111,6 +111,7 @@ def inspect(
     the lookup was unavailable. `support.code_references.missing` counts
     written file, function or flag names gone missing; ["code_references"]
     lists them with spellings, workspaces, dates and exact-move hints.
+    `watched_files`: up to 32 files the name watch tracks.
     `workspace_offset` and `workspaces_total` describe split groups; `total`
     counts distinct references. Check current code before correcting. `more`
     lists omitted sections. A `corp_`

@@ -34,7 +34,7 @@ from daecore.server.tools._arguments import (
     Readopt,
     revision_problem,
 )
-from daecore.server.tools._evidence import corpus_citation_resolver
+from daecore.server.tools._evidence import corpus_citation_resolver, text_names, watched_files
 from daecore.server.tools._mutation_replies import (
     admit_model,
     failed,
@@ -170,12 +170,15 @@ def remember(
         intent = None if readopt is None else _readoption(readopt)
     except InvalidField as exc:
         return failed(remember_packet, exc.code, str(exc), field=exc.field)
+    watched: dict[str, str] = {}
     try:
         outcome = store.remember(
             prepared.content,
             author=prepared.author,
             citations=requested_citations,
-            corpus_resolver=corpus_citation_resolver(requested_citations, home=prepared.author.workspace_id),
+            corpus_resolver=corpus_citation_resolver(
+                requested_citations, home=prepared.author.workspace_id,
+                names=text_names(prepared.content, requested_citations), watched=watched),
             readopt=intent,
         )
     except (CitationError, MemoryRetiredError, MemoryWriteTimeError) as exc:
@@ -192,10 +195,10 @@ def remember(
     if not isinstance(outcome, RememberWriteResult):
         raise TypeError("the memory writer did not return a typed result")
 
-    return _remember_result(outcome)
+    return _remember_result(outcome, watched_files(requested_citations, watched))
 
 
-def _remember_result(outcome):
+def _remember_result(outcome, watched):
     """The committed write as its compact agent response. What the reply adds
     once the save has committed comes after, from ``complete_write_reply``."""
     from daecore.server.scoping import memory_only_home
@@ -210,7 +213,7 @@ def _remember_result(outcome):
         outcome=outcome.disposition.value, duration_ms=0,
         memory_id=stored.id, memory_revision=outcome.memory_revision,
         adoption_event_id=outcome.adoption_event_id,
-        notices=notices,
+        watched_files=watched, notices=notices,
     ))
 
 
@@ -277,7 +280,8 @@ def update_citations(
     citation is named once. Citations you do not mention stay; removing one
     retracts only the link.
 
-    Reading the reply: `outcome` is `updated`, with the new full
+    Reading the reply: `outcome` is `updated`, or `unchanged` when the call
+    named only watched files, with the new full
     `memory_revision`, the `edge_` ids `added`, `removed` and `reasserted`
     (renewed in place), `edited`, which pairs each citation's old id
     (`from`) with its id now (`to`) when an edit, or a renewal of respaced
@@ -361,15 +365,22 @@ def update_citations(
         return failed(citations_packet, 'citation_limit',
                       f'at most {CITATION_DELTA_MAX} additions, removals, edits and renewals per request.')
     store = get_context().memory_store()
-    # A renewal binds a citation's own target again, so its source joins the one lookup this write makes.
-    renewed = _renewed_targets(store.get(memory_id) if renewals else None, renewals)
+    # A renewal binds a citation's own target again, so its source joins the one lookup this write makes; a
+    # path may name a file that only the memory's own text can keep watched. A current memory's text never
+    # changes, and the reviewed memory_revision refuses the write if this one is no longer current.
+    held = store.get(memory_id) if renewals or any(item.target_path for item in (*additions, *changes)) else None
+    renewed = _renewed_targets(held, renewals)
     author = mutation_author(ctx, declared)
+    watched: dict[str, str] = {}
     try:
         result = store.update_citations(
             memory_id, memory_revision=memory_revision,
             add=additions, remove=tuple(removals), edit=tuple(zip(replaced, changes, strict=True)),
             renew=tuple(renewals), author=author,
-            corpus_resolver=corpus_citation_resolver((*additions, *changes, *renewed), home=author.workspace_id),
+            corpus_resolver=corpus_citation_resolver(
+                (*additions, *changes, *renewed), home=author.workspace_id,
+                names=text_names(held.content if held is not None else None, (*additions, *changes)),
+                watched=watched),
         )
     except (CitationError, MemoryWriteTimeError) as exc:
         return failed_from(citations_packet, exc)
@@ -382,4 +393,5 @@ def update_citations(
         memory_revision=result['memory_revision'],
         added=result['added'], removed=result['removed'],
         reasserted=result['reasserted'], edited=result['edited'], active_citations=result['active_citations'],
+        watched_files=watched_files(additions, watched),
     ))

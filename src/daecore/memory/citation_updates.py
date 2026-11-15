@@ -70,11 +70,11 @@ def _renewal(record: MemoryRecord, edge: str, *, field: str) -> tuple[CitationIn
 def _bound(resolved_entries, change: CitationInput, section: CitationInput | None) -> dict[str, Any]:
     """The entry ``change`` resolves to; a quoted passage whose id no longer resolves binds in its section."""
     try:
-        return resolved_entries((change,))[0]
+        return resolved_entries((change,), watching=False)[0]
     except CitationError as exc:
         if section is None or exc.code not in {'stale_id', 'not_found'}:
             raise
-        return resolved_entries((section,))[0]
+        return resolved_entries((section,), watching=False)[0]
 
 
 def update_citations(
@@ -101,6 +101,8 @@ def update_citations(
     A renewal names an active citation to bind again to its source as it
     reads now, with its target and quotes; a quote no longer found exactly
     once, or a source gone, refuses it. A citation is named once per call.
+    A path to a file no index holds adds nothing, since the text keeps it
+    watched, so a call that changes nothing else writes nothing.
     The body, creator, ``updated_at`` and lifecycle stay untouched; only the
     citation set, the memory's revision and its event change.
     """
@@ -146,6 +148,10 @@ def update_citations(
         edits = [pair for index, pair in enumerate(changed) if index < len(edit) or pair[0] != pair[1]['edge_id']]
         removed = list(dict.fromkeys([*removals, *(old for old, _ in changed)]))
         entries = [*resolved_entries(add), *(entry for _, entry in changed)]
+        if not entries and not removed:
+            # Only watched files, which the text already names: nothing changes, so nothing is written.
+            return {'outcome': 'unchanged', 'memory_revision': memory_revision, 'added': [], 'removed': [],
+                    'reasserted': [], 'edited': [], 'active_citations': len(record.citations)}
         store.database.require_write_time([record.id], at)
         event = apply_citation_delta(record, operation='update', added=entries, removed=removed, author=author, now=at)
         validate_record(record)

@@ -245,12 +245,15 @@ def _memory_state(record: dict) -> dict:
 
 
 def _citations_and_bodies(payload: dict, record: dict, include: frozenset[str]) -> dict:
-    """The memory's citations, and the revisions and dates of the bodies shown."""
+    """The memory's citations and the files its text keeps watched, and the revisions and dates of the
+    bodies shown."""
     shown = {}
     citations = record.get('citations', [])
     if citations:
         facts = payload.get('citation_facts') or {}
         shown['citations'] = [_citation(entry, facts.get(entry['edge_id'], {})) for entry in citations]
+    if payload.get('watched_files'):
+        shown['watched_files'] = payload['watched_files']
     expanded = payload.get('expanded_bodies', {})
     for key in ('memory_revisions', 'body_dates'):
         if 'bodies' in include and payload.get(key):
