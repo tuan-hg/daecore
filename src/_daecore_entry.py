@@ -57,7 +57,7 @@ suppress_windows_error_dialogs()
 # is a stable handoff point, not a second Daecore runtime; this integer lets a
 # managed runtime tell an older launcher from a current one without importing
 # anything from the seed.
-LAUNCHER_PROTOCOL_VERSION = 10
+LAUNCHER_PROTOCOL_VERSION = 11
 
 # BEGIN GENERATED RUNTIME USE
 def _runtime_control_windows_known_folder(folder_id: str) -> Path:
@@ -926,11 +926,17 @@ def daecore_home() -> Path:
 
 
 # BEGIN GENERATED HOME RENAME
+LIFECYCLE_LOCK_NAME = "lifecycle.lock"
+
+LIFECYCLE_LOCK_BYTE = 1 << 29
+
 RENAME_NOTE_NAME = 'home-rename.json'
 
 RENAME_NOTE_VERSION = 1
 
 RENAME_NOTE_MAX_BYTES = 65536
+
+RENAME_LOCK_WAIT_SECONDS = 30.0
 
 _RENAME_NOTE_FIELDS = frozenset({'version', 'journal', 'source', 'target', 'source_identity', 'runtimes',
                                  'pointer_sha256', 'sha256'})
@@ -979,6 +985,68 @@ def read_rename_note() -> dict | None:
         raise ValueError('the home move note is damaged')
     return fields
 
+@contextlib.contextmanager
+def held_lifecycle_lock(wait: float = RENAME_LOCK_WAIT_SECONDS):
+    """Hold the lock maintenance recovery takes, so no recovery runs while the home is renamed.
+
+    Only the Windows launcher, which waits for the runtime, renames on its own, and there that
+    lock is one byte of ``lifecycle.lock`` beside the location record. Raises ``TimeoutError``
+    when another lifecycle operation keeps it past ``wait`` seconds.
+    """
+    import msvcrt
+
+    fd = os.open(home_pointer_path().with_name(LIFECYCLE_LOCK_NAME), os.O_RDWR | os.O_CREAT | os.O_BINARY, 0o600)
+    try:
+        deadline = time.monotonic() + wait
+        while True:
+            os.lseek(fd, LIFECYCLE_LOCK_BYTE, os.SEEK_SET)
+            try:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError('another Daecore operation holds the lifecycle lock') from None
+                time.sleep(0.1)
+        try:
+            yield
+        finally:
+            os.lseek(fd, LIFECYCLE_LOCK_BYTE, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    finally:
+        os.close(fd)
+
+def finish_interrupted_rename(home: Path) -> Path:
+    """The home to use when a move stopped between renaming the folder and recording it.
+
+    Runs only when the recorded home is missing, so it costs nothing on a normal start. When a
+    note says this folder was being renamed, the folder at the new name is the one the move
+    prepared, and the record still names the old name, it puts the move's staged record in place,
+    which commits the move; recovery then finishes it at the new name. Otherwise ``home`` is
+    returned as it was.
+    """
+    if file_probe.path_exists(home, follow_symlinks=False):
+        return home
+    try:
+        note = read_rename_note()
+        if note is None or Path(note['source']) != home or read_home_pointer() != home:
+            return home
+        target = Path(note['target'])
+        info = os.lstat(target)
+        if ([info.st_dev, info.st_ino] != note['source_identity'] or file_probe.path_is_symlink(target)
+                or not file_probe.path_is_dir(target, follow_symlinks=False)):
+            return home
+        staged = staged_pointer_path(note['journal'])
+        try:
+            with open(staged, 'rb') as stream:
+                matches = hashlib.sha256(stream.read()).hexdigest() == note['pointer_sha256']
+            if matches:
+                os.replace(staged, home_pointer_path())
+        except FileNotFoundError:
+            pass  # Another program starting at the same moment put it in place first.
+        return target if read_home_pointer() == target else home
+    except (OSError, ValueError):
+        return home
+
 def rename_by_note(note: dict) -> str | None:
     """Rename the home as ``note`` says and put the staged location record in place.
 
@@ -1007,7 +1075,10 @@ def rename_by_note(note: dict) -> str | None:
                 return 'the staged location record is not the one the move wrote'
         with contextlib.ExitStack() as held:
             for runtime in note['runtimes']:
-                held.enter_context(RuntimeUsePin(Path(runtime), exclusive=True, home=source))
+                try:
+                    held.enter_context(RuntimeUsePin(Path(runtime), exclusive=True, home=source))
+                except OSError as exc:
+                    return f'a program is running from {runtime} ({exc.strerror or exc})'
             os.rename(source, target)
     except OSError as exc:
         return f'{source} could not be renamed ({exc.strerror or exc})'
@@ -1979,10 +2050,19 @@ def rename_handed_over_home(command: str, environment: dict, *, started: float) 
               'run `daecore status`', file=sys.stderr)
         return 1
     if note is None:
-        print('daecore: the move left no note to rename the home by; run `daecore status`', file=sys.stderr)
+        # Only recovery removes the note, and it undoes the move as it does.
+        print('daecore: the move was undone before its folder could be renamed; nothing was moved, so run it '
+              'again', file=sys.stderr)
         return 1
-    reason = rename_by_note(note)
-    selection = select_runtime(daecore_home())
+    try:
+        # Under the lock recovery takes, the note is read again: a recovery that ran meanwhile undid the move.
+        with held_lifecycle_lock():
+            current = read_rename_note()
+            reason = ('Daecore undid the move before it could be renamed'
+                      if current is None or current['journal'] != note['journal'] else rename_by_note(current))
+    except (OSError, ValueError, TimeoutError) as exc:
+        reason = f'the home could not be renamed ({exception_reason(exc)})'
+    selection = select_runtime(finish_interrupted_rename(daecore_home()))
     if selection.target is None:
         return answer_without_runtime(command, sys.argv[1:], selection)
     outcome = json.dumps({'journal': note['journal'], 'renamed': reason is None, 'reason': reason})
@@ -2003,7 +2083,9 @@ def main() -> None:
     command = "daecore-mcp" if Path(sys.argv[0]).stem.lower() == "daecore-mcp" else "daecore"
     args = sys.argv[1:]
     try:
-        home = daecore_home()
+        # A move that stopped between renaming the home and recording it is finished first, so no
+        # command answers "not set up" or makes an empty home at the old name.
+        home = finish_interrupted_rename(daecore_home())
         selection = select_runtime(home)
         route = handover_route(command, args, selection, home)
         if route is not None:
@@ -2033,6 +2115,9 @@ def main() -> None:
         waiting = os.name == 'nt' and not own_venv.is_relative_to((home / 'runtime').resolve())
         if waiting:
             forwarded['DAECORE_LAUNCHER_WAITING'] = '1'
+            if _verb(args) == 'relocate':
+                # A runtime cannot rename the home it runs from; this launcher, waiting outside it, can.
+                forwarded['DAECORE_LAUNCHER_RENAMES'] = '1'
     env = child_environment(handoff=forwarded)
     if (seed := _managed_seed_venv(own_venv)) is not None:
         env[_SEED_ENV_VAR] = str(seed)

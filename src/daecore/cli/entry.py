@@ -1,6 +1,7 @@
 """CLI entry: the global exception boundary around dispatch."""
 from __future__ import annotations
 
+import contextlib
 import sys
 
 from daecore import envconf
@@ -221,6 +222,14 @@ def main():
     from daecore.relay_support.environment import SCREEN_HANDOFF, capture_handoffs, handoff_value
 
     capture_handoffs()
+    from daecore.relay_support.home_location import daecore_home
+    from daecore.relay_support.home_rename import finish_interrupted_rename
+
+    # A move that stopped between renaming the home and recording it is finished before anything
+    # looks for the home; the launcher does the same, and a run from a source checkout has none.
+    # A location record that cannot be read is left for the command to report.
+    with contextlib.suppress(OSError, ValueError):
+        finish_interrupted_rename(daecore_home())
     from daecore.daemon import operation_hooks
 
     operation_hooks.install()

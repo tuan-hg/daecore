@@ -9,7 +9,6 @@ still the home, untouched, and after it the move is only ever finished forward.
 """
 from __future__ import annotations
 
-import contextlib
 import os
 import sys
 import uuid
@@ -581,33 +580,12 @@ def move_home_payload(
         return RelocateResult(source=source, target=target, moved=True, dry_run=False, detail=detail, plan=plan)
 
 
-@contextlib.contextmanager
-def _sole_use(runtimes, home: Path):
-    """Hold every runtime in the home exclusively, which proves no program runs from one.
+def _leave_rename_note(source: Path, target: Path, *, journal_id: str, runtimes) -> dict:
+    """Prepare the rename: the target's parent, the staged location record, and the note naming both.
 
-    Windows renames a folder with a program running from it, and that program would then look
-    for its own modules at the old path. The holds are keyed by each runtime folder's identity,
-    which a rename keeps, so they stay valid across it.
-    """
-    from daecore.runtime_use import RuntimeUsePin, runtime_use_record
-
-    with contextlib.ExitStack() as held:
-        for runtime in runtimes:
-            if runtime_use_record(runtime) is None:
-                raise OSError(f'nothing proves that no program is running from {runtime}')
-            try:
-                held.enter_context(RuntimeUsePin(runtime, exclusive=True, home=home))
-            except OSError as exc:
-                raise OSError(f'a program is running from {runtime} ({exception_text.reason(exc)})') from exc
-        yield
-
-
-def _hand_to_launcher(source: Path, target: Path, *, journal_id: str, runtimes) -> None:
-    """Leave the rename to the launcher waiting outside the home, then stop.
-
-    The location record naming the target is staged beside the current one, and the note names
-    both folders, the source's identity, the runtimes to hold and the staged record's digest. The
-    launcher renames and puts that record in place, which commits the move.
+    The note lets the launcher rename a home this program runs from, and lets the next Daecore
+    program finish a rename that stopped before its record was put in place. A target's parent
+    that cannot be made, or an empty target that cannot be removed, refuses the rename.
     """
     import hashlib
 
@@ -615,6 +593,7 @@ def _hand_to_launcher(source: Path, target: Path, *, journal_id: str, runtimes) 
     from daecore.relay_support.home_location import encode_home_pointer
     from daecore.relay_support.home_rename import (
         encode_rename_note,
+        read_rename_note,
         rename_note_path,
         staged_pointer_path,
     )
@@ -627,13 +606,12 @@ def _hand_to_launcher(source: Path, target: Path, *, journal_id: str, runtimes) 
         raise RenameRefused(exception_text.reason(exc)) from exc
     record = encode_home_pointer(target, journal=journal_id)
     info = source.lstat()
-    note = encode_rename_note(journal=journal_id, source=source, target=target,
-                              source_identity=[info.st_dev, info.st_ino], runtimes=list(runtimes),
-                              pointer_sha256=hashlib.sha256(record).hexdigest())
     with control_directory(rename_note_path().parent, create=True, trusted=True):
         publish_bytes(staged_pointer_path(journal_id), record)
-        publish_bytes(rename_note_path(), note)
-    raise HandedToLauncher(journal_id)
+        publish_bytes(rename_note_path(), encode_rename_note(
+            journal=journal_id, source=source, target=target, source_identity=[info.st_dev, info.st_ino],
+            runtimes=list(runtimes), pointer_sha256=hashlib.sha256(record).hexdigest()))
+    return read_rename_note()
 
 
 def rename_home_payload(
@@ -655,6 +633,7 @@ def rename_home_payload(
     from daecore.daemon.runtime import relocation_runtimes, runtime_relocation_changes
     from daecore.inference.model.cache import plan_runtime_lease_moves
     from daecore.operation_files import WorkArea, WorkError
+    from daecore.relay_support.home_rename import rename_by_note
 
     source, target = plan.source, plan.target
     current = plan_relocate_home(source, target, method='rename')
@@ -676,34 +655,13 @@ def rename_home_payload(
                               service_was_running=service_was_running)
         record_rename_rewrites(source, journal_id=journal_id, changes=changes, lease_moves=lease_moves)
         before_move()
+        note = _leave_rename_note(source, target, journal_id=journal_id, runtimes=runtimes)
         if plan.by_launcher:
-            _hand_to_launcher(source, target, journal_id=journal_id, runtimes=runtimes)
-        try:
-            with _sole_use(runtimes, source):
-                target.parent.mkdir(parents=True, exist_ok=True)
-                if file_probe.path_exists(target):
-                    target.rmdir()  # Planning permits only an empty existing target.
-                os.rename(source, target)
-        except OSError as exc:
-            raise RenameRefused(exception_text.reason(exc)) from exc
-        try:
-            home_pointer.record_home(target, journal=journal_id)
-        except (OSError, RuntimeError, ValueError) as exc:
-            # The record is the commit point, so only what it says now decides.
-            try:
-                committed = home_pointer.moved_by(journal_id) is not None
-            except (OSError, ValueError):
-                committed = False
-            if not committed:
-                try:
-                    os.rename(target, source)
-                except OSError as back:
-                    raise RelocationStateError(
-                        f'{source} was renamed to {target}, but its new location could not be recorded ({exc}) '
-                        f'and renaming it back failed ({exception_text.reason(back)}); run `daecore status`'
-                    ) from exc
-                raise RenameRefused(f'the new location could not be recorded ({exc}); the folder was renamed '
-                                    'back') from exc
+            raise HandedToLauncher(journal_id)
+        # The same step the launcher takes: hold the runtimes, rename, and put the record in place.
+        refused = rename_by_note(note)
+        if refused is not None:
+            raise RenameRefused(refused)
     invalidate_path(target)
     return RelocateResult(source, target, moved=True, dry_run=False, activated=True,
                           detail=f'renamed {source} to {target}', plan=plan)

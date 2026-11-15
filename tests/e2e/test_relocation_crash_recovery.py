@@ -145,12 +145,16 @@ _DRIVER = textwrap.dedent('''
         from daecore.daemon.relocation import recovery
 
         if action == 'rename-renamed':
-            # Killed with the folder renamed, the location not yet recorded.
-            def crash_before_recording(home, **_kwargs):
-                assert home == target and target.is_dir() and not source.exists()
-                os._exit(97)
+            # Killed with the folder renamed, its staged location record not yet in place.
+            real_replace = os.replace
 
-            home_pointer.record_home = crash_before_recording
+            def crash_before_recording(staged, destination):
+                if Path(destination) == home_location.home_pointer_path():
+                    assert target.is_dir() and not source.exists()
+                    os._exit(97)
+                return real_replace(staged, destination)
+
+            os.replace = crash_before_recording
         else:
             # Killed right after the commit, before the renamed home is finished.
             def crash_after_recording(*_a, **_k):
@@ -193,6 +197,10 @@ _DRIVER = textwrap.dedent('''
             'barrier': read_maintenance_manifest() is not None,
         }))
         raise SystemExit(0)
+    # As every command starts: a rename that stopped before its record is finished first.
+    from daecore.relay_support.home_rename import finish_interrupted_rename
+
+    finish_interrupted_rename(home_location.daecore_home())
     recovered = attempt_automatic_maintenance_recovery(restart_daemon=False)
     print('RESULT ' + json.dumps({
         'recovered': recovered.recovered,
@@ -303,12 +311,11 @@ def test_a_rename_killed_after_the_location_is_recorded_is_finished_forward(tmp_
     assert not source.exists()
 
 
-def test_a_rename_killed_before_the_location_is_recorded_stays_closed(tmp_path):
-    """Pins today's outcome: nothing the runtime starts can decide this state.
+def test_a_rename_killed_before_the_location_is_recorded_is_recorded_and_finished(tmp_path):
+    """The folder holds the home under its new name while the record still names the old one.
 
-    The folder holds the home under its new name while the record still names the old one.
-    Writing the record here is the launcher's check for an interrupted rename, which comes
-    with the Windows handshake; until then recovery refuses, and nothing is lost or recreated.
+    The next command finds the old name empty, reads the move's note, puts the staged record in
+    place, and recovery finishes the move there; nothing is lost or recreated at the old name.
     """
     source, target = tmp_path / 'source', tmp_path / 'target'
     source.mkdir()
@@ -316,11 +323,11 @@ def test_a_rename_killed_before_the_location_is_recorded_stays_closed(tmp_path):
 
     assert_crashed(run_driver(_DRIVER, source, 'rename-renamed'), 'rename killed before the commit')
     recovered = result(run_driver(_DRIVER, source, 'recover'))
-    assert recovered['recovered'] is False, recovered
-    assert recovered['barrier'] is True
-    assert recovered['recorded'] == str(source) and recovered['journal'] == '0' * 32
+    assert recovered['recovered'], recovered['reason']
+    assert recovered['barrier'] is False
+    assert recovered['recorded'] == str(target) and recovered['journal'] != '0' * 32
     assert (target / 'operator-note').read_bytes() == b'preserved content'
-    assert not source.exists(), 'recovery recreated the old folder'
+    assert not source.exists(), 'the old folder was recreated'
 
 
 @pytest.mark.parametrize('recovery_deaths', [0, 1, 2])

@@ -125,3 +125,12 @@ def test_a_later_release_keeps_the_values_a_shipped_launcher_compares():
     assert protocol.UNINSTALL_JOURNAL_NAME == 'uninstall-transaction.json'
     # The launcher refuses to start a runtime whose use record it cannot read.
     assert (runtime_use.RUNTIME_USE_PROTOCOL, runtime_use.RUNTIME_USE_RECORD) == (1, '.daecore-runtime.json')
+    # A runtime inside the home asks the launcher that offered it to rename the home, by this note,
+    # and learns the outcome when that launcher starts it again; the rename holds recovery's lock.
+    from daecore.relay_support import home_rename
+
+    assert environment.RENAME_HOME_EXIT == 0x44414545
+    assert {'DAECORE_LAUNCHER_RENAMES', 'DAECORE_RENAME_OUTCOME'} <= environment.HANDOFF_ENV_VARS
+    assert (home_rename.RENAME_NOTE_NAME, home_rename.RENAME_NOTE_VERSION) == ('home-rename.json', 1)
+    assert home_rename.staged_pointer_path('a' * 32).name == f'home-rename-{"a" * 32}.json'
+    assert (protocol.LIFECYCLE_LOCK_NAME, protocol.LIFECYCLE_LOCK_BYTE) == ('lifecycle.lock', 1 << 29)

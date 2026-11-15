@@ -373,6 +373,8 @@ def _entry_definitions(root: Path, source_path: str, names: tuple[str, ...] | No
     definitions = [node for node in ast.parse(source).body if isinstance(node, ast.Assign | ast.FunctionDef | ast.ClassDef)]
     if names is not None:
         available = {node.name: node for node in definitions if isinstance(node, ast.FunctionDef | ast.ClassDef)}
+        available |= {node.targets[0].id: node for node in definitions
+                      if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)}
         if missing := set(names) - available.keys():
             raise BundleError(f'{source_path}: missing seed definitions: {sorted(missing)}')
         definitions = [available[name] for name in names]
@@ -421,8 +423,10 @@ def generate_entry(root: Path = ROOT) -> bytes:
     text = _entry_section(text, 'RUNTIME USE',
                           _entry_definitions(root, 'src/daecore/runtime_use.py'))
     text = _entry_section(text, 'HOME LOCATION', _entry_definitions(root, HOME_LOCATION))
-    text = _entry_section(text, 'HOME RENAME',
-                          _entry_definitions(root, 'src/daecore/relay_support/home_rename.py'))
+    rename_constants = _entry_definitions(root, 'src/daecore/relay_support/protocol.py',
+                                          ('LIFECYCLE_LOCK_NAME', 'LIFECYCLE_LOCK_BYTE'))
+    text = _entry_section(text, 'HOME RENAME', rename_constants + '\n\n'
+                          + _entry_definitions(root, 'src/daecore/relay_support/home_rename.py'))
     return text.encode('utf-8')
 
 

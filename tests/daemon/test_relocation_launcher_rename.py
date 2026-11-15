@@ -214,3 +214,17 @@ def test_the_run_after_a_refused_rename_copies_and_says_why(tmp_path, monkeypatc
     assert (payload['storage'], payload['method'], payload['rename_refused']) == ('moved', 'copy', reason)
     assert home_location.daecore_home() == target
     assert (target / 'operator-note').read_bytes() == b'preserve'
+
+
+def test_any_command_records_a_rename_that_stopped_before_its_record(tmp_path, monkeypatch):
+    """A run from a source checkout has no launcher, so the command's own entry finishes the record."""
+    from daecore.cli.entry import main
+
+    source, target, journal = _handed_over(tmp_path, monkeypatch)
+    source.rename(target)  # Renamed, and stopped before the staged record was put in place.
+    monkeypatch.setattr(sys, 'argv', ['daecore', '--version'])
+
+    with pytest.raises(SystemExit):
+        main()
+
+    assert home_pointer.moved_by(journal) == target and not source.exists()

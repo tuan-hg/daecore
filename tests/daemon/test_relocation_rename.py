@@ -165,20 +165,22 @@ def test_a_location_that_cannot_be_recorded_renames_the_folder_back_and_copies(t
     source = _home(tmp_path, monkeypatch)
     before = _folder_identity(source)
     target = tmp_path / 'target-home'
-    real_record = home_pointer.record_home
+    real_replace = os.replace
     seen = []
 
-    def refuse_first(home, **kwargs):
-        seen.append((Path(home), source.exists()))
-        if len(seen) == 1:
-            raise OSError('injected: the control folder refused the write')
-        return real_record(home, **kwargs)
+    def refuse_first_record(staged, destination):
+        # The rename commits by putting its staged location record in place; the copy writes its own.
+        if Path(destination) == home_location.home_pointer_path():
+            seen.append((target.exists(), source.exists()))
+            if len(seen) == 1:
+                raise PermissionError(13, 'injected: the control folder refused the write')
+        return real_replace(staged, destination)
 
-    monkeypatch.setattr(home_pointer, 'record_home', refuse_first)
+    monkeypatch.setattr(os, 'replace', refuse_first_record)
     result = coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
 
-    # The first write came right after the rename; the folder was back at its old name for the copy.
-    assert seen == [(target, False), (target, True)]
+    # The record failed right after the rename, with the folder at its new name; it was renamed back.
+    assert seen[0] == (True, False)
     assert result.successful, result.detail
     assert 'could not be recorded' in result.rename_refused
     assert result.plan.method == 'copy'
