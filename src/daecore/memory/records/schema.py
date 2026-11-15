@@ -13,10 +13,12 @@ from daecore.evidence_identity import (
 from daecore.memory.records.contracts import (
     ASSERTION_EVENT_TYPES,
     MAX_MEMORY_CONTENT_BYTES,
+    NEW_MEMORY_TEXT_BYTES,
     MemoryEventType,
     assertion_credit,
     correction_revision_identity,
     memory_event_id,
+    memory_id,
 )
 from daecore.memory.records.coordinates import (
     Governance,
@@ -91,20 +93,29 @@ def validate_memory_content(
     # clearly oversized body before encoding it, so an attacker-controlled
     # multi-megabyte string cannot allocate another equally large byte buffer.
     if len(content) > max_bytes:
-        raise ValueError(
-            f'memory content exceeds the {max_bytes}-byte memory content limit; '
-            'split it into coherent records or store it as a source document '
-            'for parser-managed chunking'
-        )
+        raise ValueError(content_too_long(f'at least {len(content)}', max_bytes))
     content_bytes = len(content.encode('utf-8'))
     if content_bytes > max_bytes:
-        raise ValueError(
-            f'memory content is {content_bytes} UTF-8 bytes and exceeds the '
-            f'{max_bytes}-byte memory content limit; split it into coherent '
-            'records or store it as a source document for parser-managed chunking'
-        )
+        raise ValueError(content_too_long(str(content_bytes), max_bytes))
     if not content or content.isspace():
         raise ValueError('memory content must contain non-whitespace text')
+    return content
+
+
+def content_too_long(size: str, max_bytes: int) -> str:
+    """The refusal of a memory body over ``max_bytes``, stating its ``size`` in UTF-8 bytes."""
+    return (f'memory content is {size} UTF-8 bytes and exceeds the {max_bytes}-byte memory content limit; '
+            'keep the claim and its reason, and cite a document for the detail or split it into coherent records')
+
+
+def validate_new_memory_text(content: str, *, held=None) -> str:
+    """Return memory text as given, or refuse it: new text holds at most ``NEW_MEMORY_TEXT_BYTES``. Text a
+    stored memory already holds, which ``held`` answers for a memory id, is no new text: an exact repeat
+    or a readoption of a larger memory saved before the limit is accepted up to the store's ceiling."""
+    content = validate_memory_content(content)
+    size = len(content.encode('utf-8'))
+    if size > NEW_MEMORY_TEXT_BYTES and (held is None or not held(memory_id(content))):
+        raise ValueError(content_too_long(str(size), NEW_MEMORY_TEXT_BYTES))
     return content
 
 

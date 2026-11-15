@@ -76,13 +76,27 @@ def test_remember_creates_an_active_auto_record_with_request_provenance(name, su
     assert (record.origin.value, record.origin_subtype) == ('authored', subtype)
 
 
-def test_content_above_the_real_ceiling_is_refused_without_a_write():
-    from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
+def test_new_text_over_sixteen_kib_is_refused_with_its_size_and_without_a_write():
+    from daecore.memory.records.contracts import NEW_MEMORY_TEXT_BYTES
 
-    packet = write('x' * (MAX_MEMORY_CONTENT_BYTES + 1))
+    # Two bytes a character: one byte over the limit in fewer characters than the limit.
+    packet = write('é' * (NEW_MEMORY_TEXT_BYTES // 2) + 'x')
     assert not packet['ok'] and packet['code'] == 'invalid_request'
-    assert 'memory content limit' in packet['error']
+    assert f'memory content is {NEW_MEMORY_TEXT_BYTES + 1} UTF-8 bytes' in packet['error']
     assert get_context().memory_store().list_records(include_inactive=True) == []
+    assert write('x' * NEW_MEMORY_TEXT_BYTES)['ok']
+
+
+def test_saving_the_text_of_a_larger_memory_again_is_no_new_text():
+    from daecore.memory.records.contracts import NEW_MEMORY_TEXT_BYTES
+
+    # Saved before the limit, through the store's own ceiling.
+    larger = 'The archive layout is described here. ' + 'x' * NEW_MEMORY_TEXT_BYTES
+    record = get_context().memory_store().remember(larger).record
+
+    packet = write(larger)
+
+    assert packet['ok'] and packet['outcome'] == 'reaffirmed' and packet['id'] == shown(record.id)
 
 
 def test_text_an_unfinished_correction_holds_is_refused_with_its_own_code():

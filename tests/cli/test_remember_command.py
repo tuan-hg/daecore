@@ -13,7 +13,7 @@ from daecore import exit_codes, term
 from daecore.cli.commands.memory import remember as command
 from daecore.config import ResourcesConfig
 from daecore.memory.correction_request import CorrectionRequest
-from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
+from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES, NEW_MEMORY_TEXT_BYTES
 from daecore.memory.records.remember import (
     RememberDisposition,
     RememberWriteResult,
@@ -81,7 +81,7 @@ def test_redirected_input_is_bounded_before_validation() -> None:
     stream = BoundedStream()
     with pytest.raises(ValueError, match='memory content limit'):
         command._remember_content(None, stream=stream)
-    assert stream.requested == MAX_MEMORY_CONTENT_BYTES + 1
+    assert stream.requested == NEW_MEMORY_TEXT_BYTES + 1
 
 
 def test_oversized_content_is_rejected_without_tokenizing_the_body() -> None:
@@ -126,7 +126,7 @@ def test_redirected_input_refuses_invalid_utf8_before_store_construction() -> No
 def test_oversized_utf8_stream_reports_size_before_a_cut_codepoint() -> None:
     class RedirectedBytes:
         buffer = io.BytesIO(
-            b'a' * (MAX_MEMORY_CONTENT_BYTES - 1) + b'\xe2\x82\xac'
+            b'a' * (NEW_MEMORY_TEXT_BYTES - 1) + b'\xe2\x82\xac'
         )
 
         def isatty(self):
@@ -206,7 +206,7 @@ def test_command_stamps_cli_provenance_and_returns_the_typed_result(
     [
         pytest.param('', id='empty'),
         pytest.param(' ', id='whitespace'),
-        pytest.param('x' * (MAX_MEMORY_CONTENT_BYTES + 1), id='over-limit'),
+        pytest.param('x' * (NEW_MEMORY_TEXT_BYTES + 1), id='over-limit'),
     ],
 )
 def test_invalid_content_refuses_before_store_construction(

@@ -782,7 +782,7 @@ text, or retire instead.
       "description": "The model making this change, as your request, session or instructions name it; a display name such as \"Claude Opus 5.5\" counts, and case, spaces, dots and dashes do not matter. Pass null only when nothing names it, never a guess from the host name, a default setting or another agent."
     },
     "new_content": {
-      "description": "The corrected body: required for `replace` and `merge`, refused for `retire`. Name work by its date and what changed, not by a commit hash, which tells a later reader nothing and does not survive rewritten history.",
+      "description": "The corrected body, at most 16 KiB of UTF-8 when the text is new: required for `replace` and `merge`, refused for `retire`. Name work by its date and what changed, not by a commit hash, which tells a later reader nothing and does not survive rewritten history.",
       "type": "string"
     },
     "operation": {
@@ -2132,7 +2132,7 @@ as named, or null. Errors say whether a retry can help.
       "type": "array"
     },
     "content": {
-      "description": "The memory body, at most 200 KiB: coherent free-form prose, leading with the claim, then who it concerns, its reason and any condition that limits it. Include event or applicability dates, including future plans; Daecore records the write time. Distinguish what was reported from what was verified. One fact or decision per call: a bundle can only be corrected whole, so leave out details that will change before the decision does. Name work by its date and what changed, not by a commit hash, which tells a later reader nothing and does not survive rewritten history.",
+      "description": "The memory body, at most 16 KiB of UTF-8 when the text is new: coherent free-form prose, leading with the claim, then who it concerns, its reason and any condition that limits it. Include event or applicability dates, including future plans; Daecore records the write time. Distinguish what was reported from what was verified. One fact or decision per call: a bundle can only be corrected whole, so leave out details that will change before the decision does. Name work by its date and what changed, not by a commit hash, which tells a later reader nothing and does not survive rewritten history.",
       "type": "string"
     },
     "model": {

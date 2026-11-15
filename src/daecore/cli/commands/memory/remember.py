@@ -13,18 +13,18 @@ from daecore.cli.commands.memory.common import complete_memory_write
 from daecore.cli.content_output import emit_content
 from daecore.memory.publication import preparation_scope
 from daecore.memory.records.authorship import MemoryAuthor
-from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
+from daecore.memory.records.contracts import NEW_MEMORY_TEXT_BYTES
 from daecore.memory.records.remember import (
     RememberDisposition,
     RememberWriteResult,
 )
-from daecore.memory.records.schema import validate_memory_content
+from daecore.memory.records.schema import content_too_long, validate_new_memory_text
 
 
 def _remember_content(argument: str | None, *, stream: TextIO | None = None) -> str:
     """Resolve direct text or bounded redirected stdin through one validator."""
     if argument is not None:
-        return validate_memory_content(argument)
+        return validate_new_memory_text(argument)
 
     source = stream if stream is not None else sys.stdin
     try:
@@ -38,15 +38,11 @@ def _remember_content(argument: str | None, *, stream: TextIO | None = None) -> 
 
     binary = getattr(source, 'buffer', None)
     if binary is not None:
-        raw = binary.read(MAX_MEMORY_CONTENT_BYTES + 1)
+        raw = binary.read(NEW_MEMORY_TEXT_BYTES + 1)
         if not isinstance(raw, bytes):
             raise TypeError('redirected standard input must provide bytes')
-        if len(raw) > MAX_MEMORY_CONTENT_BYTES:
-            raise ValueError(
-                f'memory content exceeds the {MAX_MEMORY_CONTENT_BYTES}-byte '
-                'memory content limit; split it into coherent records or store '
-                'it as a source document for parser-managed chunking'
-            )
+        if len(raw) > NEW_MEMORY_TEXT_BYTES:
+            raise ValueError(content_too_long(f'more than {NEW_MEMORY_TEXT_BYTES}', NEW_MEMORY_TEXT_BYTES))
         try:
             content = raw.decode('utf-8')
         except UnicodeDecodeError as exc:
@@ -54,8 +50,8 @@ def _remember_content(argument: str | None, *, stream: TextIO | None = None) -> 
     else:
         # Injected text streams used by embedders and tests have no byte
         # buffer. Their content still reaches the same UTF-8 byte validator.
-        content = source.read(MAX_MEMORY_CONTENT_BYTES + 1)
-    return validate_memory_content(content)
+        content = source.read(NEW_MEMORY_TEXT_BYTES + 1)
+    return validate_new_memory_text(content)
 
 
 def _emit_error(

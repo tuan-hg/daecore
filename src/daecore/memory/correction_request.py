@@ -130,11 +130,12 @@ def require_shape(operation, target_count: int, new_content) -> None:
         raise CorrectionRefused('invalid_request', f'{operation} takes exactly one target.', field='targets')
 
 
-def replacement_content(new_content: str) -> str:
-    """The body a correction's new text becomes: validated and kept exactly as given, as remember keeps it."""
-    from daecore.memory.records.schema import validate_memory_content
+def replacement_content(new_content: str, *, held=None) -> str:
+    """The body a correction's new text becomes: validated and kept exactly as given, as remember keeps it;
+    ``held`` answers whether a stored memory already holds a text, by its memory id."""
+    from daecore.memory.records.schema import validate_new_memory_text
 
-    return validate_memory_content(new_content)
+    return validate_new_memory_text(new_content, held=held)
 
 
 @dataclass(frozen=True)
@@ -197,7 +198,8 @@ def check_correction(
         # Mirror remember's content-addressed id to detect a replacement identical
         # to a target and a fresh mint as opposed to a collapse onto an existing record.
         try:
-            content = replacement_content(prepared.content)
+            content = replacement_content(prepared.content,
+                                          held=lambda key: store.database.get_record(key) is not None)
         except ValueError as exc:
             raise CorrectionRefused('invalid_request', str(exc), field='new_content') from exc
         if memory_id(content) in set(target_ids):

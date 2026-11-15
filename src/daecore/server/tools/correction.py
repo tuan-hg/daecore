@@ -76,7 +76,8 @@ def correct_memory(
     ))],
     model: Model,
     new_content: Annotated[str | None, Field(description=(
-        'The corrected body: required for `replace` and `merge`, refused for `retire`. '
+        'The corrected body, at most 16 KiB of UTF-8 when the text is new: required for `replace` and `merge`, '
+        'refused for `retire`. '
         + WORK_NAMING
     ))] = None,
     replacement_revision: ReplacementRevision = None,

@@ -243,10 +243,11 @@ def prepare_memory_action(
     intent = MemoryActionIntent(action)
 
     if intent is MemoryActionIntent.REMEMBER:
-        from daecore.memory.records.schema import validate_memory_content
+        from daecore.memory.records.schema import validate_new_memory_text
 
         try:
-            normalized_content = validate_memory_content(content)
+            normalized_content = validate_new_memory_text(
+                content, held=None if store is None else lambda key: store.database.get_record(key) is not None)
         except (TypeError, ValueError) as exc:
             return _refuse(intent, "invalid_request", str(exc), field="content")
         producer_id = author.producer_id if author is not None else None

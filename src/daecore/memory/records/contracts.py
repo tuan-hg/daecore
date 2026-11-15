@@ -77,6 +77,9 @@ def normalize_correction_reason(value: object) -> str:
 # may be larger: it is mirrored as passages, and a passage above this ceiling is
 # refused on its own while the rest of the file imports.
 MAX_MEMORY_CONTENT_BYTES = 200 * 1024
+# New text written as a memory, by remember or a correction, holds one claim with its reason; detail belongs in a
+# document the memory cites. Memories stored before this limit stay readable and correctable up to the ceiling.
+NEW_MEMORY_TEXT_BYTES = 16 * 1024
 
 # Event-level instants share one presentation contract. Citation and snapshot
 # times remain owned by those nested values; canonical serialization stays UTC.
