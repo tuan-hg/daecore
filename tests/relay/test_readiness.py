@@ -158,6 +158,33 @@ class _SleepClock:
         return getattr(time, name)
 
 
+class _AnswerClock(_SleepClock):
+    """A sleep clock that also keeps each pause taken after the daemon received a readiness request."""
+
+    def __init__(self, seen: list):
+        super().__init__()
+        self.seen = seen
+        self.after_request = []
+
+    def sleep(self, seconds):
+        if self.seen:
+            self.after_request.append(seconds)
+        super().sleep(seconds)
+
+
+def _wait_through_a_refusal(relay, monkeypatch, tmp_path, refusal: dict):
+    """Wait on a daemon that refuses readiness with ``refusal``: the answer, its requests and later pauses."""
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    seen: list = []
+    clock = _AnswerClock(seen)
+    monkeypatch.setattr(relay, "time", clock)
+    handler = _refusing_daemon(seen, 503, json.dumps(refusal).encode("utf-8"), "application/json")
+    with _stub_daemon(handler) as (host, port):
+        _write_pidfile(tmp_path, _current_document(host=host, port=port))
+        readiness = relay._wait_daemon_ready(host, port, 30.0)
+    return readiness, seen, clock.after_request
+
+
 def _end_exchanges_after_the_first_answer(relay, monkeypatch, seen: list, reason: str) -> None:
     """Keep the real exchange until the daemon has answered, then end each one with ``reason``."""
     real = relay.credential_header_detail
@@ -231,25 +258,16 @@ def test_attach_ready_stops_polling_a_draining_daemon(
     tmp_path,
 ):
     """A known drain cannot become ready again in the current process."""
-    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
-    seen: list = []
-    body = json.dumps(
-        {
-            "error": "daemon draining",
-            "state": "draining",
-            "retryable": True,
-        }
-    ).encode("utf-8")
-    handler = _refusing_daemon(seen, 503, body, "application/json")
-    with _stub_daemon(handler) as (host, port):
-        _write_pidfile(tmp_path, _current_document(host=host, port=port))
-        started = time.monotonic()
-        readiness = relay._wait_daemon_ready(host, port, 30.0)
-        elapsed = time.monotonic() - started
+    readiness, seen, pauses = _wait_through_a_refusal(relay, monkeypatch, tmp_path, {
+        "error": "daemon draining",
+        "state": "draining",
+        "retryable": True,
+    })
 
     assert readiness is None
-    assert elapsed < 2.0
+    # The refusal ends the wait at once: one request and no pause after it, however slow the machine.
     assert len(seen) == 1
+    assert pauses == []
 
 
 def test_attach_ready_stops_polling_during_maintenance(
@@ -257,24 +275,14 @@ def test_attach_ready_stops_polling_during_maintenance(
     monkeypatch,
     tmp_path,
 ):
-    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
-    seen: list = []
-    body = json.dumps(
-        {
-            "kind": "daecore.lifecycle.maintenance",
-            "error": "installation maintenance is active",
-        }
-    ).encode("utf-8")
-    handler = _refusing_daemon(seen, 503, body, "application/json")
-    with _stub_daemon(handler) as (host, port):
-        _write_pidfile(tmp_path, _current_document(host=host, port=port))
-        started = time.monotonic()
-        readiness = relay._wait_daemon_ready(host, port, 30.0)
-        elapsed = time.monotonic() - started
+    readiness, seen, pauses = _wait_through_a_refusal(relay, monkeypatch, tmp_path, {
+        "kind": "daecore.lifecycle.maintenance",
+        "error": "installation maintenance is active",
+    })
 
     assert readiness is None
-    assert elapsed < 2.0
     assert len(seen) == 1
+    assert pauses == []
 
 
 def test_attach_ready_returns_the_last_non_terminal_phase_at_budget_expiry(

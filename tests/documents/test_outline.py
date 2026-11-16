@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-import time
+import sys
 
 import pytest
 
+from daecore.documents import outline as outline_module
 from daecore.documents.outline import HeadingLocator, match_heading, outline_document
 from daecore.documents.slugs import SlugCounter, github_slug
 
@@ -154,24 +155,56 @@ def test_a_subtree_ends_at_the_next_heading_at_its_level_or_above() -> None:
     assert [entry.parent for entry in outline.headings] == [0, 1, 2, 1, 0]
 
 
-def _outline_seconds(count: int) -> float:
+def _outline_work(count: int, monkeypatch) -> tuple[int, int]:
+    """The Python steps (lines and loop jumps) and the characters hashed while outlining ``count`` sections:
+    counts of work, the same on any machine."""
     # Every section also holds a list-nested heading, which becomes an anchor.
     text = ''.join(f'## Section {number}\n\n- ### Nested {number}\n\n' for number in range(count))
-    best = float('inf')
-    for _attempt in range(3):
-        # This thread's CPU time: a busy machine can stretch one size's wall
-        # time and not the other's, which says nothing about the algorithm.
-        started = time.thread_time()
-        outline_document(text, markdown=True)
-        best = min(best, time.thread_time() - started)
-    return best
+    steps = hashed = 0
+
+    def step(*_event):
+        nonlocal steps
+        steps += 1
+
+    def counted(digest):
+        def counting(value):
+            nonlocal hashed
+            hashed += len(value)
+            return digest(value)
+        return counting
+
+    events = sys.monitoring.events
+    tool = next(tool for tool in (3, 4, sys.monitoring.PROFILER_ID) if sys.monitoring.get_tool(tool) is None)
+    with monkeypatch.context() as patch:
+        # Hashing runs in C, where steps cannot see it, so the text handed to it is counted too.
+        patch.setattr(outline_module, 'fingerprint', counted(outline_module.fingerprint))
+        patch.setattr(outline_module, 'word_fingerprint', counted(outline_module.word_fingerprint))
+        # A monitoring tool of its own leaves any coverage or debugging tracer running beside it.
+        sys.monitoring.use_tool_id(tool, 'outline-work')
+        try:
+            for event in (events.LINE, events.JUMP):
+                sys.monitoring.register_callback(tool, event, step)
+            sys.monitoring.set_events(tool, events.LINE | events.JUMP)
+            outline_document(text, markdown=True)
+        finally:
+            sys.monitoring.set_events(tool, 0)
+            for event in (events.LINE, events.JUMP):
+                sys.monitoring.register_callback(tool, event, None)
+            sys.monitoring.free_tool_id(tool)
+    return steps, hashed
 
 
-def test_outline_time_grows_linearly_with_headings_and_anchors() -> None:
-    # Four times the headings: linear work takes about four times as long,
-    # while work that compares every anchor or heading with every heading
-    # takes about sixteen times as long.
-    assert _outline_seconds(8000) / _outline_seconds(2000) < 8
+def test_outline_work_grows_linearly_with_headings_and_anchors(monkeypatch) -> None:
+    # Four times the headings takes about four times the Python steps and hashes
+    # about four times the text when the work is linear (4.01 and 4.19 here).
+    # Counting, not timing, keeps a busy machine from changing the answer, so the
+    # bound can sit near linear as a regression guard: comparing every heading
+    # with every earlier one reached 6.4 steps, and hashing each subtree to the
+    # end of the text 16.8 times the characters, while n log n work (4.8) passes.
+    outline_document('# Warm\n\n- ### Up\n', markdown=True)
+    small, large = _outline_work(1000, monkeypatch), _outline_work(4000, monkeypatch)
+    assert large[0] / small[0] < 5
+    assert large[1] / small[1] < 5
 
 
 def test_repeated_headings_keep_distinct_paths_and_duplicate_numbers() -> None:
