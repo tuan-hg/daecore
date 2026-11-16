@@ -6,8 +6,8 @@ name an entry's fields.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
-from copy import deepcopy
+from collections.abc import Mapping, Sequence
+from copy import copy, deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -20,6 +20,7 @@ from ._contracts import (
     WinnerDisposition,
 )
 from .occurrences import retirement_state
+from .operations import Operation, Ownership, Participant
 
 if TYPE_CHECKING:
     from ..schema import MemoryRecord
@@ -35,53 +36,97 @@ HISTORY_TIME_PATHS = (
 )
 
 
-def correction_entries(
-    *, correction_id: str, mode: str, reason: str, at: datetime, attribution: dict[str, Any],
-    target_ids: list[str], snapshots: dict[str, dict], winner_id: str | None, winner_incarnation: str | None,
-    disposition: WinnerDisposition, winner_before: dict | None, incoming_before: list | None,
-    assertions: list[MemoryEvent], citation_effects: list[MemoryEvent],
-) -> list[MemoryEvent]:
-    """One retired-target entry per target, in target order; the first also describes the whole correction.
+@dataclass(frozen=True, slots=True)
+class PreparedRecording:
+    """One correction ready to commit: its facts, and the entries rendered from them, in commit order."""
 
-    The correction's own assertions and citation changes on its replacement are its owned effects; the
-    assertions are bound to the description here, as reopenings when the replacement was a retired memory.
+    operation: Operation
+    entries: tuple[MemoryEvent, ...]
+
+
+def prepare_correction(
+    *, correction_id: str, mode: str, reason: str, at: datetime, attribution: Mapping[str, Any],
+    target_ids: Sequence[str], snapshots: Mapping[str, dict], winner_id: str | None, winner_incarnation: str | None,
+    disposition: WinnerDisposition, winner_before: dict | None, incoming_before: list | None,
+    assertions: Sequence[MemoryEvent], citation_effects: Sequence[MemoryEvent],
+) -> PreparedRecording:
+    """One correction's facts, from what its writer captured, with the entries rendered from them.
+
+    Each retired target's entry gets its identity here, and the first target's entry describes the whole
+    correction. The correction's own assertions and citation changes on its replacement are the effects it owns,
+    in that order. Captured states are copied, so later changes to the writer's values never reach the facts.
     """
-    event_ids = {target_id: memory_event_id() for target_id in target_ids}
-    recorded_on = target_ids[0]
-    anchor = event_ids[recorded_on]
+    event_ids = [memory_event_id() for _target in target_ids]
+    winner = (Participant('winner', winner_id, winner_incarnation, deepcopy(winner_before))
+              if winner_id is not None else None)
+    operation = Operation(
+        public_id=correction_id, kind=mode, at=at, reason=reason, attribution=dict(attribution),
+        recorded_on=target_ids[0],
+        targets=tuple(Participant('target', target_id, snapshots[target_id]['incarnation_id'],
+                                  deepcopy(snapshots[target_id]), event_id)
+                      for target_id, event_id in zip(target_ids, event_ids, strict=True)),
+        winner=winner, disposition=disposition,
+        ownership=Ownership(event_ids[0], tuple(event.event_id for event in (*assertions, *citation_effects))),
+        forgotten_targets=0, incoming_before=deepcopy(incoming_before),
+    )
+    return PreparedRecording(operation, correction_entries(operation, assertions=assertions,
+                                                           citation_effects=citation_effects))
+
+
+def correction_entries(operation: Operation, *, assertions: Sequence[MemoryEvent],
+                       citation_effects: Sequence[MemoryEvent]) -> tuple[MemoryEvent, ...]:
+    """A correction's stored entries, in commit order, from its facts and the effect entries it owns.
+
+    One retired-target entry per target, in target order, the first also describing the whole correction; then
+    the assertions bound to that description, as reopenings when the replacement was a retired memory; then the
+    citation changes. Nothing else is read, and nothing passed in changes: each assertion is bound as a copy.
+    """
+    ownership = operation.ownership
+    if tuple(event.event_id for event in (*assertions, *citation_effects)) != ownership.owned_event_ids:
+        raise ValueError('the effect entries are not the ones the correction owns')
+    anchor, recorded_on, winner = ownership.anchor_event_id, operation.recorded_on, operation.winner
+    winner_incarnation = winner.incarnation_id if winner is not None else None
     description = {
         'schema_version': CORRECTION_OCCURRENCE_SCHEMA_VERSION,
-        'target_ids': list(target_ids), 'winner_disposition': disposition.value,
+        'target_ids': [part.memory_id for part in operation.targets],
+        'winner_disposition': operation.disposition.value,
         'winner_incarnation_id': winner_incarnation,
-        'winner_before': winner_before,
-        'incoming_before': incoming_before,
-        'owned_event_ids': [event.event_id for event in (*assertions, *citation_effects)],
+        'winner_before': deepcopy(winner.preimage) if winner is not None else None,
+        'incoming_before': deepcopy(operation.incoming_before),
+        'owned_event_ids': list(ownership.owned_event_ids),
+        # Forgetting adds the count; a correction recorded with every target present carries none.
+        **({'forgotten_targets': operation.forgotten_targets} if operation.forgotten_targets else {}),
     }
-    for assertion in assertions:
-        assertion.metadata['operation_head'] = anchor
-        assertion.metadata['operation_head_target'] = recorded_on
-        if disposition is WinnerDisposition.REOPENED_RETIRED:
-            assertion.metadata[REOPENED_INCARNATION_KEY] = winner_incarnation
-    return [MemoryEvent(
-        event_id=event_ids[target_id],
-        record_id=target_id,
+    targets = [MemoryEvent(
+        event_id=part.event_id,
+        record_id=part.memory_id,
         event_type=MemoryEventType.SUPERSEDED,
-        created_at=at,
-        reason=reason,
+        created_at=operation.at,
+        reason=operation.reason,
         metadata={
-            'correction_id': correction_id,
-            'mode': mode,
-            'target_id': target_id,
-            'winner_id': winner_id,
+            'correction_id': operation.public_id,
+            'mode': operation.kind,
+            'target_id': part.memory_id,
+            'winner_id': operation.winner_id,
             'winner_incarnation_id': winner_incarnation,
-            'winner_disposition': disposition.value,
+            'winner_disposition': operation.disposition.value,
             'operation_head': anchor,
             'operation_head_target': recorded_on,
-            **({'operation': description} if target_id == recorded_on else {}),
-            'snapshot': snapshots[target_id],
-            **attribution,
+            **({'operation': description} if part.memory_id == recorded_on else {}),
+            'snapshot': deepcopy(part.preimage),
+            **operation.attribution,
         },
-    ) for target_id in target_ids]
+    ) for part in operation.targets]
+    reopening = ({REOPENED_INCARNATION_KEY: winner_incarnation}
+                 if operation.disposition is WinnerDisposition.REOPENED_RETIRED else {})
+    bound = []
+    for assertion in assertions:
+        # A copy, not a new event: the assertion was validated when it was made, and binding adds no new claim.
+        entry = copy(assertion)
+        entry.metadata = {**deepcopy(assertion.metadata), 'operation_head': anchor,
+                          'operation_head_target': recorded_on, **reopening}
+        bound.append(entry)
+    return (*targets, *bound, *citation_effects)
 
 
 def readoption_entry(*, memory_id: str, path: list[MemoryRecord], at: datetime, reason: str,
@@ -163,5 +208,6 @@ def canceled_target_entry(event: MemoryEvent, *, commitment: str, canceled_at: s
     return replace(event, event_type=MemoryEventType.CANCELED_CORRECTION, reason=None, metadata=metadata)
 
 
-__all__ = ['HISTORY_TIME_PATHS', 'UndoBinding', 'canceled_target_entry', 'correction_entries', 'readoption_entry', 'record_inverse_effects',
-           'replacement_undo_entry', 'seal_undo_entries', 'target_undo_entry']
+__all__ = ['HISTORY_TIME_PATHS', 'PreparedRecording', 'UndoBinding', 'canceled_target_entry', 'correction_entries',
+           'prepare_correction', 'readoption_entry', 'record_inverse_effects', 'replacement_undo_entry',
+           'seal_undo_entries', 'target_undo_entry']

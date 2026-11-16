@@ -37,7 +37,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime
 from functools import wraps
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from daecore.memory.canonical import (
     _erasure,
@@ -80,6 +80,9 @@ from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.storage.database import EncryptedDbUnavailable
+
+if TYPE_CHECKING:
+    from daecore.memory.records.correction_history.recording import PreparedRecording
 
 _DIRECT_STORE_MUTATION = INTERNAL_OPERATION_TYPES["canonical-store-mutation"]
 
@@ -205,13 +208,30 @@ class CanonicalDatabase(StoreConnections):
         expected_revisions: dict[str, str] | None = None,
         revision_ids: tuple[str, ...] = (),
     ) -> dict[str, str]:
-        """Atomically persist one correction transaction.
+        """Atomically persist one transaction of changed records and their entries.
 
         Annotation changes canonical metadata only, so its caller disables
         extra projection work. Text and eligibility changes always queue their
-        projection, even when the caller disables an explicit one.
+        projection, even when the caller disables an explicit one. A
+        correction commits through :meth:`commit_operation` instead.
         """
+        return self._commit_changes(records, events, enqueue_projection=enqueue_projection,
+                                    expected_revisions=expected_revisions, revision_ids=revision_ids)
 
+    @_requires_store_effect(Effect.MUTATE)
+    def commit_operation(
+        self,
+        records: list[MemoryRecord],
+        recording: PreparedRecording,
+        *,
+        expected_revisions: dict[str, str] | None = None,
+        revision_ids: tuple[str, ...] = (),
+    ) -> dict[str, str]:
+        """Atomically persist one correction: the records it changed and the entries rendered from its facts."""
+        return self._commit_changes(records, list(recording.entries), enqueue_projection=True,
+                                    expected_revisions=expected_revisions, revision_ids=revision_ids)
+
+    def _commit_changes(self, records, events, *, enqueue_projection, expected_revisions, revision_ids):
         with mutation_transaction(self, records, events, expected_revisions=expected_revisions) as conn:
             for record in records:
                 _rows.upsert_record(conn, record, force_projection=enqueue_projection)

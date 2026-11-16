@@ -12,6 +12,8 @@ if TYPE_CHECKING:
 # and the complete correction occurrences used to prove an inverse.
 AUTHORS_KEY = 'authors'
 AUTHORS_CAP = 32
+# The fields every event of a change records about its writer.
+ATTRIBUTION_FIELDS = ('client', 'model', 'session')
 
 # Repeated assertions keep bounded producer history and a bounded sample of
 # distinct workspace origins. Neither supplies truth or ranking authority.
@@ -38,7 +40,7 @@ class MemoryAuthor:
     @property
     def attribution(self) -> dict[str, str | None]:
         """What every event of this change records about its writer."""
-        return {'client': self.client, 'model': self.model, 'session': self.session}
+        return {field: getattr(self, field) for field in ATTRIBUTION_FIELDS}
 
     @property
     def assertion(self) -> dict[str, Any]:
@@ -129,6 +131,7 @@ def creation_attribution(events) -> dict[str, Any] | None:
 
 
 __all__ = [
+    'ATTRIBUTION_FIELDS',
     'AUTHORS_CAP',
     'AUTHORS_KEY',
     'UNATTRIBUTED',

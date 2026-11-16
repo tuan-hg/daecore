@@ -312,17 +312,17 @@ def test_a_retirement_carrying_an_erased_replacement_flag_reads_as_incomplete(st
         retirement_snapshot,
     )
     from daecore.memory.records.correction_history.operations import CorrectionHistory
-    from daecore.memory.records.correction_history.recording import correction_entries
+    from daecore.memory.records.correction_history.recording import prepare_correction
     from tests._helpers.evidence_ids import corr_ref
 
     target = store.remember('A claim retired once.', now=NOW).record
-    entries = correction_entries(
+    entries = prepare_correction(
         correction_id=corr_ref('retire'), mode='retire', reason='No longer true.', at=NOW,
         attribution=UNATTRIBUTED.attribution, target_ids=[target.id],
         snapshots={target.id: retirement_snapshot(target)}, winner_id=None, winner_incarnation=None,
         disposition=WinnerDisposition.NONE, winner_before=None, incoming_before=None, assertions=[],
         citation_effects=[],
-    )
+    ).entries
     # No writer flags an erased replacement on a retirement, which has none. History that carries the flag anyway
     # stays incomplete, so nothing undoes it, and it never reads as a replacement that was erased.
     entries[0].metadata['winner_erased'] = 1

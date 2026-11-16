@@ -20,7 +20,7 @@ from daecore.memory.records.correction_history.occurrences import (
     retirement_snapshot,
 )
 from daecore.memory.records.correction_history.operations import UNKNOWN
-from daecore.memory.records.correction_history.recording import correction_entries
+from daecore.memory.records.correction_history.recording import prepare_correction
 from daecore.memory.records.correction_history.replay import decode
 from daecore.memory.records.succession import UNAVAILABLE_SUCCESSION, SuccessionEndpoint
 from daecore.time_utils import format_time
@@ -62,13 +62,13 @@ def _replaced(store):
     """A replacement of one memory, decoded as the derivation's history."""
     target = store.remember('An earlier policy.', now=NOW).record
     winner = store.remember('The current policy.', now=NOW).record
-    history = decode(correction_entries(
+    history = decode(prepare_correction(
         correction_id=corr_ref('replace'), mode='replace', reason='Policy changed.', at=NOW,
         attribution=UNATTRIBUTED.attribution, target_ids=[target.id],
         snapshots={target.id: retirement_snapshot(target)}, winner_id=winner.id,
         winner_incarnation=winner.incarnation_id, disposition=WinnerDisposition.CREATED, winner_before=None,
         incoming_before=None, assertions=[], citation_effects=[],
-    ))
+    ).entries)
     return target, winner, history
 
 

@@ -1,8 +1,11 @@
 """What correction history records, its own readers read back unchanged."""
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from daecore.memory.correction import supersede_record
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.authorship import UNATTRIBUTED
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.correction_history.occurrences import (
@@ -17,12 +20,15 @@ from daecore.memory.records.correction_history.recording import (
     UndoBinding,
     canceled_target_entry,
     correction_entries,
+    prepare_correction,
     record_inverse_effects,
     replacement_undo_entry,
     target_undo_entry,
 )
 from daecore.memory.records.correction_history.replay import correction_state_conflicts
-from tests._helpers.evidence_ids import corr_ref, evt_ref
+from daecore.memory.records.schema import MemoryEvent
+from tests._helpers.evidence_ids import corr_ref, evt_ref, mem_ref
+from tests._helpers.memory_revisions import reviewed_revisions
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 NOW = datetime(2026, 11, 15, tzinfo=UTC)
@@ -31,13 +37,13 @@ NOW = datetime(2026, 11, 15, tzinfo=UTC)
 def _merge(store):
     targets = [store.remember(f'A retained claim, version {number}.', now=NOW).record for number in (1, 2)]
     winner = store.remember('The merged claim.', now=NOW).record
-    entries = correction_entries(
+    entries = prepare_correction(
         correction_id=corr_ref('merge'), mode='merge', reason='Two claims say one thing.', at=NOW,
         attribution=UNATTRIBUTED.attribution, target_ids=[target.id for target in targets],
         snapshots={target.id: retirement_snapshot(target) for target in targets}, winner_id=winner.id,
         winner_incarnation=winner.incarnation_id, disposition=WinnerDisposition.CREATED, winner_before=None,
         incoming_before=None, assertions=[], citation_effects=[],
-    )
+    ).entries
     return targets, winner, entries
 
 
@@ -54,18 +60,20 @@ def test_a_recorded_correction_reads_back_as_the_same_complete_decision(store):
     assert (operation.winner_id, operation.winner_incarnation) == (winner.id, winner.incarnation_id)
     assert operation.disposition is WinnerDisposition.CREATED and operation.winner.preimage is None
     assert operation.ownership.anchor_event_id == entries[0].event_id and operation.ownership.owned_event_ids == ()
+    # With every target present, the stored description carries no forgotten-target count at all.
+    assert operation.forgotten_targets == 0 and 'forgotten_targets' not in entries[0].metadata['operation']
 
 
 def test_a_recorded_undo_reads_back_as_the_undo_of_that_decision(store):
     target = store.remember('A claim retired by accident.', now=NOW).record
     correction = corr_ref('retire')
-    entries = correction_entries(
+    entries = prepare_correction(
         correction_id=correction, mode='retire', reason='Retired by accident.', at=NOW,
         attribution=UNATTRIBUTED.attribution, target_ids=[target.id],
         snapshots={target.id: retirement_snapshot(target)}, winner_id=None, winner_incarnation=None,
         disposition=WinnerDisposition.NONE, winner_before=None, incoming_before=None, assertions=[],
         citation_effects=[],
-    )
+    ).entries
     anchor, commitment = entries[0].event_id, 'c' * 64
     binding = UndoBinding(correction_id=correction, anchor_event_id=anchor, recorded_on=target.id, mode='retire',
                           commitment=commitment, attribution=UNATTRIBUTED.attribution)
@@ -84,13 +92,13 @@ def test_an_undo_that_leaves_out_its_replacement_reads_back_as_nothing_not_even_
     target = store.remember('An earlier policy.', now=NOW).record
     winner = store.remember('The current policy.', now=NOW).record
     correction = corr_ref('replace')
-    entries = correction_entries(
+    entries = prepare_correction(
         correction_id=correction, mode='replace', reason='Policy changed.', at=NOW,
         attribution=UNATTRIBUTED.attribution, target_ids=[target.id],
         snapshots={target.id: retirement_snapshot(target)}, winner_id=winner.id,
         winner_incarnation=winner.incarnation_id, disposition=WinnerDisposition.REUSED_CURRENT,
         winner_before=winner_snapshot(winner), incoming_before=None, assertions=[], citation_effects=[],
-    )
+    ).entries
     binding = UndoBinding(correction_id=correction, anchor_event_id=entries[0].event_id, recorded_on=target.id,
                           mode='replace', commitment='c' * 64, attribution=UNATTRIBUTED.attribution)
     at = NOW + timedelta(seconds=1)
@@ -111,13 +119,13 @@ def test_an_undo_that_leaves_out_its_replacement_reads_back_as_nothing_not_even_
 def test_an_undos_record_of_its_created_replacement_is_read_only_when_asked_for(store):
     target = store.remember('A claim retired by accident.', now=NOW).record
     correction = corr_ref('retire')
-    entries = correction_entries(
+    entries = prepare_correction(
         correction_id=correction, mode='retire', reason='Retired by accident.', at=NOW,
         attribution=UNATTRIBUTED.attribution, target_ids=[target.id],
         snapshots={target.id: retirement_snapshot(target)}, winner_id=None, winner_incarnation=None,
         disposition=WinnerDisposition.NONE, winner_before=None, incoming_before=None, assertions=[],
         citation_effects=[],
-    )
+    ).entries
     binding = UndoBinding(correction_id=correction, anchor_event_id=entries[0].event_id, recorded_on=target.id,
                           mode='retire', commitment='c' * 64, attribution=UNATTRIBUTED.attribution)
     undo = target_undo_entry(binding, target, event_id=evt_ref('undo'), at=NOW + timedelta(seconds=1),
@@ -129,6 +137,105 @@ def test_an_undos_record_of_its_created_replacement_is_read_only_when_asked_for(
     state = CorrectionHistory(correction, [*entries, undo]).created_replacement_state()
     with pytest.raises(AttributeError):
         _ = state.incarnation_id
+
+
+def _committed_recordings(store, monkeypatch):
+    """Every prepared recording a correction commits, in commit order."""
+    committed = []
+    commit = store.database.commit_operation
+
+    def record(records, recording, **options):
+        committed.append(recording)
+        return commit(records, recording, **options)
+
+    monkeypatch.setattr(store.database, 'commit_operation', record)
+    return committed
+
+
+def _correct(store, target, winner=None, *, created=False):
+    replacement = (None if winner is None else Replacement(winner, created=True, activate=True) if created
+                   else Replacement(store.get(winner.id)))
+    return supersede_record(store, target.id, CorrectionRequest(
+        reason='The policy changed.', now=NOW,
+        expected_revisions=reviewed_revisions(store, target.id, winner=winner, winner_created=created),
+    ), replacement=replacement)
+
+
+@pytest.mark.parametrize('disposition', list(WinnerDisposition))
+def test_a_correction_commits_the_facts_it_captured_before_changing_anything(store, monkeypatch, disposition):
+    target = store.remember('The earlier policy.', now=NOW).record
+    winner = None
+    if disposition is WinnerDisposition.CREATED:
+        winner = store.remember('The new policy.', _pending_winner_for=target.id, now=NOW).record
+    elif disposition is WinnerDisposition.REUSED_CURRENT:
+        winner = store.remember('The current policy.', now=NOW).record
+    elif disposition is WinnerDisposition.REOPENED_RETIRED:
+        # The earlier policy was replaced; correcting its replacement now reopens it.
+        winner, target = target, store.remember('The policy that replaced it.', now=NOW).record
+        _correct(store, winner, target)
+    # Frozen before the correction, independently of the writer's own capture.
+    expected_target = retirement_snapshot(store.get(target.id))
+    expected_winner = (winner_snapshot(store.get(winner.id))
+                       if disposition in {WinnerDisposition.REUSED_CURRENT, WinnerDisposition.REOPENED_RETIRED}
+                       else None)
+    committed = _committed_recordings(store, monkeypatch)
+    _correct(store, target, winner, created=disposition is WinnerDisposition.CREATED)
+    (recording,) = committed
+    operation = recording.operation
+    assert operation.disposition is disposition
+    assert [part.preimage for part in operation.targets] == [expected_target]
+    assert (operation.winner.preimage if operation.winner is not None else None) == expected_winner
+    # What the store kept decodes to exactly the facts the writer committed, and every effect the correction
+    # owns on its replacement is bound to it as those facts say.
+    history = store.database.correction_history(operation.public_id)
+    assert history.operation() == operation
+    if winner is not None:
+        owned = history.owned_effects(store.subject_events_for_record(winner.id))
+        assert tuple(event.event_id for event in owned) == operation.ownership.owned_event_ids
+    stored = {event.event_id: event.to_dict() for event in store.list_events()}
+    assert [stored[entry.event_id] for entry in recording.entries] == [entry.to_dict() for entry in recording.entries]
+
+
+def test_a_prepared_correction_shares_no_state_with_what_it_was_made_from_or_its_entries(store):
+    target = store.remember('The current policy.', now=NOW).record
+    # A retired replacement, which the correction reopens and so records what relied on it before.
+    winner = store.remember('An older policy.', now=NOW).record
+    _correct(store, winner)
+    winner = store.get(winner.id)
+    correction = corr_ref('replace')
+    snapshots, before = {target.id: retirement_snapshot(target)}, winner_snapshot(winner)
+    assertion = MemoryEvent(record_id=winner.id, event_type=MemoryEventType.REAFFIRMED, created_at=NOW,
+                            metadata={'correction_id': correction, **UNATTRIBUTED.attribution,
+                                      'assertion': UNATTRIBUTED.assertion})
+    unbound = deepcopy(assertion.metadata)
+    incoming = [{'kind': 'memory', 'identity': mem_ref('relies on it'), 'subject': winner.id, 'signature': 'a' * 64}]
+    recording = prepare_correction(
+        correction_id=correction, mode='replace', reason='The policy changed.', at=NOW,
+        attribution=UNATTRIBUTED.attribution, target_ids=[target.id], snapshots=snapshots, winner_id=winner.id,
+        winner_incarnation=winner.incarnation_id, disposition=WinnerDisposition.REOPENED_RETIRED,
+        winner_before=before, incoming_before=incoming, assertions=[assertion], citation_effects=[],
+    )
+    # The assertion is bound to the correction's description as a copy; the one passed in is unchanged.
+    bound = recording.entries[-1]
+    assert (bound.event_id, bound.metadata['operation_head']) == (assertion.event_id, recording.entries[0].event_id)
+    assert assertion.metadata == unbound
+    # The same facts always render the same entries, and only with the effects they own.
+    again = correction_entries(recording.operation, assertions=[assertion], citation_effects=[])
+    assert [entry.to_dict() for entry in again] == [entry.to_dict() for entry in recording.entries]
+    with pytest.raises(ValueError, match='not the ones the correction owns'):
+        correction_entries(recording.operation, assertions=[], citation_effects=[])
+    # Changing what the writer captured, or what was rendered, leaves the facts as they were.
+    facts = deepcopy(recording.operation)
+    snapshots[target.id]['authors'].append({'changed': True})
+    before['linked_memory_ids'].append(mem_ref('changed'))
+    recording.entries[0].metadata['snapshot']['invalid_at'] = 'changed'
+    recording.entries[0].metadata['operation']['winner_before']['provenance'] = {}
+    incoming[0]['identity'] = 'changed'
+    recording.entries[0].metadata['operation']['incoming_before'].append({'changed': True})
+    assert recording.operation == facts
+    # The bound copy shares nothing nested with the assertion passed in.
+    bound.metadata['assertion']['origin'] = 'changed'
+    assert assertion.metadata == unbound
 
 
 def test_a_canceled_target_entry_keeps_its_decision_without_its_reason(store):

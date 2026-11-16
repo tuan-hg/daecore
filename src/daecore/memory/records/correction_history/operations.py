@@ -15,6 +15,7 @@ from datetime import datetime
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal
 
+from ..authorship import ATTRIBUTION_FIELDS
 from ..contracts import MemoryEventType
 from ._contracts import (
     CORRECTION_HISTORY_TYPES,
@@ -153,7 +154,9 @@ class Operation:
     # When it was applied, from the entry that describes the whole correction.
     at: datetime | None
     reason: str | None
-    author: dict[str, Any]
+    # What the describing entry records about the correction's writer (``ATTRIBUTION_FIELDS``), each field as
+    # recorded: one the entry lacks stays missing, and a recorded None stays None.
+    attribution: Mapping[str, Any]
     # The memory whose history records the correction's description, reason and author.
     recorded_on: str | None
     targets: tuple[Participant, ...]
@@ -165,6 +168,11 @@ class Operation:
     # What referred to a reopened replacement before the correction, for its undo's dependency proof: the
     # stored dependency-evidence entries, which ``correction_dependencies.decode_dependencies`` reads.
     incoming_before: list | None
+
+    @property
+    def author(self) -> dict[str, Any]:
+        """The client and model that made the correction, those its history names with a value."""
+        return {key: value for key in ('client', 'model') if (value := self.attribution.get(key))}
 
     @property
     def winner_id(self) -> Any:
@@ -251,8 +259,8 @@ def _assessment(occurrence: CorrectionOccurrence) -> CorrectionAssessment:
         public_id=occurrence.correction_id, kind=occurrence.mode,
         at=header.created_at if header is not None else None,
         reason=header.reason if header is not None else None,
-        author=({key: value for key in ('client', 'model') if (value := header.metadata.get(key))}
-                if header is not None else {}),
+        attribution=({key: header.metadata[key] for key in ATTRIBUTION_FIELDS if key in header.metadata}
+                     if header is not None else {}),
         recorded_on=header.record_id if header is not None else None,
         targets=tuple(_target(event) for event in occurrence.targets),
         winner=winner,

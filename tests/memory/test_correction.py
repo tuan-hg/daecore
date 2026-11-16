@@ -833,7 +833,7 @@ def test_correction_commit_failure_persists_neither_record_nor_event(store, monk
     def _fail(*_args, **_kwargs):
         raise OSError("injected commit failure")
 
-    monkeypatch.setattr(store.database, "commit_correction", _fail)
+    monkeypatch.setattr(store.database, "commit_operation", _fail)
     with pytest.raises(OSError, match="injected commit failure"):
         supersede_record(store, target.id, CorrectionRequest(
             reason="Should not land.", now=NOW, expected_revisions=reviewed_revisions(store, target.id),

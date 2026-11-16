@@ -20,7 +20,7 @@ from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime
-from functools import cache
+from functools import cache, partial
 from typing import TYPE_CHECKING, Any
 
 from daecore.evidence_identity import EvidenceKind, mint
@@ -65,7 +65,11 @@ from daecore.memory.records.correction_history.occurrences import (
     retirement_snapshot,
     winner_snapshot,
 )
-from daecore.memory.records.correction_history.recording import correction_entries, readoption_entry
+from daecore.memory.records.correction_history.recording import (
+    PreparedRecording,
+    prepare_correction,
+    readoption_entry,
+)
 from daecore.memory.records.lifecycle import materialize_lifecycle
 from daecore.memory.records.origin_rights import is_source_anchored
 from daecore.memory.records.remember import (
@@ -135,17 +139,48 @@ def commit_under_lock(
     store. The SQLCipher database commits those rows and their audit events in
     one ``BEGIN IMMEDIATE`` transaction. Content or retrieval-coordinate
     changes also enqueue projection work; metadata-only annotation explicitly
-    does not.
+    does not. A correction commits through ``_commit_prepared`` instead.
     """
+    return _commit_locked(store, mutate, partial(store._database.commit_correction,
+                                                 enqueue_projection=enqueue_projection),
+                          entries=lambda events: events, now=now, reviewed_ids=reviewed_ids,
+                          expected_revisions=expected_revisions, proof_deadline=proof_deadline)
+
+
+def _commit_prepared(
+    store: Any,
+    prepare,
+    *,
+    now: datetime | None = None,
+    reviewed_ids: tuple[str, ...] | None = None,
+    expected_revisions: dict[str, str] | None = None,
+    proof_deadline: float | None = None,
+) -> Any:
+    """Persist one correction from its prepared recording, as ``commit_under_lock`` persists other writes.
+
+    ``prepare(get_record, at)`` reads and changes its participants as ``mutate`` does, and returns
+    ``(recording, result, changed)``: the correction's facts with the entries rendered from them, the result,
+    and exactly the records it changed.
+    """
+    return _commit_locked(store, prepare, store._database.commit_operation,
+                          entries=lambda recording: list(recording.entries), now=now, reviewed_ids=reviewed_ids,
+                          expected_revisions=expected_revisions, proof_deadline=proof_deadline)
+
+
+def _commit_locked(store: Any, write, commit, *, entries, now, reviewed_ids, expected_revisions,
+                   proof_deadline) -> Any:
+    """Run one write under the writer lock and commit what it returns: its entries, ``entries(submission)``,
+    and the records it changed, through ``commit`` in one transaction."""
     with store._locked():
         # A write only reads its named participants. Repeated references share
         # one mutable object for this transaction; unrelated bodies stay unread.
         get_record = cache(store._database.get_record)
         at = now or utc_now()
         try:
-            events, result, changed = mutate(get_record, at)
+            submission, result, changed = write(get_record, at)
         except CorrectionHistoryError as exc:
             raise CorrectionDependencyError(str(exc)) from exc
+        events = entries(submission)
         expected = _reviewed_revisions(reviewed_ids, expected_revisions)
         # A no-op still checks the reviewed preimage in the mutation transaction.
         if not events and not changed and expected is None:
@@ -153,10 +188,9 @@ def commit_under_lock(
         changed = _checked_changes(store, events, changed, at)
         if proof_deadline is not None:
             require_proof_budget(proof_deadline)
-        result['memory_revisions'] = store._database.commit_correction(
+        result['memory_revisions'] = commit(
             changed,
-            events,
-            enqueue_projection=enqueue_projection,
+            submission,
             expected_revisions=expected,
             revision_ids=_participant_ids(result),
         )
@@ -429,12 +463,13 @@ class _CorrectionWrite:
             correction_id=self.correction_id,
         )], carried
 
-    def _events(self, change, assertion_events, citation_events, now):
+    def _recording(self, change, assertion_events, citation_events, now) -> PreparedRecording:
         for target in change.targets:
             append_author(target, build_author_entry(
                 self.request.author, action='superseded', now=now, correction_id=self.correction_id,
             ))
-        events = correction_entries(
+        # The facts come only from what was captured before any participant changed.
+        return prepare_correction(
             correction_id=self.correction_id, mode=self.mode, reason=self.request.reason, at=now,
             attribution=self.request.author.attribution, target_ids=[target.id for target in change.targets],
             snapshots=change.snapshots, winner_id=self.winner_id,
@@ -442,9 +477,8 @@ class _CorrectionWrite:
             disposition=change.disposition, winner_before=change.before, incoming_before=change.incoming_before,
             assertions=assertion_events, citation_effects=citation_events,
         )
-        return [*events, *assertion_events, *citation_events]
 
-    def mutate(self, get_record, now):
+    def prepare(self, get_record, now):
         resolved, fresh_winner = self._participants(get_record)
         change = self._capture(resolved, fresh_winner)
         assertion_events = self._prepare_winner(change, now)
@@ -453,7 +487,7 @@ class _CorrectionWrite:
             citation_events, carried = self._carried(change, get_record, now)
         else:
             citation_events = self._cited(change.winner, now)
-        events = self._events(change, assertion_events, citation_events, now)
+        recording = self._recording(change, assertion_events, citation_events, now)
         result = {
             'correction_id': self.correction_id,
             **({'target_ids': list(self.targets)} if self.merge else {'target_id': self.targets[0]}),
@@ -463,7 +497,7 @@ class _CorrectionWrite:
         if carried is not None:
             result['citations_carried'], result['citations_dropped'] = carried.carried, carried.dropped
         changed = [*change.targets, change.winner] if change.winner is not None else change.targets
-        return events, result, changed
+        return recording, result, changed
 
 
 def _apply_correction(
@@ -487,8 +521,8 @@ def _apply_correction(
             corpus_resolver=request.corpus_resolver(), correction_id=correction_id,
             source_references=source_references, proof_deadline=proof_deadline,
         )
-        return commit_under_lock(
-            store, mutation.mutate, now=request.now, reviewed_ids=reviewed,
+        return _commit_prepared(
+            store, mutation.prepare, now=request.now, reviewed_ids=reviewed,
             expected_revisions=request.expected_revisions, proof_deadline=proof_deadline,
         )
 
