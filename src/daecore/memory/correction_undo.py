@@ -41,10 +41,17 @@ from daecore.memory.records.contracts import (
     ASSERTION_EVENT_TYPES,
     MemoryEventType,
 )
-from daecore.memory.records.correction_history.effects import canceled_assertion_ids
-from daecore.memory.records.correction_history.occurrences import (
-    WinnerDisposition,
-    retirement_state,
+from daecore.memory.records.correction_history.effects import (
+    canceled_assertion_ids,
+    owning_correction,
+)
+from daecore.memory.records.correction_history.occurrences import WinnerDisposition
+from daecore.memory.records.correction_history.recording import (
+    UndoBinding,
+    record_inverse_effects,
+    replacement_undo_entry,
+    seal_undo_entries,
+    target_undo_entry,
 )
 from daecore.memory.records.lifecycle import materialize_lifecycle
 from daecore.memory.records.schema import (
@@ -106,7 +113,7 @@ def _canceled_provenance_basis(store, winner, before, history, assertions, first
     from daecore.memory.records.exclusion_identity import instance_commitment
 
     if first.event_id not in {event.event_id for event in assertions}:
-        identity = first.metadata['correction_id']
+        identity = owning_correction(first)
         decision = exclusions.cancellations.get(identity)
         if decision is not None:
             part = decision.winner
@@ -297,13 +304,11 @@ class _InverseRestoration:
     refs: dict
 
     def event_base(self):
-        head_target = self.refs[self.decision.targets[0].commitment].record_id
-        base = {'correction_id': self.decision.correction_id, 'operation_head': self.decision.header_id,
-                'operation_head_target': head_target, 'mode': self.decision.mode,
-                'cancellation_commitment': self.decision.commitment, **self.author.attribution}
-        if head_target is None:
-            base['operation_head_erased'] = True
-        return base
+        return UndoBinding(
+            correction_id=self.decision.correction_id, anchor_event_id=self.decision.header_id,
+            recorded_on=self.refs[self.decision.targets[0].commitment].record_id, mode=self.decision.mode,
+            commitment=self.decision.commitment, attribution=self.author.attribution,
+        )
 
     def restore_targets(self, targets, winner_ref, removal, base):
         changed, events_out = [], []
@@ -316,11 +321,9 @@ class _InverseRestoration:
             append_author(target, build_author_entry(self.author, action='reverted', now=self.now,
                                                      correction_id=self.decision.correction_id))
             changed.append(target)
-            events_out.append(MemoryEvent(
-                record_id=target.id, event_type=MemoryEventType.CORRECTION_REVERTED, created_at=self.now,
-                event_id=self.decision.inverse_event_id(part),
-                metadata={**base, 'target_id': target.id, 'winner_id': winner_ref.record_id if winner_ref and not removal else None,
-                          'state_after': retirement_state(target)},
+            events_out.append(target_undo_entry(
+                base, target, event_id=self.decision.inverse_event_id(part), at=self.now,
+                replacement_id=winner_ref.record_id if winner_ref and not removal else None,
             ))
         return changed, events_out
 
@@ -338,9 +341,7 @@ class _InverseRestoration:
         ))
         if winner.removable:
             changed = [record for record in changed if record.id != winner.record.id]
-        if events:
-            events[0].metadata['inverse_effect_ids'] = [event.event_id for event in events
-                                                        if event.event_type is not MemoryEventType.CORRECTION_REVERTED]
+        record_inverse_effects(events)
         return list({record.id: record for record in changed}.values()), events, citations_removed
 
     def restore_winner(self, winner, history, effects, base):
@@ -362,15 +363,11 @@ class _InverseRestoration:
         if self.decision.winner_disposition is WinnerDisposition.REOPENED_RETIRED:
             retirement.restore(winner, before, now=self.now)
             winner.metadata[AUTHORS_KEY] = deepcopy(before['authors'])
-        canceled = MemoryEvent(
-            record_id=winner.id, event_type=MemoryEventType.CORRECTION_REVERTED, created_at=self.now,
-            event_id=self.decision.inverse_event_id(winner_part),
-            metadata={**base, 'winner_id': winner.id, 'role': 'winner',
-                      'winner_disposition': self.decision.winner_disposition.value, 'state_after': retirement_state(winner),
-                      'canceled_assertions': {'operation_head': self.decision.header_id,
-                                             'event_ids': [event.event_id for event in assertions]},
-                      'canceled_citations': {'operation_head': self.decision.header_id,
-                                            'event_ids': [event.event_id for event in citation_effects]}},
+        canceled = replacement_undo_entry(
+            base, winner, event_id=self.decision.inverse_event_id(winner_part), at=self.now,
+            disposition=self.decision.winner_disposition,
+            canceled_assertions=[event.event_id for event in assertions],
+            canceled_citations=[event.event_id for event in citation_effects],
         )
         events_out.append(canceled)
         # A received cancellation can predate independent later work on a
@@ -455,9 +452,7 @@ def _seal_cancellation(store, correction_id, *, at, author, authority, retry_dig
     authority.require_available(ErasureTarget(ref.record_id, ref.incarnation_id) for ref in decision.references)
     records, events, result, dependencies = prepare_cancellation_inverse(store, decision, participants, evidence, author=author)
     sealed = decision.with_dependencies(dependencies & evidence.exclusions.cancellations.keys())
-    for event in events:
-        if 'cancellation_commitment' in event.metadata:
-            event.metadata['cancellation_commitment'] = sealed.commitment
+    seal_undo_entries(events, sealed.commitment)
     store.database.require_write_time((record.id for record in records), at)
     for record in records:
         validate_record(record)

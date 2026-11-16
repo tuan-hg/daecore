@@ -48,6 +48,21 @@ class HistoryEntry:
         return self.event.metadata.get('correction_id')
 
     @property
+    def anchor_event_id(self) -> Any:
+        """The entry that describes this entry's correction, as recorded."""
+        return self.event.metadata.get('operation_head')
+
+    @property
+    def cancellation_commitment(self) -> Any:
+        """The sealed undo decision a canceled target entry is bound to; an entry without one raises."""
+        return self.event.metadata['cancellation_commitment']
+
+    @property
+    def canceled_at(self) -> Any:
+        """When the undo that canceled this target entry happened; an entry without that time raises."""
+        return self.event.metadata['canceled_at']
+
+    @property
     def is_bare_retirement_notice(self) -> bool:
         """A retirement notice that names no correction and never promised a decision's facts."""
         metadata = self.event.metadata

@@ -57,18 +57,15 @@ from daecore.memory.records.contracts import (
     SAC_FIRST_RECORDED_KEY,
     MemoryEventType,
     forgotten_count,
-    memory_event_id,
     normalize_correction_reason,
 )
 from daecore.memory.records.correction_history.occurrences import (
-    CORRECTION_OCCURRENCE_SCHEMA_VERSION,
-    REOPENED_INCARNATION_KEY,
     CorrectionHistoryError,
     WinnerDisposition,
     retirement_snapshot,
-    retirement_state,
     winner_snapshot,
 )
+from daecore.memory.records.correction_history.recording import correction_entries, readoption_entry
 from daecore.memory.records.lifecycle import materialize_lifecycle
 from daecore.memory.records.origin_rights import is_source_anchored
 from daecore.memory.records.remember import (
@@ -433,46 +430,18 @@ class _CorrectionWrite:
         )], carried
 
     def _events(self, change, assertion_events, citation_events, now):
-        target_event_ids = {target.id: memory_event_id() for target in change.targets}
-        head_id = target_event_ids[self.targets[0]]
-        operation = {
-            'schema_version': CORRECTION_OCCURRENCE_SCHEMA_VERSION,
-            'target_ids': list(self.targets), 'winner_disposition': change.disposition.value,
-            'winner_incarnation_id': change.winner.incarnation_id if change.winner is not None else None,
-            'winner_before': change.before,
-            'incoming_before': change.incoming_before,
-            'owned_event_ids': [event.event_id for event in (*assertion_events, *citation_events)],
-        }
-        for assertion in assertion_events:
-            assertion.metadata['operation_head'] = head_id
-            assertion.metadata['operation_head_target'] = self.targets[0]
-            if change.disposition is WinnerDisposition.REOPENED_RETIRED:
-                assertion.metadata[REOPENED_INCARNATION_KEY] = change.winner.incarnation_id
-        events: list[MemoryEvent] = []
         for target in change.targets:
             append_author(target, build_author_entry(
                 self.request.author, action='superseded', now=now, correction_id=self.correction_id,
             ))
-            events.append(MemoryEvent(
-                event_id=target_event_ids[target.id],
-                record_id=target.id,
-                event_type=MemoryEventType.SUPERSEDED,
-                created_at=now,
-                reason=self.request.reason,
-                metadata={
-                    'correction_id': self.correction_id,
-                    'mode': self.mode,
-                    'target_id': target.id,
-                    'winner_id': self.winner_id,
-                    'winner_incarnation_id': change.winner.incarnation_id if change.winner is not None else None,
-                    'winner_disposition': change.disposition.value,
-                    'operation_head': head_id,
-                    'operation_head_target': self.targets[0],
-                    **({'operation': operation} if target.id == self.targets[0] else {}),
-                    'snapshot': change.snapshots[target.id],
-                    **self.request.author.attribution,
-                },
-            ))
+        events = correction_entries(
+            correction_id=self.correction_id, mode=self.mode, reason=self.request.reason, at=now,
+            attribution=self.request.author.attribution, target_ids=[target.id for target in change.targets],
+            snapshots=change.snapshots, winner_id=self.winner_id,
+            winner_incarnation=change.winner.incarnation_id if change.winner is not None else None,
+            disposition=change.disposition, winner_before=change.before, incoming_before=change.incoming_before,
+            assertions=assertion_events, citation_effects=citation_events,
+        )
         return [*events, *assertion_events, *citation_events]
 
     def mutate(self, get_record, now):
@@ -599,13 +568,8 @@ def readopt_record(
 
     def _mutate(get_record, at):
         participants = _retired_path(get_record, review)
-        path = [{'id': record.id, 'incarnation_id': record.incarnation_id, **retirement_state(record)}
-                for record in participants]
-        event = MemoryEvent(
-            record_id=identity, event_type=MemoryEventType.READOPTED, created_at=at,
-            reason=intent.correction_reason,
-            metadata={'path': path, **author.attribution, 'assertion': provenance},
-        )
+        event = readoption_entry(memory_id=identity, path=participants, at=at, reason=intent.correction_reason,
+                                 attribution=author.attribution, assertion=provenance)
         changed = _reopen_path(participants, identity, at)
         target = changed[0]
         reaffirm_provenance(target, evidence=evidence, created_at=at, **provenance)

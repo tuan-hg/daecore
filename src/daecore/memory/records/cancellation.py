@@ -16,13 +16,14 @@ from dataclasses import field as dataclass_field
 
 from daecore.digests import is_sha256
 from daecore.evidence_identity import EvidenceKind, derive, require_canonical_kind
-from daecore.memory.records.contracts import MemoryEventType
+from daecore.memory.records.correction_history.entries import HistoryEntry
 from daecore.memory.records.correction_history.occurrences import (
     CorrectionHistoryError,
     WinnerDisposition,
     validate_snapshot,
     verify_winner_effects,
 )
+from daecore.memory.records.correction_history.recording import canceled_target_entry
 from daecore.memory.records.exclusion_identity import instance_commitment
 from daecore.memory.records.succession import (
     SUCCESSION_KEY,
@@ -500,30 +501,26 @@ class Cancellation:
 
     def minimize_event(self, event):
         """Replace only this decision's target event with a body-free audit fact."""
-        self._require_target_event(event)
-        metadata = event.metadata
-        if event.event_type is MemoryEventType.CANCELED_CORRECTION:
-            if (metadata['cancellation_commitment'] != self.commitment
-                    or metadata['canceled_at'] not in self._audit_facts.times):
+        entry = HistoryEntry(event)
+        self._require_target_entry(entry)
+        if entry.kind == 'canceled':
+            if entry.cancellation_commitment != self.commitment or entry.canceled_at not in self._audit_facts.times:
                 raise CorrectionHistoryError('the canceled fact disagrees with its authenticated decision')
             return event
-        if event.event_type is not MemoryEventType.SUPERSEDED:
+        if entry.kind != 'applied':
             raise CorrectionHistoryError('only a supersession target can become a canceled fact')
-        metadata = {key: deepcopy(value) for key, value in metadata.items()}
-        metadata.update(cancellation_commitment=self.commitment, canceled_at=self.canceled_at)
-        return replace(event, event_type=MemoryEventType.CANCELED_CORRECTION, reason=None, metadata=metadata)
+        return canceled_target_entry(event, commitment=self.commitment, canceled_at=self.canceled_at)
 
-    def _require_target_event(self, event):
-        part = next((part for part in self.targets if part.event_id == event.event_id), None)
-        metadata = event.metadata
+    def _require_target_entry(self, entry):
+        part = next((part for part in self.targets if part.event_id == entry.event_id), None)
         message = 'a cancellation cannot minimize another decision or saved instance'
         if part is None:
             raise CorrectionHistoryError(message)
-        if (metadata.get('correction_id'), metadata.get('operation_head')) != (self.correction_id, self.header_id):
+        if (entry.correction_ref, entry.anchor_event_id) != (self.correction_id, self.header_id):
             raise CorrectionHistoryError(message)
-        if format_time(event.created_at) != self.original_at:
+        if format_time(entry.at) != self.original_at:
             raise CorrectionHistoryError(message)
-        if instance_commitment(event.record_id, metadata['snapshot']['incarnation_id']) != part.commitment:
+        if instance_commitment(entry.memory_id, entry.preimage['incarnation_id']) != part.commitment:
             raise CorrectionHistoryError(message)
 
     def minimize(self, exclusions):

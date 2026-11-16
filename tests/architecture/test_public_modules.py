@@ -237,6 +237,7 @@ PUBLIC_MODULES = {
         'daecore.memory.read_facts',
         'daecore.memory.records.correction_history.occurrences',
         'daecore.memory.records.correction_history.operations',
+        'daecore.memory.records.correction_history.recording',
         'daecore.memory.records.correction_history.replay',
         'daecore.memory.erasure_selection',
         'daecore.memory.evidence_inspection',
