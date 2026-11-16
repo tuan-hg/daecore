@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.memory.correction import supersede_record
+from daecore.memory.correction import revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.correction_state import review_retirement
 from daecore.memory.records.authorship import ATTRIBUTION_FIELDS, UNATTRIBUTED, author_chain
@@ -95,9 +95,8 @@ def test_a_recorded_undo_reads_back_as_the_undo_of_that_decision(store):
     ).entries
     anchor, commitment = entries[0].event_id, 'c' * 64
     binding = UndoBinding(correction_id=correction, anchor_event_id=anchor, recorded_on=target.id, mode='retire',
-                          commitment=commitment, attribution=UNATTRIBUTED.attribution)
-    undo = [target_undo_entry(binding, target, event_id=evt_ref('undo'), at=NOW + timedelta(seconds=1),
-                              replacement_id=None)]
+                          commitment=commitment, attribution=UNATTRIBUTED.attribution, at=NOW + timedelta(seconds=1))
+    undo = [target_undo_entry(binding, target, event_id=evt_ref('undo'), replacement_id=None)]
     record_inverse_effects(undo)
     history = CorrectionHistory(correction, [*entries, *undo])
     assert history.assessment().canceled and history.undone
@@ -119,10 +118,10 @@ def test_an_undo_that_leaves_out_its_replacement_reads_back_as_nothing_not_even_
         winner_before=winner_snapshot(winner), incoming_before=None, assertions=[], citation_effects=[],
     ).entries
     binding = UndoBinding(correction_id=correction, anchor_event_id=entries[0].event_id, recorded_on=target.id,
-                          mode='replace', commitment='c' * 64, attribution=UNATTRIBUTED.attribution)
-    at = NOW + timedelta(seconds=1)
-    undo = [target_undo_entry(binding, target, event_id=evt_ref('undo-target'), at=at, replacement_id=winner.id),
-            replacement_undo_entry(binding, winner, event_id=evt_ref('undo-winner'), at=at,
+                          mode='replace', commitment='c' * 64, attribution=UNATTRIBUTED.attribution,
+                          at=NOW + timedelta(seconds=1))
+    undo = [target_undo_entry(binding, target, event_id=evt_ref('undo-target'), replacement_id=winner.id),
+            replacement_undo_entry(binding, winner, event_id=evt_ref('undo-winner'),
                                    disposition=WinnerDisposition.REUSED_CURRENT, canceled_assertions=[],
                                    canceled_citations=[])]
     record_inverse_effects(undo)
@@ -146,9 +145,9 @@ def test_an_undos_record_of_its_created_replacement_is_read_only_when_asked_for(
         citation_effects=[],
     ).entries
     binding = UndoBinding(correction_id=correction, anchor_event_id=entries[0].event_id, recorded_on=target.id,
-                          mode='retire', commitment='c' * 64, attribution=UNATTRIBUTED.attribution)
-    undo = target_undo_entry(binding, target, event_id=evt_ref('undo'), at=NOW + timedelta(seconds=1),
-                             replacement_id=None)
+                          mode='retire', commitment='c' * 64, attribution=UNATTRIBUTED.attribution,
+                          at=NOW + timedelta(seconds=1))
+    undo = target_undo_entry(binding, target, event_id=evt_ref('undo'), replacement_id=None)
     record_inverse_effects([undo])
     undo.metadata['winner_after'] = None
     # A dependency check that never needs the recorded state must not fail on it, so reading the view succeeds
@@ -255,6 +254,18 @@ def test_a_prepared_correction_shares_no_state_with_what_it_was_made_from_or_its
     # The bound copy shares nothing nested with the assertion passed in.
     bound.metadata['assertion']['origin'] = 'changed'
     assert assertion.metadata == unbound
+
+
+def test_every_entry_an_undo_writes_carries_the_time_the_undo_was_decided(store):
+    target = store.remember('The earlier policy.', now=NOW).record
+    winner = store.remember('The current policy.', now=NOW).record
+    correction = _correct(store, target, winner)['correction_id']
+    undone_at = NOW + timedelta(minutes=5)
+    revert_correction(store, correction, now=undone_at)
+    undo = [event for event in store.list_events() if event.event_type is MemoryEventType.CORRECTION_REVERTED]
+    # The replacement stays, so the undo writes an entry for it as well as for the restored memory.
+    assert sorted(event.record_id for event in undo) == sorted([target.id, winner.id])
+    assert {event.created_at for event in undo} == {undone_at}
 
 
 def _retired_chain(store):

@@ -125,6 +125,8 @@ def test_restoring_an_undo_whose_target_was_forgotten_keeps_the_history_readable
                      and event.metadata.get('correction_id') == correction['correction_id']
                      and event.metadata.get('operation') == 'revert']
         assert len(reversals) == 1 and compensating[0].metadata['inverse_effect_ids'] == reversals
+        # The restore reapplies the undo as it was decided, at its own time rather than the restore's.
+        assert compensating[0].created_at == at + timedelta(seconds=2)
 
 
 @pytest.mark.parametrize('edit_after_proof', [False, True])

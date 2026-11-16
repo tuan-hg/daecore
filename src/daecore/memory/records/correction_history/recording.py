@@ -162,7 +162,8 @@ def readoption_entries(operation: Operation) -> tuple[MemoryEvent, ...]:
 
 @dataclass(frozen=True, slots=True)
 class UndoBinding:
-    """What every entry of one undo shares: the correction, the entry that describes it, and the sealed decision.
+    """What every entry of one undo shares: the correction, the entry that describes it, the sealed decision and
+    when the undo was decided.
 
     ``recorded_on`` is the memory holding that describing entry, or None when forgetting removed it.
     """
@@ -173,6 +174,7 @@ class UndoBinding:
     mode: str
     commitment: str
     attribution: Mapping[str, Any]
+    at: datetime
 
     def _fields(self) -> dict[str, Any]:
         fields = {'correction_id': self.correction_id, 'operation_head': self.anchor_event_id,
@@ -183,23 +185,23 @@ class UndoBinding:
         return fields
 
 
-def target_undo_entry(binding: UndoBinding, target: MemoryRecord, *, event_id: str, at: datetime,
+def target_undo_entry(binding: UndoBinding, target: MemoryRecord, *, event_id: str,
                       replacement_id: str | None) -> MemoryEvent:
     """The undo entry for one restored target, recording the state it was restored to."""
     return MemoryEvent(
-        record_id=target.id, event_type=MemoryEventType.CORRECTION_REVERTED, created_at=at, event_id=event_id,
+        record_id=target.id, event_type=MemoryEventType.CORRECTION_REVERTED, created_at=binding.at, event_id=event_id,
         metadata={**binding._fields(), 'target_id': target.id, 'winner_id': replacement_id,
                   'state_after': retirement_state(target)},
     )
 
 
-def replacement_undo_entry(binding: UndoBinding, winner: MemoryRecord, *, event_id: str, at: datetime,
+def replacement_undo_entry(binding: UndoBinding, winner: MemoryRecord, *, event_id: str,
                            disposition: WinnerDisposition, canceled_assertions: list[str],
                            canceled_citations: list[str]) -> MemoryEvent:
     """The undo entry for a replacement that stays, naming exactly the owned effects the undo took back."""
     anchor = binding.anchor_event_id
     return MemoryEvent(
-        record_id=winner.id, event_type=MemoryEventType.CORRECTION_REVERTED, created_at=at, event_id=event_id,
+        record_id=winner.id, event_type=MemoryEventType.CORRECTION_REVERTED, created_at=binding.at, event_id=event_id,
         metadata={**binding._fields(), 'winner_id': winner.id, 'role': 'winner',
                   'winner_disposition': disposition.value, 'state_after': retirement_state(winner),
                   'canceled_assertions': {'operation_head': anchor, 'event_ids': list(canceled_assertions)},

@@ -302,14 +302,14 @@ class _InverseRestoration:
     author: MemoryAuthor
     refs: dict
 
-    def event_base(self):
+    def binding(self):
         return UndoBinding(
             correction_id=self.decision.correction_id, anchor_event_id=self.decision.header_id,
             recorded_on=self.refs[self.decision.targets[0].commitment].record_id, mode=self.decision.mode,
-            commitment=self.decision.commitment, attribution=self.author.attribution,
+            commitment=self.decision.commitment, attribution=self.author.attribution, at=self.now,
         )
 
-    def restore_targets(self, targets, winner_ref, removal, base):
+    def restore_targets(self, targets, winner_ref, removal, binding):
         changed, events_out = [], []
         for part, target in targets:
             if part.before is None:
@@ -321,18 +321,18 @@ class _InverseRestoration:
                                                      correction_id=self.decision.correction_id))
             changed.append(target)
             events_out.append(target_undo_entry(
-                base, target, event_id=self.decision.inverse_event_id(part), at=self.now,
+                binding, target, event_id=self.decision.inverse_event_id(part),
                 replacement_id=winner_ref.record_id if winner_ref and not removal else None,
             ))
         return changed, events_out
 
     def restore(self, targets, winner: _InverseWinner, effects, *, get_record, applied_cancellations):
         """Apply the inverse: every record changed, every event it writes and the citations it removed."""
-        base = self.event_base()
-        changed, events = self.restore_targets(targets, winner.reference, winner.removal, base)
+        binding = self.binding()
+        changed, events = self.restore_targets(targets, winner.reference, winner.removal, binding)
         citations_removed = []
         if winner.record is not None and not winner.removal:
-            winner_events, citations_removed = self.restore_winner(winner.record, winner.history, effects, base)
+            winner_events, citations_removed = self.restore_winner(winner.record, winner.history, effects, binding)
             events.extend(winner_events)
             changed.append(winner.record)
         changed.extend(_refresh_carried_dates(
@@ -343,7 +343,7 @@ class _InverseRestoration:
         record_inverse_effects(events)
         return list({record.id: record for record in changed}.values()), events, citations_removed
 
-    def restore_winner(self, winner, history, effects, base):
+    def restore_winner(self, winner, history, effects, binding):
         winner_part = self.decision.winner
         events_out = []
         citation_effects = [event for event in effects if event.event_type is MemoryEventType.CITATIONS_CHANGED]
@@ -363,7 +363,7 @@ class _InverseRestoration:
             retirement.restore(winner, before, now=self.now)
             winner.metadata[AUTHORS_KEY] = deepcopy(before['authors'])
         canceled = replacement_undo_entry(
-            base, winner, event_id=self.decision.inverse_event_id(winner_part), at=self.now,
+            binding, winner, event_id=self.decision.inverse_event_id(winner_part),
             disposition=self.decision.winner_disposition,
             canceled_assertions=[event.event_id for event in assertions],
             canceled_citations=[event.event_id for event in citation_effects],
