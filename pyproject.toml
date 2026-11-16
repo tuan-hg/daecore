@@ -133,8 +133,9 @@ runtime = [
     # reachable only behind `DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK=1`.
     "keyring>=24.0",
     # HKDF key derivation, transparency signatures, and metadata encryption
-    # import cryptography directly on default runtime paths.
-    "cryptography>=42.0",
+    # import cryptography directly on default runtime paths. The export
+    # file's Argon2id key derivation arrived in 44.0.
+    "cryptography>=44.0",
     # Live reindex is enabled by default and advertised as normal operation.
     # Watchdog uses native filesystem events, so it adds no polling loop or
     # meaningful idle cost; keeping it in the base runtime also ensures the

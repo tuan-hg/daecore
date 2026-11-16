@@ -75,6 +75,13 @@ products or services of Licensee, or any third party.
 agrees to be bound by the terms and conditions of this License
 Agreement.
 
+src/daecore/transfer/_eff_wordlist.py holds the words an export code is
+drawn from: the Electronic Frontier Foundation's large wordlist for random
+passphrases (https://www.eff.org/files/2016/07/18/eff_large_wordlist.txt),
+licensed under the Creative Commons Attribution 4.0 International License
+(https://creativecommons.org/licenses/by/4.0/). Changes: the dice numbers
+are dropped, and the four entries that contain a hyphen are removed.
+
 Third-party model artifacts
 
 Daecore downloads and executes the following model artifacts at runtime.

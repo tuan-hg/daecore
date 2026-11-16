@@ -514,6 +514,15 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'transfer.wire',
         },
     ),
+    # The export file carries memory between installations by hand. Before
+    # launch only its current version is read; a newer one is refused.
+    **_group(
+        kind='transfer-schema', compatibility='exact', disposition='current',
+        test_owner='tests/transfer/test_export_file.py', rows={
+            'src/daecore/transfer/export_file.py:EXPORT_FILE_VERSION':
+                'transfer.export-file',
+        },
+    ),
     **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/transfer/test_receive_request.py', rows={
