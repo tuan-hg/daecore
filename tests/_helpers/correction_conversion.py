@@ -1,0 +1,124 @@
+"""Correction tables beside a copy of a store's timeline, filled from its history as a conversion would fill them."""
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import replace
+from datetime import timedelta
+
+from daecore.memory.canonical.correction_rows import Position, write_cancellation, write_operation
+from daecore.memory.canonical.correction_schema import CORRECTION_INDEXES, CORRECTION_TABLES
+from daecore.memory.records.contracts import MemoryEventType
+from daecore.memory.records.correction_history.occurrences import WinnerDisposition
+
+_HISTORY_TYPES = ('superseded', 'canceled_correction', 'correction_reverted')
+
+
+def tables() -> sqlite3.Connection:
+    """An empty database holding only the correction tables."""
+    conn = sqlite3.connect(':memory:')
+    conn.row_factory = sqlite3.Row
+    for ddl in (*CORRECTION_TABLES.values(), *CORRECTION_INDEXES):
+        conn.execute(ddl)
+    return conn
+
+
+def timeline(conn, entries):
+    """``conn`` with a timeline of entries, ``entries`` appended to it in order."""
+    conn.execute('CREATE TABLE IF NOT EXISTS events (rowid INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT UNIQUE,'
+                 ' record_id TEXT, event_type TEXT, created_at TEXT, payload TEXT)')
+    conn.executemany('INSERT INTO events(event_id, record_id, event_type, created_at, payload) VALUES (?,?,?,?,?)',
+                     [(entry.event_id, entry.record_id, entry.event_type.value, entry.to_dict()['created_at'],
+                       json.dumps(entry.to_dict())) for entry in entries])
+    return conn
+
+
+def converted(store):
+    """The store's timeline beside rows converted from it: each correction as its history proves it, at the place of
+    its first entry, with its undo. One that lists no effects holds those its entries show it wrote; an undone
+    reopening whose description is gone keeps, as its replacement's prior state, the state its undo restored; an
+    undo's compensating entries are those its own entries list."""
+    events = store.list_events()
+    conn = timeline(tables(), events)
+    rowids = {row[0]: row[1] for row in conn.execute('SELECT event_id, rowid FROM events')}
+    groups, effects = {}, {}
+    for event in events:
+        correction = (event.metadata or {}).get('correction_id')
+        if event.event_type.value in _HISTORY_TYPES:
+            groups.setdefault(correction, []).append(event)
+        elif isinstance(correction, str) and event.metadata.get('operation') != 'revert':
+            effects.setdefault(correction, []).append(event.event_id)
+    for correction, group in groups.items():
+        assessment = store.database.correction_history(correction).assessment()
+        operation = assessment.operation
+        undo = [event for event in group if event.event_type is MemoryEventType.CORRECTION_REVERTED]
+        restored = next((event.metadata['state_after'] for event in undo if event.metadata.get('role') == 'winner'),
+                        None)
+        if assessment.description != 'kept' and operation.disposition is WinnerDisposition.REOPENED_RETIRED and restored:
+            operation = replace(operation, participants=tuple(
+                replace(part, preimage=restored) if part.role == 'winner' else part for part in operation.participants))
+        retiring = [rowids[event.event_id] for event in group if event.event_type is not MemoryEventType.CORRECTION_REVERTED]
+        key = write_operation(
+            conn, operation, description='kept' if assessment.description == 'kept' else assessment.description.value,
+            position=Position(min(retiring)) if retiring else None,
+            effects=() if operation.ownership is not None else effects.get(correction, ()))
+        if undo:
+            carrier = next((event for event in undo if 'inverse_effect_ids' in event.metadata), None)
+            write_cancellation(conn, key, commitment=undo[0].metadata.get('cancellation_commitment'),
+                               decided_at=undo[0].created_at, attribution={},
+                               position=Position(rowids[undo[0].event_id]),
+                               undo_entries={next(place for place, part in enumerate(operation.participants)
+                                                  if part.known_id == event.record_id): event.event_id
+                                             for event in undo},
+                               compensating_ids=tuple(carrier.metadata['inverse_effect_ids']) if carrier else ())
+    return events, conn
+
+
+UNDONE_SHAPES = ('reused', 'reopened', 'reopened, a target kept')
+
+
+def undone_then_described_memory_forgotten(store, shape, *, now):
+    """A correction citing evidence, undone, whose target holding the entry that describes it was then forgotten.
+
+    ``reused``: it replaced one memory with a current one, so only its undo's entry on the replacement is left.
+    ``reopened``: the replacement had been retired outright, so choosing it reopened it; again only that undo entry
+    is left. ``reopened, a target kept``: it merged two memories into the reopened one, and the second keeps its
+    entries. Returns the correction's id and its replacement.
+    """
+    from daecore.memory.correction import merge_records, revert_correction, supersede_record
+    from daecore.memory.correction_request import CorrectionRequest, Replacement
+    from daecore.memory.records.citations import CitationInput
+    from tests._helpers.memory_revisions import reviewed_revisions
+
+    evidence = store.remember('Ports are assigned by the network team.', now=now).record
+    winner = store.remember('Use port 3010.', now=now).record
+    targets = [store.remember(f'Use port 300{number}.', now=now).record
+               for number in range(2 if shape == 'reopened, a target kept' else 1)]
+    if shape != 'reused':
+        supersede_record(store, winner.id, CorrectionRequest(
+            reason='No longer used.', now=now, expected_revisions=reviewed_revisions(store, winner.id)))
+    ids = [target.id for target in targets]
+    request = CorrectionRequest(reason='One port for all.', now=now + timedelta(seconds=1),
+                                citations=(CitationInput(evidence.id),),
+                                expected_revisions=reviewed_revisions(store, ids, winner=store.get(winner.id)))
+    replacement = Replacement(store.get(winner.id))
+    done = (merge_records(store, ids, request, replacement=replacement) if len(ids) > 1
+            else supersede_record(store, ids[0], request, replacement=replacement))
+    revert_correction(store, done['correction_id'], now=now + timedelta(seconds=2))
+    described_on = store.database.correction_history(done['correction_id']).assessment().operation.recorded_on
+    forget(store, next(target for target in targets if target.id == described_on), now + timedelta(seconds=3))
+    return done['correction_id'], winner
+
+
+def forget(store, memory, at) -> None:
+    """Forget ``memory`` through the scheduled forget path, carried out once its delay has passed."""
+    from daecore.memory.forget import (
+        FORGET_DELAY,
+        execute_due_forgets,
+        plan_forget,
+        schedule_forget,
+    )
+
+    config = store.authority_config
+    schedule_forget(config, plan_forget(config, reference=memory.id, now=at), now=at)
+    assert execute_due_forgets(config, now=at + FORGET_DELAY + timedelta(seconds=1), store=store)
