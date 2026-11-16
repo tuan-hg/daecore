@@ -168,18 +168,16 @@ def inspect_memory_connection(
             projection_faults += 1
 
     correction_faults = 0
-    corrections: dict[str, list[Any]] = {}
     citation_events: dict[str, list[Any]] = {}
     for _rowid, event in parsed_events:
-        metadata = event.metadata or {}
-        correction_id = metadata.get("correction_id")
-        if event.event_type is MemoryEventType.SUPERSEDED and isinstance(correction_id, str):
-            corrections.setdefault(correction_id, []).append(event)
-        elif event.event_type is MemoryEventType.CITATIONS_CHANGED:
+        if event.event_type is MemoryEventType.CITATIONS_CHANGED:
             citation_events.setdefault(event.record_id, []).append(event)
+    from daecore.memory.records.correction_history.operations import applied_correction_ids
     from daecore.memory.records.correction_history.replay import correction_state_conflicts
 
-    correction_faults += len(correction_state_conflicts(records, [event for _rowid, event in parsed_events]))
+    history = [event for _rowid, event in parsed_events]
+    corrections = applied_correction_ids(history)
+    correction_faults += len(correction_state_conflicts(records, history))
     from daecore.memory.records.citations import (
         citations_match,
         citations_revision_for,

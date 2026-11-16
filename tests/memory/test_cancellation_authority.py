@@ -8,7 +8,6 @@ from daecore.memory.canonical.erasure_ledger import ErasureAuthority, ErasureTar
 from daecore.memory.correction import supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.cancellation import Cancellation
-from daecore.memory.records.correction_history.occurrences import read_occurrence
 from tests._helpers.erasure import seal_erasure
 from tests._helpers.memory_revisions import reviewed_revisions
 
@@ -28,8 +27,8 @@ def _decision(store, *, created=True):
             expected_revisions=reviewed_revisions(store, target.id, winner=winner, winner_created=created),
         ), replacement=Replacement(winner, created=created, activate=created) if winner is not None else None,
     )
-    occurrence = read_occurrence(store.database.correction_events(result['correction_id']))
-    decision = Cancellation.capture(occurrence, canceled_at=_AT + timedelta(seconds=1))
+    operation = store.database.correction_history(result['correction_id']).operation()
+    decision = Cancellation.capture(operation, canceled_at=_AT + timedelta(seconds=1))
     return target, winner, decision
 
 
@@ -92,8 +91,8 @@ def test_disagreeing_inverse_refuses_before_authority_changes(store, tmp_path):
 
 def test_independent_undos_agree_without_discarding_either_audit_or_selecting_a_device_clock(store, tmp_path):
     _target, _winner, first = _decision(store)
-    occurrence = read_occurrence(store.database.correction_events(first.correction_id))
-    second = Cancellation.capture(occurrence, canceled_at=_AT + timedelta(seconds=5),
+    operation = store.database.correction_history(first.correction_id).operation()
+    second = Cancellation.capture(operation, canceled_at=_AT + timedelta(seconds=5),
                                   actor=('another-agent', 'model-b', 'session-b'), retry_digest='a' * 64)
     with ErasureAuthority.open(tmp_path / 'first', master_key=_KEY, create=True) as left:
         left.begin_cancellation(first)

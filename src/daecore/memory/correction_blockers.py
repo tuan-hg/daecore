@@ -9,12 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from daecore.memory.correction_errors import CorrectionDependencyError
-from daecore.memory.records.contracts import MemoryEventType
-from daecore.memory.records.correction_history.occurrences import (
-    CORRECTION_HISTORY_TYPES,
-    WinnerDisposition,
-    read_occurrence,
-)
+from daecore.memory.records.correction_history.occurrences import WinnerDisposition
 from daecore.memory.records.exclusion_identity import instance_commitment
 from daecore.time_utils import format_time
 
@@ -54,8 +49,8 @@ class UndoCheck:
 
 def closing_winner(reader, correction_id: str) -> str | None:
     """The replacement an undo of this correction would remove or retire again, if any."""
-    occurrence = read_occurrence(reader.correction_events(correction_id))
-    return occurrence.winner_id if occurrence.winner_disposition in _CLOSES_REPLACEMENT else None
+    operation = reader.correction_history(correction_id).operation()
+    return operation.winner_id if operation.disposition in _CLOSES_REPLACEMENT else None
 
 
 def dependent_corrections(reader, correction_id: str) -> list[str]:
@@ -81,7 +76,7 @@ def dependent_corrections(reader, correction_id: str) -> list[str]:
         pending.append((current, True))
         if winner_id := closing_winner(reader, current):
             for dependent in reader.correction_dependents(current, winner_id):
-                pending.append((dependent.metadata['correction_id'], False))
+                pending.append((dependent, False))
     return ordered
 
 
@@ -101,20 +96,17 @@ def retirement_route(record) -> str | None:
 def effect_blockers(history, correction_id: str, *, get_record: Any) -> list[UndoBlocker]:
     """Why the correction's effect is no longer there to undo: it was reverted, a target kept no
     saved state to return to, a target cannot be read, or a target is current again. ``history`` is
-    the correction's events. A target that cannot be read is never named."""
-    if any(event.event_type == MemoryEventType.CORRECTION_REVERTED for event in history):
+    the correction's retained history. A target that cannot be read is never named."""
+    if history.undone:
         return [UndoBlocker('undone', code='correction_inactive',
                             message=f'correction {correction_id!r} was already reverted.')]
     blockers = []
-    for event in history:
-        if event.event_type not in CORRECTION_HISTORY_TYPES:
-            continue
-        metadata = event.metadata or {}
-        target_id = metadata.get('target_id')
-        if not isinstance(target_id, str) or not isinstance(metadata.get('snapshot'), dict):
+    for entry in history.applied():
+        if not entry.recoverable:
             blockers.append(UndoBlocker('unrecoverable', code='correction_unrecoverable',
                                         message=f'correction {correction_id!r} lacks a recoverable target snapshot.'))
             continue
+        target_id = entry.target_id
         target = get_record(target_id)
         # The correction is still in force, so nothing says it is inactive; it cannot be undone while
         # a memory it would restore cannot be read.
@@ -130,23 +122,23 @@ def effect_blockers(history, correction_id: str, *, get_record: Any) -> list[Und
     return blockers
 
 
-def _participant_blockers(occurrence, *, get_record: Any) -> list[UndoBlocker]:
+def _participant_blockers(operation, *, get_record: Any) -> list[UndoBlocker]:
     """What the undo meets when it opens a complete correction's memories, in its order: a target
     whose retirement is no longer this correction's (other work retired it since, or it was saved
     again), then a replacement that no longer opens. A target that is unreadable or current again
     is ``effect_blockers``' to state."""
-    winner = (instance_commitment(occurrence.winner_id, occurrence.winner_incarnation_id)
-              if occurrence.winner_id is not None else None)
-    retired_at = format_time(occurrence.header.created_at)
+    winner = (instance_commitment(operation.winner_id, operation.winner_incarnation)
+              if operation.winner_id is not None else None)
+    retired_at = format_time(operation.at)
     code = CorrectionDependencyError.code
     blockers = []
-    for event in occurrence.targets:
-        target = get_record(event.record_id)
+    for part in operation.targets:
+        target = get_record(part.known_id)
         if target is None or target.is_current:
             continue
-        if not (retired_by(target, occurrence.correction_id, retired_at) and retirement_route(target) == winner):
+        if not (retired_by(target, operation.correction_id, retired_at) and retirement_route(target) == winner):
             blockers.append(UndoBlocker('target_changed', code, OWNERSHIP_LOST, target.id))
-    if occurrence.winner_id is not None and get_record(occurrence.winner_id) is None:
+    if operation.winner_id is not None and get_record(operation.winner_id) is None:
         blockers.append(UndoBlocker('replacement_unavailable', code, REPLACEMENT_UNAVAILABLE))
     return blockers
 
@@ -172,13 +164,13 @@ def read_undo_check(reader, correction_id: str, *, get_record: Any) -> UndoCheck
     ``reader`` reads correction history and ``get_record`` a memory by id,
     both in the caller's snapshot.
     """
-    history = reader.correction_events(correction_id)
+    history = reader.correction_history(correction_id)
     blockers = effect_blockers(history, correction_id, get_record=get_record)
     if blockers and blockers[0].kind == 'undone':
         return UndoCheck(tuple(blockers), undone=True)
     try:
-        occurrence = read_occurrence(history)
-        if not occurrence.complete:
+        operation = history.operation()
+        if not operation.complete:
             blockers.append(UndoBlocker('history_incomplete', CorrectionDependencyError.code, HISTORY_INCOMPLETE))
             return UndoCheck(tuple(blockers))
         dependents = dependent_corrections(reader, correction_id)
@@ -188,8 +180,8 @@ def read_undo_check(reader, correction_id: str, *, get_record: Any) -> UndoCheck
     blockers.extend(UndoBlocker('later_correction', CorrectionDependencyError.code,
                                 f'Correction {dependent} relies on this one; revert it first.', dependent)
                     for dependent in dependents)
-    blockers.extend(_participant_blockers(occurrence, get_record=get_record))
-    return UndoCheck(tuple(blockers), references_unread=occurrence.winner_disposition in _CLOSES_REPLACEMENT)
+    blockers.extend(_participant_blockers(operation, get_record=get_record))
+    return UndoCheck(tuple(blockers), references_unread=operation.disposition in _CLOSES_REPLACEMENT)
 
 
 __all__ = ['HISTORY_INCOMPLETE', 'HISTORY_UNREADABLE', 'OWNERSHIP_LOST', 'REPLACEMENT_UNAVAILABLE',

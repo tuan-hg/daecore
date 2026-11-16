@@ -8,9 +8,6 @@ from daecore.memory.correction_errors import CorrectionDependencyError
 from daecore.memory.records.contracts import (
     SAC_FIRST_RECORDED_KEY,
 )
-from daecore.memory.records.correction_history.occurrences import (
-    read_occurrence,
-)
 from daecore.memory.records.schema import (
     MemoryRecord,
     format_time,
@@ -70,17 +67,18 @@ def _refresh_carried_dates(store: Any, get_record, *, canceled: set[str]) -> lis
                 continue
             if key in visiting:
                 raise CorrectionDependencyError('The carried-date history contains a cycle; inspect its correction history.')
-            history = store.database.correction_events(identity)
-            occurrence = read_occurrence(history) if history else None
-            if occurrence is None or not occurrence.complete or occurrence.legacy:
+            history = store.database.correction_history(identity)
+            operation = history.operation() if history else None
+            # Without complete history the carried date stays as recorded: it is never recomputed from less.
+            if operation is None or not operation.complete:
                 cache_dates[key] = parse_time(opaque)
                 continue
-            if occurrence.canceled:
+            if operation.canceled:
                 cache_dates[key] = None
                 continue
-            bases = [event.metadata['snapshot']['first_recorded'] for event in occurrence.targets]
-            children = [(parent, instant) for basis in bases for parent, instant in basis['carried'].items()]
-            dependencies[key] = min(parse_time(basis['created_at']) for basis in bases), children
+            bases = [part.date_basis() for part in operation.targets]
+            children = [(parent, instant) for basis in bases for parent, instant in basis.carried.items()]
+            dependencies[key] = min(parse_time(basis.created_at) for basis in bases), children
             visiting.add(key)
             pending.append((key, True))
             pending.extend((child, False) for child in reversed(children))

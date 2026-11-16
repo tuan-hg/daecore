@@ -25,15 +25,7 @@ from .occurrences import (
     read_occurrence,
     retirement_state,
 )
-
-
-def owns_retirement(record: MemoryRecord, event: MemoryEvent) -> bool:
-    """Keep the original closing decision separate from a surviving route."""
-    return (
-        not record.is_current
-        and record.closed_by == event.metadata.get('correction_id')
-        and record.invalid_at == event.created_at
-    )
+from .operations import owns_retirement
 
 
 @dataclass(frozen=True)
@@ -338,7 +330,8 @@ class _CorrectionReplay:
             if record.closed_by is not None:
                 occurrence = self.occurrences.get(record.closed_by)
                 if occurrence is None or not any(
-                    event.record_id == record.id and owns_retirement(record, event)
+                    event.record_id == record.id
+                    and owns_retirement(record, event.metadata.get('correction_id'), event.created_at)
                     for event in occurrence.targets
                 ):
                     self.faults.add(record.id)

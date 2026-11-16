@@ -216,11 +216,10 @@ class MemoryRead:
                         expanded['older_history'] = True
                     facts['details'] = {'correction': expanded}
             from daecore.memory.correction_state import adoption_fact
-            from daecore.memory.records.contracts import MemoryEventType
 
             latest = self.reader.latest_transition_for_record(record.id)
-            if latest is not None and latest[1].event_type is MemoryEventType.READOPTED:
-                facts['adoption'] = adoption_fact(latest[1])
+            if latest is not None and latest.kind == 'readopted':
+                facts['adoption'] = adoption_fact(latest)
         support = memory_support(observation, self.citation_judgments(record),
                                  missing_names=self.names.missing(record) if self.names is not None else ())
         if support is not None:

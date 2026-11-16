@@ -11,15 +11,15 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from daecore.memory.records.authorship import author_chain
-from daecore.memory.records.contracts import READOPTION_MAX_HOPS, MemoryEventType
-from daecore.memory.records.correction_history.replay import owns_retirement
+from daecore.memory.records.contracts import READOPTION_MAX_HOPS
+from daecore.memory.records.correction_history.operations import Transition, owns_retirement
 from daecore.memory.records.revisions import (
     MemoryRevisionError,
     ObservedMemory,
     require_observed_revision,
     retirement_revision,
 )
-from daecore.memory.records.schema import MemoryEvent, MemoryRecord
+from daecore.memory.records.schema import MemoryRecord
 from daecore.memory.records.succession import (
     UNAVAILABLE_SUCCESSION,
     successor_matches,
@@ -77,8 +77,8 @@ def retirement_review(reader, first: ObservedMemory) -> RetirementReview:
     if not complete_history:
         facts['readoption_blocked'] = 'retirement_history_unavailable'
     latest = reader.latest_transition_for_record(record.id)
-    if latest is not None and latest[1].event_type is MemoryEventType.READOPTED:
-        facts['adoption'] = adoption_fact(latest[1])
+    if latest is not None and latest.kind == 'readopted':
+        facts['adoption'] = adoption_fact(latest)
     eligible = (complete_history and resolution.state == 'retired' and all(
         item.record.is_owned and item.record.invalid_at is not None and not item.record.pending_winner_for
         for item in path
@@ -95,18 +95,18 @@ def _review_retirement_history(reader, path, record, facts):
         closed = item.record
         if closed.closed_by is None:
             continue
-        event = reader.retirement_event(closed.id, closed.closed_by)
-        if event is None or not owns_retirement(closed, event):
+        closing = reader.closing_transition(closed.id, closed.closed_by)
+        if closing is None or not owns_retirement(closed, closing.correction_id, closing.at):
             complete_history = False
         elif closed.id == record.id:
-            facts.update(correction_id=record.closed_by, reason=event.reason)
+            facts.update(correction_id=record.closed_by, reason=closing.reason)
     return complete_history
 
 
-def adoption_fact(event: MemoryEvent) -> dict[str, Any]:
+def adoption_fact(adoption: Transition) -> dict[str, Any]:
     """Keep a later adoption separate from the retirement whose time it preserves."""
-    return {'event_id': event.event_id, 'memory_id': event.record_id,
-            'at': format_time(event.created_at), 'reason': event.reason}
+    return {'event_id': adoption.event_id, 'memory_id': adoption.memory_id,
+            'at': format_time(adoption.at), 'reason': adoption.reason}
 
 
 @dataclass(frozen=True)
@@ -165,22 +165,13 @@ def resolve_successor(
         hops += 1
 
 
-def matches_correction_revision(
-    record: MemoryRecord,
-    event: MemoryEvent,
-    winner_id: str | None,
-) -> bool:
-    """Whether the record is still closed by this exact correction event."""
-    return owns_retirement(record, event) and record.superseded_by == winner_id
-
-
 def current_memory_state(
-    database: Any, observation, *, include_correction: bool = True, correction: MemoryEvent | None = None,
+    database: Any, observation, *, include_correction: bool = True, correction: Transition | None = None,
 ) -> dict[str, Any]:
     """Body-free current state for a changed retry or an exact retired re-save.
 
-    An explicitly supplied event retains the caller's observation boundary.
-    Otherwise attribute a correction through the record's authorship and event,
+    An explicitly supplied step retains the caller's observation boundary.
+    Otherwise attribute a correction through the record's authorship and history,
     never just a winner's birth marker.
     """
     from daecore.memory.consent import imported_record_is_eligible
@@ -199,14 +190,14 @@ def current_memory_state(
     resolution = resolve_successor(record, read_available)
     if resolution.state == 'current' and resolution.last_available.id != record.id:
         state['replaced_by'] = resolution.last_available.id
-    if correction is not None and correction.event_type is MemoryEventType.READOPTED:
+    if correction is not None and correction.kind == 'readopted':
         state['adoption'] = adoption_fact(correction)
     elif correction is not None:
         state.update(_correction_fact(correction))
     elif include_correction:
         latest = database.latest_transition_for_record(record.id)
-        if latest is not None and latest[1].event_type is MemoryEventType.READOPTED:
-            state['adoption'] = adoption_fact(latest[1])
+        if latest is not None and latest.kind == 'readopted':
+            state['adoption'] = adoption_fact(latest)
             return state
         latest_correction = _authored_correction(database, record)
         if latest_correction is not None:
@@ -214,9 +205,9 @@ def current_memory_state(
     return state
 
 
-def _correction_fact(event):
-    return {'correction_id': event.metadata['correction_id'], 'reason': event.reason,
-            'correction_action': 'reverted' if event.event_type == MemoryEventType.CORRECTION_REVERTED else 'applied'}
+def _correction_fact(step: Transition) -> dict[str, Any]:
+    return {'correction_id': step.correction_id, 'reason': step.reason,
+            'correction_action': 'reverted' if step.kind == 'reverted' else 'applied'}
 
 
 def _authored_correction(database, record):
@@ -224,17 +215,17 @@ def _authored_correction(database, record):
                    if entry.get('action') in ('superseded', 'reverted')), None)
     if not author or not (correction_id := author.get('correction_id')):
         return None
-    for event in reversed(database.correction_events(correction_id)):
-        if _matches_authored_correction(record, author, event):
-            return event
+    for step in reversed(database.correction_history(correction_id).transitions()):
+        if _matches_authored_correction(record, author, step):
+            return step
     return None
 
 
-def _matches_authored_correction(record, author, event):
-    meta = event.metadata or {}
-    applied = (event.event_type == MemoryEventType.SUPERSEDED and event.record_id == record.id
-               and matches_correction_revision(record, event, meta.get('winner_id')))
-    reverted = (event.event_type == MemoryEventType.CORRECTION_REVERTED
-                and author['action'] == 'reverted'
-                and (event.record_id == record.id or meta.get('winner_id') == record.id))
+def _matches_authored_correction(record, author, step: Transition) -> bool:
+    """Whether ``step`` is the one this record's last authorship entry recorded: its own retirement, still in force
+    with the same replacement, or an undo that restored it or its replacement."""
+    applied = (step.kind == 'applied' and step.memory_id == record.id
+               and owns_retirement(record, step.correction_id, step.at) and record.superseded_by == step.named_winner)
+    reverted = (step.kind == 'reverted' and author['action'] == 'reverted'
+                and (step.memory_id == record.id or step.named_winner == record.id))
     return applied or reverted

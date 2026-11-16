@@ -21,7 +21,6 @@ from daecore.memory.records.correction_history.occurrences import (
     CorrectionHistoryError,
     WinnerDisposition,
     validate_snapshot,
-    verify_canceled_effects,
     verify_winner_effects,
 )
 from daecore.memory.records.exclusion_identity import instance_commitment
@@ -406,38 +405,26 @@ class Cancellation:
             header_id=self.header_id, owned_event_ids=self.owned_event_ids,
         )
 
-    def canceled_effects(self, operation_events, winner_history):
-        """Prove retained canceled bookkeeping without reviving erased participants."""
-        inverse = self._bound_inverse_events(operation_events)
-        if inverse is None:
-            return None  # Admitted authority is not proof that this snapshot applied it.
+    def canceled_effects(self, history, winner_history):
+        """Prove retained canceled bookkeeping without reviving erased participants.
+
+        ``history`` is the correction's retained history in the caller's snapshot.
+        """
         inverse_ids = {self.inverse_event_id(part) for part in self.participants}
+        if not history.inverse_applied(inverse_ids, correction_id=self.correction_id, anchor_event_id=self.header_id,
+                                       commitment=self.commitment):
+            return None  # Admitted authority is not proof that this snapshot applied it.
         effects = self.winner_effects(winner_history)
         ref = self._binding.winner_reference
         # The original target's audit row may have been erased. The sealed
         # inverse still owns this exact citation cleanup event on its survivor.
         citation_inverse = self.inverse_event_id(self.winner, effect='citations') if self.winner is not None else None
-        compensating = verify_canceled_effects(
-            effects, inverse, winner_history, correction_id=self.correction_id,
-            winner_id=ref.record_id if ref else None, header_id=self.header_id,
+        compensating = history.compensating_effects(
+            inverse_ids, effects, winner_history, correction_id=self.correction_id,
+            winner_id=ref.record_id if ref else None, anchor_event_id=self.header_id,
             compensating_ids={event.event_id for event in winner_history if event.event_id == citation_inverse},
         )
         return {part.event_id for part in self.targets} | {event.event_id for event in effects} | inverse_ids | compensating
-
-    def _bound_inverse_events(self, operation_events):
-        inverse_ids = {self.inverse_event_id(part) for part in self.participants}
-        inverse = [event for event in operation_events if event.event_id in inverse_ids]
-        if not inverse:
-            return None
-        binding = {'correction_id': self.correction_id, 'operation_head': self.header_id,
-                   'cancellation_commitment': self.commitment}
-        for event in inverse:
-            bound = event.event_type is MemoryEventType.CORRECTION_REVERTED
-            if bound:
-                bound = all(event.metadata.get(key) == expected for key, expected in binding.items())
-            if not bound:
-                raise CorrectionHistoryError('the cancellation lacks its bound canonical inverse')
-        return inverse
 
     def snapshot(self, participant, *, exclusions=None, allow_opaque=False):
         if participant.before is None:
@@ -466,9 +453,10 @@ class Cancellation:
         result['linked_memory_ids'] = [refs[key].record_id for key in links if refs[key].record_id is not None]
 
     @classmethod
-    def capture(cls, occurrence, *, canceled_at, incoming_before=(), dependencies=(), retry_digest=None,
+    def capture(cls, operation, *, canceled_at, incoming_before=(), dependencies=(), retry_digest=None,
                 actor=(None, None, None)):
-        if not occurrence.complete or occurrence.legacy or occurrence.canceled:
+        """Seal the inverse of one complete correction still in force."""
+        if not operation.complete or operation.canceled:
             raise ValueError('cancellation requires a complete effective correction occurrence')
         refs = {}
 
@@ -477,20 +465,21 @@ class Cancellation:
             refs[ref.commitment] = ref
             return ref.commitment
 
-        targets = {event.record_id: reference(event.record_id, event.metadata['snapshot']['incarnation_id'])
-                   for event in occurrence.targets}
+        targets = {part.known_id: reference(part.known_id, part.known_incarnation) for part in operation.targets}
         participants = []
-        for event in occurrence.targets:
-            ref = refs[targets[event.record_id]]
-            before = _snapshot_template(event.metadata['snapshot'], participant=ref, targets=targets, reference=reference)
-            participants.append(CancellationParticipant(ref.commitment, 'target', event.event_id, _digest(before), before))
-        if occurrence.winner_id is not None:
-            key = reference(occurrence.winner_id, occurrence.winner_incarnation_id)
-            before = _snapshot_template(occurrence.winner_before, participant=refs[key], targets=targets, reference=reference)
+        for part in operation.targets:
+            ref = refs[targets[part.known_id]]
+            before = _snapshot_template(part.preimage, participant=ref, targets=targets, reference=reference)
+            participants.append(CancellationParticipant(ref.commitment, 'target', part.event_id, _digest(before), before))
+        if operation.winner_id is not None:
+            key = reference(operation.winner_id, operation.winner_incarnation)
+            before = _snapshot_template(operation.winner.preimage, participant=refs[key], targets=targets,
+                                        reference=reference)
             participants.append(CancellationParticipant(key, 'winner', None, _digest(before), before))
-        return cls(occurrence.correction_id, occurrence.mode, format_time(occurrence.header.created_at),
-                   occurrence.header.event_id, occurrence.winner_disposition,
-                   tuple(participants), tuple(refs[key] for key in sorted(refs)), occurrence.owned_event_ids,
+        ownership = operation.ownership
+        return cls(operation.correction_id, operation.kind, format_time(operation.at),
+                   ownership.anchor_event_id, operation.disposition,
+                   tuple(participants), tuple(refs[key] for key in sorted(refs)), ownership.owned_event_ids,
                    dependency_commitments(incoming_before),
                    (CancellationAudit(secrets.token_hex(32), format_time(canceled_at), actor,
                                       tuple(sorted(dependencies)), retry_digest),))

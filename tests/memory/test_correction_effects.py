@@ -286,8 +286,9 @@ def test_assurance_rejects_an_effect_id_borrowed_from_independent_work(store):
     )
 
 
-def test_a_correction_without_inverse_facts_reads_as_legacy_and_incomplete(store):
-    from daecore.memory.records.correction_history.occurrences import read_occurrence
+def test_a_correction_without_inverse_facts_reads_as_incomplete_with_its_unknowns_marked(store):
+    from daecore.memory.records.correction_history.occurrences import WinnerDisposition
+    from daecore.memory.records.correction_history.operations import UNKNOWN, CorrectionHistory
     from tests._helpers.evidence_ids import corr_ref
     from tests._helpers.records import make_superseded_event
 
@@ -295,8 +296,47 @@ def test_a_correction_without_inverse_facts_reads_as_legacy_and_incomplete(store
     winner = store.remember('A retained current policy.', now=NOW).record
     event = make_superseded_event(target.id, winner_id=winner.id, at=NOW,
                                   correction_id=corr_ref('legacy-change'), authored=True)
-    occurrence = read_occurrence([event])
-    assert occurrence.legacy and not occurrence.complete and occurrence.winner_before is None
+    operation = CorrectionHistory(corr_ref('legacy-change'), [event]).operation()
+    # An older entry describes no whole correction: nothing proves its effects, so nothing can undo it.
+    assert not operation.complete and operation.ownership is None
+    assert operation.winner_id == winner.id and operation.winner.preimage is None
+    # Its flag says the correction created its replacement; which saved instance that was is unknown.
+    assert operation.disposition is WinnerDisposition.CREATED and operation.winner.incarnation_id is UNKNOWN
+
+
+def test_a_malformed_older_replacement_reference_is_kept_as_recorded_not_read_as_absent(store):
+    from daecore.memory.records.correction_history.operations import CorrectionHistory, transition
+    from tests._helpers.evidence_ids import corr_ref
+    from tests._helpers.records import make_superseded_event
+
+    target = store.remember('A retained earlier policy.', now=NOW).record
+    event = make_superseded_event(target.id, winner_id=17, at=NOW, correction_id=corr_ref('malformed'),
+                                  authored=False)
+    # An absent replacement would match a retired memory that names none; a malformed one never does.
+    assert transition(event).named_winner == 17
+    assert CorrectionHistory(corr_ref('malformed'), [event]).operation().winner_id == 17
+
+
+@pytest.mark.parametrize('label', ['decided', 'other'])
+def test_an_undo_entry_naming_another_correction_does_not_prove_this_decision_applied(label):
+    from daecore.memory.records.contracts import MemoryEventType
+    from daecore.memory.records.correction_history.occurrences import CorrectionHistoryError
+    from daecore.memory.records.correction_history.operations import CorrectionHistory
+    from daecore.memory.records.schema import MemoryEvent
+    from tests._helpers.evidence_ids import corr_ref, evt_ref, mem_ref
+
+    anchor, commitment = evt_ref('anchor'), 'c' * 64
+    undo = MemoryEvent(record_id=mem_ref('target'), event_type=MemoryEventType.CORRECTION_REVERTED, created_at=NOW,
+                       event_id=evt_ref('undo'), metadata={'correction_id': corr_ref('other'), 'operation_head': anchor,
+                                                           'cancellation_commitment': commitment})
+    # The undo entry names another correction. Whichever correction labels the history read, only the decision's
+    # own correction id binds its undo.
+    history = CorrectionHistory(corr_ref(label), [undo])
+    with pytest.raises(CorrectionHistoryError, match='bound canonical inverse'):
+        history.inverse_applied({undo.event_id}, correction_id=corr_ref('decided'), anchor_event_id=anchor,
+                                commitment=commitment)
+    assert history.inverse_applied({evt_ref('absent')}, correction_id=corr_ref('decided'), anchor_event_id=anchor,
+                                   commitment=commitment) is False
 
 
 def test_assertion_origin_is_attribution_even_when_it_looks_like_an_erased_id(store):

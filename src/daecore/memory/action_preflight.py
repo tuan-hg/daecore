@@ -23,10 +23,8 @@ from daecore.memory.correction_blockers import effect_blockers
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.contracts import (
     ANNOTATION_CONTENT_MAX,
-    MemoryEventType,
     normalize_correction_reason,
 )
-from daecore.memory.records.correction_history.occurrences import CORRECTION_HISTORY_TYPES
 from daecore.memory.records.schema import MemoryRecord
 from daecore.memory.reference import resolve_correction_reference, resolve_record_reference
 
@@ -106,9 +104,9 @@ def _memory_given_as_correction(store: Any, reference: str) -> str | None:
     except (EvidenceIdentityError, UnknownEvidenceReference):
         return None
     latest = store.database.latest_transition_for_record(memory_id)
-    if latest is not None and latest[1].event_type is MemoryEventType.READOPTED:
+    if latest is not None and latest.kind == 'readopted':
         return (f'{memory_id} is a memory id. The latest change involving it deliberately readopted '
-                f'{latest[1].record_id}. Readoption is not a correction to undo; '
+                f'{latest.memory_id}. Readoption is not a correction to undo; '
                 'use correct_memory to record a new change or retirement.')
     correction_id, effect = _correction_in_force(store, memory_id)
     if correction_id is None:
@@ -283,17 +281,18 @@ def prepare_memory_action(
                 exc.code,
                 _memory_given_as_correction(store, correction_id.strip()) or f'correction_id: {exc}',
             )
-        history = store.database.correction_events(normalized_correction_id)
+        history = store.database.correction_history(normalized_correction_id)
         # What a read can already tell is refused here; the undo proves the rest under its lock.
         blockers = effect_blockers(history, normalized_correction_id, get_record=store.get)
         if blockers:
             return _refuse(intent, blockers[0].code, blockers[0].message)
-        events = [event for event in history if event.event_type in CORRECTION_HISTORY_TYPES]
-        if not events:
+        entries = history.applied()
+        if not entries:
             return _refuse(intent, "not_found", f"no correction {normalized_correction_id!r} was found.")
+        # Every entry names its target here: one that did not was refused above as unrecoverable.
         return PreparedMemoryAction(
             action=intent,
-            target_memory_ids=tuple(sorted({event.metadata['target_id'] for event in events})),
+            target_memory_ids=tuple(sorted({entry.target_id for entry in entries})),
             correction_id=normalized_correction_id,
         )
 

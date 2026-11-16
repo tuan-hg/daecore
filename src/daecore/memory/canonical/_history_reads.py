@@ -7,6 +7,11 @@ from typing import Any
 
 from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 from daecore.memory.records.contracts import MemoryEventType
+from daecore.memory.records.correction_history.operations import (
+    CorrectionHistory,
+    Transition,
+    transition,
+)
 from daecore.memory.records.schema import MemoryEvent
 
 
@@ -68,8 +73,12 @@ class HistoryReads:
         )
         return [MemoryEvent.from_dict(json.loads(row[0])) for row in rows]
 
-    def correction_dependents(self, correction_id: str, winner_id: str) -> list[MemoryEvent]:
-        """Active later corrections that retire or reuse this correction's winner.
+    def correction_history(self, correction_id: str) -> CorrectionHistory:
+        """One correction's retained history, for typed questions about it."""
+        return CorrectionHistory(correction_id, self.correction_events(correction_id))
+
+    def correction_dependents(self, correction_id: str, winner_id: str) -> list[str]:
+        """Active later corrections that retire or reuse this correction's winner, by id.
 
         Follow indexed references, including winner-side references on another
         target's event. Append order distinguishes corrections even at equal
@@ -88,7 +97,7 @@ class HistoryReads:
             (winner_id, MemoryEventType.SUPERSEDED.value, winner_id, winner_id, correction_id,
              MemoryEventType.CORRECTION_REVERTED.value),
         )
-        return [MemoryEvent.from_dict(json.loads(row[0])) for row in rows]
+        return [MemoryEvent.from_dict(json.loads(row[0])).metadata['correction_id'] for row in rows]
 
     def subject_events_after_correction(
         self, record_id: str, correction_id: str, *, applied_only: bool = False,
@@ -150,14 +159,14 @@ class HistoryReads:
             (MemoryEventType.CORRECTION_REVERTED.value, MemoryEventType.CANCELED_CORRECTION.value),
         ) if row[0] is not None]
 
-    def retirement_event(self, record_id: str, correction_id: str) -> MemoryEvent | None:
-        """The unique indexed closing event; missing or ambiguous history proves none."""
+    def closing_transition(self, record_id: str, correction_id: str) -> Transition | None:
+        """The unique indexed step that retired this memory; missing or ambiguous history proves none."""
         rows = self._connection().execute(
             "SELECT payload FROM events WHERE record_id=? AND event_type='superseded' "
             "AND json_extract(payload, '$.metadata.correction_id')=? LIMIT 2",
             (record_id, correction_id),
         ).fetchall()
-        return MemoryEvent.from_dict(json.loads(rows[0][0])) if len(rows) == 1 else None
+        return transition(MemoryEvent.from_dict(json.loads(rows[0][0]))) if len(rows) == 1 else None
 
     def correction_relationships(self, record_id: str, **page):
         """Visible, uncanceled correction descriptors and exact snapshot counts."""
@@ -189,8 +198,8 @@ class HistoryReads:
 
         return correction_chain(self._connection(), record_id)
 
-    def latest_transition_for_record(self, record_id: str, *, after: int = 0) -> tuple[int, MemoryEvent] | None:
-        """Last correction, inverse or adoption touching a record, by append order.
+    def latest_transition_for_record(self, record_id: str, *, after: int = 0) -> Transition | None:
+        """Last correction, inverse or adoption touching a record, by append order, with its position.
 
         The subject index covers a record's own transitions. The reference index
         covers a reused winner or a readoption terminal without duplicating the
@@ -198,14 +207,14 @@ class HistoryReads:
         """
         event_types = (MemoryEventType.SUPERSEDED.value, MemoryEventType.CORRECTION_REVERTED.value,
                        MemoryEventType.READOPTED.value)
-        transition = ("e.event_type IN (?, ?, ?) AND (e.event_type='readopted' "
-                      "OR json_extract(e.payload, '$.metadata.correction_id') IS NOT NULL)")
+        steps = ("e.event_type IN (?, ?, ?) AND (e.event_type='readopted' "
+                 "OR json_extract(e.payload, '$.metadata.correction_id') IS NOT NULL)")
         row = self._connection().execute(
             'WITH subject AS (SELECT e.rowid AS position, e.payload FROM events e '
-            f'WHERE e.record_id=? AND {transition} AND e.rowid>? ORDER BY e.rowid DESC LIMIT 1), '
+            f'WHERE e.record_id=? AND {steps} AND e.rowid>? ORDER BY e.rowid DESC LIMIT 1), '
             'related AS (SELECT e.rowid AS position, e.payload FROM durable_reference_index r '
             'JOIN events e ON e.event_id=r.owner_id '
-            f"WHERE r.target_id=? AND r.owner_kind='event' AND {transition} "
+            f"WHERE r.target_id=? AND r.owner_kind='event' AND {steps} "
             "AND (json_extract(e.payload, '$.metadata.winner_id')=? "
             "OR (e.event_type='readopted' AND json_extract(e.payload, '$.metadata.path[#-1].id')=?)) "
             'AND e.rowid>? ORDER BY e.rowid DESC LIMIT 1) '
@@ -213,7 +222,7 @@ class HistoryReads:
             'ORDER BY position DESC LIMIT 1',
             (record_id, *event_types, after, record_id, *event_types, record_id, record_id, after),
         ).fetchone()
-        return (int(row[0]), MemoryEvent.from_dict(json.loads(row[1]))) if row is not None else None
+        return transition(MemoryEvent.from_dict(json.loads(row[1])), int(row[0])) if row is not None else None
 
     def subject_events_for_records(
         self, record_ids: Iterable[str], *, event_types=None,

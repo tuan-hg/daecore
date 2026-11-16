@@ -67,4 +67,10 @@ def canceled_citation_ids(events: list[MemoryEvent]) -> frozenset[str]:
     return _canceled_ids(events, 'canceled_citations', MemoryEventType.CITATIONS_CHANGED)
 
 
-__all__ = ['CorrectionHistoryError', 'canceled_assertion_ids', 'canceled_citation_ids']
+def citation_cancelers(events: list[MemoryEvent]) -> set[str]:
+    """The corrections whose undo, in this subject's history, took back citation changes they made."""
+    return {event.metadata['correction_id'] for event in events
+            if event.event_type is MemoryEventType.CORRECTION_REVERTED and 'canceled_citations' in event.metadata}
+
+
+__all__ = ['CorrectionHistoryError', 'canceled_assertion_ids', 'canceled_citation_ids', 'citation_cancelers']

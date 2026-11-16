@@ -760,13 +760,11 @@ class _CitationHistory:
         if not citations_match(self._replay(), record.citations):
             self._refuse_inverse(record)
 
-    def _canceled_operations(self):
-        return {event.metadata['correction_id'] for event in self._events
-                if event.event_type is MemoryEventType.CORRECTION_REVERTED and 'canceled_citations' in event.metadata}
-
     def _surviving_assertions(self, canceled):
+        from daecore.memory.records.correction_history.effects import citation_cancelers
+
         self._canceled = canceled
-        self._canceled_owners = self._canceled_operations()
+        self._canceled_owners = citation_cancelers(self._events)
         self._actual, self._desired = {}, {}
         for event in self._ordered:
             self._apply_inverse_event(event)

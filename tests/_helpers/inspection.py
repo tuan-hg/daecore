@@ -58,8 +58,5 @@ class CurrentInspectionStore:
     def latest_transition_for_record(self, _identity, *, after=0):
         return None
 
-    def retirement_event(self, _identity, _correction_id):
-        return None
-
     def facet_labels(self, digests, *, contract):
         return self._label_reader(digests, contract=contract) if self._label_reader is not None else {}

@@ -23,11 +23,8 @@ from daecore.memory.canonical.reference_cleanup import (
 )
 from daecore.memory.records.cancellation import dependency_commitments
 from daecore.memory.records.contracts import ASSERTION_EVENT_TYPES, MemoryEventType
-from daecore.memory.records.correction_history.occurrences import (
-    WinnerDisposition,
-    canceled_operation_effects,
-    read_occurrence,
-)
+from daecore.memory.records.correction_history.occurrences import WinnerDisposition
+from daecore.memory.records.correction_history.operations import named_corrections
 from daecore.memory.records.revisions import semantic_state
 from daecore.operations.context import current_operation_context
 from daecore.time_utils import format_time
@@ -253,7 +250,7 @@ def _canceled_bookkeeping(store, target_id, later, source_references, deadline, 
     """Prove the closure of canceled descendants instead of exempting labels."""
     # Only an undone correction leaves effects to pass over or a retained winner to set aside: start
     # from every one, and from the corrections that later changed this memory.
-    pending = [event.metadata.get('correction_id') for event in later]
+    pending = named_corrections(later)
     pending.extend(store.database.canceled_correction_ids())
     pending.extend(exclusions.cancellations)
     visited, omitted, detours, cancellations = set(), set(), set(), set()
@@ -263,7 +260,7 @@ def _canceled_bookkeeping(store, target_id, later, source_references, deadline, 
         if correction_id is None or correction_id in visited:
             continue
         visited.add(correction_id)
-        history = store.database.correction_events(correction_id)
+        history = store.database.correction_history(correction_id)
         if not history:
             continue
         decision = exclusions.cancellations.get(correction_id)
@@ -276,34 +273,32 @@ def _canceled_bookkeeping(store, target_id, later, source_references, deadline, 
             omitted.update(effects)
             cancellations.add(correction_id)
             if ref and ref.record_id:
-                pending.extend(event.metadata.get('correction_id') for event in store.database.subject_events_after_correction(
+                pending.extend(named_corrections(store.database.subject_events_after_correction(
                     ref.record_id, correction_id, applied_only=True,
-                ))
+                )))
             continue
-        occurrence = read_occurrence(history)
-        if not occurrence.canceled or occurrence.legacy or occurrence.header is None:
+        operation = history.operation()
+        if not operation.canceled or operation.ownership is None:
             continue
         # An erased target makes the inverse incomplete. A deliberately erased
         # winner does not erase the proven fact that the retained targets returned.
-        if occurrence.header.metadata['operation'].get('forgotten_targets'):
+        if operation.forgotten_targets:
             continue
-        inverse = [event for event in history if event.event_type is MemoryEventType.CORRECTION_REVERTED]
-        winner_history = store.subject_events_for_record(occurrence.winner_id) if occurrence.winner_id is not None else []
-        omitted.update(canceled_operation_effects(occurrence, history, winner_history))
+        winner_history = store.subject_events_for_record(operation.winner_id) if operation.winner_id is not None else []
+        omitted.update(history.canceled_effects(winner_history))
         cancellations.add(correction_id)
-        if occurrence.winner_id is None:
+        if operation.winner_id is None:
             continue
-        winner = store.get(occurrence.winner_id)
-        subsequent = store.database.subject_events_after_correction(occurrence.winner_id, correction_id)
-        pending.extend(event.metadata.get('correction_id') for event in store.database.subject_events_after_correction(
-            occurrence.winner_id, correction_id, applied_only=True,
-        ))
-        if occurrence.winner_disposition is not WinnerDisposition.CREATED or winner is None or winner.is_current:
+        winner = store.get(operation.winner_id)
+        subsequent = store.database.subject_events_after_correction(operation.winner_id, correction_id)
+        pending.extend(named_corrections(store.database.subject_events_after_correction(
+            operation.winner_id, correction_id, applied_only=True,
+        )))
+        if operation.disposition is not WinnerDisposition.CREATED or winner is None or winner.is_current:
             continue
-        head = next(event for event in inverse if event.record_id == occurrence.header.record_id)
-        after = head.metadata.get('winner_after', {})
-        if (winner.incarnation_id == occurrence.winner_incarnation_id == after.get('incarnation_id')
-                and sha256(semantic_state(winner.to_dict()).encode('utf-8')).hexdigest() == after.get('semantic_digest')
+        after = history.created_replacement_state()
+        if (winner.incarnation_id == operation.winner_incarnation == after.incarnation_id
+                and sha256(semantic_state(winner.to_dict()).encode('utf-8')).hexdigest() == after.semantic_digest
                 and all(event.event_type in _AUTOMATIC_EVENTS for event in subsequent)):
             detours.add((winner.id, winner.incarnation_id))
     # An unchanged canceled record is still retained until physical cancellation.
@@ -337,8 +332,8 @@ def _noted_since(store, winner, correction_id, later) -> bool:
         return False
     if any(event.event_type is MemoryEventType.ARRIVED for event in later):
         return True
-    applied = [event.created_at for event in store.database.correction_events(correction_id)
-               if event.event_type is MemoryEventType.SUPERSEDED]
+    applied = [step.at for step in store.database.correction_history(correction_id).transitions()
+               if step.kind == 'applied']
     return bool(applied) and any(parse_time(note['at']) >= max(applied) for note in notes)
 
 

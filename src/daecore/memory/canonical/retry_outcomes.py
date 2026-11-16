@@ -203,7 +203,7 @@ def _recover_cancellation_audit(database, connection, decision, audit, *, events
         elif decision.winner_disposition is WinnerDisposition.REOPENED_RETIRED:
             retired.append(record.id)
         latest = database.latest_transition_for_record(record.id)
-        positions[record.id] = latest[0] if latest else 0
+        positions[record.id] = latest.position if latest else 0
     packet = {'tool': 'revert_correction', 'ok': True, 'outcome': 'reverted', 'duration_ms': 0.0,
               'correction_id': decision.correction_id, 'restored': restored,
               'removed_count': int(decision.winner_disposition is WinnerDisposition.CREATED),
@@ -397,7 +397,7 @@ class MutationInvocation:
                 correction = (self.database.latest_transition_for_record(record.id, after=positions[record.id])
                               if record.id in positions else None)
                 self.current.append(current_memory_state(
-                    self.database, observation, include_correction=False, correction=correction[1] if correction else None,
+                    self.database, observation, include_correction=False, correction=correction,
                 ))
             return saved
         self.availability = 'unavailable'
@@ -533,7 +533,7 @@ class MutationInvocation:
                 # A body-free append position distinguishes corrections applied
                 # after this result from old history, including winner-side reuse.
                 latest = self.database.latest_transition_for_record(record.id)
-                positions[record.id] = latest[0] if latest else 0
+                positions[record.id] = latest.position if latest else 0
         # The hour can end while the request runs, and another request may
         # already have pruned the binding. Saving then would leave an outcome no
         # retry can replay, or reference rows without their binding.

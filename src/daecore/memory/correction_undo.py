@@ -44,8 +44,6 @@ from daecore.memory.records.contracts import (
 from daecore.memory.records.correction_history.effects import canceled_assertion_ids
 from daecore.memory.records.correction_history.occurrences import (
     WinnerDisposition,
-    owned_winner_effects,
-    read_occurrence,
     retirement_state,
 )
 from daecore.memory.records.lifecycle import materialize_lifecycle
@@ -93,14 +91,14 @@ def _refuse_undo_dependencies(store: Any, correction_id: str) -> None:
 
 def _read_correction(store, correction_id):
     try:
-        occurrence = read_occurrence(store.database.correction_events(correction_id))
+        operation = store.database.correction_history(correction_id).operation()
     except (ValueError, TypeError, KeyError) as exc:
         raise CorrectionDependencyError(HISTORY_UNREADABLE) from exc
-    if occurrence.canceled:
+    if operation.canceled:
         raise CorrectionError(f'correction {correction_id!r} has already been reverted')
-    if not occurrence.complete:
+    if not operation.complete:
         raise CorrectionDependencyError(HISTORY_INCOMPLETE)
-    return occurrence
+    return operation
 
 
 
@@ -118,11 +116,12 @@ def _canceled_provenance_basis(store, winner, before, history, assertions, first
             effects = decision.winner_effects(history, winner=winner)
         else:
             # Undos completed before durable cancellation retain their original
-            # header as the only supported restoration basis.
-            earlier = read_occurrence(store.database.correction_events(identity))
-            before = earlier.winner_before
-            effects = (owned_winner_effects(earlier, history)
-                       if earlier.header is not None and earlier.winner_incarnation_id == winner.incarnation_id else [])
+            # description as the only supported restoration basis.
+            earlier_history = store.database.correction_history(identity)
+            earlier = earlier_history.operation()
+            before = earlier.winner.preimage if earlier.winner is not None else None
+            effects = (earlier_history.owned_effects(history)
+                       if earlier.ownership is not None and earlier.winner_incarnation == winner.incarnation_id else [])
         if before is None or first.event_id not in {effect.event_id for effect in effects}:
             raise CorrectionDependencyError('An earlier canceled assertion lacks its retained provenance basis.')
     return before
@@ -191,7 +190,7 @@ def _cancellation_targets(store, decision, participants, exclusions, *, recovery
         if record is None:
             if part.commitment in exclusions.instances:
                 continue
-            if recovery and not store.database.correction_events(decision.correction_id):
+            if recovery and not store.database.correction_history(decision.correction_id):
                 unexplained.append(part.commitment)
                 continue
             raise CorrectionDependencyError('This correction no longer owns every target; a target is unavailable without an exclusion proof.')
@@ -419,7 +418,7 @@ def prepare_cancellation_inverse(
         raise CorrectionDependencyError('A cancellation target is missing from a snapshot that contains its correction.')
     closing_winner = winner.removal or decision.winner_disposition is WinnerDisposition.REOPENED_RETIRED
     inverse_ids = {decision.inverse_event_id(part) for part in decision.participants}
-    already_canceled = any(event.event_id in inverse_ids for event in store.database.correction_events(decision.correction_id))
+    already_canceled = bool(inverse_ids & store.database.correction_history(decision.correction_id).event_ids)
     if recovery and _recovery_is_settled(winner, targets, already_canceled=already_canceled):
         return [], [], {}, set()
     if winner.part is not None and winner.record is None and winner.part.commitment not in evidence.exclusions.instances:
@@ -441,16 +440,15 @@ def _seal_cancellation(store, correction_id, *, at, author, authority, retry_dig
     from daecore.memory.records.cancellation import Cancellation
     from daecore.memory.records.validation import validate_record
 
-    occurrence = _read_correction(store, correction_id)
-    header = occurrence.header
-    if at < header.created_at:
+    operation = _read_correction(store, correction_id)
+    if at < operation.at:
         # A clock behind the correction is the operator's to fix, as for any other write.
-        raise MemoryWriteTimeError.precedes(header.record_id, at, header.created_at)
+        raise MemoryWriteTimeError.precedes(operation.recorded_on, at, operation.at)
     _refuse_undo_dependencies(store, correction_id)
-    prior = (decode_dependencies(occurrence.header.metadata['operation']['incoming_before'])
-             if occurrence.winner_disposition is WinnerDisposition.REOPENED_RETIRED else ())
+    prior = (decode_dependencies(operation.incoming_before)
+             if operation.disposition is WinnerDisposition.REOPENED_RETIRED else ())
     decision = Cancellation.capture(
-        occurrence, canceled_at=at, incoming_before=prior, retry_digest=retry_digest,
+        operation, canceled_at=at, incoming_before=prior, retry_digest=retry_digest,
         actor=(author.client, author.model, author.session),
     )
     participants = {ref.commitment: store.database.get_record(ref.record_id) for ref in decision.references}
@@ -530,7 +528,7 @@ def revert_correction(
     from daecore.memory.publication import exclusive_publication
 
     prepared = _read_correction(store, correction_id)
-    closing_winner = prepared.winner_disposition in {WinnerDisposition.CREATED, WinnerDisposition.REOPENED_RETIRED}
+    closing_winner = prepared.disposition in {WinnerDisposition.CREATED, WinnerDisposition.REOPENED_RETIRED}
     invocation = current_invocation(store.database)
     with ExitStack() as resources:
         # Every indexed file is read first, and the source index stays still until the commit. The whole
