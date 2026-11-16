@@ -552,7 +552,7 @@ def test_transfer_approval_shows_the_offer_and_its_fingerprint_before_asking(mon
     from daecore.transfer.receiver import TransferPresentation
 
     counts = {'records': 3, 'preserved_records': 1, 'converted_native_records': 2,
-              'combined_native_duplicates': 0, 'events': 4, 'exclusion_markers': 1}
+              'combined_native_duplicates': 0, 'events': 4}
     prompts: list[str] = []
 
     def _receive(_config, *, approve_transfer, **_kwargs):
@@ -575,4 +575,4 @@ def test_transfer_approval_shows_the_offer_and_its_fingerprint_before_asking(mon
     assert len(prompts) == 1 and 'transfer fingerprint' in prompts[0]
     assert 'eeee eeee' in out
     assert '3 memories (1 the source already owned' in out
-    assert 'Completed forget decisions also arrive' in out
+    assert 'forget decisions' not in out

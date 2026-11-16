@@ -18,7 +18,6 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from itertools import chain
 from pathlib import Path
 from typing import Any
 
@@ -57,7 +56,6 @@ from daecore.transfer.members import (
     MemberValidator,
     decode_member,
     encode_member,
-    exclusion_members,
     rewrite_event_references,
     rewrite_record_references,
 )
@@ -258,7 +256,6 @@ class SourceSnapshot:
     """Native records kept back because this device permanently forgot that memory."""
     native_identities: frozenset[str] = frozenset()
     erasure_generation: int = 0
-    exclusion_inventory: dict = field(default_factory=dict)
     source_store_present: bool = True
 
 
@@ -536,8 +533,7 @@ def capture_source_snapshot(
             chunks.append(entry)
             payload_hash.update(chunk_body)
 
-        for kind, data in chain(exclusion_members(admission.exclusions),
-                                _published_members(staging, conversion, request=request)):
+        for kind, data in _published_members(staging, conversion, request=request):
             # Validate the final post-rewrite/post-scrub payload before it is
             # packed. This calls the production record validator through
             # MemoryRecord.from_dict; destination validation repeats it.
@@ -564,9 +560,6 @@ def capture_source_snapshot(
                 'converted_native_records': converted,
                 'combined_native_duplicates': converted - minted,
                 'events': counts['events'],
-                'exclusion_families': len(validator.exclusion_families),
-                'exclusion_markers': len(validator.exclusion_proofs),
-                'cancellations': len(validator.cancellations),
             },
             chunks=tuple(chunks),
             payload_sha256=payload_hash.hexdigest(),
@@ -585,7 +578,6 @@ def capture_source_snapshot(
             native_identities=frozenset(target_id for target_id, native in conversion.natives.items()
                                         if not native.owned_canonical and target_id not in conversion.withheld),
             erasure_generation=admission.generation,
-            exclusion_inventory=admission.exclusions.inventory(),
             source_store_present=store is not None,
         )
     except BaseException as exc:

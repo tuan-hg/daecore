@@ -200,8 +200,7 @@
   "transfer/recovery.py"
  ],
  "transfer->retrieval": [
-  "transfer/publication.py",
-  "transfer/request.py"
+  "transfer/publication.py"
  ],
  "transfer->workspace": [
   "transfer/publication.py",

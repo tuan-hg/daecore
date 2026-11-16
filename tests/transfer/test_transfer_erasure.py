@@ -1,10 +1,24 @@
-"""The destination's permanent erasure authority outranks transferred history."""
+"""The destination's permanent erasure authority outranks transferred history.
+
+Publication applies that authority to the incoming copy and only reads the
+destination's forget ledger, so a failed publication always rolls back.
+"""
 from __future__ import annotations
 
 import pytest
 
 from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.testing.crashpoints import CRASH_EXIT_CODE
 from tests.transfer._harness import DESTINATION_USER
+
+
+def _ledger_state(homes):
+    from daecore.config import load_config
+    from daecore.memory.canonical.erasure_ledger import ErasureAuthority
+
+    with homes.as_destination(), ErasureAuthority.open(homes.destination, key_config=load_config(),
+                                                     read_only=True) as authority:
+        return authority.generation(), authority.exclusions().inventory()
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
@@ -64,7 +78,7 @@ def test_records_the_destination_erased_are_withheld_and_their_references_scrubb
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
-def test_withholding_an_intermediate_keeps_the_surviving_chain_and_its_recovery_proof(homes):
+def test_withholding_an_intermediate_keeps_the_surviving_chain_and_only_reads_the_ledger(homes):
     from contextlib import closing
     from datetime import timedelta
 
@@ -95,6 +109,7 @@ def test_withholding_an_intermediate_keeps_the_surviving_chain_and_its_recovery_
             expected_revisions=reviewed_revisions(store, b.id, winner=c),
         ), replacement=Replacement(c))
     homes.seal_destination_erasure(b.id, b.incarnation_id, succession=TERMINAL_SUCCESSION)
+    ledger_before = _ledger_state(homes)
 
     outcome, _sent = homes.receive()
     assert outcome.ok is True, outcome.to_dict()
@@ -111,9 +126,12 @@ def test_withholding_an_intermediate_keeps_the_surviving_chain_and_its_recovery_
     assert event.reason == 'First change.' and event.metadata['winner_erased'] is True
     assert event.metadata[ERASURE_SUCCESSION_KEY] == endpoint.to_dict()
     assert correction_state_conflicts(received['records'], received['event_list']) == set()
+    # The published copy routes A to C, but the ledger is only read: it keeps
+    # its own record that B had no successor.
+    assert _ledger_state(homes) == ledger_before
     with homes.as_destination(), ErasureAuthority.open(homes.destination, key_config=load_config(),
                                                      read_only=True) as authority:
-        assert authority.successions_for([ErasureTarget(b.id, b.incarnation_id)]) == {b.id: endpoint}
+        assert authority.successions_for([ErasureTarget(b.id, b.incarnation_id)]) == {b.id: TERMINAL_SUCCESSION}
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
@@ -183,3 +201,41 @@ def test_receiver_exclusions_clean_absent_hints_without_withholding_a_new_same_c
         assert received['records'][new.id].incarnation_id == new.incarnation_id
         assert received['records'][new.id].is_current
     assert homes.destination_memory_faults()['consistency_faults'] == 0
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+@pytest.mark.parametrize('crash_at', ['transfer-published-pre-index', 'transfer-verified-pre-seal'])
+def test_a_crash_after_withholding_rolls_back_and_the_next_run_finishes(homes, crash_at) -> None:
+    from daecore.daemon.automatic_recovery import attempt_automatic_maintenance_recovery
+
+    seeded = homes.seed_source()
+    homes.prepare_destination()
+    erased = seeded['records'][1]
+    homes.seal_destination_erasure(erased.id, erased.incarnation_id)
+    ledger_before = _ledger_state(homes)
+
+    receiver = homes.start_receiver_process(crash_at=crash_at)
+    homes.wait_for_receive_file()
+    sender = homes.start_sender(homes.receive_file)
+    stdout, stderr = receiver.communicate(timeout=300)
+    homes.finish_sender(sender)
+    assert receiver.returncode == CRASH_EXIT_CODE, (stdout + stderr).decode(errors='replace')
+    assert homes.maintenance_status().recovery_required
+
+    # The destination's own forget no longer makes recovery finish forward:
+    # the half-published memory is rolled back and the ledger is untouched.
+    with homes.receiving() as config:
+        recovery = attempt_automatic_maintenance_recovery(config_override=config, restart_daemon=False)
+    assert recovery.recovered, recovery
+    assert not homes.maintenance_status().active
+    assert homes.read_store(homes.destination, DESTINATION_USER)['records'] == {}
+    assert _ledger_state(homes) == ledger_before
+
+    resumed, _ = homes.receive(start_sender=False)
+
+    assert resumed.ok and resumed.verified and resumed.erasure_withheld == 1, resumed.to_dict()
+    assert not homes.maintenance_status().active
+    assert _ledger_state(homes) == ledger_before
+    records = homes.read_store(homes.destination, DESTINATION_USER)['records']
+    assert erased.id not in records
+    assert homes.pending_requests() == []

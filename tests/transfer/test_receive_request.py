@@ -259,7 +259,6 @@ def test_source_finishes_snapshot_before_opening_the_network(monkeypatch, tmp_pa
             'records': 0, 'preserved_records': 0,
             'converted_native_records': 0, 'combined_native_duplicates': 0,
             'events': 0,
-            'exclusion_families': 0, 'exclusion_markers': 0, 'cancellations': 0,
         },
         chunks=(),
         payload_sha256=sha256_hex(b''),
@@ -318,7 +317,6 @@ def test_manifest_limits_are_enforced_before_any_chunk_is_read(monkeypatch) -> N
             'records': 0, 'preserved_records': 0,
             'converted_native_records': 0, 'combined_native_duplicates': 0,
             'events': 0,
-            'exclusion_families': 0, 'exclusion_markers': 0, 'cancellations': 0,
         },
         'chunks': [],
         'payload_sha256': sha256_hex(b''),
@@ -389,7 +387,6 @@ def test_a_manifest_must_name_this_runtime_payload_and_store_schemas() -> None:
             'records': 0, 'preserved_records': 0,
             'converted_native_records': 0, 'combined_native_duplicates': 0,
             'events': 0,
-            'exclusion_families': 0, 'exclusion_markers': 0, 'cancellations': 0,
         },
         chunks=(),
         payload_sha256=sha256_hex(b''),
@@ -700,7 +697,6 @@ def test_wire_receipt_requires_exact_verified_publication_identity() -> None:
         'index_memory_ids_sha256': 'b' * 64,
         'exclusion_authority': {'families': 0, 'markers': 0, 'cancellations': 0, 'sha256': '5276f0450b22c360c01458627b271d2c821695ffe222699a32949755d23d7c99'},
         'cancellation_recovery': {'events': 0, 'event_ids_sha256': hashlib.sha256(b'').hexdigest()},
-        'accepted_exclusions': {'families': 0, 'markers': 0, 'cancellations': 0, 'sha256': '5276f0450b22c360c01458627b271d2c821695ffe222699a32949755d23d7c99'},
     }
     document = {
         'schema_version': PUBLICATION_RECEIPT_SCHEMA_VERSION,
@@ -811,7 +807,6 @@ def test_erasure_bitmap_exists_only_on_the_live_wire_receipt() -> None:
         'index_memory_ids_sha256': 'b' * 64,
         'exclusion_authority': {'families': 0, 'markers': 0, 'cancellations': 0, 'sha256': '5276f0450b22c360c01458627b271d2c821695ffe222699a32949755d23d7c99'},
         'cancellation_recovery': {'events': 0, 'event_ids_sha256': hashlib.sha256(b'').hexdigest()},
-        'accepted_exclusions': {'families': 0, 'markers': 0, 'cancellations': 0, 'sha256': '5276f0450b22c360c01458627b271d2c821695ffe222699a32949755d23d7c99'},
     }
     receipt = PublicationReceipt(
         request_id='1' * 64,

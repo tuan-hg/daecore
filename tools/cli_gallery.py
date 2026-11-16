@@ -660,7 +660,7 @@ def receive():
     from daecore.transfer.contracts import TransferOutcome
 
     counts = {'records': 1204, 'preserved_records': 1180, 'converted_native_records': 30,
-              'combined_native_duplicates': 6, 'events': 3410, 'exclusion_markers': 2}
+              'combined_native_duplicates': 6, 'events': 3410}
     with term.lifecycle('Receiving on 0.0.0.0:7431', stream=sys.stdout) as flow:
         flow.stage('resolved', 'Checking this installation is empty', detail='receive.json')
         _show_receive_ready(_receive_request(), Path('receive.json'), False, show_time=term.format_when,

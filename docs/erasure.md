@@ -94,13 +94,11 @@ pending; after execution starts, retries finish the same sealed set. Daecore's
 restore, import, replay and rebuild paths cannot revive erased incarnations.
 Deliberately remembering the same words later creates a new incarnation.
 
-An approved device transfer also carries completed forget decisions, including
-older decisions whose raw target IDs have already been removed. The receiving
-device keeps those protections: an old copy cannot restore the erased instance,
-and converting imported notes cannot automatically recreate forgotten wording.
-A deliberate new save remains allowed. Devices learn these decisions through an
-explicit transfer; there is no background synchronization.
-
-The receiving device validates the complete transfer before accepting these
-permanent decisions. Once accepted, an interrupted transfer must finish through
-recovery; rolling back its memory payload cannot revoke the forget decisions.
+Forget decisions stay on the device that made them; a device transfer never
+carries them. The sending device leaves out the memory it forgot, including
+imported notes whose wording it forgot. The receiving device applies its own
+forget decisions to everything that arrives, so a transfer cannot restore an
+instance it erased, and the transfer never changes those decisions. An
+interrupted transfer therefore rolls back. A copy taken before the sending
+device forgot something still contains it, because devices are independent
+after a transfer.

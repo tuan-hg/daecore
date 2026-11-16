@@ -1,10 +1,9 @@
 """Journal-led recovery for an interrupted destination publication.
 
-Publication starts from an empty destination. Before permanent exclusion
-decisions are accepted, the bound snapshot can restore that emptiness. Once
-the encrypted request records acceptance, recovery preserves the decisions and
-finishes the same staged publication. A recorded, verified publication also
-rolls forward. Unreadable acceptance state never authorizes rollback.
+Publication starts from an empty destination and never writes the forget
+ledger, so the bound snapshot restores that emptiness after any failure before
+the publication is recorded. Only a recorded publication that a fresh process
+verifies again is kept.
 
 Transfer never writes the destination's native-source consent, so the consent
 ledger is not a rollback target: its bytes are unchanged through success,
@@ -206,25 +205,12 @@ def _publication_recorded(config: Any, home: Path, request_id: str) -> bool:
         state.close()
 
 
-def _authority_admission(config, home, request_id, *, journal_id):
-    """Missing or unreadable decision state cannot authorize rolling it back."""
-    from daecore.security.key_material import derive_transfer_key, resolve_master
-    from daecore.transfer.request import ReceiveRequestState
-
-    master = resolve_master(config=config, home=home)
-    with ReceiveRequestState.open(home, derive_transfer_key(bytes(master.key)), request_id, read_only=True) as state:
-        admission = state.authority_admission()
-        if admission is not None and admission['journal_id'] != journal_id:
-            raise TransferError('the exclusion authority admission belongs to another publication')
-        return admission
-
-
 class _TransferPublicationRecoveryAdapter:
     """Interpret and apply only the rollback snapshot bound to one publication.
 
-    The journal names the request whose encrypted state proves whether rollback
-    remains available or accepted exclusion authority requires forward recovery.
-    Live execution and forward recovery share the publication implementation.
+    The journal names the request whose encrypted state proves whether the
+    publication was recorded. A recorded, verified publication is kept;
+    anything else rolls back.
     """
 
     @staticmethod
@@ -247,23 +233,14 @@ class _TransferPublicationRecoveryAdapter:
                 artifact_sha256 = ROLLBACK_FAMILY.snapshot_sha256(rollback_dir)
         except TransferError as exc:
             raise OperationRecoveryError(str(exc)) from exc
-        try:
-            admitted = _authority_admission(config, home, request_id, journal_id=request.journal_id)
-        except Exception as exc:
-            raise OperationRecoveryError(
-                'Cannot prove whether the transfer accepted exclusion authority; rollback is not authorized.'
-            ) from exc
-        if admitted is not None or _publication_recorded(config, home, request_id):
+        if _publication_recorded(config, home, request_id):
             return OperationRecoveryPlan(
                 request=request,
                 disposition='roll_forward',
                 resume_phase='cutover',
                 expected_identity_sha256=None,
                 artifact_sha256=artifact_sha256,
-                reason=(
-                    'the request accepted permanent exclusion decisions or completed publication; '
-                    'recovery must preserve those decisions and finish publication'
-                ),
+                reason='the request recorded a publication that a fresh process verified again',
                 verification_mode='post_commit_reobservation',
             )
         return OperationRecoveryPlan(
@@ -279,56 +256,17 @@ class _TransferPublicationRecoveryAdapter:
     def apply(config, plan, *, operation_context, recovery_fence=None) -> None:
         del recovery_fence
         from daecore.memory.canonical.access_lock import store_access
-        from daecore.memory.publication import exclusive_publication
         from daecore.operations.contract import Authority, Effect
         from daecore.operations.errors import OperationAuthorityError
         from daecore.operations.recovery_contracts import OperationRecoveryError
 
         if operation_context.descriptor.operation_type != plan.request.operation_type:
             raise OperationRecoveryError('transfer recovery context belongs to another operation')
+        if plan.disposition == 'roll_forward':
+            return  # The publication is recorded and verified; nothing is redone.
         home = _home(config)
         rollback_dir = ROLLBACK_FAMILY.rollback_dir_path(home, plan.request.journal_id)
         try:
-            if plan.disposition == 'roll_forward':
-                with ROLLBACK_FAMILY.read(home, plan.request.journal_id):
-                    snapshot = publication_snapshot(home, rollback_dir, journal_id=plan.request.journal_id)
-                request_id = snapshot.manifest['request_id']
-                if not _publication_recorded(config, home, request_id):
-                    from daecore.security.key_material import derive_transfer_key, resolve_master
-                    from daecore.time_utils import parse_time
-                    from daecore.transfer.publication import (
-                        complete_publication,
-                        plan_publication,
-                        prepare_publication,
-                        recover_admitted_authority,
-                        validate_publication_source,
-                    )
-                    from daecore.transfer.request import ReceiveRequestState
-
-                    operation_context.require(Authority.CANONICAL_STORE, Effect.REPLACE)
-                    operation_context.require(Authority.INDEX_GENERATION, Effect.REPLACE)
-                    master_key = bytes(resolve_master(config=config, home=home).key)
-                    with (exclusive_publication(), store_access(home, operation='memory receive forward recovery'),
-                          ROLLBACK_FAMILY.read(home, plan.request.journal_id),
-                          ReceiveRequestState.open(home, derive_transfer_key(master_key), request_id) as state):
-                        admission = state.authority_admission()
-                        if admission is None or admission['journal_id'] != plan.request.journal_id:
-                            raise TransferError('forward recovery does not own this authority admission')
-                        source = validate_publication_source(state)
-                        # Reset only the partial payload/index, keeping both
-                        # exclusion authority and the maintenance fence intact.
-                        restore_publication_targets(home, rollback_dir, journal_id=plan.request.journal_id)
-                        recover_admitted_authority(home=home, master_key=master_key, admission=admission)
-                        publication_plan = plan_publication(config, home=home, state=state, master_key=master_key,
-                                                            source=source, at=parse_time(admission['arrival_at']))
-                        with prepare_publication(config, home=home, state=state, master_key=master_key,
-                                                  plan=publication_plan) as prepared:
-                            complete_publication(
-                                config, home=home, state=state, master_key=master_key,
-                                journal_id=plan.request.journal_id, operation_id=admission['operation_id'],
-                                prepared=prepared, report=lambda *_: None,
-                            )
-                return
             operation_context.require(Authority.CANONICAL_STORE, Effect.REPLACE)
             operation_context.require(Authority.INDEX_GENERATION, Effect.REPLACE)
             operation_context.require(Authority.RECOVERY_ARTIFACT, Effect.MUTATE)

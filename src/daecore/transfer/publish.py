@@ -3,9 +3,9 @@
 Publication runs as the internal offline operation registered for continuity
 transfer: the live receiver yields its admission, the publication operation
 enters the installation's offline fence, journals everything it may change,
-and validates the complete candidate before writing. Before exclusion acceptance,
-failure can restore the original empty destination. After acceptance, recovery
-preserves those permanent decisions and finishes publication forward.
+and validates the complete candidate before writing. Publication never writes
+the installation's forget ledger, so any failure before the publication is
+recorded restores the original empty destination.
 """
 from __future__ import annotations
 
@@ -332,25 +332,12 @@ def _publish_fenced(
                 prepared = resources.enter_context(prepare_publication(
                     config, home=home, state=state, master_key=master_key, plan=plan,
                 ))
-
-                if prepared.accepts_authority:
-                    state.begin_authority_admission(operation_id=fence.manifest.operation_id,
-                                                    journal_id=journal_id, arrival_at=prepared.arrival.at,
-                                                    authority_existed=prepared.authority_existed,
-                                                    authority_generation=prepared.erasure.generation)
-                    crashpoint('transfer-authority-accepted')
-
                 receipt = complete_publication(
                     config, home=home, state=state,
                     master_key=master_key, journal_id=journal_id, operation_id=fence.manifest.operation_id,
                     prepared=prepared, report=report,
                 )
             except BaseException as exc:
-                if state.authority_admission() is not None:
-                    raise TransferRecoveryRequired(
-                        'The transfer accepted permanent exclusion decisions and must finish forward. '
-                        'The installation remains fenced; run daecore doctor -v to recover.'
-                    ) from exc
                 try:
                     fence.begin_rollback(reason=f'publication did not commit: {term.error_kind(exc)}')
                     restore_publication_targets(home, rollback_dir, journal_id=journal_id)

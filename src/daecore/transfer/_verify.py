@@ -83,12 +83,16 @@ def verify(home: Path, expected: dict[str, Any]) -> dict[str, Any]:
 
     master = resolve_master(config=config, home=location.home)
     from daecore.memory.canonical.erasure_ledger import erasure_admission
+    from daecore.memory.publication import exclusion_generation
 
+    try:
+        # The same gate that decides whether this store's memory may be served.
+        exclusion_generation(location.home, erasure_floor, master_key=bytes(master.key))
+    except RuntimeError as exc:
+        return {'ok': False, 'detail': f'the published store cannot be served: {exc}'}
     erasure = erasure_admission(location.home, generation_floor=erasure_floor, master_key=bytes(master.key))
-    if erasure.generation != erasure_floor:
-        return {'ok': False, 'detail': 'the published store has not applied its exclusion authority'}
     if erasure.exclusions.inventory() != expected['exclusion_authority']:
-        return {'ok': False, 'detail': 'permanent exclusion authority differs from what was accepted'}
+        return {'ok': False, 'detail': 'the forget ledger changed during publication'}
     index_path = resolve_index_path(Path(config.index_path))
     conn = open_db_readonly(index_path, encryption_key=derive_index_key(bytes(master.key)), allow_wal=True)
     try:

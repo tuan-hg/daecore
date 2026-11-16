@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from daecore import term
+from daecore import file_probe, term
 from daecore.transfer import verification
 from daecore.transfer.contracts import (
     PUBLICATION_RECEIPT_SCHEMA_VERSION,
@@ -307,7 +307,6 @@ class ValidatedPublicationSource:
 class PublicationPlan:
     source: ValidatedPublicationSource
     erasure: Any
-    authority_existed: bool
     refused: set[str]
     arrival: _Arrival
 
@@ -316,13 +315,8 @@ class PublicationPlan:
 class PreparedPublication(PublicationPlan):
     candidate: Any
     checked_sources: Any
-    converged_exclusions: Any
     recovery_events: frozenset[str]
     expected: _Published
-
-    @property
-    def accepts_authority(self):
-        return bool(self.converged_exclusions.proofs or self.converged_exclusions.cancellations)
 
 
 def validate_publication_source(state) -> ValidatedPublicationSource:
@@ -336,53 +330,45 @@ def validate_publication_source(state) -> ValidatedPublicationSource:
 
 def plan_publication(config, *, home, state, master_key, source: ValidatedPublicationSource,
                      at: datetime) -> PublicationPlan:
-    """Refuse inconsistent authority and source dates before rollback/cutover."""
-    from daecore.memory.canonical.erasure_ledger import (
-        ErasureAdmissionSnapshot,
-        ErasureAuthority,
-        ErasureAuthorityError,
-    )
-
+    """Decide what this installation's own forgets withhold, and check source dates, before cutover."""
     if state.bound_manifest() != (source.manifest, source.manifest_digest):
         raise TransferError('the authenticated source changed after validation')
     validator = source.validator
-    local = _destination_erasure(config, home=home, master_key=master_key)
-    try:
-        with ErasureAuthority.open(home, master_key=master_key, read_only=True) as authority:
-            combined = authority.preview_exclusions(validator.exclusions())
-            authority_existed = authority.ledger_exists
-    except (ErasureAuthorityError, ValueError) as exc:
-        raise TransferRefusal('source_state_inconsistent', 'the combined exclusion authority does not validate',
-                              repair=REPAIR_DOCTOR) from exc
-    erasure = ErasureAdmissionSnapshot(exclusions=combined, generation=local.generation)
+    _require_finished_undos(home, master_key=master_key)
+    erasure = _destination_erasure(config, home=home, master_key=master_key)
     refused = _plan_admission(validator, erasure)
     arrival = _plan_arrival(validator, refused, now=at, request_id=state.request().request_id)
-    return PublicationPlan(source, erasure, authority_existed, refused, arrival)
+    return PublicationPlan(source, erasure, refused, arrival)
 
 
 @contextmanager
 def prepare_publication(config, *, home, state, master_key, plan: PublicationPlan):
-    """Prove the whole encrypted candidate before irreversible acceptance."""
+    """Apply this installation's own forgets and undone corrections to an unpublished copy, and prove it.
+
+    Convergence only proves the copy: its result is never written to this
+    installation's ledger, so a failed publication always rolls back.
+    """
     from daecore.memory.exclusion_recovery import converge_exclusions
     from daecore.memory.store import MemoryStore
     from daecore.operation_files import WorkArea
+    from daecore.retrieval.build.source_selection import capture_sources
     from daecore.security.key_material import derive_memory_key
     from daecore.workspace.registry import load_registry
 
     source, erasure, refused, arrival = plan.source, plan.erasure, plan.refused, plan.arrival
-    validator, combined = source.validator, erasure.exclusions
+    validator = source.validator
     if state.bound_manifest() != (source.manifest, source.manifest_digest):
         raise TransferError('the authenticated source changed after preflight')
     registry = load_registry()
     if registry is None or not registry.enabled_workspaces():
         raise TransferRefusal('workspace_required', 'publication needs an enabled workspace', repair=REPAIR_ABSORB)
-    with (state.checked_sources(config, registry) as sources,
+    with (capture_sources(config, registry) as sources,
           WorkArea(home).allocate('transfer-candidate', reason='transfer candidate is no longer in use',
                                   reference=state.request().request_id) as work,
           closing(MemoryStore(replace(config, memory_root=work.payload / 'memory'),
                               encryption_key=derive_memory_key(master_key))) as candidate):
         candidate.database.publish_transfer(_raw_members(state), erasure_generation=0)
-        converged = combined
+        converged = erasure.exclusions
 
         def checked(result):
             nonlocal converged
@@ -390,8 +376,8 @@ def prepare_publication(config, *, home, state, master_key, plan: PublicationPla
             return 0  # The unpublished copy cannot claim destination authority.
 
         with sources.dependency_view() as (references, deadline):
-            converge_exclusions(candidate, combined, source_references=references, deadline=deadline, admit=checked,
-                                 converted_records=validator.converted_record_ids)
+            converge_exclusions(candidate, erasure.exclusions, source_references=references, deadline=deadline,
+                                admit=checked, converted_records=validator.converted_record_ids)
         # No pre-convergence arrival may become later work or grant attention to
         # the wrong revision. Validate the exact stream that will land instead.
         expected = _Published(record_ids=[], current_ids=[], counts={})
@@ -411,50 +397,22 @@ def prepare_publication(config, *, home, state, master_key, plan: PublicationPla
                            if kind == MEMBER_EVENT and item.record_id not in refused}
         if admitted.event_ids - arrivals - recovered != expected_events:
             raise TransferError('cancellation convergence dropped retained transfer history')
-        yield PreparedPublication(source, erasure, plan.authority_existed, refused, arrival, candidate,
-                                   sources, converged, frozenset(recovered), expected)
-
-
-def recover_admitted_authority(*, home, master_key, admission):
-    """Resume only initial creation admitted from a proven absent authority.
-
-    The existing authority owner provisions a missing or zero-table database,
-    but refuses unreadable, partial or unsupported schemas. An authority that
-    existed before acceptance is never recreated, even at generation zero.
-    """
-    from daecore.memory.canonical.erasure_ledger import ErasureAuthority
-
-    with ErasureAuthority.open(home, master_key=master_key, create=not admission['authority_existed']) as authority:
-        if not authority.ledger_exists or authority.generation() < admission['authority_generation']:
-            raise TransferError('accepted publication has lost its prior exclusion authority')
+        yield PreparedPublication(source, erasure, refused, arrival, candidate, sources,
+                                   frozenset(recovered), expected)
 
 
 def complete_publication(
     config, *, home, state, master_key, journal_id, operation_id, prepared: PreparedPublication, report,
 ):
-    """The same publication transition runs live and during forward recovery."""
-    from daecore.memory.canonical.erasure_ledger import ErasureAuthority
+    """Publish the proven copy, rebuild the index and verify both; the ledger is only read."""
     from daecore.testing.crashpoints import crashpoint
 
     manifest, manifest_digest = prepared.source.manifest, prepared.source.manifest_digest
     validator, erasure, refused = prepared.source.validator, prepared.erasure, prepared.refused
     timings = {}
 
-    if prepared.accepts_authority:
-        admission = state.authority_admission()
-        if (admission is None or admission['journal_id'] != journal_id or admission['operation_id'] != operation_id
-                or admission['manifest_digest'] != manifest_digest):
-            raise TransferError('permanent exclusion import needs its bound acceptance decision')
-        with ErasureAuthority.open(home, master_key=master_key, create=True) as authority:
-            authority.import_exclusions(prepared.converged_exclusions)
-        erasure = _destination_erasure(config, home=home, master_key=master_key)
-        crashpoint('transfer-authority-imported')
-
     publish_started = time.perf_counter()
     published = _publish_store(config, master_key=master_key, prepared=prepared, generation=erasure.generation)
-    if prepared.accepts_authority:
-        with ErasureAuthority.open(home, master_key=master_key) as authority:
-            authority.complete_pending_cancellations()
     withheld = len(refused)
     timings['publish'] = _elapsed(publish_started)
     report(
@@ -482,7 +440,6 @@ def complete_publication(
         'index_memory_count': len(published.current_ids),
         'index_memory_ids_sha256': identity_sha256(published.current_ids),
         'exclusion_authority': _destination_erasure(config, home=home, master_key=master_key).exclusions.inventory(),
-        'accepted_exclusions': validator.exclusions().inventory(),
         'cancellation_recovery': {'events': len(prepared.recovery_events),
                                   'event_ids_sha256': identity_sha256(prepared.recovery_events)},
     }
@@ -523,6 +480,35 @@ def complete_publication(
     )
     crashpoint('transfer-sealed-pre-reopen')
     return receipt
+
+
+def _require_finished_undos(home: Path, *, master_key: bytes) -> None:
+    """Refuse before cutover while one of this installation's undos is unfinished.
+
+    Memory is not served while an undo is pending, and publication never
+    finishes one, so a copy published now could not be served.
+    """
+    from daecore.memory.canonical.erasure_ledger import (
+        ErasureAuthority,
+        ErasureAuthorityError,
+        erasure_ledger_path,
+    )
+
+    if not file_probe.path_exists(erasure_ledger_path(home)):
+        return
+    try:
+        with ErasureAuthority.open(home, master_key=master_key, read_only=True) as authority:
+            pending = authority.pending_cancellations()
+    except ErasureAuthorityError as exc:
+        raise TransferRefusal('destination_not_ready', f'the permanent erasure authority cannot be read: {exc}',
+                              repair=REPAIR_DOCTOR) from exc
+    if pending:
+        raise TransferRefusal(
+            'destination_not_ready',
+            'an undone correction on this installation has not finished recovery, and memory '
+            'is not served until it does; nothing was published',
+            repair=REPAIR_DOCTOR,
+        )
 
 
 def _destination_erasure(config: Any, *, home: Path, master_key: bytes) -> Any:

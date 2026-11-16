@@ -1,4 +1,9 @@
-"""Canceled corrections converge before transferred memory can become visible."""
+"""Canceled corrections converge before transferred memory can become visible.
+
+Each installation's undone corrections stay in its own ledger: the source's
+never travel, and the destination's apply to the incoming copy without being
+written again.
+"""
 import shutil
 from contextlib import closing
 from datetime import timedelta
@@ -12,7 +17,7 @@ from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.store import MemoryStore
-from daecore.time_utils import utc_now
+from daecore.time_utils import parse_time, utc_now
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests.transfer._harness import DESTINATION_USER
 
@@ -55,13 +60,30 @@ def _canceled_source(homes, tmp_path, *, disposition='created'):
     return a, removed, old, exclusions
 
 
+def _undone_here(homes, exclusions, *, complete=True):
+    """Give the destination these undone corrections as its own, completed unless asked otherwise."""
+    with homes.as_destination(), ErasureAuthority.open(homes.destination, key_config=load_config(),
+                                                     create=True) as authority:
+        authority.import_exclusions(exclusions)
+        if complete:
+            for identity in authority.pending_cancellations():
+                decision = authority.exclusions().cancellations[identity]
+                authority.complete_cancellation(identity, at=max(utc_now(), parse_time(decision.canceled_at)))
+        return authority.generation(), authority.exclusions().inventory(), authority.pending_cancellations()
+
+
+def _ledger_here(homes):
+    with homes.as_destination(), ErasureAuthority.open(homes.destination, key_config=load_config(),
+                                                     read_only=True) as authority:
+        return authority.generation(), authority.exclusions().inventory(), authority.pending_cancellations()
+
+
 @pytest.mark.parametrize('disposition', ['created', 'reused', 'reopened', 'none', 'nested'])
 def test_destination_cancellations_restore_old_targets_and_remove_only_canceled_instances(homes, tmp_path, disposition):
     a, removed, old, exclusions = _canceled_source(homes, tmp_path, disposition=disposition)
     expected = homes.read_store(homes.source, homes.source_user)['records']
     homes.prepare_destination()
-    with homes.as_destination(), ErasureAuthority.open(homes.destination, key_config=load_config(), create=True) as authority:
-        authority.import_exclusions(exclusions)
+    ledger = _undone_here(homes, exclusions)
     homes.source = old
     outcome, sent = homes.receive()
     assert outcome.ok and sent['ok'], (outcome.to_dict(), sent)
@@ -77,41 +99,53 @@ def test_destination_cancellations_restore_old_targets_and_remove_only_canceled_
     assert canceled and all(event.event_type is MemoryEventType.CANCELED_CORRECTION for event in canceled)
     assert all(event.reason is None for event in canceled)
     assert outcome.erasure_withheld == len(removed)
-    with homes.as_destination(), ErasureAuthority.open(homes.destination, key_config=load_config(), read_only=True) as authority:
-        assert authority.pending_cancellations() == ()
-        assert len(authority.exclusions().cancellations) == (2 if disposition == 'nested' else 1)
+    assert _ledger_here(homes) == ledger
+    assert ledger[1]['cancellations'] == (2 if disposition == 'nested' else 1)
 
 
-def test_agreeing_independent_undos_keep_both_audits_after_a_real_transfer(homes, tmp_path):
-    a, removed, old, first = _canceled_source(homes, tmp_path)
+def test_an_undo_both_devices_made_separately_refuses_and_changes_nothing(homes, tmp_path):
+    """The sender's own undo of the same correction stays home, so this ledger cannot vouch for it.
+
+    Publishing that copy would leave a canceled fact this installation's ledger
+    does not record, which its next store open would refuse; the transfer rolls back.
+    """
+    _a, _removed, old, first = _canceled_source(homes, tmp_path)
     homes.prepare_destination()
-    with homes.as_destination(), ErasureAuthority.open(homes.destination, key_config=load_config(), create=True) as authority:
-        authority.import_exclusions(first)
+    ledger = _undone_here(homes, first)
     homes.source = old
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
         revert_correction(store, next(iter(first.cancellations)), author=MemoryAuthor(client='another-device'), now=utc_now())
-    outcome, sent = homes.receive()
-    assert outcome.ok and sent['ok'], (outcome.to_dict(), sent)
-    with homes.as_destination(), ErasureAuthority.open(homes.destination, key_config=load_config(), read_only=True) as authority:
-        (decision,) = authority.exclusions().cancellations.values()
-        assert len(decision.audits) == 2
-    records = homes.read_store(homes.destination, DESTINATION_USER)['records']
-    assert records[a.id].is_current and removed[0].id not in records
+    outcome, _sent = homes.receive()
+    assert not outcome.ok and outcome.refusal_code == 'publication_failed', outcome.to_dict()
+    assert not homes.maintenance_status().active
+    assert _ledger_here(homes) == ledger
+    assert homes.read_store(homes.destination, DESTINATION_USER)['records'] == {}
 
 
-def test_conflicting_saved_work_refuses_before_acceptance(homes, tmp_path):
+def test_conflicting_saved_work_refuses_and_leaves_the_destination_unchanged(homes, tmp_path):
     _a, removed, old, exclusions = _canceled_source(homes, tmp_path)
     homes.prepare_destination()
-    with homes.as_destination(), ErasureAuthority.open(homes.destination, key_config=load_config(), create=True) as authority:
-        authority.import_exclusions(exclusions)
-        before = authority.exclusions().inventory()
+    ledger = _undone_here(homes, exclusions)
     homes.source = old
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
         store.remember('A later saved instruction depends on ' + removed[0].id + '.')
     outcome, _sent = homes.receive()
     assert not outcome.ok and not homes.maintenance_status().active, outcome.to_dict()
-    with homes.as_destination(), ErasureAuthority.open(homes.destination, key_config=load_config(), read_only=True) as authority:
-        assert authority.exclusions().inventory() == before
+    assert _ledger_here(homes) == ledger
+    assert homes.read_store(homes.destination, DESTINATION_USER)['records'] == {}
+
+
+def test_an_unfinished_undo_here_refuses_before_anything_changes(homes, tmp_path):
+    """Memory is not served while an undo is pending, and publication never finishes one."""
+    _a, _removed, old, exclusions = _canceled_source(homes, tmp_path)
+    homes.prepare_destination()
+    ledger = _undone_here(homes, exclusions, complete=False)
+    assert ledger[2], 'the seeded undo must still be pending'
+    homes.source = old
+    outcome, _sent = homes.receive()
+    assert not outcome.ok and outcome.refusal_code == 'destination_not_ready', outcome.to_dict()
+    assert not homes.maintenance_status().active
+    assert _ledger_here(homes) == ledger
     assert homes.read_store(homes.destination, DESTINATION_USER)['records'] == {}
 
 
@@ -141,30 +175,3 @@ def test_normal_export_completes_a_pending_local_cancellation(homes, monkeypatch
     for home, user in ((homes.source, homes.source_user), (homes.destination, DESTINATION_USER)):
         records = homes.read_store(home, user)['records']
         assert records[a.id].is_current and b.id not in records
-
-
-@pytest.mark.parametrize('crash_at', ['transfer-authority-accepted', 'transfer-authority-imported',
-                                     'transfer-published-pre-index'])
-def test_accepted_cancellation_resumes_with_the_checked_source_bytes(homes, tmp_path, crash_at):
-    from daecore.storage.index.connections import open_db_readonly
-    from daecore.storage.index.document_reads import retained_document_texts
-    from daecore.testing.crashpoints import CRASH_EXIT_CODE
-
-    a, removed, _old, _exclusions = _canceled_source(homes, tmp_path)
-    homes.prepare_destination()
-    guide = homes.workspace / 'docs' / 'guide.md'
-    guide.write_text('# Guidance\n\nThe checked file does not refer to the accident.', encoding='utf-8')
-    receiver = homes.start_receiver_process(crash_at=crash_at)
-    homes.wait_for_receive_file()
-    sender = homes.start_sender(homes.receive_file)
-    stdout, stderr = receiver.communicate(timeout=120)
-    homes.finish_sender(sender)
-    assert receiver.returncode == CRASH_EXIT_CODE, (stdout + stderr).decode(errors='replace')
-    guide.write_text('# Guidance\n\nA later edit cites ' + removed[0].id, encoding='utf-8')
-    outcome, _ = homes.receive(start_sender=False)
-    assert outcome.ok and outcome.verified, outcome.to_dict()
-    records = homes.read_store(homes.destination, DESTINATION_USER)['records']
-    assert records[a.id].is_current and removed[0].id not in records
-    with homes.as_destination(), closing(open_db_readonly(load_config().index_path, allow_wal=True)) as connection:
-        texts = list(retained_document_texts(connection))
-        assert texts and all(removed[0].id not in text for *_metadata, text in texts)

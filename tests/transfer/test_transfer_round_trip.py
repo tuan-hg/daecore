@@ -130,7 +130,6 @@ def test_round_trip_publishes_every_record_and_leaves_the_source_untouched(homes
         'converted_native_records': 1,
         'combined_native_duplicates': 0,
         'events': offered_events,
-        'exclusion_families': 0, 'exclusion_markers': 0, 'cancellations': 0,
     }
     assert outcome.verified is True
     assert outcome.request_consumed is True

@@ -7,19 +7,11 @@ import sys
 import time
 from collections import deque
 from contextlib import ExitStack, closing, contextmanager
-from pathlib import Path
 
 from daecore import term
 from daecore.config import Config
 from daecore.retrieval import workspace_resolution
 from daecore.retrieval.build import discovery
-
-
-def _source_meaning():
-    from daecore.documents.text import RESOLVER_CONTRACT_VERSION
-    from daecore.parsers import PARSER_CONTRACT_VERSION
-
-    return {'parser': PARSER_CONTRACT_VERSION, 'resolver': RESOLVER_CONTRACT_VERSION}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -87,91 +79,6 @@ class CapturedSources:
         with closing(self.dependency_texts()) as texts:
             references = source_dependencies(texts, deadline=deadline)
         yield references, deadline
-
-    def export(self, root, *, registry, config, authority_payload=None):
-        """Persist checked inputs beneath the caller's leased private work area."""
-        from daecore.config import (
-            authority_config_path,
-            parse_authority_document,
-            workspace_policy_hash,
-        )
-        from daecore.retrieval.source_snapshots import export_workspace_snapshot
-
-        self.validate(registry)
-        raw = authority_config_path().read_bytes() if authority_payload is None else authority_payload
-        authority = parse_authority_document(raw, source=None)
-        for item in self.workspaces:
-            if workspace_policy_hash(authority, item.entry.workspace_id) != item.config.policy_hash:
-                raise ValueError('workspace policy changed after its sources were checked')
-        root = Path(root).resolve()
-        root.mkdir(mode=0o700, parents=True)
-        return {
-            'meaning': _source_meaning(),
-            'authority': raw.decode('utf-8'), 'embedder_model': config.embedder_model,
-            'registry': dataclasses.asdict(self.registry),
-            'workspaces': [export_workspace_snapshot(item.config, root, entry=item.entry) for item in self.workspaces],
-            'signatures': {item.entry.workspace_id: item.config.index_signature(full=True) for item in self.workspaces},
-            'skipped': list(self.skipped), 'unavailable': dict(self.unavailable),
-            'inventory_sha256': self.inventory().sha256,
-        }
-
-
-@contextmanager
-def load_captured_sources(root, payload, *, registry):
-    """Resume checked inputs; later file edits never replace their private copies."""
-    from daecore.config import (
-        load_authority_document,
-        parse_authority_document,
-        workspace_policy_hash,
-    )
-    from daecore.retrieval.build.pipeline import PreparedWorkspace
-    from daecore.retrieval.source_snapshots import load_workspace_snapshot
-    from daecore.workspace.registry import Registry, WorkspaceEntry
-
-    if (not isinstance(payload, dict) or set(payload) != {'meaning', 'authority', 'embedder_model',
-                                                         'registry', 'workspaces', 'signatures', 'skipped',
-                                                         'unavailable', 'inventory_sha256'}
-            or payload['meaning'] != _source_meaning()):
-        raise ValueError('unsupported checked source snapshot')
-    if (not isinstance(payload['workspaces'], list) or not isinstance(payload['skipped'], list)
-            or not isinstance(payload['unavailable'], dict) or not isinstance(payload['signatures'], dict)):
-        raise ValueError('invalid checked source population')
-    saved = payload['registry']
-    if not isinstance(saved, dict) or set(saved) != {'registry_version', 'workspaces'}:
-        raise ValueError('invalid checked source registry')
-    saved_registry = Registry(registry_version=saved['registry_version'],
-                              workspaces=tuple(WorkspaceEntry(**item) for item in saved['workspaces']))
-    authority = parse_authority_document(payload['authority'].encode('utf-8'), source=None)
-    current = load_authority_document()
-    root = Path(root).resolve()
-    resolved = {}
-    try:
-        for item in payload['workspaces']:
-            identity = item['workspace_id']
-            if identity in resolved or workspace_policy_hash(current, identity) != item['policy_hash']:
-                raise ValueError('checked source identity or policy changed')
-            config = load_workspace_snapshot(item, root=root, registry=saved_registry,
-                                             authority_doc=authority, embedder_model=payload['embedder_model'])
-            if config is None:
-                raise ValueError('a checked source selection cannot be replaced by an exclusion')
-            resolved[identity] = config
-            if config.index_signature(full=True) != payload['signatures'].get(identity):
-                raise ValueError('checked source configuration or model contract changed')
-        selected, skipped, unavailable = set(resolved), set(payload['skipped']), set(payload['unavailable'])
-        if (len(skipped) != len(payload['skipped']) or selected & skipped or selected & unavailable or skipped & unavailable
-                or selected | skipped | unavailable != {entry.workspace_id for entry in saved_registry.enabled_workspaces()}
-                or set(payload['signatures']) != selected):
-            raise ValueError('checked source population is incomplete or contradictory')
-        captured = CapturedSources(tuple(PreparedWorkspace(entry=saved_registry.get(identity), config=value)
-                                          for identity, value in resolved.items()),
-                                    saved_registry, tuple(payload['skipped']), dict(payload['unavailable']))
-        captured.validate(registry)
-        if captured.inventory().sha256 != payload['inventory_sha256']:
-            raise ValueError('checked source inventory changed')
-        yield captured
-    finally:
-        release_sources(resolved.values())
-
 
 @contextmanager
 def capture_sources(config, registry, *, workspace_config_overrides=None, allow_empty=False):

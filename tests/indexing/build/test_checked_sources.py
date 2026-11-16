@@ -1,4 +1,4 @@
-"""Recovery publishes exactly its checked source population; refresh stays live."""
+"""A publication indexes exactly its checked source population; refresh stays live."""
 from __future__ import annotations
 
 import json
@@ -7,7 +7,7 @@ from contextlib import closing
 import pytest
 
 from daecore.config import Config, LiveReindexConfig, SourceConfig
-from daecore.retrieval.build.source_selection import capture_sources, load_captured_sources
+from daecore.retrieval.build.source_selection import capture_sources
 from daecore.retrieval.build.state import read_publication_state
 from daecore.retrieval.rebuild import rebuild_index
 from daecore.storage.index import connections, model_policy
@@ -104,53 +104,3 @@ def test_a_failed_proof_leaves_no_frozen_input_plan_behind(tmp_path, monkeypatch
                 pass
         parsers.resolve_source_path(path.parent / 'written-later.md')
         assert failed.value is not None
-
-
-@pytest.fixture
-def persisted_sources(tmp_path):
-    from daecore.retrieval.workspace_resolution import resolve_workspace_config
-    from daecore.workspace.registry import load_registry, register_workspace
-    from tests._authority_fixtures import docs_source_stanza, write_stanzas
-
-    config, registry, path = _setup(tmp_path / 'workspace', '.md')
-    register_workspace(registry.workspaces[0])
-    registry = load_registry()
-    stanza = ('[workspace."ws-checked".discovery]\ncascade = false\n'
-              + docs_source_stanza('ws-checked', path='source.md', files=()))
-    authority = write_stanzas({'ws-checked': stanza})
-    resolved = resolve_workspace_config(registry.get('ws-checked'), embedder_model=config.embedder_model,
-                                        embed_for_admission=True)
-    destination = tmp_path / 'checked'
-    with capture_sources(resolved, registry, workspace_config_overrides={'ws-checked': resolved}) as captured:
-        payload = captured.export(destination, registry=registry, config=resolved)
-    # The durable metadata crosses a real serialization boundary too.
-    payload = json.loads(json.dumps(payload))
-    return destination, payload, registry, path, authority
-
-
-def test_reopened_snapshot_uses_the_original_bytes_and_resolved_options(persisted_sources):
-    destination, payload, registry, path, _authority = persisted_sources
-    target = mem_ref('accidental replacement')
-    path.write_text('# New\n\nThe live file now mentions ' + target, encoding='utf-8')
-    with load_captured_sources(destination, payload, registry=registry) as loaded:
-        with loaded.dependency_view() as (references, _deadline):
-            assert not references(target)
-        config = loaded.workspaces[0].config
-        assert config.discovery.cascade is False and config.discovery.cascade_explicit is True
-
-
-@pytest.mark.parametrize('damage', ['private-bytes', 'registry', 'policy'])
-def test_reopened_snapshot_refuses_a_changed_proof_or_authority(persisted_sources, damage):
-    from dataclasses import replace
-
-    destination, payload, registry, _path, authority = persisted_sources
-    if damage == 'private-bytes':
-        item = payload['workspaces'][0]
-        (destination / item['snapshot_dir'] / item['snapshot']['files'][0]['snapshot']).write_text('altered', encoding='utf-8')
-    elif damage == 'registry':
-        registry = replace(registry, workspaces=(replace(registry.workspaces[0], disabled=True),))
-    else:
-        authority.write_text(authority.read_text(encoding='utf-8').replace('cascade = false', 'cascade = true'), encoding='utf-8')
-    with pytest.raises((ValueError, OSError, RuntimeError)):
-        with load_captured_sources(destination, payload, registry=registry):
-            pytest.fail('changed checked inputs were accepted')

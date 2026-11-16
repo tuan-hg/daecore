@@ -149,7 +149,6 @@ def _require_exact_publication(snapshot: Any, summary: Any) -> dict[str, int]:
         published_counts == expected_counts
         and summary.receipt.publication_identity['record_ids_sha256']
         == identity_sha256(expected_record_ids)
-        and summary.receipt.publication_identity['accepted_exclusions'] == snapshot.exclusion_inventory
     ):
         raise TransferRefusal(
             'frame_invalid', 'published counts do not match the offered snapshot',

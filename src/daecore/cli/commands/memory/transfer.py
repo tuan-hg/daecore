@@ -376,13 +376,6 @@ def _show_offer(presentation: TransferPresentation, *, chrome) -> None:
         ),
         persistent=True, stream=chrome,
     )
-    if counts['exclusion_markers']:
-        term.step(
-            'info', 'Forget decisions',
-            detail=('Completed forget decisions also arrive. Old copies stay excluded; deliberate new saves '
-                    'remain allowed. Once accepted, these decisions remain even if the transfer needs recovery.'),
-            persistent=True, stream=chrome,
-        )
     _fingerprint_lines('Transfer fingerprint', presentation.transfer_fingerprint, chrome)
 
 

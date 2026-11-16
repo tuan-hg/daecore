@@ -376,13 +376,14 @@ history. Imported agent memories become ordinary saved memories on the new
 installation, with references converted consistently rather than copying the
 old machine's source grants and watchers.
 
-The authenticated transfer also carries completed permanent-forget and accidental
-undo decisions, including retained older forget markers. The receiving device
-must keep those saved instances absent when it later receives an old copy.
-This is not continuous synchronization. An intentional later save of identical
-wording remains a separate instance. Agreeing cancellations from two devices
-retain both audit facts; contradictory restoration instructions refuse instead
-of choosing a winner by the devices' clocks.
+Permanent-forget and undo decisions do not travel: each device keeps its own.
+The receiving device applies its decisions to everything that arrives and never
+changes them during a transfer, and the sending device leaves out what it
+forgot. A copy taken before the sending device forgot something still contains
+it. This is not continuous synchronization. An intentional later save of
+identical wording remains a separate instance. When both devices separately
+undid the same correction, the transfer is refused instead of merging the two
+undo records.
 
 Repeat-save and adoption events travel as authored history, without transferring
 usage or attention credit. Their history can show later intentional work that
@@ -405,13 +406,12 @@ The [publication owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore
 rechecks destination emptiness and validates the staged members inside offline
 maintenance. It retains rollback material, applies destination erasure rules,
 publishes records, rebuilds the index, and asks a fresh process to verify the
-expected identities. Only then does it seal the publication receipt. Failure
-before accepting new exclusion decisions can roll back; failed rollback leaves
-recovery work. Once new forget or cancellation decisions are accepted, recovery
-must finish forward and preserve them. It cannot restore an old copy that undoes
-the accepted deletion. A failure
-reopening maintenance after publication is reported without pretending that no
-records were committed.
+expected identities. Only then does it seal the publication receipt.
+Publication applies the destination's own forget and undo decisions to the
+incoming copy but never writes them, so any failure before the receipt is
+sealed rolls back; failed rollback leaves recovery work. A failure reopening
+maintenance after publication is reported without pretending that no records
+were committed.
 
 Restore and transfer check saved dependencies against a captured source snapshot
 and publish that same snapshot. A source edit during the operation is picked up

@@ -1,9 +1,9 @@
 """Member serialization, chunk packing, and payload validation.
 
-One snapshot is an ordered JSON-lines stream of exclusion authority, records and events,
-packed into chunks that never split a line. Everything on the
-wire describes Daecore-owned memory or completed exclusion decisions. The source converts its native mirrors before
-hashing, so a member naming imported source-owned evidence is refused rather
+One snapshot is an ordered JSON-lines stream of records and events, packed
+into chunks that never split a line. Everything on the wire describes
+Daecore-owned memory; forget decisions stay on the installation that made
+them. The source converts its native mirrors before hashing, so a member naming imported source-owned evidence is refused rather
 than published into an installation that has no source for it.
 
 Both ends validate the stream with the same validator: production record,
@@ -20,7 +20,6 @@ from collections.abc import Iterable, Iterator
 from datetime import datetime
 from typing import Any
 
-from daecore.digests import is_sha256
 from daecore.memory.canonical.reference_cleanup import (
     map_citation_references,
     map_event_metadata_references,
@@ -40,10 +39,7 @@ from daecore.transfer.event_policy import owned_event_transfers
 
 MEMBER_RECORD = 'record'
 MEMBER_EVENT = 'event'
-MEMBER_EXCLUSION_FAMILY = 'exclusion_family'
-MEMBER_EXCLUSION = 'exclusion'
-MEMBER_CANCELLATION = 'cancellation'
-MEMBER_ORDER = (MEMBER_EXCLUSION_FAMILY, MEMBER_EXCLUSION, MEMBER_CANCELLATION, MEMBER_RECORD, MEMBER_EVENT)
+MEMBER_ORDER = (MEMBER_RECORD, MEMBER_EVENT)
 
 # Reserved native-import metadata about the old machine. Common domain names
 # such as ``source_path`` are intentionally absent: an owned record may use
@@ -103,16 +99,6 @@ def encode_member(kind: str, data: dict[str, Any]) -> bytes:
             repair=REPAIR_DOCTOR,
         )
     return line
-
-
-def exclusion_members(exclusions):
-    """Comparison material travels only inside authenticated encrypted chunks."""
-    for family, key in sorted(exclusions.families.items()):
-        yield MEMBER_EXCLUSION_FAMILY, {'family_id': family, 'comparison_key': key.hex()}
-    for _identity, proof in sorted(exclusions.proofs.items()):
-        yield MEMBER_EXCLUSION, proof.to_dict()
-    for _identity, decision in sorted(exclusions.cancellations.items()):
-        yield MEMBER_CANCELLATION, decision.to_dict()
 
 
 def decode_member(line: bytes) -> tuple[str, dict[str, Any]]:
@@ -383,9 +369,6 @@ class MemberValidator:
 
     def __init__(self, *, request_id: str | None = None) -> None:
         self.request_id = request_id
-        self.exclusion_families: dict[str, bytes] = {}
-        self.exclusion_proofs: dict[str, Any] = {}
-        self.cancellations: dict[str, Any] = {}
         self.record_ids: set[str] = set()
         self.incarnations: dict[str, str] = {}
         self.record_latest_at: dict[str, datetime] = {}
@@ -425,10 +408,6 @@ class MemberValidator:
         if stage < self._stage:
             raise TransferRefusal('payload_invalid', 'members are not in the canonical order')
         self._stage = stage
-        if kind in {MEMBER_EXCLUSION_FAMILY, MEMBER_EXCLUSION, MEMBER_CANCELLATION}:
-            self._observe_exclusion(kind, data)
-            self._add_facts()
-            return data
         if kind == MEMBER_RECORD:
             record = self._observe_record(data)
             self.record_latest_at[record.id] = max(
@@ -445,45 +424,6 @@ class MemberValidator:
         self._add_facts(len(references))
         self.succession_references.update(references)
         return item
-
-    def _observe_exclusion(self, kind: str, data: dict) -> None:
-        from daecore.memory.records.cancellation import Cancellation
-        from daecore.memory.records.exclusion_identity import comparison_family_id
-        from daecore.memory.records.exclusions import ExclusionProof
-
-        try:
-            if kind == MEMBER_EXCLUSION_FAMILY:
-                if set(data) != {'family_id', 'comparison_key'}:
-                    raise ValueError('invalid exclusion family fields')
-                encoded = data['comparison_key']
-                if not is_sha256(encoded):
-                    raise ValueError('invalid comparison key')
-                key = bytes.fromhex(encoded)
-                family = comparison_family_id(key)
-                if family != data['family_id'] or family in self.exclusion_families:
-                    raise ValueError('invalid or duplicate comparison family')
-                self.exclusion_families[family] = key
-            elif kind == MEMBER_CANCELLATION:
-                decision = Cancellation.from_dict(data)
-                if decision.correction_id in self.cancellations:
-                    raise ValueError('duplicate cancellation decision')
-                self.cancellations[decision.correction_id] = decision
-                self._add_facts(len(decision.participants) + len(decision.references) + len(decision.owned_event_ids)
-                                + len(decision.incoming_before) + sum(1 + len(audit.dependencies) for audit in decision.audits))
-            else:
-                proof = ExclusionProof.from_dict(data)
-                if (proof.origin == 'forget' and proof.family_id not in self.exclusion_families
-                        or proof.fingerprint in self.exclusion_proofs):
-                    raise ValueError('missing family or duplicate exclusion')
-                self.exclusion_proofs[proof.fingerprint] = proof
-                self._add_facts(sum(1 + len(binding.comparisons) for binding in proof.dependencies))
-        except (TypeError, ValueError, KeyError) as exc:
-            raise TransferRefusal('payload_invalid', 'an exclusion authority member does not validate') from exc
-
-    def exclusions(self):
-        from daecore.memory.records.exclusions import Exclusions
-
-        return Exclusions(self.exclusion_families, self.exclusion_proofs.values(), self.cancellations.values())
 
     def _observe_record(self, data: dict[str, Any]) -> Any:
         from daecore.evidence_identity import EvidenceIdentityError
@@ -653,13 +593,6 @@ class MemberValidator:
     # -- closure -------------------------------------------------------------
 
     def finish(self) -> None:
-        exclusions = self.exclusions()
-        if {proof.family_id for proof in exclusions.proofs.values() if proof.family_id is not None} != exclusions.families.keys():
-            raise TransferRefusal('payload_invalid', 'a comparison family has no exclusion proofs')
-        if any(exclusions.matching(identity, incarnation) for identity, incarnation in self.incarnations.items()):
-            raise TransferRefusal('source_state_inconsistent', 'the source offered an instance it permanently excluded')
-        if any(exclusions.matching(identity) for identity in self.newly_converted_record_ids):
-            raise TransferRefusal('source_state_inconsistent', 'the source automatically recreated forgotten memory')
         for owner, node in self.succession_nodes.items():
             route = node.succession
             if (route is not None and route.state == 'successor'
@@ -730,9 +663,6 @@ class MemberValidator:
             'preserved_records': self.record_count - len(self.newly_converted_record_ids),
             'converted_native_records': self.native_records_this_request,
             'combined_native_duplicates': self.combined_native_duplicates_this_request,
-            'exclusion_families': len(self.exclusion_families),
-            'exclusion_markers': len(self.exclusion_proofs),
-            'cancellations': len(self.cancellations),
         }
         claimed = {key: int(manifest_counts[key]) for key in exact}
         if claimed != exact:
@@ -745,8 +675,6 @@ class MemberValidator:
 __all__ = [
     'HOST_FIELDS',
     'MEMBER_EVENT',
-    'MEMBER_EXCLUSION',
-    'MEMBER_EXCLUSION_FAMILY',
     'MEMBER_ORDER',
     'MEMBER_RECORD',
     'REPAIR_DOCTOR',
@@ -755,7 +683,6 @@ __all__ = [
     'MemberValidator',
     'decode_member',
     'encode_member',
-    'exclusion_members',
     'host_fields_in',
     'iter_member_lines',
     'member_line',
