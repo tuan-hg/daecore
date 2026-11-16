@@ -8,7 +8,7 @@ from daecore.memory.canonical.erasure_ledger import ErasureAuthority, ErasureTar
 from daecore.memory.correction import supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.cancellation import Cancellation
-from daecore.memory.records.correction_occurrences import read_occurrence
+from daecore.memory.records.correction_history.occurrences import read_occurrence
 from tests._helpers.erasure import seal_erasure
 from tests._helpers.memory_revisions import reviewed_revisions
 

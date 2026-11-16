@@ -41,8 +41,8 @@ from daecore.memory.records.contracts import (
     ASSERTION_EVENT_TYPES,
     MemoryEventType,
 )
-from daecore.memory.records.correction_effects import canceled_assertion_ids
-from daecore.memory.records.correction_occurrences import (
+from daecore.memory.records.correction_history.effects import canceled_assertion_ids
+from daecore.memory.records.correction_history.occurrences import (
     WinnerDisposition,
     owned_winner_effects,
     read_occurrence,

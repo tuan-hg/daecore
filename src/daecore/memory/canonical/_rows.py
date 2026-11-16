@@ -59,17 +59,17 @@ def replace_reference_index(
 
 
 def insert_event(conn: Any, event: MemoryEvent) -> None:
-    from daecore.memory.records.correction_occurrences import reopening_instance
+    from daecore.memory.records.correction_history.occurrences import reopening_instance
 
     reopening_instance(event)
     if event.event_type in ASSERTION_EVENT_TYPES:
         assertion_credit(event.metadata)
     if event.event_type is MemoryEventType.SUPERSEDED:
-        from daecore.memory.records.correction_occurrences import validate_occurrence_event
+        from daecore.memory.records.correction_history.occurrences import validate_occurrence_event
 
         validate_occurrence_event(event.metadata, subject=event.record_id, event_id=event.event_id)
     elif event.event_type is MemoryEventType.READOPTED:
-        from daecore.memory.records.correction_occurrences import validate_adoption_event
+        from daecore.memory.records.correction_history.occurrences import validate_adoption_event
 
         validate_adoption_event(event.metadata, subject=event.record_id)
     payload = event.to_dict()

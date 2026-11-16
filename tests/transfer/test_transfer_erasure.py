@@ -71,7 +71,7 @@ def test_withholding_an_intermediate_keeps_the_surviving_chain_and_its_recovery_
     from daecore.config import load_config
     from daecore.memory.canonical.erasure_ledger import ErasureAuthority, ErasureTarget
     from daecore.memory.correction import supersede_record
-    from daecore.memory.correction_state import correction_state_conflicts
+    from daecore.memory.records.correction_history.replay import correction_state_conflicts
     from daecore.memory.records.succession import (
         ERASURE_SUCCESSION_KEY,
         TERMINAL_SUCCESSION,

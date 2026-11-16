@@ -8,7 +8,8 @@ import pytest
 from daecore.config import load_config
 from daecore.memory.correction import supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
-from daecore.memory.correction_state import correction_state_conflicts, review_retirement
+from daecore.memory.correction_state import review_retirement
+from daecore.memory.records.correction_history.replay import correction_state_conflicts
 from daecore.memory.records.lifecycle import is_qualifying_event
 from daecore.memory.records.remember import ReadoptionIntent
 from daecore.memory.store import MemoryStore

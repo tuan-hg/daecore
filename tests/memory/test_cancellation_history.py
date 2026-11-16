@@ -9,10 +9,10 @@ import pytest
 from daecore.memory.action_preflight import MemoryActionIntent, prepare_memory_action
 from daecore.memory.correction import CorrectionError, revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
-from daecore.memory.correction_state import correction_state_conflicts
 from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence
 from daecore.memory.records.contracts import MemoryEventType
-from daecore.memory.records.correction_occurrences import read_occurrence
+from daecore.memory.records.correction_history.occurrences import read_occurrence
+from daecore.memory.records.correction_history.replay import correction_state_conflicts
 from daecore.memory.records.schema import MemoryEvent
 from daecore.memory.store import MemoryStore
 from tests._helpers.memory_revisions import reviewed_revisions

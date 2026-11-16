@@ -787,7 +787,7 @@ class _CitationHistory:
             self._desired[edge] = self._actual[edge]
 
     def inverse(self, record, effect_ids):
-        from daecore.memory.records.correction_effects import canceled_citation_ids
+        from daecore.memory.records.correction_history.effects import canceled_citation_ids
 
         self._require_effects(record, effect_ids)
         canceled = canceled_citation_ids(self._events)

@@ -60,7 +60,7 @@ from daecore.memory.records.contracts import (
     memory_event_id,
     normalize_correction_reason,
 )
-from daecore.memory.records.correction_occurrences import (
+from daecore.memory.records.correction_history.occurrences import (
     CORRECTION_OCCURRENCE_SCHEMA_VERSION,
     REOPENED_INCARNATION_KEY,
     CorrectionHistoryError,

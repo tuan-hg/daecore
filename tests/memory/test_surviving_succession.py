@@ -9,8 +9,9 @@ import pytest
 
 from daecore.memory.correction import CurrentReplacementRequiredError, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
-from daecore.memory.correction_state import correction_state_conflicts, resolve_successor
+from daecore.memory.correction_state import resolve_successor
 from daecore.memory.forget import FORGET_DELAY, execute_due_forgets, plan_forget, schedule_forget
+from daecore.memory.records.correction_history.replay import correction_state_conflicts
 from daecore.memory.records.succession import (
     ERASURE_SUCCESSION_KEY,
     TERMINAL_SUCCESSION,

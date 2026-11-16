@@ -14,7 +14,6 @@ from daecore.memory.records.contracts import (
     SAC_FIRST_RECORDED_KEY,
     MemoryEventType,
 )
-from daecore.memory.records.correction_effects import CorrectionHistoryError
 from daecore.memory.records.succession import (
     ERASURE_SUCCESSION_KEY,
     SUCCESSION_KEY,
@@ -22,10 +21,12 @@ from daecore.memory.records.succession import (
 )
 from daecore.time_utils import format_time
 
+from .effects import CorrectionHistoryError
+
 if TYPE_CHECKING:
     from daecore.memory.records.schema import MemoryEvent, MemoryRecord
 
-from ._correction_contracts import (
+from ._contracts import (
     _PROVENANCE_FIELDS,
     CORRECTION_HISTORY_TYPES,
     CORRECTION_OCCURRENCE_SCHEMA_VERSION,
@@ -34,7 +35,7 @@ from ._correction_contracts import (
     WinnerDisposition,
     correction_mode,
 )
-from ._correction_validation import (
+from ._validation import (
     _references,
     reopening_instance,
     validate_adoption_event,

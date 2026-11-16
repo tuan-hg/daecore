@@ -69,7 +69,7 @@ def record_query_values(values: Mapping) -> tuple:
 
 def event_query_values(values: Mapping) -> tuple:
     from daecore.memory.records.contracts import ACTIVITY_EVENT_TYPES
-    from daecore.memory.records.correction_occurrences import correction_mode
+    from daecore.memory.records.correction_history.occurrences import correction_mode
     from daecore.time_utils import sortable_time
 
     if values['event_type'] not in {event.value for event in ACTIVITY_EVENT_TYPES}:

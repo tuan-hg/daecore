@@ -177,7 +177,7 @@ def inspect_memory_connection(
             corrections.setdefault(correction_id, []).append(event)
         elif event.event_type is MemoryEventType.CITATIONS_CHANGED:
             citation_events.setdefault(event.record_id, []).append(event)
-    from daecore.memory.correction_state import correction_state_conflicts
+    from daecore.memory.records.correction_history.replay import correction_state_conflicts
 
     correction_faults += len(correction_state_conflicts(records, [event for _rowid, event in parsed_events]))
     from daecore.memory.records.citations import (

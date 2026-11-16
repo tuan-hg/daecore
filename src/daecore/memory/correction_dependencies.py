@@ -23,7 +23,7 @@ from daecore.memory.canonical.reference_cleanup import (
 )
 from daecore.memory.records.cancellation import dependency_commitments
 from daecore.memory.records.contracts import ASSERTION_EVENT_TYPES, MemoryEventType
-from daecore.memory.records.correction_occurrences import (
+from daecore.memory.records.correction_history.occurrences import (
     WinnerDisposition,
     canceled_operation_effects,
     read_occurrence,

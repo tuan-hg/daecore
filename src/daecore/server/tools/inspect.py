@@ -287,7 +287,7 @@ def _inspect_correction(reference, *, started):
     from daecore.evidence_identity import EvidenceIdentityError
     from daecore.memory.canonical.errors import MemoryStoreIntegrityError
     from daecore.memory.evidence_inspection import inspect_correction
-    from daecore.memory.records.correction_occurrences import CorrectionHistoryError
+    from daecore.memory.records.correction_history.occurrences import CorrectionHistoryError
     from daecore.server.lifecycle import get_context
     from daecore.server.reply_views import InspectionExtras
     from daecore.time_utils import calendar as process_calendar

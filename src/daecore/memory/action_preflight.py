@@ -26,7 +26,7 @@ from daecore.memory.records.contracts import (
     MemoryEventType,
     normalize_correction_reason,
 )
-from daecore.memory.records.correction_occurrences import CORRECTION_HISTORY_TYPES
+from daecore.memory.records.correction_history.occurrences import CORRECTION_HISTORY_TYPES
 from daecore.memory.records.schema import MemoryRecord
 from daecore.memory.reference import resolve_correction_reference, resolve_record_reference
 

@@ -199,7 +199,7 @@ def derive_lifecycle(
     migrated revision with sparse history still derives a defined state.
     """
 
-    from daecore.memory.records.correction_effects import canceled_assertion_ids
+    from daecore.memory.records.correction_history.effects import canceled_assertion_ids
 
     canceled = canceled_assertion_ids(events, at=now)
     receipt_index = latest_arrival_index(events, at=now)

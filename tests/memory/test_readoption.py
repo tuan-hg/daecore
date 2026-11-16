@@ -14,10 +14,11 @@ from daecore.memory.correction import (
     supersede_record,
 )
 from daecore.memory.correction_request import CorrectionRequest, Replacement
-from daecore.memory.correction_state import correction_state_conflicts, review_retirement
+from daecore.memory.correction_state import review_retirement
 from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence
 from daecore.memory.records.citations import CitationInput
 from daecore.memory.records.contracts import MemoryEventType
+from daecore.memory.records.correction_history.replay import correction_state_conflicts
 from daecore.memory.records.remember import ReadoptionIntent, RememberDisposition
 from daecore.memory.records.revisions import MemoryRevisionError
 from tests._helpers.memory_revisions import reviewed_revisions
@@ -348,7 +349,7 @@ def test_readoption_activity_is_counted_separately_from_creation(store):
 def test_assurance_refuses_an_adoption_that_names_an_unrelated_retired_terminal(store):
     from copy import deepcopy
 
-    from daecore.memory.records.correction_occurrences import retirement_state
+    from daecore.memory.records.correction_history.occurrences import retirement_state
 
     a, b, unrelated = [store.remember(body, now=NOW).record for body in ('First policy.', 'Last policy.', 'Unrelated.')]
     _retire(store, a, winner=b)

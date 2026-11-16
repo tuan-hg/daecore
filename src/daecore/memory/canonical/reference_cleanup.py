@@ -445,13 +445,13 @@ def scrub_event_fields(event: Any, erased: set[str], *, excluded_instances: Coll
     )
     kind = str(getattr(event.event_type, 'value', event.event_type))
     if kind in {'superseded', 'canceled_correction', 'correction_reverted', 'reaffirmed'}:
-        from daecore.memory.records.correction_occurrences import erased_occurrence_metadata
+        from daecore.memory.records.correction_history.occurrences import erased_occurrence_metadata
 
         metadata = erased_occurrence_metadata(event.metadata, metadata, erased, kind=kind,
                                               excluded_instances=excluded_instances)
         metadata_changed = metadata_changed or metadata != event.metadata
     elif kind == 'readopted':
-        from daecore.memory.records.correction_occurrences import erased_adoption_metadata
+        from daecore.memory.records.correction_history.occurrences import erased_adoption_metadata
 
         metadata = erased_adoption_metadata(event.metadata, metadata, erased, excluded_instances=excluded_instances)
         metadata_changed = metadata_changed or metadata != event.metadata

@@ -12,7 +12,7 @@ from daecore.memory.records.contracts import (
     MemoryEventType,
     latest_arrival_index,
 )
-from daecore.memory.records.correction_effects import canceled_assertion_ids
+from daecore.memory.records.correction_history.effects import canceled_assertion_ids
 from daecore.memory.records.origin_rights import recorded_time
 from daecore.memory.records.schema import parse_time
 from daecore.name_coverage import NameCoverage

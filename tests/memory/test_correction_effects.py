@@ -20,7 +20,7 @@ def _replace(store, target, winner, **kwargs):
 
 
 def _healthy(store):
-    from daecore.memory.correction_state import correction_state_conflicts
+    from daecore.memory.records.correction_history.replay import correction_state_conflicts
     from daecore.memory.records.lifecycle import derive_lifecycle
 
     records = {record.id: record for record in store.list_records(include_inactive=True)}
@@ -268,8 +268,8 @@ def test_undo_of_a_citation_refresh_restores_its_prior_locator_unless_reasserted
 def test_assurance_rejects_an_effect_id_borrowed_from_independent_work(store):
     from copy import deepcopy
 
-    from daecore.memory.correction_state import correction_state_conflicts
     from daecore.memory.records.contracts import MemoryEventType
+    from daecore.memory.records.correction_history.replay import correction_state_conflicts
 
     winner = store.remember('The valid shared policy.', now=NOW).record
     target = store.remember('A mistaken policy.', now=NOW).record
@@ -287,7 +287,7 @@ def test_assurance_rejects_an_effect_id_borrowed_from_independent_work(store):
 
 
 def test_a_correction_without_inverse_facts_reads_as_legacy_and_incomplete(store):
-    from daecore.memory.records.correction_occurrences import read_occurrence
+    from daecore.memory.records.correction_history.occurrences import read_occurrence
     from tests._helpers.evidence_ids import corr_ref
     from tests._helpers.records import make_superseded_event
 
@@ -362,7 +362,7 @@ def test_accidental_undo_has_no_authored_reason_and_rejects_one_before_writing(s
 def test_undo_keeps_exact_instance_checks_after_reopening_a_target(store):
     from copy import deepcopy
 
-    from daecore.memory.correction_state import correction_state_conflicts
+    from daecore.memory.records.correction_history.replay import correction_state_conflicts
 
     target = store.remember('A retained original claim.', now=NOW).record
     winner = store.remember('A separately retained replacement.', now=NOW).record

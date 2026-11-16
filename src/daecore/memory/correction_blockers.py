@@ -10,7 +10,7 @@ from typing import Any
 
 from daecore.memory.correction_errors import CorrectionDependencyError
 from daecore.memory.records.contracts import MemoryEventType
-from daecore.memory.records.correction_occurrences import (
+from daecore.memory.records.correction_history.occurrences import (
     CORRECTION_HISTORY_TYPES,
     WinnerDisposition,
     read_occurrence,

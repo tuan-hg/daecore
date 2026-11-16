@@ -10,7 +10,6 @@ from daecore.memory.records.contracts import (
     READOPTION_MAX_HOPS,
     MemoryEventType,
 )
-from daecore.memory.records.correction_effects import CorrectionHistoryError
 from daecore.memory.records.succession import (
     ERASURE_SUCCESSION_KEY,
     SUCCESSION_KEY,
@@ -18,10 +17,12 @@ from daecore.memory.records.succession import (
 )
 from daecore.time_utils import format_time, parse_time
 
+from .effects import CorrectionHistoryError
+
 if TYPE_CHECKING:
     from daecore.memory.records.schema import MemoryEvent
 
-from ._correction_contracts import (
+from ._contracts import (
     _PROVENANCE_FIELDS,
     CORRECTION_OCCURRENCE_SCHEMA_VERSION,
     REOPENED_INCARNATION_KEY,

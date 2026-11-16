@@ -8,7 +8,7 @@ from daecore.memory.correction_errors import CorrectionDependencyError
 from daecore.memory.records.contracts import (
     SAC_FIRST_RECORDED_KEY,
 )
-from daecore.memory.records.correction_occurrences import (
+from daecore.memory.records.correction_history.occurrences import (
     read_occurrence,
 )
 from daecore.memory.records.schema import (

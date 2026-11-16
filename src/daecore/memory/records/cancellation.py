@@ -17,7 +17,7 @@ from dataclasses import field as dataclass_field
 from daecore.digests import is_sha256
 from daecore.evidence_identity import EvidenceKind, derive, require_canonical_kind
 from daecore.memory.records.contracts import MemoryEventType
-from daecore.memory.records.correction_occurrences import (
+from daecore.memory.records.correction_history.occurrences import (
     CorrectionHistoryError,
     WinnerDisposition,
     validate_snapshot,

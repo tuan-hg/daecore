@@ -185,7 +185,7 @@ def _recover_cancellation_audit(database, connection, decision, audit, *, events
     from daecore.memory.canonical._revisions import receipt_revisions
     from daecore.memory.consent import imported_record_is_eligible
     from daecore.memory.records.contracts import MemoryEventType
-    from daecore.memory.records.correction_occurrences import WinnerDisposition
+    from daecore.memory.records.correction_history.occurrences import WinnerDisposition
 
     refs, retained, restored, retired, positions = decision.reference_map, [], [], [], {}
     available = True
