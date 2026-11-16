@@ -11,9 +11,10 @@ from daecore.inference.profile import (
 from daecore.storage.index import metadata
 
 
-def write_execution_profile(mode: str = 'cpu', runtime_target=None):
+def write_execution_profile(mode: str = 'cpu', runtime_target=None, *, home=None):
     """Persist one complete profile record for an already-proven test runtime."""
     return write_activation(
+        home=home,
         requested_mode=mode,
         requested_source='explicit',
         profile=profile_for_mode(mode),

@@ -92,8 +92,10 @@ def test_a_renamed_home_finds_its_runtime_and_models_at_the_new_name(tmp_path, m
     """What names a path inside the home is written again for the new name, including model ownership."""
     from daecore.daemon import candidate_checks
     from daecore.inference.model.cache import record_runtime_lease
+    from daecore.inference.profile import load_state
     from daecore.paths import models_home
     from daecore.relay_support.runtime_selection import read_runtime_pointer, select_runtime
+    from tests._helpers.execution_profile import write_execution_profile
     from tests._helpers.runtime_targets import make_runtime_target
 
     if models == 'inside':
@@ -106,6 +108,7 @@ def test_a_renamed_home_finds_its_runtime_and_models_at_the_new_name(tmp_path, m
         settings.write('relocatable = true\n')  # Only a relocatable runtime can move with its home.
     record_runtime_lease((), runtime_path=runtime)
     (runtime.parent / 'current').write_text(str(runtime))
+    write_execution_profile(runtime_target=runtime)
     # Full package validation has its own installed drill; this checks the renamed runtime is the one selected.
     monkeypatch.setattr(candidate_checks, 'validate_runtime_candidate', lambda _root: None)
     target = tmp_path / 'target-home'
@@ -117,6 +120,8 @@ def test_a_renamed_home_finds_its_runtime_and_models_at_the_new_name(tmp_path, m
     moved = target / 'runtime' / 'daecore-test'
     assert read_runtime_pointer(target / 'runtime' / 'current') == moved
     assert select_runtime(target).target == moved
+    # Boot compares this with the running runtime; the old name would mark the profile suspect.
+    assert load_state(target).record.active_runtime['runtime_target'] == str(moved)
     leases = [json.loads(path.read_bytes()) for path in (models_home() / 'leases').glob('*.json')]
     # The old lease moved with its runtime; none is left naming a path that no longer exists.
     assert [entry['runtime_path'] for entry in leases] == [str(moved.resolve())]

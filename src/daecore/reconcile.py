@@ -103,6 +103,16 @@ def _passage_contract_package_fp(key: str) -> Callable[..., str]:
     return package_fp
 
 
+def _authority_geometry_package_fp(config=None) -> str | None:
+    # The service refuses an index published under other refresh-requiring
+    # settings, so an update that changes those settings, or how their
+    # identity is computed, rebuilds the index rather than start a runtime that
+    # cannot serve it.
+    from daecore.config import load_config
+
+    return (config if config is not None else load_config()).authority_geometry_hash
+
+
 # The registry. Extensible: a future fingerprint is picked up by adding a
 # row here, never by editing `update`'s control flow. Declaration order is the
 # dependency rank: an earlier rule's command runs first.
@@ -153,6 +163,12 @@ RECONCILE_RULES: tuple[ReconcileRule, ...] = (
         name='passage-geometry',
         meta_key='geometry_version',
         package_fp=_passage_contract_package_fp('geometry_version'),
+        command=['refresh', '--all'],
+    ),
+    ReconcileRule(
+        name='authority-geometry',
+        meta_key='authority_geometry_hash',
+        package_fp=_authority_geometry_package_fp,
         command=['refresh', '--all'],
     ),
 )

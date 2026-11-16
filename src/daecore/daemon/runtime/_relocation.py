@@ -121,6 +121,7 @@ def relocation_runtimes(source: Path) -> tuple[Path, ...]:
 def runtime_relocation_changes(source: Path, target: Path) -> tuple[CopiedPathChange, ...]:
     """Keep pointer representation while selecting the copied environments."""
     from daecore.daemon.update.state import relocation_state_change
+    from daecore.inference.profile import relocation_profile_change
 
     runtimes = relocation_runtimes(source)
     changes = []
@@ -136,7 +137,8 @@ def runtime_relocation_changes(source: Path, target: Path) -> tuple[CopiedPathCh
             if file_probe.path_is_symlink(pointer)
             else CopiedPathChange(relative, contents=str(destination).encode('utf-8'))
         )
-    state_change = relocation_state_change(source, target, runtimes)
-    if state_change is not None:
-        changes.append(state_change)
+    for owner_change in (relocation_state_change(source, target, runtimes),
+                         relocation_profile_change(source, target, runtimes)):
+        if owner_change is not None:
+            changes.append(owner_change)
     return tuple(changes)

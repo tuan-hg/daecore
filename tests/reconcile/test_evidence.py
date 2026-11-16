@@ -14,6 +14,7 @@ _EMPTY_INDEX_FINGERPRINTS = dict.fromkeys((
     'schema_version', 'embedder_fingerprint', 'embed_compat_contract',
     'corpus_embed_provider', 'corpus_embed_realization',
     'query_embed_realization', 'chunking_contract_version', 'geometry_version',
+    'authority_geometry_hash',
 ))
 
 @pytest.fixture(autouse=True)
@@ -167,6 +168,36 @@ def test_eligible_rules_empty_home_plans_nothing(tmp_path, monkeypatch):
     assert rc.eligible_rules(config) == ()
 
 
+def test_the_update_rebuilds_an_index_published_under_another_settings_identity(tmp_path, monkeypatch):
+    from daecore.config import AUTHORITY_GEOMETRY_HASH_META
+    from daecore.storage.index import chunk_projection, connections, metadata
+
+    _prepare_home(tmp_path, monkeypatch)
+    config = load_config()
+    # The service refuses an index whose recorded settings identity differs from the live one,
+    # so an update that changes how that identity is computed must rebuild rather than start a
+    # runtime that cannot serve what it inherits.
+    assert config.authority_geometry_hash
+    conn = connections.open_db(config.index_path)
+    try:
+        chunk_projection.init_schema(conn)
+        for key, value in rc.package_fingerprints(rc.RECONCILE_RULES, config).items():
+            metadata.set_meta(conn, key, value)
+        conn.commit()
+    finally:
+        conn.close()
+    assert rc.plan_current(config) == ()
+
+    conn = connections.open_db(config.index_path)
+    try:
+        metadata.set_meta(conn, AUTHORITY_GEOMETRY_HASH_META, 'f' * 64)
+        conn.commit()
+    finally:
+        conn.close()
+    assert [(rule.name, rule.command) for rule in rc.plan_current(config)] == [
+        ('authority-geometry', ['refresh', '--all'])]
+
+
 def test_eligible_rules_with_an_index_are_every_rule(tmp_path, monkeypatch):
     from daecore.storage.index import chunk_projection, connections
     _prepare_home(tmp_path, monkeypatch)
@@ -180,7 +211,7 @@ def test_eligible_rules_with_an_index_are_every_rule(tmp_path, monkeypatch):
     names = [r.name for r in rc.eligible_rules(config)]
     assert names == ['schema', 'embedder', 'embedding-compatibility', 'corpus-embedding-provider',
                      'corpus-embedding-realization', 'query-embedding-realization', 'chunking-contract',
-                     'passage-geometry']
+                     'passage-geometry', 'authority-geometry']
 
 
 def test_a_store_without_an_index_owes_no_migration(tmp_path, monkeypatch):

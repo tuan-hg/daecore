@@ -11,7 +11,9 @@ from daecore.daemon.runtime import (
     relocation_runtimes,
     runtime_relocation_changes,
 )
+from daecore.inference.profile import load_state
 from daecore.package_install import create_runtime, runtime_executable
+from tests._helpers.execution_profile import write_execution_profile
 
 # These tests are about the copy; on one drive a move renames the folder unless told otherwise.
 pytestmark = pytest.mark.usefixtures('moves_copy')
@@ -81,10 +83,14 @@ def test_payload_relocation_keeps_original_runtime_and_selects_the_copy(tmp_path
         origin.write_bytes(b'historical artifact')
     provenance = UpdateState(source_kind, '0.2.0', str(runtime), source_path=str(origin), source_hash='a' * 64)
     (source / 'update-state.json').write_text(json.dumps(update_state_payload(provenance)), encoding='utf-8')
+    write_execution_profile(runtime_target=runtime, home=source)
+    profile_before = (source / 'execution-profile.json').read_bytes()
     result = move_home_payload(plan_relocate_home(source, target))
     assert result.moved, result.detail
     moved = target / 'runtime' / runtime.name
     assert read_runtime_pointer(target / 'runtime' / 'current') == moved
+    assert load_state(target).record.active_runtime['runtime_target'] == str(moved)
+    assert (source / 'execution-profile.json').read_bytes() == profile_before
     assert read_relocation_record(read_final_receipt(target).journal_id)['target'] == str(target)
     assert read_update_state(target / 'update-state.json').runtime_target == str(moved)
     copied_state = read_update_state(target / 'update-state.json')
@@ -120,6 +126,17 @@ def test_local_update_source_moves_even_when_the_recorded_runtime_is_external(tm
     assert copied.source_path == str(target / 'local-tree')
     assert copied.source_revision == state.source_revision
     assert (Path(copied.source_path) / 'pyproject.toml').read_bytes() == (origin / 'pyproject.toml').read_bytes()
+
+
+def test_a_profile_naming_an_unknown_runtime_in_the_home_refuses_relocation(tmp_path):
+    from daecore.daemon.relocation.coordinator import plan_relocate_home
+
+    source = tmp_path / 'source'
+    source.mkdir()
+    home_pointer.record_home(source)
+    write_execution_profile(runtime_target=source / 'runtime' / 'not-a-runtime', home=source)
+    plan = plan_relocate_home(source, tmp_path / 'target')
+    assert not plan.allowed and 'outside the verified relocation set' in plan.reason
 
 
 def test_pending_update_refuses_relocation_before_creating_a_backup(tmp_path, monkeypatch):

@@ -521,11 +521,15 @@ def roles_payload(profile: ExecutionProfile) -> dict:
     }
 
 
-def _write(path: Path, record: ProfileRecord) -> ProfileRecord:
-    record = _validate(record.payload())
-    payload = json.dumps(
+def _encode(record: ProfileRecord) -> bytes:
+    return json.dumps(
         record.payload(), ensure_ascii=False, indent=2, sort_keys=True,
     ).encode("utf-8")
+
+
+def _write(path: Path, record: ProfileRecord) -> ProfileRecord:
+    record = _validate(record.payload())
+    payload = _encode(record)
     path.parent.mkdir(parents=True, exist_ok=True)
     if not atomic_write_bytes(path, payload):
         raise ProfileStateError(
@@ -687,6 +691,41 @@ def _mutate(home: Path | None, mutate) -> ProfileRecord:
         return _write(path, updated)
 
 
+def relocation_profile_change(source: Path, target: Path, runtimes: tuple[Path, ...]):
+    """Rebind the recorded runtimes to the moved home; every other fact is unchanged.
+
+    Boot compares the recorded runtime with the running one, so a record left naming the old
+    folder would mark the profile suspect after every move. A record that cannot be read moves
+    unchanged, and its owner keeps reporting it.
+    """
+    from daecore.tree_copy import CopiedPathChange
+
+    view = load_state(source)
+    if view.record is None:
+        return None
+    record = view.record
+
+    def moved(runtime_target):
+        if not runtime_target or not Path(runtime_target).is_relative_to(source):
+            return runtime_target
+        runtime = Path(runtime_target)
+        if runtime not in runtimes:
+            raise ProfileStateError(
+                'the execution profile names a runtime outside the verified relocation set',
+                PROFILE_STATE_REPAIR,
+            )
+        return str(target / runtime.relative_to(source))
+
+    active = {**record.active_runtime, 'runtime_target': moved(record.active_runtime.get('runtime_target'))}
+    pending = (None if record.pending is None
+               else {**record.pending, 'runtime_target': moved(record.pending.get('runtime_target'))})
+    if active == record.active_runtime and pending == record.pending:
+        return None
+    payload = record.payload()
+    payload.update(active_runtime=active, pending=pending)
+    return CopiedPathChange(STATE_FILENAME, contents=_encode(_validate(payload)))
+
+
 def _replaced(record: ProfileRecord, **changes) -> ProfileRecord:
     payload = record.payload()
     payload.pop("schema")
@@ -802,6 +841,7 @@ __all__ = [
     "placement",
     "record_pending",
     "record_suspect",
+    "relocation_profile_change",
     "remove_state",
     "restore_record",
     "roles_payload",

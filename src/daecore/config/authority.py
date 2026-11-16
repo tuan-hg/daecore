@@ -19,7 +19,6 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
-import os
 import re
 import tomllib
 from dataclasses import asdict, dataclass, field
@@ -432,7 +431,7 @@ def load_authority_document(path: Path | None = None) -> AuthorityDocument:
 
 POLICY_HASH_SCHEMA = 'daecore.workspace-policy.v3'
 GLOBAL_CORPUS_POLICY_SCHEMA = 'daecore.global-corpus-policy.v3'
-GEOMETRY_IDENTITY_SCHEMA = 'daecore.authority-geometry.v2'
+GEOMETRY_IDENTITY_SCHEMA = 'daecore.authority-geometry.v3'
 
 
 @dataclass(frozen=True)
@@ -537,29 +536,18 @@ def _identity(payload: object) -> str:
     return hashlib.sha256(canonical.encode('utf-8')).hexdigest()
 
 
-def geometry_identity(
-    *,
-    index_path: Path | str,
-    embedder_model: str,
-    reranker_model: str,
-) -> str:
+def geometry_identity(*, embedder_model: str, reranker_model: str) -> str:
     """Canonical identity of the authority settings that require refresh.
 
     This small value is persisted in every published generation.  Comparing
     the live authority against what the served generation actually carries is
     the sole hard-refresh decision; a daemon boot stamp cannot prove that an
-    index was rebuilt. The current schema deliberately drops retired
-    model-selector fields rather than carrying compatibility slots; an older
-    generation must pass through the governed refresh path once.
+    index was rebuilt. The index's location is not part of it: the index always
+    lives in the home, and moving the home moves the index unchanged. An older
+    generation passes through the governed refresh path once, which update plans.
     """
-    def canonical_path(value: Path | str | None) -> str | None:
-        if value is None:
-            return None
-        return os.path.normcase(os.path.abspath(os.fspath(value)))
-
     return _identity({
         'schema': GEOMETRY_IDENTITY_SCHEMA,
-        'index_path': canonical_path(index_path),
         'embedder_model': str(embedder_model),
         'reranker_model': str(reranker_model),
     })

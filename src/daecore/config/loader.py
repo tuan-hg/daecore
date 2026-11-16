@@ -450,7 +450,6 @@ def _build_config(
         )
 
         authority_geometry_hash = geometry_identity(
-            index_path=index_path,
             embedder_model=embedder_model,
             reranker_model=reranker_model,
         )

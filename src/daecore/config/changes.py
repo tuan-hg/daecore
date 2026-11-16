@@ -47,7 +47,6 @@ def semantic_group_identities(doc: AuthorityDocument, registry=None) -> dict[str
     }
     return {
         'geometry': geometry_identity(
-            index_path=cfg.index_path,
             embedder_model=cfg.embedder_model,
             reranker_model=cfg.reranker_model,
         ),

@@ -72,6 +72,26 @@ def _serve_generation(monkeypatch, config, config_hash, geometry_hash):
     monkeypatch.setattr(metadata, 'get_meta', lambda _conn, key: meta.get(key))
 
 
+def test_a_moved_home_still_serves_the_index_it_published(monkeypatch, tmp_path):
+    """A relocation renames or copies the whole home, index included. If the identity the index
+    was published under named the home's location, the service would refuse to start in the new
+    folder until a full rebuild."""
+    install_home = _install(tmp_path, monkeypatch)
+    _stamp_runtime_and_setup()
+    published = load_config()
+    moved = tmp_path / 'elsewhere' / 'daecore'
+    moved.parent.mkdir()
+    install_home.rename(moved)
+    monkeypatch.setenv('DAECORE_HOME', str(moved))
+
+    config = load_config()
+    _serve_generation(monkeypatch, config, published.registry_signature, published.authority_geometry_hash)
+    assert Path(config.index_path).parent == moved
+    assert config.authority_geometry_hash == published.authority_geometry_hash
+    assert hard_refresh_required(config) is False
+    assert startup_refresh_required(config) is False
+
+
 def test_hard_change_names_refresh_not_sync(monkeypatch, tmp_path):
     _install(tmp_path, monkeypatch)
     _stamp_runtime_and_setup()
