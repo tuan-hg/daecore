@@ -376,7 +376,6 @@ def build_converted_record(
         updated_at=max(target.last_seen, target.first_seen),
         linked_memory_ids=_combined_links(contributors),
         evidence={},
-        superseded_by=None,
         metadata=metadata,
         workspace_id=None,
         correction_revision_identity=None,

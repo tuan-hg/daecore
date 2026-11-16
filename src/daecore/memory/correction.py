@@ -42,6 +42,7 @@ from daecore.memory.correction_errors import (
 )
 from daecore.memory.correction_state import resolve_successor, review_retirement
 from daecore.memory.correction_undo import revert_correction, undo_dependents
+from daecore.memory.records import retirement
 from daecore.memory.records.authorship import (
     UNATTRIBUTED,
     MemoryAuthor,
@@ -108,42 +109,6 @@ def new_correction_id() -> str:
     with an identical injected ``now`` would then reuse the id and make the
     second correction appear already reverted."""
     return mint(EvidenceKind.CORRECTION)
-
-
-# --------------------------------------------------------------------------
-# The single "mark this record superseded" definition
-# --------------------------------------------------------------------------
-
-def apply_supersession_fields(
-    targets: list[MemoryRecord],
-    winner: MemoryRecord | None,
-    *,
-    now: datetime,
-    closed_by: str | None,
-) -> None:
-    """Close the targets' validity intervals and link an optional successor.
-
-    Mutates in place; does NOT persist and does NOT emit events — callers own
-    persistence and event semantics. The lifecycle fields are deliberately
-    untouched: they are derived from the revision's events, and closing a
-    validity interval is not one of them.
-
-    ``winner=None`` is a pure retire: the interval closes without claiming a
-    successor. A replacement sets both successor fields.
-    """
-    from daecore.memory.records.succession import TERMINAL_SUCCESSION, SuccessionEndpoint
-
-    endpoint = (SuccessionEndpoint('successor', winner.id, winner.incarnation_id)
-                if winner is not None else TERMINAL_SUCCESSION)
-    for target in targets:
-        target.invalid_at = now
-        target.closed_by = closed_by
-        target.superseded_by = winner.id if winner is not None else None
-        target.succession = endpoint
-        target.updated_at = now
-    if winner is not None:
-        winner.linked_memory_ids = sorted(set(winner.linked_memory_ids).union(target.id for target in targets))
-        winner.updated_at = now
 
 
 # --------------------------------------------------------------------------
@@ -383,11 +348,16 @@ class _CorrectionWrite:
         # Clear a reopened ancestor's old effective edge in the same write that
         # closes the explicit targets. Historical occurrences retain that edge.
         if change.disposition is WinnerDisposition.REOPENED_RETIRED:
-            change.winner.invalid_at = change.winner.superseded_by = change.winner.closed_by = None
-            change.winner.succession = None
-        apply_supersession_fields(change.targets, change.winner, now=now, closed_by=self.correction_id)
+            retirement.reopen(change.winner)
+        # Lifecycle fields stay untouched: they derive from the revision's
+        # events, and closing a validity interval is not one of them.
+        for target in change.targets:
+            retirement.close(target, at=now, correction_id=self.correction_id, winner=change.winner)
         if change.winner is None:
             return []
+        change.winner.linked_memory_ids = sorted(
+            set(change.winner.linked_memory_ids).union(target.id for target in change.targets))
+        change.winner.updated_at = now
         self._open_pending_winner(change.winner, now)
         self._mark_winner(change, now)
         return self._reaffirmed(change, now)
@@ -396,12 +366,7 @@ class _CorrectionWrite:
         # A pending winner opens only in the same commit that closes all
         # targets. An already-current reused winner is never birth-marked.
         if self.replacement.activate and not winner.is_current and winner.pending_winner_for in self.targets:
-            winner.invalid_at = None
-            winner.superseded_by = None
-            winner.succession = None
-            winner.closed_by = None
-            winner.pending_winner_for = None
-            winner.updated_at = now
+            retirement.activate(winner, at=now)
 
     def _mark_winner(self, change, now) -> None:
         """Record on the winner the correction that created it, and when its targets were first recorded."""
@@ -593,19 +558,15 @@ def _retired_path(get_record: Callable[[str], Any], review: Any) -> list[MemoryR
 
 def _reopen_path(participants: list[MemoryRecord], identity: str, at: datetime) -> list[MemoryRecord]:
     """Make the adopted ancestor current; returns the records changed, ancestor first."""
-    from daecore.memory.records.succession import SuccessionEndpoint
-
     target = participants[0]
     terminal = participants[-1] if len(participants) > 1 else None
     # The terminal never becomes current. Clear the adopted ancestor's old
     # edge first, then connect the still-retired terminal to that ancestor.
-    target.invalid_at = target.superseded_by = target.closed_by = None
-    target.succession = None
+    retirement.reopen(target)
     target.updated_at = at
     changed = [target]
     if terminal is not None:
-        terminal.superseded_by = identity
-        terminal.succession = SuccessionEndpoint('successor', identity, target.incarnation_id)
+        retirement.route_to(terminal, target)
         terminal.updated_at = at
         changed.append(terminal)
     return changed
@@ -777,7 +738,6 @@ __all__ = [
     'require_reusable_winner',
     'SAC_MERGE_MARKER',
     'SAC_REPLACEMENT_MARKER',
-    'apply_supersession_fields',
     'commit_under_lock',
     'correction_summary',
     'first_recorded_at',

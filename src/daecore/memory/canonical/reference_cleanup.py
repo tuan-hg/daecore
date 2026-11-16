@@ -31,6 +31,7 @@ from daecore.evidence_identity import (
     EvidenceKind,
     parse_lookup,
 )
+from daecore.memory.records import retirement
 from daecore.memory.records.contracts import (
     ALTERNATE_PHRASINGS_KEY,
     ANNOTATIONS_KEY,
@@ -41,7 +42,6 @@ from daecore.memory.records.contracts import (
 )
 from daecore.memory.records.succession import (
     SUCCESSION_KEY,
-    UNAVAILABLE_SUCCESSION,
     SuccessionEndpoint,
     scrub_historical_succession,
     succession_instances,
@@ -366,26 +366,6 @@ def scrub_record_metadata(metadata: Any, erased: set[str]) -> tuple[Any, bool]:
     return _restore_exact_bodies(rewritten), changed or counted
 
 
-def _scrub_supersession(
-    superseded_by: Any, erased: set[str], successions: dict[tuple[str, str], SuccessionEndpoint] | None,
-    *, owner_id: str, prior: SuccessionEndpoint | None, excluded_instances: Collection[tuple[str, str]],
-) -> tuple[Any, SuccessionEndpoint | None]:
-    """Keep the proved surviving route when an intermediate winner is erased.
-
-    The interval the edge closed stays closed: `invalid_at` records when this
-    revision stopped being current, which remains true whether or not the
-    record that replaced it still exists.
-    """
-
-    instance = (prior.target_id, prior.target_incarnation_id) if prior is not None else None
-    if instance in excluded_instances or isinstance(superseded_by, str) and superseded_by in erased:
-        endpoint = (successions or {}).get(instance, UNAVAILABLE_SUCCESSION)
-        if endpoint.target_id == owner_id or endpoint.target_id in erased:
-            endpoint = UNAVAILABLE_SUCCESSION
-        return endpoint.target_id, endpoint
-    return superseded_by, None
-
-
 def scrub_record_fields(
     record: Any, erased: set[str], *, successions: dict[tuple[str, str], SuccessionEndpoint] | None = None,
     keep_citations: bool = False,
@@ -399,22 +379,14 @@ def scrub_record_fields(
     memory citing it to say so, and only its structural links go.
     """
 
-    changed = False
-    if record.pending_winner_for in erased:
-        # Cancelling an uncommitted correction must not publish its winner.
-        # Preserve the body as a closed, zero-length revision after unlinking.
-        record.pending_winner_for = None
-        record.invalid_at = record.created_at
-        record.succession = UNAVAILABLE_SUCCESSION
-        changed = True
-    superseded_by, endpoint = _scrub_supersession(
-        record.superseded_by, erased, successions, owner_id=record.id,
-        prior=record.succession, excluded_instances=successions or (),
+    change = retirement.erasure_change(
+        owner_id=record.id, superseded_by=record.superseded_by, succession=record.succession,
+        pending_winner_for=record.pending_winner_for, erased=erased, successions=successions,
+        excluded_instances=successions or (),
     )
-    if endpoint is not None:
-        record.superseded_by = superseded_by
-        record.succession = endpoint
-        changed = True
+    changed = change is not None
+    if change is not None:
+        retirement.apply_erasure_change(record, change)
     for field_name in ('linked_memory_ids', 'evidence'):
         value, field_changed = scrub_owned_references(getattr(record, field_name), erased)
         if field_changed:
@@ -763,19 +735,14 @@ def scrub_record_references(
         prior = SuccessionEndpoint.from_dict(payload[SUCCESSION_KEY]) if payload.get(SUCCESSION_KEY) is not None else None
     except (TypeError, ValueError):
         prior = None
-    superseded_by, endpoint = _scrub_supersession(
-        payload.get('superseded_by'), erased, None, owner_id=payload.get('id'),
-        prior=prior, excluded_instances=excluded_instances,
+    change = retirement.erasure_change(
+        owner_id=payload.get('id'), superseded_by=payload.get('superseded_by'), succession=prior,
+        pending_winner_for=payload.get('pending_winner_for'), erased=erased, successions=None,
+        excluded_instances=excluded_instances,
     )
-    if endpoint is not None:
-        rewritten['superseded_by'] = superseded_by
-        rewritten[SUCCESSION_KEY] = endpoint.to_dict()
-        changed = True
-    pending_target = payload.get('pending_winner_for')
-    if isinstance(pending_target, str) and pending_target in erased:
-        rewritten['pending_winner_for'] = None
-        rewritten['invalid_at'] = payload['created_at']
-        rewritten[SUCCESSION_KEY] = UNAVAILABLE_SUCCESSION.to_dict()
+    if change is not None:
+        retirement.apply_erasure_change_to_payload(
+            rewritten, change, created_at=payload['created_at'] if change.unpublished else None)
         changed = True
     if has_metadata:
         scrubbed, metadata_changed = scrub_record_metadata(metadata, erased)

@@ -350,6 +350,17 @@ def write_record(conn, record, payload, *, state_revision: int, project_citation
         write_record_citations(conn, payload)
 
 
+def write_held_payload(conn, record_id: str, raw_payload: str, columns: tuple) -> None:
+    """Persist a held record's rewritten payload and its retirement columns, in ``HELD_COLUMNS`` order.
+
+    A held payload does not decode as a record, so it cannot take ``write_record``'s path.
+    """
+    conn.execute(
+        'UPDATE records SET payload = ?, superseded_by = ?, pending_winner_for = ?, invalid_at = ? WHERE id = ?',
+        (raw_payload, *columns, record_id),
+    )
+
+
 def record_row(
     record: MemoryRecord,
     *,

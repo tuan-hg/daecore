@@ -21,11 +21,11 @@ from daecore.memory.canonical.reference_cleanup import (
     scrub_record_references,
 )
 from daecore.memory.canonical.retry_outcome_schema import redact_invocation_results
+from daecore.memory.records import retirement
 from daecore.memory.records.schema import (
     MemoryEvent,
 )
 from daecore.memory.records.succession import (
-    SUCCESSION_KEY,
     SuccessionEndpoint,
     SuccessionNode,
     annotate_erasure_succession,
@@ -139,15 +139,11 @@ def scrub_references(
             # Erasure must clear both copies of a structural reference,
             # even when damaged payload fields disagree with the columns.
             # Keep this narrow: unrelated malformed fields stay held.
-            pending_target = payload.get('pending_winner_for')
-            if not isinstance(pending_target, str) or pending_target not in erased:
-                pending_target = row['pending_winner_for'] if row['pending_winner_for'] in erased else None
-            pending_erased = pending_target is not None
+            pending_target = retirement.held_staging_target(payload, row['pending_winner_for'], erased)
             scrub_input = payload
-            if pending_erased:
+            if pending_target is not None:
                 scrub_input = {**payload, 'created_at': row['created_at'],
                                'pending_winner_for': pending_target}
-            bound_erased = bool(succession_instances(payload) & excluded.keys())
             rewritten, changed = scrub_record_references(scrub_input, erased, excluded_instances=excluded,
                                                          keep_citations=keep_citations)
             if scrub_input is not payload:
@@ -155,27 +151,13 @@ def scrub_references(
                     rewritten['created_at'] = payload['created_at']
                 else:
                     rewritten.pop('created_at', None)
-            raw = json.dumps(rewritten, sort_keys=True)
-            # Held payloads may contain unrelated malformed state. Only
-            # copy a field into its typed column when this scrub changed it.
-            state = [rewritten.get(key) if rewritten.get(key) != payload.get(key) else row[key]
-                     for key in ('superseded_by', 'pending_winner_for', 'invalid_at')]
-            if row['superseded_by'] in erased or bound_erased:
-                # A held payload cannot prove which structural copy is true.
-                # Preserve an explicit gap rather than publishing an inferred link.
-                state[0] = None
-                rewritten['superseded_by'] = None
-                rewritten[SUCCESSION_KEY] = {'state': 'unavailable'}
-                raw = json.dumps(rewritten, sort_keys=True)
-            if pending_erased:
-                state[1:] = [None, row['created_at']]
-            if not changed and state == [row[key] for key in ('superseded_by', 'pending_winner_for', 'invalid_at')]:
+            state = retirement.held_erasure_columns(
+                payload, rewritten, columns=row, created_at=row['created_at'], erased=erased,
+                excluded_instances=excluded, staging_erased=pending_target is not None)
+            if not changed and state == tuple(row[key] for key in retirement.HELD_COLUMNS):
                 continue
-            conn.execute(
-                'UPDATE records SET payload = ?, superseded_by = ?, '
-                'pending_winner_for = ?, invalid_at = ? WHERE id = ?',
-                (raw, *state, survivor_id),
-            )
+            raw = json.dumps(rewritten, sort_keys=True)
+            _rows.write_held_payload(conn, survivor_id, raw, state)
             from daecore.memory.canonical._revisions import advance_record
 
             advance_record(conn, survivor_id)

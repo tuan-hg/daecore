@@ -23,6 +23,7 @@ from daecore.memory.correction_dependencies import (
     require_proof_budget,
 )
 from daecore.memory.correction_errors import CorrectionDependencyError, CorrectionError
+from daecore.memory.records import retirement
 from daecore.memory.records.authorship import (
     AUTHORS_KEY,
     UNATTRIBUTED,
@@ -76,20 +77,6 @@ def _uncite_winner(
     )
     # The event's own list, which a recovered undo's receipt reads back.
     return [event], list(event.metadata['removed'])
-
-
-
-def _restore_snapshot(record: MemoryRecord, snapshot: dict[str, Any], *, now: datetime) -> None:
-    from daecore.memory.records.succession import SuccessionEndpoint
-
-    record.superseded_by = snapshot.get('superseded_by')
-    record.succession = (SuccessionEndpoint.from_dict(snapshot['succession'])
-                         if snapshot['succession'] is not None else None)
-    record.invalid_at = (
-        parse_time(snapshot['invalid_at']) if snapshot.get('invalid_at') else None
-    )
-    record.closed_by = snapshot['closed_by']
-    record.updated_at = max(record.updated_at, now)
 
 
 
@@ -325,7 +312,7 @@ class _InverseRestoration:
             if part.before is None:
                 continue  # The complete transition removes this explained intermediate.
             before = self.decision.snapshot(part, exclusions=self.exclusions)
-            _restore_snapshot(target, before, now=self.now)
+            retirement.restore(target, before, now=self.now)
             target.metadata[AUTHORS_KEY] = deepcopy(before['authors'])
             append_author(target, build_author_entry(self.author, action='reverted', now=self.now,
                                                      correction_id=self.decision.correction_id))
@@ -374,7 +361,7 @@ class _InverseRestoration:
         added_links = {self.refs[part.commitment].record_id for part in self.decision.targets} - set(before['linked_memory_ids'])
         winner.linked_memory_ids = [identity for identity in winner.linked_memory_ids if identity not in added_links]
         if self.decision.winner_disposition is WinnerDisposition.REOPENED_RETIRED:
-            _restore_snapshot(winner, before, now=self.now)
+            retirement.restore(winner, before, now=self.now)
             winner.metadata[AUTHORS_KEY] = deepcopy(before['authors'])
         canceled = MemoryEvent(
             record_id=winner.id, event_type=MemoryEventType.CORRECTION_REVERTED, created_at=self.now,
