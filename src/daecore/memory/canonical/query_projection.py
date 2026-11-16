@@ -69,18 +69,14 @@ def record_query_values(values: Mapping) -> tuple:
 
 def event_query_values(values: Mapping) -> tuple:
     from daecore.memory.records.contracts import ACTIVITY_EVENT_TYPES
-    from daecore.memory.records.correction_history.occurrences import correction_mode
+    from daecore.memory.records.correction_history.operations import retirement_activity
     from daecore.time_utils import sortable_time
 
     if values['event_type'] not in {event.value for event in ACTIVITY_EVENT_TYPES}:
         return None, None, None, values['record_id']
-    metadata = values.get('metadata')
-    metadata = metadata if isinstance(metadata, Mapping) else {}
     subject, kind = values['record_id'], values['event_type']
     if kind == 'superseded':
-        subject = metadata.get('winner_id')
-        subject = subject if isinstance(subject, str) else None
-        kind = 'merged' if correction_mode(metadata) == 'merge' else 'corrected'
+        subject, kind = retirement_activity(values.get('metadata'))
     return sortable_time(values['created_at']), subject, kind, values['record_id']
 
 

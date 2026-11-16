@@ -16,7 +16,12 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal
 
 from ..contracts import MemoryEventType
-from ._contracts import CORRECTION_HISTORY_TYPES, CorrectionOccurrence, WinnerDisposition
+from ._contracts import (
+    CORRECTION_HISTORY_TYPES,
+    CorrectionOccurrence,
+    WinnerDisposition,
+    correction_mode,
+)
 from .effects import CorrectionHistoryError
 from .occurrences import (
     canceled_operation_effects,
@@ -320,6 +325,14 @@ class CorrectionHistory:
         return CreatedReplacementState(head.metadata.get('winner_after', {}))
 
 
+def retirement_activity(metadata: Any) -> tuple[str | None, str]:
+    """What a retired-target entry shows as activity: the replacement it names, and whether it merged or corrected."""
+    metadata = metadata if isinstance(metadata, Mapping) else {}
+    winner = metadata.get('winner_id')
+    return (winner if isinstance(winner, str) else None,
+            'merged' if correction_mode(metadata) == 'merge' else 'corrected')
+
+
 def named_corrections(events: list[MemoryEvent]) -> list[str | None]:
     """The correction each history entry names, in order; None for an entry that names none."""
     return [(event.metadata or {}).get('correction_id') for event in events]
@@ -334,4 +347,4 @@ def applied_correction_ids(events: list[MemoryEvent]) -> frozenset[str]:
 
 __all__ = ['ERASED', 'STEP_KINDS', 'UNKNOWN', 'Absent', 'AppliedEntry', 'CorrectionHistory',
            'CreatedReplacementState', 'DateBasis', 'Operation', 'Ownership', 'Participant', 'Transition',
-           'applied_correction_ids', 'named_corrections', 'owns_retirement', 'transition']
+           'applied_correction_ids', 'named_corrections', 'owns_retirement', 'retirement_activity', 'transition']

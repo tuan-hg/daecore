@@ -77,11 +77,12 @@ def citation_condition(entry, view, record_for, *, holder_current: bool) -> str:
 def may_replace_sql(*, database: str, query: str, record: str) -> str:
     """Whether a memory can be in a replacement: retired, replaced by another, or a correction's winner.
     ``query`` and ``record`` name its query row and its record."""
+    from daecore.memory.canonical.correction_reads import named_as_winner_sql
+
     prefix = f'{database}.' if database else ''
     return (f'({query}.invalid_at IS NOT NULL OR EXISTS ('
-            f'SELECT 1 FROM {prefix}record_queries p WHERE p.superseded_by={record}.id) OR EXISTS ('
-            f'SELECT 1 FROM {prefix}events e '
-            f"WHERE e.event_type='superseded' AND json_extract(e.payload, '$.metadata.winner_id')={record}.id))")
+            f'SELECT 1 FROM {prefix}record_queries p WHERE p.superseded_by={record}.id) OR '
+            f'{named_as_winner_sql(database=database, record=record)})')
 
 
 @dataclass(frozen=True, slots=True)

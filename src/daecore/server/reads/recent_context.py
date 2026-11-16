@@ -7,6 +7,7 @@ from contextlib import ExitStack
 
 from daecore import file_probe
 from daecore.documents.excerpts import bounded_prefix, unframed_text
+from daecore.memory.canonical.correction_reads import closing_entry_rowid_sql
 from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreIntegrityError
 from daecore.memory.canonical.query_projection import padded_time_sql, succession_join_sql
 from daecore.memory.policy import canonical_selection_sql, memory_context_filter_reason
@@ -227,10 +228,7 @@ def _memory_rows(conn, consent, origins, *, after=None, since=None, above=None, 
             f"WHERE ({admitted}) AND r.origin='authored' AND r.superseded_by IS NULL "
             "AND e.activity_kind='corrected' AND e.activity_record_id IS NULL "
             f"AND {padded_time_sql('r.invalid_at')}=e.activity_at "
-            "AND e.rowid=(SELECT retained.rowid FROM events retained "
-            "WHERE json_extract(retained.payload, '$.metadata.correction_id')=r.closed_by "
-            "AND retained.event_type='superseded' AND retained.record_id=r.id "
-            "ORDER BY retained.rowid DESC LIMIT 1) "
+            f"AND e.rowid={closing_entry_rowid_sql('r')} "
             f"{resume}ORDER BY e.activity_at DESC, e.source_record_id DESC, e.rowid DESC LIMIT ?",
             (*parameters, *bounds, limit),
         ).fetchall())

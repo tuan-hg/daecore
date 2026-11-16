@@ -9,6 +9,7 @@ from daecore.memory.canonical import (
     _name_history,
     _returns,
     _rows,
+    correction_reads,
 )
 from daecore.memory.canonical.erasure_ledger import ERASURE_GENERATION_FLOOR_META_KEY
 from daecore.memory.canonical.errors import (
@@ -191,13 +192,9 @@ def scrub_references(
             # memory action or advance its recorded-action timestamp.
             _rows.upsert_record(conn, record, force_projection=True)
             if route_changed and record.closed_by is not None:
-                closing = conn.execute(
-                    "SELECT event_id FROM events WHERE record_id=? AND event_type='superseded' "
-                    "AND json_extract(payload, '$.metadata.correction_id')=? AND created_at=? ORDER BY rowid DESC LIMIT 1",
-                    (record.id, record.closed_by, format_time(record.invalid_at)),
-                ).fetchone()
-                if closing is not None:
-                    event_id = str(closing['event_id'])
+                event_id = correction_reads.closing_event_id(
+                    conn, record.id, record.closed_by, format_time(record.invalid_at))
+                if event_id is not None:
                     affected_events.add(event_id)
                     closing_routes[event_id] = SuccessionNode.from_record(record)
 
