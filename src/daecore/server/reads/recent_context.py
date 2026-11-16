@@ -376,13 +376,17 @@ def recent_context_snapshot(*, searcher, memory_database, selection, policy_snap
     newer, history = None, {}
     try:
         with ExitStack() as stack:
-            documents, reader = None, None
+            index, documents, reader = None, None, None
             corpus, memory = [], []
-            if searcher is not None and selection.workspace_ids and 'doc_' in kinds:
+            # Documents are listed only when asked for, but listed memory judges its citations to them against
+            # this same checked snapshot, so a withdrawal during the read refuses either listing alike.
+            if searcher is not None and selection.workspace_ids and ('doc_' in kinds or (present and origins)):
                 index_revision = stack.enter_context(searcher.read_snapshot(
                     workspace_ids=selection.workspace_ids, include_memory=False, include_vectors=False,
                 ))
-                documents = searcher.conn
+                index = searcher.conn
+                if 'doc_' in kinds:
+                    documents = index
             if present and origins:
                 reader = stack.enter_context(memory_database.query_snapshot(include_activity=True))
             # The corpus page is the costly read (a per-workspace scan of the
@@ -408,9 +412,9 @@ def recent_context_snapshot(*, searcher, memory_database, selection, policy_snap
                 from daecore.retrieval.name_history import current_name_support
                 from daecore.server.reads.links import support_view
 
-                names_index = documents if documents is not None else (
+                names_index = index if index is not None else (
                     stack.enter_context(open_names_index()) if open_names_index is not None else None)
-                memory_read = MemoryRead(reader, citations=support_view(documents, selection.workspace_ids, policy),
+                memory_read = MemoryRead(reader, citations=support_view(index, selection.workspace_ids, policy),
                                          names=current_name_support(reader, names_index),
                                          admit=lambda record: record_is_consented(record, policy['consent']))
                 memory, unreadable, stale = _memory_activity(

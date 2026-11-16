@@ -2,6 +2,7 @@
 from collections.abc import Callable
 
 from daecore.documents.excerpts import bounded_prefix
+from daecore.memory.read_facts import show_note_time
 from daecore.server.notices import tool_notice, tool_notices
 from daecore.server.reads.pagination import group_cursor, longest_fitting_prefix
 from daecore.server.rendering import ReplyView
@@ -250,6 +251,9 @@ def _activity_item(row: dict, calendar: Calendar) -> dict:
     if at is None:
         raise ValueError('chronology evidence requires its activity time')
     item['activity_at'] = calendar.show(at)
+    if item.get('note') is not None:
+        # A note entry's note is dated like every other time in the reply.
+        item['note'] = show_note_time(item['note'], calendar)
     text = row.get('text')
     if text is None:
         return item

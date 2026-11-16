@@ -913,6 +913,71 @@ def _indexed_guide(base):
         writer.commit()
 
 
+def test_a_memory_listing_judges_its_citations_as_the_full_listing_does(served):
+    from daecore.memory.records.citations import CitationInput
+    from tests._helpers.evidence_ids import shown
+    from tests._helpers.replies import rendered
+    from tests.server.test_recall_support import GUIDE, GUIDE_ID, _remember, _write
+
+    tools, base, store = served
+    cited = shown(_remember(store, base, 'The installer guide is short.', CitationInput(GUIDE_ID)))
+    _write(base, GUIDE.replace('Keep the logs.', 'Keep the logs for a week.'))
+    tool = tools['recent_context']
+
+    def support(reply):
+        return {item['id']: item.get('support', {}).get('status') for item in reply['items']
+                if item['id'].startswith('mem_')}
+
+    # Leaving documents out of the listing leaves the judgment of a memory's citations in.
+    assert support(rendered(tool(workspaces='all'))) == {cited: 'changed'}
+    assert support(rendered(tool(id_prefix=['mem_'], workspaces='all'))) == {cited: 'changed'}
+
+
+def test_a_document_withdrawn_while_memory_is_listed_refuses_the_listing(recent, tmp_path, monkeypatch):
+    from contextlib import closing
+
+    from daecore.storage.index import connections
+
+    searcher, database, _policy, snapshot = recent
+    rowid = _source(searcher, 'guide.md', 'The guide a memory cites.', BASE)
+    commit_test_records(database, [_record('A memory listed beside the guide.', BASE)])
+    original = CanonicalDatabase.observe_record
+
+    def withdraw_the_guide(reader, identity):
+        result = original(reader, identity)
+        with closing(connections.open_db(tmp_path / 'index.db')) as writer:
+            writer.execute('UPDATE chunks SET invalid_at=? WHERE rowid=?', ('2026-09-02T00:00:00Z', rowid))
+            writer.commit()
+        return result
+
+    monkeypatch.setattr(CanonicalDatabase, 'observe_record', withdraw_the_guide)
+    # Memory judges its citations against the index snapshot documents are listed from, so a document
+    # withdrawn during the read refuses a memory-only listing as it refuses the full one.
+    with pytest.raises(activity.ActivityChanged):
+        snapshot(kinds=('mem_',))
+
+
+def test_a_note_entry_shows_its_note_time_as_it_shows_its_activity(served, monkeypatch):
+    from datetime import timedelta, timezone
+
+    from daecore import time_utils
+    from daecore.local_zone import tzinfo_zone
+    from tests._helpers.evidence_ids import shown
+    from tests._helpers.replies import rendered
+
+    local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    tools, _base, store = served
+    saved = store.remember('The installer runs twice.').record
+    tools['annotate_memory'](id=saved.id, content='Checked again on a second machine.', model=None,
+                             memory_revision=store.observe(saved.id).memory_revision)
+
+    (item,) = rendered(tools['recent_context'](id_prefix=['mem_']))['items']
+
+    assert (item['id'], item['activity_kind']) == (shown(saved.id), 'annotated')
+    assert item['note']['at'] == item['activity_at'] and item['note']['at'].endswith('-05:00')
+
+
 def test_the_tool_lists_the_documents_of_the_workspaces_asked_for(served):
     from tests._helpers.evidence_ids import shown
     from tests._helpers.replies import rendered

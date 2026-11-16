@@ -110,13 +110,17 @@ def note_facts(notes) -> dict[str, Any]:
     return {'annotations': note_preview_block(notes), 'details': {'notes': latest_change_order(notes)}}
 
 
+def show_note_time(note: dict, calendar) -> dict:
+    """``note`` dated as ``calendar`` shows it."""
+    return {**note, 'at': calendar.show(parse_time(note['at']))}
+
+
 def show_note_times(item: dict, calendar) -> dict:
     """``item`` with the notes its previews draw on dated as ``calendar`` shows them."""
     notes = (item.get('details') or {}).get('notes')
     if not notes:
         return item
-    return {**item, 'details': {**item['details'], 'notes': [
-        {**note, 'at': calendar.show(parse_time(note['at']))} for note in notes]}}
+    return {**item, 'details': {**item['details'], 'notes': [show_note_time(note, calendar) for note in notes]}}
 
 
 def _unattributed(rows):

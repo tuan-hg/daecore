@@ -519,7 +519,8 @@ def recent_context(
         # Documents alone need no memory store, so a store that cannot open leaves them readable.
         store = get_context().memory_store(prepare=False) if {'mem_', 'imp_'} & set(kinds) else None
         searcher = None
-        if selection.workspace_ids and 'doc_' in kinds:
+        # Documents are listed from the searcher, and listed memory judges its citations against it too.
+        if selection.workspace_ids:
             try:
                 searcher = get_context().searcher(allow_build=False)
             except (OSError, EncryptedDbUnavailable, *DB_ERRORS):
