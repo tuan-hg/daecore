@@ -32,9 +32,9 @@ RECORD_PACKAGES = ('memory/', 'transfer/')
 CONSTRUCTORS = frozenset({'replace', 'MemoryRecord'})
 # Other types sharing a field name, allowed by the exact object each module rebuilds.
 OTHER_TYPES = {
-    ('memory/records/correction_history/replay.py', 'self'): "the history replay's expected state",
-    ('memory/records/correction_history/replay.py', '_retirement_snapshot(terminal)'):
-        "the history replay's expected state",
+    ('memory/records/correction_history/derivation.py', 'self'): "the derivation's expected state",
+    ('memory/records/correction_history/derivation.py', 'terminal.before'): "the derivation's expected state",
+    ('memory/records/correction_history/derivation.py', 'current.state'): "the derivation's expected state",
     ('memory/records/exclusions.py', 'proofs[identity]'): "an erasure ledger proof",
     ('memory/records/exclusions.py', 'proof'): "an erasure ledger proof",
     ('memory/records/exclusions.py', 'left'): "an erasure ledger proof",
@@ -266,7 +266,7 @@ def test_the_census_sees_each_kind_of_write(tmp_path, monkeypatch) -> None:
 
 
 def test_other_types_are_allowed_only_for_the_object_they_rebuild(tmp_path, monkeypatch) -> None:
-    planted = tmp_path / 'daecore' / 'memory' / 'records' / 'correction_history' / 'replay.py'
+    planted = tmp_path / 'daecore' / 'memory' / 'records' / 'correction_history' / 'derivation.py'
     planted.parent.mkdir(parents=True)
     planted.write_text('replace(self, superseded_by=None)\nreplace(record, superseded_by=None)\n',
                        encoding='utf-8')

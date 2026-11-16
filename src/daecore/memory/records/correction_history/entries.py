@@ -1,7 +1,8 @@
-"""Each stored history entry as the correction replay reads it.
+"""Each stored history entry as a step of the derivation's timeline.
 
-The replay asks each question at the moment it needs the answer, so a damaged
-entry fails at the same step, and is blamed on the same id, as it is read.
+The derivation asks each question at the moment it needs the answer, so a
+damaged entry fails at the same step, and is blamed on the same id, as it is
+read.
 """
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from ..contracts import MemoryEventType
 from ..succession import SuccessionEndpoint
 from ._validation import reopening_instance, validate_adoption_event
+from .derivation import AdoptionSlot, DerivedState, observed
 from .erasure import erasure_succession
 from .operations import STEP_KINDS
 
@@ -32,6 +34,11 @@ class HistoryEntry:
         return self.event.event_id
 
     @property
+    def fault_ref(self) -> str:
+        """What a fault in this entry is reported under: the entry itself."""
+        return self.event.event_id
+
+    @property
     def memory_id(self) -> str:
         return self.event.record_id
 
@@ -42,6 +49,16 @@ class HistoryEntry:
     @property
     def kind(self) -> Literal['applied', 'canceled', 'reverted', 'readopted', 'other']:
         return STEP_KINDS.get(self.event.event_type, 'other')
+
+    @property
+    def step(self) -> Literal['close', 'undo_target', 'undo_replacement', 'adopt', 'other']:
+        """What this entry does on the timeline: a target retired, an undo, a readoption, or none of these."""
+        kind = self.kind
+        if kind in ('applied', 'canceled'):
+            return 'close'
+        if kind == 'reverted':
+            return 'undo_replacement' if self.event.metadata.get('role') == 'winner' else 'undo_target'
+        return 'adopt' if kind == 'readopted' else 'other'
 
     @property
     def correction_ref(self) -> Any:
@@ -84,15 +101,17 @@ class HistoryEntry:
         """The captured state of a retired target, as stored; missing raises as a malformed history."""
         return self.event.metadata['snapshot']
 
-    @property
-    def state_after(self) -> Any:
-        """The state an undo left, as stored; None when the entry records none."""
-        return self.event.metadata.get('state_after')
+    def before(self) -> DerivedState:
+        """The retired target's state as the correction captured it; a missing or malformed capture raises."""
+        return DerivedState.from_captured(self.preimage)
 
-    @property
-    def restores_replacement(self) -> bool:
-        """Whether this undo entry is the one for the correction's replacement rather than a target."""
-        return self.event.metadata.get('role') == 'winner'
+    def captured_instance(self) -> Any:
+        """The instance the correction captured for the retired target, or unknown when it recorded none."""
+        return observed(self.preimage.get('incarnation_id'))
+
+    def after(self) -> DerivedState:
+        """The state an undo recorded leaving; an undo entry without one raises."""
+        return DerivedState.from_captured(self.event.metadata.get('state_after'))
 
     @property
     def replacement_redacted(self) -> Any:
@@ -104,10 +123,13 @@ class HistoryEntry:
         """The surviving route forgetting gave this retired target, if any."""
         return erasure_succession(self.event.metadata)
 
-    def adoption_path(self) -> list:
-        """A readoption's prior retirement path, checked; its slots are prior states or erased positions."""
+    def path(self) -> list[AdoptionSlot]:
+        """A readoption's reviewed path in order, checked whole before any slot is read: each memory as it stood,
+        or an erased position."""
         validate_adoption_event(self.event.metadata, subject=self.event.record_id)
-        return self.event.metadata['path']
+        return [AdoptionSlot(None, None, None) if 'id' not in prior
+                else AdoptionSlot(prior['id'], observed(prior['incarnation_id']), DerivedState.from_captured(prior))
+                for prior in self.event.metadata['path']]
 
 
 __all__ = ['HistoryEntry']

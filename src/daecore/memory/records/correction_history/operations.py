@@ -35,17 +35,21 @@ if TYPE_CHECKING:
 
 
 class Absent(Enum):
-    """Why a value is missing: the retained history does not establish it, or forgetting removed it.
+    """Why a value is missing: the retained history does not establish it, forgetting removed it, or the step
+    that could have recorded it recorded nothing.
 
-    ``UNKNOWN`` says only that no retained evidence states the value; it may still have existed.
+    ``UNKNOWN`` says only that no retained evidence states the value; it may still have existed. ``UNOBSERVED``
+    belongs to one step: it says nothing about the value, so what earlier steps established stands.
     """
 
     UNKNOWN = 'unknown'
     ERASED = 'erased'
+    UNOBSERVED = 'unobserved'
 
 
 UNKNOWN = Absent.UNKNOWN
 ERASED = Absent.ERASED
+UNOBSERVED = Absent.UNOBSERVED
 
 # The step of correction history each kind of stored entry records.
 STEP_KINDS = {MemoryEventType.SUPERSEDED: 'applied', MemoryEventType.CANCELED_CORRECTION: 'canceled',
@@ -349,6 +353,6 @@ def applied_correction_ids(events: list[MemoryEvent]) -> frozenset[str]:
                      and isinstance((event.metadata or {}).get('correction_id'), str))
 
 
-__all__ = ['ERASED', 'STEP_KINDS', 'UNKNOWN', 'Absent', 'AppliedEntry', 'CorrectionHistory',
+__all__ = ['ERASED', 'STEP_KINDS', 'UNKNOWN', 'UNOBSERVED', 'Absent', 'AppliedEntry', 'CorrectionHistory',
            'CreatedReplacementState', 'DateBasis', 'Operation', 'Ownership', 'Participant', 'Transition',
            'applied_correction_ids', 'named_corrections', 'owns_retirement', 'retirement_activity', 'transition']
