@@ -50,7 +50,6 @@ from daecore.memory.records.correction_history.recording import (
     UndoBinding,
     record_inverse_effects,
     replacement_undo_entry,
-    seal_undo_entries,
     target_undo_entry,
 )
 from daecore.memory.records.lifecycle import materialize_lifecycle
@@ -452,8 +451,8 @@ def _seal_cancellation(store, correction_id, *, at, author, authority, retry_dig
     participants = {ref.commitment: store.database.get_record(ref.record_id) for ref in decision.references}
     authority.require_available(ErasureTarget(ref.record_id, ref.incarnation_id) for ref in decision.references)
     records, events, result, dependencies = prepare_cancellation_inverse(store, decision, participants, evidence, author=author)
+    # The dependencies change only the decision's audit, never its commitment, which the entries already carry.
     sealed = decision.with_dependencies(dependencies & evidence.exclusions.cancellations.keys())
-    seal_undo_entries(events, sealed.commitment)
     store.database.require_write_time((record.id for record in records), at)
     for record in records:
         validate_record(record)

@@ -219,13 +219,6 @@ def record_inverse_effects(entries: list[MemoryEvent]) -> None:
                                                if event.event_type is not MemoryEventType.CORRECTION_REVERTED]
 
 
-def seal_undo_entries(entries: list[MemoryEvent], commitment: str) -> None:
-    """Bind an undo's entries to the sealed decision, once its dependencies are part of it."""
-    for event in entries:
-        if 'cancellation_commitment' in event.metadata:
-            event.metadata['cancellation_commitment'] = commitment
-
-
 def canceled_target_entry(event: MemoryEvent, *, commitment: str, canceled_at: str) -> MemoryEvent:
     """A retired-target entry of an undone correction, kept without its reason and bound to the undo."""
     metadata = {key: deepcopy(value) for key, value in event.metadata.items()}
@@ -235,5 +228,4 @@ def canceled_target_entry(event: MemoryEvent, *, commitment: str, canceled_at: s
 
 __all__ = ['HISTORY_TIME_PATHS', 'PreparedRecording', 'UndoBinding', 'canceled_target_entry', 'correction_entries',
            'prepare_correction', 'prepare_readoption', 'readoption_entries', 'record_inverse_effects',
-           'replacement_undo_entry',
-           'seal_undo_entries', 'target_undo_entry']
+           'replacement_undo_entry', 'target_undo_entry']
