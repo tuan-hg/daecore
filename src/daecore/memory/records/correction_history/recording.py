@@ -38,7 +38,11 @@ HISTORY_TIME_PATHS = (
 
 @dataclass(frozen=True, slots=True)
 class PreparedRecording:
-    """One correction ready to commit: its facts, and the entries rendered from them, in commit order."""
+    """One correction or readoption ready to commit: its facts, and every entry the commit writes, in order.
+
+    The entries begin with those rendered from the facts. A readoption's citation changes follow them in the same
+    transaction without being its facts: what an operation owns is in its facts, never inferred from this order.
+    """
 
     operation: Operation
     entries: tuple[MemoryEvent, ...]
@@ -63,7 +67,7 @@ def prepare_correction(
     winners = ((Participant('winner', winner_id, winner_incarnation, deepcopy(winner_before)),)
                if winner_id is not None else ())
     operation = Operation(
-        public_id=correction_id, kind=mode, at=at, reason=reason, attribution=dict(attribution),
+        public_id=correction_id, kind=mode, at=at, reason=reason, attribution=dict(attribution), assertion=None,
         recorded_on=target_ids[0], participants=(*targets, *winners), disposition=disposition,
         ownership=Ownership(event_ids[0], tuple(event.event_id for event in (*assertions, *citation_effects))),
         forgotten_targets=0, incoming_before=deepcopy(incoming_before),
@@ -128,15 +132,32 @@ def correction_entries(operation: Operation, *, assertions: Sequence[MemoryEvent
     return (*targets, *bound, *citation_effects)
 
 
-def readoption_entry(*, memory_id: str, path: list[MemoryRecord], at: datetime, reason: str,
-                     attribution: dict[str, Any], assertion: dict[str, Any]) -> MemoryEvent:
-    """The entry that readopts ``memory_id``, recording each memory on its reviewed path as it stood."""
-    return MemoryEvent(
-        record_id=memory_id, event_type=MemoryEventType.READOPTED, created_at=at, reason=reason,
-        metadata={'path': [{'id': record.id, 'incarnation_id': record.incarnation_id, **retirement_state(record)}
-                           for record in path],
-                  **attribution, 'assertion': assertion},
+def prepare_readoption(*, memory_id: str, path: Sequence[MemoryRecord], at: datetime, reason: str,
+                       attribution: Mapping[str, Any], assertion: Mapping[str, Any]) -> PreparedRecording:
+    """A readoption's facts, captured from its reviewed path before anything on it changes, with its entry.
+
+    The entry's identity, minted here, is the readoption's public identity. Each path member keeps only its
+    retirement fields, as they stood. Rendering here validates the whole path, before the path is reopened.
+    """
+    operation = Operation(
+        public_id=memory_event_id(), kind='readopt', at=at, reason=reason, attribution=dict(attribution),
+        assertion=deepcopy(assertion), recorded_on=memory_id,
+        participants=tuple(Participant('path', record.id, record.incarnation_id, retirement_state(record))
+                           for record in path),
+        disposition=WinnerDisposition.NONE, ownership=None, forgotten_targets=0, incoming_before=None,
     )
+    return PreparedRecording(operation, readoption_entries(operation))
+
+
+def readoption_entries(operation: Operation) -> tuple[MemoryEvent, ...]:
+    """A readoption's stored entry, from its facts alone: each memory on its reviewed path as it stood."""
+    return (MemoryEvent(
+        event_id=operation.public_id, record_id=operation.recorded_on, event_type=MemoryEventType.READOPTED,
+        created_at=operation.at, reason=operation.reason,
+        metadata={'path': [{'id': part.memory_id, 'incarnation_id': part.incarnation_id, **deepcopy(part.preimage)}
+                           for part in operation.path],
+                  **operation.attribution, 'assertion': deepcopy(operation.assertion)},
+    ),)
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,5 +229,6 @@ def canceled_target_entry(event: MemoryEvent, *, commitment: str, canceled_at: s
 
 
 __all__ = ['HISTORY_TIME_PATHS', 'PreparedRecording', 'UndoBinding', 'canceled_target_entry', 'correction_entries',
-           'prepare_correction', 'readoption_entry', 'record_inverse_effects', 'replacement_undo_entry',
+           'prepare_correction', 'prepare_readoption', 'readoption_entries', 'record_inverse_effects',
+           'replacement_undo_entry',
            'seal_undo_entries', 'target_undo_entry']

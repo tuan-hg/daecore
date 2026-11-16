@@ -102,19 +102,20 @@ class DateBasis:
 
 @dataclass(frozen=True, slots=True)
 class Participant:
-    """One memory instance in one role of a correction.
+    """One memory instance in one role of an operation: a correction's target or replacement, or a member of the
+    path a readoption reviewed.
 
     An identity is kept exactly as the history recorded it: an older entry's malformed value stays as found,
     and only a value the history does not hold is marked absent.
     """
 
-    role: Literal['target', 'winner']
+    role: Literal['target', 'winner', 'path']
     memory_id: Any
     incarnation_id: Any
-    # The captured state document the history stores for this participant: its validity period, authorship and
-    # first-recorded basis, plus a replacement's links and provenance. Its format is the stored one; the ledger's
-    # sealed undo and the restore read it whole. None when none was captured, as for a replacement the
-    # correction created.
+    # The captured state document the history stores for this participant: for a correction, its validity period,
+    # authorship and first-recorded basis, plus a replacement's links and provenance; for a path member, only its
+    # retirement fields as they stood. Its format is the stored one; the ledger's sealed undo and the restore read
+    # it whole. None when none was captured, as for a replacement the correction created.
     preimage: dict[str, Any] | None
     # The history entry that records a target.
     event_id: str | None = None
@@ -143,24 +144,30 @@ class Ownership:
 
 @dataclass(frozen=True, slots=True)
 class Operation:
-    """What one correction did: the memories it involved, in their roles, and the effects it owns.
+    """What one correction or readoption did: the memories it involved, in their roles, and what it owns.
 
-    These are the facts its history records; a ``CorrectionAssessment`` says what that history still proves.
+    A correction retires its targets in favor of one replacement or none; a readoption makes the first memory of
+    the path it reviewed current again. These are the facts its history records; for a correction, a
+    ``CorrectionAssessment`` says what that history still proves.
     """
 
-    # The operation's public identity: a correction's ``corr_`` id.
+    # The operation's public identity: a correction's ``corr_`` id, or a readoption's entry id.
     public_id: str
-    kind: Literal['replace', 'merge', 'retire']
-    # When it was applied, from the entry that describes the whole correction.
+    kind: Literal['replace', 'merge', 'retire', 'readopt']
+    # When it was applied, from the entry that describes the whole operation.
     at: datetime | None
     reason: str | None
-    # What the describing entry records about the correction's writer (``ATTRIBUTION_FIELDS``), each field as
-    # recorded: one the entry lacks stays missing, and a recorded None stays None.
+    # What the describing entry records about the writer (``ATTRIBUTION_FIELDS``), each field as recorded: one the
+    # entry lacks stays missing, and a recorded None stays None.
     attribution: Mapping[str, Any]
-    # The memory whose history records the correction's description, reason and author.
+    # The provenance of the assertion a readoption makes; None for a correction, whose assertions are owned
+    # entries of their own.
+    assertion: Mapping[str, Any] | None
+    # The memory whose history records the operation's description, reason and author.
     recorded_on: str | None
-    # Every memory involved, in order: the targets, then the replacement, if any. Order and every slot, an erased
-    # one included, are kept as recorded; the role views below never drop or merge one.
+    # Every memory involved, in order: a correction's targets then its replacement, if any, or a readoption's
+    # path. Order and every slot, an erased one included, are kept as recorded; the role views below never drop
+    # or merge one.
     participants: tuple[Participant, ...]
     disposition: WinnerDisposition | Absent
     ownership: Ownership | None
@@ -183,8 +190,12 @@ class Operation:
         return next((part for part in self.participants if part.role == 'winner'), None)
 
     @property
+    def path(self) -> tuple[Participant, ...]:
+        return tuple(part for part in self.participants if part.role == 'path')
+
+    @property
     def author(self) -> dict[str, Any]:
-        """The client and model that made the correction, those its history names with a value."""
+        """The client and model that made the operation, those its history names with a value."""
         return {key: value for key in ('client', 'model') if (value := self.attribution.get(key))}
 
     @property
@@ -274,6 +285,7 @@ def _assessment(occurrence: CorrectionOccurrence) -> CorrectionAssessment:
         reason=header.reason if header is not None else None,
         attribution=({key: header.metadata[key] for key in ATTRIBUTION_FIELDS if key in header.metadata}
                      if header is not None else {}),
+        assertion=None,
         recorded_on=header.record_id if header is not None else None,
         participants=(*(_target(event) for event in occurrence.targets), *winners),
         disposition=occurrence.winner_disposition if occurrence.winner_disposition is not None else UNKNOWN,

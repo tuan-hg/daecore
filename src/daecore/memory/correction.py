@@ -68,7 +68,7 @@ from daecore.memory.records.correction_history.occurrences import (
 from daecore.memory.records.correction_history.recording import (
     PreparedRecording,
     prepare_correction,
-    readoption_entry,
+    prepare_readoption,
 )
 from daecore.memory.records.lifecycle import materialize_lifecycle
 from daecore.memory.records.origin_rights import is_source_anchored
@@ -128,7 +128,7 @@ def commit_under_lock(
     expected_revisions: dict[str, str] | None = None,
     proof_deadline: float | None = None,
 ) -> Any:
-    """Persist a correction's records and events, plus any needed projection.
+    """Persist one write's records and events, plus any needed projection.
 
     ``mutate(get_record, at)`` reads named records fresh INSIDE the lock (never a
     stale pre-lock copy), enforces its preconditions — raising ``CorrectionError``
@@ -139,7 +139,7 @@ def commit_under_lock(
     store. The SQLCipher database commits those rows and their audit events in
     one ``BEGIN IMMEDIATE`` transaction. Content or retrieval-coordinate
     changes also enqueue projection work; metadata-only annotation explicitly
-    does not. A correction commits through ``_commit_prepared`` instead.
+    does not. Corrections and readoptions commit through ``_commit_prepared`` instead.
     """
     return _commit_locked(store, mutate, partial(store._database.commit_correction,
                                                  enqueue_projection=enqueue_projection),
@@ -156,11 +156,12 @@ def _commit_prepared(
     expected_revisions: dict[str, str] | None = None,
     proof_deadline: float | None = None,
 ) -> Any:
-    """Persist one correction from its prepared recording, as ``commit_under_lock`` persists other writes.
+    """Persist one correction or readoption from its prepared recording, as ``commit_under_lock`` persists other
+    writes.
 
     ``prepare(get_record, at)`` reads and changes its participants as ``mutate`` does, and returns
-    ``(recording, result, changed)``: the correction's facts with the entries rendered from them, the result,
-    and exactly the records it changed.
+    ``(recording, result, changed)``: the operation's facts with every entry the commit writes, the result, and
+    exactly the records it changed.
     """
     return _commit_locked(store, prepare, store._database.commit_operation,
                           entries=lambda recording: list(recording.entries), now=now, reviewed_ids=reviewed_ids,
@@ -600,22 +601,27 @@ def readopt_record(
     review = _reviewed_retirement(store, identity, intent)
     expected = {item.record.id: item.memory_revision for item in review.path}
 
-    def _mutate(get_record, at):
+    def _prepare(get_record, at):
         participants = _retired_path(get_record, review)
-        event = readoption_entry(memory_id=identity, path=participants, at=at, reason=intent.correction_reason,
-                                 attribution=author.attribution, assertion=provenance)
+        # The facts and the entry are taken from the path as it stands, and the path is validated, before any of
+        # it reopens.
+        adoption = prepare_readoption(memory_id=identity, path=participants, at=at, reason=intent.correction_reason,
+                                      attribution=author.attribution, assertion=provenance)
+        adoption_id = adoption.operation.public_id
         changed = _reopen_path(participants, identity, at)
         target = changed[0]
         reaffirm_provenance(target, evidence=evidence, created_at=at, **provenance)
         append_author(target, {**build_author_entry(author, action='readopted', now=at),
-                               'adoption_event_id': event.event_id})
-        events = [event, *cite_record(target, citations, operation='readopt', author=author, store=store,
-                                      corpus_resolver=corpus_resolver, now=at)]
-        materialize_lifecycle(target, events=[*store.database.subject_events_for_record(identity), *events], now=at)
-        return events, {'target_id': identity, 'record': target, 'adoption_event_id': event.event_id}, changed
+                               'adoption_event_id': adoption_id})
+        cited = cite_record(target, citations, operation='readopt', author=author, store=store,
+                            corpus_resolver=corpus_resolver, now=at)
+        # The citation changes commit with the readoption without being its facts.
+        recording = replace(adoption, entries=(*adoption.entries, *cited))
+        materialize_lifecycle(target, events=[*store.database.subject_events_for_record(identity),
+                                              *recording.entries], now=at)
+        return recording, {'target_id': identity, 'record': target, 'adoption_event_id': adoption_id}, changed
 
-    result = commit_under_lock(store, _mutate, now=now, reviewed_ids=tuple(expected),
-                                           expected_revisions=expected)
+    result = _commit_prepared(store, _prepare, now=now, reviewed_ids=tuple(expected), expected_revisions=expected)
     return RememberWriteResult(
         record=result['record'], disposition=RememberDisposition.READOPTED,
         memory_revision=result['memory_revisions'][identity], adoption_event_id=result['adoption_event_id'],

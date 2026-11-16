@@ -7,12 +7,19 @@ import pytest
 
 from daecore.memory.correction import supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
-from daecore.memory.records.authorship import UNATTRIBUTED
+from daecore.memory.correction_state import review_retirement
+from daecore.memory.records.authorship import ATTRIBUTION_FIELDS, UNATTRIBUTED, author_chain
 from daecore.memory.records.contracts import MemoryEventType
+from daecore.memory.records.correction_history.derivation import (
+    AdoptionSlot,
+    DerivedState,
+    observed,
+)
 from daecore.memory.records.correction_history.occurrences import (
     CorrectionHistoryError,
     WinnerDisposition,
     retirement_snapshot,
+    retirement_state,
     validate_canceled_correction,
     winner_snapshot,
 )
@@ -22,11 +29,14 @@ from daecore.memory.records.correction_history.recording import (
     canceled_target_entry,
     correction_entries,
     prepare_correction,
+    prepare_readoption,
+    readoption_entries,
     record_inverse_effects,
     replacement_undo_entry,
     target_undo_entry,
 )
-from daecore.memory.records.correction_history.replay import correction_state_conflicts
+from daecore.memory.records.correction_history.replay import correction_state_conflicts, decode
+from daecore.memory.records.remember import ReadoptionIntent
 from daecore.memory.records.schema import MemoryEvent
 from tests._helpers.evidence_ids import corr_ref, evt_ref, mem_ref
 from tests._helpers.memory_revisions import reviewed_revisions
@@ -245,6 +255,63 @@ def test_a_prepared_correction_shares_no_state_with_what_it_was_made_from_or_its
     # The bound copy shares nothing nested with the assertion passed in.
     bound.metadata['assertion']['origin'] = 'changed'
     assert assertion.metadata == unbound
+
+
+def _retired_chain(store):
+    """Three policies, each replaced by the next, the last retired with no replacement."""
+    earlier, middle, last = (store.remember(body, now=NOW).record
+                             for body in ('The earlier policy.', 'The middle policy.', 'The last policy.'))
+    _correct(store, earlier, middle)
+    _correct(store, middle, last)
+    _correct(store, last)
+    return earlier
+
+
+def test_a_readoption_commits_the_path_it_captured_before_reopening_it(store, monkeypatch):
+    earlier = _retired_chain(store)
+    review = review_retirement(store.database, earlier.id)
+    # Frozen before the readoption: the subject and the terminal both change when the path reopens.
+    expected = [(record.id, record.incarnation_id, retirement_state(record))
+                for record in (store.get(item.record.id) for item in review.path)]
+    committed = _committed_recordings(store, monkeypatch)
+    result = store.remember(earlier.content, readopt=ReadoptionIntent(review.token, 'The earlier policy applies.'),
+                            now=NOW + timedelta(days=1))
+    (recording,) = committed
+    operation = recording.operation
+    assert (operation.kind, operation.recorded_on, operation.participants) == ('readopt', earlier.id, operation.path)
+    assert [(part.memory_id, part.incarnation_id, part.preimage) for part in operation.path] == expected
+    # One identity, minted once, names the stored entry, the result and the subject's author entry.
+    (entry,) = [entry for entry in recording.entries if entry.event_type is MemoryEventType.READOPTED]
+    assert entry.event_id == operation.public_id == result.adoption_event_id
+    assert author_chain(store.get(earlier.id))[-1]['adoption_event_id'] == operation.public_id
+    # What the store kept reads back as these facts, slot by slot.
+    stored = next(event for event in store.list_events() if event.event_id == operation.public_id)
+    assert (stored.record_id, stored.created_at, stored.reason) == (operation.recorded_on, operation.at,
+                                                                     operation.reason)
+    assert {key: stored.metadata[key] for key in ATTRIBUTION_FIELDS} == operation.attribution
+    assert stored.metadata['assertion'] == operation.assertion
+    (step,) = decode([stored]).steps
+    assert step.path() == [
+        AdoptionSlot(part.memory_id, observed(part.incarnation_id), DerivedState.from_captured(part.preimage))
+        for part in operation.path]
+
+
+def test_a_prepared_readoption_shares_no_state_with_its_path_or_its_entry(store):
+    earlier = _retired_chain(store)
+    path = [store.get(item.record.id) for item in review_retirement(store.database, earlier.id).path]
+    assertion = dict(UNATTRIBUTED.assertion)
+    recording = prepare_readoption(memory_id=earlier.id, path=path, at=NOW, reason='The earlier policy applies.',
+                                   attribution=UNATTRIBUTED.attribution, assertion=assertion)
+    # The same facts always render the same entry.
+    assert [entry.to_dict() for entry in readoption_entries(recording.operation)] == [
+        entry.to_dict() for entry in recording.entries]
+    # Changing the path records, the assertion passed in or the rendered entry leaves the facts as they were.
+    facts = deepcopy(recording.operation)
+    path[0].closed_by, path[-1].invalid_at = None, None
+    assertion['workspace_id'] = 'changed'
+    recording.entries[0].metadata['path'][0]['succession']['state'] = 'changed'
+    recording.entries[0].metadata['assertion']['origin'] = 'changed'
+    assert recording.operation == facts
 
 
 def test_a_canceled_target_entry_keeps_its_decision_without_its_reason(store):

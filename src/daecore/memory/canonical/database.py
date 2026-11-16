@@ -213,7 +213,8 @@ class CanonicalDatabase(StoreConnections):
         Annotation changes canonical metadata only, so its caller disables
         extra projection work. Text and eligibility changes always queue their
         projection, even when the caller disables an explicit one. A
-        correction commits through :meth:`commit_operation` instead.
+        correction or readoption commits through :meth:`commit_operation`
+        instead.
         """
         return self._commit_changes(records, events, enqueue_projection=enqueue_projection,
                                     expected_revisions=expected_revisions, revision_ids=revision_ids)
@@ -227,7 +228,7 @@ class CanonicalDatabase(StoreConnections):
         expected_revisions: dict[str, str] | None = None,
         revision_ids: tuple[str, ...] = (),
     ) -> dict[str, str]:
-        """Atomically persist one correction: the records it changed and the entries rendered from its facts."""
+        """Atomically persist one correction or readoption: the records it changed and the entries it writes."""
         return self._commit_changes(records, list(recording.entries), enqueue_projection=True,
                                     expected_revisions=expected_revisions, revision_ids=revision_ids)
 
