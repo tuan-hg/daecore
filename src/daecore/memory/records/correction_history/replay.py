@@ -7,25 +7,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.schema import MemoryEvent, MemoryRecord
 from daecore.memory.records.succession import (
     TERMINAL_SUCCESSION,
     UNAVAILABLE_SUCCESSION,
     SuccessionEndpoint,
-    erasure_succession,
 )
 from daecore.time_utils import format_time
 
-from ._contracts import CORRECTION_HISTORY_TYPES, WinnerDisposition
-from ._validation import reopening_instance, validate_adoption_event
-from .occurrences import (
-    canceled_operation_effects,
-    owned_winner_effects,
-    read_occurrence,
-    retirement_state,
-)
-from .operations import owns_retirement
+from ._contracts import WinnerDisposition
+from .entries import HistoryEntry
+from .occurrences import retirement_state
+from .operations import UNKNOWN, CorrectionHistory, Operation, owns_retirement
 
 
 @dataclass(frozen=True)
@@ -64,50 +57,59 @@ def correction_state_conflicts(records: dict[str, MemoryRecord], events: list[Me
     routes apply only to the final comparison, not historical preimages.
     """
     faults: set[str] = set()
-    occurrences = _read_correction_history(events, faults)
-    replay = _CorrectionReplay(occurrences, faults)
-    for event in events:
-        replay.apply(event)
-    replay.compare_records(records, events)
+    entries = [HistoryEntry(event) for event in events]
+    corrections = _read_correction_history(entries, faults)
+    replay = _CorrectionReplay(corrections, faults)
+    for entry in entries:
+        replay.apply(entry)
+    replay.compare_records(records, entries)
     return faults
 
 
-def _group_correction_history(events, faults):
+@dataclass(frozen=True)
+class _Correction:
+    """A correction's proved facts and its retained retired-target entries, in append order."""
+
+    operation: Operation
+    targets: tuple[HistoryEntry, ...]
+
+
+def _group_correction_history(entries, faults):
     groups, histories = {}, {}
-    for event in events:
-        histories.setdefault(event.record_id, []).append(event)
-        if event.event_type not in CORRECTION_HISTORY_TYPES | {MemoryEventType.CORRECTION_REVERTED}:
+    for entry in entries:
+        histories.setdefault(entry.memory_id, []).append(entry.event)
+        if entry.kind not in ('applied', 'canceled', 'reverted'):
             continue
-        identity = event.metadata.get('correction_id')
-        if identity is None and event.event_type is MemoryEventType.SUPERSEDED and not {
-            'operation_head', 'mode',
-        } & event.metadata.keys():
-            # Retained generic retirement notifications never promised an
-            # operation snapshot. They do not establish correction authority.
+        # Retained generic retirement notifications never promised an
+        # operation snapshot. They do not establish correction authority.
+        if entry.is_bare_retirement_notice:
             continue
+        identity = entry.correction_ref
         if not isinstance(identity, str):
-            faults.add(event.event_id)
+            faults.add(entry.event_id)
             continue
-        groups.setdefault(identity, []).append(event)
+        groups.setdefault(identity, []).append(entry)
     return groups, histories
 
 
-def _read_correction_history(events, faults):
-    groups, histories = _group_correction_history(events, faults)
-    occurrences = {}
+def _read_correction_history(entries, faults):
+    groups, histories = _group_correction_history(entries, faults)
+    corrections = {}
     for identity, group in groups.items():
         try:
-            occurrence = read_occurrence(group)
-            if occurrence.complete:
-                history = histories.get(occurrence.winner_id, [])
-                owned_winner_effects(occurrence, history)
-                if occurrence.canceled:
-                    canceled_operation_effects(occurrence, group, history)
-            occurrences[identity] = occurrence
+            history = CorrectionHistory(identity, [entry.event for entry in group])
+            operation = history.operation()
+            if operation.complete:
+                winner_history = histories.get(operation.winner_id, [])
+                history.owned_effects(winner_history)
+                if operation.canceled:
+                    history.canceled_effects(winner_history)
+            corrections[identity] = _Correction(
+                operation, tuple(entry for entry in group if entry.kind in ('applied', 'canceled')))
         except (ValueError, TypeError, KeyError, StopIteration):
             faults.add(identity)
 
-    return occurrences
+    return corrections
 
 
 def _retirement_snapshot(snapshot):
@@ -119,14 +121,14 @@ def _retirement_snapshot(snapshot):
                        'succession' in snapshot or snapshot['invalid_at'] is None)
 
 
-def _closed_retirement(event, occurrence):
-    winner, incarnation = occurrence.winner_id, occurrence.winner_incarnation_id
+def _closed_retirement(entry, operation):
+    winner, incarnation = operation.winner_id, operation.winner_incarnation
     known = winner is None or incarnation is not None
-    redacted = event.metadata.get('winner_erased') or erasure_succession(event.metadata) is not None
+    redacted = entry.replacement_redacted
     route = (UNAVAILABLE_SUCCESSION if redacted else TERMINAL_SUCCESSION
              if winner is None else SuccessionEndpoint('successor', winner, incarnation) if known else None)
-    return _Retirement(format_time(event.created_at), None if redacted else winner,
-                       occurrence.correction_id, route, known)
+    return _Retirement(format_time(entry.at), None if redacted else winner,
+                       operation.correction_id, route, known)
 
 
 _UNOBSERVED_INSTANCE = object()
@@ -201,126 +203,129 @@ class _ReplayState:
 class _CorrectionReplay:
     """One ordered replay owns expected periods, exact instances and faults."""
 
-    def __init__(self, occurrences, faults):
-        self.occurrences = occurrences
+    def __init__(self, corrections, faults):
+        self.corrections = corrections
         self.faults = faults
         self.state = _ReplayState()
         self.opened: set[str] = set()
         self.current = _Retirement(None, None, None, None)
 
-    def apply(self, event):
-        if event.event_type is MemoryEventType.READOPTED:
+    def apply(self, entry):
+        if entry.kind == 'readopted':
             try:
-                self._adopt(event)
+                self._adopt(entry)
             except (ValueError, TypeError, KeyError):
-                self.faults.add(event.event_id)
+                self.faults.add(entry.event_id)
             return
-        identity = event.metadata.get('correction_id')
-        occurrence = self.occurrences.get(identity) if isinstance(identity, str) else None
+        identity = entry.correction_ref
+        correction = self.corrections.get(identity) if isinstance(identity, str) else None
         try:
-            self._reopen(event, occurrence)
-            if occurrence is None:
+            self._reopen(entry, correction)
+            if correction is None:
                 return
-            if event.event_type in CORRECTION_HISTORY_TYPES:
-                self._close_target(event, occurrence, identity)
-            elif event.event_type is MemoryEventType.CORRECTION_REVERTED:
-                if event.metadata.get('role') == 'winner':
-                    self._undo_winner(event, occurrence, identity)
+            if entry.kind in ('applied', 'canceled'):
+                self._close_target(entry, correction, identity)
+            elif entry.kind == 'reverted':
+                if entry.restores_replacement:
+                    self._undo_winner(entry, correction.operation, identity)
                 else:
-                    self._undo_target(event, occurrence, identity)
+                    self._undo_target(entry, correction, identity)
         except (ValueError, TypeError, KeyError, StopIteration):
             self.faults.add(identity)
 
-    def _adopt(self, event):
-        validate_adoption_event(event.metadata, subject=event.record_id)
-        path = event.metadata['path']
+    def _adopt(self, entry):
+        path = entry.adoption_path()
         for prior in path:
             if 'id' not in prior:
                 continue
             identity = prior['id']
             before = _retirement_snapshot(prior)
             if not self.state.permits(identity, before, partial=True, incarnation=prior['incarnation_id']):
-                self.faults.add(event.event_id)
+                self.faults.add(entry.event_id)
             # The committed snapshot proves the state reviewed at this
             # adoption, even if an earlier event was removed by erasure.
             self.state.remember(identity, before, incarnation=prior['incarnation_id'])
-        self.state.remember(event.record_id, self.current)
+        self.state.remember(entry.memory_id, self.current)
         terminal = path[-1]
         if len(path) > 1 and 'id' in terminal:
             self.state.remember(terminal['id'], replace(
-                _retirement_snapshot(terminal), superseded_by=event.record_id,
-                succession=SuccessionEndpoint('successor', event.record_id, path[0]['incarnation_id']),
+                _retirement_snapshot(terminal), superseded_by=entry.memory_id,
+                succession=SuccessionEndpoint('successor', entry.memory_id, path[0]['incarnation_id']),
             ))
 
-    def _reopen(self, event, occurrence):
-        opened_instance = reopening_instance(event)
+    def _reopen(self, entry, correction):
+        opened_instance = entry.reopened_instance()
         if opened_instance is not None:
-            if occurrence is None and event.metadata.get('operation_head_erased') is not True:
-                self.faults.add(event.event_id)
+            if correction is None and not entry.description_erased:
+                self.faults.add(entry.event_id)
             else:
-                self.state.remember(event.record_id, self.current, incarnation=opened_instance)
+                self.state.remember(entry.memory_id, self.current, incarnation=opened_instance)
 
-    def _close_target(self, event, occurrence, identity):
-        before = _retirement_snapshot(event.metadata['snapshot'])
-        if not before.agrees(self.current) or not self.state.permits(event.record_id, before):
+    def _close_target(self, entry, correction, identity):
+        before = _retirement_snapshot(entry.preimage)
+        if not before.agrees(self.current) or not self.state.permits(entry.memory_id, before):
             self.faults.add(identity)
-        self.state.remember(event.record_id, _closed_retirement(event, occurrence),
-                            incarnation=event.metadata['snapshot'].get('incarnation_id'))
-        if identity not in self.opened and occurrence.winner_id is not None:
-            self._open_winner(occurrence, identity)
+        self.state.remember(entry.memory_id, _closed_retirement(entry, correction.operation),
+                            incarnation=entry.preimage.get('incarnation_id'))
+        if identity not in self.opened and correction.operation.winner_id is not None:
+            self._open_winner(correction.operation, identity)
 
-    def _open_winner(self, occurrence, identity):
-        winner = occurrence.winner_id
+    def _open_winner(self, operation, identity):
+        winner = operation.winner_id
         self.opened.add(identity)
-        disposition = occurrence.winner_disposition
-        if occurrence.winner_before is not None and winner in self.state:
-            if not self.state.permits(winner, _retirement_snapshot(occurrence.winner_before), partial=True):
+        disposition = operation.disposition
+        before = operation.winner.preimage
+        if before is not None and winner in self.state:
+            if not self.state.permits(winner, _retirement_snapshot(before), partial=True):
                 self.faults.add(identity)
         if disposition in {WinnerDisposition.CREATED, WinnerDisposition.REOPENED_RETIRED}:
-            self.state.remember(winner, self.current, incarnation=occurrence.winner_incarnation_id)
+            self.state.remember(winner, self.current, incarnation=operation.winner_incarnation)
         elif disposition is WinnerDisposition.REUSED_CURRENT and not self.state.permits(winner, self.current):
             self.faults.add(identity)
 
-    def _undo_winner(self, event, occurrence, identity):
-        winner = occurrence.winner_id
-        after = _retirement_snapshot(event.metadata.get('state_after'))
-        if occurrence.winner_disposition is WinnerDisposition.REUSED_CURRENT:
+    def _undo_winner(self, entry, operation, identity):
+        winner = operation.winner_id
+        before = operation.winner.preimage if operation.winner is not None else None
+        after = _retirement_snapshot(entry.state_after)
+        if operation.disposition is WinnerDisposition.REUSED_CURRENT:
             if not self.state.permits(winner, after, partial=True):
                 self.faults.add(identity)
             return
-        if occurrence.winner_disposition is WinnerDisposition.REOPENED_RETIRED and occurrence.winner_before is not None:
-            if not after.agrees(_retirement_snapshot(occurrence.winner_before), partial=True):
+        if operation.disposition is WinnerDisposition.REOPENED_RETIRED and before is not None:
+            if not after.agrees(_retirement_snapshot(before), partial=True):
                 self.faults.add(identity)
-        elif occurrence.winner_disposition is WinnerDisposition.CREATED and not after.agrees(
-            _Retirement(format_time(event.created_at), None, None, TERMINAL_SUCCESSION),
-            partial=occurrence.legacy,
+        elif operation.disposition is WinnerDisposition.CREATED and not after.agrees(
+            _Retirement(format_time(entry.at), None, None, TERMINAL_SUCCESSION),
+            # Undos written before corrections were described need not record the replacement's route.
+            partial=operation.description is UNKNOWN,
         ):
             self.faults.add(identity)
         self.state.remember(winner, after)
 
-    def _undo_target(self, event, occurrence, identity):
-        winner = occurrence.winner_id
-        source = next(item for item in occurrence.targets if item.record_id == event.record_id)
-        after = _retirement_snapshot(source.metadata['snapshot'])
-        if not occurrence.legacy and not _retirement_snapshot(event.metadata.get('state_after')).agrees(after, partial=True):
+    def _undo_target(self, entry, correction, identity):
+        operation = correction.operation
+        winner = operation.winner_id
+        source = next(item for item in correction.targets if item.memory_id == entry.memory_id)
+        after = _retirement_snapshot(source.preimage)
+        if (operation.description is not UNKNOWN
+                and not _retirement_snapshot(entry.state_after).agrees(after, partial=True)):
             self.faults.add(identity)
-        if not self.state.matches(event.record_id, _closed_retirement(source, occurrence), partial=True):
+        if not self.state.matches(entry.memory_id, _closed_retirement(source, operation), partial=True):
             self.faults.add(identity)
-        self.state.remember(event.record_id, after)
+        self.state.remember(entry.memory_id, after)
         # Earlier producers retained a created winner and could give
         # it a reverse pointer. Preserve that historical evidence.
-        if (occurrence.legacy and occurrence.winner_disposition is WinnerDisposition.CREATED
+        if (operation.description is UNKNOWN and operation.disposition is WinnerDisposition.CREATED
                 and winner is not None and self.state.matches(winner, self.current)):
-            self.state.remember(winner, _Retirement(format_time(event.created_at),
-                event.record_id if occurrence.mode == 'replace' else None, None, None, False))
+            self.state.remember(winner, _Retirement(format_time(entry.at),
+                entry.memory_id if operation.kind == 'replace' else None, None, None, False))
 
-    def compare_records(self, records, events):
+    def compare_records(self, records, entries):
         # Administrative routes are current-state overlays; applying them while
         # replaying earlier decisions would rewrite their historical preimages.
         surviving_routes = {
-            (event.record_id, event.metadata.get('correction_id'), format_time(event.created_at)): route
-            for event in events if event.event_type is MemoryEventType.SUPERSEDED
-            and (route := erasure_succession(event.metadata)) is not None
+            (entry.memory_id, entry.correction_ref, format_time(entry.at)): route
+            for entry in entries if entry.kind == 'applied' and (route := entry.erasure_route) is not None
         }
         self.faults.update(self.state.conflicts(records, surviving_routes))
         self._check_retirement_owners(records)
@@ -328,10 +333,9 @@ class _CorrectionReplay:
     def _check_retirement_owners(self, records):
         for record in records.values():
             if record.closed_by is not None:
-                occurrence = self.occurrences.get(record.closed_by)
-                if occurrence is None or not any(
-                    event.record_id == record.id
-                    and owns_retirement(record, event.metadata.get('correction_id'), event.created_at)
-                    for event in occurrence.targets
+                correction = self.corrections.get(record.closed_by)
+                if correction is None or not any(
+                    entry.memory_id == record.id and owns_retirement(record, entry.correction_ref, entry.at)
+                    for entry in correction.targets
                 ):
                     self.faults.add(record.id)

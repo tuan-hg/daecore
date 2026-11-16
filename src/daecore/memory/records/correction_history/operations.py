@@ -148,6 +148,9 @@ class Operation:
     author: dict[str, Any]
     # The memory whose history records the correction's description, reason and author.
     recorded_on: str | None
+    # Whether the entry that describes the whole correction is retained: 'kept', ERASED when forgetting removed
+    # it, or UNKNOWN when the history never establishes one, as in entries written before descriptions existed.
+    description: Literal['kept'] | Absent
     targets: tuple[Participant, ...]
     winner: Participant | None
     disposition: WinnerDisposition | Absent
@@ -232,6 +235,7 @@ def _operation(occurrence: CorrectionOccurrence) -> Operation:
         author=({key: value for key in ('client', 'model') if (value := header.metadata.get(key))}
                 if header is not None else {}),
         recorded_on=header.record_id if header is not None else None,
+        description='kept' if header is not None else UNKNOWN if occurrence.legacy else ERASED,
         targets=tuple(_target(event) for event in occurrence.targets),
         winner=winner,
         disposition=occurrence.winner_disposition if occurrence.winner_disposition is not None else UNKNOWN,
