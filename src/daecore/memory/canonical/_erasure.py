@@ -23,13 +23,13 @@ from daecore.memory.canonical.reference_cleanup import (
 )
 from daecore.memory.canonical.retry_outcome_schema import redact_invocation_results
 from daecore.memory.records import retirement
+from daecore.memory.records.correction_history.erasure import annotate_erasure_succession
 from daecore.memory.records.schema import (
     MemoryEvent,
 )
 from daecore.memory.records.succession import (
     SuccessionEndpoint,
     SuccessionNode,
-    annotate_erasure_succession,
     prepare_surviving_successors,
     publishable_successions,
     reconcile_successions,

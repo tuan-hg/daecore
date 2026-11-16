@@ -21,6 +21,7 @@ from daecore.memory.name_support import NAME_DETAILS_TIME_PATHS
 from daecore.memory.read_facts import CORRECTION_TIME_PATHS, MemoryDecisionFacts
 from daecore.memory.records.continuity_provenance import CONTINUITY_PROVENANCE_KEY
 from daecore.memory.records.contracts import EVENT_HEADER_TIME_PATHS
+from daecore.memory.records.correction_history.recording import HISTORY_TIME_PATHS
 from daecore.memory.records.origin_rights import (
     CHUNK_COUNT_KEY,
     CHUNK_HASH_KEY,
@@ -72,12 +73,7 @@ _SHOWN_TIMES = (
     ('delivered_queries', 'rows', '[]', 'created_at'),
     # The citations an event keeps whole: those an edit added, since removed.
     ('events', 'rows', '[]', 'metadata', 'added', '[]', 'at'),
-    ('events', 'rows', '[]', 'metadata', 'state_after', 'invalid_at'),
-    ('events', 'rows', '[]', 'metadata', 'path', '[]', 'invalid_at'),
-    *((('events', 'rows', '[]', 'metadata', *base, *field))
-      for base in (('snapshot',), ('operation', 'winner_before'))
-      for field in (('invalid_at',), ('authors', '[]', 'at'), ('first_recorded', 'created_at'),
-                    ('first_recorded', 'carried', '*'), ('provenance', 'producer_history', '[]', 'ts'))),
+    *(('events', 'rows', '[]', 'metadata', *path) for path in HISTORY_TIME_PATHS),
     ('lifecycle_details', 'dormant_at'), ('lifecycle_details', 'auto_long_until'),
     ('lifecycle_details', 'basis_event_at'), ('lifecycle_details', 'last_credited_at'),
     ('provenance', 'continuity', 'first_seen_at'), ('provenance', 'continuity', 'last_seen_at'),

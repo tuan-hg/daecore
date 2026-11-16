@@ -8,8 +8,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Literal
 
 from ..contracts import MemoryEventType
-from ..succession import SuccessionEndpoint, erasure_succession
+from ..succession import SuccessionEndpoint
 from ._validation import reopening_instance, validate_adoption_event
+from .erasure import erasure_succession
 from .operations import STEP_KINDS
 
 if TYPE_CHECKING:

@@ -11,13 +11,13 @@ from daecore.memory.records.contracts import (
     MemoryEventType,
 )
 from daecore.memory.records.succession import (
-    ERASURE_SUCCESSION_KEY,
     SUCCESSION_KEY,
     SuccessionEndpoint,
 )
 from daecore.time_utils import format_time, parse_time
 
 from .effects import CorrectionHistoryError
+from .erasure import ERASURE_SUCCESSION_KEY
 
 if TYPE_CHECKING:
     from daecore.memory.records.schema import MemoryEvent

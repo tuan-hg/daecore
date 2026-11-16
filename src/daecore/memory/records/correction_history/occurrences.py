@@ -14,14 +14,11 @@ from daecore.memory.records.contracts import (
     SAC_FIRST_RECORDED_KEY,
     MemoryEventType,
 )
-from daecore.memory.records.succession import (
-    ERASURE_SUCCESSION_KEY,
-    SUCCESSION_KEY,
-    scrub_historical_succession,
-)
+from daecore.memory.records.succession import SUCCESSION_KEY
 from daecore.time_utils import format_time
 
 from .effects import CorrectionHistoryError
+from .erasure import ERASURE_SUCCESSION_KEY
 
 if TYPE_CHECKING:
     from daecore.memory.records.schema import MemoryEvent, MemoryRecord
@@ -43,27 +40,6 @@ from ._validation import (
     validate_occurrence_event,
     validate_snapshot,
 )
-
-
-def erased_adoption_metadata(original: dict, scrubbed: dict, erased: set[str], *, excluded_instances=()) -> dict:
-    """Retain an adoption fact after erasure without restoring any removed id."""
-    result = deepcopy(scrubbed)
-    # The closed path shape contains only identity and retirement fields. Keep
-    # erased positions, not their identities, so adjacent survivors never become
-    # an invented direct edge when an intermediate adoption is also erased.
-    result['path'] = []
-    for prior in original['path']:
-        if prior.get('id') in erased or (prior.get('id'), prior.get('incarnation_id')) in excluded_instances:
-            result['path'].append({'erased': True})
-        else:
-            kept = deepcopy(prior)
-            lost = scrub_historical_succession(prior, kept, erased, field=SUCCESSION_KEY,
-                                               excluded_instances=excluded_instances)
-            if lost or kept.get('superseded_by') in erased:
-                kept['superseded_by'] = None
-            result['path'].append(kept)
-    return result
-
 
 
 def retirement_state(record: MemoryRecord) -> dict[str, Any]:
@@ -275,62 +251,6 @@ class _OccurrenceReader:
         _references(inverse_head.metadata.get('inverse_effect_ids'), EvidenceKind.EVENT, 'inverse effects')
 
 
-def erased_occurrence_metadata(
-    original: dict, rewritten: dict, erased: set[str], *, kind='superseded', excluded_instances=(),
-) -> dict:
-    """Keep typed absence facts after the shared reference scrubber removes IDs."""
-    result = deepcopy(rewritten)
-    if (original.get('winner_id') in erased
-            or (original.get('winner_id'), original.get('winner_incarnation_id')) in excluded_instances):
-        result.update(winner_id=None, winner_erased=True)
-        if 'winner_incarnation_id' in original:
-            result['winner_incarnation_id'] = None
-    if original.get('operation_head_target') in erased:
-        result.update(operation_head_target=None, operation_head_erased=True)
-    if kind == 'reaffirmed':
-        return result
-    if kind == 'correction_reverted':
-        if isinstance(original.get('state_after'), dict):
-            lost = scrub_historical_succession(original['state_after'], result['state_after'], erased,
-                                               field=SUCCESSION_KEY, excluded_instances=excluded_instances)
-            if lost or original['state_after'].get('superseded_by') in erased:
-                result['state_after']['superseded_by'] = None
-        if result.get('winner_erased'):
-            result.pop('winner_after', None)
-            if 'inverse_effect_ids' in result:
-                result['inverse_effect_ids'] = []
-        return result
-
-    def snapshot(before, after):
-        if not isinstance(before, dict) or not isinstance(after, dict):
-            return after
-        lost = scrub_historical_succession(before, after, erased, field=SUCCESSION_KEY,
-                                           excluded_instances=excluded_instances)
-        if lost or before.get('superseded_by') in erased:
-            after['superseded_by'] = None
-            after['erased_references'] = sorted(set(after.get('erased_references', [])) | {'superseded_by'})
-        return after
-
-    if not isinstance(original.get('snapshot'), dict):
-        return result
-    result['snapshot'] = snapshot(original['snapshot'], result['snapshot'])
-    if 'operation' in result:
-        operation, prior = result['operation'], original['operation']
-        missing = len(set(prior['target_ids']) & erased)
-        if missing:
-            operation['forgotten_targets'] = prior.get('forgotten_targets', 0) + missing
-        operation['winner_before'] = snapshot(prior['winner_before'], operation['winner_before'])
-        if isinstance(prior['incoming_before'], list):
-            operation['incoming_before'] = [entry for entry in operation['incoming_before']
-                                            if set(entry) == {'kind', 'identity', 'subject', 'signature'}]
-        if result.get('winner_erased'):
-            operation.update(winner_incarnation_id=None, winner_before=None, owned_event_ids=[])
-            if operation['incoming_before'] is not None:
-                operation['incoming_before'] = []
-    return result
-
-
-
 def owned_winner_effects(occurrence: CorrectionOccurrence, history: list[MemoryEvent]) -> list[MemoryEvent]:
     """Require exact effect identity, subject, operation and producer semantics."""
     return verify_winner_effects(
@@ -410,6 +330,6 @@ def verify_canceled_effects(effects, inverse, winner_history, *, correction_id, 
 __all__ = ['CORRECTION_OCCURRENCE_SCHEMA_VERSION', 'CORRECTION_HISTORY_TYPES', 'CorrectionHistoryError', 'CorrectionOccurrence',
            'REOPENED_INCARNATION_KEY', 'reopening_instance',
            'WinnerDisposition', 'correction_mode', 'read_occurrence', 'retirement_state', 'retirement_snapshot', 'winner_snapshot',
-           'validate_occurrence_event', 'validate_snapshot', 'validate_adoption_event', 'erased_adoption_metadata',
-           'erased_occurrence_metadata', 'owned_winner_effects', 'canceled_operation_effects',
+           'validate_occurrence_event', 'validate_snapshot', 'validate_adoption_event',
+           'owned_winner_effects', 'canceled_operation_effects',
            'verify_winner_effects', 'verify_canceled_effects', 'validate_canceled_correction']

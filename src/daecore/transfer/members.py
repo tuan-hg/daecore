@@ -362,18 +362,15 @@ def _required_references(kind, data):
         owned_event_references,
         owned_record_references,
     )
-    from daecore.memory.records.succession import ERASURE_SUCCESSION_KEY, SUCCESSION_KEY
+    from daecore.memory.records.correction_history.erasure import without_unavailable_route
+    from daecore.memory.records.succession import SUCCESSION_KEY
 
     if kind == MEMBER_RECORD:
         route = data.get(SUCCESSION_KEY)
         if isinstance(route, dict) and route.get('state') == 'unavailable':
             data = {key: value for key, value in data.items() if key not in {SUCCESSION_KEY, 'superseded_by'}}
         return owned_record_references(data)
-    metadata = data.get('metadata') or {}
-    route = metadata.get(ERASURE_SUCCESSION_KEY)
-    if isinstance(route, dict) and route.get('state') == 'unavailable':
-        data = {**data, 'metadata': {key: value for key, value in metadata.items() if key != ERASURE_SUCCESSION_KEY}}
-    return owned_event_references(data)
+    return owned_event_references(without_unavailable_route(data))
 
 
 class MemberValidator:
@@ -421,6 +418,7 @@ class MemberValidator:
     # -- observation ---------------------------------------------------------
 
     def observe(self, kind: str, data: dict[str, Any]) -> Any:
+        from daecore.memory.records.correction_history.erasure import entry_succession_instances
         from daecore.memory.records.succession import succession_instances
 
         stage = MEMBER_ORDER.index(kind)
@@ -442,7 +440,8 @@ class MemberValidator:
         else:
             item = self._observe_event(data)
             self.record_latest_at[item.record_id] = max(self.record_latest_at[item.record_id], item.created_at)
-        references = succession_instances(data, event=kind == MEMBER_EVENT) - self.succession_references
+        instances = entry_succession_instances(data) if kind == MEMBER_EVENT else succession_instances(data)
+        references = instances - self.succession_references
         self._add_facts(len(references))
         self.succession_references.update(references)
         return item

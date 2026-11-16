@@ -235,6 +235,7 @@ PUBLIC_MODULES = {
         'daecore.memory.correction_state',
         'daecore.memory.publication',
         'daecore.memory.read_facts',
+        'daecore.memory.records.correction_history.erasure',
         'daecore.memory.records.correction_history.occurrences',
         'daecore.memory.records.correction_history.operations',
         'daecore.memory.records.correction_history.recording',

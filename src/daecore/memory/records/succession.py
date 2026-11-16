@@ -14,7 +14,6 @@ from typing import Any
 from daecore.digests import is_sha256
 from daecore.evidence_identity import EvidenceKind, require_canonical_kind
 
-ERASURE_SUCCESSION_KEY = 'erasure_succession'
 SUCCESSION_KEY = 'succession'
 
 
@@ -87,83 +86,22 @@ class SuccessionNode:
                    record.superseded_by, record.succession, record.closed_by, record.invalid_at)
 
 
-def annotate_erasure_succession(event, record) -> bool:
-    """Attach administrative routing only to the decision that still closes it."""
-    if (getattr(event.event_type, 'value', event.event_type) != 'superseded'
-            or record.closed_by is None or record.succession is None
-            or event.record_id != record.id or event.created_at != record.invalid_at
-            or event.metadata.get('correction_id') != record.closed_by):
-        return False
-    event.metadata[ERASURE_SUCCESSION_KEY] = record.succession.to_dict()
-    return True
-
-
-def erasure_succession(metadata: Mapping[str, Any]) -> SuccessionEndpoint | None:
-    value = metadata.get(ERASURE_SUCCESSION_KEY)
-    return SuccessionEndpoint.from_dict(value) if value is not None else None
-
-
-def succession_instances(payload: Mapping[str, Any], *, event: bool = False) -> set[tuple[str, str]]:
-    """Exact current and historical bindings; authored bodies are never parsed."""
-    fields = [(payload, SUCCESSION_KEY)]
-    if event:
-        metadata = payload.get('metadata') or {}
-        if not isinstance(metadata, dict):
-            return set()
-        operation = metadata.get('operation') or {}
-        fields = [(metadata, ERASURE_SUCCESSION_KEY), (metadata.get('snapshot'), SUCCESSION_KEY),
-                  (metadata.get('state_after'), SUCCESSION_KEY),
-                  (operation.get('winner_before') if isinstance(operation, dict) else None, SUCCESSION_KEY)]
-    found = set()
-    if event and payload.get('event_type') == 'readopted':
-        for prior in metadata.get('path', ()):
-            if not isinstance(prior, Mapping) or prior.get('erased') is True:
-                continue
-            fields.append((prior, SUCCESSION_KEY))
-            try:
-                member = SuccessionEndpoint('successor', prior.get('id'), prior.get('incarnation_id'))
-            except (TypeError, ValueError):
-                continue
-            found.add((member.target_id, member.target_incarnation_id))
-    for parent, key in fields:
-        if not isinstance(parent, Mapping) or parent.get(key) is None:
-            continue
-        try:
-            endpoint = SuccessionEndpoint.from_dict(parent[key])
-        except (TypeError, ValueError):
-            # Malformed held payloads still contribute their ordinary ID refs.
-            continue
-        if endpoint.target_id is not None:
-            found.add((endpoint.target_id, endpoint.target_incarnation_id))
-    if event and payload.get('event_type') in {'superseded', 'canceled_correction'} and metadata.get('winner_id') is not None:
-        try:
-            endpoint = SuccessionEndpoint('successor', metadata['winner_id'], metadata.get('winner_incarnation_id'))
-        except (TypeError, ValueError):
-            pass
-        else:
-            found.add((endpoint.target_id, endpoint.target_incarnation_id))
-    return found
+def succession_instances(payload: Any, *, field: str = SUCCESSION_KEY) -> set[tuple[str, str]]:
+    """The exact saved instance the route in ``payload[field]`` names, if it names one; bodies are never parsed."""
+    if not isinstance(payload, Mapping) or payload.get(field) is None:
+        return set()
+    try:
+        endpoint = SuccessionEndpoint.from_dict(payload[field])
+    except (TypeError, ValueError):
+        # Malformed held payloads still contribute their ordinary ID refs.
+        return set()
+    return {(endpoint.target_id, endpoint.target_incarnation_id)} if endpoint.target_id is not None else set()
 
 
 def clear_succession_fields(payload: dict[str, Any]) -> None:
     """Remove one effective relationship and its binding from a copied proof view."""
     payload['superseded_by'] = None
     payload[SUCCESSION_KEY] = None
-
-
-def scrub_historical_succession(
-    original: Mapping[str, Any], rewritten: dict[str, Any], erased: set[str],
-    *, field: str = ERASURE_SUCCESSION_KEY,
-    excluded_instances: Collection[tuple[str, str]] = (),
-) -> bool:
-    """Redact an old route without rewriting that period to a later decision."""
-    value = original.get(field)
-    endpoint = SuccessionEndpoint.from_dict(value) if value is not None else None
-    if endpoint is not None:
-        excluded = endpoint.target_id in erased or (endpoint.target_id, endpoint.target_incarnation_id) in excluded_instances
-        rewritten[field] = (UNAVAILABLE_SUCCESSION if excluded else endpoint).to_dict()
-        return excluded
-    return False
 
 
 def prepare_surviving_successors(

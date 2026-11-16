@@ -71,9 +71,9 @@ def test_withholding_an_intermediate_keeps_the_surviving_chain_and_its_recovery_
     from daecore.config import load_config
     from daecore.memory.canonical.erasure_ledger import ErasureAuthority, ErasureTarget
     from daecore.memory.correction import supersede_record
+    from daecore.memory.records.correction_history.erasure import ERASURE_SUCCESSION_KEY
     from daecore.memory.records.correction_history.replay import correction_state_conflicts
     from daecore.memory.records.succession import (
-        ERASURE_SUCCESSION_KEY,
         TERMINAL_SUCCESSION,
         SuccessionEndpoint,
     )
@@ -128,9 +128,9 @@ def test_receiver_exclusions_clean_absent_hints_without_withholding_a_new_same_c
     from daecore.config import load_config
     from daecore.memory.correction import supersede_record
     from daecore.memory.records.contracts import MemoryEventType
+    from daecore.memory.records.correction_history.erasure import ERASURE_SUCCESSION_KEY
     from daecore.memory.records.schema import MemoryEvent
     from daecore.memory.records.succession import (
-        ERASURE_SUCCESSION_KEY,
         TERMINAL_SUCCESSION,
         UNAVAILABLE_SUCCESSION,
         SuccessionEndpoint,

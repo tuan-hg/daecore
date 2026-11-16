@@ -40,10 +40,14 @@ from daecore.memory.records.contracts import (
     SAC_CORRECTION_PROVENANCE_KEY,
     forgotten_count,
 )
+from daecore.memory.records.correction_history.erasure import (
+    entry_succession_instances,
+    map_captured_states,
+    redact_erased_entry,
+)
 from daecore.memory.records.succession import (
     SUCCESSION_KEY,
     SuccessionEndpoint,
-    scrub_historical_succession,
     succession_instances,
 )
 
@@ -180,27 +184,19 @@ def _protected_event_metadata(event_type: object, metadata: Any, *, carried: boo
         protected = dict(metadata)
         protected['added'] = _protected_citation_entries(protected.get('added'), carried=carried)
         return protected
-    if str(kind) in {'superseded', 'canceled_correction'}:
-        protected = dict(metadata)
+    return map_captured_states(str(kind), metadata, _protected_captured_state)
 
-        def snapshot(value):
-            if not isinstance(value, dict):
-                return value
-            result = dict(value)
-            if isinstance(result.get('authors'), list):
-                result['authors'] = [_protected_author_fields(author) for author in result['authors']]
-            if 'provenance' in result:
-                result['provenance'] = _ExactBody(result['provenance'])
-            return result
 
-        if 'snapshot' in protected:
-            protected['snapshot'] = snapshot(protected['snapshot'])
-        if isinstance(protected.get('operation'), dict):
-            operation = dict(protected['operation'])
-            operation['winner_before'] = snapshot(operation.get('winner_before'))
-            protected['operation'] = operation
-        return protected
-    return metadata
+def _protected_captured_state(value: Any) -> Any:
+    """Protect the attribution and provenance a correction captured from one participant."""
+    if not isinstance(value, dict):
+        return value
+    result = dict(value)
+    if isinstance(result.get('authors'), list):
+        result['authors'] = [_protected_author_fields(author) for author in result['authors']]
+    if 'provenance' in result:
+        result['provenance'] = _ExactBody(result['provenance'])
+    return result
 
 
 def map_record_metadata_references(
@@ -444,20 +440,8 @@ def scrub_event_fields(event: Any, erased: set[str], *, excluded_instances: Coll
         _scrub_metadata,
     )
     kind = str(getattr(event.event_type, 'value', event.event_type))
-    if kind in {'superseded', 'canceled_correction', 'correction_reverted', 'reaffirmed'}:
-        from daecore.memory.records.correction_history.occurrences import erased_occurrence_metadata
-
-        metadata = erased_occurrence_metadata(event.metadata, metadata, erased, kind=kind,
-                                              excluded_instances=excluded_instances)
-        metadata_changed = metadata_changed or metadata != event.metadata
-    elif kind == 'readopted':
-        from daecore.memory.records.correction_history.occurrences import erased_adoption_metadata
-
-        metadata = erased_adoption_metadata(event.metadata, metadata, erased, excluded_instances=excluded_instances)
-        metadata_changed = metadata_changed or metadata != event.metadata
-    if isinstance(metadata, dict):
-        scrub_historical_succession(event.metadata, metadata, erased, excluded_instances=excluded_instances)
-        metadata_changed = metadata_changed or metadata != event.metadata
+    metadata = redact_erased_entry(kind, event.metadata, metadata, erased, excluded_instances=excluded_instances)
+    metadata_changed = metadata_changed or metadata != event.metadata
     if metadata_changed:
         event.metadata = metadata
         changed = True
@@ -671,8 +655,9 @@ def indexed_reference_rows(payload: dict[str, Any], *, event: bool = False) -> s
     """One reverse index owns bare references, exact succession bindings and IDs written in text."""
     references = event_reference_rows(payload) if event else record_reference_rows(payload)
     references |= written_reference_rows(payload, event=event)
+    instances = entry_succession_instances(payload) if event else succession_instances(payload)
     return {(owner, target, '') for owner, target in references} | {
-        ('succession', identity, incarnation) for identity, incarnation in succession_instances(payload, event=event)
+        ('succession', identity, incarnation) for identity, incarnation in instances
     }
 
 

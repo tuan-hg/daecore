@@ -24,6 +24,16 @@ from .occurrences import retirement_state
 if TYPE_CHECKING:
     from ..schema import MemoryRecord
 
+# The times an entry records besides its own, as key paths into its metadata: the state an undo restored, each
+# memory on a readoption path, and each participant state a correction captured. '[]' steps into every list item
+# and '*' into every mapping value.
+HISTORY_TIME_PATHS = (
+    ('state_after', 'invalid_at'), ('path', '[]', 'invalid_at'),
+    *((*base, *field) for base in (('snapshot',), ('operation', 'winner_before'))
+      for field in (('invalid_at',), ('authors', '[]', 'at'), ('first_recorded', 'created_at'),
+                    ('first_recorded', 'carried', '*'), ('provenance', 'producer_history', '[]', 'ts'))),
+)
+
 
 def correction_entries(
     *, correction_id: str, mode: str, reason: str, at: datetime, attribution: dict[str, Any],
@@ -153,5 +163,5 @@ def canceled_target_entry(event: MemoryEvent, *, commitment: str, canceled_at: s
     return replace(event, event_type=MemoryEventType.CANCELED_CORRECTION, reason=None, metadata=metadata)
 
 
-__all__ = ['UndoBinding', 'canceled_target_entry', 'correction_entries', 'readoption_entry', 'record_inverse_effects',
+__all__ = ['HISTORY_TIME_PATHS', 'UndoBinding', 'canceled_target_entry', 'correction_entries', 'readoption_entry', 'record_inverse_effects',
            'replacement_undo_entry', 'seal_undo_entries', 'target_undo_entry']
