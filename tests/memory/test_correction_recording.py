@@ -1,5 +1,6 @@
 """What correction history records, its own readers read back unchanged."""
 from copy import deepcopy
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -62,6 +63,14 @@ def test_a_recorded_correction_reads_back_as_the_same_complete_decision(store):
     assert operation.ownership.anchor_event_id == entries[0].event_id and operation.ownership.owned_event_ids == ()
     # With every target present, the stored description carries no forgotten-target count at all.
     assert operation.forgotten_targets == 0 and 'forgotten_targets' not in entries[0].metadata['operation']
+
+
+def test_a_correction_never_has_two_replacements(store):
+    _targets, _winner, entries = _merge(store)
+    operation = CorrectionHistory(corr_ref('merge'), entries).operation()
+    another = replace(operation.winner, memory_id=mem_ref('another replacement'))
+    with pytest.raises(ValueError, match='at most one replacement'):
+        replace(operation, participants=(*operation.participants, another))
 
 
 def test_a_recorded_undo_reads_back_as_the_undo_of_that_decision(store):

@@ -143,7 +143,7 @@ class Ownership:
 
 @dataclass(frozen=True, slots=True)
 class Operation:
-    """What one correction did: what it retired, what replaced them, and the effects it owns.
+    """What one correction did: the memories it involved, in their roles, and the effects it owns.
 
     These are the facts its history records; a ``CorrectionAssessment`` says what that history still proves.
     """
@@ -159,8 +159,9 @@ class Operation:
     attribution: Mapping[str, Any]
     # The memory whose history records the correction's description, reason and author.
     recorded_on: str | None
-    targets: tuple[Participant, ...]
-    winner: Participant | None
+    # Every memory involved, in order: the targets, then the replacement, if any. Order and every slot, an erased
+    # one included, are kept as recorded; the role views below never drop or merge one.
+    participants: tuple[Participant, ...]
     disposition: WinnerDisposition | Absent
     ownership: Ownership | None
     # Targets forgotten since, which the description still counts.
@@ -168,6 +169,18 @@ class Operation:
     # What referred to a reopened replacement before the correction, for its undo's dependency proof: the
     # stored dependency-evidence entries, which ``correction_dependencies.decode_dependencies`` reads.
     incoming_before: list | None
+
+    def __post_init__(self) -> None:
+        if sum(part.role == 'winner' for part in self.participants) > 1:
+            raise ValueError('an operation has at most one replacement')
+
+    @property
+    def targets(self) -> tuple[Participant, ...]:
+        return tuple(part for part in self.participants if part.role == 'target')
+
+    @property
+    def winner(self) -> Participant | None:
+        return next((part for part in self.participants if part.role == 'winner'), None)
 
     @property
     def author(self) -> dict[str, Any]:
@@ -247,14 +260,14 @@ def _assessment(occurrence: CorrectionOccurrence) -> CorrectionAssessment:
     described = header.metadata['operation'] if header is not None else None
     if occurrence.winner_id is not None:
         instance = occurrence.winner_incarnation_id
-        winner = Participant('winner', occurrence.winner_id, instance if instance is not None else UNKNOWN,
-                             occurrence.winner_before)
+        winners = (Participant('winner', occurrence.winner_id, instance if instance is not None else UNKNOWN,
+                               occurrence.winner_before),)
     elif any(event.metadata.get('winner_erased') is True for event in occurrence.targets):
-        winner = Participant('winner', ERASED, ERASED, None)
+        winners = (Participant('winner', ERASED, ERASED, None),)
     elif occurrence.mode != 'retire':
-        winner = Participant('winner', UNKNOWN, UNKNOWN, None)
+        winners = (Participant('winner', UNKNOWN, UNKNOWN, None),)
     else:
-        winner = None
+        winners = ()
     operation = Operation(
         public_id=occurrence.correction_id, kind=occurrence.mode,
         at=header.created_at if header is not None else None,
@@ -262,8 +275,7 @@ def _assessment(occurrence: CorrectionOccurrence) -> CorrectionAssessment:
         attribution=({key: header.metadata[key] for key in ATTRIBUTION_FIELDS if key in header.metadata}
                      if header is not None else {}),
         recorded_on=header.record_id if header is not None else None,
-        targets=tuple(_target(event) for event in occurrence.targets),
-        winner=winner,
+        participants=(*(_target(event) for event in occurrence.targets), *winners),
         disposition=occurrence.winner_disposition if occurrence.winner_disposition is not None else UNKNOWN,
         ownership=Ownership(header.event_id, occurrence.owned_event_ids) if header is not None else None,
         forgotten_targets=described.get('forgotten_targets', 0) if described is not None else None,

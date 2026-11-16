@@ -57,15 +57,14 @@ def prepare_correction(
     in that order. Captured states are copied, so later changes to the writer's values never reach the facts.
     """
     event_ids = [memory_event_id() for _target in target_ids]
-    winner = (Participant('winner', winner_id, winner_incarnation, deepcopy(winner_before))
-              if winner_id is not None else None)
+    targets = tuple(Participant('target', target_id, snapshots[target_id]['incarnation_id'],
+                                deepcopy(snapshots[target_id]), event_id)
+                    for target_id, event_id in zip(target_ids, event_ids, strict=True))
+    winners = ((Participant('winner', winner_id, winner_incarnation, deepcopy(winner_before)),)
+               if winner_id is not None else ())
     operation = Operation(
         public_id=correction_id, kind=mode, at=at, reason=reason, attribution=dict(attribution),
-        recorded_on=target_ids[0],
-        targets=tuple(Participant('target', target_id, snapshots[target_id]['incarnation_id'],
-                                  deepcopy(snapshots[target_id]), event_id)
-                      for target_id, event_id in zip(target_ids, event_ids, strict=True)),
-        winner=winner, disposition=disposition,
+        recorded_on=target_ids[0], participants=(*targets, *winners), disposition=disposition,
         ownership=Ownership(event_ids[0], tuple(event.event_id for event in (*assertions, *citation_effects))),
         forgotten_targets=0, incoming_before=deepcopy(incoming_before),
     )
