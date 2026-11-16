@@ -98,14 +98,14 @@ def _refuse_undo_dependencies(store: Any, correction_id: str) -> None:
 
 def _read_correction(store, correction_id):
     try:
-        operation = store.database.correction_history(correction_id).operation()
+        assessment = store.database.correction_history(correction_id).assessment()
     except (ValueError, TypeError, KeyError) as exc:
         raise CorrectionDependencyError(HISTORY_UNREADABLE) from exc
-    if operation.canceled:
+    if assessment.canceled:
         raise CorrectionError(f'correction {correction_id!r} has already been reverted')
-    if not operation.complete:
+    if not assessment.complete:
         raise CorrectionDependencyError(HISTORY_INCOMPLETE)
-    return operation
+    return assessment
 
 
 
@@ -437,7 +437,8 @@ def _seal_cancellation(store, correction_id, *, at, author, authority, retry_dig
     from daecore.memory.records.cancellation import Cancellation
     from daecore.memory.records.validation import validate_record
 
-    operation = _read_correction(store, correction_id)
+    assessment = _read_correction(store, correction_id)
+    operation = assessment.operation
     if at < operation.at:
         # A clock behind the correction is the operator's to fix, as for any other write.
         raise MemoryWriteTimeError.precedes(operation.recorded_on, at, operation.at)
@@ -445,7 +446,7 @@ def _seal_cancellation(store, correction_id, *, at, author, authority, retry_dig
     prior = (decode_dependencies(operation.incoming_before)
              if operation.disposition is WinnerDisposition.REOPENED_RETIRED else ())
     decision = Cancellation.capture(
-        operation, canceled_at=at, incoming_before=prior, retry_digest=retry_digest,
+        assessment, canceled_at=at, incoming_before=prior, retry_digest=retry_digest,
         actor=(author.client, author.model, author.session),
     )
     participants = {ref.commitment: store.database.get_record(ref.record_id) for ref in decision.references}
@@ -522,8 +523,8 @@ def revert_correction(
     from daecore.memory.canonical.retry_outcomes import current_invocation
     from daecore.memory.publication import exclusive_publication
 
-    prepared = _read_correction(store, correction_id)
-    closing_winner = prepared.disposition in {WinnerDisposition.CREATED, WinnerDisposition.REOPENED_RETIRED}
+    disposition = _read_correction(store, correction_id).operation.disposition
+    closing_winner = disposition in {WinnerDisposition.CREATED, WinnerDisposition.REOPENED_RETIRED}
     invocation = current_invocation(store.database)
     with ExitStack() as resources:
         # Every indexed file is read first, and the source index stays still until the commit. The whole

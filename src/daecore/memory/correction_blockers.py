@@ -136,7 +136,7 @@ def _participant_blockers(operation, *, get_record: Any) -> list[UndoBlocker]:
         target = get_record(part.known_id)
         if target is None or target.is_current:
             continue
-        if not (retired_by(target, operation.correction_id, retired_at) and retirement_route(target) == winner):
+        if not (retired_by(target, operation.public_id, retired_at) and retirement_route(target) == winner):
             blockers.append(UndoBlocker('target_changed', code, OWNERSHIP_LOST, target.id))
     if operation.winner_id is not None and get_record(operation.winner_id) is None:
         blockers.append(UndoBlocker('replacement_unavailable', code, REPLACEMENT_UNAVAILABLE))
@@ -169,8 +169,8 @@ def read_undo_check(reader, correction_id: str, *, get_record: Any) -> UndoCheck
     if blockers and blockers[0].kind == 'undone':
         return UndoCheck(tuple(blockers), undone=True)
     try:
-        operation = history.operation()
-        if not operation.complete:
+        assessment = history.assessment()
+        if not assessment.complete:
             blockers.append(UndoBlocker('history_incomplete', CorrectionDependencyError.code, HISTORY_INCOMPLETE))
             return UndoCheck(tuple(blockers))
         dependents = dependent_corrections(reader, correction_id)
@@ -180,6 +180,7 @@ def read_undo_check(reader, correction_id: str, *, get_record: Any) -> UndoCheck
     blockers.extend(UndoBlocker('later_correction', CorrectionDependencyError.code,
                                 f'Correction {dependent} relies on this one; revert it first.', dependent)
                     for dependent in dependents)
+    operation = assessment.operation
     blockers.extend(_participant_blockers(operation, get_record=get_record))
     return UndoCheck(tuple(blockers), references_unread=operation.disposition in _CLOSES_REPLACEMENT)
 

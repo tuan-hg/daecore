@@ -37,18 +37,19 @@ def decode(events: list[MemoryEvent]) -> History:
     for identity, group in groups.items():
         try:
             history = CorrectionHistory(identity, [entry.event for entry in group])
-            operation = history.operation()
-            if operation.complete:
+            assessment = history.assessment()
+            operation = assessment.operation
+            if assessment.complete:
                 winner_history = histories.get(operation.winner_id, [])
                 history.owned_effects(winner_history)
-                if operation.canceled:
+                if assessment.canceled:
                     history.canceled_effects(winner_history)
         except (ValueError, TypeError, KeyError, StopIteration):
             faults.add(identity)
             continue
         targets = {id(entry): _ClosingEntry(entry.event, operation) for entry in group if entry.step == 'close'}
         closing.update(targets)
-        older = operation.description is UNKNOWN
+        older = assessment.description is UNKNOWN
         # History written before corrections were described recorded no undo states, and its undo kept the
         # replacement it had created.
         corrections[identity] = Correction(operation, tuple(targets.values()), undo_records_states=not older,
@@ -75,7 +76,7 @@ class _ClosingEntry(HistoryEntry):
         redacted = self.replacement_redacted
         route = (UNAVAILABLE_SUCCESSION if redacted else TERMINAL_SUCCESSION
                  if winner is None else SuccessionEndpoint('successor', winner, incarnation) if known else None)
-        return DerivedState(format_time(self.at), None if redacted else winner, operation.correction_id, route, known)
+        return DerivedState(format_time(self.at), None if redacted else winner, operation.public_id, route, known)
 
 
 class _RecordedRoutes:

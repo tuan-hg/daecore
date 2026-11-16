@@ -68,15 +68,15 @@ def _refresh_carried_dates(store: Any, get_record, *, canceled: set[str]) -> lis
             if key in visiting:
                 raise CorrectionDependencyError('The carried-date history contains a cycle; inspect its correction history.')
             history = store.database.correction_history(identity)
-            operation = history.operation() if history else None
+            assessment = history.assessment() if history else None
             # Without complete history the carried date stays as recorded: it is never recomputed from less.
-            if operation is None or not operation.complete:
+            if assessment is None or not assessment.complete:
                 cache_dates[key] = parse_time(opaque)
                 continue
-            if operation.canceled:
+            if assessment.canceled:
                 cache_dates[key] = None
                 continue
-            bases = [part.date_basis() for part in operation.targets]
+            bases = [part.date_basis() for part in assessment.operation.targets]
             children = [(parent, instant) for basis in bases for parent, instant in basis.carried.items()]
             dependencies[key] = min(parse_time(basis.created_at) for basis in bases), children
             visiting.add(key)

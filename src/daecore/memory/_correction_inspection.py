@@ -104,7 +104,8 @@ def inspect_correction(store, reference: str) -> dict[str, Any]:
         # A whole id is found as an abbreviated one is: through a memory that keeps its history and opens.
         if not any(get_record(step.memory_id) is not None for step in steps):
             raise UnknownEvidenceReference(f'no correction {correction_id!r} was found')
-        operation = history.operation()
+        assessment = history.assessment()
+        operation = assessment.operation
         # After an erasure an undone correction can keep its undo alone, with no target and no date of its own.
         applied = [step for step in steps if step.kind in ('applied', 'canceled')]
         shown: dict[str, Any] = {'correction_id': correction_id, 'operation': operation.kind}
@@ -122,7 +123,7 @@ def inspect_correction(store, reference: str) -> dict[str, Any]:
                                     'state': _state(winner)}
         if notes := notes_left(record for record in targets.values() if record is not None):
             shown['notes_left'] = notes
-        if operation.canceled:
+        if assessment.canceled:
             undone = [step.at for step in steps if step.kind == 'reverted']
             shown.update(undone=True, undone_at=format_time(max(undone)))
         else:

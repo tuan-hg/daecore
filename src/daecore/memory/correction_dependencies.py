@@ -277,8 +277,9 @@ def _canceled_bookkeeping(store, target_id, later, source_references, deadline, 
                     ref.record_id, correction_id, applied_only=True,
                 )))
             continue
-        operation = history.operation()
-        if not operation.canceled or operation.ownership is None:
+        assessment = history.assessment()
+        operation = assessment.operation
+        if not assessment.canceled or operation.ownership is None:
             continue
         # An erased target makes the inverse incomplete. A deliberately erased
         # winner does not erase the proven fact that the retained targets returned.

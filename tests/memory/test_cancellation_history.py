@@ -55,7 +55,7 @@ def test_a_canceled_reason_leaves_only_bound_history(store, tmp_path, mode, rest
         assert canceled.created_at == prior.created_at
         assert canceled.metadata['canceled_at'] == undo_at.isoformat().replace('+00:00', 'Z')
         assert canceled.reason is None
-        assert current.database.correction_history(correction).operation().canceled
+        assert current.database.correction_history(correction).assessment().canceled
         assert correction in current.database.matching_correction_ids(correction[:16], limit=5)
         refusal = prepare_memory_action(MemoryActionIntent.REVERT, store=current, correction_id=correction[:16])
         assert refusal.code == 'correction_inactive'

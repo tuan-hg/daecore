@@ -142,9 +142,13 @@ class Ownership:
 
 @dataclass(frozen=True, slots=True)
 class Operation:
-    """One correction: what it retired, what replaced them, and what its history still proves."""
+    """What one correction did: what it retired, what replaced them, and the effects it owns.
 
-    correction_id: str
+    These are the facts its history records; a ``CorrectionAssessment`` says what that history still proves.
+    """
+
+    # The operation's public identity: a correction's ``corr_`` id.
+    public_id: str
     kind: Literal['replace', 'merge', 'retire']
     # When it was applied, from the entry that describes the whole correction.
     at: datetime | None
@@ -152,9 +156,6 @@ class Operation:
     author: dict[str, Any]
     # The memory whose history records the correction's description, reason and author.
     recorded_on: str | None
-    # Whether the entry that describes the whole correction is retained: 'kept', ERASED when forgetting removed
-    # it, or UNKNOWN when the history never establishes one, as in entries written before descriptions existed.
-    description: Literal['kept'] | Absent
     targets: tuple[Participant, ...]
     winner: Participant | None
     disposition: WinnerDisposition | Absent
@@ -164,8 +165,6 @@ class Operation:
     # What referred to a reopened replacement before the correction, for its undo's dependency proof: the
     # stored dependency-evidence entries, which ``correction_dependencies.decode_dependencies`` reads.
     incoming_before: list | None
-    complete: bool
-    canceled: bool
 
     @property
     def winner_id(self) -> Any:
@@ -179,6 +178,22 @@ class Operation:
     def disclosed_by(self) -> tuple[str, ...]:
         """The memories whose visibility lets a read show this correction's reason and author."""
         return (self.recorded_on,) if self.recorded_on is not None else ()
+
+
+@dataclass(frozen=True, slots=True)
+class CorrectionAssessment:
+    """A correction's facts, with what its retained history proves about them now."""
+
+    operation: Operation
+    # Whether the history keeps everything an undo would restore: no target forgotten, no replacement erased, no
+    # route that forgetting recorded, no captured state with an erased reference or a route lost to forgetting.
+    # It is no permission to undo: dependency, ownership and revision checks still follow.
+    complete: bool
+    # Whether the history retains an undo of the correction.
+    canceled: bool
+    # Whether the entry that describes the whole correction is retained: 'kept', ERASED when forgetting removed
+    # it, or UNKNOWN when the history never establishes one, as in entries written before descriptions existed.
+    description: Literal['kept'] | Absent
 
 
 @dataclass(frozen=True, slots=True)
@@ -219,7 +234,7 @@ def _target(event: MemoryEvent) -> Participant:
                        snapshot, event.event_id)
 
 
-def _operation(occurrence: CorrectionOccurrence) -> Operation:
+def _assessment(occurrence: CorrectionOccurrence) -> CorrectionAssessment:
     header = occurrence.header
     described = header.metadata['operation'] if header is not None else None
     if occurrence.winner_id is not None:
@@ -232,21 +247,23 @@ def _operation(occurrence: CorrectionOccurrence) -> Operation:
         winner = Participant('winner', UNKNOWN, UNKNOWN, None)
     else:
         winner = None
-    return Operation(
-        correction_id=occurrence.correction_id, kind=occurrence.mode,
+    operation = Operation(
+        public_id=occurrence.correction_id, kind=occurrence.mode,
         at=header.created_at if header is not None else None,
         reason=header.reason if header is not None else None,
         author=({key: value for key in ('client', 'model') if (value := header.metadata.get(key))}
                 if header is not None else {}),
         recorded_on=header.record_id if header is not None else None,
-        description='kept' if header is not None else UNKNOWN if occurrence.legacy else ERASED,
         targets=tuple(_target(event) for event in occurrence.targets),
         winner=winner,
         disposition=occurrence.winner_disposition if occurrence.winner_disposition is not None else UNKNOWN,
         ownership=Ownership(header.event_id, occurrence.owned_event_ids) if header is not None else None,
         forgotten_targets=described.get('forgotten_targets', 0) if described is not None else None,
         incoming_before=described['incoming_before'] if described is not None else None,
-        complete=occurrence.complete, canceled=occurrence.canceled,
+    )
+    return CorrectionAssessment(
+        operation, complete=occurrence.complete, canceled=occurrence.canceled,
+        description='kept' if header is not None else UNKNOWN if occurrence.legacy else ERASED,
     )
 
 
@@ -289,9 +306,16 @@ class CorrectionHistory:
             self._occurrence = read_occurrence(self._events)
         return self._occurrence
 
+    def assessment(self) -> CorrectionAssessment:
+        """The whole correction, proved from its retained history, with what that history proves of it.
+
+        Malformed history raises, including an undo that does not match the correction it names.
+        """
+        return _assessment(self._read())
+
     def operation(self) -> Operation:
-        """The whole correction, proved from its retained history; malformed history raises."""
-        return _operation(self._read())
+        """The whole correction's facts, from the same proved read; malformed history raises."""
+        return self.assessment().operation
 
     def owned_effects(self, winner_history: list[MemoryEvent]) -> list[MemoryEvent]:
         """The replacement's history entries this correction owns, each proved exactly."""
@@ -353,6 +377,7 @@ def applied_correction_ids(events: list[MemoryEvent]) -> frozenset[str]:
                      and isinstance((event.metadata or {}).get('correction_id'), str))
 
 
-__all__ = ['ERASED', 'STEP_KINDS', 'UNKNOWN', 'UNOBSERVED', 'Absent', 'AppliedEntry', 'CorrectionHistory',
-           'CreatedReplacementState', 'DateBasis', 'Operation', 'Ownership', 'Participant', 'Transition',
-           'applied_correction_ids', 'named_corrections', 'owns_retirement', 'retirement_activity', 'transition']
+__all__ = ['ERASED', 'STEP_KINDS', 'UNKNOWN', 'UNOBSERVED', 'Absent', 'AppliedEntry', 'CorrectionAssessment',
+           'CorrectionHistory', 'CreatedReplacementState', 'DateBasis', 'Operation', 'Ownership', 'Participant',
+           'Transition', 'applied_correction_ids', 'named_corrections', 'owns_retirement', 'retirement_activity',
+           'transition']

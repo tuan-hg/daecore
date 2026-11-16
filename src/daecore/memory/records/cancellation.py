@@ -454,11 +454,12 @@ class Cancellation:
         result['linked_memory_ids'] = [refs[key].record_id for key in links if refs[key].record_id is not None]
 
     @classmethod
-    def capture(cls, operation, *, canceled_at, incoming_before=(), dependencies=(), retry_digest=None,
+    def capture(cls, assessment, *, canceled_at, incoming_before=(), dependencies=(), retry_digest=None,
                 actor=(None, None, None)):
-        """Seal the inverse of one complete correction still in force."""
-        if not operation.complete or operation.canceled:
+        """Seal the inverse of one complete correction still in force, from its assessed history."""
+        if not assessment.complete or assessment.canceled:
             raise ValueError('cancellation requires a complete effective correction occurrence')
+        operation = assessment.operation
         refs = {}
 
         def reference(identity, incarnation):
@@ -478,7 +479,7 @@ class Cancellation:
                                         reference=reference)
             participants.append(CancellationParticipant(key, 'winner', None, _digest(before), before))
         ownership = operation.ownership
-        return cls(operation.correction_id, operation.kind, format_time(operation.at),
+        return cls(operation.public_id, operation.kind, format_time(operation.at),
                    ownership.anchor_event_id, operation.disposition,
                    tuple(participants), tuple(refs[key] for key in sorted(refs)), ownership.owned_event_ids,
                    dependency_commitments(incoming_before),

@@ -6,9 +6,11 @@ import pytest
 from daecore.memory.records.authorship import UNATTRIBUTED
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.correction_history.occurrences import (
+    CorrectionHistoryError,
     WinnerDisposition,
     retirement_snapshot,
     validate_canceled_correction,
+    winner_snapshot,
 )
 from daecore.memory.records.correction_history.operations import CorrectionHistory
 from daecore.memory.records.correction_history.recording import (
@@ -16,6 +18,7 @@ from daecore.memory.records.correction_history.recording import (
     canceled_target_entry,
     correction_entries,
     record_inverse_effects,
+    replacement_undo_entry,
     target_undo_entry,
 )
 from daecore.memory.records.correction_history.replay import correction_state_conflicts
@@ -40,8 +43,10 @@ def _merge(store):
 
 def test_a_recorded_correction_reads_back_as_the_same_complete_decision(store):
     targets, winner, entries = _merge(store)
-    operation = CorrectionHistory(corr_ref('merge'), entries).operation()
-    assert (operation.kind, operation.complete, operation.canceled) == ('merge', True, False)
+    assessment = CorrectionHistory(corr_ref('merge'), entries).assessment()
+    assert (assessment.complete, assessment.canceled, assessment.description) == (True, False, 'kept')
+    operation = assessment.operation
+    assert (operation.public_id, operation.kind) == (corr_ref('merge'), 'merge')
     assert (operation.reason, operation.at, operation.recorded_on) == ('Two claims say one thing.', NOW, targets[0].id)
     assert [part.known_id for part in operation.targets] == [target.id for target in targets]
     assert [part.preimage for part in operation.targets] == [retirement_snapshot(target) for target in targets]
@@ -68,11 +73,39 @@ def test_a_recorded_undo_reads_back_as_the_undo_of_that_decision(store):
                               replacement_id=None)]
     record_inverse_effects(undo)
     history = CorrectionHistory(correction, [*entries, *undo])
-    assert history.operation().canceled and history.undone
+    assert history.assessment().canceled and history.undone
     assert history.inverse_applied({evt_ref('undo')}, correction_id=correction, anchor_event_id=anchor,
                                    commitment=commitment)
     # Replaying the recorded retirement and its undo leaves the memory exactly as it is now: current.
     assert correction_state_conflicts({target.id: target}, [*entries, *undo]) == set()
+
+
+def test_an_undo_that_leaves_out_its_replacement_reads_back_as_nothing_not_even_its_facts(store):
+    target = store.remember('An earlier policy.', now=NOW).record
+    winner = store.remember('The current policy.', now=NOW).record
+    correction = corr_ref('replace')
+    entries = correction_entries(
+        correction_id=correction, mode='replace', reason='Policy changed.', at=NOW,
+        attribution=UNATTRIBUTED.attribution, target_ids=[target.id],
+        snapshots={target.id: retirement_snapshot(target)}, winner_id=winner.id,
+        winner_incarnation=winner.incarnation_id, disposition=WinnerDisposition.REUSED_CURRENT,
+        winner_before=winner_snapshot(winner), incoming_before=None, assertions=[], citation_effects=[],
+    )
+    binding = UndoBinding(correction_id=correction, anchor_event_id=entries[0].event_id, recorded_on=target.id,
+                          mode='replace', commitment='c' * 64, attribution=UNATTRIBUTED.attribution)
+    at = NOW + timedelta(seconds=1)
+    undo = [target_undo_entry(binding, target, event_id=evt_ref('undo-target'), at=at, replacement_id=winner.id),
+            replacement_undo_entry(binding, winner, event_id=evt_ref('undo-winner'), at=at,
+                                   disposition=WinnerDisposition.REUSED_CURRENT, canceled_assertions=[],
+                                   canceled_citations=[])]
+    record_inverse_effects(undo)
+    assert CorrectionHistory(correction, [*entries, *undo]).assessment().canceled
+    # The history keeps everything the undo restores, so the undo must account for the replacement as well. One
+    # that does not proves nothing, and even the correction's facts are not read past it.
+    partial = CorrectionHistory(correction, [*entries, undo[0]])
+    for read in (partial.assessment, partial.operation):
+        with pytest.raises(CorrectionHistoryError, match='retained winner'):
+            read()
 
 
 def test_an_undos_record_of_its_created_replacement_is_read_only_when_asked_for(store):

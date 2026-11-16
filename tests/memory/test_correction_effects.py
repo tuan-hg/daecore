@@ -296,12 +296,38 @@ def test_a_correction_without_inverse_facts_reads_as_incomplete_with_its_unknown
     winner = store.remember('A retained current policy.', now=NOW).record
     event = make_superseded_event(target.id, winner_id=winner.id, at=NOW,
                                   correction_id=corr_ref('legacy-change'), authored=True)
-    operation = CorrectionHistory(corr_ref('legacy-change'), [event]).operation()
+    assessment = CorrectionHistory(corr_ref('legacy-change'), [event]).assessment()
+    operation = assessment.operation
     # An older entry describes no whole correction: nothing proves its effects, so nothing can undo it.
-    assert not operation.complete and operation.ownership is None
+    assert not assessment.complete and assessment.description is UNKNOWN and operation.ownership is None
     assert operation.winner_id == winner.id and operation.winner.preimage is None
     # Its flag says the correction created its replacement; which saved instance that was is unknown.
     assert operation.disposition is WinnerDisposition.CREATED and operation.winner.incarnation_id is UNKNOWN
+
+
+def test_a_retirement_carrying_an_erased_replacement_flag_reads_as_incomplete(store):
+    from daecore.memory.records.authorship import UNATTRIBUTED
+    from daecore.memory.records.correction_history.occurrences import (
+        WinnerDisposition,
+        retirement_snapshot,
+    )
+    from daecore.memory.records.correction_history.operations import CorrectionHistory
+    from daecore.memory.records.correction_history.recording import correction_entries
+    from tests._helpers.evidence_ids import corr_ref
+
+    target = store.remember('A claim retired once.', now=NOW).record
+    entries = correction_entries(
+        correction_id=corr_ref('retire'), mode='retire', reason='No longer true.', at=NOW,
+        attribution=UNATTRIBUTED.attribution, target_ids=[target.id],
+        snapshots={target.id: retirement_snapshot(target)}, winner_id=None, winner_incarnation=None,
+        disposition=WinnerDisposition.NONE, winner_before=None, incoming_before=None, assertions=[],
+        citation_effects=[],
+    )
+    # No writer flags an erased replacement on a retirement, which has none. History that carries the flag anyway
+    # stays incomplete, so nothing undoes it, and it never reads as a replacement that was erased.
+    entries[0].metadata['winner_erased'] = 1
+    assessment = CorrectionHistory(corr_ref('retire'), entries).assessment()
+    assert (assessment.complete, assessment.canceled, assessment.operation.winner) == (False, False, None)
 
 
 def test_a_malformed_older_replacement_reference_is_kept_as_recorded_not_read_as_absent(store):
