@@ -208,10 +208,15 @@ def replacement_undo_entry(binding: UndoBinding, winner: MemoryRecord, *, event_
 
 
 def record_inverse_effects(entries: list[MemoryEvent]) -> None:
-    """Name, on the first entry of an undo, the other entries it wrote to compensate."""
-    if entries:
-        entries[0].metadata['inverse_effect_ids'] = [event.event_id for event in entries
-                                                     if event.event_type is not MemoryEventType.CORRECTION_REVERTED]
+    """Name, on the first undo entry of an undo, the other entries it wrote to compensate.
+
+    A recovery can restore no target, so a compensating citation change may come first; it carries only its own
+    change, and never this list.
+    """
+    undo = next((event for event in entries if event.event_type is MemoryEventType.CORRECTION_REVERTED), None)
+    if undo is not None:
+        undo.metadata['inverse_effect_ids'] = [event.event_id for event in entries
+                                               if event.event_type is not MemoryEventType.CORRECTION_REVERTED]
 
 
 def seal_undo_entries(entries: list[MemoryEvent], commitment: str) -> None:

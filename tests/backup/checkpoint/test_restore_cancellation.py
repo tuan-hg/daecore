@@ -7,8 +7,11 @@ import pytest
 from daecore.backup.checkpoint.contracts import CheckpointError
 from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 from daecore.config import load_config
+from daecore.memory.canonical.erasure_ledger import ErasureAuthority, ErasureTarget
 from daecore.memory.correction import revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.records.citations import CitationInput
+from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.store import MemoryStore
 from daecore.security.key_material import bootstrap_master
 from daecore.storage.index.connections import open_db_readonly
@@ -16,6 +19,7 @@ from daecore.storage.index.document_reads import retained_document_texts
 from daecore.time_utils import utc_now
 from daecore.workspace.registry import WorkspaceEntry, register_workspace
 from tests._authority_fixtures import docs_source_stanza, sync_authority_with_registry
+from tests._helpers.erasure import seal_erasure
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests.backup.checkpoint._restore_fixtures import (  # noqa: F401
     _canonical_mutation,
@@ -89,6 +93,38 @@ def test_restore_applies_the_complete_inverse_before_index_publication(installat
     with closing(open_db_readonly(config.index_path, allow_wal=True)) as connection:
         projected = {row[0] for row in connection.execute('SELECT memory_id FROM chunks WHERE memory_id IS NOT NULL')}
         assert projected == current
+
+
+def test_restoring_an_undo_whose_target_was_forgotten_keeps_the_history_readable(installation, tmp_path):
+    config, engine, _source = installation
+    checkpoint = tmp_path / 'historical'
+    at = utc_now() - timedelta(minutes=2)
+    with _canonical_mutation(), closing(MemoryStore(config)) as store:
+        evidence = store.remember('Ports are assigned by the network team.', now=at).record
+        a = store.remember('Use port 3001.', now=at).record
+        b = store.remember('Use port 3002.', now=at).record
+        correction = supersede_record(store, a.id, CorrectionRequest(
+            reason='A correction.', now=at, citations=(CitationInput(evidence.id),),
+            expected_revisions=reviewed_revisions(store, a.id, winner=b),
+        ), replacement=Replacement(b))
+        engine.create_explicit(checkpoint)
+        revert_correction(store, correction['correction_id'], now=at + timedelta(seconds=2))
+        target = store.get(a.id)
+    with _canonical_mutation(), ErasureAuthority.open(config.memory_root.parent, key_config=config) as authority:
+        seal_erasure(authority, [ErasureTarget(target.id, target.incarnation_id)],
+                     request_id='fg_' + '1' * 32, at=at + timedelta(seconds=3))
+    # The checkpoint predates the undo and the forget: restoring it removes the forgotten target first, so the
+    # undo it reapplies restores no target and takes back only the replacement's citation.
+    _restore(engine, config, checkpoint)
+    with closing(MemoryStore(config)) as store:
+        events = store.list_events()
+        assert store.get(a.id) is None and store.get(b.id).is_current and store.get(b.id).citations == []
+        compensating = [event for event in events if 'inverse_effect_ids' in event.metadata]
+        assert [event.event_type for event in compensating] == [MemoryEventType.CORRECTION_REVERTED]
+        reversals = [event.event_id for event in events if event.event_type is MemoryEventType.CITATIONS_CHANGED
+                     and event.metadata.get('correction_id') == correction['correction_id']
+                     and event.metadata.get('operation') == 'revert']
+        assert len(reversals) == 1 and compensating[0].metadata['inverse_effect_ids'] == reversals
 
 
 @pytest.mark.parametrize('edit_after_proof', [False, True])
