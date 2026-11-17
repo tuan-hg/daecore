@@ -163,6 +163,7 @@ def build_assurance_provider_set(
     from daecore.daemon.assurance_provider import (
         BackgroundServicesProvider,
         McpContinuityProvider,
+        RunningModelsProvider,
         RuntimeConfigurationProvider,
     )
     from daecore.inference.assurance_provider import (
@@ -247,6 +248,12 @@ def build_assurance_provider_set(
              resolved_home / "scheduler_state.json", resolved_home / "watcher-state.json"),
             hash_small_files=True),
         action="Checking background services . . .", observe=background.observe_campaign)
+    running_models = RunningModelsProvider(resolved_home)
+    add(running_models, estimate=lambda _health: _path_estimate(
+            "daecore.running-models-assurance-subject.v1",
+            (resolved_home / "daemon.pid", resolved_home / "runtime" / "current"),
+            hash_small_files=True),
+        action="Checking running models . . .", observe=running_models.observe_campaign)
     add(McpContinuityProvider(resolved_home), estimate=lambda _health: _path_estimate(
             "daecore.transport-assurance-subject.v1",
             tuple(sorted(file_probe.path_glob(resolved_home, "mcp_events.jsonl*")))),

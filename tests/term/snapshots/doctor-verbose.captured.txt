@@ -3,6 +3,8 @@ Checking Daecore
     ✓ Installation and settings
       checked 11 Oct 00:00
   Models & hardware · <t>
+    ✓ Running models
+      checked 11 Oct 00:00
     ✓ Hardware setup
       checked 11 Oct 00:00
     ✓ Model test run
@@ -35,12 +37,14 @@ Checking Daecore
     ✓ Backups and restore
       checked 11 Oct 00:00
 
-✓ 13 passed · <t>
+✓ 14 passed · <t>
 Checking Daecore
   Installation & settings · <t>
     ✓ Installation and settings
       checked 11 Oct 00:00
   ▲ Models & hardware · <t> — could not run
+    ✓ Running models
+      checked 11 Oct 00:00
     ✓ Hardware setup
       checked 11 Oct 00:00
     ▲ Model test run: Model verification could not finish while accelerator
@@ -76,12 +80,14 @@ Checking Daecore
     ✓ Backups and restore
       checked 11 Oct 00:00
 
-▲ 12 passed · 1 could not run · <t>
+▲ 13 passed · 1 could not run · <t>
 Checking Daecore
   Installation & settings · <t>
     ✓ Installation and settings
       checked 11 Oct 00:00
   Models & hardware · <t>
+    ✓ Running models
+      checked 11 Oct 00:00
     ✓ Hardware setup
       checked 11 Oct 00:00
     ✓ Model test run
@@ -120,4 +126,4 @@ Checking Daecore
            `daecore memory backup <path>`.
       checked 11 Oct 00:00
 
-✗ 12 passed · 1 failed · <t>
+✗ 13 passed · 1 failed · <t>

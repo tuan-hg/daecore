@@ -258,6 +258,27 @@ def _mapping(value: Any) -> dict[str, Any] | None:
     return dict(value) if isinstance(value, dict) else None
 
 
+def not_serving_models(models: Any) -> tuple[str, ...]:
+    """Each model a running daemon's health reports not serving, with the fault it waits on.
+
+    Every reported state but ready or disabled is one, such as degraded or
+    recovering, named like ``reranker degraded (gpu_provider_failed)``. A
+    malformed block, or an entry without a state, reports none.
+    """
+    if not isinstance(models, dict):
+        return ()
+    rows = []
+    for name, entry in models.items():
+        if not isinstance(entry, dict) or not isinstance(entry.get('state'), str) or entry['state'] in {
+                'ready', 'disabled'}:
+            continue
+        failure, recovery = entry.get('failure'), entry.get('recovery')
+        code = ((failure.get('code') if isinstance(failure, dict) else None)
+                or (recovery.get('failure_code') if isinstance(recovery, dict) else None))
+        rows.append(f"{name} {entry['state']}" + (f' ({code})' if isinstance(code, str) and code else ''))
+    return tuple(rows)
+
+
 def rebuild_outlook(snapshot: dict[str, Any]) -> tuple[str, dict[str, Any] | None] | None:
     """What becomes of the rebuild the served index needs for the current policy.
 
@@ -280,5 +301,6 @@ def rebuild_outlook(snapshot: dict[str, Any]) -> tuple[str, dict[str, Any] | Non
 __all__ = [
     "HEALTH_PROBE_TIMEOUT_SEC",
     "build_snapshot",
+    "not_serving_models",
     "rebuild_outlook",
 ]

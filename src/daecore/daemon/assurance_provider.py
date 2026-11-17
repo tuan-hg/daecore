@@ -60,6 +60,9 @@ class ServiceProbe:
     # whose posture exposes the secret.
     posture_exposed: int = 0
     posture_unverified: int = 0
+    # Each model the service reports not serving, as status names it; None
+    # when the service did not report its models.
+    models_not_serving: tuple[str, ...] | None = None
     # The pidfile published a secret but the listener did not prove it, so
     # only the public health tier could be read: the authenticated blocks
     # above are unknown, not clean.
@@ -215,6 +218,128 @@ def _unanswered_probe(host: str, port: int, record, certificate: str) -> Service
     return ServiceProbe(listening=True, busy=busy)
 
 
+def _valid_pidfile(path: Path) -> bool:
+    from daecore.daemon.pidfile import read_pidfile
+
+    record = read_pidfile(path)
+    if record is None or record.pid is None or record.pid <= 0:
+        return False
+    if record.kind != 'current':
+        # A promotion-handoff reader may replace a legacy daemon, but a
+        # current background-service observation must not call that
+        # transitional identity healthy.
+        return False
+    return (
+        record.complete_current_identity
+        and record.state != 'shutdown-incomplete'
+    )
+
+
+def probe_local_service(home: Path) -> ServiceProbe:
+    """Read the running service through its authenticated health, as one bounded probe."""
+    from daecore import __version__
+    from daecore.daemon.status import not_serving_models
+    from daecore.relay_support.identity import (
+        credential_header_detail,
+        health_identifies_daecore,
+    )
+    from daecore.relay_support.protocol import TICKET_TIMED_OUT, TICKET_UNREACHABLE
+
+    host = '127.0.0.1'
+    record = None
+    certificate = ''
+    try:
+        raw_port = os.environ.get("DAECORE_DAEMON_PORT", "").strip()
+        port = int(raw_port) if raw_port else _settings_port(home)
+    except (OSError, ValueError):
+        port = 7424
+    try:
+        from daecore.daemon.pidfile import read_pidfile
+
+        record = read_pidfile(home / 'daemon.pid')
+        if (
+            record is not None
+            and record.complete_current_identity
+            and record.state != 'shutdown-incomplete'
+        ):
+            candidate = str(record.fields['host']).strip().strip('[]')
+            try:
+                local = ipaddress.ip_address(candidate).is_loopback
+            except ValueError:
+                local = candidate.casefold() == 'localhost'
+            if local:
+                host = candidate
+                port = int(record.fields['port'])
+                certificate = record.fields.get('tls_certificate', '')
+    except (KeyError, OSError, TypeError, ValueError):
+        pass
+    try:
+        with socket.create_connection((host, port), timeout=0.2):
+            pass
+    except OSError:
+        return ServiceProbe(listening=False)
+
+    # The pidfile's attach secret unlocks the authenticated health tier,
+    # where the transport refusal tallies and the posture report live. A
+    # listener that fails the challenge is probed on its public tier only
+    # and the probe says so, because the blocks it could not read are
+    # unknown rather than clean.
+    token = record.fields.get("attach_token") if record is not None else None
+    headers: dict[str, str] = {}
+    credential_unproven = False
+    if isinstance(token, str) and token:
+        minted, reason = credential_header_detail(
+            host, port, token, timeout=_HEALTH_READ_SECONDS, certificate=certificate,
+        )
+        if minted is not None:
+            headers = minted
+        elif reason in (TICKET_TIMED_OUT, TICKET_UNREACHABLE):
+            # No answer to the challenge is the same question as no answer
+            # to the health read: busy or not answering at all.
+            return _unanswered_probe(host, port, record, certificate)
+        else:
+            credential_unproven = True
+    payload, timed_out = _read_health(host, port, headers, timeout=_HEALTH_READ_SECONDS, certificate=certificate)
+    if payload is None:
+        if timed_out:
+            return _unanswered_probe(host, port, record, certificate)
+        return ServiceProbe(listening=True)
+    health_valid = health_identifies_daecore(
+        payload if isinstance(payload, dict) else None
+    )
+    pidfile_valid = _valid_pidfile(home / "daemon.pid")
+    if health_valid and pidfile_valid and record is not None:
+        health_valid = payload.get('pid') == record.pid
+    return ServiceProbe(
+        listening=True,
+        health_valid=health_valid,
+        pidfile_valid=pidfile_valid,
+        version_current=(
+            not health_valid or str(payload.get("version")) == str(__version__)
+        ),
+        live_update_faults=(
+            _live_update_faults(payload.get("live_updates"))
+            if health_valid
+            else 0
+        ),
+        native_items_skipped=(
+            _native_items_skipped(payload.get("live_updates")) if health_valid else 0
+        ),
+        posture_exposed=(
+            _posture_items_in(payload.get("posture"), "exposed") if health_valid else 0
+        ),
+        posture_unverified=(
+            _posture_items_in(payload.get("posture"), "unverified") if health_valid else 0
+        ),
+        models_not_serving=(
+            not_serving_models(payload["models"])
+            if health_valid and isinstance(payload.get("models"), dict) else None
+        ),
+        credential_unproven=credential_unproven,
+        labeling=payload.get('labeling') if health_valid else None,
+    )
+
+
 class BackgroundServicesProvider:
     """Localhost/pidfile service check: bounded for monitoring, complete for Doctor."""
 
@@ -230,7 +355,7 @@ class BackgroundServicesProvider:
         clock=utc_now,
     ) -> None:
         self._home = Path(home)
-        self._probe = probe or self._probe_local_service
+        self._probe = probe or (lambda: probe_local_service(self._home))
         self._state_inspector = state_inspector or (
             lambda: inspect_background_state(self._home)
         )
@@ -329,121 +454,6 @@ class BackgroundServicesProvider:
             return self._result(ObservationVerdict.WARN, 'labeling_incomplete', counts)
         return self._result(ObservationVerdict.PASS, "service_continuity_verified", counts)
 
-    def _probe_local_service(self) -> ServiceProbe:
-        from daecore import __version__
-        from daecore.relay_support.identity import (
-            credential_header_detail,
-            health_identifies_daecore,
-        )
-        from daecore.relay_support.protocol import TICKET_TIMED_OUT, TICKET_UNREACHABLE
-
-        host = '127.0.0.1'
-        record = None
-        certificate = ''
-        try:
-            raw_port = os.environ.get("DAECORE_DAEMON_PORT", "").strip()
-            port = int(raw_port) if raw_port else _settings_port(self._home)
-        except (OSError, ValueError):
-            port = 7424
-        try:
-            from daecore.daemon.pidfile import read_pidfile
-
-            record = read_pidfile(self._home / 'daemon.pid')
-            if (
-                record is not None
-                and record.complete_current_identity
-                and record.state != 'shutdown-incomplete'
-            ):
-                candidate = str(record.fields['host']).strip().strip('[]')
-                try:
-                    local = ipaddress.ip_address(candidate).is_loopback
-                except ValueError:
-                    local = candidate.casefold() == 'localhost'
-                if local:
-                    host = candidate
-                    port = int(record.fields['port'])
-                    certificate = record.fields.get('tls_certificate', '')
-        except (KeyError, OSError, TypeError, ValueError):
-            pass
-        try:
-            with socket.create_connection((host, port), timeout=0.2):
-                pass
-        except OSError:
-            return ServiceProbe(listening=False)
-
-        # The pidfile's attach secret unlocks the authenticated health tier,
-        # where the transport refusal tallies and the posture report live. A
-        # listener that fails the challenge is probed on its public tier only
-        # and the probe says so, because the blocks it could not read are
-        # unknown rather than clean.
-        token = record.fields.get("attach_token") if record is not None else None
-        headers: dict[str, str] = {}
-        credential_unproven = False
-        if isinstance(token, str) and token:
-            minted, reason = credential_header_detail(
-                host, port, token, timeout=_HEALTH_READ_SECONDS, certificate=certificate,
-            )
-            if minted is not None:
-                headers = minted
-            elif reason in (TICKET_TIMED_OUT, TICKET_UNREACHABLE):
-                # No answer to the challenge is the same question as no answer
-                # to the health read: busy or not answering at all.
-                return _unanswered_probe(host, port, record, certificate)
-            else:
-                credential_unproven = True
-        payload, timed_out = _read_health(host, port, headers, timeout=_HEALTH_READ_SECONDS, certificate=certificate)
-        if payload is None:
-            if timed_out:
-                return _unanswered_probe(host, port, record, certificate)
-            return ServiceProbe(listening=True)
-        health_valid = health_identifies_daecore(
-            payload if isinstance(payload, dict) else None
-        )
-        pidfile_valid = self._valid_pidfile(self._home / "daemon.pid")
-        if health_valid and pidfile_valid and record is not None:
-            health_valid = payload.get('pid') == record.pid
-        return ServiceProbe(
-            listening=True,
-            health_valid=health_valid,
-            pidfile_valid=pidfile_valid,
-            version_current=(
-                not health_valid or str(payload.get("version")) == str(__version__)
-            ),
-            live_update_faults=(
-                _live_update_faults(payload.get("live_updates"))
-                if health_valid
-                else 0
-            ),
-            native_items_skipped=(
-                _native_items_skipped(payload.get("live_updates")) if health_valid else 0
-            ),
-            posture_exposed=(
-                _posture_items_in(payload.get("posture"), "exposed") if health_valid else 0
-            ),
-            posture_unverified=(
-                _posture_items_in(payload.get("posture"), "unverified") if health_valid else 0
-            ),
-            credential_unproven=credential_unproven,
-            labeling=payload.get('labeling') if health_valid else None,
-        )
-
-    @staticmethod
-    def _valid_pidfile(path: Path) -> bool:
-        from daecore.daemon.pidfile import read_pidfile
-
-        record = read_pidfile(path)
-        if record is None or record.pid is None or record.pid <= 0:
-            return False
-        if record.kind != 'current':
-            # A promotion-handoff reader may replace a legacy daemon, but a
-            # current background-service observation must not call that
-            # transitional identity healthy.
-            return False
-        return (
-            record.complete_current_identity
-            and record.state != 'shutdown-incomplete'
-        )
-
     def _result(
         self,
         verdict: ObservationVerdict,
@@ -456,6 +466,57 @@ class BackgroundServicesProvider:
             reason_code=reason,
             counts=counts,
             observed_at=self._clock(),
+        )
+
+
+class RunningModelsProvider:
+    """The running service's models, as its authenticated health reports them now."""
+
+    provider_id = "background.models.provider"
+    provider_version = "1"
+
+    def __init__(
+        self,
+        home: Path,
+        *,
+        probe: Callable[[], ServiceProbe] | None = None,
+        clock=utc_now,
+    ) -> None:
+        self._home = Path(home)
+        self._probe = probe or (lambda: probe_local_service(self._home))
+        self._clock = clock
+
+    def observe(self, health: HealthContract) -> ProviderResult:
+        if health.provider_id != self.provider_id:
+            raise ValueError("running-models provider received the wrong health contract")
+        try:
+            probe = self._probe()
+        except Exception:  # noqa: BLE001 - an unreadable service leaves its models unknown
+            probe = ServiceProbe(listening=True)
+        if not probe.listening:
+            # Daecore starts on demand; with no service running, no model is in use.
+            return self._result(ObservationVerdict.PASS, "service_on_demand", ())
+        if probe.models_not_serving is None:
+            # Busy, unproven, another process or no model report: unknown is attention, as the
+            # background check treats a busy service, never a pass or a failed diagnosis.
+            return self._result(ObservationVerdict.WARN, "service_models_unverified", ())
+        if probe.models_not_serving:
+            return self._result(ObservationVerdict.WARN, "service_models_not_serving", probe.models_not_serving)
+        return self._result(ObservationVerdict.PASS, "service_models_serving", ())
+
+    def observe_campaign(self, health: HealthContract, _plan: Any) -> ProviderResult:
+        return self.observe(health)
+
+    def _result(self, verdict: ObservationVerdict, reason: str, rows: tuple[str, ...]) -> ProviderResult:
+        counts = {"models_not_serving": len(rows)}
+        return ProviderResult(
+            verdict,
+            digest_evidence(self.provider_id, verdict, reason, counts),
+            reason_code=reason,
+            counts=counts,
+            observed_at=self._clock(),
+            # Which models, for the reader; the count is the health fact.
+            details=tuple(row[:512] for row in rows[:20] if row.isprintable()),
         )
 
 
@@ -909,7 +970,9 @@ __all__ = [
     "ContinuityEvidenceError",
     "MAX_STANDARD_CONFIG_BYTES",
     "McpContinuityProvider",
+    "RunningModelsProvider",
     "RuntimeConfigurationProvider",
     "ServiceProbe",
     "inspect_background_state",
+    "probe_local_service",
 ]

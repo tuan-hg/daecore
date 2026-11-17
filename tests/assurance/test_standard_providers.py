@@ -372,6 +372,67 @@ def test_background_provider_warns_when_native_memory_items_are_too_large_to_mir
     assert result.counts["native_items_skipped"] == 2
 
 
+def _running_models(tmp_path, probe):
+    from daecore.daemon.assurance_provider import RunningModelsProvider
+
+    return RunningModelsProvider(tmp_path, probe=probe).observe(_health("background.models.health"))
+
+
+def test_running_models_names_each_model_the_service_reports_not_serving(tmp_path) -> None:
+    """Its own check under Models & hardware, so no other service warning can hide it."""
+    from daecore.assurance.contracts import AssuranceArea
+    from daecore.assurance.providers import ObservationVerdict
+    from daecore.daemon.assurance_provider import ServiceProbe
+    from daecore.doctor.guidance import action_for_reason
+    from daecore.doctor.render import message_for_reason
+
+    assert _health("background.models.health").area is AssuranceArea.MODELS_ACCELERATION
+    rows = ('reranker degraded (gpu_provider_failed)', 'classifier recovering (gpu_worker_suspect)')
+    # Another warning the background service check would show first changes nothing here.
+    result = _running_models(tmp_path, lambda: ServiceProbe(
+        listening=True, health_valid=True, pidfile_valid=True, posture_exposed=1, models_not_serving=rows))
+    assert (result.verdict, result.reason_code) == (ObservationVerdict.WARN, "service_models_not_serving")
+    assert result.counts == {"models_not_serving": 2} and result.details == rows
+    assert message_for_reason(result.reason_code) != "Service models not serving."
+    assert action_for_reason(result.reason_code) is not None
+    serving = _running_models(tmp_path, lambda: ServiceProbe(
+        listening=True, health_valid=True, pidfile_valid=True, models_not_serving=()))
+    assert (serving.verdict, serving.counts, serving.details) == (
+        ObservationVerdict.PASS, {"models_not_serving": 0}, ())
+
+
+def test_running_models_with_no_service_reports_nothing_and_an_unread_one_is_unknown(tmp_path) -> None:
+    """Unknown is attention, as for a busy background service: never a pass, never a failed diagnosis."""
+    from daecore.assurance.providers import ObservationVerdict
+    from daecore.daemon.assurance_provider import ServiceProbe
+    from daecore.doctor.guidance import action_for_reason
+    from daecore.doctor.render import message_for_reason
+
+    offline = _running_models(tmp_path, lambda: ServiceProbe(listening=False))
+    assert (offline.verdict, offline.reason_code) == (ObservationVerdict.PASS, "service_on_demand")
+
+    def broken():
+        raise OSError("connection reset")
+
+    # Busy, another process, no model report, or a probe that failed.
+    for probe in (lambda: ServiceProbe(listening=True, busy=True),
+                  lambda: ServiceProbe(listening=True, health_valid=True, pidfile_valid=True),
+                  broken):
+        unknown = _running_models(tmp_path, probe)
+        assert (unknown.verdict, unknown.reason_code) == (ObservationVerdict.WARN, "service_models_unverified")
+    assert message_for_reason("service_models_unverified") != "Service models unverified."
+    assert action_for_reason("service_models_unverified") is not None
+
+
+def test_running_models_drops_a_row_that_is_not_one_printable_line(tmp_path) -> None:
+    from daecore.daemon.assurance_provider import ServiceProbe
+
+    result = _running_models(tmp_path, lambda: ServiceProbe(
+        listening=True, health_valid=True, pidfile_valid=True,
+        models_not_serving=('embedder degraded', 'reranker\ndegraded')))
+    assert result.counts == {"models_not_serving": 2} and result.details == ('embedder degraded',)
+
+
 def test_background_provider_warns_when_the_home_posture_is_exposed(tmp_path) -> None:
     from daecore.assurance.providers import ObservationVerdict
     from daecore.daemon.assurance_provider import (

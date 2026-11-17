@@ -9,7 +9,7 @@ Checking Daecore
   Agent apps · <t>
   Backups & recovery · <t>
 
-✓ 13 passed · <t>
+✓ 14 passed · <t>
 Checking Daecore
   Installation & settings · <t>
   ▲ Models & hardware · <t> — could not run
@@ -25,7 +25,7 @@ Checking Daecore
   Agent apps · <t>
   Backups & recovery · <t>
 
-▲ 12 passed · 1 could not run · <t>
+▲ 13 passed · 1 could not run · <t>
 Checking Daecore
   Installation & settings · <t>
   Models & hardware · <t>
@@ -44,4 +44,4 @@ Checking Daecore
            `daecore doctor`. For a separate manual copy, run
            `daecore memory backup <path>`.
 
-✗ 12 passed · 1 failed · <t>
+✗ 13 passed · 1 failed · <t>

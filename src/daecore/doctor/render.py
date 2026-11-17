@@ -306,6 +306,13 @@ _REASON_MESSAGES = {
         "Daecore is running but busy; it answered without finishing "
         "its full health report in time."
     ),
+    "service_models_not_serving": (
+        "Models in the running Daecore are failing or recovering, so search, indexing or "
+        "labeling may be incomplete until they run successfully again."
+    ),
+    "service_models_unverified": (
+        "The running Daecore did not report its models, so their current state is unknown."
+    ),
     "service_probe_failed": "The Daecore health probe could not complete.",
     "service_runtime_stale": "Daecore is running an older runtime.",
     "service_unresponsive": "Daecore is running but did not answer its health probe.",

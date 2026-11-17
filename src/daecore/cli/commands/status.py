@@ -309,7 +309,9 @@ def _compute_label(snapshot, dot) -> str:
     if mode in _GPU_MODES and daemon.device:
         device = re.sub(r'^GPU \d+: ', '', daemon.device).partition(' (UUID:')[0]
         compute = f'{device} {dot} {compute}'
-    live = _not_serving(daemon)
+    from daecore.daemon.status import not_serving_models
+
+    live = ', '.join(not_serving_models(daemon.models))
     live = f' {dot} {live}' if live else ''
     models = snapshot.models
     if models is None:
@@ -321,17 +323,6 @@ def _compute_label(snapshot, dot) -> str:
         return f"{compute} {dot} {term.count(ready, 'model')} ready{live}"
     return (f"{compute} {dot} {ready:,} of {term.count(len(applicable), 'model')} ready"
             + (f' {dot} {models.detail}' if models.detail else '') + live)
-
-
-def _not_serving(daemon) -> str:
-    """Installed models the running daemon reports not serving, and the fault each waits on."""
-    rows = []
-    for name, entry in (daemon.models or {}).items():
-        if entry.get('state') in {None, 'ready', 'disabled'}:
-            continue
-        code = (entry.get('failure') or {}).get('code') or (entry.get('recovery') or {}).get('failure_code')
-        rows.append(f"{name} {entry['state']}" + (f' ({code})' if code else ''))
-    return ', '.join(rows)
 
 
 def _uptime(seconds: float) -> str:

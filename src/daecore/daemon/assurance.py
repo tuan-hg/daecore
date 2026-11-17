@@ -27,6 +27,7 @@ from daecore.relay_support.protocol import (
 
 _CAPABILITY_ID = "background.services"
 _PROVIDER_ID = "background.services.provider"
+_MODELS_PROVIDER_ID = "background.models.provider"
 _MCP_CONTINUITY_PROVIDER_ID = "background.mcp-continuity.provider"
 
 
@@ -79,6 +80,22 @@ def assurance_declarations() -> FeatureDeclarations:
         repair_recipe_ids=(),
         privacy_class=EvidencePrivacyClass.IDENTITY_ONLY,
     )
+    running_models = HealthContract(
+        health_id="background.models.health",
+        capability_id=_CAPABILITY_ID,
+        owner=capability.owner,
+        public_name="Running models",
+        # The running service's own models, shown beside the checks that test them fresh.
+        area=AssuranceArea.MODELS_ACCELERATION,
+        provider_id=_MODELS_PROVIDER_ID,
+        standard_evidence=StandardEvidencePolicy.LIVE_BOUNDED,
+        doctor_requirement=DoctorRequirement.REQUIRED,
+        monitor_policy=MonitorPolicy(30.0, ("daemon.lifecycle",), durable_catch_up=True),
+        freshness=FreshnessPolicy(90.0, 60.0, 30.0),
+        finding_policy=FindingPolicy("background.models"),
+        repair_recipe_ids=(),
+        privacy_class=EvidencePrivacyClass.IDENTITY_ONLY,
+    )
     mcp_continuity = HealthContract(
         health_id="background.mcp-continuity.health",
         capability_id=_CAPABILITY_ID,
@@ -105,8 +122,8 @@ def assurance_declarations() -> FeatureDeclarations:
     )
     return FeatureDeclarations(
         capabilities=(capability,),
-        health_contracts=(health, mcp_continuity),
-        provider_ids=(_MCP_CONTINUITY_PROVIDER_ID, _PROVIDER_ID),
+        health_contracts=(health, mcp_continuity, running_models),
+        provider_ids=(_MCP_CONTINUITY_PROVIDER_ID, _PROVIDER_ID, _MODELS_PROVIDER_ID),
         recipe_ids=(),
         agent_capabilities=(
             AgentCapabilityDeclaration(

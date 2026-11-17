@@ -151,6 +151,13 @@ _REASON_ACTIONS = {
     "service_busy": (
         "Run `daecore doctor` again once current work, such as model warm-up, finishes."
     ),
+    "service_models_not_serving": (
+        "Daecore retries each on later use, after any wait. If one keeps failing, check the "
+        "hardware and model results in this section."
+    ),
+    "service_models_unverified": (
+        "Rerun `daecore doctor` once Daecore finishes its current work; if this stays, run `daecore restart`."
+    ),
     "service_probe_failed": "Run `daecore restart`.",
     "service_runtime_stale": "Run `daecore restart`.",
     "service_unresponsive": "Run `daecore restart`.",

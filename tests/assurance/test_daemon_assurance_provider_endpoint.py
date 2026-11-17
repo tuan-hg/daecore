@@ -8,13 +8,13 @@ from urllib.error import URLError
 
 import pytest
 
-from daecore.daemon.assurance_provider import BackgroundServicesProvider
+from daecore.daemon.assurance_provider import probe_local_service
 from daecore.daemon.pidfile import running_record, write_pidfile
 from tests._helpers.daemon_tls import fixture_certificate
 
 
-def _response():
-    return io.BytesIO(json.dumps({'pid': 4242, 'version': '0.2.0', 'drain': {}}).encode())
+def _response(**fields):
+    return io.BytesIO(json.dumps({'pid': 4242, 'version': '0.2.0', 'drain': {}, **fields}).encode())
 
 
 def test_probe_uses_ipv6_endpoint_from_complete_current_pidfile(tmp_path):
@@ -41,7 +41,7 @@ def test_probe_uses_ipv6_endpoint_from_complete_current_pidfile(tmp_path):
         'daecore.relay_support.identity.credential_header_detail',
         return_value=({'Authorization': 'Bearer v1.t'}, 'ok'),
     ) as credential:
-        result = BackgroundServicesProvider(tmp_path)._probe_local_service()
+        result = probe_local_service(tmp_path)
 
     tcp.assert_called_once_with(('::1', 7524), timeout=0.2)
     assert http.call_args.args[0].full_url == 'https://[::1]:7524/health'
@@ -75,7 +75,7 @@ def test_probe_rejects_health_from_a_different_process(tmp_path):
     ), mock.patch(
         'daecore.relay_support.identity.credential_header_detail', return_value=(None, 'unproven'),
     ):
-        result = BackgroundServicesProvider(tmp_path)._probe_local_service()
+        result = probe_local_service(tmp_path)
 
     assert result.listening is True
     assert result.health_valid is False
@@ -107,7 +107,29 @@ def _probe(home, *, responses, credential):
     ) as http, mock.patch(
         'daecore.relay_support.identity.credential_header_detail', return_value=credential,
     ):
-        return BackgroundServicesProvider(home)._probe_local_service(), http
+        return probe_local_service(home), http
+
+
+@pytest.mark.parametrize('pid,models,expected', [
+    (4242, {'embedder': {'state': 'degraded', 'failure': {'route': 'query_embedding', 'code': 'gpu_provider_failed'}},
+            'reranker': {'state': 'recovering', 'recovery': {'failure_code': 'gpu_worker_suspect'}},
+            'classifier': {'state': 'disabled'}},
+     ('embedder degraded (gpu_provider_failed)', 'reranker recovering (gpu_worker_suspect)')),
+    # Ready, stateless and malformed entries are not models that stopped serving.
+    (4242, {'embedder': {'state': 'ready'}, 'reranker': {}, 'classifier': 'degraded'}, ()),
+    # A block the service could not build leaves them unknown, as does another process's health.
+    (4242, None, None),
+    (1111, {'embedder': {'state': 'degraded'}}, None),
+])
+def test_the_probe_names_the_models_authenticated_health_reports_not_serving(tmp_path, pid, models, expected):
+    _write_running_pidfile(tmp_path, pid)
+
+    result, _http = _probe(
+        tmp_path, responses=[_response(models=models)], credential=({'Authorization': 'Bearer v1.t'}, 'ok'),
+    )
+
+    assert result.health_valid is (pid == 4242)
+    assert result.models_not_serving == expected
 
 
 def test_a_slow_authenticated_read_with_a_live_public_tier_is_busy(tmp_path):
@@ -174,7 +196,7 @@ def test_without_a_pidfile_the_probe_reads_its_own_home_settings_port(tmp_path, 
     monkeypatch.delenv('DAECORE_DAEMON_PORT', raising=False)
 
     with mock.patch('socket.create_connection', side_effect=OSError('refused')) as connect:
-        result = BackgroundServicesProvider(provider_home)._probe_local_service()
+        result = probe_local_service(provider_home)
 
     assert result.listening is False
     assert connect.call_args.args[0] == ('127.0.0.1', 7431)
@@ -188,10 +210,10 @@ def test_assurance_uses_its_own_home_pin_for_challenge_and_health(tmp_path, monk
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'different-default'))
     with listener() as (port, certificate, _handler):
         publish(provider_home, port, certificate)
-        result = BackgroundServicesProvider(provider_home)._probe_local_service()
+        result = probe_local_service(provider_home)
         assert result.listening and result.health_valid and result.pidfile_valid
         assert not result.credential_unproven
         other, _key = generate_identity()
         publish(provider_home, port, other)
-        refused = BackgroundServicesProvider(provider_home)._probe_local_service()
+        refused = probe_local_service(provider_home)
         assert refused.listening and not refused.health_valid and not refused.busy
