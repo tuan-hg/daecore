@@ -247,10 +247,11 @@ _CITATIONS = (
     'headings above them change, so quote the words the claim rests on. Without a target '
     'quote, `mem_` cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or '
     'whole file, flagged when anything in it changes. A '
-    'records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A `target_path` '
-    'to a file no index holds is watched instead of cited, if this text names that path: it takes no quote, '
-    "stays watched while the text names it, and the reply's `watched_files` gives its entry and whether the "
-    'last scan saw it (`present`, `not_seen` or `unknown`). A citation is a '
+    'records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A file no index '
+    'holds, such as a source file, is never cited, only watched: this text must name its path, or the call is '
+    "refused. A watched path takes no quote, stays watched while the text names it, and the reply's "
+    '`watched_files` gives its entry and whether the last scan saw it (`present`, `not_seen` or `unknown`). '
+    'A citation is a '
     'link, never proof. Cite only what the text rests on; to refer to a memory it replaces, overturns or only '
     'names, write its id in the text instead (a mention, never evidence).'
 )
