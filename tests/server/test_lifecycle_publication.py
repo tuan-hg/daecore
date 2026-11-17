@@ -42,7 +42,7 @@ def test_publication_outcomes_are_recorded_without_undoing_the_swap(tmp_path, mo
 
 @pytest.mark.parametrize('degraded', [False, True])
 def test_reader_retirement_keeps_the_serving_reranker_observable(tmp_path, monkeypatch, degraded):
-    from daecore.inference.execution import AcceleratorError
+    from daecore.inference.failures import AcceleratorError
     from tests._helpers.reranking import serving_reranker
     from tests._helpers.serving_index import create_index
 

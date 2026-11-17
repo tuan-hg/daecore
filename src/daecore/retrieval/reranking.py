@@ -53,7 +53,7 @@ class RerankDegradation:
 
     @property
     def message(self) -> str:
-        from daecore.inference.execution import accelerator_message
+        from daecore.inference.failures import accelerator_message
 
         cause = accelerator_message(self.code)
         if cause is not None:
@@ -251,7 +251,7 @@ class RerankerLifetime:
             # measurably degrades but the failure mode is subtle.
             reason = exception_text.reason(e)
             snapshot = note_failure(ModelRole.RERANKING, e)
-            from daecore.inference.execution import accelerator_failure
+            from daecore.inference.failures import accelerator_failure
 
             fault = accelerator_failure(e)
             if getattr(e, 'degradation_code', None) == (
@@ -277,7 +277,8 @@ class RerankerLifetime:
     @contextmanager
     def session(self) -> Iterator[tuple[Any, RerankDegradation | None]]:
         """Retain one session for a call without locking native inference."""
-        from daecore.inference.execution import AcceleratorError, request_lock
+        from daecore.inference.execution import request_lock
+        from daecore.inference.failures import AcceleratorError
         from daecore.inference.profile import ModelRole, should_attempt
 
         session = None
@@ -327,7 +328,7 @@ class RerankerLifetime:
     def failed(self, session, error: BaseException, *, context: str | None = None) -> RerankDegradation:
         """Count a failed session once, even when several active calls fail."""
         from daecore._exclusive_lock import ExecutionQueueLockError
-        from daecore.inference.execution import accelerator_failure
+        from daecore.inference.failures import accelerator_failure
         from daecore.inference.profile import ModelRole, note_failure
         from daecore.inference.sessions.accelerator_worker import needs_session_rebuild
 

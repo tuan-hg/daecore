@@ -144,7 +144,7 @@ def test_queue_fault_keeps_the_classifiers_provider_and_session(monkeypatch, cir
 @pytest.mark.parametrize('phase', ['build', 'run'])
 @pytest.mark.parametrize('code', ['gpu_request_deadline', 'gpu_availability_timeout'])
 def test_request_deadline_pressure_cannot_count_as_a_provider_incident(monkeypatch, circuits, phase, code):
-    from daecore.inference.execution import AcceleratorError
+    from daecore.inference.failures import AcceleratorError
 
     rebuilt = []
     classifier = _classifier(monkeypatch, [CUDA, CPU], rebuilds=rebuilt)
@@ -355,7 +355,7 @@ def test_an_unanswered_room_check_rebuilds_only_when_no_worker_can_answer(
     decides. A busy device, or a request with nothing left to measure with, is
     checked again shortly: the check is advisory, so even an expiry reported as
     the request's deadline never aborts the call it serves."""
-    from daecore.inference.execution import AcceleratorError
+    from daecore.inference.failures import AcceleratorError
     from daecore.inference.sessions.accelerator_worker import AcceleratorWorkerCrashed
 
     rebuilds: list = []

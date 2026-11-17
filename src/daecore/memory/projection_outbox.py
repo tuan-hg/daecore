@@ -264,7 +264,7 @@ def _environmental_retry_delay(error: BaseException, *, poll_seconds: float) -> 
     """Separate shared index and device failures from a record's finite retry budget."""
     import sqlite3
 
-    from daecore.inference.execution import AcceleratorError
+    from daecore.inference.failures import AcceleratorError
     from daecore.memory.canonical.errors import MemoryStoreLockError
     from daecore.storage.database import DB_ERRORS, DB_OPERATIONAL_ERRORS
     from daecore.storage.index.errors import SchemaMismatchError

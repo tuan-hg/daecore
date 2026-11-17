@@ -878,7 +878,7 @@ class SemanticSearcher:
         degradation = None
         if not (rerank and fusion and rerank_requested()):
             return scores, texts, reranker, degradation
-        from daecore.inference.execution import TEMPORARY_ACCELERATOR_CODES
+        from daecore.inference.failures import TEMPORARY_ACCELERATOR_CODES
         from daecore.observability.rolling import record_rerank_attempt
 
         started = time.perf_counter()

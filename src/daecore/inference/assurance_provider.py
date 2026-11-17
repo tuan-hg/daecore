@@ -16,7 +16,7 @@ from daecore.assurance.providers import (
     digest_evidence,
 )
 from daecore.inference import placement
-from daecore.inference.execution import AcceleratorError
+from daecore.inference.failures import AcceleratorError
 from daecore.time_utils import utc_now
 
 

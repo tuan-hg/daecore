@@ -8,7 +8,7 @@ import pytest
 
 from daecore.classifier.inputs import input_digest, memory_input
 from daecore.daemon.labeler import Labeler, LabelingDeferred, LabelingUnavailable, labeling_lease
-from daecore.inference.execution import AcceleratorError
+from daecore.inference.failures import AcceleratorError
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.store import MemoryStore
 from tests._helpers.classification import FakeClassifier, label_owed, use_classifier

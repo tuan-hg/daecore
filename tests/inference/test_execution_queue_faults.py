@@ -11,7 +11,8 @@ import time
 
 import pytest
 
-from daecore.inference.execution import AcceleratorError, ModelScheduler, inference_request
+from daecore.inference.execution import ModelScheduler, inference_request
+from daecore.inference.failures import AcceleratorError
 
 
 def denied():

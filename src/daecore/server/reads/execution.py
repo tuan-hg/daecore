@@ -310,7 +310,7 @@ def _requested_dates(run: _SearchRun) -> DateSelection | None:
 
 def _ranked_channels(run: _SearchRun, query_pairs, *, selection, corpus_attempted: bool,
                      dates: DateSelection | None) -> _RankedChannels:
-    from daecore.inference.execution import AcceleratorError
+    from daecore.inference.failures import AcceleratorError
     from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
     from daecore.storage.database import ReadPoolRetired

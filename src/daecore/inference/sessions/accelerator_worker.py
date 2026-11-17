@@ -27,15 +27,14 @@ from daecore.inference import execution
 from daecore.inference.execution import (
     GPU_PROVIDERS,
     NATIVE_OPERATION_SECONDS,
-    AcceleratorError,
     final_inference_batch,
     inference_batch,
     inference_wait,
-    is_capacity_refusal,
     request_budget,
     request_lock,
     request_scope,
 )
+from daecore.inference.failures import AcceleratorError, is_capacity_refusal
 
 from ._accelerator_client import _WorkerClient
 from ._accelerator_protocol import (

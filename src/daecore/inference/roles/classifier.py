@@ -56,26 +56,21 @@ from daecore.inference.batch_geometry import (
     padded_length,
     plan_batches,
 )
-from daecore.inference.execution import (
-    GPU_PROVIDERS,
+from daecore.inference.execution import GPU_PROVIDERS, inference_batch, record_failure, request_lock
+from daecore.inference.failures import (
+    CAPACITY,
+    INPUT,
+    QUEUE,
+    RETRYABLE,
     AcceleratorError,
-    inference_batch,
+    classify_fault,
     is_capacity_refusal,
-    record_failure,
-    request_lock,
 )
 from daecore.inference.hardware import CPU_PROVIDER
 from daecore.inference.profile import ModelRole
 from daecore.inference.roles import classifier_artifacts as artifacts
 from daecore.inference.sessions.accelerator_worker import create_resident_session, device_capacity
 from daecore.inference.sessions.locked_session import LockedSession
-from daecore.inference.sessions.provider_faults import (
-    CAPACITY,
-    INPUT,
-    QUEUE,
-    RETRYABLE,
-    classify_fault,
-)
 from daecore.relay_support.diagnostics import stderr_note
 
 # The asserted facets (single taxonomy source: daecore/classifier/facets.py), in

@@ -152,6 +152,7 @@ LAYERS = {
             'daecore.inference.memory_budget',
             'daecore.inference.device_memory',
             'daecore.inference.execution',
+            'daecore.inference.failures',
             'daecore.inference.hardware',
             'daecore.inference.probe',
             'daecore.inference.system',

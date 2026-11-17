@@ -8,7 +8,7 @@ import pytest
 
 from daecore.inference import execution
 from daecore.inference import profile as execution_profile
-from daecore.inference.execution import TEMPORARY_ACCELERATOR_CODES, AcceleratorError
+from daecore.inference.failures import TEMPORARY_ACCELERATOR_CODES, AcceleratorError
 from daecore.inference.profile import ModelRole
 from daecore.inference.roles.lora_reranker import RerankerProviderUnavailable
 from daecore.retrieval.reranking import RerankerLifetime, resolve_rerank_mode

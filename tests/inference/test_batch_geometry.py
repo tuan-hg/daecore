@@ -13,14 +13,13 @@ from daecore.inference.batch_geometry import (
 )
 from daecore.inference.device_memory import DeviceMemory
 from daecore.inference.execution import (
-    AcceleratorError,
     ModelScheduler,
     current_batch_hold,
     inference_batch,
     inference_request,
-    is_capacity_refusal,
     record_background_hold,
 )
+from daecore.inference.failures import AcceleratorError, is_capacity_refusal
 from daecore.inference.sessions import accelerator_worker as worker
 from tests._helpers.memory_capacity import capacity
 

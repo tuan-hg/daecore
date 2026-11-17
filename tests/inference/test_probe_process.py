@@ -61,7 +61,7 @@ print(json.dumps([capacity.reserve_bytes, capacity.available_bytes, reserve_byte
 
 @pytest.mark.parametrize('code', ['gpu_memory_insufficient', 'gpu_queue_timeout', 'gpu_provider_failed'])
 def test_accelerator_cause_survives_the_real_probe_process(code):
-    from daecore.inference.execution import AcceleratorError
+    from daecore.inference.failures import AcceleratorError
 
     with pytest.raises(AcceleratorError) as caught:
         probe.run_python_probe(f'raise AcceleratorError({code!r})')

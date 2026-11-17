@@ -108,7 +108,7 @@ def _load_classifier():
 
 def _deferral(exc: BaseException) -> LabelingDeferred | None:
     """The wait a classifier error stands for, or None when it may concern the input."""
-    from daecore.inference.execution import AcceleratorError
+    from daecore.inference.failures import AcceleratorError
     from daecore.inference.model.registry import ModelStagingInProgress
 
     if isinstance(exc, ModelStagingInProgress):

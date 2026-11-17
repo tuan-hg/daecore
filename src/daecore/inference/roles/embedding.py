@@ -20,13 +20,8 @@ from daecore.inference.batch_geometry import (
     SessionGeometry,
     padded_length,
 )
-from daecore.inference.execution import (
-    GPU_PROVIDERS,
-    AcceleratorError,
-    inference_batch,
-    is_capacity_refusal,
-    request_lock,
-)
+from daecore.inference.execution import GPU_PROVIDERS, inference_batch, request_lock
+from daecore.inference.failures import AcceleratorError, is_capacity_refusal
 from daecore.inference.model.registry import EmbedModelSpec
 from daecore.inference.sequence_budget import QueryWindowExceeded
 from daecore.inference.sessions.accelerator_worker import (

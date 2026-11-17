@@ -16,10 +16,10 @@ from daecore._exclusive_lock import ExecutionQueueLockError
 from daecore.inference import execution
 from daecore.inference.execution import (
     NATIVE_OPERATION_SECONDS,
-    AcceleratorError,
     request_budget,
     wait_for_availability,
 )
+from daecore.inference.failures import AcceleratorError
 
 from ._accelerator_protocol import (
     AcceleratorWorkerError,

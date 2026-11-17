@@ -180,6 +180,7 @@ PUBLIC_MODULES = {
         'daecore.inference.accelerator',
         'daecore.inference.admission_teacher',
         'daecore.inference.execution',
+        'daecore.inference.failures',
         'daecore.inference.memory_budget',
         'daecore.inference.hardware',
         'daecore.inference.model',
@@ -452,9 +453,6 @@ FAULT_TEST_INTERNALS = {
     'daecore.inference.profile.incidents': {
         'tests/inference/test_provider_incident_concurrency.py':
             'a failed ledger publication and overlapping writer processes',
-    },
-    'daecore.inference.sessions.provider_faults': {
-        'tests/inference/test_provider_incidents.py': 'native fault messages and types from each provider failure class',
     },
     'daecore.inference.webgpu': {
         'tests/inference/test_placement_policy.py':

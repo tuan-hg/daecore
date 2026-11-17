@@ -541,7 +541,7 @@ def test_http_deadline_replies_while_the_actual_body_still_owns_its_scopes(
 def test_http_worker_errors_are_not_relabelled_as_the_tool_deadline(
     monkeypatch, registry, runtime_probe, error_kind,
 ):
-    from daecore.inference.execution import AcceleratorError
+    from daecore.inference.failures import AcceleratorError
     from daecore.server.reads import execution as read_execution
 
     error = (TimeoutError('upstream timed out') if error_kind == 'timeout' else

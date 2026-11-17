@@ -150,7 +150,7 @@ def note_failure(role: ModelRole, reason: str | BaseException, *, context: str |
     The caller owns session retirement. Healthy sessions can survive pressure;
     the breaker decides when to retry and whether a native fault makes a role suspect.
     """
-    from daecore.inference.execution import accelerator_failure
+    from daecore.inference.failures import accelerator_failure
 
     fault = accelerator_failure(reason) if isinstance(reason, BaseException) else None
     temporary = fault is not None and fault.temporary

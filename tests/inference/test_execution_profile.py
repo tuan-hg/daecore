@@ -405,7 +405,7 @@ class TestCircuitBreaker:
         assert profile.should_attempt(role)
 
     def test_memory_pressure_during_a_retry_pauses_it_without_counting_as_its_failure(self, monkeypatch):
-        from daecore.inference.execution import AcceleratorError
+        from daecore.inference.failures import AcceleratorError
 
         role = ModelRole.RERANKING
         pressure = AcceleratorError('gpu_memory_insufficient', provider='CUDAExecutionProvider')
@@ -437,7 +437,7 @@ class TestCircuitBreaker:
         'gpu_request_deadline', 'gpu_availability_timeout',
     ])
     def test_pressure_recovers_without_latching_or_erasing_a_real_fault(self, monkeypatch, code):
-        from daecore.inference.execution import AcceleratorError
+        from daecore.inference.failures import AcceleratorError
 
         clock = [100.]
         monkeypatch.setattr(time, 'monotonic', lambda: clock[0])
@@ -466,7 +466,7 @@ class TestCircuitBreaker:
         assert profile.should_attempt(role) and profile.breaker_snapshots() == {}
 
     def test_memory_pressure_after_a_real_fault_still_pauses_the_next_try(self, monkeypatch):
-        from daecore.inference.execution import AcceleratorError
+        from daecore.inference.failures import AcceleratorError
 
         clock = [100.]
         monkeypatch.setattr(time, 'monotonic', lambda: clock[0])

@@ -11,12 +11,8 @@ from queue import Empty
 
 import pytest
 
-from daecore.inference.execution import (
-    AcceleratorError,
-    ModelScheduler,
-    inference_request,
-    inference_wait,
-)
+from daecore.inference.execution import ModelScheduler, inference_request, inference_wait
+from daecore.inference.failures import AcceleratorError
 from daecore.lifecycle_gate import lifecycle_control_dir
 from daecore.subprocesses import no_window_kwargs
 from tests._helpers.model_queue import busy_model_queue

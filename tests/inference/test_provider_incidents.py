@@ -4,6 +4,13 @@ import json
 import pytest
 
 from daecore.inference import profile as execution_profile
+from daecore.inference.failures import (
+    CAPACITY,
+    INPUT,
+    NON_RETRYABLE,
+    RETRYABLE,
+    classify_fault,
+)
 from daecore.inference.profile import (
     BLOCKED,
     CLOSED,
@@ -13,13 +20,6 @@ from daecore.inference.profile import (
     USE_PRIMARY,
     ModelRole,
     ProviderCircuits,
-)
-from daecore.inference.sessions.provider_faults import (
-    CAPACITY,
-    INPUT,
-    NON_RETRYABLE,
-    RETRYABLE,
-    classify_fault,
 )
 
 ROLE = ModelRole.BULK_CLASSIFICATION

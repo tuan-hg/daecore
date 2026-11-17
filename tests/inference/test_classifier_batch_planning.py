@@ -135,7 +135,7 @@ def test_background_classifier_replans_after_each_completed_hold(monkeypatch):
 @pytest.mark.parametrize('code,expected', [('gpu_capacity_unknown', [4, 1, 1, 1, 1]),
                                          ('gpu_memory_insufficient', [4, 2, 2])])
 def test_admission_pressure_does_not_demote_or_change_learned_ceilings(monkeypatch, code, expected):
-    from daecore.inference.execution import AcceleratorError
+    from daecore.inference.failures import AcceleratorError
 
     classifier = _planned_classifier(monkeypatch, 7000)
     texts, calls = ['hello'] * 4, []
@@ -157,7 +157,8 @@ def test_admission_pressure_does_not_demote_or_change_learned_ceilings(monkeypat
 
 
 def test_final_batch_marker_survives_replanning_without_changing_results(monkeypatch):
-    from daecore.inference.execution import AcceleratorError, final_inference_batch
+    from daecore.inference.execution import final_inference_batch
+    from daecore.inference.failures import AcceleratorError
 
     classifier = _planned_classifier(monkeypatch, 7000)
     observed = []
@@ -179,7 +180,8 @@ def test_final_batch_marker_survives_replanning_without_changing_results(monkeyp
 def test_resident_classifier_contention_spends_the_shared_gpu_allowance(monkeypatch):
     import time
 
-    from daecore.inference.execution import AcceleratorError, inference_request
+    from daecore.inference.execution import inference_request
+    from daecore.inference.failures import AcceleratorError
 
     classifier = _planned_classifier(monkeypatch, 7000)
     entered, release = threading.Event(), threading.Event()

@@ -4,7 +4,8 @@ import time
 import numpy as np
 import pytest
 
-from daecore.inference.execution import MODEL_SCHEDULER, AcceleratorError, inference_request
+from daecore.inference.execution import MODEL_SCHEDULER, inference_request
+from daecore.inference.failures import AcceleratorError
 from daecore.inference.hardware import CPU_PROVIDER, CUDA_PROVIDER
 from daecore.inference.memory_budget import (
     DeviceMemory,

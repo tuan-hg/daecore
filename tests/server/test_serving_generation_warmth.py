@@ -20,7 +20,7 @@ def test_generation_replacement_keeps_the_serving_reranker_warm(monkeypatch, tmp
     from types import SimpleNamespace
 
     from daecore.inference import profile, providers
-    from daecore.inference.execution import AcceleratorError
+    from daecore.inference.failures import AcceleratorError
     from daecore.inference.model import registry
     from daecore.inference.roles import lora_reranker
 

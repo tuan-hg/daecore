@@ -195,7 +195,7 @@ def test_runtime_route_verifies_the_recorded_profile_on_the_active_runtime(
 
     from daecore.assurance.providers import ObservationUnavailable
     from daecore.inference.assurance_provider import verify_active_runtime_route
-    from daecore.inference.execution import AcceleratorError
+    from daecore.inference.failures import AcceleratorError
     from tests._helpers.runtime_targets import make_runtime_target
 
     _seed_profile(tmp_path, monkeypatch, profile_id="vulkan.r1")

@@ -14,12 +14,8 @@ import psutil
 
 from daecore import envconf, file_probe
 from daecore.inference.device_memory import DeviceMemory, device_memory, private_resident_bytes
-from daecore.inference.execution import (
-    MODEL_SCHEDULER,
-    AcceleratorError,
-    is_capacity_refusal,
-    record_failure,
-)
+from daecore.inference.execution import MODEL_SCHEDULER, record_failure
+from daecore.inference.failures import AcceleratorError, is_capacity_refusal
 from daecore.inference.hardware import CPU_PROVIDER
 
 _MIB = 1024 * 1024

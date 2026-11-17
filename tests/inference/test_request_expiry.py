@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.inference import execution
+from daecore.inference.failures import AcceleratorError
 from daecore.inference.sessions import accelerator_worker as worker
 from daecore.request_deadline import RequestDeadline, RequestDeadlineExceeded, bind_deadline
 
@@ -71,7 +72,7 @@ def test_worker_report_and_waiter_expiry_are_translated_in_the_caller(operation)
     try:
         # Warm process creation separately; a loaded runner must not turn the
         # intended response-body test into an unrelated bootstrap timeout.
-        with pytest.raises(execution.AcceleratorError):
+        with pytest.raises(AcceleratorError):
             client.request('warm', {}, timeout_sec=5, start=True)
         deadline = RequestDeadline(time.perf_counter(), .65 if operation == 'slow' else 5.)
         with bind_deadline(deadline), execution.inference_request(deadline=deadline.deadline), \

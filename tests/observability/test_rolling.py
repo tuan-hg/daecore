@@ -156,7 +156,7 @@ def test_served_attempts_are_not_degraded_and_a_failed_one_is(monkeypatch):
 
 
 def test_temporary_gpu_pressure_remains_degraded_without_becoming_a_provider_fault(monkeypatch):
-    from daecore.inference.execution import TEMPORARY_ACCELERATOR_CODES
+    from daecore.inference.failures import TEMPORARY_ACCELERATOR_CODES
 
     monkeypatch.setattr(rolling, 'RERANK_ATTEMPTS', rolling.RollingWindow())
     monkeypatch.setattr(rolling, 'FAULTS', rolling.FaultWindow())

@@ -15,12 +15,11 @@ from typing import Any
 
 from daecore.inference.execution import (
     MODEL_SCHEDULER,
-    AcceleratorError,
     final_inference_batch,
     inference_wait,
-    is_capacity_refusal,
     request_budget,
 )
+from daecore.inference.failures import AcceleratorError, is_capacity_refusal
 
 
 def device_serialization(providers):

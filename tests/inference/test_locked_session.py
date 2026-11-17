@@ -65,7 +65,8 @@ def test_cpu_session_is_serialized():
 
 
 def test_cpu_call_waits_on_the_same_scheduler_as_gpu_work():
-    from daecore.inference.execution import MODEL_SCHEDULER, AcceleratorError, inference_request
+    from daecore.inference.execution import MODEL_SCHEDULER, inference_request
+    from daecore.inference.failures import AcceleratorError
 
     entered, finish = threading.Event(), threading.Event()
 
@@ -261,7 +262,8 @@ def test_a_memory_retry_releases_unused_arena_on_its_next_real_batch(refusal):
     import numpy as np
     from test_memory_budget import reading
 
-    from daecore.inference.execution import AcceleratorError, inference_batch, inference_request
+    from daecore.inference.execution import inference_batch, inference_request
+    from daecore.inference.failures import AcceleratorError
     from daecore.inference.hardware import CUDA_PROVIDER
     from daecore.inference.memory_budget import MemoryBudget, ModelMemory
 

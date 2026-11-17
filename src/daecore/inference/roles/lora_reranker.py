@@ -31,7 +31,8 @@ from daecore.inference.batch_geometry import (
     SessionGeometry,
     padded_length,
 )
-from daecore.inference.execution import AcceleratorError, inference_batch, request_lock
+from daecore.inference.execution import inference_batch, request_lock
+from daecore.inference.failures import AcceleratorError
 from daecore.inference.hardware import (
     CUDA_RUNTIME_REQUIREMENT,
     ONNX_RUNTIME_BASE_REQUIREMENT,

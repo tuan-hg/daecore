@@ -446,7 +446,7 @@ def lock_fault_refusal(tool_name: str | None, fault: LockFault) -> dict:
 
 def content_error(tool_name: str, client_id: str, exc: Exception) -> MCPError | None:
     """The structured refusal for a known execution failure, or None for any other."""
-    from daecore.inference.execution import AcceleratorError
+    from daecore.inference.failures import AcceleratorError
 
     if (fault := lock_fault(exc)) is not None:
         return MCPError(**lock_fault_refusal(tool_name, fault))

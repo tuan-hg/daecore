@@ -33,7 +33,7 @@ def test_admission_refusal_is_not_a_failed_placement_proof(tmp_path, monkeypatch
 
     from daecore._exclusive_lock import ExecutionQueueLockError
     from daecore.inference import execution
-    from daecore.inference.execution import AcceleratorError
+    from daecore.inference.failures import AcceleratorError
 
     @contextmanager
     def refused(*, operation='inference', **_kwargs):
@@ -52,7 +52,7 @@ def test_admission_refusal_is_not_a_failed_placement_proof(tmp_path, monkeypatch
 def test_construction_capacity_refusal_stays_unavailable_and_recovers(tmp_path, monkeypatch):
     from dataclasses import replace
 
-    from daecore.inference.execution import AcceleratorError
+    from daecore.inference.failures import AcceleratorError
     from daecore.inference.memory_budget import MEMORY_BUDGET, Capacity
 
     _ort, _np, _options, constructed = fake_ort(
@@ -73,7 +73,7 @@ def test_construction_capacity_refusal_stays_unavailable_and_recovers(tmp_path, 
 
 
 def test_a_probe_that_runs_out_of_device_memory_is_unavailable_not_failed(tmp_path, monkeypatch):
-    from daecore.inference.execution import AcceleratorError
+    from daecore.inference.failures import AcceleratorError
     from daecore.inference.memory_budget import MEMORY_BUDGET, Capacity
 
     ort, _np, _options, _constructed = fake_ort(
@@ -328,7 +328,7 @@ def test_a_fault_after_the_graph_ran_is_a_reason_not_a_traceback(
 
 @pytest.mark.parametrize('known_capacity', [False, True])
 def test_constructor_failure_releases_native_handle_before_scratch_cleanup(monkeypatch, tmp_path, known_capacity):
-    from daecore.inference.execution import AcceleratorError
+    from daecore.inference.failures import AcceleratorError
     from daecore.inference.memory_budget import MEMORY_BUDGET, Capacity
 
     ort, _np, options, _constructed = fake_ort(
@@ -399,7 +399,7 @@ def test_doctor_inspection_carries_each_failing_role_with_its_reason(
                              reranker_model=RERANKER_MODEL_ID)
     inventory = SimpleNamespace(reranker_applicable=True, classifier_installed=True, classifier_ready=True)
     from daecore.assurance.providers import ObservationUnavailable
-    from daecore.inference.execution import AcceleratorError
+    from daecore.inference.failures import AcceleratorError
 
     probed = []
     def probe(path, providers):

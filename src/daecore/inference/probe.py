@@ -46,7 +46,7 @@ def run_python_probe(script: str, *, arguments=(), python: str | None = None):
         'from daecore.inference.memory_budget import pin_gpu_reserve_mb\n'
         f'pin_gpu_reserve_mb({gpu_reserve_mb()!r})\n'
         'from daecore._exclusive_lock import ExecutionQueueLockError\n'
-        'from daecore.inference.execution import AcceleratorError\n'
+        'from daecore.inference.failures import AcceleratorError\n'
         'try:\n' + indent(script, '    ') + '\n'
         'except AcceleratorError as exc:\n'
         '    print(json.dumps({"accelerator_error": exc.code}))\n'
@@ -101,7 +101,7 @@ def run_python_probe(script: str, *, arguments=(), python: str | None = None):
             except ValueError:
                 payload = None
             if isinstance(payload, dict) and set(payload) == {'accelerator_error'}:
-                from daecore.inference.execution import AcceleratorError, accelerator_message
+                from daecore.inference.failures import AcceleratorError, accelerator_message
 
                 code = payload['accelerator_error']
                 if not isinstance(code, str) or accelerator_message(code) is None:

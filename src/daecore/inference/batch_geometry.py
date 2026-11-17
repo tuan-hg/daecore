@@ -18,7 +18,8 @@ import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from daecore.inference.execution import is_capacity_refusal, request_budget
+from daecore.inference.execution import request_budget
+from daecore.inference.failures import is_capacity_refusal
 from daecore.inference.memory_budget import Capacity
 
 PAD_MULTIPLE = 32
@@ -157,7 +158,7 @@ class SessionGeometry:
         Unknown memory permits a conservative attempt. The native worker owns
         this check immediately before Run, including its retained arena credit.
         """
-        from daecore.inference.execution import AcceleratorError
+        from daecore.inference.failures import AcceleratorError
 
         if reading is None:
             if rows > 1:
@@ -252,7 +253,7 @@ class SessionGeometry:
         Missing telemetry and measured external pressure are current admission
         facts, not evidence that the session's qualified geometry is wrong.
         """
-        from daecore.inference.execution import AcceleratorError
+        from daecore.inference.failures import AcceleratorError
 
         if isinstance(exc, AcceleratorError):
             if exc.code == 'gpu_capacity_unknown':

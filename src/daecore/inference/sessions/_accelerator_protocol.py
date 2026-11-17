@@ -11,13 +11,13 @@ from daecore._exclusive_lock import ExecutionQueueLockError
 from daecore.inference.execution import (
     QUEUE_FAULT_RETRY_SECONDS,
     WAIT_POLICIES,
-    AcceleratorError,
     RequestBudget,
     current_batch_hold,
     inference_wait_policy,
     report_queue_cleanup_fault,
     request_budget,
 )
+from daecore.inference.failures import AcceleratorError
 
 
 class AcceleratorWorkerError(AcceleratorError):
@@ -122,7 +122,7 @@ def _decode_worker_admission(message):
 
 
 def _worker_failure(request_id, exc):
-    from daecore.inference.sessions.provider_faults import classify_fault
+    from daecore.inference.failures import classify_fault
 
     response = {
         "request_id": request_id,

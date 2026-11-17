@@ -7,10 +7,8 @@ import time
 from multiprocessing.connection import Connection
 
 from daecore._exclusive_lock import ExecutionQueueLockError
-from daecore.inference.execution import (
-    AcceleratorError,
-    record_background_hold,
-)
+from daecore.inference.execution import record_background_hold
+from daecore.inference.failures import AcceleratorError
 from daecore.subprocesses import windowless_spawn_context
 
 from ._accelerator_protocol import (

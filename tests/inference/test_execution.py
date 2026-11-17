@@ -6,12 +6,12 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from daecore.inference.execution import (
-    AcceleratorError,
     ModelScheduler,
     inference_request,
     request_lock,
     wait_for_availability,
 )
+from daecore.inference.failures import AcceleratorError
 from daecore.inference.hardware import CPU_PROVIDER
 
 GPU = 'CUDAExecutionProvider'

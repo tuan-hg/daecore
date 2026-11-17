@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.inference.execution import AcceleratorError
+from daecore.inference.failures import AcceleratorError
 from daecore.memory.canonical.errors import MemoryQueryChanged
 from daecore.retrieval.contracts import RetrievalRequest
 from daecore.retrieval.searcher import RetrievalStateChanged
@@ -458,7 +458,7 @@ def test_recall_limit_notice_survives_service_wire_and_packet_without_degradatio
 
 @pytest.mark.parametrize('code', ['gpu_memory_insufficient', 'gpu_allocation_failed', 'gpu_execution_timeout'])
 def test_gpu_embedding_failure_preserves_lexical_evidence_and_its_actual_cause(monkeypatch, code):
-    from daecore.inference.execution import AcceleratorError
+    from daecore.inference.failures import AcceleratorError
     from daecore.server.packets import recall_packet
     from daecore.server.reads import execution as read_execution
     from daecore.server.reads.recall import RecallCorpusResults
@@ -497,7 +497,7 @@ def test_gpu_embedding_failure_preserves_lexical_evidence_and_its_actual_cause(m
 
 
 def test_gpu_failure_without_a_safe_search_path_is_a_typed_refusal(monkeypatch):
-    from daecore.inference.execution import AcceleratorError
+    from daecore.inference.failures import AcceleratorError
     from daecore.server.reads import execution as read_execution
 
     def unavailable(*args, **kwargs):

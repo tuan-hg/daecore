@@ -112,7 +112,7 @@ def tool_notice(code: str, *, reason=None, count=None, display_name=None, limit=
     elif code == 'ranked_results_left_out':
         message = (f'{count} ranked result(s) are no longer current or readable and were left out.')
     else:
-        from daecore.inference.execution import accelerator_message
+        from daecore.inference.failures import accelerator_message
 
         message = accelerator_message(code) or _MESSAGES.get(
             code, f'The operation reported {code}; check health for details.')

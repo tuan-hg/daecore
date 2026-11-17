@@ -136,7 +136,7 @@ def test_memory_pressure_bounds_the_first_batch(reranker):
 @pytest.mark.parametrize('code,expected', [('gpu_capacity_unknown', [4, 1, 1, 1, 1]),
                                          ('gpu_memory_insufficient', [4, 2, 2])])
 def test_admission_pressure_limits_only_this_request(reranker, monkeypatch, code, expected):
-    from daecore.inference.execution import AcceleratorError
+    from daecore.inference.failures import AcceleratorError
 
     execute = reranker.session.run
     attempts = []

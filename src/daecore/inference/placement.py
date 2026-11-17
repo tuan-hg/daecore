@@ -8,7 +8,7 @@ from pathlib import Path
 
 from daecore import exception_text
 from daecore._exclusive_lock import LockFault
-from daecore.inference.execution import AcceleratorError, is_capacity_refusal
+from daecore.inference.failures import AcceleratorError, is_capacity_refusal
 from daecore.inference.hardware import CPU_PROVIDER
 
 # The CPU work an accelerated realization may borrow. ONNX Runtime keeps a

@@ -288,7 +288,7 @@ def test_vulkan_enumeration_failure_is_not_a_single_adapter(monkeypatch, enum_er
 
 
 def test_vulkan_native_oom_rebuilds_but_a_preflight_refusal_does_not():
-    from daecore.inference.execution import AcceleratorError
+    from daecore.inference.failures import AcceleratorError
 
     assert accelerator_worker.needs_session_rebuild(RuntimeError('VK_ERROR_OUT_OF_DEVICE_MEMORY'), hardware.WEBGPU_PROVIDER)
     refusal = AcceleratorError('gpu_memory_insufficient', provider=hardware.WEBGPU_PROVIDER,
