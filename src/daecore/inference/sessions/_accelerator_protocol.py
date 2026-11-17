@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import threading
 import time
+import uuid
 from dataclasses import dataclass
 
 from daecore import exception_text, read_posture
@@ -62,8 +63,9 @@ class _Call:
     """One admitted operation; caller expiry never cancels its native owner."""
 
     def __init__(self, operation, payload, *, maximum, start, generation, provider, deadline, ticket,
-                 quiet=False):
+                 quiet=False, model=None):
         self.operation = operation
+        self.attempt_id = uuid.uuid4().hex
         self.payload = payload
         self.maximum = maximum
         self.start = start
@@ -71,8 +73,13 @@ class _Call:
         self.provider = provider
         self.deadline = deadline
         self.ticket = ticket
-        # Keep only the diagnostic policy, never a frozen view's model owners.
-        self.quiet = quiet or read_posture.active()
+        # The model whose session this call builds or runs; probes and
+        # releases name none, so their failures never open its recovery.
+        self.model = model
+        # Keep only the posture and diagnostic policy, never a frozen view's
+        # model owners. The dispatcher thread cannot see the caller's context.
+        self.frozen = read_posture.active()
+        self.quiet = quiet or self.frozen
         self.budget = request_budget()
         self.batch_hold = current_batch_hold()
         # The executor applies the caller's wait policy to its own admission.

@@ -7,6 +7,7 @@ import pytest
 from daecore.inference.model.registry import EMBED_MODEL_SPECS, RealizationGeometry
 from daecore.inference.roles import embedding
 from daecore.inference.sequence_budget import QueryWindowExceeded
+from daecore.inference.sessions.accelerator_worker import AcceleratorWorkerCrashed
 from tests._helpers.memory_capacity import capacity
 from tests.inference._batch_support import warm_background_holds
 
@@ -39,7 +40,7 @@ def planned(monkeypatch, request):
                 raise self.fault
             if self.crashes:
                 self.crashes -= 1
-                raise embedding.AcceleratorWorkerCrashed(exit_code=97, operation='run_session')
+                raise AcceleratorWorkerCrashed(exit_code=97, operation='run_session')
             if self.fail_over is not None and len(texts) > self.fail_over:
                 raise RuntimeError('out of memory')
             return iter(int(text) for text in texts)
@@ -109,18 +110,18 @@ def test_each_bounded_window_releases_only_on_its_last_successful_batch(planned,
     planned.model.fail_over = 2
     values = planned.embed((str(i) for i in range(6)), batch_size=4)
     assert next(values) == 0
-    # Vulkan rebuilds after OOM; its new session starts with unmeasured single-row holds.
-    assert observed == ([True, False, False, False, True]
-                        if planned._provider == 'WebGpuExecutionProvider' else [True, False, True])
+    # This planner receives a refused batch from the native owner. Session
+    # replacement is covered at the process boundary; it adds no role retry.
+    assert observed == [True, False, True]
     assert final_inference_batch() is True
     assert list(values) == [1, 2, 3, 4, 5]
     assert observed[-1] is True
 
 
-def test_oom_rebuilds_before_retrying_smaller_batches_without_duplicate_rows(planned):
+def test_oom_replans_smaller_batches_without_duplicate_rows_or_role_rebuilds(planned):
     planned.model.fail_over = 2
     assert list(planned.embed(['1', '2', '3', '4', '5', '6'])) == [1, 2, 3, 4, 5, 6]
-    assert planned.model.rebuilds == planned.model.closed == int(planned._provider == 'WebGpuExecutionProvider')
+    assert planned.model.rebuilds == planned.model.closed == 0
     assert len(planned.model.calls[0]) == 4
     assert all(len(call) <= 2 for call in planned.model.calls[1:])
 
@@ -131,7 +132,7 @@ def test_single_row_failure_propagates_and_never_emits_partial_window(planned):
     # The cause, then what to do: GPU and CPU word their retry differently.
     with pytest.raises(RuntimeError, match='(?i)out of memory.*retry'):
         next(values)
-    assert planned.model.rebuilds == int(planned._provider == 'WebGpuExecutionProvider')
+    assert planned.model.rebuilds == 0
 
 
 def test_provider_requires_measured_batch_geometry():
@@ -141,14 +142,12 @@ def test_provider_requires_measured_batch_geometry():
 
 
 @pytest.mark.parametrize('planned', ['WebGpuExecutionProvider'], indirect=True)
-def test_worker_crash_rebuilds_once_and_a_repeat_failure_escapes(planned):
+def test_unresolved_worker_fault_does_not_start_a_second_role_recovery(planned):
     planned.model.crashes = 1
-    assert list(planned.embed(['1', '2', '3'])) == [1, 2, 3]
-    assert planned.model.rebuilds == 1
-    planned.model.crashes = 2
-    with pytest.raises(embedding.AcceleratorWorkerCrashed):
-        list(planned.embed(['4', '5']))
-    assert planned.model.rebuilds == 2
+    with pytest.raises(AcceleratorWorkerCrashed):
+        list(planned.embed(['1', '2', '3']))
+    assert planned.model.rebuilds == 0
+    assert len(planned.model.calls) == 1
 
 
 def test_foreign_error_is_not_retried(planned):
@@ -167,7 +166,7 @@ def test_queue_fault_does_not_retry_when_another_call_changed_the_generation(pla
 
     def fail(*_args, **_kwargs):
         attempts.append(True)
-        planned._native.generation += 1
+        planned.model.execution_identity = object()
         raise fault
 
     monkeypatch.setattr(planned.model, 'embed', fail)
@@ -215,8 +214,7 @@ def test_real_allocation_failure_learns_only_the_affected_length_bucket(planned,
 
     monkeypatch.setattr(planned.model, 'embed', admit)
     assert list(planned.embed(['99'] * 4 + ['1', '2', '3', '4'])) == [99] * 4 + [1, 2, 3, 4]
-    assert [len(batch) for batch in attempts] == (
-        [4] + [1] * 8 if planned._provider == 'WebGpuExecutionProvider' else [4, 2, 2, 4])
+    assert [len(batch) for batch in attempts] == [4, 2, 2, 4]
     assert planned._geometry.snapshot()['learned_ceilings'] == {128: 2}
 
 

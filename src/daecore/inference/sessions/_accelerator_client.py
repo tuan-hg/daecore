@@ -27,6 +27,7 @@ from ._accelerator_protocol import (
     _Release,
 )
 from ._accelerator_transport import _WorkerTransport
+from ._recovery import WorkerRecovery
 
 # Best-effort readings: bounded by, and charged to, the request's availability
 # allowance rather than its operation deadline.
@@ -51,8 +52,10 @@ class _WorkerClient(_WorkerTransport):
         *,
         worker_main,
         start_timeout_sec: float = _START_TIMEOUT_SEC,
+        clock=time.monotonic,
     ) -> None:
         super().__init__(worker_main, start_timeout_sec)
+        self.recovery = WorkerRecovery(self, clock)
         self._release_lock = threading.Lock()
         self._releases = deque()
         self._release_worker = None
@@ -76,9 +79,10 @@ class _WorkerClient(_WorkerTransport):
         provider: str = 'GPU',
         ticket=None,
         quiet=False,
+        model=None,
     ) -> tuple[Any, int]:
-        if operation == 'create_session':
-            self._await_releases(provider)
+        if operation == 'create_session' and ticket is None:
+            self.prepare_construction(provider, model)
         with nullcontext(ticket) if ticket is not None else execution.MODEL_SCHEDULER.dispatch(
             provider=provider, operation=operation,
             quiet=quiet,
@@ -96,9 +100,18 @@ class _WorkerClient(_WorkerTransport):
             started = time.perf_counter()
             deadline = started + seconds if math.isfinite(seconds) else None
             call = _Call(operation, payload, maximum=maximum, start=start, generation=generation,
-                         provider=provider, deadline=deadline, ticket=lease.identity, quiet=quiet)
+                         provider=provider, deadline=deadline, ticket=lease.identity, quiet=quiet, model=model)
             self._submit_call(call, lease)
             return self._wait_for_call(call, budget, availability_limited, started)
+
+    def prepare_construction(self, provider, model):
+        """Admit a new session of ``model``: recovery waits first, then queued releases.
+
+        A caller bringing its own model ticket to create_session calls this
+        before taking it. The release cleanup needs a ticket of its own.
+        """
+        self.recovery.admit_construction(model)
+        self._await_releases(provider)
 
     def _await_releases(self, provider):
         # A prior release must finish before replacement allocation.

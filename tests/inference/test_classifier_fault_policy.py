@@ -1,4 +1,4 @@
-"""The classifier's provider-fault policy: one retry, then fallthrough, then recovery by campaign."""
+"""The classifier's provider-fault policy: native recovery, then fallthrough, then recovery by campaign."""
 import threading
 import time
 
@@ -72,7 +72,7 @@ def _classifier(
     return classifier
 
 
-def test_rebuild_releases_remote_allocation_even_while_old_proxy_is_referenced(monkeypatch, circuits):
+def test_fallthrough_releases_native_allocation_before_building_the_next_tier(monkeypatch, circuits):
     from types import SimpleNamespace
 
     builds, releases = [], []
@@ -86,8 +86,8 @@ def test_rebuild_releases_remote_allocation_even_while_old_proxy_is_referenced(m
         build()
 
     monkeypatch.setattr(classifier, '_build_session', build_after_release)
-    classifier._rebuild_session()
-    assert builds == [CUDA] and classifier._session is not retained
+    assert classifier._fall_through('unresolved primary')
+    assert builds == [CPU] and classifier._session is not retained
 
 
 def _faulting(faults: list, *, then=None):
@@ -104,15 +104,52 @@ def _faulting(faults: list, *, then=None):
     return direct_probs
 
 
-def test_a_retryable_fault_is_retried_once_on_a_rebuilt_session_without_an_incident(monkeypatch, circuits):
-    rebuilds: list = []
-    classifier = _classifier(monkeypatch, [CUDA, CPU], rebuilds=rebuilds)
-    probs = _faulting([RuntimeError('CUDNN_STATUS_INTERNAL_ERROR')])
-    assert classifier._run_direct(probs, ['a', 'b'])[0] == [[0.5] * 5, [0.5] * 5]
-    assert rebuilds == [CUDA]
-    assert len(probs.calls) == 2
-    assert classifier._tier_index == 0
-    assert circuits.snapshot_all() == {}
+@pytest.mark.parametrize('mode', ['provider', 'fatal', 'rebuild_fatal', 'always_fatal'])
+def test_native_recovery_precedes_classifier_fallthrough(monkeypatch, circuits, tmp_path, capsys, mode):
+    from functools import partial
+    from multiprocessing import get_context
+
+    import numpy as np
+
+    from daecore.inference.execution import inference_request, inference_wait
+    from daecore.inference.sessions import accelerator_worker as worker
+    from tests.inference._worker_recovery_support import faulting_worker
+
+    ctx = get_context('spawn')
+    counts, first_pid = ctx.Array('i', [0, 0]), ctx.Value('i', 0)
+    client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts, mode=mode))
+    monkeypatch.setattr(worker, '_CLIENT', client)
+    builds = []
+    classifier = _classifier(monkeypatch, [CUDA, CPU], rebuilds=builds)
+    native = worker.AcceleratorSession(tmp_path / 'classifier.onnx', providers=[CUDA])
+    classifier._session = native
+
+    def direct_probs(batch):
+        if classifier._lead_provider == CUDA:
+            native.run(None, {'input_ids': np.ones((len(batch), 32), dtype=np.int64)})
+        return [[0.5] * 5 for _ in batch]
+
+    try:
+        with inference_request(deadline=time.perf_counter() + 10), inference_wait('required'):
+            if mode in {'provider', 'fatal'}:
+                assert classifier._run_direct(direct_probs, ['a', 'b'])[0] == [[0.5] * 5] * 2
+                assert builds == [] and classifier._lead_provider == CUDA
+                # A session fault replaces only the session; a fatal one, its worker.
+                assert client.generation == (2 if mode == 'fatal' else 1)
+                assert circuits.snapshot_all() == {}
+                assert 'falls through' not in capsys.readouterr().err
+            else:
+                with pytest.raises(cc._SessionReplaced):
+                    classifier._run_direct(direct_probs, ['a', 'b'])
+                assert builds == [CPU] and classifier._lead_provider == CPU
+                assert circuits.snapshot_all()[f'{ROLE.value}:{CUDA}']['incidents_in_window'] == 1
+                assert 'falls through CUDAExecutionProvider -> CPUExecutionProvider' in capsys.readouterr().err
+                assert classifier._run_direct(direct_probs, ['a', 'b'])[0] == [[0.5] * 5] * 2
+        assert counts[0] == 2
+        assert counts[1] == (1 if mode == 'rebuild_fatal' else 2)
+    finally:
+        native.close()
+        client.shutdown()
 
 
 @pytest.mark.parametrize('phase', ['build', 'run'])
@@ -188,22 +225,6 @@ def test_a_primary_batch_after_a_fallthrough_clears_the_visible_degradation(monk
     fresh = _classifier(monkeypatch, [CUDA, CPU], rebuilds=rebuilds)
     fresh._run_direct(_faulting([]), ['a'])
     assert circuits.snapshot_all()[f'{ROLE.value}:{CUDA}']['degradation'] is None
-
-
-def test_a_rebuild_that_faults_counts_an_incident_and_falls_through(monkeypatch, circuits):
-    """The retry's rebuild is itself governed: a tier that cannot rebuild is
-    a faulting tier, not an escape route out of classify_batch."""
-    rebuilds: list = []
-    classifier = _classifier(monkeypatch, [CUDA, CPU], rebuilds=rebuilds, failing_builds={CUDA})
-    probs = _faulting([RuntimeError('CUDNN_STATUS_INTERNAL_ERROR')])
-    with pytest.raises(cc._SessionReplaced):
-        classifier._run_direct(probs, ['a'])
-    assert rebuilds == [CUDA, CPU]
-    assert classifier._tier_index == 1 and classifier._lead_provider == CPU
-    assert classifier._session is not None
-    assert circuits.snapshot_all()[f'{ROLE.value}:{CUDA}']['incidents_in_window'] == 1
-    # The planner re-plans and the floor answers.
-    assert classifier._run_direct(probs, ['a'])[0] == [[0.5] * 5]
 
 
 def test_a_primary_that_cannot_be_rebuilt_on_restore_lands_back_on_the_serving_tier(monkeypatch, circuits):
@@ -418,19 +439,6 @@ def test_a_success_cannot_clear_a_newer_incident_from_another_process(monkeypatc
 
     assert classifier._run_direct(direct_probs, ['a'])[0] == [[0.5] * 5]
     assert circuits.snapshot_all()[f'{ROLE.value}:{CUDA}']['degradation'] is not None
-
-
-def test_a_second_fault_counts_an_incident_and_falls_through_to_the_next_tier(monkeypatch, circuits, capsys):
-    rebuilds: list = []
-    classifier = _classifier(monkeypatch, [CUDA, CPU], rebuilds=rebuilds)
-    probs = _faulting([RuntimeError('CUDA error: device-side assert'), RuntimeError('CUDA error again')])
-    with pytest.raises(cc._SessionReplaced):
-        classifier._run_direct(probs, ['a'])
-    assert rebuilds == [CUDA, CPU]
-    assert classifier._tier_index == 1 and classifier._lead_provider == CPU
-    assert circuits.snapshot_all()[f'{ROLE.value}:{CUDA}']['incidents_in_window'] == 1
-    assert 'falls through CUDAExecutionProvider -> CPUExecutionProvider' in capsys.readouterr().err
-    assert classifier._run_direct(probs, ['a'])[0] == [[0.5] * 5]
 
 
 def test_a_non_retryable_fault_falls_through_at_once(monkeypatch, circuits):

@@ -239,7 +239,7 @@ def test_memory_budget_is_read_in_the_serving_worker_and_stale_proxies_cannot_re
     try:
         _, generation = client.request('session_memory', {'session_id': 's'}, timeout_sec=5.0, start=True)
         proxy = object.__new__(worker.AcceleratorSession)
-        proxy._retry_on_crash = False
+        proxy._rebuild_required = False
         proxy._finalizer = SimpleNamespace(alive=True)
         proxy._session_id = 's'
         proxy._generation = generation
@@ -552,117 +552,46 @@ def test_accelerator_constructor_selects_the_isolated_proxy(monkeypatch, provide
 
 
 @pytest.mark.parametrize('final', [False, True])
-def test_first_session_run_recreates_once_after_a_worker_crash(monkeypatch, final) -> None:
-    from daecore.inference.execution import inference_batch
+def test_first_session_run_recreates_once_after_a_worker_crash(monkeypatch, tmp_path, final):
+    import numpy as np
 
-    calls = []
-    markers = []
+    from tests.inference._worker_recovery_support import faulting_worker
 
-    class _Client:
-        def __init__(self):
-            self.generation = 0
-            self.failed = False
-
-        def request(
-            self,
-            operation,
-            payload,
-            *,
-            timeout_sec,
-            start,
-            generation=None,
-            provider='GPU',
-        ):
-            calls.append(operation)
-            if operation == "create_session":
-                self.generation += 1
-                return ({
-                    "providers": ["WebGpuExecutionProvider"],
-                    "provider_options": {"WebGpuExecutionProvider": {}},
-                    "inputs": [],
-                    "outputs": [],
-                }, self.generation)
-            markers.append(payload['final_batch'])
-            if not self.failed:
-                self.failed = True
-                raise worker.AcceleratorWorkerCrashed(
-                    exit_code=-1073741819,
-                    operation=operation,
-                )
-            return ({'outputs': ['scores'], 'native_seconds': .01}, self.generation)
-
-        def release(self, *_args, **_kwargs):
-            pass
-
-    monkeypatch.setattr(worker, "_CLIENT", _Client())
-    session = worker.AcceleratorSession(
-        "model.onnx",
-        providers=["WebGpuExecutionProvider"],
-    )
-
-    with inference_batch(final=final):
-        assert session.run(None, {}) == ["scores"]
-    session.close()
-    assert calls == [
-        "create_session",
-        "run_session",
-        "create_session",
-        "run_session",
-    ]
-    assert markers == [final, final]
+    ctx = get_context('spawn')
+    counts, first_pid = ctx.Array('i', [0, 0, 0]), ctx.Value('i', 0)
+    client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts, mode='crash'))
+    monkeypatch.setattr(worker, '_CLIENT', client)
+    session = worker.AcceleratorSession(tmp_path / 'model.onnx', providers=['WebGpuExecutionProvider'])
+    try:
+        with execution.inference_batch(final=final):
+            result = session.run(None, {'input_ids': np.ones((1, 32), dtype=np.int64)})
+        np.testing.assert_array_equal(result[0], [1])
+        assert counts[:] == [2, 2, 2 if final else 0]
+        assert client.generation == 2
+    finally:
+        session.close()
+        client.shutdown()
 
 
-def test_fail_fast_session_surfaces_a_worker_crash_without_recreating(
-    monkeypatch,
-) -> None:
-    calls = []
+def test_persistent_worker_crash_stops_after_one_replacement(monkeypatch, tmp_path):
+    import numpy as np
 
-    class _Client:
-        generation = 1
+    from tests.inference._worker_recovery_support import faulting_worker
 
-        def request(
-            self,
-            operation,
-            payload,
-            *,
-            timeout_sec,
-            start,
-            generation=None,
-            provider='GPU',
-            ticket=None,
-        ):
-            calls.append((operation, timeout_sec, start))
-            if operation == "create_session":
-                return ({
-                    "providers": ["WebGpuExecutionProvider"],
-                    "provider_options": {"WebGpuExecutionProvider": {}},
-                    "inputs": [],
-                    "outputs": [],
-                }, self.generation)
-            raise worker.AcceleratorWorkerCrashed(
-                exit_code=-1073741819,
-                operation=operation,
-            )
-
-        def release(self, *_args, **_kwargs):
-            pass
-
-    monkeypatch.setattr(worker, "_CLIENT", _Client())
-    session = worker.AcceleratorSession(
-        "model.onnx",
-        providers=["WebGpuExecutionProvider"],
-        retry_on_crash=False,
-        operation_timeout_sec=10.0,
-    )
-
-    with pytest.raises(worker.AcceleratorWorkerCrashed):
-        session.run(None, {})
-    session.close()
-
-    assert calls == [
-        ("create_session", 10.0, True),
-        ("run_session", 10.0, False),
-    ]
+    ctx = get_context('spawn')
+    counts, first_pid = ctx.Array('i', [0, 0]), ctx.Value('i', 0)
+    client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts, mode='always_crash'))
+    monkeypatch.setattr(worker, '_CLIENT', client)
+    session = worker.AcceleratorSession(tmp_path / 'model.onnx', providers=['WebGpuExecutionProvider'])
+    try:
+        with pytest.raises(worker.AcceleratorWorkerCrashed) as caught:
+            session.run(None, {'input_ids': np.ones((1, 32), dtype=np.int64)})
+        assert caught.value.exit_code == 37
+        assert counts[:] == [2, 2] and client.generation == 2
+        assert client.recovery.snapshot()['failed_recoveries'] == 1
+    finally:
+        session.close()
+        client.shutdown()
 
 
 def test_protocol_rejects_unknown_fields_before_native_execution() -> None:
@@ -989,7 +918,7 @@ def test_slow_best_effort_probe_returns_unknown_without_retiring_shared_worker(m
     client = worker._WorkerClient(worker_main=_delayed_after_ready, start_timeout_sec=5.)
     monkeypatch.setattr(worker, '_CLIENT', client)
     proxy = object.__new__(worker.AcceleratorSession)
-    proxy._retry_on_crash = False
+    proxy._rebuild_required = False
     proxy._finalizer = SimpleNamespace(alive=True)
     proxy._requested_providers = ['CUDAExecutionProvider']
     proxy._state_lock = threading.RLock()
@@ -1025,12 +954,13 @@ def test_shared_proxy_registers_interactive_work_before_its_instance_lock(monkey
 
     monkeypatch.setattr(worker, '_CLIENT', Client())
     proxy = object.__new__(worker.AcceleratorSession)
-    proxy._retry_on_crash = False
+    proxy._rebuild_required = False
     proxy._finalizer = SimpleNamespace(alive=True)
     proxy._requested_providers = ['CUDAExecutionProvider']
     proxy._state_lock = threading.RLock()
     proxy._operation_timeout_sec = 2.
     proxy._session_id, proxy._generation = 'shared', 1
+    proxy._model_path = 'model'
     proxy._timing = threading.local()
 
     def interactive():
@@ -1134,7 +1064,7 @@ def test_spent_measurement_allowance_still_allows_an_immediately_available_singl
 
     client = worker._WorkerClient(worker_main=_echo_after_ready, start_timeout_sec=5.)
     proxy = object.__new__(worker.AcceleratorSession)
-    proxy._retry_on_crash = False
+    proxy._rebuild_required = False
     proxy._finalizer = SimpleNamespace(alive=True)
     proxy._requested_providers = ['CUDAExecutionProvider']
     try:
@@ -1153,7 +1083,7 @@ def test_spent_measurement_allowance_still_allows_an_immediately_available_singl
 def test_memory_probe_faults_are_unknown_until_the_execution_owner_handles_them(monkeypatch, code):
     client = worker._WorkerClient(worker_main=worker._worker_main)
     proxy = object.__new__(worker.AcceleratorSession)
-    proxy._retry_on_crash = False
+    proxy._rebuild_required = False
     proxy._finalizer = SimpleNamespace(alive=True)
     proxy._requested_providers = ['CUDAExecutionProvider']
     proxy._state_lock = threading.RLock()
@@ -1168,52 +1098,56 @@ def test_memory_probe_faults_are_unknown_until_the_execution_owner_handles_them(
     assert proxy.device_memory() is None
 
 
-def test_close_during_recovery_releases_the_unpublished_replacement(monkeypatch):
+def test_close_during_recovery_releases_the_unpublished_replacement(monkeypatch, tmp_path):
     from concurrent.futures import ThreadPoolExecutor
 
-    entered, finish = threading.Event(), threading.Event()
-    created, released = [], []
+    import numpy as np
 
-    def request(operation, payload, **kwargs):
-        if operation == 'run_session':
-            raise worker.AcceleratorWorkerCrashed(exit_code=1, operation=operation)
-        created.append(payload['session_id'])
-        if len(created) == 2:
-            entered.set()
-            assert finish.wait(2)
-        return {'providers': ['CUDAExecutionProvider'], 'provider_options': {}, 'inputs': [], 'outputs': []}, len(created)
+    from tests.inference._worker_recovery_support import faulting_worker
 
-    client = SimpleNamespace(request=request, release=lambda op, payload, **kw: released.append(payload['session_id']))
+    ctx = get_context('spawn')
+    entered, finish = ctx.Event(), ctx.Event()
+    counts, first_pid = ctx.Array('i', [0, 0]), ctx.Value('i', 0)
+    client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts,
+        mode='fatal', create_entered=entered, create_release=finish))
     monkeypatch.setattr(worker, '_CLIENT', client)
-    session = worker.AcceleratorSession('model.onnx', providers=['CUDAExecutionProvider'])
+    session = worker.AcceleratorSession(tmp_path / 'model.onnx', providers=['CUDAExecutionProvider'])
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
-            result = pool.submit(session.run, None, {})
-            assert entered.wait(1)
+            result = pool.submit(session.run, None, {'input_ids': np.ones((1, 32), dtype=np.int64)})
+            assert entered.wait(5)
             session.close()
             finish.set()
             with pytest.raises(ValueError, match='closed during construction'):
-                result.result(timeout=2)
-        assert released == created and len(released) == 2
+                result.result(timeout=5)
+        assert client._released.wait(3)
+        assert client.request('resident_count', {}, timeout_sec=3, start=False)[0] == 0
+        assert counts[0] == 2
     finally:
         finish.set()
         session.close()
+        client.shutdown()
 
 
 @pytest.mark.parametrize('metadata', [{}, {'providers': [], 'provider_options': [], 'inputs': [], 'outputs': []},
                                      {'providers': [], 'provider_options': {}, 'inputs': [{}], 'outputs': []}])
-def test_bad_creation_metadata_releases_the_allocation(monkeypatch, metadata):
-    created, released = [], []
+def test_bad_creation_metadata_releases_the_allocation(monkeypatch, tmp_path, metadata):
+    from tests.inference._worker_recovery_support import faulting_worker
 
-    def request(operation, payload, **kwargs):
-        created.append(payload['session_id'])
-        return metadata, 1
-
-    monkeypatch.setattr(worker, '_CLIENT', SimpleNamespace(
-        request=request, release=lambda op, payload, **kw: released.append(payload['session_id'])))
-    with pytest.raises(worker.AcceleratorWorkerError, match='invalid session metadata'):
-        worker.AcceleratorSession('model.onnx', providers=['CUDAExecutionProvider'])
-    assert len(created) == 1 and released == created
+    ctx = get_context('spawn')
+    counts, first_pid = ctx.Array('i', [0, 0]), ctx.Value('i', 0)
+    client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts,
+                                                     mode='healthy', metadata=metadata))
+    monkeypatch.setattr(worker, '_CLIENT', client)
+    try:
+        with pytest.raises(worker.AcceleratorWorkerError, match='invalid session metadata') as caught:
+            worker.AcceleratorSession(tmp_path / 'model.onnx', providers=['CUDAExecutionProvider'])
+        assert caught.value.fault_kind == 'non_retryable'
+        assert client._released.wait(3)
+        assert client.request('resident_count', {}, timeout_sec=3, start=False)[0] == 0
+        assert counts[0] == 1
+    finally:
+        client.shutdown()
 
 
 @pytest.mark.parametrize('frozen', [False, True])

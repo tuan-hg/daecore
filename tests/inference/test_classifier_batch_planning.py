@@ -477,23 +477,25 @@ def test_a_session_replaced_mid_call_replans_the_pending_rows_against_it(monkeyp
     assert rows > 4
     texts = ['x' * 768] * (rows * 2)
     calls: list = []
+    classifier._session.execution_identity = 'first'
 
     def direct_probs(batch):
         calls.append(list(batch))
         if len(calls) == 1:
-            raise RuntimeError('CUDNN_STATUS_INTERNAL_ERROR')
+            # The native owner recovered the completed unit. Future batches
+            # observe its replacement identity and current memory budget.
+            classifier._session.execution_identity = 'replacement'
+            classifier._session.device_memory = lambda: _reading(2000)
         return [[0.1, 0.2, 0.3, 0.4, 0.5] for _ in batch]
 
     posteriors = [{} for _ in texts]
     classifier._classify_planned(texts, direct_probs, posteriors, None)
-    assert classifier.builds == ['CUDAExecutionProvider']
+    assert classifier.builds == []
     rebuilt_rows = classifier._geometry.rows_for(768)
     assert rebuilt_rows < rows
-    # The faulted batch itself is retried whole on the rebuilt session; the
-    # rows still pending after it follow the rebuilt session's plan.
-    assert [len(batch) for batch in calls[:2]] == [rows, rows]
-    assert all(len(batch) <= rebuilt_rows for batch in calls[2:])
-    assert sum(len(batch) for batch in calls[2:]) == len(texts) - rows
+    assert len(calls[0]) == rows
+    assert all(len(batch) <= rebuilt_rows for batch in calls[1:])
+    assert sum(len(batch) for batch in calls[1:]) == len(texts) - rows
     assert all(posteriors)
 
 
@@ -536,20 +538,21 @@ def test_paging_is_judged_on_the_attempt_that_answered_not_on_a_retry(monkeypatc
     rows = classifier._geometry.rows_for(768)
     texts = ['x' * 768] * (rows * 3)
     calls: list = []
+    now = [0.]
+    classifier._session.execution_identity = 'first'
+    classifier._session.last_run_seconds = .1
 
     def direct_probs(batch):
         calls.append(list(batch))
+        now[0] += 100.  # queueing and recovery took time, the winning native batch did not
         if len(calls) == 2:
-            raise RuntimeError('CUDNN_STATUS_INTERNAL_ERROR')
+            classifier._session.execution_identity = 'replacement'
         return [[0.1, 0.2, 0.3, 0.4, 0.5] for _ in batch]
 
-    # perf_counter: start/end of batch 1; start of the faulting attempt;
-    # start/end of its quick retry (the rebuild happened between); batch 3.
-    clock = iter([0.0, 0.1, 1.0, 100.0, 100.1, 200.0, 200.1] + [float(i) for i in range(300, 400)])
-    monkeypatch.setattr(cc.time, 'perf_counter', lambda: next(clock))
+    monkeypatch.setattr(cc, 'time', SimpleNamespace(perf_counter=lambda: now[0], monotonic=time.monotonic))
     posteriors = [{} for _ in texts]
     classifier._classify_planned(texts, direct_probs, posteriors, None)
-    assert classifier.builds == ['CUDAExecutionProvider']
+    assert classifier.builds == []
     assert classifier._geometry.snapshot()['learned_ceilings'] == {}
     assert all(posteriors)
 

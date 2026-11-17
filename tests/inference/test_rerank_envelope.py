@@ -354,6 +354,8 @@ def test_registered_reranker_sorts_by_exact_length_and_restores_input_order() ->
     ]
 
     class _Session:
+        execution_identity = 'test-native-session'
+
         def run(self, _outputs, feeds):
             ids = feeds["input_ids"]
             observed_batches.append((ids.shape, ids[:, 0].tolist()))

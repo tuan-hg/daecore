@@ -6,6 +6,7 @@ import pytest
 
 from daecore.inference.model.registry import EMBED_MODEL_SPECS
 from daecore.inference.roles import embedding
+from daecore.inference.sessions.accelerator_worker import AcceleratorWorkerCrashed
 from tests._helpers.memory_capacity import capacity
 
 
@@ -18,9 +19,14 @@ def factory(monkeypatch, tmp_path):
             self.model = self
             self.calls = []
             self.closed = self.rebuilds = 0
+            self.native_generation = 0
             self.failure = None
             self.spec = spec
             encoders.append(self)
+
+        @property
+        def execution_identity(self):
+            return id(self), self.native_generation
 
         def tokenize(self, texts, **kwargs):
             return [SimpleNamespace(attention_mask=[1] * len(text)) for text in texts]
@@ -73,7 +79,7 @@ def test_two_planning_views_share_one_native_encoder(factory):
     assert encoders[0].closed == 1
 
 
-def test_retirement_during_a_siblings_memory_probe_retries_the_new_generation(factory, monkeypatch):
+def test_native_replacement_during_a_probe_preserves_both_borrowers(factory, monkeypatch):
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
@@ -89,7 +95,6 @@ def test_retirement_during_a_siblings_memory_probe_retries_the_new_generation(fa
         if len(calls) == 1:
             entered.set()
             assert retired.wait(5)
-            raise ValueError('accelerator session is closed')
         return reading()
 
     monkeypatch.setattr(query.model, 'device_memory', paused_reading)
@@ -97,11 +102,11 @@ def test_retirement_during_a_siblings_memory_probe_retries_the_new_generation(fa
         pending = pool.submit(lambda: list(query.embed(['query'], input_role='query')))
         try:
             assert entered.wait(5)
-            watcher._native.retire(watcher._native.generation)
+            watcher.model.native_generation += 1
         finally:
             retired.set()
         assert pending.result(timeout=5) == ['query']
-    assert encoders[0].closed == encoders[0].rebuilds == 1
+    assert encoders[0].closed == encoders[0].rebuilds == 0
     assert query.execution_identity == watcher.execution_identity
     query.close()
     watcher.close()
@@ -146,30 +151,30 @@ def test_worker_replacement_is_observed_by_both_views(factory):
     watcher = make(share_with=query)
     previous = query.execution_identity
     query._geometry.note_overflow(8, 32)
-    watcher.model.failure = embedding.AcceleratorWorkerCrashed(exit_code=97, operation='run_session')
+    watcher.model.native_generation += 1  # the native owner completed recovery
     assert list(watcher.embed(['changed'])) == ['changed']
     assert query.execution_identity == watcher.execution_identity != previous
-    assert encoders[0].rebuilds == encoders[0].closed == 1
+    assert encoders[0].rebuilds == encoders[0].closed == 0
     assert list(query.embed(['query'], input_role='query')) == ['query']
     assert query._geometry.snapshot()['learned_ceilings'] == {32: 4}
     assert watcher._geometry.snapshot()['learned_ceilings'] == {}
     query.close()
     watcher.close()
-    assert encoders[0].closed == 2
+    assert encoders[0].closed == 1
 
 
-def test_frozen_embedding_cannot_reload_a_failed_encoder(factory):
+def test_frozen_embedding_propagates_native_failure_without_reconstructing(factory):
     from daecore import read_posture
 
     make, encoders = factory
     query = make()
-    query.model.failure = embedding.AcceleratorWorkerCrashed(exit_code=97, operation='run_session')
-    with read_posture.bind(object()), pytest.raises(RuntimeError, match='no longer resident'):
+    query.model.failure = AcceleratorWorkerCrashed(exit_code=97, operation='run_session')
+    with read_posture.bind(object()), pytest.raises(AcceleratorWorkerCrashed):
         list(query.embed(['query'], input_role='query'))
-    assert encoders[0].closed == 1 and encoders[0].rebuilds == 0
-    # Closure of the window leaves the ordinary self-healing path available.
+    assert encoders[0].closed == 0 and encoders[0].rebuilds == 0
+    # A later completed native attempt can serve through this same view.
     assert list(query.embed(['query'], input_role='query')) == ['query']
-    assert encoders[0].rebuilds == 1
+    assert encoders[0].rebuilds == 0
     query.close()
 
 
@@ -200,7 +205,7 @@ def test_changed_provider_options_do_not_share_an_encoder(factory, monkeypatch):
     second.close()
 
 
-def test_failed_retirement_must_complete_before_a_borrower_rebuilds(factory, monkeypatch):
+def test_failed_last_borrower_close_retains_ownership_for_retry(factory, monkeypatch):
     make, encoders = factory
     first = make()
     second = make(share_with=first)
@@ -214,13 +219,13 @@ def test_failed_retirement_must_complete_before_a_borrower_rebuilds(factory, mon
         close()
 
     monkeypatch.setattr(first.model, 'close', flaky_close)
-    first.model.failure = embedding.AcceleratorWorkerCrashed(exit_code=97, operation='run_session')
+    first.close()
     with pytest.raises(RuntimeError, match='release incomplete'):
-        list(first.embed(['first']))
-    assert first.execution_identity is None and second.execution_identity is None
-    assert list(second.embed(['second'])) == ['second']
+        second.close()
+    assert first.execution_identity is None and second.execution_identity is not None
+    second.close()
     assert attempts == ['close', 'close']
-    assert encoders[0].rebuilds == 1
+    assert encoders[0].rebuilds == 0 and encoders[0].closed == 1
     first.close()
     second.close()
 

@@ -149,7 +149,7 @@ _STEPS: dict[str, NextStep] = {
     # Model work that could not run.
     **dict.fromkeys(('gpu_allocation_failed', 'gpu_availability_timeout', 'gpu_capacity_unknown', 'gpu_cooling',
                      'gpu_execution_timeout', 'gpu_memory_insufficient', 'gpu_provider_failed', 'gpu_queue_timeout',
-                     'gpu_request_deadline', 'gpu_worker_failed', 'gpu_context_failed'),
+                     'gpu_request_deadline', 'gpu_worker_failed', 'gpu_context_failed', 'gpu_worker_suspect'),
                     NextStep(_MODEL_WORK, _AGENT)),
     # The request screen, before a tool runs.
     'invalid_arguments': NextStep('Correct the named arguments.', _AGENT),

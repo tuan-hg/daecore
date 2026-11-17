@@ -124,6 +124,7 @@ _MESSAGES = {
     'gpu_worker_failed': 'The GPU worker became unavailable.',
     'gpu_provider_failed': 'The GPU provider could not execute the operation.',
     'gpu_context_failed': 'The GPU worker reported a fatal device-context error.',
+    'gpu_worker_suspect': 'The GPU worker repeatedly failed despite recovery or sufficient measured memory.',
 }
 
 
@@ -168,7 +169,7 @@ class AcceleratorError(RuntimeError):
         self.operation = operation
         self.fault_kind = CONTEXT_FATAL if code == 'gpu_context_failed' else (
             CAPACITY if code in {'gpu_memory_insufficient', 'gpu_allocation_failed'} else fault_kind)
-        scope = ('worker' if code in {'gpu_context_failed', 'gpu_worker_failed', 'gpu_execution_timeout'}
+        scope = ('worker' if code in {'gpu_context_failed', 'gpu_worker_failed', 'gpu_execution_timeout', 'gpu_worker_suspect'}
                  else 'request' if self.temporary else 'session')
         self.evidence = evidence or FailureEvidence(scope=scope)
         if not isinstance(self.evidence, FailureEvidence):
@@ -212,12 +213,14 @@ class AcceleratorError(RuntimeError):
     def worker_invalid(self) -> bool:
         return self.evidence.scope == 'worker' and not self.temporary
 
-    def copy(self, *, operation=None, evidence=None):
+    def copy(self, *, operation=None, evidence=None, provider=None):
         state = dict(self.__dict__)
         if operation is not None:
             state['operation'] = operation
         if evidence is not None:
             state['evidence'] = evidence
+        if provider is not None:
+            state['provider'] = provider
         return type(self)._from_state(state)
 
     def to_payload(self):

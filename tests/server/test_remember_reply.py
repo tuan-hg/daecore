@@ -211,6 +211,20 @@ def test_the_lookup_never_outlasts_its_call():
             assert end - started == pytest.approx(8.0, abs=.5)
 
 
+@pytest.mark.parametrize('spent_by', ['call', 'lookup'])
+def test_the_lookup_shares_its_call_s_one_model_recovery(spent_by):
+    from daecore.inference.execution import bounded_step, inference_request, request_budget
+
+    # One tool call may replace a failed model owner once, whichever step needs it.
+    with inference_request(deadline=time.perf_counter() + 60) as call:
+        if spent_by == 'call':
+            assert call.recovery.claim()
+        with bounded_step(8.0):
+            assert request_budget() is not call
+            assert request_budget().recovery.claim() is (spent_by == 'lookup')
+        assert call.recovery.used and not call.recovery.claim()
+
+
 def test_a_read_waiting_inside_the_lookup_ends_with_its_allowance(store, tmp_path, monkeypatch):
     from daecore.request_deadline import RequestDeadline, bind_deadline, current_read_budget
     from daecore.storage.database import ReadPool, open_encrypted_db

@@ -13,7 +13,6 @@ from fastembed.common.preprocessor_utils import load_tokenizer
 from fastembed.text.custom_text_embedding import CustomTextEmbedding
 from tokenizers import Tokenizer
 
-from daecore import read_posture
 from daecore._exclusive_lock import ExecutionQueueLockError
 from daecore.inference.batch_geometry import (
     PAD_MULTIPLE,
@@ -24,10 +23,6 @@ from daecore.inference.execution import GPU_PROVIDERS, inference_batch, request_
 from daecore.inference.failures import AcceleratorError, is_capacity_refusal
 from daecore.inference.model.registry import EmbedModelSpec
 from daecore.inference.sequence_budget import QueryWindowExceeded
-from daecore.inference.sessions.accelerator_worker import (
-    AcceleratorWorkerCrashed,
-    needs_session_rebuild,
-)
 from daecore.inference.sessions.locked_session import LockedSession
 
 
@@ -67,7 +62,6 @@ class _RoleEncoder(CustomTextEmbedding):
             Path(model_dir) / model_file,
             providers=list(providers),
             intra_op_threads=threads,
-            retry_on_crash=False,
             geometry=self._geometry.geometry if self._geometry is not None else None,
         ))
         self.model = session
@@ -93,14 +87,11 @@ class _RoleEncoder(CustomTextEmbedding):
 
 
 class _EmbeddingSession:
-    """One physical encoder and retirement generation, shared by explicit views."""
+    """One encoder shared by explicit views; its proxy owns native replacement."""
 
     def __init__(self, encoder, provider):
         self.encoder, self.provider = encoder, provider
         self.identity = uuid.uuid4().hex
-        self.generation = 0
-        self.ready = True
-        self.release_pending = False
         self.closed = False
         self.lock = threading.RLock()
         self.views = weakref.WeakSet()
@@ -111,37 +102,16 @@ class _EmbeddingSession:
         with request_lock(self.lock, provider=self.provider, availability_wait=False):
             if self.closed:
                 raise ValueError('embedding session is closed')
-            if not self.ready:
-                if read_posture.active():
-                    raise RuntimeError('the frozen embedding session is no longer resident')
-                if self.release_pending:
-                    self.encoder.model.close()
-                    self.release_pending = False
-                self.encoder.load_onnx_model()
-                self.ready = True
-            return self.encoder, self.generation
-
-    def retire(self, generation):
-        with self.lock:
-            if generation != self.generation or not self.ready:
-                return
-            self.ready = False
-            self.generation += 1
-            self.release_pending = True
-            self.encoder.model.close()
-            self.release_pending = False
+            model = self.encoder.model
+            return self.encoder, getattr(model, 'execution_identity', id(model))
 
     def close_view(self, view):
         with self.lock:
             if view._closed:
                 return
             if not any(other is not view and not other._closed for other in self.views):
-                if self.ready or self.release_pending:
-                    self.encoder.model.close()
-                    self.release_pending = False
+                self.encoder.model.close()
                 self.closed = True
-                self.ready = False
-                self.generation += 1
             self.views.discard(view)
             view._closed = True
 
@@ -202,7 +172,8 @@ class ManagedTextEmbedding:
         self.input_spec = spec
         self._batch_lock = threading.Lock()
         self._budget_observed_at = 0.0
-        self._seen_generation = self._native.generation
+        session = self._native.encoder.model
+        self._seen_generation = getattr(session, 'execution_identity', id(session))
         self._geometry.session_started()
 
     @property
@@ -212,16 +183,15 @@ class ManagedTextEmbedding:
     @property
     def execution_identity(self):
         native = self._native
-        generation = native.generation
-        if self._closed or native.closed or not native.ready:
+        if self._closed or native.closed:
             return None
         session = native.encoder.model
         token = getattr(session, 'execution_identity', id(session))
         # An identity observation cannot wait on reconstruction or retain an
         # invalidated generation. Retirement makes ready false before closing.
-        if token is None or generation != native.generation or not native.ready:
+        if token is None or native.closed:
             return None
-        return self._contract, native.identity, generation, token
+        return self._contract, native.identity, token
 
     def close(self):
         self._native.close_view(self)
@@ -242,7 +212,6 @@ class ManagedTextEmbedding:
             lengths = [sum(encoding.attention_mask) for encoding in encodings]
             pending = sorted(range(len(window)), key=lengths.__getitem__, reverse=True)
             results = [None] * len(window)
-            crash_retried = False
             while pending:
                 # Release the model-local lock too between GPU batches, so a
                 # queued interactive use of this same model can make progress.
@@ -254,13 +223,7 @@ class ManagedTextEmbedding:
                         plan.session_started()
                         self._budget_observed_at = 0.0
                         self._seen_generation = generation
-                    try:
-                        self._observe_budget()
-                    except Exception:
-                        if generation != self._native.generation and not crash_retried:
-                            crash_retried = True
-                            continue
-                        raise
+                    self._observe_budget()
                     tokens = padded_length(lengths[pending[0]])
                     group = pending[:min(batch_size, plan.batch_rows(tokens))]
                     tick = time.perf_counter()
@@ -281,18 +244,10 @@ class ManagedTextEmbedding:
                     except Exception as exc:
                         if isinstance(exc, ExecutionQueueLockError):
                             raise
-                        if generation != self._native.generation and not crash_retried:
-                            # Another borrower already retired this generation.
-                            crash_retried = True
-                            continue
-                        if isinstance(exc, AcceleratorWorkerCrashed) and not crash_retried:
-                            crash_retried = True
-                        elif (retry_rows := plan.retry_rows(exc, len(group), tokens)) is not None:
+                        if (retry_rows := plan.retry_rows(exc, len(group), tokens)) is not None:
                             if isinstance(exc, AcceleratorError) and exc.preflight_refusal:
                                 batch_size = min(batch_size, retry_rows)
                         elif is_capacity_refusal(exc):
-                            if needs_session_rebuild(exc, self._provider):
-                                self._native.retire(generation)
                             if isinstance(exc, AcceleratorError):
                                 raise
                             if self._provider in GPU_PROVIDERS:
@@ -303,13 +258,13 @@ class ManagedTextEmbedding:
                             # Caller expiry and unrelated input errors do not
                             # invalidate a healthy shared native session.
                             raise
-                        # Vulkan can leave an OOM session unusable. Rebuild it
-                        # before retrying the same unpublished rows at a safe size.
-                        if needs_session_rebuild(exc, self._provider):
-                            self._native.retire(generation)
-                            self._native.snapshot()
                         self._budget_observed_at = 0.0
                         continue
+                    actual = getattr(encoder.model, 'execution_identity', id(encoder.model))
+                    if actual != generation:
+                        plan.session_started()
+                        self._seen_generation = actual
+                        self._budget_observed_at = 0.0
                     elapsed = getattr(self.model.model, 'last_run_seconds', None)
                     seconds = elapsed if isinstance(elapsed, float) else time.perf_counter() - tick
                     if len(values) != len(group):

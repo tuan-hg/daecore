@@ -22,7 +22,7 @@ import time as _time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from daecore import envconf, read_posture
+from daecore import envconf
 from daecore._exclusive_lock import ExecutionQueueLockError
 from daecore.file_hash import sha256_file
 from daecore.filesystem_walk import physical_path
@@ -64,9 +64,7 @@ from daecore.inference.sequence_budget import (
     tokenizer_post_processor_fingerprint,
 )
 from daecore.inference.sessions.accelerator_worker import (
-    AcceleratorWorkerCrashed,
     create_resident_session,
-    needs_session_rebuild,
 )
 from daecore.inference.sessions.locked_session import LockedSession
 from daecore.model_ids import RERANKER_MODEL_ID
@@ -217,7 +215,6 @@ class LoraOnnxReranker:
                 disable_cpu_fallback=(
                     self.required_provider is not None and not self.include_cpu_control_provider
                 ),
-                retry_on_crash=self._geometry is None,
                 geometry=self._geometry.geometry if self._geometry is not None else None,
             )
         except Exception as exc:
@@ -388,7 +385,6 @@ class LoraOnnxReranker:
         if self.length_sort:
             pending.sort(key=lengths.__getitem__, reverse=True)
         restored: list[float | None] = [None] * len(passages)
-        crash_retried = False
         while pending:
             # Serialize one bounded GPU batch, not an entire rerank request.
             # Concurrent requests cannot each spend the same session budget.
@@ -407,6 +403,7 @@ class LoraOnnxReranker:
                         indices = indices[:plan.batch_rows(tokens)]
                 tokens = padded_length(self._padded_token_count(max(lengths[index] for index in indices)))
                 tick = _time.perf_counter()
+                identity = self.session.execution_identity
                 try:
                     with inference_batch(final=len(indices) == len(pending), plan=plan,
                                          rows=len(indices), tokens=tokens):
@@ -414,21 +411,19 @@ class LoraOnnxReranker:
                 except Exception as exc:
                     if plan is None:
                         raise
-                    if isinstance(exc, AcceleratorWorkerCrashed) and not crash_retried:
-                        crash_retried = True
-                    elif (retry_rows := plan.retry_rows(exc, len(indices), tokens)) is not None:
+                    if (retry_rows := plan.retry_rows(exc, len(indices), tokens)) is not None:
                         if isinstance(exc, AcceleratorError) and exc.preflight_refusal:
                             batch_size = min(batch_size, retry_rows)
                     else:
                         raise
-                    if needs_session_rebuild(exc, self._provider):
-                        if read_posture.active():
-                            raise
-                        self.session.close()
-                        self._load_session()
+                    if self.session.execution_identity != identity:
+                        plan.session_started()
                     self._budget_observed_at = float('-inf')
                     continue
                 if plan is not None:
+                    if self.session.execution_identity != identity:
+                        plan.session_started()
+                        self._budget_observed_at = float('-inf')
                     elapsed = getattr(self.session, 'last_run_seconds', None)
                     seconds = elapsed if isinstance(elapsed, float) else _time.perf_counter() - tick
                     if plan.ran_like_overflow(len(indices), tokens, seconds):

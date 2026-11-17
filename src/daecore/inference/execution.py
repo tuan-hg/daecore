@@ -38,6 +38,24 @@ def report_queue_cleanup_fault(error):
         stderr_note(f'daecore: deferred model queue cleanup failed ({error}).', bounded=True)
 
 
+class RecoveryAllowance:
+    """The one inline model-owner replacement a caller's request may spend.
+
+    A request's nested steps share it, whichever model or step needs it.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.used = False
+
+    def claim(self) -> bool:
+        with self._lock:
+            if self.used:
+                return False
+            self.used = True
+            return True
+
+
 @dataclass
 class RequestBudget:
     deadline: float | None
@@ -45,6 +63,7 @@ class RequestBudget:
     failures: list[AcceleratorError] = field(default_factory=list)
     batch_waits: list[dict] = field(default_factory=list)
     memory_decisions: list[dict] = field(default_factory=list)
+    recovery: RecoveryAllowance = field(default_factory=RecoveryAllowance, repr=False)
 
     def operation_seconds(self, maximum: float) -> float:
         if self.deadline is None:
@@ -131,7 +150,10 @@ def bounded_step(seconds: float):
     end = time.perf_counter() + seconds
     if outer is not None and outer.deadline is not None:
         end = min(end, outer.deadline - RESPONSE_RESERVE_SECONDS)
-    token = _REQUEST.set(RequestBudget(end + RESPONSE_RESERVE_SECONDS))
+    step = RequestBudget(end + RESPONSE_RESERVE_SECONDS)
+    if outer is not None:
+        step.recovery = outer.recovery
+    token = _REQUEST.set(step)
     try:
         with read_budget(within=end - time.perf_counter()):
             yield end

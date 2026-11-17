@@ -283,36 +283,37 @@ class _WorkerTransport:
                 raise AcceleratorWorkerError('Accelerator worker returned an invalid queue fault') from exc
             raise fault
 
-    def _operation_result(self, response, call):
-        operation, provider = call.operation, call.provider
-        if response.get("ok") is not True:
-            error_type = str(response.get("error_type") or "RuntimeError")
-            try:
-                fault = AcceleratorWorkerError.from_payload({key: response.get(key) for key in
-                    ('code', 'provider', 'operation', 'detail', 'fault_kind', 'evidence')})
-            except ValueError as exc:
-                self._discard_locked(terminate=True)
-                raise AcceleratorWorkerError('Accelerator worker returned an invalid model failure',
-                                             provider=provider, operation=operation) from exc
-            fault = fault.copy(evidence=replace(fault.evidence,
-                attempt_id=f'{self._instance}:{self._generation}:{self._request_id}', worker_generation=self._generation,
-                session_id=call.payload.get('session_id', fault.evidence.session_id)))
-            if fault.worker_invalid:
-                # Fencing precedes publication. Other borrowers must not reuse
-                # the same context, even if this caller has already expired.
-                self._discard_locked(terminate=True, wait_seconds=.1)
-            if fault.fault_kind == 'input':
-                raise ValueError(f'{error_type}: {fault.detail}')
-            raise fault
-        return response.get("result"), self._generation
+    def _reported_failure(self, response, call):
+        """The model failure the worker reported, if any; a malformed one fences it."""
+        if response.get("ok") is True:
+            return None
+        try:
+            return AcceleratorWorkerError.from_payload({key: response.get(key) for key in
+                ('code', 'provider', 'operation', 'detail', 'fault_kind', 'evidence')})
+        except ValueError as exc:
+            self._discard_locked(terminate=True)
+            raise AcceleratorWorkerError('Accelerator worker returned an invalid model failure',
+                                         provider=call.provider, operation=call.operation) from exc
+
+    def _observed_failure(self, fault, call, *, fenced=False):
+        if fault.evidence.attempt_id is None:
+            generation = self._generation if call.generation is None else call.generation
+            fault = fault.copy(provider=call.provider if fault.provider == 'GPU' else fault.provider,
+                evidence=replace(fault.evidence,
+                    attempt_id=f'{self._instance}:{generation}:{call.attempt_id}', worker_generation=generation,
+                    session_id=call.payload.get('session_id', fault.evidence.session_id)))
+        if fault.evidence.worker_generation != self._generation:
+            return fault  # stale proxies join recovery; they cannot retire its replacement
+        fault = self.recovery.observe_failure(fault, model=call.model, frozen=call.frozen)
+        if fault.worker_invalid and not fenced:
+            # Fence before publication, including abandoned calls. Replacement
+            # cannot overlap a context whose process exit is still uncertain.
+            self._discard_locked(terminate=True, wait_seconds=.1)
+        return fault
 
     def _execute_locked(self, call):
         operation = call.operation
-        process, connection = self._connection_for(call)
-        self._request_id += 1
-        request_id = self._request_id
         message = {
-            "request_id": request_id,
             "operation": operation,
             "ticket": call.ticket,
             "admission": call.admission,
@@ -322,13 +323,33 @@ class _WorkerTransport:
         }
         held, outcome = None, 'error'
         try:
-            response = self._exchange_locked(call, process, connection, message)
-            self._validate_response(response, request_id, call)
-            held = response['hold_seconds']
-            self._raise_queue_fault(response)
-            result = self._operation_result(response, call)
+            try:
+                process, connection = self._connection_for(call)
+                self._request_id += 1
+                request_id = self._request_id
+                message['request_id'] = request_id
+                response = self._exchange_locked(call, process, connection, message)
+                self._validate_response(response, request_id, call)
+                held = response['hold_seconds']
+                self._raise_queue_fault(response)
+                reported = self._reported_failure(response, call)
+            except AcceleratorError as fault:
+                # These failures already fenced their worker, or had none.
+                observed = self._observed_failure(fault, call, fenced=True)
+                if observed is fault:
+                    raise
+                raise observed from fault
+            if reported is not None:
+                fault = self._observed_failure(reported, call)
+                if fault.fault_kind == 'input':
+                    # The caller's input error stays one, after any worker
+                    # scope its diagnosis proved unsafe is fenced.
+                    raise ValueError(f"{response.get('error_type') or 'RuntimeError'}: {fault.detail}")
+                raise fault
+            if operation == 'run_session':
+                self.recovery.observe_success(self._generation, call.payload.get('session_id'), model=call.model)
             outcome = 'completed'
-            return result
+            return response.get("result"), self._generation
         finally:
             if call.budget is None and not call.quiet:
                 record_background_hold(call.provider, operation, held, outcome=outcome, batch=call.batch_hold)

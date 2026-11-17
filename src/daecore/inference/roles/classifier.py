@@ -61,7 +61,6 @@ from daecore.inference.failures import (
     CAPACITY,
     INPUT,
     QUEUE,
-    RETRYABLE,
     AcceleratorError,
     classify_fault,
     is_capacity_refusal,
@@ -477,7 +476,6 @@ class FacetClassifier:
             providers=provider_chain,
             intra_op_threads=threads,
             log_severity_level=3,
-            retry_on_crash=geometry is None,
             geometry=geometry.geometry if geometry is not None else None,
         )
         artifacts.validate_onnx_session_geometry(session)
@@ -725,12 +723,6 @@ class FacetClassifier:
         )
         return True
 
-    def _rebuild_session(self) -> None:
-        """Replace the session on the current tier; a rebuild that faults
-        counts its fault and falls through. Called under the transition lock."""
-        self._drop_session()
-        self._build_on_current_tier()
-
     def _fall_through(self, reason: str) -> bool:
         """Move to the next tier and build there; False when the floor is
         already serving. Called under the transition lock."""
@@ -784,9 +776,8 @@ class FacetClassifier:
 
         Returns the posteriors and the wall time of the attempt that produced
         them. A capacity refusal or an input error propagates untouched (the
-        planner owns capacity). A retryable provider fault is retried exactly
-        once on a rebuilt session of the same tier; a second failure, or a
-        fault the provider cannot recover from, counts one incident on that
+        planner owns capacity). Native recovery has already run through the
+        shared worker owner. An unresolved provider fault counts one incident on that
         tier and the role falls through to the next tier (a campaign failure
         reopens the circuit). Whenever the session that will answer is not
         the one the batch was planned for — a rebuild that fell through,
@@ -798,62 +789,51 @@ class FacetClassifier:
         from daecore.inference import profile as execution_profile
 
         circuits = execution_profile.default_circuits()
-        retried = False
-        while True:
-            with self._tier_lock:
-                lead = self._lead_provider or CPU_PROVIDER
-                admission = None if lead == CPU_PROVIDER else self._provider_admission(circuits, lead)
-                if admission is not None and admission.use == execution_profile.BLOCKED:
-                    if not self._fall_through(admission.reason):
-                        raise RuntimeError(f'classifier provider circuit is blocked: {admission.reason}')
-                    raise _SessionReplaced
-                started = time.perf_counter()
-                try:
-                    result = direct_probs(batch)
-                except Exception as exc:  # noqa: BLE001 - classified below
-                    kind = classify_fault(exc)
-                    if isinstance(exc, AcceleratorError) and exc.code == 'gpu_request_deadline':
-                        record_failure(exc)
-                        raise
-                    if isinstance(exc, AcceleratorError) and exc.preflight_refusal:
-                        raise  # the planner owns a conservative retry, not a tier change
-                    if isinstance(exc, AcceleratorError) and exc.temporary and kind != CAPACITY:
-                        record_failure(exc)
-                        if not self._yield_for_capacity(str(exc)):
-                            raise
-                        raise _SessionReplaced from exc
-                    if kind in (CAPACITY, INPUT, QUEUE) or lead == CPU_PROVIDER:
-                        raise
-                    reason = exception_text.reason(exc)[:200]
-                    if kind == RETRYABLE and not retried:
-                        tier_before = self._tier_index
-                        self._rebuild_session()
-                        if self._tier_index != tier_before:
-                            # The rebuild fell through: the new tier plans
-                            # its own rows.
-                            raise _SessionReplaced from exc
-                        retried = True
-                        continue
-                    self._record_fault(circuits, lead, reason)
-                    if not self._fall_through(reason):
+        with self._tier_lock:
+            lead = self._lead_provider or CPU_PROVIDER
+            admission = None if lead == CPU_PROVIDER else self._provider_admission(circuits, lead)
+            if admission is not None and admission.use == execution_profile.BLOCKED:
+                if not self._fall_through(admission.reason):
+                    raise RuntimeError(f'classifier provider circuit is blocked: {admission.reason}')
+                raise _SessionReplaced
+            started = time.perf_counter()
+            try:
+                result = direct_probs(batch)
+            except Exception as exc:  # noqa: BLE001 - classified below
+                kind = classify_fault(exc)
+                if isinstance(exc, AcceleratorError) and exc.code == 'gpu_request_deadline':
+                    record_failure(exc)
+                    raise
+                if isinstance(exc, AcceleratorError) and exc.preflight_refusal:
+                    raise  # the planner owns a conservative retry, not a tier change
+                if isinstance(exc, AcceleratorError) and exc.temporary and kind != CAPACITY:
+                    record_failure(exc)
+                    if not self._yield_for_capacity(str(exc)):
                         raise
                     raise _SessionReplaced from exc
-                elapsed = getattr(self._session, 'last_run_seconds', None)
-                seconds = elapsed if isinstance(elapsed, float) else time.perf_counter() - started
-                from daecore._exclusive_lock import LockHeldError
+                if kind in (CAPACITY, INPUT, QUEUE) or lead == CPU_PROVIDER:
+                    raise
+                reason = exception_text.reason(exc)[:200]
+                self._record_fault(circuits, lead, reason)
+                if not self._fall_through(reason):
+                    raise
+                raise _SessionReplaced from exc
+            elapsed = getattr(self._session, 'last_run_seconds', None)
+            seconds = elapsed if isinstance(elapsed, float) else time.perf_counter() - started
+            from daecore._exclusive_lock import LockHeldError
 
-                try:
-                    if admission is not None and admission.use == execution_profile.USE_CAMPAIGN:
-                        circuits.note_campaign_batch(self._role, lead, admission=admission, passed=True)
-                    elif admission is not None and self._tier_index == 0:
-                        circuits.note_recovery(self._role, lead, admission=admission)
-                except (OSError, LockHeldError) as exc:
-                    reason = circuits.note_unavailable(self._role, lead, exc)
-                    self._hold_primary()
-                    if not self._fall_through(reason):
-                        raise
-                    raise _SessionReplaced from exc
-                return result, seconds
+            try:
+                if admission is not None and admission.use == execution_profile.USE_CAMPAIGN:
+                    circuits.note_campaign_batch(self._role, lead, admission=admission, passed=True)
+                elif admission is not None and self._tier_index == 0:
+                    circuits.note_recovery(self._role, lead, admission=admission)
+            except (OSError, LockHeldError) as exc:
+                reason = circuits.note_unavailable(self._role, lead, exc)
+                self._hold_primary()
+                if not self._fall_through(reason):
+                    raise
+                raise _SessionReplaced from exc
+            return result, seconds
 
     def _token_lengths(self, texts: list[str]) -> list[int]:
         """True token count of each row as the serving tokenizer will see it."""
@@ -947,6 +927,7 @@ class FacetClassifier:
                     else None
                 )
                 planned_rows = geometry.batch_rows(padded) if geometry is not None and padded is not None else None
+                identity = getattr(self._session, 'execution_identity', None)
                 try:
                     with inference_batch(final=len(idxs) == len(pending), plan=geometry,
                                          rows=len(idxs), tokens=padded):
@@ -958,6 +939,8 @@ class FacetClassifier:
                 except Exception as exc:  # noqa: BLE001 - only an allocation refusal is re-planned
                     if geometry is None or padded is None:
                         raise
+                    if getattr(self._session, 'execution_identity', None) != identity:
+                        geometry.session_started()
                     if self._session_generation != generation:
                         if is_capacity_refusal(exc) or (
                             isinstance(exc, AcceleratorError) and exc.preflight_refusal
@@ -983,6 +966,8 @@ class FacetClassifier:
                 pending.difference_update(idxs)
                 done += 1
                 if geometry is not None and padded is not None:
+                    if getattr(self._session, 'execution_identity', None) != identity:
+                        geometry.session_started()
                     overflow = queue and geometry.ran_like_overflow(len(idxs), padded, seconds)
                     if overflow:
                         geometry.note_overflow(len(idxs), padded)

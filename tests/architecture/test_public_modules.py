@@ -424,6 +424,12 @@ FAULT_TEST_INTERNALS = {
             'per-length learning, paging and session replacement while rows remain pending',
         'tests/inference/test_reranker_batches.py':
             'refused allocations and session replacement while unpublished pairs remain queued',
+        'tests/inference/test_worker_recovery.py':
+            'one-row refusals whose admission readings must stay fresh across attempts',
+    },
+    'daecore.inference.sessions._recovery': {
+        'tests/inference/test_worker_recovery.py':
+            'refusals carrying real admission readings, observed without a worker process',
     },
     'daecore.inference.device_memory': {
         'tests/inference/test_native_failures.py':

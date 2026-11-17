@@ -142,10 +142,9 @@ class OnnxConstructionBoundaryTests:
         assert captured['providers'] == ['WebGpuExecutionProvider', 'CPUExecutionProvider']
         assert captured['log_severity_level'] == 3
         # The pinned Vulkan realization plans its batches against the
-        # worker's device budget and owns its own retry. The same qualified
-        # geometry must reach final worker-side admission.
+        # worker's device budget. The same qualified geometry must reach
+        # final worker-side admission.
         assert captured['geometry'] == classifier._geometry.geometry
-        assert not captured['retry_on_crash']
         assert classifier._geometry is not None
         assert classifier._geometry.geometry.max_rows == 8
 

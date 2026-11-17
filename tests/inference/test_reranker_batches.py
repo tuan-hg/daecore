@@ -54,7 +54,7 @@ def reranker(monkeypatch):
             raise RuntimeError('CUDA out of memory')
         return [np.asarray(feeds['input_ids'][:, 0], dtype=np.float32)]
 
-    model.session = SimpleNamespace(run=run, device_memory=lambda **_kw: capacity(
+    model.session = SimpleNamespace(execution_identity='test-native-session', run=run, device_memory=lambda **_kw: capacity(
         (7 << 30) - model.used, provider=model._provider))
     return model
 
@@ -216,75 +216,73 @@ def test_budget_source_follows_the_required_provider(tmp_path, monkeypatch):
     assert providers == [['WebGpuExecutionProvider', 'CPUExecutionProvider']]
 
 
-@pytest.mark.parametrize('fault', ['crash', 'allocation', 'repeated-crash'])
-def test_vulkan_rebuilds_once_before_retrying_unpublished_pairs(reranker, monkeypatch, fault):
-    from daecore.inference.sessions.accelerator_worker import AcceleratorWorkerCrashed
+@pytest.mark.parametrize('fault', ['fatal', 'webgpu_oom', 'always_fatal'])
+def test_vulkan_recovery_preserves_the_complete_rerank_window(reranker, monkeypatch, tmp_path, fault):
+    from functools import partial
+    from multiprocessing import get_context
 
+    from daecore.inference.execution import inference_request, inference_wait
+    from daecore.inference.failures import AcceleratorError
+    from daecore.inference.sessions import accelerator_worker as worker
+    from tests.inference._worker_recovery_support import faulting_worker
+
+    context = get_context('spawn')
+    counts, first_pid = context.Array('i', [0, 0]), context.Value('i', 0)
+    client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts, mode=fault))
+    monkeypatch.setattr(worker, '_CLIENT', client)
     reranker._provider = 'WebGpuExecutionProvider'
-    reranker._providers = ['WebGpuExecutionProvider', 'CPUExecutionProvider']
-    reranker.weights_path = 'qualified.onnx'
-    reranker.required_provider = 'WebGpuExecutionProvider'
-    reranker.include_cpu_control_provider = True
-    closed = []
-    created = []
-    run = reranker.session.run
-    def memory(**_kwargs):
-        return capacity(provider='WebGpuExecutionProvider', sources=('dxgi',))
+    reranker.session = worker.AcceleratorSession(tmp_path / 'reranker.onnx', providers=[reranker._provider])
+    original = reranker.session.execution_identity
+    shapes, run = [], reranker.session.run
 
-    def fail(_names, _feeds):
-        if fault != 'allocation':
-            raise AcceleratorWorkerCrashed(exit_code=99, operation='run_session')
-        raise RuntimeError('VULKAN E_OUTOFMEMORY')
+    def recorded(names, feeds):
+        shapes.append(feeds['input_ids'].shape)
+        return run(names, feeds)
 
-    def replacement(_path, **kwargs):
-        created.append(kwargs)
-        # A rebuilt worker session reports its own device memory, never the local GPU probe.
-        return SimpleNamespace(run=fail if fault == 'repeated-crash' else run, device_memory=memory,
-                               isolated_accelerator=True,
-                               get_providers=lambda: reranker._providers,
-                               get_inputs=lambda: [SimpleNamespace(name=n) for n in reranker.input_names])
-
-    reranker.session = SimpleNamespace(run=fail, device_memory=memory,
-                                      close=lambda: closed.append(True))
-    monkeypatch.setattr(module, 'create_resident_session', replacement)
-    values = reranker.rerank('query', ['1', '2', '3', '4'])
-    if fault == 'repeated-crash':
-        with pytest.raises(AcceleratorWorkerCrashed):
-            next(values)
-        assert reranker.calls == []
-    else:
-        assert list(values) == [1., 2., 3., 4.]
-        # A replacement has no completed hold measurements yet, so each pair is a batch.
-        assert reranker.calls == [(1, 4), (1, 3), (1, 2), (1, 1)]
-        assert reranker._geometry.rows_for(32) == (4 if fault == 'crash' else 2)
-    assert len(created) == len(closed) == 1
-    assert created[0]['retry_on_crash'] is False
+    monkeypatch.setattr(reranker.session, 'run', recorded)
+    try:
+        with inference_request(deadline=time.perf_counter() + 10), inference_wait('required'):
+            values = reranker.rerank('query', ['1', '2', '3', '4'])
+            if fault == 'always_fatal':
+                with pytest.raises(AcceleratorError):
+                    next(values)  # no partial head can escape
+            else:
+                assert list(values) == [1., 2., 3., 4.]
+                assert reranker.session.execution_identity != original
+        assert counts[0] == 2  # one owner replacement, including repeated faults
+        assert client.generation == (1 if fault == 'webgpu_oom' else 2)
+        if fault == 'webgpu_oom':
+            # The refused batch halves the learned limit; every pair is then
+            # scored once, in batches within it.
+            assert reranker._geometry.rows_for(32) == 2
+            assert shapes == [(4, 4), (1, 4), (2, 3), (1, 1)]
+    finally:
+        reranker.session.close()
+        client.shutdown()
 
 
-def test_frozen_reranking_never_reloads_a_crashed_worker(reranker, monkeypatch):
+def test_frozen_reranking_never_reloads_a_failed_worker(reranker, monkeypatch, tmp_path):
+    from functools import partial
+    from multiprocessing import get_context
+
     from daecore import read_posture
-    from daecore.inference.sessions.accelerator_worker import AcceleratorWorkerCrashed
+    from daecore.inference.failures import AcceleratorError
+    from daecore.inference.sessions import accelerator_worker as worker
+    from tests.inference._worker_recovery_support import faulting_worker
 
+    context = get_context('spawn')
+    counts, first_pid = context.Array('i', [0, 0]), context.Value('i', 0)
+    client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts, mode='fatal'))
+    monkeypatch.setattr(worker, '_CLIENT', client)
     reranker._provider = 'WebGpuExecutionProvider'
-    reranker._providers = ['WebGpuExecutionProvider', 'CPUExecutionProvider']
-    reranker.weights_path = 'qualified.onnx'
-    reranker.required_provider = 'WebGpuExecutionProvider'
-    reranker.include_cpu_control_provider = True
-    reloads = []
-
-    def fail(_names, _feeds):
-        raise AcceleratorWorkerCrashed(exit_code=99, operation='run_session')
-
-    def reload(*_args, **_kwargs):
-        reloads.append(True)
-        return SimpleNamespace(run=lambda *_a: [[1., 2., 3., 4.]],
-                               device_memory=lambda: capacity(provider='WebGpuExecutionProvider'),
-                               get_providers=lambda: reranker._providers,
-                               get_inputs=lambda: [SimpleNamespace(name=n) for n in reranker.input_names])
-
-    monkeypatch.setattr(module, 'create_resident_session', reload)
-    reranker.session = SimpleNamespace(run=fail, close=lambda: None,
-                                      device_memory=lambda: capacity(provider='WebGpuExecutionProvider'))
-    with read_posture.bind(object()), pytest.raises(AcceleratorWorkerCrashed):
-        list(reranker.rerank('query', ['1', '2', '3', '4']))
-    assert reloads == []
+    reranker.session = worker.AcceleratorSession(tmp_path / 'reranker.onnx', providers=[reranker._provider])
+    try:
+        with read_posture.bind(object()), pytest.raises(AcceleratorError):
+            list(reranker.rerank('query', ['1', '2', '3', '4']))
+        assert counts[0] == 1
+        assert not client.generation_is_live(1)
+        assert list(reranker.rerank('query', ['1', '2', '3', '4'])) == [1., 2., 3., 4.]
+        assert client.generation == 2 and counts[0] == 2
+    finally:
+        reranker.session.close()
+        client.shutdown()

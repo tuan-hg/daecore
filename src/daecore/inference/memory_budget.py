@@ -323,8 +323,13 @@ class MemoryBudget:
             return fallback
         staged = artifact_bytes(artifact)
         fallback = staged if staged is not None else fallback
-        if adapter is None:
-            return fallback
+        learned = self.learned_estimate(provider, artifact, adapter=adapter)
+        return fallback if learned is None else learned
+
+    def learned_estimate(self, provider, artifact, *, adapter):
+        """The largest cost measured building this model's session on one device; None until one is."""
+        if artifact is None or adapter is None:
+            return None
         model = model_identity(artifact)
         with MODEL_SCHEDULER.hold(provider=provider, operation='memory estimate'):
             journal, identity = self._state()
@@ -333,7 +338,7 @@ class MemoryBudget:
             prefix = ('ram:' if provider == CPU_PROVIDER else 'vram:') + adapter + ':' + provider + ':' + model + ':'
             readings = [row for key, row in state['estimates'].items() if key.startswith(prefix)]
             journal.write(state)
-            return max(row['bytes'] for row in readings) if readings else fallback
+            return max(row['bytes'] for row in readings) if readings else None
 
     def record_admission(self, payload):
         with MODEL_SCHEDULER.hold(provider=payload['provider'], operation='admission telemetry'):
@@ -422,16 +427,22 @@ class ModelMemory:
     def construction(self, *, workspace_bytes=0):
         before = {provider: self.owner.reading(provider) for provider in self.providers}
         primary = None
+        measured = False
         for provider, reading in before.items():
-            size = self.owner.estimate(provider, self.artifact, adapter=reading.adapter if reading else None)
+            learned = self.owner.learned_estimate(provider, self.artifact, adapter=reading.adapter if reading else None)
+            size = self.owner.estimate(provider, self.artifact) if learned is None else learned
             capacity = self.owner.observe(provider, reading=reading)
             if size is None:
                 capacity = replace(capacity, available_bytes=None, attribution='artifact-unknown')
             capacity.admit((size or 0) + (workspace_bytes if provider == self.provider else 0), operation='session construction')
             if provider == self.provider:
+                measured = learned is not None
                 primary = replace(capacity, resident_bytes=size or 0,
                                   available_bytes=None if capacity.available_bytes is None else max(0, capacity.available_bytes - (size or 0)))
-        with self._operation(before, primary, stage='construction', required=workspace_bytes):
+        # A staged size can understate what building the session costs on the
+        # device, so a refusal records its requirement only once an earlier
+        # construction measured that cost.
+        with self._operation(before, primary, stage='construction', required=workspace_bytes if measured else None):
             yield primary
 
     def capacity(self):
