@@ -146,11 +146,25 @@ def _erased_adoption_metadata(original: dict, scrubbed: dict, erased: set[str], 
             result['path'].append({'erased': True})
         else:
             kept = deepcopy(prior)
-            lost = _redact_route(prior, kept, erased, field=SUCCESSION_KEY, excluded_instances=excluded_instances)
-            if lost or kept.get('superseded_by') in erased:
-                kept['superseded_by'] = None
+            _redact_state_route(prior, kept, erased, excluded_instances=excluded_instances)
             result['path'].append(kept)
     return result
+
+
+def _redact_state_route(before: dict, after: dict, erased: set[str], *, excluded_instances) -> bool:
+    lost = _redact_route(before, after, erased, field=SUCCESSION_KEY, excluded_instances=excluded_instances)
+    if lost or before.get('superseded_by') in erased:
+        after['superseded_by'] = None
+        return True
+    return False
+
+
+def redact_captured_state(before: Any, after: Any, erased: set[str], *, excluded_instances=()) -> Any:
+    """Mark a captured state whose original successor was lost, after scrubbing its references."""
+    if isinstance(before, dict) and isinstance(after, dict) and _redact_state_route(
+            before, after, erased, excluded_instances=excluded_instances):
+        after['erased_references'] = sorted(set(after.get('erased_references', [])) | {'superseded_by'})
+    return after
 
 
 def _erased_occurrence_metadata(
@@ -169,34 +183,25 @@ def _erased_occurrence_metadata(
         return result
     if kind == 'correction_reverted':
         if isinstance(original.get('state_after'), dict):
-            lost = _redact_route(original['state_after'], result['state_after'], erased,
-                                 field=SUCCESSION_KEY, excluded_instances=excluded_instances)
-            if lost or original['state_after'].get('superseded_by') in erased:
-                result['state_after']['superseded_by'] = None
+            _redact_state_route(original['state_after'], result['state_after'], erased,
+                                excluded_instances=excluded_instances)
         if result.get('winner_erased'):
             result.pop('winner_after', None)
             if 'inverse_effect_ids' in result:
                 result['inverse_effect_ids'] = []
         return result
 
-    def snapshot(before, after):
-        if not isinstance(before, dict) or not isinstance(after, dict):
-            return after
-        lost = _redact_route(before, after, erased, field=SUCCESSION_KEY, excluded_instances=excluded_instances)
-        if lost or before.get('superseded_by') in erased:
-            after['superseded_by'] = None
-            after['erased_references'] = sorted(set(after.get('erased_references', [])) | {'superseded_by'})
-        return after
-
     if not isinstance(original.get('snapshot'), dict):
         return result
-    result['snapshot'] = snapshot(original['snapshot'], result['snapshot'])
+    result['snapshot'] = redact_captured_state(original['snapshot'], result['snapshot'], erased,
+                                              excluded_instances=excluded_instances)
     if 'operation' in result:
         operation, prior = result['operation'], original['operation']
         missing = len(set(prior['target_ids']) & erased)
         if missing:
             operation['forgotten_targets'] = prior.get('forgotten_targets', 0) + missing
-        operation['winner_before'] = snapshot(prior['winner_before'], operation['winner_before'])
+        operation['winner_before'] = redact_captured_state(prior['winner_before'], operation['winner_before'],
+                                                         erased, excluded_instances=excluded_instances)
         if isinstance(prior['incoming_before'], list):
             operation['incoming_before'] = [entry for entry in operation['incoming_before']
                                             if set(entry) == {'kind', 'identity', 'subject', 'signature'}]
@@ -208,4 +213,4 @@ def _erased_occurrence_metadata(
 
 
 __all__ = ['ERASURE_SUCCESSION_KEY', 'annotate_erasure_succession', 'entry_succession_instances', 'erasure_succession',
-           'map_captured_states', 'redact_erased_entry', 'without_unavailable_route']
+           'map_captured_states', 'redact_captured_state', 'redact_erased_entry', 'without_unavailable_route']
