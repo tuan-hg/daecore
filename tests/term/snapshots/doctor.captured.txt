@@ -1,40 +1,80 @@
 Checking Daecore
   Installation & settings · <t>
+    ✓ Installation and settings
   Models & hardware · <t>
+    ✓ Running models
+    ✓ Hardware setup
+    ✓ Model test run
   Storage & encryption · <t>
+    ✓ Encrypted storage
+    ✓ Storage integrity
   Memory store · <t>
+    ✓ Memory store
   Search index · <t>
+    ✓ Search index
   Background services · <t>
+    ✓ Agent connections
+    ✓ Background service
   Self-checks · <t>
+    ✓ Self-checks
+    ✓ Event log
   Agent apps · <t>
+    ✓ Agent app setup
   Backups & recovery · <t>
+    ✓ Backups and restore
 
 ✓ 14 passed · <t>
 Checking Daecore
   Installation & settings · <t>
+    ✓ Installation and settings
   ▲ Models & hardware · <t> — could not run
+    ✓ Running models
+    ✓ Hardware setup
     ▲ Model test run: Model verification could not finish while accelerator
       resources were unavailable.
       fix: Wait for GPU work or memory pressure to clear, then rerun
            `daecore doctor`.
   Storage & encryption · <t>
+    ✓ Encrypted storage
+    ✓ Storage integrity
   Memory store · <t>
+    ✓ Memory store
   Search index · <t>
+    ✓ Search index
   Background services · <t>
+    ✓ Agent connections
+    ✓ Background service
   Self-checks · <t>
+    ✓ Self-checks
+    ✓ Event log
   Agent apps · <t>
+    ✓ Agent app setup
   Backups & recovery · <t>
+    ✓ Backups and restore
 
 ▲ 13 passed · 1 could not run · <t>
 Checking Daecore
   Installation & settings · <t>
+    ✓ Installation and settings
   Models & hardware · <t>
+    ✓ Running models
+    ✓ Hardware setup
+    ✓ Model test run
   Storage & encryption · <t>
+    ✓ Encrypted storage
+    ✓ Storage integrity
   Memory store · <t>
+    ✓ Memory store
   Search index · <t>
+    ✓ Search index
   Background services · <t>
+    ✓ Agent connections
+    ✓ Background service
   Self-checks · <t>
+    ✓ Self-checks
+    ✓ Event log
   Agent apps · <t>
+    ✓ Agent app setup
   ✗ Backups & recovery · <t> — failed
     ✗ Backups and restore: No verified managed recovery checkpoint is
       available.

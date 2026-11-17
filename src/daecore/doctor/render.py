@@ -388,19 +388,22 @@ def check_lines(
     wrapped = term.wrap_text(safe_text(label), max(1, width - 6))
     lines = [f'    {mark} {wrapped[0]}', *('      ' + line for line in wrapped[1:])]
     # Everything below the row sits under its text, like every other screen's problems.
-    if check.verdict is not DoctorVerdict.PASS:
+    problem = check.verdict is not DoctorVerdict.PASS
+    if problem:
         count_detail = detail_for_counts(check.reason_code, {**check.counts, **check.measures})
         if count_detail:
             lines.extend(
                 "      " + term.style(line, "dim", stream=stream)
                 for line in term.wrap_text(safe_text(count_detail), max(12, width - 6))
             )
-        if check.action:
-            command = _SINGLE_COMMAND.fullmatch(check.action)
-            lines.extend(term.fix_lines(command.group(1) if command else check.action, indent="      ",
-                                        width=max(23, width), stream=stream))
-    for detail in check.details:
-        lines.extend('      ' + line for line in term.wrap_text(safe_text(detail), max(1, width - 6)))
+    # A problem's evidence sits under it, above its fix; a passing check's only with --verbose.
+    if problem or verbose:
+        for detail in check.details:
+            lines.extend('      ' + line for line in term.wrap_text(safe_text(detail), max(1, width - 6)))
+    if problem and check.action:
+        command = _SINGLE_COMMAND.fullmatch(check.action)
+        lines.extend(term.fix_lines(command.group(1) if command else check.action, indent="      ",
+                                    width=max(23, width), stream=stream))
     if verbose and check.observed_at:
         from daecore.time_utils import parse_time
 
@@ -519,12 +522,14 @@ class CheckProgress:
 
 
 def render_human(result: DoctorResult, *, flow, verbose: bool = False, stream=None,
-                 seconds: Mapping[str, float] | None = None) -> None:
-    """Close Doctor's flow: each area with its time, problems beneath it, then the counts.
+                 seconds: Mapping[str, float] | None = None, passing: bool = True) -> None:
+    """Close Doctor's flow: each area with its time, its checks beneath it, then the counts.
 
     ``flow`` is the flow the checks ran in, or a child flow inside another
     command's flow, which keeps that command's verdict. ``seconds`` maps each
-    check to the time :class:`CheckProgress` measured.
+    check to the time :class:`CheckProgress` measured. Every applicable check
+    shows its row; ``passing=False`` keeps only problems, as setup's final check
+    does, and ``verbose`` adds the checks that do not apply.
     """
     output = stream or sys.stdout
     seconds = seconds or {}
@@ -536,7 +541,8 @@ def render_human(result: DoctorResult, *, flow, verbose: bool = False, stream=No
         term.step(status, area.name, detail=detail, elapsed=term.fmt_secs(spent) if spent else None,
                   persistent=True, stream=output)
         for check in area.checks:
-            if not verbose and check.verdict in {DoctorVerdict.PASS, DoctorVerdict.NOT_APPLICABLE}:
+            if not verbose and (check.verdict is DoctorVerdict.NOT_APPLICABLE
+                                or check.verdict is DoctorVerdict.PASS and not passing):
                 continue
             lines = check_lines(check, width=width, verbose=verbose, stream=output)
             if lines:
