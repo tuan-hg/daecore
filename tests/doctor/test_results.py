@@ -47,6 +47,22 @@ def test_result_always_projects_the_catalogs_nine_areas_in_order() -> None:
     assert result.verdict.value == "pass"
 
 
+def test_an_areas_checks_are_listed_by_name_not_by_id() -> None:
+    from daecore.assurance.contracts import AssuranceArea
+    from daecore.doctor.results import summarize_checks
+
+    area = AssuranceArea.BACKGROUND_SERVICES
+    others = tuple(_check(other, check_id=f"test.{index}.health")
+                   for index, other in enumerate(AssuranceArea) if other is not area)
+    checks = (_check(area, check_id="background.labeling.health", name="Labeling"),
+              _check(area, check_id="background.services.health", name="background service"),
+              _check(area, check_id="background.mcp-continuity.health", name="Agent connections"), *others)
+
+    listed = next(result for result in summarize_checks(checks).areas if result.name == area.value)
+
+    assert [check.name for check in listed.checks] == ["Agent connections", "background service", "Labeling"]
+
+
 def test_changing_checks_recomputes_presentation_without_changing_machine_shape():
     from dataclasses import replace
 

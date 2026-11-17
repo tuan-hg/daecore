@@ -30,7 +30,9 @@ def summarize_checks(checks: Iterable[CheckResult]) -> CheckSummary:
     members = tuple(checks)
     areas: list[AreaResult] = []
     for area in AssuranceArea:
-        area_checks = tuple(member for member in members if member.area is area)
+        # Listed by name, so a reader finds a check where its name puts it.
+        area_checks = tuple(sorted((member for member in members if member.area is area),
+                                   key=lambda check: check.name.casefold()))
         areas.append(AreaResult(area.value, roll_up_area(area_checks), area_checks))
     area_results = tuple(areas)
     return CheckSummary(roll_up_area(members), area_results)

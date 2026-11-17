@@ -2,27 +2,27 @@ Checking Daecore
   Installation & settings · <t>
     ✓ Installation and settings
   Models & hardware · <t>
-    ✓ Running models
     ✓ Hardware setup
     ✓ Model test run
+    ✓ Running models
   Storage & encryption · <t>
     ✓ Encrypted storage
     ✓ Storage integrity
   Memory store · <t>
     ✓ Memory store
   Search index · <t>
-    ✓ Search index
+    ✓ Index integrity
   Background services · <t>
-    ✓ Labeling
-    ✓ Live updates
     ✓ Agent connections
     ✓ Agent memory imports
-    ✓ Folder privacy
     ✓ Background service
     ✓ Background tasks
+    ✓ Folder privacy
+    ✓ Labeling
+    ✓ Live updates
   Self-checks · <t>
-    ✓ Self-checks
     ✓ Event log
+    ✓ Health records
   Agent apps · <t>
     ✓ Agent app setup
   Backups & recovery · <t>
@@ -33,30 +33,30 @@ Checking Daecore
   Installation & settings · <t>
     ✓ Installation and settings
   ▲ Models & hardware · <t> — could not run
-    ✓ Running models
     ✓ Hardware setup
     ▲ Model test run: Model verification could not finish while accelerator
       resources were unavailable.
       fix: Wait for GPU work or memory pressure to clear, then rerun
            `daecore doctor`.
+    ✓ Running models
   Storage & encryption · <t>
     ✓ Encrypted storage
     ✓ Storage integrity
   Memory store · <t>
     ✓ Memory store
   Search index · <t>
-    ✓ Search index
+    ✓ Index integrity
   Background services · <t>
-    ✓ Labeling
-    ✓ Live updates
     ✓ Agent connections
     ✓ Agent memory imports
-    ✓ Folder privacy
     ✓ Background service
     ✓ Background tasks
+    ✓ Folder privacy
+    ✓ Labeling
+    ✓ Live updates
   Self-checks · <t>
-    ✓ Self-checks
     ✓ Event log
+    ✓ Health records
   Agent apps · <t>
     ✓ Agent app setup
   Backups & recovery · <t>
@@ -67,27 +67,27 @@ Checking Daecore
   Installation & settings · <t>
     ✓ Installation and settings
   Models & hardware · <t>
-    ✓ Running models
     ✓ Hardware setup
     ✓ Model test run
+    ✓ Running models
   Storage & encryption · <t>
     ✓ Encrypted storage
     ✓ Storage integrity
   Memory store · <t>
     ✓ Memory store
   Search index · <t>
-    ✓ Search index
+    ✓ Index integrity
   Background services · <t>
-    ✓ Labeling
-    ✓ Live updates
     ✓ Agent connections
     ✓ Agent memory imports
-    ✓ Folder privacy
     ✓ Background service
     ✓ Background tasks
+    ✓ Folder privacy
+    ✓ Labeling
+    ✓ Live updates
   Self-checks · <t>
-    ✓ Self-checks
     ✓ Event log
+    ✓ Health records
   Agent apps · <t>
     ✓ Agent app setup
   ✗ Backups & recovery · <t> — failed

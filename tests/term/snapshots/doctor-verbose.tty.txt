@@ -3,11 +3,11 @@ Checking Daecore
     ✓ Installation and settings
       checked 11 Oct 00:00
   Models & hardware · <t>
-    ✓ Running models
-      checked 11 Oct 00:00
     ✓ Hardware setup
       checked 11 Oct 00:00
     ✓ Model test run
+      checked 11 Oct 00:00
+    ✓ Running models
       checked 11 Oct 00:00
   Storage & encryption · <t>
     ✓ Encrypted storage
@@ -18,27 +18,27 @@ Checking Daecore
     ✓ Memory store
       checked 11 Oct 00:00
   Search index · <t>
-    ✓ Search index
+    ✓ Index integrity
       checked 11 Oct 00:00
   Background services · <t>
-    ✓ Labeling
-      checked 11 Oct 00:00
-    ✓ Live updates
-      checked 11 Oct 00:00
     ✓ Agent connections
       checked 11 Oct 00:00
     ✓ Agent memory imports
-      checked 11 Oct 00:00
-    ✓ Folder privacy
       checked 11 Oct 00:00
     ✓ Background service
       checked 11 Oct 00:00
     ✓ Background tasks
       checked 11 Oct 00:00
-  Self-checks · <t>
-    ✓ Self-checks
+    ✓ Folder privacy
       checked 11 Oct 00:00
+    ✓ Labeling
+      checked 11 Oct 00:00
+    ✓ Live updates
+      checked 11 Oct 00:00
+  Self-checks · <t>
     ✓ Event log
+      checked 11 Oct 00:00
+    ✓ Health records
       checked 11 Oct 00:00
   Agent apps · <t>
     ✓ Agent app setup
@@ -53,14 +53,14 @@ Checking Daecore
     ✓ Installation and settings
       checked 11 Oct 00:00
   ▲ Models & hardware · <t> — could not run
-    ✓ Running models
-      checked 11 Oct 00:00
     ✓ Hardware setup
       checked 11 Oct 00:00
     ▲ Model test run: Model verification could not finish while accelerator
       resources were unavailable.
       fix: Wait for GPU work or memory pressure to clear, then rerun
            daecore doctor.
+      checked 11 Oct 00:00
+    ✓ Running models
       checked 11 Oct 00:00
   Storage & encryption · <t>
     ✓ Encrypted storage
@@ -71,27 +71,27 @@ Checking Daecore
     ✓ Memory store
       checked 11 Oct 00:00
   Search index · <t>
-    ✓ Search index
+    ✓ Index integrity
       checked 11 Oct 00:00
   Background services · <t>
-    ✓ Labeling
-      checked 11 Oct 00:00
-    ✓ Live updates
-      checked 11 Oct 00:00
     ✓ Agent connections
       checked 11 Oct 00:00
     ✓ Agent memory imports
-      checked 11 Oct 00:00
-    ✓ Folder privacy
       checked 11 Oct 00:00
     ✓ Background service
       checked 11 Oct 00:00
     ✓ Background tasks
       checked 11 Oct 00:00
-  Self-checks · <t>
-    ✓ Self-checks
+    ✓ Folder privacy
       checked 11 Oct 00:00
+    ✓ Labeling
+      checked 11 Oct 00:00
+    ✓ Live updates
+      checked 11 Oct 00:00
+  Self-checks · <t>
     ✓ Event log
+      checked 11 Oct 00:00
+    ✓ Health records
       checked 11 Oct 00:00
   Agent apps · <t>
     ✓ Agent app setup
@@ -106,11 +106,11 @@ Checking Daecore
     ✓ Installation and settings
       checked 11 Oct 00:00
   Models & hardware · <t>
-    ✓ Running models
-      checked 11 Oct 00:00
     ✓ Hardware setup
       checked 11 Oct 00:00
     ✓ Model test run
+      checked 11 Oct 00:00
+    ✓ Running models
       checked 11 Oct 00:00
   Storage & encryption · <t>
     ✓ Encrypted storage
@@ -121,27 +121,27 @@ Checking Daecore
     ✓ Memory store
       checked 11 Oct 00:00
   Search index · <t>
-    ✓ Search index
+    ✓ Index integrity
       checked 11 Oct 00:00
   Background services · <t>
-    ✓ Labeling
-      checked 11 Oct 00:00
-    ✓ Live updates
-      checked 11 Oct 00:00
     ✓ Agent connections
       checked 11 Oct 00:00
     ✓ Agent memory imports
-      checked 11 Oct 00:00
-    ✓ Folder privacy
       checked 11 Oct 00:00
     ✓ Background service
       checked 11 Oct 00:00
     ✓ Background tasks
       checked 11 Oct 00:00
-  Self-checks · <t>
-    ✓ Self-checks
+    ✓ Folder privacy
       checked 11 Oct 00:00
+    ✓ Labeling
+      checked 11 Oct 00:00
+    ✓ Live updates
+      checked 11 Oct 00:00
+  Self-checks · <t>
     ✓ Event log
+      checked 11 Oct 00:00
+    ✓ Health records
       checked 11 Oct 00:00
   Agent apps · <t>
     ✓ Agent app setup
