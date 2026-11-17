@@ -57,13 +57,14 @@ def test_constitution_states_the_required_relationship() -> None:
     assert "bounds rephrasing a search, not finishing an exhaustive listing" in flat
     # A material new question anywhere in the task, a settled reusable point,
     # and an evidence-backed correction are the three moments, not a schedule.
-    assert "recall relevant Daecore evidence before proceeding, even if confident" in flat
-    assert "reuse evidence already available" in flat
+    assert "Recall Daecore evidence before proceeding when it could inform a new question, even if confident" in flat
+    assert "reuse available evidence" in flat
     assert "as new problems arise throughout the work" in flat
     assert "before asking the user to reconstruct past decisions" in flat
-    assert "Once settled, store each durable decision or reusable finding" in flat
+    assert "Store settled durable insights" in flat
+    assert "These include durable decisions and reusable findings" in flat
     # Saving into Daecore goes through its tools; nothing else counts as a save.
-    assert "in Daecore, using its tools, with its reason, one entry per insight" in flat
+    assert "in Daecore using its tools, with reasons, one entry per insight" in flat
     # A host that lists a tool without loading it has not made Daecore unavailable.
     assert "A Daecore tool that the host lists but has not loaded yet is still available" in flat
     assert "load it when the work needs it" in flat
@@ -72,7 +73,7 @@ def test_constitution_states_the_required_relationship() -> None:
     assert "replace or retire wrong owned memory" in flat
     assert "undo a mistaken correction" in flat
     assert "repair its source within existing authority" in flat
-    assert "one entry per insight, while working" in flat
+    assert "one entry per insight, while working, even without recall" in flat
     assert "never add a contradicting record" in flat
     assert "without waiting for the user to name Daecore" in flat
     assert "self-contained trivial task or already-answered follow-up needs no call" in flat

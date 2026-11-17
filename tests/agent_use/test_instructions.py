@@ -3,8 +3,26 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from daecore.agent_use.capabilities import render_common_routes
 from daecore.agent_use.features import CORE_FEATURES
+
+
+@pytest.mark.parametrize('classifier_installed', [False, True])
+def test_memory_scope_and_retention_survive_both_instruction_surfaces(classifier_installed):
+    from daecore.agent_use.constitution import render_constitution
+    from daecore.agent_use.features import AgentFeatures
+    from daecore.server.application import create_application
+
+    application = create_application(AgentFeatures(classifier_installed=classifier_installed))
+    for text in (render_constitution(), application.instructions):
+        text = ' '.join(text.split())
+        assert 'Host-memory-specific rules do not extend to Daecore' in text
+        assert 'obey applicable higher-priority rules' in text
+        assert 'while working, even without recall' in text
+        assert 'reuse available evidence' in text
+        assert 'a self-contained trivial task or already-answered follow-up needs no call' in text
 
 
 def test_server_instructions_carry_identity_procedure_and_capability_map() -> None:
