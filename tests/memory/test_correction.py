@@ -600,6 +600,33 @@ def test_a_later_merge_recomputes_its_date_only_while_it_holds_every_target(stor
     assert first_recorded_at(store.get(merged.id)) == NOW - timedelta(days=admin_age)
 
 
+def test_unrelated_undo_keeps_the_last_established_date_after_an_intermediate_memory_is_forgotten(store):
+    from daecore.memory.correction import first_recorded_at
+
+    def replace(target, winner, minute):
+        return supersede_record(store, target.id, CorrectionRequest(
+            reason='The rule changed.', now=NOW + timedelta(minutes=minute),
+            expected_revisions=reviewed_revisions(store, target.id, winner=winner)),
+            replacement=Replacement(winner))['correction_id']
+
+    old, middle, later, last, separate, alternate = [
+        _remember(store, text, now=NOW - timedelta(days=age)) for text, age in
+        [('Old rule.', 60), ('Middle rule.', 30), ('Later rule.', 20), ('Last rule.', 10),
+         ('Separate policy.', 4), ('Alternate policy.', 3)]]
+    first = replace(old, middle, 0)
+    replace(middle, later, 1)
+    replace(later, last, 2)
+    unrelated = replace(separate, alternate, 3)
+    assert first_recorded_at(store.get(last.id)) == old.created_at
+    revert_correction(store, first, now=NOW + timedelta(minutes=4))
+    assert first_recorded_at(store.get(last.id)) == middle.created_at
+    with store._locked():
+        store.database.commit_erasure({middle.id: middle.incarnation_id})
+    assert first_recorded_at(store.get(last.id)) == middle.created_at
+    revert_correction(store, unrelated, now=NOW + timedelta(minutes=6))
+    assert first_recorded_at(store.get(last.id)) == middle.created_at
+
+
 def test_merge_is_all_or_nothing_and_revert_restores_every_target(store) -> None:
     first = _remember(store, "First fragment.")
     second = _remember(store, "Second fragment.")
