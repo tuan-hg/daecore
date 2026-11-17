@@ -238,8 +238,7 @@ def _execute_probe_graph(ort, np, path: Path, chain: list[str], *, scratch_root=
                 return _profile_placement_failure(events, accelerated)
             except Exception as exc:  # noqa: BLE001 - release native owners before reporting any failed proof
                 if isinstance(exc, AcceleratorError):
-                    unavailable = AcceleratorError(exc.code, provider=exc.provider, operation=exc.operation,
-                                                   detail=exc.detail, fault_kind=exc.fault_kind)
+                    unavailable = exc.copy()
                 elif accelerated is not None and is_capacity_refusal(exc):
                     # The device ran out of memory for the probe: a passing
                     # shortage, never evidence that the graph cannot run.

@@ -49,7 +49,7 @@ def needs_session_rebuild(exc: BaseException, provider: str) -> bool:
     """Worker loss invalidates proxies; Vulkan OOM also rebuilds sessions."""
     if provider not in GPU_PROVIDERS:
         return False
-    if isinstance(exc, AcceleratorWorkerCrashed):
+    if isinstance(exc, AcceleratorWorkerCrashed) or isinstance(exc, AcceleratorError) and exc.worker_invalid:
         return True
     preflight = isinstance(exc, AcceleratorError) and exc.preflight_refusal
     return provider == 'WebGpuExecutionProvider' and is_capacity_refusal(exc) and not preflight
@@ -172,10 +172,18 @@ def _worker_main(connection) -> None:
                 return
             request_id = message.get("request_id") if isinstance(message, dict) else None
             native_scope = None
+            provider, operation = 'GPU', 'inference'
             admission = None
             wait_remaining = 0.
             admission_started, admission_seconds = time.perf_counter(), None
             try:
+                if isinstance(message, dict):
+                    raw = message.pop('execution_provider', 'GPU')
+                    if not isinstance(raw, str) or not raw or len(raw) > 256:
+                        raise ValueError('invalid native execution provider')
+                    provider = raw
+                    if isinstance(message.get('operation'), str) and message['operation']:
+                        operation = message['operation'][:256]
                 message, ticket, quiet, admission, wait_policy = _decode_worker_admission(message)
                 wait_remaining = 0. if admission is None else admission.wait_remaining
                 # Admission and footprint publication belong inside the lease
@@ -188,7 +196,7 @@ def _worker_main(connection) -> None:
                     admission_seconds = time.perf_counter() - admission_started
                     result = _handle_worker_request(message, sessions=sessions)
             except Exception as exc:  # noqa: BLE001 - remote boundary returns typed failure
-                response = _worker_failure(request_id, exc)
+                response = _worker_failure(request_id, exc, provider=provider, operation=operation)
             else:
                 response = {
                     "request_id": request_id,
@@ -290,10 +298,11 @@ def _create_session(message, sessions):
     with memory.construction(workspace_bytes=plan.geometry.batch_bytes(1, PAD_MULTIPLE) if plan else 0) as capacity:
         if plan is not None:
             plan.observe_budget(capacity)
+            memory.arena_limit_bytes = plan.memory_limit_bytes()
         session = ort.InferenceSession(
             str(model_path),
             **session_arguments(providers, options=_build_session_options(message["options"], providers),
-                                cuda_memory_limit_bytes=plan.memory_limit_bytes() if plan else None),
+                                cuda_memory_limit_bytes=memory.arena_limit_bytes),
         )
         _bind_session_provider(session, providers)
     if plan is not None:

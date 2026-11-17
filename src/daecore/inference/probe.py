@@ -49,7 +49,7 @@ def run_python_probe(script: str, *, arguments=(), python: str | None = None):
         'from daecore.inference.failures import AcceleratorError\n'
         'try:\n' + indent(script, '    ') + '\n'
         'except AcceleratorError as exc:\n'
-        '    print(json.dumps({"accelerator_error": exc.code}))\n'
+        '    print(json.dumps({"accelerator_error": exc.to_payload()}))\n'
         '    raise SystemExit(1) from None\n'
         'except ExecutionQueueLockError as exc:\n'
         '    print(json.dumps({"queue_fault": exc.to_payload()}))\n'
@@ -101,12 +101,13 @@ def run_python_probe(script: str, *, arguments=(), python: str | None = None):
             except ValueError:
                 payload = None
             if isinstance(payload, dict) and set(payload) == {'accelerator_error'}:
-                from daecore.inference.failures import AcceleratorError, accelerator_message
+                from daecore.inference.failures import AcceleratorError
 
-                code = payload['accelerator_error']
-                if not isinstance(code, str) or accelerator_message(code) is None:
-                    raise RuntimeError('native probe returned an unknown accelerator error')
-                raise AcceleratorError(code, operation='native probe')
+                try:
+                    fault = AcceleratorError.from_payload(payload['accelerator_error'])
+                except ValueError:
+                    raise RuntimeError('native probe returned an unknown accelerator error or invalid evidence') from None
+                raise fault
             if isinstance(payload, dict) and set(payload) == {'queue_fault'}:
                 from daecore._exclusive_lock import ExecutionQueueLockError
 

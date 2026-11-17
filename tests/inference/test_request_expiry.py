@@ -57,8 +57,9 @@ def _deadline_worker(connection):
             if message['operation'] == 'slow':
                 time.sleep(.5)
             connection.send({'request_id': message['request_id'], 'ok': False,
-                             'code': 'gpu_request_deadline', 'error_type': 'AcceleratorError',
-                             'detail': 'original execution budget exhausted', 'fault_kind': 'retryable',
+                             **AcceleratorError('gpu_request_deadline',
+                                                detail='original execution budget exhausted').to_payload(),
+                             'error_type': 'AcceleratorError',
                              'admission_wait': 0., 'admission_seconds': 0., 'hold_seconds': None})
     except (EOFError, OSError):
         pass

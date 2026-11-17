@@ -350,13 +350,10 @@ def test_constructor_failure_releases_native_handle_before_scratch_cleanup(monke
     capacity = Capacity(CUDA, 'test', 1024, 0, 0, 0, 0, 1024,
                         1024 if known_capacity else None, 1024, 'observed', 1)
     monkeypatch.setattr(MEMORY_BUDGET, 'observe', lambda *a, **kw: capacity)
-    if known_capacity:
-        assert placement_failure(tmp_path / 'model.onnx', [CUDA, CPU], scratch_root=tmp_path) == (
-            'the probe could not run: unexpected error')
-    else:
-        with pytest.raises(AcceleratorError) as caught:
-            placement_failure(tmp_path / 'model.onnx', [CUDA, CPU], scratch_root=tmp_path)
-        assert caught.value.code == 'gpu_provider_failed'
+    with pytest.raises(AcceleratorError) as caught:
+        placement_failure(tmp_path / 'model.onnx', [CUDA, CPU], scratch_root=tmp_path)
+    assert caught.value.code == 'gpu_provider_failed'
+    assert caught.value.evidence.stage == 'construction'
     assert released == [True]
     assert not list(tmp_path.glob('placement-*'))
 

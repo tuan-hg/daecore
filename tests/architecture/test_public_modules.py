@@ -426,6 +426,8 @@ FAULT_TEST_INTERNALS = {
             'refused allocations and session replacement while unpublished pairs remain queued',
     },
     'daecore.inference.device_memory': {
+        'tests/inference/test_native_failures.py':
+            'opaque allocator status and fatal memory observation after a different native failure',
         'tests/inference/test_accelerator_worker.py':
             'worker budgets changing after readiness, exhausted or unknown capacity, and stale memory replies',
         'tests/inference/test_batch_geometry.py':

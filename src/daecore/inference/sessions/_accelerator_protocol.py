@@ -17,15 +17,15 @@ from daecore.inference.execution import (
     report_queue_cleanup_fault,
     request_budget,
 )
-from daecore.inference.failures import AcceleratorError
+from daecore.inference.failures import AcceleratorError, FailureEvidence, native_failure
 
 
 class AcceleratorWorkerError(AcceleratorError):
     """The isolated worker could not complete its operation."""
 
     def __init__(self, detail: str, *, provider: str = 'GPU', operation: str = 'worker',
-                 code: str = 'gpu_worker_failed', fault_kind: str = 'retryable'):
-        super().__init__(code, provider=provider, operation=operation, detail=detail, fault_kind=fault_kind)
+                 code: str = 'gpu_worker_failed', fault_kind: str = 'retryable', evidence=None):
+        super().__init__(code, provider=provider, operation=operation, detail=detail, fault_kind=fault_kind, evidence=evidence)
 
 
 class AcceleratorWorkerCrashed(AcceleratorWorkerError):
@@ -121,18 +121,13 @@ def _decode_worker_admission(message):
     return message, ticket, quiet, admission, wait_policy
 
 
-def _worker_failure(request_id, exc):
-    from daecore.inference.failures import classify_fault
-
-    response = {
-        "request_id": request_id,
-        "ok": False,
-        "error_type": exception_text.type_name(exc),
-        "detail": (exc.detail if isinstance(exc, AcceleratorError) else str(exc))[:2000],
-        "fault_kind": classify_fault(exc),
-        "code": exc.code if isinstance(exc, AcceleratorError) else None,
-        "operation": exc.operation if isinstance(exc, AcceleratorError) else None,
-    }
+def _worker_failure(request_id, exc, *, provider='GPU', operation='inference'):
+    response = {'request_id': request_id, 'ok': False, 'error_type': exception_text.type_name(exc)}
     if isinstance(exc, ExecutionQueueLockError):
-        response.update(code=exc.code, queue_fault=exc.to_payload())
+        response.update(code=exc.code, fault_kind='queue', detail=str(exc)[:2000], queue_fault=exc.to_payload())
+    else:
+        stage = {'create_session': 'construction', 'run_session': 'execution', 'session_memory': 'memory',
+                 'device_capacity': 'memory', 'release_session': 'release'}.get(operation, 'unknown')
+        response.update(native_failure(exc, provider=provider, operation=operation,
+                                       evidence=FailureEvidence(stage=stage)).to_payload())
     return response

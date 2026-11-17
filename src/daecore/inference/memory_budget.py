@@ -13,9 +13,23 @@ from pathlib import Path
 import psutil
 
 from daecore import envconf, file_probe
-from daecore.inference.device_memory import DeviceMemory, device_memory, private_resident_bytes
+from daecore.inference.device_memory import (
+    DeviceMemory,
+    device_memory,
+    diagnose_allocation,
+    private_resident_bytes,
+)
 from daecore.inference.execution import MODEL_SCHEDULER, record_failure
-from daecore.inference.failures import AcceleratorError, is_capacity_refusal
+from daecore.inference.failures import (
+    INPUT,
+    NON_RETRYABLE,
+    QUEUE,
+    AcceleratorError,
+    FailureEvidence,
+    classify_fault,
+    diagnosed_failure,
+    native_failure,
+)
 from daecore.inference.hardware import CPU_PROVIDER
 
 _MIB = 1024 * 1024
@@ -90,12 +104,17 @@ class Capacity:
                        pressure=self.pressure or self.available_bytes is not None and self.available_bytes < required_bytes)
         payload = MEMORY_BUDGET.record_admission(payload)
         MODEL_SCHEDULER.record_memory(payload)
+        evidence = FailureEvidence(stage='admission', scope='request', observed_at_ns=self.observed_at_ns,
+                                   sources=FailureEvidence.bounded_sources(self.sources),
+                                   available_bytes=self.available_bytes,
+                                   required_bytes=required_bytes, rows=rows)
         if not self.known:
             if rows > 1:
-                raise AcceleratorError('gpu_capacity_unknown', provider=self.provider, operation=operation)
+                raise AcceleratorError('gpu_capacity_unknown', provider=self.provider, operation=operation, evidence=evidence)
         elif required_bytes > self.available_bytes:
             raise AcceleratorError('gpu_memory_insufficient', provider=self.provider, operation=operation,
-                                   detail=f'Available budget: {self.available_bytes} bytes; required: {required_bytes} bytes.')
+                                   detail=f'Available budget: {self.available_bytes} bytes; required: {required_bytes} bytes.',
+                                   evidence=evidence)
 
 
 def artifact_bytes(path: str | Path) -> int | None:
@@ -383,12 +402,6 @@ def recorded_gpu_use(identities) -> dict | None:
     return {'used_bytes': used, 'total_bytes': totals.pop() if len(totals) == 1 else None}
 
 
-def _unknown_capacity_failure(provider, operation: str, exc: BaseException) -> AcceleratorError:
-    """A native failure while capacity was unknown; a refused allocation stays a passing shortage."""
-    code = 'gpu_allocation_failed' if is_capacity_refusal(exc) else 'gpu_provider_failed'
-    return AcceleratorError(code, provider=provider, operation=operation, detail=str(exc))
-
-
 class ModelMemory:
     """Allocation deltas and final admission at one session's executing boundary."""
 
@@ -399,6 +412,7 @@ class ModelMemory:
         self.artifact = Path(artifact) if artifact is not None else None
         self.fallback = artifact_bytes(artifact)
         self.pressure = False
+        self.arena_limit_bytes = None
 
     @property
     def providers(self):
@@ -408,37 +422,17 @@ class ModelMemory:
     def construction(self, *, workspace_bytes=0):
         before = {provider: self.owner.reading(provider) for provider in self.providers}
         primary = None
-        unknown = False
         for provider, reading in before.items():
             size = self.owner.estimate(provider, self.artifact, adapter=reading.adapter if reading else None)
             capacity = self.owner.observe(provider, reading=reading)
             if size is None:
                 capacity = replace(capacity, available_bytes=None, attribution='artifact-unknown')
-            unknown = unknown or not capacity.known
             capacity.admit((size or 0) + (workspace_bytes if provider == self.provider else 0), operation='session construction')
             if provider == self.provider:
                 primary = replace(capacity, resident_bytes=size or 0,
                                   available_bytes=None if capacity.available_bytes is None else max(0, capacity.available_bytes - (size or 0)))
-        completed = False
-        try:
+        with self._operation(before, primary, stage='construction', required=workspace_bytes):
             yield primary
-            completed = True
-        except Exception as exc:
-            if unknown and not isinstance(exc, AcceleratorError):
-                cause = _unknown_capacity_failure(self.provider, 'capacity-unknown construction', exc)
-                record_failure(cause)
-                raise cause from exc
-            raise
-        finally:
-            for provider in self.providers:
-                after = self.owner.reading(provider)
-                if completed:
-                    self.owner.publish(provider, before[provider], after, session=self.identity,
-                                       model=self.model, fallback=self.fallback, at_construction=True)
-                else:
-                    self.owner.observe(provider, reading=after)
-            if not completed:
-                self.owner.release(self.identity)
 
     def capacity(self):
         return self.owner.observe(self.provider, model=self.identity)
@@ -451,29 +445,82 @@ class ModelMemory:
         if ids is not None and getattr(ids, 'ndim', None) == 2:
             rows, tokens = ids.shape
         self.pressure = False
-        unknown = False
+        primary = None
+        required = 0
         for provider, reading in before.items():
             capacity = self.owner.observe(provider, reading=reading, model=self.identity)
             required = plan.geometry.batch_bytes(rows, tokens) if plan is not None and provider == self.provider else 0
-            unknown = unknown or not capacity.known
             self.pressure = self.pressure or capacity.pressure or capacity.available_bytes is not None and capacity.available_bytes < required
             if provider == self.provider and plan is not None:
+                primary = capacity
                 plan.observe_budget(capacity)
                 plan.require_capacity(rows, tokens, capacity)
             else:
+                if provider == self.provider:
+                    primary = capacity
                 capacity.admit(required, rows=rows)
+        with self._operation(before, primary, stage='execution',
+            required=plan.geometry.batch_bytes(rows, tokens) if plan else 0,
+            rows=rows, tokens=tokens, arena=self.arena_limit_bytes):
+            yield
+
+    @contextmanager
+    def _operation(self, before, capacity, *, stage, required, rows=None, tokens=None, arena=None):
+        """Finish allocation accounting, then publish exactly one causal failure."""
+        original = None
         try:
             yield
-        except Exception as exc:
-            if unknown and not isinstance(exc, AcceleratorError):
-                cause = _unknown_capacity_failure(self.provider, 'capacity-unknown attempt', exc)
-                record_failure(cause)
-                raise cause from exc
-            raise
-        finally:
+        except BaseException as exc:  # noqa: BLE001 - retain cancellation while cleanup runs
+            original = exc
+        failure = original
+        if isinstance(original, Exception):
+            failure = self._native_error(original, capacity, stage=stage, required=required,
+                                         rows=rows, tokens=tokens, arena=arena)
+        diagnostic = self._finish(before, failed=original is not None, construction=stage == 'construction')
+        if diagnostic is not None:
+            if original is None:
+                failure = diagnostic
+            elif isinstance(original, Exception) and isinstance(diagnostic, AcceleratorError) and diagnostic.worker_invalid:
+                first = native_failure(failure, provider=self.provider, operation=stage)
+                failure = diagnosed_failure(first, diagnostic)
+        if failure is not None:
+            if failure is original:
+                raise failure
+            raise failure from original
+
+    def _native_error(self, exc, capacity, *, stage, required, rows=None, tokens=None, arena=None):
+        if isinstance(exc, AcceleratorError) or classify_fault(exc) in {INPUT, QUEUE, NON_RETRYABLE}:
+            return exc
+        evidence = FailureEvidence(stage=stage, session_id=self.identity, model_identity=self.model,
+                                   observed_at_ns=capacity.observed_at_ns if capacity else None,
+                                   sources=FailureEvidence.bounded_sources(capacity.sources) if capacity else (),
+                                   available_bytes=capacity.available_bytes if capacity else None,
+                                   required_bytes=required, rows=rows, tokens=tokens, arena_limit_bytes=arena)
+        fault = diagnose_allocation(native_failure(exc, provider=self.provider, operation=stage, evidence=evidence))
+        if capacity is None or not capacity.known:
+            record_failure(fault)
+        return fault
+
+    def _finish(self, before, *, failed, construction=False):
+        diagnostic = None
+        try:
             for provider in self.providers:
-                self.owner.publish(provider, before[provider], self.owner.reading(provider),
-                                   session=self.identity, model=self.model, fallback=self.fallback)
+                after = self.owner.reading(provider)
+                if not construction or not failed:
+                    self.owner.publish(provider, before[provider], after, session=self.identity,
+                                       model=self.model, fallback=self.fallback, at_construction=construction)
+                else:
+                    self.owner.observe(provider, reading=after)
+        except Exception as exc:  # noqa: BLE001 - retain the first native observation through cleanup
+            diagnostic = exc
+        if construction and failed:
+            try:
+                self.owner.release(self.identity)
+            except Exception as exc:  # noqa: BLE001 - cleanup cannot replace confirmed fatal evidence
+                if diagnostic is None or (isinstance(exc, AcceleratorError) and exc.worker_invalid
+                                          and not (isinstance(diagnostic, AcceleratorError) and diagnostic.worker_invalid)):
+                    diagnostic = exc
+        return diagnostic
 
     def released(self):
         self.owner.release(self.identity)

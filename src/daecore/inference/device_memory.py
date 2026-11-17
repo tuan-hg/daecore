@@ -27,6 +27,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
+from daecore.inference.failures import AcceleratorError, cuda_failure, diagnosed_failure
 from daecore.inference.hardware import CPU_PROVIDER, CUDA_PROVIDER, WEBGPU_PROVIDER
 
 _NVIDIA_VENDOR_ID = 0x10DE
@@ -151,7 +152,9 @@ def _probe(provider: str) -> DeviceMemory | None:
 def _guarded(probe, argument):
     try:
         return probe(argument)
-    except Exception:  # noqa: BLE001 - every probe is best-effort
+    except AcceleratorError:
+        raise  # a loaded native API reported a fault, not absent telemetry
+    except Exception:  # noqa: BLE001 - optional probe availability is best-effort
         return None
 
 
@@ -404,8 +407,9 @@ def _cudart_reading(provider: str) -> DeviceMemory | None:
     total = ctypes.c_size_t()
     library.cudaMemGetInfo.argtypes = [ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.c_size_t)]
     library.cudaMemGetInfo.restype = ctypes.c_int
-    if library.cudaMemGetInfo(ctypes.byref(free), ctypes.byref(total)) != 0:
-        return None
+    status = library.cudaMemGetInfo(ctypes.byref(free), ctypes.byref(total))
+    if status != 0:
+        raise cuda_failure(status, 'cudaMemGetInfo')
     identify = getattr(library, 'cudaDeviceGetPCIBusId', None)
     current = getattr(library, 'cudaGetDevice', None)
     if identify is None or current is None:
@@ -414,8 +418,12 @@ def _cudart_reading(provider: str) -> DeviceMemory | None:
     current.argtypes, current.restype = [ctypes.POINTER(ctypes.c_int)], ctypes.c_int
     pci = ctypes.create_string_buffer(32)
     identify.argtypes, identify.restype = [ctypes.c_char_p, ctypes.c_int, ctypes.c_int], ctypes.c_int
-    if current(ctypes.byref(device)) != 0 or identify(pci, len(pci), device) != 0:
-        return None
+    status = current(ctypes.byref(device))
+    if status != 0:
+        raise cuda_failure(status, 'cudaGetDevice')
+    status = identify(pci, len(pci), device)
+    if status != 0:
+        raise cuda_failure(status, 'cudaDeviceGetPCIBusId')
     return DeviceMemory(
         provider=provider,
         adapter=_guarded(_nvml_uuid_for_pci, pci.value.decode('ascii')) or 'pci:' + pci.value.decode('ascii').lower(),
@@ -425,6 +433,31 @@ def _cudart_reading(provider: str) -> DeviceMemory | None:
         process_used_bytes=None,
         sources=('cudart',),
     )
+
+
+def diagnose_allocation(fault: AcceleratorError) -> AcceleratorError:
+    """Read the current context after an opaque allocation refusal, without reset.
+
+    Called only at the native allocation boundary under its gate and watchdog.
+    Peek before another CUDA API can change thread-local error evidence. Keep
+    the original exception text even when diagnosis discovers a fatal status.
+    """
+    if fault.provider != CUDA_PROVIDER or not fault.capacity_refused or fault.preflight_refusal:
+        return fault
+    try:
+        library = _cudart_library()
+        peek = getattr(library, 'cudaPeekAtLastError', None)
+        if peek is not None:
+            peek.argtypes, peek.restype = [], ctypes.c_int
+            status = peek()
+            if status:
+                raise cuda_failure(status, 'cudaPeekAtLastError', operation=fault.operation)
+        _cudart_reading(CUDA_PROVIDER)
+    except AcceleratorError as diagnosis:
+        return diagnosed_failure(fault, diagnosis)
+    except Exception:  # noqa: BLE001 - a diagnostic cannot replace its first cause
+        pass
+    return fault
 
 
 def _nvml_uuid_for_pci(pci: str) -> str | None:

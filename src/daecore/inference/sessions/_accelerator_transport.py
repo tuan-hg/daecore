@@ -4,6 +4,8 @@ from __future__ import annotations
 import socket
 import threading
 import time
+import uuid
+from dataclasses import replace
 from multiprocessing.connection import Connection
 
 from daecore._exclusive_lock import ExecutionQueueLockError
@@ -37,6 +39,7 @@ class _WorkerTransport:
         self._request_id = 0
         self._generation = 0
         self._quarantined = False
+        self._instance = uuid.uuid4().hex
 
 
     @property
@@ -242,6 +245,8 @@ class _WorkerTransport:
                 "admission_seconds",
                 "hold_seconds",
                 "queue_fault",
+                "provider",
+                "evidence",
             })
         ):
             self._discard_locked(terminate=True)
@@ -282,16 +287,23 @@ class _WorkerTransport:
         operation, provider = call.operation, call.provider
         if response.get("ok") is not True:
             error_type = str(response.get("error_type") or "RuntimeError")
-            detail = str(response.get("detail") or "")
-            kind = str(response.get('fault_kind') or 'retryable')
-            if kind == 'input':
-                raise ValueError(f'{error_type}: {detail}')
-            code = response.get('code')
-            if code is None:
-                code = 'gpu_allocation_failed' if kind == 'capacity' else 'gpu_provider_failed'
-                detail = f'{error_type}: {detail}'
-            raise AcceleratorWorkerError(detail, provider=provider,
-                                         operation=response.get('operation') or operation, code=code, fault_kind=kind)
+            try:
+                fault = AcceleratorWorkerError.from_payload({key: response.get(key) for key in
+                    ('code', 'provider', 'operation', 'detail', 'fault_kind', 'evidence')})
+            except ValueError as exc:
+                self._discard_locked(terminate=True)
+                raise AcceleratorWorkerError('Accelerator worker returned an invalid model failure',
+                                             provider=provider, operation=operation) from exc
+            fault = fault.copy(evidence=replace(fault.evidence,
+                attempt_id=f'{self._instance}:{self._generation}:{self._request_id}', worker_generation=self._generation,
+                session_id=call.payload.get('session_id', fault.evidence.session_id)))
+            if fault.worker_invalid:
+                # Fencing precedes publication. Other borrowers must not reuse
+                # the same context, even if this caller has already expired.
+                self._discard_locked(terminate=True, wait_seconds=.1)
+            if fault.fault_kind == 'input':
+                raise ValueError(f'{error_type}: {fault.detail}')
+            raise fault
         return response.get("result"), self._generation
 
     def _execute_locked(self, call):
@@ -305,6 +317,7 @@ class _WorkerTransport:
             "ticket": call.ticket,
             "admission": call.admission,
             "quiet": call.quiet,
+            "execution_provider": call.provider,
             **call.payload,
         }
         held, outcome = None, 'error'

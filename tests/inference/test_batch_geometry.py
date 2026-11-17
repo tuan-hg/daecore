@@ -145,6 +145,20 @@ def test_geometry_refuses_impossible_envelopes(bad):
 
 
 class TestDeviceMemoryProbe:
+    @pytest.mark.parametrize('status, kind', [(2, 'capacity'), (700, 'context_fatal'), (999, 'retryable')])
+    def test_loaded_cuda_api_errors_are_not_absent_telemetry(self, monkeypatch, status, kind):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        library = SimpleNamespace(cudaMemGetInfo=Mock(return_value=status))
+        monkeypatch.setattr(device_memory.ctypes, 'CDLL', lambda _name: library)
+        monkeypatch.setattr(device_memory, '_dxgi_reading', lambda _provider: None)
+        with pytest.raises(AcceleratorError) as caught:
+            device_memory.device_memory('CUDAExecutionProvider', max_age_seconds=0)
+        assert caught.value.fault_kind == kind
+        assert caught.value.evidence.native_api == 'cudaMemGetInfo'
+        assert caught.value.evidence.native_code == status
+
     @pytest.fixture(autouse=True)
     def _no_ambient_driver(self, monkeypatch):
         def absent(_name):

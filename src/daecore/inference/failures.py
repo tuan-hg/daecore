@@ -5,9 +5,105 @@ process ownership. Those consumers decide recovery using this one contract.
 """
 from __future__ import annotations
 
+import re
+from dataclasses import asdict, dataclass, replace
+
 from daecore import exception_text
 from daecore._exclusive_lock import ExecutionQueueLockError
-from daecore.inference.hardware import CPU_PROVIDER
+from daecore.inference.hardware import CPU_PROVIDER, CUDA_PROVIDER
+
+CAPACITY = 'capacity'
+RETRYABLE = 'retryable'
+NON_RETRYABLE = 'non_retryable'
+INPUT = 'input'
+QUEUE = 'queue'
+CONTEXT_FATAL = 'context_fatal'
+
+# CUDA 12 runtime statuses whose documented recovery requires process exit.
+# https://docs.nvidia.com/cuda/archive/12.0.0/cuda-runtime-api/group__CUDART__TYPES.html
+CUDA_CONTEXT_FATAL_CODES = frozenset({700, 702, 710, 714, 715, 716, 717, 718, 719})
+_CUDA_STATUS = re.compile(r'\bcuda (?:failure|error)\s*[:=]?\s*(\d+)\b', re.IGNORECASE)
+_CUDA_NAMES = {
+    'cudaErrorIllegalAddress': 700, 'CUDA_ERROR_ILLEGAL_ADDRESS': 700,
+    'cudaErrorLaunchTimeout': 702, 'CUDA_ERROR_LAUNCH_TIMEOUT': 702,
+    'cudaErrorAssert': 710, 'CUDA_ERROR_ASSERT': 710,
+    'cudaErrorHardwareStackError': 714, 'cudaErrorIllegalInstruction': 715,
+    'cudaErrorMisalignedAddress': 716, 'cudaErrorInvalidAddressSpace': 717,
+    'cudaErrorInvalidPc': 718, 'cudaErrorLaunchFailure': 719,
+    'cudaErrorMemoryAllocation': 2, 'CUDA_ERROR_OUT_OF_MEMORY': 2,
+}
+_WEBGPU_DEVICE_LOSS = re.compile(r'\b(VK_ERROR_DEVICE_LOST|WGPUDeviceLost|MTLCommandBufferErrorDeviceRemoved)\b')
+_METAL_STATUS = re.compile(r'\bMTLCommandBufferErrorDomain\b[^\n]{0,80}?\b(?:Code|code)\s*=\s*(-?\d{1,10})\b')
+
+
+def _text(value, limit=2000):
+    return ' '.join(''.join(c if c.isprintable() or c.isspace() else '?' for c in value).split())[:limit]
+
+
+@dataclass(frozen=True)
+class FailureEvidence:
+    """Content-free native identity and memory facts; missing evidence stays null."""
+
+    stage: str = 'unknown'
+    scope: str = 'session'
+    native_api: str | None = None
+    native_code: int | None = None
+    diagnostic_api: str | None = None
+    diagnostic_code: int | None = None
+    attempt_id: str | None = None
+    worker_generation: int | None = None
+    session_id: str | None = None
+    model_identity: str | None = None
+    observed_at_ns: int | None = None
+    sources: tuple[str, ...] = ()
+    available_bytes: int | None = None
+    required_bytes: int | None = None
+    rows: int | None = None
+    tokens: int | None = None
+    arena_limit_bytes: int | None = None
+    recovery: str = 'not_attempted'
+
+    def __post_init__(self):
+        if (self.stage not in {'unknown', 'construction', 'memory', 'admission', 'execution', 'release'}
+                or self.scope not in {'request', 'session', 'worker'}
+                or self.recovery not in {'not_attempted', 'waiting', 'session_replaced', 'worker_replaced',
+                                        'recovered', 'unresolved'}):
+            raise ValueError('invalid model failure state')
+        for field in ('native_code', 'diagnostic_code'):
+            if getattr(self, field) is not None and type(getattr(self, field)) is not int:
+                raise ValueError(f'invalid model failure {field}')
+        for field in ('worker_generation', 'observed_at_ns', 'available_bytes',
+                      'required_bytes', 'rows', 'tokens', 'arena_limit_bytes'):
+            value = getattr(self, field)
+            if value is not None and (type(value) is not int or value < 0):
+                raise ValueError(f'invalid model failure {field}')
+        for field in ('native_api', 'diagnostic_api', 'attempt_id', 'session_id', 'model_identity'):
+            value = getattr(self, field)
+            if value is not None and (not isinstance(value, str) or not value or len(value) > 256 or _text(value) != value):
+                raise ValueError(f'invalid model failure {field}')
+        if (not isinstance(self.sources, tuple) or len(self.sources) > 16
+                or any(not isinstance(s, str) or not s or len(s) > 128 or _text(s) != s for s in self.sources)):
+            raise ValueError('invalid model failure sources')
+
+    @classmethod
+    def from_payload(cls, payload):
+        if not isinstance(payload, dict) or set(payload) != set(cls.__dataclass_fields__):
+            raise ValueError('invalid model failure evidence fields')
+        if not isinstance(payload['sources'], list):
+            raise ValueError('invalid model failure sources')
+        try:
+            return cls(**dict(payload, sources=tuple(payload['sources'])))
+        except TypeError as exc:
+            raise ValueError('invalid model failure evidence') from exc
+
+    def payload(self):
+        return dict(asdict(self), sources=list(self.sources))
+
+    @staticmethod
+    def bounded_sources(values):
+        """Observation labels as evidence keeps them: printable, bounded and at most 16."""
+        labels = (_text(str(value), 128).rstrip() for value in values)
+        return tuple(label for label in labels if label)[:16]
 
 TEMPORARY_ACCELERATOR_CODES = frozenset({
     'gpu_memory_insufficient', 'gpu_capacity_unknown', 'gpu_allocation_failed',
@@ -27,6 +123,7 @@ _MESSAGES = {
     'gpu_execution_timeout': 'The GPU worker did not complete the operation within its execution deadline.',
     'gpu_worker_failed': 'The GPU worker became unavailable.',
     'gpu_provider_failed': 'The GPU provider could not execute the operation.',
+    'gpu_context_failed': 'The GPU worker reported a fatal device-context error.',
 }
 
 
@@ -51,6 +148,9 @@ _CPU_TEXT = {
     'gpu_provider_failed': (
         'The CPU provider could not execute the operation.',
         'Retry the request. Check health if the failure persists.'),
+    'gpu_worker_failed': ('The model worker became unavailable.', 'Retry the request. Check health if it persists.'),
+    'gpu_execution_timeout': ('The model worker exceeded its execution deadline.',
+                              'Retry the request. Check health if it persists.'),
 }
 
 
@@ -58,15 +158,25 @@ class AcceleratorError(RuntimeError):
     """An observed accelerator failure; never inferred from a generic timeout."""
 
     def __init__(self, code: str, *, provider: str = 'GPU', operation: str = 'inference',
-                 detail: str = '', fault_kind: str = 'retryable'):
+                 detail: str = '', fault_kind: str = 'retryable', evidence: FailureEvidence | None = None):
+        if code not in _MESSAGES or fault_kind not in {CAPACITY, RETRYABLE, NON_RETRYABLE, INPUT, QUEUE, CONTEXT_FATAL}:
+            raise ValueError('unknown model failure code or kind')
+        if not all(isinstance(v, str) for v in (provider, operation, detail)) or not provider or not operation:
+            raise ValueError('invalid model failure text')
         self.code = code
         self.provider = provider
         self.operation = operation
-        self.fault_kind = 'capacity' if self.capacity_refused else fault_kind
-        self.detail = detail
+        self.fault_kind = CONTEXT_FATAL if code == 'gpu_context_failed' else (
+            CAPACITY if code in {'gpu_memory_insufficient', 'gpu_allocation_failed'} else fault_kind)
+        scope = ('worker' if code in {'gpu_context_failed', 'gpu_worker_failed', 'gpu_execution_timeout'}
+                 else 'request' if self.temporary else 'session')
+        self.evidence = evidence or FailureEvidence(scope=scope)
+        if not isinstance(self.evidence, FailureEvidence):
+            raise ValueError('invalid model failure evidence')
+        self.detail = _text(detail)
         message = f'{self.cause} Provider: {provider}; operation: {operation}.'
-        if detail:
-            message += f' {detail}'
+        if self.detail:
+            message += f' {self.detail}'
         message += f' {self.recovery}'
         super().__init__(message)
 
@@ -92,11 +202,44 @@ class AcceleratorError(RuntimeError):
 
     @property
     def temporary(self) -> bool:
-        return self.code in TEMPORARY_ACCELERATOR_CODES
+        return self.code in TEMPORARY_ACCELERATOR_CODES and self.fault_kind != CONTEXT_FATAL
 
     @property
     def capacity_refused(self) -> bool:
-        return self.code in {'gpu_memory_insufficient', 'gpu_allocation_failed'}
+        return self.fault_kind == CAPACITY
+
+    @property
+    def worker_invalid(self) -> bool:
+        return self.evidence.scope == 'worker' and not self.temporary
+
+    def copy(self, *, operation=None, evidence=None):
+        state = dict(self.__dict__)
+        if operation is not None:
+            state['operation'] = operation
+        if evidence is not None:
+            state['evidence'] = evidence
+        return type(self)._from_state(state)
+
+    def to_payload(self):
+        return {key: getattr(self, key) for key in ('code', 'provider', 'operation', 'detail', 'fault_kind')} | {
+            'evidence': self.evidence.payload()}
+
+    @classmethod
+    def from_payload(cls, payload):
+        if not isinstance(payload, dict) or set(payload) != {'code', 'provider', 'operation', 'detail', 'fault_kind', 'evidence'}:
+            raise ValueError('invalid model failure fields')
+        if any(not isinstance(payload[key], str) or not payload[key] or len(payload[key]) > 256
+               for key in ('code', 'provider', 'operation', 'fault_kind')):
+            raise ValueError('invalid model failure identity')
+        if not isinstance(payload['detail'], str) or len(payload['detail']) > 2000:
+            raise ValueError('invalid model failure detail')
+        evidence = FailureEvidence.from_payload(payload['evidence'])
+        result = cls._from_state(dict(payload, evidence=evidence))
+        if result.fault_kind != payload['fault_kind']:
+            raise ValueError('inconsistent model failure kind')
+        if result.fault_kind == CONTEXT_FATAL and (result.code != 'gpu_context_failed' or evidence.scope != 'worker'):
+            raise ValueError('inconsistent fatal model failure')
+        return result
 
     @property
     def preflight_refusal(self) -> bool:
@@ -113,8 +256,9 @@ class AcceleratorError(RuntimeError):
         result = cls.__new__(cls)
         AcceleratorError.__init__(result, state['code'], provider=state['provider'],
                                   operation=state['operation'], detail=state['detail'],
-                                  fault_kind=state['fault_kind'])
-        result.__dict__.update(state)
+                                  fault_kind=state['fault_kind'], evidence=state['evidence'])
+        # Subclasses may carry additional immutable context such as an exit code.
+        result.__dict__.update({k: v for k, v in state.items() if k not in result.__dict__})
         return result
 
     def __reduce__(self):
@@ -139,6 +283,7 @@ _OUT_OF_MEMORY_MARKERS = (
     'bad allocation',
     'vk_error_out_of_device_memory',
     'vk_error_out_of_host_memory',
+    'mtlcommandbuffererroroutofmemory',
 )
 
 
@@ -146,8 +291,7 @@ def is_capacity_refusal(exc: BaseException) -> bool:
     """Whether allocation or admission refused this batch's memory demand."""
     if isinstance(exc, AcceleratorError):
         return exc.capacity_refused
-    text = str(exc).casefold()
-    return any(marker in text for marker in _OUT_OF_MEMORY_MARKERS)
+    return classify_fault(exc) == CAPACITY
 
 
 def accelerator_failure(exc: BaseException) -> AcceleratorError | None:
@@ -161,21 +305,6 @@ def accelerator_failure(exc: BaseException) -> AcceleratorError | None:
             return None
         exc = exc.__cause__
     return None
-
-
-CAPACITY = 'capacity'
-
-
-RETRYABLE = 'retryable'
-
-
-NON_RETRYABLE = 'non_retryable'
-
-
-INPUT = 'input'
-
-
-QUEUE = 'queue'
 
 
 _INPUT_TYPE_NAMES = frozenset({'InvalidArgument', 'ValueError', 'TypeError', 'KeyError'})
@@ -209,14 +338,20 @@ def classify_fault(exc: BaseException) -> str:
         return QUEUE
     if isinstance(exc, AcceleratorError):
         return exc.fault_kind
-    if is_capacity_refusal(exc):
-        return CAPACITY
     name = exception_text.type_name(exc)
     text = str(exc).casefold()
     if name in _INPUT_TYPE_NAMES:
         return INPUT
     if name in _NON_RETRYABLE_TYPE_NAMES or any(marker in text for marker in _NON_RETRYABLE_MARKERS):
         return NON_RETRYABLE
+    if _cuda_code(str(exc)) in CUDA_CONTEXT_FATAL_CODES:
+        return CONTEXT_FATAL
+    if _WEBGPU_DEVICE_LOSS.search(str(exc)) or _metal_code(str(exc)) == 11:
+        return CONTEXT_FATAL
+    if any(marker in text for marker in _OUT_OF_MEMORY_MARKERS) or _cuda_code(str(exc)) == 2:
+        return CAPACITY
+    if _metal_code(str(exc)) == 8:
+        return CAPACITY
     if isinstance(exc, OSError) or name == 'EPFail':
         return RETRYABLE
     if any(marker in text for marker in _RETRYABLE_MARKERS):
@@ -225,3 +360,67 @@ def classify_fault(exc: BaseException) -> str:
     # policy retries once and falls through, which is the safe reading of a
     # session that stopped answering.
     return RETRYABLE
+
+
+def _cuda_code(text):
+    match = _CUDA_STATUS.search(text)
+    if match:
+        return int(match[1])
+    return next((value for name, value in _CUDA_NAMES.items() if re.search(r'\b' + name + r'\b', text)), None)
+
+
+def _metal_code(text):
+    match = _METAL_STATUS.search(text)
+    return int(match[1]) if match else None
+
+
+def cuda_failure(code: int, api: str, *, operation='memory observation') -> AcceleratorError:
+    """Preserve an actual runtime status; unrecognised statuses are not pressure."""
+    fatal = code in CUDA_CONTEXT_FATAL_CODES
+    return AcceleratorError('gpu_context_failed' if fatal else 'gpu_allocation_failed' if code == 2 else 'gpu_provider_failed',
+                            provider=CUDA_PROVIDER, operation=operation,
+                            detail=f'{api} returned CUDA status {code}.',
+                            evidence=FailureEvidence(native_api=api, native_code=code,
+                                                     stage='memory', scope='worker' if fatal else 'session'))
+
+
+def native_failure(exc: BaseException, *, provider: str, operation: str,
+                   evidence: FailureEvidence | None = None) -> AcceleratorError:
+    """Normalize a native failure once, preserving a typed cause and its facts."""
+    if (typed := accelerator_failure(exc)) is not None:
+        return typed
+    kind = classify_fault(exc)
+    code = ('gpu_context_failed' if kind == CONTEXT_FATAL else
+            'gpu_allocation_failed' if kind == CAPACITY else 'gpu_provider_failed')
+    evidence = evidence or FailureEvidence()
+    status = _cuda_code(str(exc)) if provider == CUDA_PROVIDER else None
+    if status is not None:
+        evidence = replace(evidence, native_api='cuda', native_code=status)
+    elif 'VK_ERROR_DEVICE_LOST' in str(exc):
+        evidence = replace(evidence, native_api='vulkan', native_code=-4)
+    elif (status := _metal_code(str(exc))) is not None:
+        evidence = replace(evidence, native_api='MTLCommandBufferErrorDomain', native_code=status)
+    elif (match := _WEBGPU_DEVICE_LOSS.search(str(exc))) is not None:
+        evidence = replace(evidence, native_api=match[1])
+    evidence = replace(evidence, scope='worker' if kind == CONTEXT_FATAL else 'request' if kind == INPUT else evidence.scope)
+    return AcceleratorError(code, provider=provider, operation=operation, detail=str(exc),
+                            fault_kind=kind, evidence=evidence)
+
+
+def diagnosed_failure(first: AcceleratorError, diagnostic: AcceleratorError) -> AcceleratorError:
+    """Keep the operation's cause while retaining later native containment evidence."""
+    if first.worker_invalid:
+        return first
+    evidence = first.evidence
+    if evidence.native_code is None:
+        evidence = replace(evidence, native_api=diagnostic.evidence.native_api, native_code=diagnostic.evidence.native_code)
+    else:
+        evidence = replace(evidence, diagnostic_api=diagnostic.evidence.native_api,
+                           diagnostic_code=diagnostic.evidence.native_code)
+    evidence = replace(evidence, scope='worker' if diagnostic.worker_invalid else evidence.scope)
+    # A bad input/graph remains a refusal even if subsequent observation proves
+    # its native owner unsafe. The transport still fences that worker scope.
+    preserve = first.fault_kind in {INPUT, NON_RETRYABLE, QUEUE}
+    return AcceleratorError(first.code if preserve else diagnostic.code, provider=first.provider,
+                            operation=first.operation, detail=first.detail, evidence=evidence,
+                            fault_kind=first.fault_kind if preserve else diagnostic.fault_kind)

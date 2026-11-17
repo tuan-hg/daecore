@@ -118,8 +118,10 @@ def test_native_execution_failure_reaches_the_recovery_owner(identity_model, mon
     # Keep ORT's real Python run/retry boundary. If its independent fallback
     # is enabled, it reconstructs CPU and returns success instead of raising.
     monkeypatch.setattr(session._session, '_sess', FailedBackend())
-    with pytest.raises(EPFail, match='injected native provider failure'):
+    with pytest.raises(worker.AcceleratorError, match='injected native provider failure') as caught:
         session.run(None, {'input': np.array([7], dtype=np.float32)})
+    assert isinstance(caught.value.__cause__, EPFail)
+    assert caught.value.provider == 'CPUExecutionProvider'
 
 
 def test_worker_rejects_cpu_session_before_registering_it(tmp_path, monkeypatch):
