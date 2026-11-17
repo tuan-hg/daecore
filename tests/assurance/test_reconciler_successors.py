@@ -58,10 +58,10 @@ def test_storage_integrity_names_the_development_key_apart_from_an_unreadable_ke
 
     weak = observe(key_available=True, strong_key_tier=False)
     unreadable = observe(key_available=False, strong_key_tier=False)
-    # A full Doctor run also counts unverified residue, which must not hide the weak key.
+    # A full Doctor run also checks the served index; one not proven encrypted must not hide the weak key.
     campaign = StorageIntegrityProvider(
         findings_supplier=lambda: (_finding("FAIL", "weak_key_tier"),),
-        plaintext_inspector=lambda: SimpleNamespace(exposure_count=0, unverified_count=1),
+        index_probe=lambda: ("unknown", None),
     ).observe_campaign(health, None)
 
     assert (weak.verdict.value, weak.reason_code) == ("fail", "storage_weak_key")
@@ -120,45 +120,28 @@ def test_storage_integrity_observation_never_publishes_breach_state() -> None:
     assert not hasattr(provider, "reconcile_observation")
 
 
-def test_storage_deep_census_fails_plaintext_and_warns_on_unknown() -> None:
+def test_storage_fails_an_unencrypted_served_index_and_warns_when_it_is_unknown() -> None:
     from daecore.storage import assurance
     from daecore.storage.assurance_provider import StorageIntegrityProvider
 
     health = _health(assurance, "storage.integrity-signals.health")
-    exposed = StorageIntegrityProvider(
-        findings_supplier=lambda: (_finding("OK"),),
-        plaintext_inspector=lambda: SimpleNamespace(
-            exposure_count=1,
-            unverified_count=0,
-        ),
-    ).observe_campaign(health, None)
-    unknown = StorageIntegrityProvider(
-        findings_supplier=lambda: (_finding("OK"),),
-        plaintext_inspector=lambda: SimpleNamespace(
-            exposure_count=0,
-            unverified_count=1,
-        ),
-    ).observe_campaign(health, None)
-    breached_with_unknown_residue = StorageIntegrityProvider(
-        findings_supplier=lambda: (_finding("FAIL", "page_checksum_mismatch"),),
-        plaintext_inspector=lambda: SimpleNamespace(
-            exposure_count=0,
-            unverified_count=1,
-        ),
-    ).observe_campaign(health, None)
 
-    assert (exposed.verdict.value, exposed.reason_code) == (
-        "fail",
-        "plaintext_residue_detected",
-    )
-    assert (unknown.verdict.value, unknown.reason_code) == (
-        "warn",
-        "plaintext_residue_unverified",
-    )
-    assert (
-        breached_with_unknown_residue.verdict.value,
-        breached_with_unknown_residue.reason_code,
-    ) == ("fail", "storage_breach_detected")
+    def observe(findings, state):
+        return StorageIntegrityProvider(
+            findings_supplier=lambda: findings, index_probe=lambda: (state, None),
+        ).observe_campaign(health, None)
+
+    exposed = observe((_finding("OK"),), "exposed")
+    unknown = observe((_finding("OK"),), "unknown")
+    invalid = observe((_finding("OK"),), "garbled")
+    breached_with_unknown_index = observe((_finding("FAIL", "page_checksum_mismatch"),), "unknown")
+
+    assert (exposed.verdict.value, exposed.reason_code) == ("fail", "serving_index_unencrypted")
+    # Anything but a proven clean index is not proven encrypted.
+    for result in (unknown, invalid):
+        assert (result.verdict.value, result.reason_code) == ("warn", "serving_index_unverified")
+    assert (breached_with_unknown_index.verdict.value, breached_with_unknown_index.reason_code) == (
+        "fail", "storage_breach_detected")
 
 
 def test_monitoring_integrity_observation_never_publishes_breach_state() -> None:

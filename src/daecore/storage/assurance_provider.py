@@ -124,7 +124,7 @@ class StorageIntegrityProvider:
     """Translate native storage probes into content-free assurance evidence."""
 
     provider_id = "storage.integrity-signals.provider"
-    provider_version = "3"
+    provider_version = "4"
 
     def __init__(
         self,
@@ -132,7 +132,7 @@ class StorageIntegrityProvider:
         *,
         config: Any | None = None,
         findings_supplier: Callable[[], Iterable[Any]] | None = None,
-        plaintext_inspector: Callable[[], Any] | None = None,
+        index_probe: Callable[[], tuple[str, str | None]] | None = None,
         clock=utc_now,
     ) -> None:
         if home is None:
@@ -144,14 +144,14 @@ class StorageIntegrityProvider:
         self._findings_supplier = findings_supplier or (
             lambda: _collect_integrity_findings(self._home)
         )
-        if plaintext_inspector is None:
-            from daecore.storage.integrity import inspect_plaintext_residue
+        if index_probe is None:
+            from daecore.storage.integrity import serving_index_encryption_probe
 
-            def default_plaintext_inspector():
-                return inspect_plaintext_residue(self._config)
+            def index_probe():
+                return serving_index_encryption_probe(self._config)
 
-            plaintext_inspector = default_plaintext_inspector
-        self._plaintext_inspector = plaintext_inspector
+        # Whether the search index Daecore serves is ciphertext: clean, exposed or unknown.
+        self._index_probe = index_probe
         self._clock = clock
 
     def observe(self, health: HealthContract) -> ProviderResult:
@@ -174,29 +174,22 @@ class StorageIntegrityProvider:
             raise ValueError("storage provider received the wrong health contract")
         try:
             counts = self._classify(tuple(self._findings_supplier()))
-            plaintext = self._plaintext_inspector()
-            counts["plaintext_exposures"] = int(plaintext.exposure_count)
-            counts["plaintext_unverified"] = int(plaintext.unverified_count)
-        except Exception:  # noqa: BLE001 - any probe failure, census path races included, is a FAIL
+            state, _detail = self._index_probe()
+            counts["index_unencrypted"] = int(state == "exposed")
+            # Unknown, or anything the probe should never return, is not proven encrypted.
+            counts["index_unverified"] = int(state not in {"clean", "exposed"})
+        except Exception:  # noqa: BLE001 - any probe failure is a FAIL
             return self._result(
                 ObservationVerdict.FAIL,
                 "storage_probe_crashed",
                 {"probe_crashes": 1},
             )
-        if counts["plaintext_exposures"]:
-            return self._result(
-                ObservationVerdict.FAIL,
-                "plaintext_residue_detected",
-                counts,
-            )
+        if counts["index_unencrypted"]:
+            return self._result(ObservationVerdict.FAIL, "serving_index_unencrypted", counts)
         if counts["breaches"] or counts["external_blocks"] or counts["weak_keys"] or counts["failures"]:
             return self._result_for_counts(counts)
-        if counts["plaintext_unverified"]:
-            return self._result(
-                ObservationVerdict.WARN,
-                "plaintext_residue_unverified",
-                counts,
-            )
+        if counts["index_unverified"]:
+            return self._result(ObservationVerdict.WARN, "serving_index_unverified", counts)
         return self._result_for_counts(counts)
 
     def _result_for_counts(self, counts: dict[str, int]) -> ProviderResult:

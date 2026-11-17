@@ -221,8 +221,8 @@ _REASON_MESSAGES = {
     "operation_lock_failed": "Daecore could not acquire its operation lock.",
     "operator_disabled": "Disabled by the operator.",
     "operator_interrupted": "The diagnostic scan was interrupted by the operator.",
-    "plaintext_residue_detected": "Unsupported plaintext storage residue was found.",
-    "plaintext_residue_unverified": "Plaintext residue could not be compared with encrypted state.",
+    "serving_index_unencrypted": "The search index Daecore serves is not encrypted.",
+    "serving_index_unverified": "Daecore could not confirm that the search index it serves is encrypted.",
     "profile_rebuild_pending": (
         "An interrupted update left an execution-profile transition "
         "pending; run `daecore update` to converge it."

@@ -33,76 +33,6 @@ def is_plaintext_sqlite(path: str | Path) -> bool:
         return False
 
 
-def superseded_plaintext_index_artifacts(
-    base: str | Path, *, active: str | Path,
-) -> list[Path]:
-    """Non-serving plaintext index artifacts of the logical ``base``.
-
-    The one candidate set every plaintext-at-rest surface must agree on —
-    the bare base and every ``.gen-*`` generation — excluding the actively-served file, keeping only
-    extant files with a plaintext SQLite header. Sidecar (``-wal``/``-shm``)
-    handling stays with the caller: doctor reports them independently, while
-    this probe counts only the databases.
-    """
-    base = Path(base)
-    active = Path(active).resolve(strict=False)
-    candidates = [base, *file_probe.path_glob(base.parent, base.name + '.gen-*')]
-    return [
-        candidate
-        for candidate in candidates
-        if candidate.resolve(strict=False) != active
-        and file_probe.path_is_file(candidate)
-        and is_plaintext_sqlite(candidate)
-    ]
-
-
-def orphaned_plaintext_index_sidecars(
-    base: str | Path, *, active: str | Path,
-) -> list[Path]:
-    """Superseded ``-wal``/``-shm`` sidecars, independent of their parent database.
-
-    A sidecar carries no SQLite header, so its parent supplies the only format
-    evidence. Sidecars beside a non-empty, non-plaintext (encrypted) parent
-    are not plaintext residue; SQLCipher protects WAL pages and ``-shm`` is
-    WAL-index metadata. A missing, empty, unreadable, or positively plaintext
-    parent cannot clear the sidecar, so the inventory remains fail-closed for
-    crash-orphaned files. Excludes the active generation's own sidecars.
-    """
-    base = Path(base)
-    active = Path(active).resolve(strict=False)
-    fixed_stems = [base]
-    out: list[Path] = []
-
-    def _verified_non_plaintext_parent(stem: Path) -> bool:
-        try:
-            return (
-                file_probe.path_is_file(stem)
-                and stem.stat().st_size > 0
-                and not is_plaintext_sqlite(stem)
-            )
-        except OSError:
-            return False
-
-    for stem in fixed_stems:
-        if stem.resolve(strict=False) == active:
-            continue
-        if _verified_non_plaintext_parent(stem):
-            continue
-        for suffix in ('-wal', '-shm'):
-            sidecar = Path(str(stem) + suffix)
-            if file_probe.path_is_file(sidecar):
-                out.append(sidecar)
-    for suffix in ('-wal', '-shm'):
-        for sidecar in file_probe.path_glob(base.parent, base.name + '.gen-*' + suffix):
-            stem = Path(str(sidecar)[:-len(suffix)])
-            if stem.resolve(strict=False) == active:
-                continue
-            if _verified_non_plaintext_parent(stem):
-                continue
-            out.append(sidecar)
-    return out
-
-
 def plain_sqlite_can_read(path: str | Path) -> bool:
     """Adversarial proof that an artifact is readable without the index key."""
     resolved = Path(path).resolve(strict=False)
@@ -195,8 +125,6 @@ __all__ = [
     'clear_index_key_cache',
     'is_plaintext_sqlite',
     'key_for_open',
-    'orphaned_plaintext_index_sidecars',
     'plain_sqlite_can_read',
     'resolve_index_key',
-    'superseded_plaintext_index_artifacts',
 ]

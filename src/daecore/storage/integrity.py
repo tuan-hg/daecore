@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable, Iterable
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,22 +25,6 @@ class PageIntegrityReport:
     transient_count: int
     key_available: bool
     strong_key_tier: bool
-
-
-@dataclass(frozen=True, slots=True)
-class PlaintextResidueReport:
-    """Transient path-level census; callers persist counts, never paths."""
-
-    exposed_paths: tuple[Path, ...]
-    unverified_reasons: tuple[str, ...]
-
-    @property
-    def exposure_count(self) -> int:
-        return len(self.exposed_paths)
-
-    @property
-    def unverified_count(self) -> int:
-        return len(self.unverified_reasons)
 
 
 #: What SQLite reports for the machine rather than the file: memory, disk access, disk space, opening.
@@ -230,76 +213,10 @@ def serving_index_encryption_probe(config: Any) -> tuple[str, str | None]:
     return "clean", None
 
 
-def plaintext_index_residue_paths(config: Any) -> tuple[Path, ...]:
-    from daecore.storage.index.key import (
-        orphaned_plaintext_index_sidecars,
-        superseded_plaintext_index_artifacts,
-    )
-    from daecore.storage.index.pointer import resolve_index_path
-
-    index_path = getattr(config, "index_path", None)
-    if index_path is None:
-        return ()
-    base = Path(getattr(config, "_doctor_index_base", index_path))
-    try:
-        active = resolve_index_path(base).resolve(strict=False)
-    except Exception:  # noqa: BLE001 - an unresolvable pointer falls back to the base path
-        active = base.resolve(strict=False)
-    return tuple(
-        [*superseded_plaintext_index_artifacts(base, active=active)]
-        + [*orphaned_plaintext_index_sidecars(base, active=active)]
-    )
-
-
-def inspect_plaintext_residue(
-    config: Any,
-    *,
-    serving_probe: Callable[[Any], tuple[str, str | None]] = (
-        serving_index_encryption_probe
-    ),
-    candidates_supplier: Callable[[Any], Iterable[Path]] | None = None,
-) -> PlaintextResidueReport:
-    """Census plaintext exposure without reading or retaining record bodies."""
-    exposed: list[Path] = []
-    unverified: list[str] = []
-    state, detail = serving_probe(config)
-    if state == "exposed" and detail is not None:
-        exposed.append(Path(detail))
-    elif state == "unknown":
-        unverified.append(str(detail or "serving index could not be verified"))
-    elif state != "clean":
-        unverified.append("serving index probe returned an invalid state")
-
-    try:
-        candidates = tuple(
-            candidates_supplier(config)
-            if candidates_supplier is not None
-            else plaintext_index_residue_paths(config)
-        )
-    except Exception as exc:  # noqa: BLE001 - unresolved paths are reported as unverified
-        candidates = ()
-        unverified.append(f"plaintext artifact paths unresolved ({exception_text.error_kind(exc)})")
-    for path in candidates:
-        bearing = content_bearing_state(Path(path))
-        if bearing == "yes":
-            exposed.append(Path(path))
-        elif bearing == "unknown":
-            unverified.append(f"unreadable: {path}")
-        elif bearing != "no":
-            unverified.append(f"invalid artifact probe result: {path}")
-    return PlaintextResidueReport(
-        exposed_paths=tuple(dict.fromkeys(exposed)),
-        unverified_reasons=tuple(dict.fromkeys(unverified)),
-    )
-
-
 __all__ = [
     "PageIntegrityReport",
-    "PlaintextResidueReport",
     "content_bearing_state",
     "inspect_page_integrity",
     "pages_proven_intact",
-    "inspect_plaintext_residue",
-    "plaintext_index_residue_paths",
     "serving_index_encryption_probe",
 ]

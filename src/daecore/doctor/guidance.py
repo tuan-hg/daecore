@@ -92,13 +92,9 @@ _REASON_ACTIONS = {
         "from the runtime transaction before rerunning setup; do not delete the record."
     ),
     "profile_suspect_degraded": _ACCELERATOR_ACTION,
-    "plaintext_residue_detected": (
-        "Stop Daecore, inspect retired plaintext artifacts in the Daecore home, "
-        "and remove only confirmed retired plaintext build residue."
-    ),
-    "plaintext_residue_unverified": (
-        "Restore read access to the affected storage "
-        "paths; do not delete unverified files."
+    "serving_index_unencrypted": "Run `daecore refresh --all` to rebuild the search index encrypted.",
+    "serving_index_unverified": (
+        "Run `daecore doctor` again once the search index can be read; if this stays, run `daecore refresh --all`."
     ),
     "recovery_checkpoint_attempt_failed": _RECOVERY_ACTION,
     "recovery_checkpoint_missing": _RECOVERY_ACTION,

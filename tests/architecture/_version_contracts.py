@@ -639,7 +639,7 @@ ANONYMOUS_IDENTITY_DISPOSITIONS: dict[str, str] = {
     'daecore.running-models-assurance-subject.v1': 'assurance-maintenance',
     'daecore.runtime-assurance-subject.v1': 'assurance-maintenance',
     'daecore.service-assurance-subject.v2': 'assurance-maintenance',
-    'daecore.storage-assurance-subject.v3': 'assurance-maintenance',
+    'daecore.storage-assurance-subject.v4': 'assurance-maintenance',
     'daecore.tasks-assurance-subject.v1': 'assurance-maintenance',
     'daecore.transport-assurance-subject.v1': 'assurance-maintenance',
     'daecore.transfer.session.v1': 'current',
@@ -727,7 +727,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         "src/daecore/retrieval/assurance_provider.py:default:provider_version='3'": 1,
         "src/daecore/setup/assurance_provider.py:default:provider_version='7'": 1,
         "src/daecore/storage/assurance_provider.py:default:provider_version='2'": 1,
-        "src/daecore/storage/assurance_provider.py:default:provider_version='3'": 1,
+        "src/daecore/storage/assurance_provider.py:default:provider_version='4'": 1,
     }),
     **_literal_group(disposition='backup-custody', rows={
         'src/daecore/backup/checkpoint/inspection.py:reader:version=1': 1,

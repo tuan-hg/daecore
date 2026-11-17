@@ -101,19 +101,6 @@ def _storage_paths(home: Path) -> tuple[Path, ...]:
     return tuple(paths)
 
 
-def _storage_assurance_paths(home: Path, config: Any) -> tuple[Path, ...]:
-    from daecore.storage.integrity import plaintext_index_residue_paths
-
-    return tuple(
-        dict.fromkeys(
-            (
-                *_storage_paths(home),
-                *plaintext_index_residue_paths(config),
-            )
-        )
-    )
-
-
 def _ledger_estimate(ledger: Any, catalog_digest: str) -> CampaignEstimate:
     # Planning identifies the subject without running its proof. The shared
     # integrity owner performs the full chain, projection, and checkpoint
@@ -242,8 +229,8 @@ def build_assurance_provider_set(
         action="Checking encryption authority . . .")
     storage = StorageIntegrityProvider(resolved_home, config=config)
     add(storage, estimate=lambda _health: _path_estimate(
-            "daecore.storage-assurance-subject.v3",
-            _storage_assurance_paths(resolved_home, config), normalize_empty_sqlite_wals=True),
+            "daecore.storage-assurance-subject.v4",
+            _storage_paths(resolved_home), normalize_empty_sqlite_wals=True),
         action="Checking encrypted stores . . .", observe=storage.observe_campaign)
     if master_key is not None:
         add_campaign(MemoryLifecycleProvider(resolved_home, master_key), "Checking memory lifecycle . . .")
