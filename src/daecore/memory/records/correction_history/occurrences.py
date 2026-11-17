@@ -38,6 +38,7 @@ from ._validation import (
     validate_adoption_event,
     validate_canceled_correction,
     validate_occurrence_event,
+    validate_retirement_state,
     validate_snapshot,
 )
 
@@ -330,6 +331,6 @@ def verify_canceled_effects(effects, inverse, winner_history, *, correction_id, 
 __all__ = ['CORRECTION_OCCURRENCE_SCHEMA_VERSION', 'CORRECTION_HISTORY_TYPES', 'CorrectionHistoryError', 'CorrectionOccurrence',
            'REOPENED_INCARNATION_KEY', 'reopening_instance',
            'WinnerDisposition', 'correction_mode', 'read_occurrence', 'retirement_state', 'retirement_snapshot', 'winner_snapshot',
-           'validate_occurrence_event', 'validate_snapshot', 'validate_adoption_event',
+           'validate_occurrence_event', 'validate_retirement_state', 'validate_snapshot', 'validate_adoption_event',
            'owned_winner_effects', 'canceled_operation_effects',
            'verify_winner_effects', 'verify_canceled_effects', 'validate_canceled_correction']

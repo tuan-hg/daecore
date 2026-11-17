@@ -74,6 +74,12 @@ def _references(value: object, kind: EvidenceKind | tuple[EvidenceKind, ...], na
 
 def _validate_retirement_fields(value: dict) -> None:
     _instance(value['incarnation_id'])
+    validate_retirement_state(value)
+
+
+def validate_retirement_state(value: dict) -> None:
+    """The retirement fields of a recorded state: canonical references and time, no retirement edge on a current
+    state, and a closed state's surviving route, an unavailable one included, agreeing with its retirement."""
     for key, kind in (('superseded_by', EvidenceKind.MEMORY), ('closed_by', EvidenceKind.CORRECTION)):
         if value[key] is not None:
             require_canonical_kind(value[key], kind, operation='correction prior state')
