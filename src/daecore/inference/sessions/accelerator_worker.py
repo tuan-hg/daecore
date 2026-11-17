@@ -401,6 +401,11 @@ def _model_key(model_path) -> str:
     return str(Path(model_path).resolve())
 
 
+def construction_admitted(model_path) -> bool:
+    """Whether the model worker would admit a new session of this model now; starts nothing."""
+    return _CLIENT.recovery.construction_due(_model_key(model_path))
+
+
 def _release_remote_state(
     operation: str,
     identity_key: str,

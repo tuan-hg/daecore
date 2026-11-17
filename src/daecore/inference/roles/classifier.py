@@ -62,13 +62,18 @@ from daecore.inference.failures import (
     INPUT,
     QUEUE,
     AcceleratorError,
+    accelerator_failure,
     classify_fault,
     is_capacity_refusal,
 )
 from daecore.inference.hardware import CPU_PROVIDER
 from daecore.inference.profile import ModelRole
 from daecore.inference.roles import classifier_artifacts as artifacts
-from daecore.inference.sessions.accelerator_worker import create_resident_session, device_capacity
+from daecore.inference.sessions.accelerator_worker import (
+    construction_admitted,
+    create_resident_session,
+    device_capacity,
+)
 from daecore.inference.sessions.locked_session import LockedSession
 from daecore.relay_support.diagnostics import stderr_note
 
@@ -278,13 +283,14 @@ class FacetClassifier:
         # and each planned native batch share one re-entrant lock. Planning,
         # tokenization, execution and recovery cannot cross a transition.
         # Release it between batches so callers can interleave. After a
-        # capacity refusal the primary is re-checked between batches and
-        # rebuilt only once its device has room, so no path rebuilds an
-        # accelerated session while another application holds the device.
+        # capacity refusal or a worker-paced fault the primary is re-checked
+        # between batches and rebuilt only once its device has room, so no
+        # path rebuilds an accelerated session while another application
+        # holds the device; the worker refuses a rebuild while it recovers.
         self._tier_lock = threading.RLock()
         self._session_generation = 0
         self._primary_hold_until = 0.0
-        self._primary_contended = False
+        self._primary_held = False
         self._restore_attempted_at: float | None = None
         self._version: str | None = contract.classifier_version
         self._contract_digest: str | None = None
@@ -618,11 +624,12 @@ class FacetClassifier:
     def _build_on_current_tier(self) -> None:
         """Build on the current tier, falling through the tiers on a provider fault.
 
-        Construction is governed like execution: a capacity refusal holds the
-        primary off until its device has room, counting no incident (the
-        device is contended, not faulty); any other provider fault counts one
-        incident on that tier; an input error and a failure on the CPU floor
-        propagate. Called under the transition lock.
+        Construction is governed like execution: a capacity refusal, or a
+        fault the worker's recovery owner paces, holds the primary off
+        briefly, counting no incident (the device is contended or
+        recovering, not faulty); any other provider fault counts one incident
+        on that tier; an input error and a failure on the CPU floor propagate.
+        Called under the transition lock.
         """
         from daecore.inference import profile as execution_profile
 
@@ -641,8 +648,9 @@ class FacetClassifier:
                 if isinstance(exc, AcceleratorError) and exc.code == 'gpu_request_deadline':
                     record_failure(exc)
                     raise
-                if kind == CAPACITY or isinstance(exc, AcceleratorError) and exc.temporary:
-                    self._hold_for_capacity()
+                fault = accelerator_failure(exc)
+                if kind == CAPACITY or fault is not None and (fault.temporary or fault.worker_owned):
+                    self._hold_primary_briefly()
                 else:
                     self._record_fault(circuits, lead, reason)
                 self._drop_session()
@@ -673,15 +681,16 @@ class FacetClassifier:
     def _hold_primary(self, seconds: float = _CAPACITY_HOLD_SECONDS) -> None:
         self._primary_hold_until = time.monotonic() + seconds
 
-    def _hold_for_capacity(self) -> None:
-        """Hold off a primary whose device has no room, counting nothing.
+    def _hold_primary_briefly(self) -> None:
+        """Hold off a primary with no room or a worker still recovering, counting nothing.
 
         It is re-checked within seconds, unless it was refused again within
-        a minute of a restore attempt: then it stays off for the full hold.
+        a minute of a restore attempt: then it stays off for the full hold,
+        which also spans the worker's longest recovery wait.
         """
         attempted = self._restore_attempted_at
         flapping = attempted is not None and time.monotonic() - attempted < _CAPACITY_HOLD_SECONDS
-        self._primary_contended = True
+        self._primary_held = True
         self._hold_primary(_CAPACITY_HOLD_SECONDS if flapping else _RESTORE_CHECK_SECONDS)
 
     def _primary_has_room(self) -> bool | None:
@@ -732,19 +741,21 @@ class FacetClassifier:
         self._build_on_current_tier()
         return True
 
-    def _yield_for_capacity(self, reason: str) -> bool:
-        """Continue on the next tier after a refusal geometry cannot shrink.
+    def _yield_briefly(self, reason: str) -> bool:
+        """Continue on the next tier after a refusal geometry cannot shrink,
+        or while the worker's recovery owner paces a native fault.
 
-        Contention is not a provider fault: nothing is counted, the
-        fallthrough is announced, and the primary returns once its device
-        has room. Called under the transition lock.
+        Neither is a provider incident: nothing is counted, the fallthrough
+        is announced, and the primary returns once its device has room or
+        its worker admits a new session. Called under the transition lock.
         """
-        self._hold_for_capacity()
+        self._hold_primary_briefly()
         return self._fall_through(reason)
 
     def _maybe_restore_primary(self) -> None:
         """Return to the primary tier when its circuit admits it, no hold
-        stands and, after a capacity refusal, its device has room again."""
+        stands and, after a brief hold, its worker admits a new session and
+        its device has room again. Until then the serving tier is kept."""
         from daecore.inference import profile as execution_profile
 
         with self._tier_lock:
@@ -757,16 +768,17 @@ class FacetClassifier:
             decision = self._provider_admission(execution_profile.default_circuits(), primary)
             if decision.use == execution_profile.BLOCKED:
                 return
-            if self._primary_contended and self._primary_has_room() is False:
+            if self._primary_held and (not construction_admitted(self.model_dir / 'model.onnx')
+                                       or self._primary_has_room() is False):
                 self._hold_primary(_RESTORE_CHECK_SECONDS)
                 return
-            self._primary_contended = False
+            self._primary_held = False
             self._restore_attempted_at = now
             self._tier_index = 0
             self._drop_session()
             # A primary that cannot be rebuilt counts its fault and lands
-            # back on the tier that was serving, or an earlier one; a
-            # refused build is held off again.
+            # back on the tier that was serving, or an earlier one; a build
+            # refused for room or by a recovering worker is held off again.
             self._build_on_current_tier()
 
     def _run_direct(
@@ -777,9 +789,10 @@ class FacetClassifier:
         Returns the posteriors and the wall time of the attempt that produced
         them. A capacity refusal or an input error propagates untouched (the
         planner owns capacity). Native recovery has already run through the
-        shared worker owner. An unresolved provider fault counts one incident on that
-        tier and the role falls through to the next tier (a campaign failure
-        reopens the circuit). Whenever the session that will answer is not
+        shared worker owner; a fault it still paces moves the role to the next
+        tier briefly, counting nothing. Any other provider fault counts one
+        incident on that tier and the role falls through to the next tier (a
+        campaign failure reopens the circuit). Whenever the session that will answer is not
         the one the batch was planned for — a rebuild that fell through,
         another thread's transition — the call is handed back to the planner
         as ``_SessionReplaced`` so the rows are re-planned for the tier now
@@ -808,12 +821,18 @@ class FacetClassifier:
                     raise  # the planner owns a conservative retry, not a tier change
                 if isinstance(exc, AcceleratorError) and exc.temporary and kind != CAPACITY:
                     record_failure(exc)
-                    if not self._yield_for_capacity(str(exc)):
+                    if not self._yield_briefly(str(exc)):
                         raise
                     raise _SessionReplaced from exc
                 if kind in (CAPACITY, INPUT, QUEUE) or lead == CPU_PROVIDER:
                     raise
                 reason = exception_text.reason(exc)[:200]
+                fault = accelerator_failure(exc)
+                if fault is not None and fault.worker_owned:
+                    record_failure(exc)
+                    if not self._yield_briefly(reason):
+                        raise
+                    raise _SessionReplaced from exc
                 self._record_fault(circuits, lead, reason)
                 if not self._fall_through(reason):
                     raise
@@ -907,9 +926,9 @@ class FacetClassifier:
             with self._admission():
                 if self._session is None:
                     self._load()
-                elif self._primary_contended:
-                    # A capacity move returns between batches; a provider
-                    # fault waits for a later call.
+                elif self._primary_held:
+                    # A capacity or worker-recovery move returns between
+                    # batches; a counted incident waits for a later call.
                     self._maybe_restore_primary()
                 generation = self._session_generation
                 geometry = self._geometry
@@ -952,7 +971,7 @@ class FacetClassifier:
                         if not is_capacity_refusal(exc):
                             raise
                         record_failure(exc)
-                        if not self._yield_for_capacity(
+                        if not self._yield_briefly(
                             exception_text.reason(exc)[:200],
                         ):
                             raise

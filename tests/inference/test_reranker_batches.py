@@ -261,6 +261,83 @@ def test_vulkan_recovery_preserves_the_complete_rerank_window(reranker, monkeypa
         client.shutdown()
 
 
+def _recall_through(lifetime):
+    """Score as recall does: borrow the session, then report its outcome."""
+    from daecore.inference.execution import inference_request, inference_wait
+
+    with inference_request(deadline=time.perf_counter() + 10), inference_wait('required'), \
+            lifetime.session() as (session, degradation):
+        assert degradation is None, 'recall must reach the reranker itself'
+        try:
+            scores = list(session.rerank('query', ['1', '2', '3', '4']))
+        except Exception as exc:  # noqa: BLE001 - recall keeps fusion order, as here
+            return lifetime.failed(session, exc)
+        lifetime.succeeded(session)
+        return scores
+
+
+def test_one_row_refusals_with_ample_memory_recover_within_the_recall(reranker, monkeypatch, tmp_path):
+    """A worker refusing even one-row allocations while measured memory is
+    ample is replaced, and the same recall still gets its complete rerank."""
+    from functools import partial
+    from multiprocessing import get_context
+
+    from daecore.inference.sessions import accelerator_worker as worker
+    from tests._helpers.reranking import serving_reranker
+    from tests.inference._worker_recovery_support import faulting_worker
+
+    context = get_context('spawn')
+    counts, first_pid = context.Array('i', [0, 0]), context.Value('i', 0)
+    client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts,
+                                                     mode='opaque'))
+    monkeypatch.setattr(worker, '_CLIENT', client)
+    reranker.session = worker.AcceleratorSession(tmp_path / 'reranker.onnx', providers=[reranker._provider])
+    lifetime = serving_reranker(monkeypatch, reranker)
+    try:
+        assert _recall_through(lifetime) == [1., 2., 3., 4.]
+        assert lifetime.status == 'warm' and lifetime.degradation is None
+        assert client.generation == 2 and client.recovery.snapshot()['state'] == 'ready'
+    finally:
+        reranker.session.close()
+        client.shutdown()
+
+
+def test_a_recall_after_a_failed_recovery_retries_once_the_worker_wait_ends(reranker, monkeypatch, tmp_path):
+    from functools import partial
+    from multiprocessing import get_context
+
+    from daecore.inference import profile as execution_profile
+    from daecore.inference.profile import ModelRole
+    from daecore.inference.sessions import accelerator_worker as worker
+    from tests._helpers.reranking import serving_reranker
+    from tests.inference._worker_recovery_support import faulting_worker
+
+    now = [1000.]
+    context = get_context('spawn')
+    counts, first_pid, starts = context.Array('i', [0, 0]), context.Value('i', 0), context.Value('i', 0)
+    client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts,
+                                                     mode='fatal_twice', starts=starts), clock=lambda: now[0])
+    monkeypatch.setattr(worker, '_CLIENT', client)
+    reranker.session = worker.AcceleratorSession(tmp_path / 'reranker.onnx', providers=[reranker._provider])
+    lifetime = serving_reranker(monkeypatch, reranker)
+    try:
+        # The replacement worker fails too: this recall keeps fusion order.
+        assert _recall_through(lifetime).code == 'gpu_context_failed'
+        status = client.recovery.snapshot()
+        assert (status['attempts'], status['failed_recoveries'], status['retry_after_seconds']) == (1, 1, 2.)
+        # Within the worker's first wait, no rebuild is attempted.
+        assert _recall_through(lifetime).code == 'gpu_context_failed'
+        assert client.generation == 2 and client.recovery.snapshot()['attempts'] == 1
+        now[0] += 2.
+        # No role cooldown remains on top of the worker's own wait.
+        assert _recall_through(lifetime) == [1., 2., 3., 4.]
+        assert lifetime.status == 'warm' and client.generation == 3
+        assert execution_profile.breaker_snapshot(ModelRole.RERANKING).state == 'closed'
+    finally:
+        reranker.session.close()
+        client.shutdown()
+
+
 def test_frozen_reranking_never_reloads_a_failed_worker(reranker, monkeypatch, tmp_path):
     from functools import partial
     from multiprocessing import get_context

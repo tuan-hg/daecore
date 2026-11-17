@@ -1,7 +1,9 @@
-"""Shared bounded retry / circuit-breaker policy for accelerated sessions.
+"""Shared bounded retry / circuit-breaker policy for retrieval model sessions.
 
 Retrieval roles share this policy; classification keeps its provider-incident
-owner. A native failure retires the session and opens a cooldown; repeated consecutive failures latch the
+owner. A fault reported through a worker is paced by that worker's recovery
+owner instead, so it neither counts here nor cools the role. Any other native
+failure retires the session and opens a cooldown; repeated consecutive failures latch the
 role as suspect — visible in health, Doctor, and responses. A latched role
 retries by itself: once 30 minutes have passed real use may try it again, a
 retry that fails doubles that wait, up to a day, and one refused for memory
@@ -153,6 +155,8 @@ def note_failure(role: ModelRole, reason: str | BaseException, *, context: str |
     from daecore.inference.failures import accelerator_failure
 
     fault = accelerator_failure(reason) if isinstance(reason, BaseException) else None
+    if fault is not None and fault.worker_owned:
+        return breaker_snapshot(role)
     temporary = fault is not None and fault.temporary
     reason = exception_text.reason(reason) if isinstance(reason, BaseException) else reason
     if context:

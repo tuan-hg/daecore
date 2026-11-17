@@ -28,7 +28,7 @@ from daecore.inference.execution import (
     request_failure,
     request_lock,
 )
-from daecore.inference.failures import CONTEXT_FATAL, RETRYABLE, AcceleratorError
+from daecore.inference.failures import AcceleratorError
 
 _RETRY_SECONDS = (2., 5., 15., 60.)
 _MODEL_EPISODES = 32
@@ -36,8 +36,7 @@ _WORKER = object()  # the worker's episode key; a model's is its path
 
 
 def recoverable(fault):
-    return (isinstance(fault, AcceleratorError) and fault.fault_kind in {RETRYABLE, CONTEXT_FATAL}
-            and not fault.temporary)
+    return isinstance(fault, AcceleratorError) and fault.recoverable
 
 
 def adequate_minimum(fault):
@@ -224,6 +223,11 @@ class WorkerRecovery:
         now = self.clock()
         return next((episode for episode in (self._episodes.get(_WORKER), self._episodes.get(model))
                      if episode is not None and not episode.building and now < episode.retry_at), None)
+
+    def construction_due(self, model=None):
+        """Whether a new session of ``model`` would be admitted now; observes without waiting."""
+        with self._lock:
+            return self._waiting_locked(model) is None
 
     def admit_construction(self, model):
         with self._lock:

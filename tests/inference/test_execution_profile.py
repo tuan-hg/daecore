@@ -355,6 +355,23 @@ class TestCircuitBreaker:
         assert profile.should_attempt(role)
         assert profile.breaker_snapshots() == {}
 
+    @pytest.mark.parametrize('code', ['gpu_context_failed', 'gpu_worker_failed', 'gpu_worker_suspect'])
+    def test_a_fault_the_worker_recovers_neither_counts_nor_cools_its_role(self, code):
+        from daecore.inference.failures import AcceleratorError, FailureEvidence
+
+        role = ModelRole.RERANKING
+        reported = AcceleratorError(code, provider='CUDAExecutionProvider',
+                                    evidence=FailureEvidence(scope='worker', worker_generation=3))
+        # Its worker's recovery owner paces the retry; a role timer would add
+        # a second, longer wait on top of it.
+        for _ in range(profile.LATCH_AFTER_CONSECUTIVE_FAILURES):
+            assert profile.note_failure(role, reported).state == 'closed'
+        assert profile.should_attempt(role)
+        assert profile.breaker_snapshots() == {}
+        # The same fault from an in-process session has no recovery owner.
+        local = AcceleratorError(code, provider='CUDAExecutionProvider', evidence=FailureEvidence(scope='worker'))
+        assert profile.note_failure(role, local).state == 'cooling'
+
     def test_a_latched_role_retries_on_its_own_and_backs_off_when_it_still_fails(self, monkeypatch):
         now = [1000.0]
         monkeypatch.setattr(time, 'monotonic', lambda: now[0])

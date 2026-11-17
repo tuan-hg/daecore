@@ -82,16 +82,18 @@ ACTIVITY_BODIES = ByteCache(ACTIVITY_CACHE_BYTES)
 
 
 class RerankScoreCache:
-    """Complete batch logits, owned by one immutable reranker session.
+    """Complete batch logits, owned by one reranker and its serving realization.
 
     A call is served entirely from cache or scores every pair together: a
     logit depends on the padded batch its pair was scored in (measured drift
     up to 0.016 on the CUDA fp16 cross-encoder, enough to reorder near-ties),
-    so scores from overlapping batches are never combined. A
-    replacement session retires every entry. Only complete, finite fresh score
-    vectors are stored; a failed call stores nothing and leaves the other
-    entries intact. An unregistered reranker without a serving identity
-    bypasses caching visibly.
+    so scores from overlapping batches are never combined. A replacement
+    reranker retires every entry. A recovered worker that rebuilds the same
+    reranker's session keeps them, since it runs the same realization; a hit
+    then runs no inference, so it says nothing about the new worker. Only
+    complete, finite fresh score vectors are stored; a failed call stores
+    nothing and leaves the other entries intact. An unregistered reranker
+    without a serving identity bypasses caching visibly.
     """
 
     def __init__(self, capacity=RERANK_CACHE_BYTES):

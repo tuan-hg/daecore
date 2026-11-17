@@ -213,6 +213,16 @@ class AcceleratorError(RuntimeError):
     def worker_invalid(self) -> bool:
         return self.evidence.scope == 'worker' and not self.temporary
 
+    @property
+    def recoverable(self) -> bool:
+        """A native fault a fresh session or worker may clear; not pressure, input or configuration."""
+        return self.fault_kind in {RETRYABLE, CONTEXT_FATAL} and not self.temporary
+
+    @property
+    def worker_owned(self) -> bool:
+        """A recoverable fault reported through a worker, whose recovery owner paces its retries."""
+        return self.recoverable and self.evidence.worker_generation is not None
+
     def copy(self, *, operation=None, evidence=None, provider=None):
         state = dict(self.__dict__)
         if operation is not None:

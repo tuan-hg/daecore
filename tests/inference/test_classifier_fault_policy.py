@@ -54,7 +54,7 @@ def _classifier(
     classifier._tier_lock = threading.RLock()
     classifier._session_generation = 1
     classifier._primary_hold_until = 0.0
-    classifier._primary_contended = False
+    classifier._primary_held = False
     classifier._restore_attempted_at = None
 
     def build():
@@ -115,13 +115,16 @@ def test_native_recovery_precedes_classifier_fallthrough(monkeypatch, circuits, 
     from daecore.inference.sessions import accelerator_worker as worker
     from tests.inference._worker_recovery_support import faulting_worker
 
+    now = [1000.]
     ctx = get_context('spawn')
     counts, first_pid = ctx.Array('i', [0, 0]), ctx.Value('i', 0)
-    client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts, mode=mode))
+    client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts, mode=mode),
+                                  clock=lambda: now[0])
     monkeypatch.setattr(worker, '_CLIENT', client)
     builds = []
     classifier = _classifier(monkeypatch, [CUDA, CPU], rebuilds=builds)
-    native = worker.AcceleratorSession(tmp_path / 'classifier.onnx', providers=[CUDA])
+    classifier.model_dir = tmp_path
+    native = worker.AcceleratorSession(tmp_path / 'model.onnx', providers=[CUDA])
     classifier._session = native
 
     def direct_probs(batch):
@@ -142,9 +145,21 @@ def test_native_recovery_precedes_classifier_fallthrough(monkeypatch, circuits, 
                 with pytest.raises(cc._SessionReplaced):
                     classifier._run_direct(direct_probs, ['a', 'b'])
                 assert builds == [CPU] and classifier._lead_provider == CPU
-                assert circuits.snapshot_all()[f'{ROLE.value}:{CUDA}']['incidents_in_window'] == 1
                 assert 'falls through CUDAExecutionProvider -> CPUExecutionProvider' in capsys.readouterr().err
+                # The worker's recovery owner paces the primary's return, so
+                # no incident opens a half-hour provider circuit.
+                assert circuits.snapshot_all() == {}
+                assert classifier._primary_held
+                assert classifier._primary_hold_until - time.monotonic() <= cc._RESTORE_CHECK_SECONDS
                 assert classifier._run_direct(direct_probs, ['a', 'b'])[0] == [[0.5] * 5] * 2
+                classifier._primary_hold_until = 0.
+                monkeypatch.setattr(classifier, '_primary_has_room', lambda: None)
+                classifier._maybe_restore_primary()
+                assert builds == [CPU], 'a worker still waiting to recover keeps the serving tier unbuilt'
+                now[0] += 2.
+                classifier._primary_hold_until = 0.
+                classifier._maybe_restore_primary()
+                assert builds == [CPU, CUDA] and classifier._lead_provider == CUDA
         assert counts[0] == 2
         assert counts[1] == (1 if mode == 'rebuild_fatal' else 2)
     finally:

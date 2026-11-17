@@ -1,8 +1,10 @@
 """Per-provider incident circuits for the classifier roles.
 
 A provider incident is a countable provider-runtime failure of one role on
-one execution provider: a batch that failed twice on a rebuilt session, or a
-fault the provider cannot recover from. Two incidents inside a rolling
+one execution provider that no worker recovery owner paces: a fault the
+provider cannot recover from, or a failure outside the model worker. A fault
+the worker's recovery owner paces only moves the role to its next tier for a
+brief hold, counting nothing. Two incidents inside a rolling
 24-hour window open that provider's circuit for the role; the role serves
 its next qualified tier meanwhile. An open circuit is recoverable: after a
 30-minute wait one half-open campaign of 25 production-shaped batches runs

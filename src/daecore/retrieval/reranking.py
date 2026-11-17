@@ -112,12 +112,14 @@ def _is_finite_score(value) -> bool:
 class RerankerLifetime:
     """One serving owner's reranker, independent of its index readers.
 
-    Retry pacing after a failure belongs to the ONE shared circuit-breaker
-    policy (`daecore.inference.profile`): bounded cooldown between attempts,
-    latched suspect after repeated consecutive failures — never a
-    caller-specific constant, and never a permanent silent disable after one
-    transient blip. Each call holds its session through `session()`, so a
-    session retired by a failure stays resident until its last call returns.
+    A fault reported through the model worker keeps the session: the
+    worker's recovery owner paces its retries and the session recovers on its
+    next use. Any other failure's pacing belongs to the ONE shared
+    circuit-breaker policy (`daecore.inference.profile`): bounded cooldown
+    between attempts, latched suspect after repeated consecutive failures —
+    never a caller-specific constant, and never a permanent silent disable
+    after one transient blip. Each call holds its session through `session()`,
+    so a session retired by a failure stays resident until its last call returns.
     """
 
     def __init__(self, model_id: str | None = None) -> None:
@@ -330,7 +332,6 @@ class RerankerLifetime:
         from daecore._exclusive_lock import ExecutionQueueLockError
         from daecore.inference.failures import accelerator_failure
         from daecore.inference.profile import ModelRole, note_failure
-        from daecore.inference.sessions.accelerator_worker import needs_session_rebuild
 
         if isinstance(error, ExecutionQueueLockError):
             raise error
@@ -343,8 +344,9 @@ class RerankerLifetime:
             if self._session is session:
                 note_failure(ModelRole.RERANKING, error, context=context)
                 self._warmed = False
-                if (fault is None or not fault.temporary
-                        or needs_session_rebuild(fault, getattr(session, '_provider', None))):
+                if fault is None or not (fault.temporary or fault.worker_owned):
+                    # Neither a smaller batch nor the worker's recovery owner
+                    # repairs this session: build another once the breaker allows.
                     self._session = None
                 self._failed = True
                 self._degradation = degradation

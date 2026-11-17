@@ -70,7 +70,7 @@ def _planned_classifier(monkeypatch, budget_mib: int | None, *, rebuilt_budget_m
     classifier._tier_lock = threading.RLock()
     classifier._session_generation = 1
     classifier._primary_hold_until = 0.0
-    classifier._primary_contended = False
+    classifier._primary_held = False
     classifier._restore_attempted_at = None
     classifier.model_dir = Path('classifier-under-test')
     classifier._geometry = warm_background_holds(

@@ -42,7 +42,7 @@ class OwnedLock:
 
 
 def faulting_worker(connection, first_pid, counts, mode, metadata=None, create_entered=None, create_release=None,
-                    fail_runs=(), fail_creates=(), refuse_creates=()):
+                    starts=None, fail_runs=(), fail_creates=(), refuse_creates=()):
     """``fail_runs`` and ``fail_creates`` name the run and construction
     ordinals, counted across worker generations, that fail with a native
     provider fault; ``refuse_creates`` those whose construction allocation is
@@ -52,6 +52,11 @@ def faulting_worker(connection, first_pid, counts, mode, metadata=None, create_e
     with first_pid.get_lock():
         if not first_pid.value:
             first_pid.value = os.getpid()
+    ordinal = None
+    if starts is not None:
+        with starts.get_lock():
+            starts.value += 1
+            ordinal = starts.value
     first_session = []
 
     def native(message, *, sessions):
@@ -110,7 +115,7 @@ def faulting_worker(connection, first_pid, counts, mode, metadata=None, create_e
         if (mode in {'rebuild_fatal', 'release_fault', 'provider', 'changed_interface'} and calls == 1
                 or calls in fail_runs or mode == 'broken_session' and message['session_id'] in first_session):
             raise RuntimeError('CUBLAS_STATUS_EXECUTION_FAILED')
-        if mode == 'always_fatal' or poisoned and mode == 'fatal':
+        if mode == 'always_fatal' or poisoned and mode == 'fatal' or mode == 'fatal_twice' and ordinal <= 2:
             raise RuntimeError('CUDA failure 700: an illegal memory access was encountered'
                                if provider == CUDA else 'VK_ERROR_DEVICE_LOST')
         if poisoned and (mode == 'opaque' or mode in {'transient', 'webgpu_oom'} and calls == 1

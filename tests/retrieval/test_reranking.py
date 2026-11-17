@@ -267,13 +267,33 @@ def test_warmup_cannot_block_request_completion_or_revive_a_retired_session(monk
     assert lifetime.succeeded(session) is False, 'a retired session cannot be revived'
 
 
-def test_vulkan_allocation_failure_retires_a_poisoned_session_without_a_provider_incident(monkeypatch):
+def test_vulkan_allocation_failure_keeps_the_reranker_without_a_provider_incident(monkeypatch):
+    # The model worker retires the refused native session and builds another
+    # on next use; replacing the reranker itself would only reload it.
     session = mock.Mock(_provider='WebGpuExecutionProvider')
     lifetime = serving_reranker(monkeypatch, session)
     lifetime.failed(session, AcceleratorError('gpu_allocation_failed', fault_kind='capacity'))
     snapshot = execution_profile.breaker_snapshot(ModelRole.RERANKING)
     assert snapshot.temporary and snapshot.consecutive_failures == 0
-    assert lifetime.succeeded(session) is False, 'the poisoned session was retired'
+    assert lifetime.succeeded(session), 'the reranker was kept'
+
+
+@pytest.mark.parametrize('code', ['gpu_context_failed', 'gpu_worker_suspect'])
+def test_a_fault_the_worker_recovers_keeps_the_session_without_a_cooldown(monkeypatch, code):
+    from daecore.inference.failures import FailureEvidence
+
+    session = mock.Mock(_provider='CUDAExecutionProvider')
+    lifetime = serving_reranker(monkeypatch, session)
+    assert lifetime.succeeded(session)
+    fault = AcceleratorError(code, provider='CUDAExecutionProvider',
+                             evidence=FailureEvidence(scope='worker', worker_generation=2, recovery='unresolved'))
+    assert lifetime.failed(session, fault).code == code
+    assert lifetime.status == 'fallback'
+    # The next recall reuses the session, whose worker recovers it on use.
+    with lifetime.session() as (retained, degradation):
+        assert retained is session and degradation is None
+    assert execution_profile.breaker_snapshot(ModelRole.RERANKING).state == 'closed'
+    assert lifetime.succeeded(session) and lifetime.status == 'warm'
 
 
 def test_concurrent_warmers_construct_and_probe_one_session(monkeypatch):
