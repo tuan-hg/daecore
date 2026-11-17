@@ -121,15 +121,20 @@ def _probe(home, *, responses, credential):
     (4242, None, None),
     (1111, {'embedder': {'state': 'degraded'}}, None),
 ])
-def test_the_probe_names_the_models_authenticated_health_reports_not_serving(tmp_path, pid, models, expected):
+def test_running_models_names_what_this_installations_service_reports(tmp_path, pid, models, expected):
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
+    from daecore.daemon.assurance_provider import RunningModelsProvider
+
     _write_running_pidfile(tmp_path, pid)
 
-    result, _http = _probe(
+    probe, _http = _probe(
         tmp_path, responses=[_response(models=models)], credential=({'Authorization': 'Bearer v1.t'}, 'ok'),
     )
+    result = RunningModelsProvider(tmp_path, reading=lambda: probe).observe(
+        build_builtin_catalog().health_contracts['background.models.health'])
 
-    assert result.health_valid is (pid == 4242)
-    assert result.models_not_serving == expected
+    assert probe.health_valid is (pid == 4242)
+    assert (None if result.reason_code == 'service_not_checked' else result.details) == expected
 
 
 def test_a_slow_authenticated_read_with_a_live_public_tier_is_busy(tmp_path):

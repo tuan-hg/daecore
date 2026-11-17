@@ -48,11 +48,6 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
     "background_tasks_failed": (
         ("failed_tasks", "failed background task", "failed background tasks", False),
     ),
-    "background_work_degraded": (
-        ("live_update_faults", "live-update fault", "live-update faults", False),
-        ("paused_scopes", "paused scope", "paused scopes", False),
-        ("state_faults", "state fault", "state faults", False),
-    ),
     "event_schema_drift": (
         ("issues", "schema issue", "schema issues", False),
         ("records_checked", "event checked", "events checked", False),
@@ -98,8 +93,12 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
         ("failed_model_probes", "failed model probe", "failed model probes", False),
         ("probed_models", "execution route tested", "execution routes tested", False),
     ),
+    "live_updates_degraded": (
+        ("live_update_faults", "live-update problem", "live-update problems", False),
+        ("paused_scopes", "paused source", "paused sources", False),
+    ),
     "native_memory_items_skipped": (
-        ("native_items_skipped", "item too large to mirror", "items too large to mirror", False),
+        ("native_items_skipped", "file too large to import", "files too large to import", False),
     ),
     "recovery_checkpoint_attempt_failed": (
         ("failed_attempts", "failed attempt", "failed attempts", False),
@@ -162,16 +161,18 @@ _REASON_MESSAGES = {
     "assurance_integrity_failed": "The encrypted health history failed its integrity check.",
     "assurance_record_unavailable": "The encrypted health record could not be read.",
     "authority_absent": "The encrypted health record has not been created yet.",
-    "background_state_invalid": "The recorded background-service state is invalid.",
-    "background_tasks_failed": "Background tasks failed on their last attempt; retries are recorded.",
-    "background_state_unavailable": "Background-service state could not be read.",
-    "background_work_degraded": "One or more background workers are degraded.",
+    "background_state_invalid": "The saved state of scheduled tasks is damaged.",
+    "background_tasks_failed": "A scheduled task failed on its last attempt; Daecore retries it on schedule.",
+    "background_state_unavailable": "The saved state of scheduled tasks could not be read.",
     "breach_active": "An unresolved integrity breach is active.",
     "checkpoint_scratch_unavailable": (
         "The recovery checkpoint could not be verified without temporary space; it was not judged."
     ),
     "classifier_model_unavailable": "The installed classifier's model is unavailable.",
     "labeling_incomplete": "Background labeling failed or has texts waiting to retry.",
+    "labeling_not_installed": "The classifier is not installed, so nothing is labeled.",
+    "live_updates_degraded": "Some file changes are not reaching search.",
+    "live_updates_state_invalid": "The saved record of paused live updates is damaged.",
     "configuration_authority_invalid": "The settings file is invalid.",
     "configuration_keys_ignored": "The settings file has keys this release ignores.",
     "configuration_authority_missing": "The Daecore configuration file is missing.",
@@ -214,7 +215,7 @@ _REASON_MESSAGES = {
     "model_functional_probe_failed": "A configured model could not execute a test inference.",
     "model_probe_unavailable": "Model verification could not finish while accelerator resources were unavailable.",
     "native_memory_items_skipped": (
-        "Some native-memory items are too large to mirror; the rest of each source is current."
+        "Some agent memory files are too large to import; the rest of each source is current."
     ),
     "model_policy_invalid": "The configured model is not permitted by the active policy.",
     "operation_lock_failed": "Daecore could not acquire its operation lock.",
@@ -291,12 +292,9 @@ _REASON_MESSAGES = {
         "write there."
     ),
     "home_unopenable": "Daecore cannot open its home folder, so it will not write there.",
-    "home_posture_exposed": (
-        "The Daecore home, relay directory, or pidfile grants access beyond the owning user."
-    ),
+    "home_posture_exposed": "Other accounts can open Daecore's private files.",
     "home_posture_unverified": (
-        "The Daecore home, relay directory, or pidfile could not be inspected, so its "
-        "posture is not proven private."
+        "Daecore could not check who can open its private files, so they are not proven private."
     ),
     "transport_credential_unproven": (
         "The running Daecore did not prove the attach secret its pidfile publishes; "
@@ -310,9 +308,7 @@ _REASON_MESSAGES = {
         "Models in the running Daecore are failing or recovering, so search, indexing or "
         "labeling may be incomplete until they run successfully again."
     ),
-    "service_models_unverified": (
-        "The running Daecore did not report its models, so their current state is unknown."
-    ),
+    "service_not_checked": "not checked: Daecore did not answer in full; the Background service check says why.",
     "service_probe_failed": "The Daecore health probe could not complete.",
     "service_runtime_stale": "Daecore is running an older runtime.",
     "service_unresponsive": "Daecore is running but did not answer its health probe.",

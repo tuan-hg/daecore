@@ -133,6 +133,14 @@ def _ledger_estimate(ledger: Any, catalog_digest: str) -> CampaignEstimate:
     )
 
 
+def _private_files(home: Path, config: Any):
+    """Doctor's own judgment of who can open Daecore's private files, as the service makes it."""
+    from daecore.security.posture import judge_home_posture
+    from daecore.setup.assurance_provider import managed_sandbox_grants
+
+    return judge_home_posture(home, config=config, host_sandboxes=managed_sandbox_grants())
+
+
 def _reserve_unknown(_status: Any) -> bool:
     raise ObservationUnavailable(
         'model_probe_unavailable',
@@ -162,9 +170,15 @@ def build_assurance_provider_set(
     )
     from daecore.daemon.assurance_provider import (
         BackgroundServicesProvider,
+        BackgroundTasksProvider,
+        FolderPrivacyProvider,
+        LabelingProvider,
+        LiveUpdatesProvider,
         McpContinuityProvider,
+        MemoryImportsProvider,
         RunningModelsProvider,
         RuntimeConfigurationProvider,
+        ServiceReading,
     )
     from daecore.inference.assurance_provider import (
         AccelerationProvider,
@@ -241,19 +255,33 @@ def build_assurance_provider_set(
     else:
         unavailable[RetrievalProvider.provider_id] = (
             authority_unavailable if master_key is None else 'configuration_authority_unreadable')
-    background = BackgroundServicesProvider(resolved_home)
-    add(background, estimate=lambda _health: _path_estimate(
-            "daecore.service-assurance-subject.v1",
-            (resolved_home / "daemon.pid", resolved_home / "runtime" / "current",
-             resolved_home / "scheduler_state.json", resolved_home / "watcher-state.json"),
+    # One reading of the running service serves every check that judges a part of it.
+    service = ServiceReading(resolved_home)
+    service_files = (resolved_home / "daemon.pid", resolved_home / "runtime" / "current")
+    for provider, schema, extra, action in (
+        (BackgroundServicesProvider(resolved_home, reading=service), "daecore.service-assurance-subject.v2", (),
+         "Checking the background service . . ."),
+        (RunningModelsProvider(resolved_home, reading=service), "daecore.running-models-assurance-subject.v1", (),
+         "Checking running models . . ."),
+        (FolderPrivacyProvider(resolved_home, reading=service,
+                               inspect=lambda: _private_files(resolved_home, config)),
+         "daecore.privacy-assurance-subject.v1", (resolved_home / "daecore.toml",), "Checking folder privacy . . ."),
+        (LiveUpdatesProvider(resolved_home, reading=service), "daecore.live-updates-assurance-subject.v1",
+         (resolved_home / "watcher-state.json",), "Checking live updates . . ."),
+        (LabelingProvider(resolved_home, reading=service), "daecore.labeling-assurance-subject.v1",
+         (resolved_home / "classifier-installation.json",), "Checking labeling . . ."),
+        (MemoryImportsProvider(resolved_home, reading=service), "daecore.memory-imports-assurance-subject.v1", (),
+         "Checking agent memory imports . . ."),
+    ):
+        paths = (*service_files, *extra)
+        add(provider, estimate=lambda _health, schema=schema, paths=paths: _path_estimate(
+                schema, paths, hash_small_files=True),
+            action=action, observe=provider.observe_campaign)
+    tasks = BackgroundTasksProvider(resolved_home)
+    add(tasks, estimate=lambda _health: _path_estimate(
+            "daecore.tasks-assurance-subject.v1", (resolved_home / "scheduler_state.json",),
             hash_small_files=True),
-        action="Checking background services . . .", observe=background.observe_campaign)
-    running_models = RunningModelsProvider(resolved_home)
-    add(running_models, estimate=lambda _health: _path_estimate(
-            "daecore.running-models-assurance-subject.v1",
-            (resolved_home / "daemon.pid", resolved_home / "runtime" / "current"),
-            hash_small_files=True),
-        action="Checking running models . . .", observe=running_models.observe_campaign)
+        action="Checking background tasks . . .", observe=tasks.observe_campaign)
     add(McpContinuityProvider(resolved_home), estimate=lambda _health: _path_estimate(
             "daecore.transport-assurance-subject.v1",
             tuple(sorted(file_probe.path_glob(resolved_home, "mcp_events.jsonl*")))),

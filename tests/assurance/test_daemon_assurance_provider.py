@@ -15,7 +15,7 @@ def test_background_state_inspection_rejects_malformed_scheduler_state(tmp_path)
 
     inspection = inspect_background_state(tmp_path)
 
-    assert inspection.state_faults == 1
+    assert (inspection.task_faults, inspection.pause_faults) == (1, 0)
 
 
 def test_background_state_inspection_counts_valid_pauses_and_tasks(tmp_path) -> None:
@@ -38,7 +38,7 @@ def test_background_state_inspection_counts_valid_pauses_and_tasks(tmp_path) -> 
 
     inspection = inspect_background_state(tmp_path)
 
-    assert inspection.state_faults == 0
+    assert (inspection.task_faults, inspection.pause_faults) == (0, 0)
     assert inspection.paused_scopes == 1
     assert inspection.scheduler_tasks == 1
 
@@ -69,7 +69,7 @@ def test_doctor_faults_exactly_the_watcher_state_serving_cannot_read(
 
     inspection = inspect_background_state(tmp_path)
 
-    assert (inspection.state_faults, inspection.paused_scopes) == (faults, paused)
+    assert (inspection.pause_faults, inspection.paused_scopes) == (faults, paused)
     unreadable = any(pause.reason == "watcher_state_unreadable" for pause in read_corpus_pauses())
     assert unreadable == bool(faults)
     assert state.read_bytes() == before

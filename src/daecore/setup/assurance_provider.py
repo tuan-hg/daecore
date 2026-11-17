@@ -157,6 +157,23 @@ def managed_host_sandboxes():
     return host_sandboxes(owned_hosts(_plan_host_inventory()))
 
 
+def managed_sandbox_grants() -> tuple[tuple[str, str], ...]:
+    """Each managed host's sandbox principal with the label its grant is reported under.
+
+    Only Windows has host sandboxes to recognise. An inventory that cannot be
+    planned trusts no sandbox, so such a grant reads as exposure rather than
+    as silently private.
+    """
+    import os
+
+    if os.name != 'nt':
+        return ()
+    try:
+        return tuple((sandbox.principal, sandbox.label) for sandbox in managed_host_sandboxes())
+    except Exception:  # noqa: BLE001 - an unplannable inventory trusts no sandbox
+        return ()
+
+
 def inspect_host_integrations() -> HostInspection:
     """Plan every managed host target without applying any merge."""
     from daecore.paths import home

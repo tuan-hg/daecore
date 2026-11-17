@@ -27,7 +27,16 @@ from daecore.relay_support.protocol import (
 
 _CAPABILITY_ID = "background.services"
 _PROVIDER_ID = "background.services.provider"
-_MODELS_PROVIDER_ID = "background.models.provider"
+# Each check that judges one part of the running service, or its saved state,
+# by public name, with its area when it is not Background services.
+_SERVICE_CHECKS = (
+    ("background.models", "Running models", AssuranceArea.MODELS_ACCELERATION),
+    ("background.privacy", "Folder privacy", AssuranceArea.BACKGROUND_SERVICES),
+    ("background.live-updates", "Live updates", AssuranceArea.BACKGROUND_SERVICES),
+    ("background.tasks", "Background tasks", AssuranceArea.BACKGROUND_SERVICES),
+    ("background.labeling", "Labeling", AssuranceArea.BACKGROUND_SERVICES),
+    ("background.memory-imports", "Agent memory imports", AssuranceArea.BACKGROUND_SERVICES),
+)
 _MCP_CONTINUITY_PROVIDER_ID = "background.mcp-continuity.provider"
 
 
@@ -65,37 +74,25 @@ def assurance_declarations() -> FeatureDeclarations:
         ),
         persisted_authority_refs=("authority:store:runtime_state",),
     )
-    health = HealthContract(
-        health_id="background.services.health",
-        capability_id=_CAPABILITY_ID,
-        owner=capability.owner,
-        public_name="Background service",
-        area=AssuranceArea.BACKGROUND_SERVICES,
-        provider_id=_PROVIDER_ID,
-        standard_evidence=StandardEvidencePolicy.LIVE_BOUNDED,
-        doctor_requirement=DoctorRequirement.REQUIRED,
-        monitor_policy=MonitorPolicy(30.0, ("daemon.lifecycle",), durable_catch_up=True),
-        freshness=FreshnessPolicy(90.0, 60.0, 30.0),
-        finding_policy=FindingPolicy("background.services"),
-        repair_recipe_ids=(),
-        privacy_class=EvidencePrivacyClass.IDENTITY_ONLY,
-    )
-    running_models = HealthContract(
-        health_id="background.models.health",
-        capability_id=_CAPABILITY_ID,
-        owner=capability.owner,
-        public_name="Running models",
-        # The running service's own models, shown beside the checks that test them fresh.
-        area=AssuranceArea.MODELS_ACCELERATION,
-        provider_id=_MODELS_PROVIDER_ID,
-        standard_evidence=StandardEvidencePolicy.LIVE_BOUNDED,
-        doctor_requirement=DoctorRequirement.REQUIRED,
-        monitor_policy=MonitorPolicy(30.0, ("daemon.lifecycle",), durable_catch_up=True),
-        freshness=FreshnessPolicy(90.0, 60.0, 30.0),
-        finding_policy=FindingPolicy("background.models"),
-        repair_recipe_ids=(),
-        privacy_class=EvidencePrivacyClass.IDENTITY_ONLY,
-    )
+    def service_check(stem: str, public_name: str, area: AssuranceArea) -> HealthContract:
+        return HealthContract(
+            health_id=f"{stem}.health",
+            capability_id=_CAPABILITY_ID,
+            owner=capability.owner,
+            public_name=public_name,
+            area=area,
+            provider_id=f"{stem}.provider",
+            standard_evidence=StandardEvidencePolicy.LIVE_BOUNDED,
+            doctor_requirement=DoctorRequirement.REQUIRED,
+            monitor_policy=MonitorPolicy(30.0, ("daemon.lifecycle",), durable_catch_up=True),
+            freshness=FreshnessPolicy(90.0, 60.0, 30.0),
+            finding_policy=FindingPolicy(stem),
+            repair_recipe_ids=(),
+            privacy_class=EvidencePrivacyClass.IDENTITY_ONLY,
+        )
+
+    health = service_check("background.services", "Background service", AssuranceArea.BACKGROUND_SERVICES)
+    checks = tuple(service_check(*check) for check in _SERVICE_CHECKS)
     mcp_continuity = HealthContract(
         health_id="background.mcp-continuity.health",
         capability_id=_CAPABILITY_ID,
@@ -122,8 +119,8 @@ def assurance_declarations() -> FeatureDeclarations:
     )
     return FeatureDeclarations(
         capabilities=(capability,),
-        health_contracts=(health, mcp_continuity, running_models),
-        provider_ids=(_MCP_CONTINUITY_PROVIDER_ID, _PROVIDER_ID, _MODELS_PROVIDER_ID),
+        health_contracts=(health, mcp_continuity, *checks),
+        provider_ids=(_MCP_CONTINUITY_PROVIDER_ID, _PROVIDER_ID, *(check.provider_id for check in checks)),
         recipe_ids=(),
         agent_capabilities=(
             AgentCapabilityDeclaration(

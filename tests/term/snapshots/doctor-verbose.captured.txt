@@ -21,9 +21,19 @@ Checking Daecore
     ✓ Search index
       checked 11 Oct 00:00
   Background services · <t>
+    ✓ Labeling
+      checked 11 Oct 00:00
+    ✓ Live updates
+      checked 11 Oct 00:00
     ✓ Agent connections
       checked 11 Oct 00:00
+    ✓ Agent memory imports
+      checked 11 Oct 00:00
+    ✓ Folder privacy
+      checked 11 Oct 00:00
     ✓ Background service
+      checked 11 Oct 00:00
+    ✓ Background tasks
       checked 11 Oct 00:00
   Self-checks · <t>
     ✓ Self-checks
@@ -37,7 +47,7 @@ Checking Daecore
     ✓ Backups and restore
       checked 11 Oct 00:00
 
-✓ 14 passed · <t>
+✓ 19 passed · <t>
 Checking Daecore
   Installation & settings · <t>
     ✓ Installation and settings
@@ -64,9 +74,19 @@ Checking Daecore
     ✓ Search index
       checked 11 Oct 00:00
   Background services · <t>
+    ✓ Labeling
+      checked 11 Oct 00:00
+    ✓ Live updates
+      checked 11 Oct 00:00
     ✓ Agent connections
       checked 11 Oct 00:00
+    ✓ Agent memory imports
+      checked 11 Oct 00:00
+    ✓ Folder privacy
+      checked 11 Oct 00:00
     ✓ Background service
+      checked 11 Oct 00:00
+    ✓ Background tasks
       checked 11 Oct 00:00
   Self-checks · <t>
     ✓ Self-checks
@@ -80,7 +100,7 @@ Checking Daecore
     ✓ Backups and restore
       checked 11 Oct 00:00
 
-▲ 13 passed · 1 could not run · <t>
+▲ 18 passed · 1 could not run · <t>
 Checking Daecore
   Installation & settings · <t>
     ✓ Installation and settings
@@ -104,9 +124,19 @@ Checking Daecore
     ✓ Search index
       checked 11 Oct 00:00
   Background services · <t>
+    ✓ Labeling
+      checked 11 Oct 00:00
+    ✓ Live updates
+      checked 11 Oct 00:00
     ✓ Agent connections
       checked 11 Oct 00:00
+    ✓ Agent memory imports
+      checked 11 Oct 00:00
+    ✓ Folder privacy
+      checked 11 Oct 00:00
     ✓ Background service
+      checked 11 Oct 00:00
+    ✓ Background tasks
       checked 11 Oct 00:00
   Self-checks · <t>
     ✓ Self-checks
@@ -126,4 +156,4 @@ Checking Daecore
            `daecore memory backup <path>`.
       checked 11 Oct 00:00
 
-✗ 13 passed · 1 failed · <t>
+✗ 18 passed · 1 failed · <t>

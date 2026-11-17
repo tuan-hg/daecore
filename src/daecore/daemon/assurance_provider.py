@@ -5,12 +5,14 @@ import ipaddress
 import json
 import os
 import socket
+import threading
+import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from daecore import file_probe
+from daecore import exception_text, file_probe
 from daecore.assurance.contracts import HealthContract
 from daecore.assurance.events import validate_opaque_ref
 from daecore.assurance.providers import (
@@ -49,37 +51,38 @@ _HOME_REFUSALS = {
 
 @dataclass(frozen=True, slots=True)
 class ServiceProbe:
+    """One bounded reading of the running service."""
+
     listening: bool
     health_valid: bool = False
     pidfile_valid: bool = False
     version_current: bool = True
-    live_update_faults: int = 0
-    # Native-memory items the daemon found too large to mirror: a warning, not a fault.
-    native_items_skipped: int = 0
-    # Content-free counts from the authenticated health tier: governed paths
-    # whose posture exposes the secret.
-    posture_exposed: int = 0
-    posture_unverified: int = 0
-    # Each model the service reports not serving, as status names it; None
-    # when the service did not report its models.
-    models_not_serving: tuple[str, ...] | None = None
     # The pidfile published a secret but the listener did not prove it, so
-    # only the public health tier could be read: the authenticated blocks
-    # above are unknown, not clean.
+    # only the public health tier could be read: its private blocks are
+    # unknown, not clean.
     credential_unproven: bool = False
     # The authenticated tier did not answer in time, but the public tier
     # answered with this daemon's identity: the service is alive and busy,
     # so a restart is not the remedy.
     busy: bool = False
-    labeling: Mapping[str, Any] | None = None
+    # The health document of a service that answered as this installation.
+    report: Mapping[str, Any] | None = None
+
+    @property
+    def readable(self) -> bool:
+        """Whether the report's private blocks were read: authenticated, not the public tier alone."""
+        return self.report is not None and not self.credential_unproven
 
 
 @dataclass(frozen=True, slots=True)
 class BackgroundStateInspection:
+    """Durable background state: the scheduler's tasks and live updates' saved pauses."""
+
     scheduler_tasks: int = 0
-    paused_scopes: int = 0
-    state_faults: int = 0
     failed_tasks: int = 0
+    task_faults: int = 0
+    paused_scopes: int = 0
+    pause_faults: int = 0
 
 
 def _task_state(home: Path) -> BackgroundStateInspection:
@@ -88,8 +91,8 @@ def _task_state(home: Path) -> BackgroundStateInspection:
     scheduler = read_status(home / 'scheduler_state.json')
     return BackgroundStateInspection(
         scheduler_tasks=scheduler['tasks'] or 0,
-        state_faults=int(scheduler['error'] is not None),
         failed_tasks=len(scheduler['failed_tasks']),
+        task_faults=int(scheduler['error'] is not None),
     )
 
 
@@ -105,9 +108,7 @@ def inspect_background_state(home: Path | str) -> BackgroundStateInspection:
         paused = inspect_pause_file(root / "watcher-state.json")
     except (OSError, ValueError):
         faults += 1
-
-    state = _task_state(root)
-    return replace(state, paused_scopes=paused, state_faults=state.state_faults + faults)
+    return replace(_task_state(root), paused_scopes=paused, pause_faults=faults)
 
 
 def _live_update_faults(payload: object) -> int:
@@ -158,19 +159,6 @@ def _native_items_skipped(live_updates: object) -> int:
     native = live_updates.get("native_memory") if isinstance(live_updates, Mapping) else None
     count = native.get("skipped_count") if isinstance(native, Mapping) else None
     return count if isinstance(count, int) and not isinstance(count, bool) and count > 0 else 0
-
-
-def _posture_items_in(posture: object, state: str) -> int:
-    """Governed paths the health ``posture`` block reports in ``state``."""
-    if not isinstance(posture, Mapping):
-        return 0
-    items = posture.get("items")
-    if not isinstance(items, list):
-        return 0
-    return sum(
-        1 for item in items
-        if isinstance(item, Mapping) and item.get("state") == state
-    )
 
 
 def _read_health(
@@ -238,7 +226,6 @@ def _valid_pidfile(path: Path) -> bool:
 def probe_local_service(home: Path) -> ServiceProbe:
     """Read the running service through its authenticated health, as one bounded probe."""
     from daecore import __version__
-    from daecore.daemon.status import not_serving_models
     from daecore.relay_support.identity import (
         credential_header_detail,
         health_identifies_daecore,
@@ -317,207 +304,378 @@ def probe_local_service(home: Path) -> ServiceProbe:
         version_current=(
             not health_valid or str(payload.get("version")) == str(__version__)
         ),
-        live_update_faults=(
-            _live_update_faults(payload.get("live_updates"))
-            if health_valid
-            else 0
-        ),
-        native_items_skipped=(
-            _native_items_skipped(payload.get("live_updates")) if health_valid else 0
-        ),
-        posture_exposed=(
-            _posture_items_in(payload.get("posture"), "exposed") if health_valid else 0
-        ),
-        posture_unverified=(
-            _posture_items_in(payload.get("posture"), "unverified") if health_valid else 0
-        ),
-        models_not_serving=(
-            not_serving_models(payload["models"])
-            if health_valid and isinstance(payload.get("models"), dict) else None
-        ),
         credential_unproven=credential_unproven,
-        labeling=payload.get('labeling') if health_valid else None,
+        report=payload if health_valid else None,
     )
 
 
-class BackgroundServicesProvider:
-    """Localhost/pidfile service check: bounded for monitoring, complete for Doctor."""
+class ServiceReading:
+    """One reading of the running service, shared by the checks that judge it.
 
-    provider_id = "background.services.provider"
-    provider_version = "3"
+    Those checks run back to back in a Doctor run and a monitor pass, so a
+    reading that finished moments ago is reused instead of repeating the
+    authenticated health read for each check. The window starts when the
+    reading finishes: a busy service can take several seconds to answer,
+    and a window from its start would have each check wait out its own read.
+    """
+
+    # Longer than the monitor's wait between passes, so the checks a slow
+    # reading pushed into the next pass still share it.
+    REUSE_SECONDS = 10.0
 
     def __init__(
         self,
         home: Path,
         *,
         probe: Callable[[], ServiceProbe] | None = None,
-        state_inspector: Callable[[], BackgroundStateInspection] | None = None,
+        clock=time.monotonic,
+    ) -> None:
+        self._probe = probe or (lambda: probe_local_service(Path(home)))
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._taken: tuple[float, ServiceProbe | Exception] | None = None
+
+    def __call__(self) -> ServiceProbe:
+        with self._lock:
+            if self._taken is None or self._clock() - self._taken[0] >= self.REUSE_SECONDS:
+                outcome: ServiceProbe | Exception
+                try:
+                    outcome = self._probe()
+                except Exception as exc:  # noqa: BLE001 - each check reading the service judges the failure
+                    outcome = exc
+                self._taken = (self._clock(), outcome)
+            outcome = self._taken[1]
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+
+def _result(provider_id: str, clock, verdict: ObservationVerdict, reason: str,
+            counts: Mapping[str, int], details: tuple[str, ...] = ()) -> ProviderResult:
+    return ProviderResult(
+        verdict,
+        digest_evidence(provider_id, verdict, reason, counts),
+        reason_code=reason,
+        counts=counts,
+        observed_at=clock(),
+        # Which items, for the reader; the counts are the health facts.
+        details=tuple(row[:512] for row in details[:20] if row.isprintable()),
+    )
+
+
+class BackgroundServicesProvider:
+    """Whether the running Daecore answers as this installation's current service."""
+
+    provider_id = "background.services.provider"
+    provider_version = "4"
+
+    def __init__(
+        self,
+        home: Path,
+        *,
+        reading: Callable[[], ServiceProbe] | None = None,
         clock=utc_now,
     ) -> None:
-        self._home = Path(home)
-        self._probe = probe or (lambda: probe_local_service(self._home))
-        self._state_inspector = state_inspector or (
-            lambda: inspect_background_state(self._home)
-        )
+        self._reading = reading or ServiceReading(home)
         self._clock = clock
 
     def observe(self, health: HealthContract) -> ProviderResult:
-        return self._observe(health, lambda: _task_state(self._home))
-
-    def observe_campaign(self, health: HealthContract, _plan: Any) -> ProviderResult:
-        return self._observe(health, self._state_inspector)
-
-    def _observe(self, health: HealthContract, inspect: Callable[[], BackgroundStateInspection]) -> ProviderResult:
         if health.provider_id != self.provider_id:
             raise ValueError("background provider received the wrong health contract")
         try:
-            probe = self._probe()
+            probe = self._reading()
         except Exception:  # noqa: BLE001 - service transport is health evidence
-            return self._result(
-                ObservationVerdict.WARN,
-                "service_probe_failed",
-                {"listeners": 0, "responsive_services": 0},
-            )
-        try:
-            state = inspect()
-        except Exception:  # noqa: BLE001 - unreadable state is this provider's FAIL verdict
-            return self._result(
-                ObservationVerdict.FAIL,
-                "background_state_unavailable",
-                {"state_faults": 1},
-            )
-        base = self._result_for(probe)
-        counts = dict(base.counts)
-        counts.update(
-            {
-                "paused_scopes": state.paused_scopes,
-                "scheduler_tasks": state.scheduler_tasks,
-                "state_faults": state.state_faults,
-                "failed_tasks": state.failed_tasks,
-            }
-        )
-        if state.state_faults:
-            return self._result(
-                ObservationVerdict.FAIL,
-                "background_state_invalid",
-                counts,
-            )
-        if base.verdict is ObservationVerdict.FAIL:
-            return self._result(base.verdict, base.reason_code, counts)
-        if state.failed_tasks:
-            return self._result(ObservationVerdict.WARN, 'background_tasks_failed', counts)
-        if state.paused_scopes or probe.live_update_faults:
-            return self._result(
-                ObservationVerdict.WARN,
-                "background_work_degraded",
-                counts,
-            )
-        return self._result(base.verdict, base.reason_code, counts)
+            return self._result(ObservationVerdict.WARN, "service_probe_failed", ServiceProbe(listening=False))
+        return self._result(*self._judge(probe), probe)
 
-    def _result_for(self, probe: ServiceProbe) -> ProviderResult:
-        counts = {
-            "live_update_faults": probe.live_update_faults,
-            "native_items_skipped": probe.native_items_skipped,
-            "listeners": int(probe.listening),
-            "posture_exposed": probe.posture_exposed,
-            "posture_unverified": probe.posture_unverified,
-            "responsive_services": int(probe.health_valid),
-        }
-        if probe.labeling is not None:
-            owed = probe.labeling.get('owed') or {}
-            counts.update({f'labeling_{key}': value for key in ('inputs', 'retrying')
-                           if type(value := owed.get(key)) is int})
+    def observe_campaign(self, health: HealthContract, _plan: Any) -> ProviderResult:
+        return self.observe(health)
+
+    @staticmethod
+    def _judge(probe: ServiceProbe) -> tuple[ObservationVerdict, str]:
         if not probe.listening:
-            return self._result(ObservationVerdict.PASS, "service_on_demand", counts)
+            return ObservationVerdict.PASS, "service_on_demand"
         if not probe.health_valid:
-            reason = "service_busy" if probe.busy else "service_unresponsive"
-            return self._result(ObservationVerdict.WARN, reason, counts)
+            return ObservationVerdict.WARN, "service_busy" if probe.busy else "service_unresponsive"
         if not probe.version_current:
-            return self._result(ObservationVerdict.FAIL, "service_runtime_stale", counts)
+            return ObservationVerdict.FAIL, "service_runtime_stale"
         if not probe.pidfile_valid:
-            return self._result(ObservationVerdict.WARN, "service_identity_missing", counts)
+            return ObservationVerdict.WARN, "service_identity_missing"
         if probe.credential_unproven:
-            return self._result(
-                ObservationVerdict.WARN, "transport_credential_unproven", counts,
-            )
-        if probe.posture_exposed:
-            return self._result(ObservationVerdict.WARN, "home_posture_exposed", counts)
-        if probe.posture_unverified:
-            return self._result(ObservationVerdict.WARN, "home_posture_unverified", counts)
-        if probe.live_update_faults:
-            return self._result(ObservationVerdict.WARN, "background_work_degraded", counts)
-        if probe.native_items_skipped:
-            return self._result(ObservationVerdict.WARN, "native_memory_items_skipped", counts)
-        if probe.labeling is not None and (
-            probe.labeling.get('state') in {'failed', 'unavailable'} or counts.get('labeling_retrying', 0)
-        ):
-            return self._result(ObservationVerdict.WARN, 'labeling_incomplete', counts)
-        return self._result(ObservationVerdict.PASS, "service_continuity_verified", counts)
+            return ObservationVerdict.WARN, "transport_credential_unproven"
+        return ObservationVerdict.PASS, "service_continuity_verified"
 
-    def _result(
+    def _result(self, verdict: ObservationVerdict, reason: str, probe: ServiceProbe) -> ProviderResult:
+        counts = {"listeners": int(probe.listening), "responsive_services": int(probe.health_valid)}
+        return _result(self.provider_id, self._clock, verdict, reason, counts)
+
+
+class _ServiceCheck:
+    """A check that judges one block of the running service's health report.
+
+    With no service running there is nothing live at fault. While it is busy
+    or answers only in part, the block is not checked: attention, never a
+    pass and never a failed diagnosis.
+    """
+
+    provider_id: str
+    provider_version: str
+    block: str
+
+    def __init__(
         self,
-        verdict: ObservationVerdict,
-        reason: str,
-        counts: Mapping[str, int],
-    ) -> ProviderResult:
-        return ProviderResult(
-            verdict,
-            digest_evidence(self.provider_id, verdict, reason, counts),
-            reason_code=reason,
-            counts=counts,
-            observed_at=self._clock(),
-        )
+        home: Path,
+        *,
+        reading: Callable[[], ServiceProbe] | None = None,
+        clock=utc_now,
+    ) -> None:
+        self._home = Path(home)
+        self._reading = reading or ServiceReading(self._home)
+        self._clock = clock
+
+    def observe(self, health: HealthContract) -> ProviderResult:
+        return self._observe(health, campaign=False)
+
+    def observe_campaign(self, health: HealthContract, _plan: Any) -> ProviderResult:
+        return self._observe(health, campaign=True)
+
+    def _observe(self, health: HealthContract, *, campaign: bool) -> ProviderResult:
+        if health.provider_id != self.provider_id:
+            raise ValueError(f"{self.provider_id} received the wrong health contract")
+        try:
+            probe = self._reading()
+        except Exception:  # noqa: BLE001 - an unreadable service leaves this block unknown
+            return self._result(ObservationVerdict.WARN, "service_not_checked", {})
+        if not probe.listening:
+            return self._offline(campaign=campaign)
+        if not probe.readable:
+            return self._result(ObservationVerdict.WARN, "service_not_checked", {})
+        if self.block not in probe.report:
+            return self._absent()
+        block = probe.report[self.block]
+        if not isinstance(block, Mapping):
+            # A block the service could not build reads as not checked, never as clean.
+            return self._result(ObservationVerdict.WARN, "service_not_checked", {})
+        return self._judge(block, campaign=campaign)
+
+    def _offline(self, *, campaign: bool) -> ProviderResult:
+        return self._result(ObservationVerdict.PASS, "service_on_demand", {})
+
+    def _absent(self) -> ProviderResult:
+        """A full report without this block: an older or partial service."""
+        return self._result(ObservationVerdict.WARN, "service_not_checked", {})
+
+    def _judge(self, block: Mapping[str, Any], *, campaign: bool) -> ProviderResult:
+        raise NotImplementedError
+
+    def _result(self, verdict: ObservationVerdict, reason: str, counts: Mapping[str, int],
+                details: tuple[str, ...] = ()) -> ProviderResult:
+        return _result(self.provider_id, self._clock, verdict, reason, counts, details)
 
 
-class RunningModelsProvider:
-    """The running service's models, as its authenticated health reports them now."""
+class RunningModelsProvider(_ServiceCheck):
+    """The running service's models, as its health reports them now."""
 
     provider_id = "background.models.provider"
+    provider_version = "2"
+    block = "models"
+
+    def _judge(self, block: Mapping[str, Any], *, campaign: bool) -> ProviderResult:
+        from daecore.daemon.status import not_serving_models
+
+        rows = not_serving_models(dict(block))
+        counts = {"models_not_serving": len(rows)}
+        if rows:
+            return self._result(ObservationVerdict.WARN, "service_models_not_serving", counts, rows)
+        return self._result(ObservationVerdict.PASS, "service_models_serving", counts)
+
+
+# Each private file the posture governs, as a person would name it.
+_PRIVATE_FILES = {"home": "Daecore folder", "relay": "relay folder", "pidfile": "daemon.pid"}
+
+
+class FolderPrivacyProvider(_ServiceCheck):
+    """Who else can open Daecore's private files.
+
+    A running service's own judgment is read, with the agent-app sandboxes it
+    has already planned; with no service running, Doctor makes the same
+    judgment itself through ``inspect``.
+    """
+
+    provider_id = "background.privacy.provider"
+    provider_version = "1"
+    block = "posture"
+
+    def __init__(
+        self,
+        home: Path,
+        *,
+        inspect: Callable[[], Any],
+        reading: Callable[[], ServiceProbe] | None = None,
+        clock=utc_now,
+    ) -> None:
+        super().__init__(home, reading=reading, clock=clock)
+        self._inspect = inspect
+
+    def _offline(self, *, campaign: bool) -> ProviderResult:
+        try:
+            report = self._inspect().as_dict()
+        except Exception as exc:  # noqa: BLE001 - an uninspectable posture is not proven private
+            report = {"error": exception_text.error_kind(exc)}
+        return self._judge(report, campaign=campaign)
+
+    def _judge(self, block: Mapping[str, Any], *, campaign: bool) -> ProviderResult:
+        items = block.get("items")
+        if not isinstance(items, list):
+            # A posture the service or Doctor could not inspect is not proven private.
+            return self._result(ObservationVerdict.WARN, "home_posture_unverified",
+                                {"posture_exposed": 0, "posture_unverified": 1})
+        flagged = {state: [item for item in items if isinstance(item, Mapping) and item.get("state") == state]
+                   for state in ("exposed", "unverified")}
+        counts = {"posture_exposed": len(flagged["exposed"]), "posture_unverified": len(flagged["unverified"])}
+        details = tuple(
+            f"{_PRIVATE_FILES.get(str(item.get('label')), str(item.get('label')))}: "
+            f"{item.get('detail') or item.get('state')}"
+            for item in (*flagged["exposed"], *flagged["unverified"])
+        )
+        if flagged["exposed"]:
+            return self._result(ObservationVerdict.WARN, "home_posture_exposed", counts, details)
+        if flagged["unverified"]:
+            return self._result(ObservationVerdict.WARN, "home_posture_unverified", counts, details)
+        return self._result(ObservationVerdict.PASS, "home_posture_private", counts)
+
+
+class LiveUpdatesProvider(_ServiceCheck):
+    """Whether file changes keep reaching search.
+
+    The monitor reads the running service's live updates; Doctor also
+    validates the saved pauses serving reads.
+    """
+
+    provider_id = "background.live-updates.provider"
+    provider_version = "1"
+    block = "live_updates"
+
+    def __init__(
+        self,
+        home: Path,
+        *,
+        pauses: Callable[[], BackgroundStateInspection] | None = None,
+        reading: Callable[[], ServiceProbe] | None = None,
+        clock=utc_now,
+    ) -> None:
+        super().__init__(home, reading=reading, clock=clock)
+        self._pauses = pauses or (lambda: inspect_background_state(self._home))
+
+    def _offline(self, *, campaign: bool) -> ProviderResult:
+        return self._with_pauses(0, campaign=campaign)
+
+    def _judge(self, block: Mapping[str, Any], *, campaign: bool) -> ProviderResult:
+        return self._with_pauses(_live_update_faults(dict(block)), campaign=campaign)
+
+    def _with_pauses(self, faults: int, *, campaign: bool) -> ProviderResult:
+        paused = pause_faults = 0
+        if campaign:
+            try:
+                state = self._pauses()
+            except Exception:  # noqa: BLE001 - an unreadable pause record is this check's failure
+                return self._result(ObservationVerdict.FAIL, "live_updates_state_invalid", {"pause_faults": 1})
+            paused, pause_faults = state.paused_scopes, state.pause_faults
+        counts = {"live_update_faults": faults, "paused_scopes": paused, "pause_faults": pause_faults}
+        if pause_faults:
+            return self._result(ObservationVerdict.FAIL, "live_updates_state_invalid", counts)
+        if faults or paused:
+            return self._result(ObservationVerdict.WARN, "live_updates_degraded", counts)
+        return self._result(ObservationVerdict.PASS, "live_updates_current", counts)
+
+
+class LabelingProvider(_ServiceCheck):
+    """Background labeling of saved text; not applicable without the classifier."""
+
+    provider_id = "background.labeling.provider"
+    provider_version = "1"
+    block = "labeling"
+
+    def _observe(self, health: HealthContract, *, campaign: bool) -> ProviderResult:
+        from daecore.classifier.installation import ClassifierInstallationError, installed
+
+        if health.provider_id != self.provider_id:
+            raise ValueError(f"{self.provider_id} received the wrong health contract")
+        try:
+            present = installed(self._home)
+        except (OSError, ClassifierInstallationError):
+            # A damaged record is not proof the classifier is absent: labeling's own state decides.
+            present = True
+        if not present:
+            return self._result(ObservationVerdict.NOT_APPLICABLE, "labeling_not_installed", {})
+        return super()._observe(health, campaign=campaign)
+
+    def _absent(self) -> ProviderResult:
+        # The labeler starts with the memory store, so a service that has not
+        # prepared it yet reports no labeling: nothing is owed or failing.
+        return self._result(ObservationVerdict.PASS, "labeling_not_started", {})
+
+    def _judge(self, block: Mapping[str, Any], *, campaign: bool) -> ProviderResult:
+        owed = block.get("owed") if isinstance(block.get("owed"), Mapping) else {}
+        counts = {f"labeling_{key}": value for key in ("inputs", "retrying")
+                  if type(value := owed.get(key)) is int}
+        if block.get("state") in {"failed", "unavailable"} or counts.get("labeling_retrying", 0):
+            return self._result(ObservationVerdict.WARN, "labeling_incomplete", counts)
+        return self._result(ObservationVerdict.PASS, "labeling_current", counts)
+
+
+class MemoryImportsProvider(_ServiceCheck):
+    """Agent memory files the running service found too large to import."""
+
+    provider_id = "background.memory-imports.provider"
+    provider_version = "1"
+    block = "live_updates"
+
+    def _judge(self, block: Mapping[str, Any], *, campaign: bool) -> ProviderResult:
+        skipped = _native_items_skipped(block)
+        counts = {"native_items_skipped": skipped}
+        if skipped:
+            return self._result(ObservationVerdict.WARN, "native_memory_items_skipped", counts)
+        return self._result(ObservationVerdict.PASS, "memory_imports_current", counts)
+
+
+class BackgroundTasksProvider:
+    """Scheduled maintenance tasks, from the scheduler's saved state; no running service needed."""
+
+    provider_id = "background.tasks.provider"
     provider_version = "1"
 
     def __init__(
         self,
         home: Path,
         *,
-        probe: Callable[[], ServiceProbe] | None = None,
+        inspect: Callable[[], BackgroundStateInspection] | None = None,
         clock=utc_now,
     ) -> None:
         self._home = Path(home)
-        self._probe = probe or (lambda: probe_local_service(self._home))
+        self._inspect = inspect or (lambda: _task_state(self._home))
         self._clock = clock
 
     def observe(self, health: HealthContract) -> ProviderResult:
         if health.provider_id != self.provider_id:
-            raise ValueError("running-models provider received the wrong health contract")
+            raise ValueError("background tasks provider received the wrong health contract")
         try:
-            probe = self._probe()
-        except Exception:  # noqa: BLE001 - an unreadable service leaves its models unknown
-            probe = ServiceProbe(listening=True)
-        if not probe.listening:
-            # Daecore starts on demand; with no service running, no model is in use.
-            return self._result(ObservationVerdict.PASS, "service_on_demand", ())
-        if probe.models_not_serving is None:
-            # Busy, unproven, another process or no model report: unknown is attention, as the
-            # background check treats a busy service, never a pass or a failed diagnosis.
-            return self._result(ObservationVerdict.WARN, "service_models_unverified", ())
-        if probe.models_not_serving:
-            return self._result(ObservationVerdict.WARN, "service_models_not_serving", probe.models_not_serving)
-        return self._result(ObservationVerdict.PASS, "service_models_serving", ())
+            state = self._inspect()
+        except Exception:  # noqa: BLE001 - unreadable state is this check's failure
+            return _result(self.provider_id, self._clock, ObservationVerdict.FAIL, "background_state_unavailable",
+                           {"task_faults": 1})
+        counts = {"scheduler_tasks": state.scheduler_tasks, "failed_tasks": state.failed_tasks,
+                  "task_faults": state.task_faults}
+        if state.task_faults:
+            verdict, reason = ObservationVerdict.FAIL, "background_state_invalid"
+        elif state.failed_tasks:
+            verdict, reason = ObservationVerdict.WARN, "background_tasks_failed"
+        else:
+            verdict, reason = ObservationVerdict.PASS, "background_tasks_current"
+        return _result(self.provider_id, self._clock, verdict, reason, counts)
 
     def observe_campaign(self, health: HealthContract, _plan: Any) -> ProviderResult:
         return self.observe(health)
-
-    def _result(self, verdict: ObservationVerdict, reason: str, rows: tuple[str, ...]) -> ProviderResult:
-        counts = {"models_not_serving": len(rows)}
-        return ProviderResult(
-            verdict,
-            digest_evidence(self.provider_id, verdict, reason, counts),
-            reason_code=reason,
-            counts=counts,
-            observed_at=self._clock(),
-            # Which models, for the reader; the count is the health fact.
-            details=tuple(row[:512] for row in rows[:20] if row.isprintable()),
-        )
 
 
 class ContinuityEvidenceError(ValueError):
@@ -967,12 +1125,18 @@ class RuntimeConfigurationProvider:
 __all__ = [
     "BackgroundServicesProvider",
     "BackgroundStateInspection",
+    "BackgroundTasksProvider",
     "ContinuityEvidenceError",
+    "FolderPrivacyProvider",
+    "LabelingProvider",
+    "LiveUpdatesProvider",
     "MAX_STANDARD_CONFIG_BYTES",
     "McpContinuityProvider",
+    "MemoryImportsProvider",
     "RunningModelsProvider",
     "RuntimeConfigurationProvider",
     "ServiceProbe",
+    "ServiceReading",
     "inspect_background_state",
     "probe_local_service",
 ]

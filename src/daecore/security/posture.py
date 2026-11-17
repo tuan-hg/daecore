@@ -150,6 +150,26 @@ def configured_trusted_principals(config) -> tuple[str, ...]:
     return tuple(getattr(posture, 'trusted_principals', ()) or ())
 
 
+def judge_home_posture(
+    home: Path | str,
+    *,
+    config=None,
+    host_sandboxes: Sequence[HostSandboxGrant] = (),
+) -> PostureReport:
+    """The home's private-file posture, judged the same way by the service and by Doctor.
+
+    The declared principals come from ``config``; a fault reading them leaves
+    the built-in trusted set in place, so it never hides an exposure.
+    """
+    trusted: tuple[str, ...] = ()
+    if config is not None:
+        try:
+            trusted = configured_trusted_principals(config)
+        except Exception:  # noqa: BLE001 - a declared grant then reads as exposure
+            pass
+    return inspect_posture(home, trusted_principals=trusted, host_sandboxes=host_sandboxes)
+
+
 def publication_readers(*, trusted_principals=(), host_sandboxes=()) -> tuple[str, ...]:
     """Resolve only configured readers and managed local sandboxes to Windows SIDs."""
     if os.name != 'nt':

@@ -259,16 +259,19 @@ def test_storage_provider_reports_a_missing_driver_as_a_damaged_runtime(tmp_path
     assert action_for_reason(result.reason_code) == "Run `daecore update`."
 
 
+def _probe(**fields):
+    """A reading of a service that answered as this installation, with ``fields`` overriding it."""
+    from daecore.daemon.assurance_provider import ServiceProbe
+
+    return ServiceProbe(**{'listening': True, 'health_valid': True, 'pidfile_valid': True, **fields})
+
+
 def test_background_provider_treats_cold_on_demand_service_as_passing(tmp_path) -> None:
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import (
-        BackgroundServicesProvider,
-        ServiceProbe,
-    )
+    from daecore.daemon.assurance_provider import BackgroundServicesProvider, ServiceProbe
 
     result = BackgroundServicesProvider(
-        tmp_path,
-        probe=lambda: ServiceProbe(listening=False),
+        tmp_path, reading=lambda: ServiceProbe(listening=False),
     ).observe(_health("background.services.health"))
 
     assert result.verdict is ObservationVerdict.PASS
@@ -279,7 +282,7 @@ def test_background_failures_survive_restart_and_clear_after_a_successful_retry(
     tmp_path, daemon_scheduler_authority,
 ) -> None:
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import BackgroundServicesProvider, ServiceProbe
+    from daecore.daemon.assurance_provider import BackgroundTasksProvider
     from daecore.daemon.scheduler import Scheduler
 
     path = tmp_path / 'scheduler_state.json'
@@ -290,8 +293,9 @@ def test_background_failures_survive_restart_and_clear_after_a_successful_retry(
 
     scheduler.register('artifact_prune', 86400, fail)
     scheduler.replay_overdue(now=100000)
-    provider = BackgroundServicesProvider(tmp_path, probe=lambda: ServiceProbe(listening=False))
-    health = _health('background.services.health')
+    # Scheduled tasks are read from the saved state alone: no running service is needed.
+    provider = BackgroundTasksProvider(tmp_path)
+    health = _health('background.tasks.health')
     observed = provider.observe(health)
     assert observed.verdict is ObservationVerdict.WARN
     assert observed.reason_code == 'background_tasks_failed'
@@ -310,19 +314,10 @@ def test_background_failures_survive_restart_and_clear_after_a_successful_retry(
 
 def test_background_provider_fails_a_stale_live_runtime(tmp_path) -> None:
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import (
-        BackgroundServicesProvider,
-        ServiceProbe,
-    )
+    from daecore.daemon.assurance_provider import BackgroundServicesProvider
 
     result = BackgroundServicesProvider(
-        tmp_path,
-        probe=lambda: ServiceProbe(
-            listening=True,
-            health_valid=True,
-            pidfile_valid=True,
-            version_current=False,
-        ),
+        tmp_path, reading=lambda: _probe(version_current=False),
     ).observe(_health("background.services.health"))
 
     assert result.verdict is ObservationVerdict.FAIL
@@ -331,17 +326,14 @@ def test_background_provider_fails_a_stale_live_runtime(tmp_path) -> None:
 
 def test_background_provider_tells_a_busy_service_from_an_unresponsive_one(tmp_path) -> None:
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import (
-        BackgroundServicesProvider,
-        ServiceProbe,
-    )
+    from daecore.daemon.assurance_provider import BackgroundServicesProvider, ServiceProbe
 
     health = _health("background.services.health")
     busy = BackgroundServicesProvider(
-        tmp_path, probe=lambda: ServiceProbe(listening=True, busy=True),
+        tmp_path, reading=lambda: ServiceProbe(listening=True, busy=True),
     ).observe(health)
     silent = BackgroundServicesProvider(
-        tmp_path, probe=lambda: ServiceProbe(listening=True),
+        tmp_path, reading=lambda: ServiceProbe(listening=True),
     ).observe(health)
 
     assert (busy.verdict, busy.reason_code) == (ObservationVerdict.WARN, "service_busy")
@@ -351,57 +343,50 @@ def test_background_provider_tells_a_busy_service_from_an_unresponsive_one(tmp_p
     )
 
 
-def test_background_provider_warns_when_native_memory_items_are_too_large_to_mirror(tmp_path) -> None:
+def test_background_provider_warns_when_the_daemon_did_not_prove_its_secret(tmp_path) -> None:
+    """Only the public tier could be read: the service warns, and each check of its private blocks is not
+    checked, never clean."""
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import (
-        BackgroundServicesProvider,
-        ServiceProbe,
-    )
+    from daecore.daemon.assurance_provider import BackgroundServicesProvider, LiveUpdatesProvider
 
-    result = BackgroundServicesProvider(
-        tmp_path,
-        probe=lambda: ServiceProbe(
-            listening=True,
-            health_valid=True,
-            pidfile_valid=True,
-            native_items_skipped=2,
-        ),
-    ).observe(_health("background.services.health"))
+    unproven = _probe(credential_unproven=True, report={'live_updates': {}})
+    result = BackgroundServicesProvider(tmp_path, reading=lambda: unproven).observe(
+        _health("background.services.health"))
+    live = LiveUpdatesProvider(tmp_path, reading=lambda: unproven).observe(_health("background.live-updates.health"))
 
-    assert (result.verdict, result.reason_code) == (ObservationVerdict.WARN, "native_memory_items_skipped")
-    assert result.counts["native_items_skipped"] == 2
+    assert (result.verdict, result.reason_code) == (ObservationVerdict.WARN, "transport_credential_unproven")
+    assert (live.verdict, live.reason_code) == (ObservationVerdict.WARN, "service_not_checked")
 
 
-def _running_models(tmp_path, probe):
+def _running_models(tmp_path, reading):
     from daecore.daemon.assurance_provider import RunningModelsProvider
 
-    return RunningModelsProvider(tmp_path, probe=probe).observe(_health("background.models.health"))
+    return RunningModelsProvider(tmp_path, reading=reading).observe(_health("background.models.health"))
 
 
 def test_running_models_names_each_model_the_service_reports_not_serving(tmp_path) -> None:
     """Its own check under Models & hardware, so no other service warning can hide it."""
     from daecore.assurance.contracts import AssuranceArea
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import ServiceProbe
     from daecore.doctor.guidance import action_for_reason
     from daecore.doctor.render import message_for_reason
 
     assert _health("background.models.health").area is AssuranceArea.MODELS_ACCELERATION
-    rows = ('reranker degraded (gpu_provider_failed)', 'classifier recovering (gpu_worker_suspect)')
-    # Another warning the background service check would show first changes nothing here.
-    result = _running_models(tmp_path, lambda: ServiceProbe(
-        listening=True, health_valid=True, pidfile_valid=True, posture_exposed=1, models_not_serving=rows))
+    models = {'reranker': {'state': 'degraded', 'failure': {'code': 'gpu_provider_failed'}},
+              'classifier': {'state': 'recovering', 'recovery': {'failure_code': 'gpu_worker_suspect'}},
+              'embedder': {'state': 'ready'}}
+    result = _running_models(tmp_path, lambda: _probe(report={'models': models, 'posture': {'items': []}}))
     assert (result.verdict, result.reason_code) == (ObservationVerdict.WARN, "service_models_not_serving")
-    assert result.counts == {"models_not_serving": 2} and result.details == rows
+    assert result.counts == {"models_not_serving": 2}
+    assert result.details == ('reranker degraded (gpu_provider_failed)', 'classifier recovering (gpu_worker_suspect)')
     assert message_for_reason(result.reason_code) != "Service models not serving."
     assert action_for_reason(result.reason_code) is not None
-    serving = _running_models(tmp_path, lambda: ServiceProbe(
-        listening=True, health_valid=True, pidfile_valid=True, models_not_serving=()))
+    serving = _running_models(tmp_path, lambda: _probe(report={'models': {'embedder': {'state': 'ready'}}}))
     assert (serving.verdict, serving.counts, serving.details) == (
         ObservationVerdict.PASS, {"models_not_serving": 0}, ())
 
 
-def test_running_models_with_no_service_reports_nothing_and_an_unread_one_is_unknown(tmp_path) -> None:
+def test_a_check_of_the_service_passes_offline_and_is_not_checked_while_unread(tmp_path) -> None:
     """Unknown is attention, as for a busy background service: never a pass, never a failed diagnosis."""
     from daecore.assurance.providers import ObservationVerdict
     from daecore.daemon.assurance_provider import ServiceProbe
@@ -414,110 +399,110 @@ def test_running_models_with_no_service_reports_nothing_and_an_unread_one_is_unk
     def broken():
         raise OSError("connection reset")
 
-    # Busy, another process, no model report, or a probe that failed.
-    for probe in (lambda: ServiceProbe(listening=True, busy=True),
-                  lambda: ServiceProbe(listening=True, health_valid=True, pidfile_valid=True),
-                  broken):
-        unknown = _running_models(tmp_path, probe)
-        assert (unknown.verdict, unknown.reason_code) == (ObservationVerdict.WARN, "service_models_unverified")
-    assert message_for_reason("service_models_unverified") != "Service models unverified."
-    assert action_for_reason("service_models_unverified") is not None
+    # Busy, another process, an older service without the block, a block it could not build, a failed probe.
+    for reading in (lambda: ServiceProbe(listening=True, busy=True),
+                    lambda: _probe(report={'pid': 1}),
+                    lambda: _probe(report={'models': None}),
+                    broken):
+        unknown = _running_models(tmp_path, reading)
+        assert (unknown.verdict, unknown.reason_code) == (ObservationVerdict.WARN, "service_not_checked")
+    assert message_for_reason("service_not_checked") != "Service not checked."
+    assert action_for_reason("service_not_checked") is not None
 
 
 def test_running_models_drops_a_row_that_is_not_one_printable_line(tmp_path) -> None:
-    from daecore.daemon.assurance_provider import ServiceProbe
-
-    result = _running_models(tmp_path, lambda: ServiceProbe(
-        listening=True, health_valid=True, pidfile_valid=True,
-        models_not_serving=('embedder degraded', 'reranker\ndegraded')))
+    models = {'embedder': {'state': 'degraded'}, 'reranker\nx': {'state': 'degraded'}}
+    result = _running_models(tmp_path, lambda: _probe(report={'models': models}))
     assert result.counts == {"models_not_serving": 2} and result.details == ('embedder degraded',)
 
 
-def test_background_provider_warns_when_the_home_posture_is_exposed(tmp_path) -> None:
+def test_one_service_reading_serves_the_checks_that_run_moments_apart() -> None:
+    from daecore.daemon.assurance_provider import ServiceReading
+
+    now, reads = [0.0], []
+
+    def probe():
+        reads.append(now[0])
+        now[0] += 7.0  # a busy service takes seconds to answer
+        if len(reads) == 2:
+            raise OSError("reset")
+        return _probe()
+
+    reading = ServiceReading(Path('.'), probe=probe, clock=lambda: now[0])
+    first = reading()
+    # The window starts when the slow read finished, so a check just inside it shares the read.
+    now[0] += ServiceReading.REUSE_SECONDS - 1
+    assert reading() is first
+    now[0] += 1
+    # A failed reading is shared the same way, so every check judges the same instant.
+    for _ in range(2):
+        with pytest.raises(OSError):
+            reading()
+    assert reads == [0.0, 7.0 + ServiceReading.REUSE_SECONDS]
+
+
+def _privacy(tmp_path, reading, inspect=None):
+    from daecore.daemon.assurance_provider import FolderPrivacyProvider
+
+    def unexpected():
+        raise AssertionError('Doctor inspects the files itself only while the service is stopped')
+
+    return FolderPrivacyProvider(tmp_path, reading=reading, inspect=inspect or unexpected).observe(
+        _health("background.privacy.health"))
+
+
+def test_folder_privacy_names_each_private_file_others_can_open(tmp_path) -> None:
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import (
-        BackgroundServicesProvider,
-        ServiceProbe,
-    )
 
-    result = BackgroundServicesProvider(
-        tmp_path,
-        probe=lambda: ServiceProbe(
-            listening=True,
-            health_valid=True,
-            pidfile_valid=True,
-            posture_exposed=1,
-        ),
-    ).observe(_health("background.services.health"))
-
-    assert result.verdict is ObservationVerdict.WARN
-    assert result.reason_code == "home_posture_exposed"
+    items = [{'label': 'relay', 'state': 'exposed', 'detail': 'Everyone (read)'},
+             {'label': 'pidfile', 'state': 'unverified', 'detail': None},
+             {'label': 'home', 'state': 'private'}, 'junk']
+    exposed = _privacy(tmp_path, lambda: _probe(report={'posture': {'items': items}}))
+    assert (exposed.verdict, exposed.reason_code) == (ObservationVerdict.WARN, "home_posture_exposed")
+    assert exposed.counts == {"posture_exposed": 1, "posture_unverified": 1}
+    assert exposed.details == ('relay folder: Everyone (read)', 'daemon.pid: unverified')
+    unverified = _privacy(tmp_path, lambda: _probe(report={'posture': {'items': items[1:]}}))
+    assert (unverified.reason_code, unverified.counts["posture_unverified"]) == ("home_posture_unverified", 1)
+    private = _privacy(tmp_path, lambda: _probe(report={'posture': {'items': items[2:3]}}))
+    assert (private.verdict, private.reason_code) == (ObservationVerdict.PASS, "home_posture_private")
 
 
-def test_background_provider_warns_when_the_home_posture_is_unverified(tmp_path) -> None:
+def test_a_posture_the_service_could_not_inspect_is_not_proven_private(tmp_path) -> None:
+    for posture in ({'error': 'access denied'}, {'items': 'junk'}):
+        result = _privacy(tmp_path, lambda posture=posture: _probe(report={'posture': posture}))
+        assert result.reason_code == "home_posture_unverified"
+
+
+def test_with_no_service_running_doctor_judges_folder_privacy_itself(tmp_path) -> None:
+    from daecore.daemon.assurance_provider import ServiceProbe
+    from daecore.security.posture import PostureItem, PostureReport
+
+    def inspect():
+        return PostureReport('nt', (PostureItem('home', 'dir', 'exposed', 'BUILTIN\\Users (modify)'),))
+
+    exposed = _privacy(tmp_path, lambda: ServiceProbe(listening=False), inspect)
+    assert exposed.reason_code == "home_posture_exposed"
+    assert exposed.details == ('Daecore folder: BUILTIN\\Users (modify)',)
+
+    def broken():
+        raise OSError('access denied')
+
+    assert _privacy(tmp_path, lambda: ServiceProbe(listening=False), broken).reason_code == "home_posture_unverified"
+
+
+def test_agent_memory_imports_warns_when_files_are_too_large_to_import(tmp_path) -> None:
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import (
-        BackgroundServicesProvider,
-        ServiceProbe,
-    )
+    from daecore.daemon.assurance_provider import MemoryImportsProvider
+    from daecore.doctor.render import detail_for_counts
 
-    result = BackgroundServicesProvider(
-        tmp_path,
-        probe=lambda: ServiceProbe(
-            listening=True,
-            health_valid=True,
-            pidfile_valid=True,
-            posture_unverified=2,
-        ),
-    ).observe(_health("background.services.health"))
+    def observe(live_updates):
+        return MemoryImportsProvider(tmp_path, reading=lambda: _probe(report={'live_updates': live_updates})).observe(
+            _health("background.memory-imports.health"))
 
-    assert result.verdict is ObservationVerdict.WARN
-    assert result.reason_code == "home_posture_unverified"
-    assert result.counts["posture_unverified"] == 2
-
-
-def test_background_provider_warns_when_the_daemon_did_not_prove_its_secret(tmp_path) -> None:
-    """Only the public tier could be read: the authenticated blocks are unknown, not clean."""
-    from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import (
-        BackgroundServicesProvider,
-        ServiceProbe,
-    )
-
-    result = BackgroundServicesProvider(
-        tmp_path,
-        probe=lambda: ServiceProbe(
-            listening=True,
-            health_valid=True,
-            pidfile_valid=True,
-            credential_unproven=True,
-        ),
-    ).observe(_health("background.services.health"))
-
-    assert result.verdict is ObservationVerdict.WARN
-    assert result.reason_code == "transport_credential_unproven"
-
-
-@pytest.mark.parametrize("posture,live_updates,expected", [
-    (
-        {"items": [{"state": "exposed"}, {"state": "private"}, "junk"]},
-        {"native_memory": {"skipped": ["a: too large"], "skipped_count": 3}},
-        (1, 3),
-    ),
-    ({"items": "junk"}, {"native_memory": {"skipped_count": True}}, (0, 0)),
-    (None, None, (0, 0)),
-])
-def test_probe_counts_are_read_from_the_authenticated_health_blocks(
-    tmp_path, monkeypatch, posture, live_updates, expected,
-):
-    result, requests = _observe_health(
-        tmp_path, monkeypatch, posture=posture, live_updates=live_updates,
-    )
-    assert (
-        result.counts['posture_exposed'],
-        result.counts['native_items_skipped'],
-    ) == expected
-    assert requests == [('GET', '/health', {'X-test': 'ticket'})]
+    result = observe({'native_memory': {'skipped': ['a: too large'], 'skipped_count': 2}})
+    assert (result.verdict, result.reason_code) == (ObservationVerdict.WARN, "native_memory_items_skipped")
+    assert detail_for_counts(result.reason_code, result.counts) == "2 files too large to import"
+    assert observe({'native_memory': {'skipped_count': True}}).verdict is ObservationVerdict.PASS
 
 
 @pytest.mark.parametrize(('given_up_count', 'record_unreadable', 'faults'), [
@@ -526,26 +511,40 @@ def test_probe_counts_are_read_from_the_authenticated_health_blocks(
 def test_corpus_files_the_watcher_gave_up_on_are_a_live_update_fault(
     tmp_path, monkeypatch, given_up_count, record_unreadable, faults,
 ):
+    from daecore.daemon.assurance_provider import LiveUpdatesProvider
+
     section = {
         'state': 'active', 'watch_count': 1, 'requested_watch_count': 1, 'blocked_scopes': 0,
         'queue_depth': 0, 'inflight': 0, 'worker_running': True,
     }
-    result, _requests = _observe_health(tmp_path, monkeypatch, live_updates={
+    result, _requests = _observe_health(tmp_path, monkeypatch, LiveUpdatesProvider, 'background.live-updates.health',
+                                        live_updates={
         'corpus': {**section, 'given_up_count': given_up_count, 'given_up_record_unreadable': record_unreadable},
         'native_memory': section,
         'configuration': {'valid': True},
     })
     assert result.counts['live_update_faults'] == faults
+    assert result.reason_code == ('live_updates_degraded' if faults else 'live_updates_current')
 
 
-def _observe_health(tmp_path, monkeypatch, **payload_fields):
-    """Observe background services through the authenticated health read, with ``payload_fields`` served."""
+def test_checks_read_their_blocks_through_one_authenticated_health_read(tmp_path, monkeypatch) -> None:
+    from daecore.daemon.assurance_provider import FolderPrivacyProvider
+
+    result, requests = _observe_health(
+        tmp_path, monkeypatch, FolderPrivacyProvider, 'background.privacy.health',
+        posture={'items': [{'label': 'relay', 'state': 'exposed', 'detail': 'Everyone'}]},
+        inspect=lambda: pytest.fail('a running service judges its own files'))
+    assert (result.reason_code, result.counts['posture_exposed']) == ('home_posture_exposed', 1)
+    assert requests == [('GET', '/health', {'X-test': 'ticket'})]
+
+
+def _observe_health(tmp_path, monkeypatch, provider_class, health_id, *, inspect=None, **payload_fields):
+    """Observe one check of the service through the authenticated health read, with ``payload_fields`` served."""
     import io
     import json
     from contextlib import nullcontext
 
     from daecore import __version__
-    from daecore.daemon.assurance_provider import BackgroundServicesProvider
     from daecore.daemon.pidfile import write_pidfile
     from daecore.relay_support import identity
     from tests._helpers.daemon_tls import fixture_certificate
@@ -567,27 +566,34 @@ def _observe_health(tmp_path, monkeypatch, **payload_fields):
     monkeypatch.setattr('socket.create_connection', lambda *a, **kw: nullcontext())
     monkeypatch.setattr(identity, 'urlopen', open_health)
     monkeypatch.setattr(identity, 'credential_header_detail', lambda *a, **kw: ({'X-Test': 'ticket'}, ''))
-    return BackgroundServicesProvider(tmp_path).observe(_health('background.services.health')), requests
+    options = {'inspect': inspect} if inspect is not None else {}
+    return provider_class(tmp_path, **options).observe(_health(health_id)), requests
 
 
-def test_background_deep_provider_validates_durable_work_state(tmp_path) -> None:
+def test_doctor_validates_the_saved_task_and_pause_state(tmp_path) -> None:
     from daecore.assurance.providers import ObservationVerdict
     from daecore.daemon.assurance_provider import (
-        BackgroundServicesProvider,
         BackgroundStateInspection,
+        BackgroundTasksProvider,
+        LiveUpdatesProvider,
         ServiceProbe,
     )
 
-    provider = BackgroundServicesProvider(
-        tmp_path,
-        probe=lambda: ServiceProbe(listening=False),
-        state_inspector=lambda: BackgroundStateInspection(state_faults=1),
-    )
+    tasks = BackgroundTasksProvider(tmp_path, inspect=lambda: BackgroundStateInspection(task_faults=1))
+    result = tasks.observe_campaign(_health("background.tasks.health"), None)
+    assert (result.verdict, result.reason_code) == (ObservationVerdict.FAIL, "background_state_invalid")
 
-    result = provider.observe_campaign(_health("background.services.health"), None)
+    def live(state):
+        return LiveUpdatesProvider(tmp_path, pauses=lambda: state, reading=lambda: ServiceProbe(listening=False))
 
-    assert result.verdict is ObservationVerdict.FAIL
-    assert result.reason_code == "background_state_invalid"
+    health = _health("background.live-updates.health")
+    damaged = live(BackgroundStateInspection(pause_faults=1)).observe_campaign(health, None)
+    assert (damaged.verdict, damaged.reason_code) == (ObservationVerdict.FAIL, "live_updates_state_invalid")
+    # A pause outlives the service: Doctor names it even while Daecore is stopped.
+    paused = live(BackgroundStateInspection(paused_scopes=1)).observe_campaign(health, None)
+    assert (paused.verdict, paused.reason_code) == (ObservationVerdict.WARN, "live_updates_degraded")
+    # The monitor stays bounded: it reads no saved pauses.
+    assert live(BackgroundStateInspection(pause_faults=1)).observe(health).verdict is ObservationVerdict.PASS
 
 
 def test_runtime_provider_fails_a_pointer_that_selects_an_incomplete_runtime(
@@ -751,24 +757,38 @@ def test_runtime_provider_never_vouches_for_a_relay_replaced_during_its_read(
     assert settled.verdict is getattr(ObservationVerdict, expected_after)
 
 
-@pytest.mark.parametrize('labeling,warn,counts', [
-    (None, False, {}),
-    ({'state': 'labeling', 'owed': {'inputs': 12, 'retrying': 0}}, False,
+@pytest.mark.parametrize('report,reason,counts', [
+    # A service that has not prepared its memory store yet has no labeler: nothing is owed or failing.
+    ({}, 'labeling_not_started', {}),
+    ({'labeling': {'state': 'labeling', 'owed': {'inputs': 12, 'retrying': 0}}}, 'labeling_current',
      {'labeling_inputs': 12, 'labeling_retrying': 0}),
-    ({'state': 'idle', 'owed': {'inputs': 2, 'retrying': 2}}, True,
+    ({'labeling': {'state': 'idle', 'owed': {'inputs': 2, 'retrying': 2}}}, 'labeling_incomplete',
      {'labeling_inputs': 2, 'labeling_retrying': 2}),
-    ({'state': 'failed', 'owed': None}, True, {}),
+    ({'labeling': {'state': 'failed', 'owed': None}}, 'labeling_incomplete', {}),
 ])
-def test_background_provider_distinguishes_optional_labeling_from_failed_work(tmp_path, labeling, warn, counts):
-    from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import BackgroundServicesProvider, ServiceProbe
+def test_labeling_distinguishes_optional_labeling_from_failed_work(
+    isolated_daecore_home, configuration_authority, report, reason, counts,
+):
+    from daecore.classifier.installation import publish_installation
+    from daecore.daemon.assurance_provider import LabelingProvider
 
-    result = BackgroundServicesProvider(tmp_path, probe=lambda: ServiceProbe(
-        listening=True, health_valid=True, pidfile_valid=True, labeling=labeling,
-    )).observe(_health('background.services.health'))
-    assert result.verdict is (ObservationVerdict.WARN if warn else ObservationVerdict.PASS)
-    assert result.reason_code == ('labeling_incomplete' if warn else 'service_continuity_verified')
+    isolated_daecore_home.mkdir(exist_ok=True)
+    publish_installation(True)
+    result = LabelingProvider(isolated_daecore_home, reading=lambda: _probe(report=report)).observe(
+        _health('background.labeling.health'))
+    assert result.reason_code == reason
     assert {key: value for key, value in result.counts.items() if key.startswith('labeling_')} == counts
+
+
+def test_labeling_does_not_apply_without_the_classifier(tmp_path) -> None:
+    from daecore.assurance.providers import ObservationVerdict
+    from daecore.daemon.assurance_provider import LabelingProvider
+
+    def unread():
+        raise AssertionError('without the classifier there is nothing to read')
+
+    result = LabelingProvider(tmp_path, reading=unread).observe(_health('background.labeling.health'))
+    assert (result.verdict, result.reason_code) == (ObservationVerdict.NOT_APPLICABLE, 'labeling_not_installed')
 
 
 def _location(*, damaged=None, disagreeing=()):

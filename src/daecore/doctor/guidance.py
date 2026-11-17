@@ -19,7 +19,7 @@ _RECOVERY_ACTION = (
 _WEAK_KEY_ACTION = "Run Daecore on a host with a working OS credential store; the development key is for tests only."
 
 _REASON_ACTIONS = {
-    "background_tasks_failed": "Run `daecore status` for failed tasks and their planned retries.",
+    "background_tasks_failed": "Run `daecore status` for the failed task and its next attempt.",
     "acceleration_not_active": _ACCELERATOR_ACTION,
     "authority_absent": "Run `daecore setup`.",
     "assurance_integrity_failed": (
@@ -46,8 +46,9 @@ _REASON_ACTIONS = {
     ),
     "classifier_model_unavailable": _MODEL_REPAIR_ACTION,
     "labeling_incomplete": "Run `daecore status` for the labeler's failure and retry progress.",
+    "live_updates_degraded": "Run `daecore status` to see what is paused or behind and what each needs.",
     "native_memory_items_skipped": (
-        "Run `daecore sources` to see which items were skipped; they mirror once smaller."
+        "Run `daecore sources` to see which files were skipped; each imports once it is smaller."
     ),
     "configuration_authority_invalid": (
         "Fix `daecore.toml`; Daecore keeps its last accepted settings until the file is valid."
@@ -140,12 +141,12 @@ _REASON_ACTIONS = {
         "Give your account access to the Daecore home folder, then rerun `daecore doctor`."
     ),
     "home_posture_exposed": (
-        "Restrict the Daecore home, its `relay` directory, and `daemon.pid` to "
-        "the owning user, then run `daecore restart`."
+        "Limit the Daecore folder, its `relay` folder and `daemon.pid` to your account, "
+        "then run `daecore restart`."
     ),
     "home_posture_unverified": (
-        "Make the Daecore home, its `relay` directory, and `daemon.pid` readable "
-        "to the user Daecore runs as, then run `daecore restart` and `daecore doctor`."
+        "Make the Daecore folder, its `relay` folder and `daemon.pid` readable to your account, "
+        "then run `daecore restart` and `daecore doctor`."
     ),
     "transport_credential_unproven": "Run `daecore restart`, then `daecore doctor`.",
     "service_busy": (
@@ -155,9 +156,7 @@ _REASON_ACTIONS = {
         "Daecore retries each on later use, after any wait. If one keeps failing, check the "
         "hardware and model results in this section."
     ),
-    "service_models_unverified": (
-        "Rerun `daecore doctor` once Daecore finishes its current work; if this stays, run `daecore restart`."
-    ),
+    "service_not_checked": "Run `daecore doctor` again once the Background service check passes.",
     "service_probe_failed": "Run `daecore restart`.",
     "service_runtime_stale": "Run `daecore restart`.",
     "service_unresponsive": "Run `daecore restart`.",

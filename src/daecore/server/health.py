@@ -96,15 +96,9 @@ def _plan_host_sandboxes(stamp: tuple) -> None:
     rather than as silently private.
     """
     global _HOST_SANDBOXES_CACHE, _HOST_SANDBOXES_PLANNING, _HOST_SANDBOXES_STAMP
-    try:
-        from daecore.setup.assurance_provider import managed_host_sandboxes
+    from daecore.setup.assurance_provider import managed_sandbox_grants
 
-        sandboxes = tuple(
-            (sandbox.principal, sandbox.label)
-            for sandbox in managed_host_sandboxes()
-        )
-    except Exception:  # noqa: BLE001 - an unplannable inventory trusts no sandbox
-        sandboxes = ()
+    sandboxes = managed_sandbox_grants()
     with _HOST_SANDBOXES_LOCK:
         _HOST_SANDBOXES_CACHE = sandboxes
         _HOST_SANDBOXES_STAMP = stamp
@@ -112,25 +106,15 @@ def _plan_host_sandboxes(stamp: tuple) -> None:
 
 
 def _home_posture():
-    """The home's private-file posture, judged the same way for every reader.
-
-    The declared principals come from configuration and the recognised host
-    sandboxes from the managed-host plan. A fault reading the declared ones
-    must not hide an exposure, so it leaves the built-in trusted set in place.
-    """
+    """The home's private-file posture, with the sandboxes this process last planned."""
     from daecore.paths import home
-    from daecore.security.posture import configured_trusted_principals, inspect_posture
+    from daecore.security.posture import judge_home_posture
 
-    trusted_principals: tuple[str, ...] = ()
     try:
-        trusted_principals = configured_trusted_principals(get_context().config())
+        config = get_context().config()
     except Exception:  # noqa: BLE001 - a declared grant then reads as exposure
-        pass
-    return inspect_posture(
-        home(),
-        trusted_principals=trusted_principals,
-        host_sandboxes=host_sandboxes_cached(),
-    )
+        config = None
+    return judge_home_posture(home(), config=config, host_sandboxes=host_sandboxes_cached())
 
 
 def _report_home_posture() -> None:

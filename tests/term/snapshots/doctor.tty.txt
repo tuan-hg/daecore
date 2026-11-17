@@ -13,8 +13,13 @@ Checking Daecore
   Search index · <t>
     ✓ Search index
   Background services · <t>
+    ✓ Labeling
+    ✓ Live updates
     ✓ Agent connections
+    ✓ Agent memory imports
+    ✓ Folder privacy
     ✓ Background service
+    ✓ Background tasks
   Self-checks · <t>
     ✓ Self-checks
     ✓ Event log
@@ -23,7 +28,7 @@ Checking Daecore
   Backups & recovery · <t>
     ✓ Backups and restore
 
-✓ 14 passed · <t>
+✓ 19 passed · <t>
 Checking Daecore
   Installation & settings · <t>
     ✓ Installation and settings
@@ -42,8 +47,13 @@ Checking Daecore
   Search index · <t>
     ✓ Search index
   Background services · <t>
+    ✓ Labeling
+    ✓ Live updates
     ✓ Agent connections
+    ✓ Agent memory imports
+    ✓ Folder privacy
     ✓ Background service
+    ✓ Background tasks
   Self-checks · <t>
     ✓ Self-checks
     ✓ Event log
@@ -52,7 +62,7 @@ Checking Daecore
   Backups & recovery · <t>
     ✓ Backups and restore
 
-▲ 13 passed · 1 could not run · <t>
+▲ 18 passed · 1 could not run · <t>
 Checking Daecore
   Installation & settings · <t>
     ✓ Installation and settings
@@ -68,8 +78,13 @@ Checking Daecore
   Search index · <t>
     ✓ Search index
   Background services · <t>
+    ✓ Labeling
+    ✓ Live updates
     ✓ Agent connections
+    ✓ Agent memory imports
+    ✓ Folder privacy
     ✓ Background service
+    ✓ Background tasks
   Self-checks · <t>
     ✓ Self-checks
     ✓ Event log
@@ -84,4 +99,4 @@ Checking Daecore
            daecore doctor. For a separate manual copy, run
            daecore memory backup <path>.
 
-✗ 13 passed · 1 failed · <t>
+✗ 18 passed · 1 failed · <t>
