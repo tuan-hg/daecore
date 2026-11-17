@@ -14,9 +14,11 @@ import pytest
 
 from daecore.memory.canonical import correction_reads as by_entries
 from daecore.memory.canonical import correction_table_reads as by_rows
+from daecore.memory.canonical.correction_references import index_names, reference_rows
 from daecore.memory.canonical.correction_rows import (
     Position,
     read_rows,
+    read_rows_by_key,
     write_operation,
     write_undo,
 )
@@ -73,7 +75,8 @@ class _Tables:
             result = commit_operation(records, recording, **options)
             first = self.conn.execute('SELECT rowid FROM events WHERE event_id = ?',
                                       (recording.entries[0].event_id,)).fetchone()[0]
-            write_operation(self.conn, recording.operation, description='kept', position=Position(first))
+            key = write_operation(self.conn, recording.operation, description='kept', position=Position(first))
+            index_names(self.conn, key)
             self.conn.commit()
             return result
 
@@ -87,12 +90,23 @@ class _Tables:
             result = commit_cancellation(capture, admit, complete)
             decision, _records, appended, removals, _result = captured[-1]
             write_undo(self.conn, decision, appended, removals)
+            # An undo can also blank a removed memory's slots in other decisions, or end a decision.
+            for key in self._keys() | {int(row[1]) for row in self._indexed()}:
+                index_names(self.conn, key)
             self.conn.commit()
             self.decisions.append(decision)
             return result
 
         monkeypatch.setattr(database, 'commit_operation', operation)
         monkeypatch.setattr(database, 'commit_cancellation', cancellation)
+
+    def _keys(self) -> set[int]:
+        return {row[0] for row in self.conn.execute('SELECT operation_key FROM correction_operations')}
+
+    def _indexed(self) -> set[tuple]:
+        """Every row the index holds, as stored."""
+        return {tuple(row) for row in self.conn.execute(
+            'SELECT owner_kind, owner_id, owner, target_id, target_incarnation_id FROM correction_reference_index')}
 
     def answers(self, reads, *, entries: bool = True) -> dict:
         """Every read's answer for this store, by ``reads``: each memory as the root of every relationship read,
@@ -167,12 +181,16 @@ class _Tables:
 
     def agree(self) -> None:
         """Every read answers the same from the tables as from the history entries, and every entry the tables
-        hold names the correction its own metadata names and, by its decision's rows, the memories it names."""
+        hold names the correction its own metadata names and, by its decision's rows, the memories it names,
+        which are what the index holds for that decision."""
         expected, actual = self.answers(by_entries), self.answers(by_rows)
         differing = {key: (expected[key], actual[key]) for key in expected if expected[key] != actual[key]}
         assert not differing, dict(list(differing.items())[:3])
         events = self.store.list_events()
         names_agree(self.conn, events)
+        assert self._indexed() == {
+            ('operation', str(key), *named) for key in self._keys()
+            for named in reference_rows(read_rows_by_key(self.conn, key, entries=True))}
         held = by_rows.held_entries(self.conn, [event.event_id for event in events])
         assert [held[event.event_id].correction_id if event.event_id in held else None
                 for event in events] == named_corrections(events)

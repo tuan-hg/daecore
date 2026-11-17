@@ -386,7 +386,7 @@ MIRROR_RECONCILE_STATE_DDL = mirror_reconcile_state_ddl()
 
 
 def durable_reference_index_ddl(
-    table: str = "durable_reference_index", *, if_not_exists: bool = True
+    table: str = "durable_reference_index", *, if_not_exists: bool = True, decisions: bool = False
 ) -> str:
     """Render the reverse index for structured memory references.
 
@@ -399,13 +399,23 @@ def durable_reference_index_ddl(
     other structural pointer, an exact succession binding, or a memory ID
     its decoded text spells, shortened or not, which only marks text for a
     reader to parse. Erasure never rewrites text, so it leaves those rows.
+
+    ``decisions`` renders the form that also indexes what a stored correction
+    decision names, under the decision's internal key, a positive integer
+    in its one decimal spelling, so each decision has one owner id. A
+    decision cites nothing, so it never owns a body's citation.
     """
 
     table = _table_name(table)
     existence = "IF NOT EXISTS " if if_not_exists else ""
+    kinds = "'record', 'event', 'operation'" if decisions else "'record', 'event'"
+    decision_owner = """
+        OR (owner_kind = 'operation' AND owner != 'body'
+            AND owner_id = CAST(CAST(owner_id AS INTEGER) AS TEXT)
+            AND CAST(owner_id AS INTEGER) > 0)""" if decisions else ""
     return f"""
 CREATE TABLE {existence}{table} (
-    owner_kind TEXT NOT NULL CHECK (owner_kind IN ('record', 'event')),
+    owner_kind TEXT NOT NULL CHECK (owner_kind IN ({kinds})),
     owner_id   TEXT NOT NULL,
     owner      TEXT NOT NULL CHECK (
         owner IN ('body', 'structure', 'succession', 'written')
@@ -427,7 +437,7 @@ CREATE TABLE {existence}{table} (
         ))
         OR (owner_kind = 'event' AND (
             {sql_reference_check("owner_id", EvidenceKind.EVENT)}
-        ))
+        )){decision_owner}
     )
 )
 """

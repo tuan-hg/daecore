@@ -10,6 +10,7 @@ step 0; one that wrote no entry sits after the last rowid ever allocated at its 
 counting within that rowid. Positions are compared as pairs and stay numeric when their entry is erased.
 """
 from daecore.evidence_identity import EvidenceKind, sql_reference_check
+from daecore.memory.canonical.store_schema import durable_reference_index_ddl
 
 _EVENT = EvidenceKind.EVENT
 
@@ -48,7 +49,7 @@ CORRECTION_TABLES = {
     # the operation carried onto its replacement, stored only once the participants' captured dates no longer
     # establish it.
     'correction_operations': f"""CREATE TABLE IF NOT EXISTS correction_operations (
-    operation_key INTEGER PRIMARY KEY,
+    operation_key INTEGER PRIMARY KEY CHECK (operation_key > 0),
     public_id TEXT UNIQUE,
     kind TEXT NOT NULL CHECK (kind IN ('replace', 'merge', 'retire', 'readopt', 'unknown')),
     description TEXT NOT NULL CHECK (description IN ('kept', 'erased', 'unknown')),
@@ -117,6 +118,10 @@ CORRECTION_TABLES = {
     ordinal INTEGER NOT NULL CHECK (typeof(ordinal) = 'integer' AND ordinal >= 0),
     CHECK ((operation_key IS NULL) != (cancellation_key IS NULL))
 ) WITHOUT ROWID""",
+    # The memories each decision names, in the form of the store's reference index that also holds decisions,
+    # under each decision's operation key. It is kept under its own name until that form replaces the index.
+    # Like that index it holds nothing of its own: every row can be rebuilt from the decisions' rows.
+    'correction_reference_index': durable_reference_index_ddl('correction_reference_index', decisions=True),
 }
 
 CORRECTION_INDEXES = (
@@ -132,6 +137,10 @@ CORRECTION_INDEXES = (
     'ON correction_effects(operation_key, ordinal) WHERE operation_key IS NOT NULL',
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_correction_cancellation_effects '
     'ON correction_effects(cancellation_key, ordinal) WHERE cancellation_key IS NOT NULL',
+    'CREATE INDEX IF NOT EXISTS idx_correction_reference_target '
+    'ON correction_reference_index(target_id, owner_kind, owner_id)',
+    'CREATE INDEX IF NOT EXISTS idx_correction_reference_instance '
+    "ON correction_reference_index(target_id, target_incarnation_id, owner_kind, owner_id) WHERE owner='succession'",
 )
 
 __all__ = ['CORRECTION_INDEXES', 'CORRECTION_TABLES']

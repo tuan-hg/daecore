@@ -5,11 +5,12 @@ stores do not reach: entries as forgetting leaves them, names only the rows hold
 decision explains.
 """
 import json
+import sqlite3
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.memory.canonical.correction_references import named_by, reference_rows
+from daecore.memory.canonical.correction_references import index_names, named_by, reference_rows
 from daecore.memory.canonical.correction_rows import (
     OperationRows,
     RouteEvidence,
@@ -212,6 +213,79 @@ def test_erasure_discovers_captured_names_without_relying_on_a_subject_or_entry(
     conn.execute('INSERT INTO correction_participants(operation_key, slot_key, ordinal, role, identity_state,'
                  " instance_state, preimage) VALUES (4, 0, 0, ?, 'unknown', 'unknown', ?)", (role, json.dumps(capture)))
     assert reference_rows(read_rows(conn, public_id)) == {('structure', named, '')}
+
+
+def test_the_index_holds_a_decision_s_names_under_its_key_and_nothing_a_decision_cannot_own(store):
+    target = store.remember('The earlier policy.', now=NOW).record
+    winner = store.remember('The current policy.', now=NOW).record
+    correction = _correct(store, target, winner)
+    _events, conn = converted(store)
+    (key,) = (row[0] for row in conn.execute('SELECT operation_key FROM correction_operations'))
+    index_names(conn, key)
+    held = {tuple(row) for row in conn.execute(
+        'SELECT owner_kind, owner_id, owner, target_id, target_incarnation_id FROM correction_reference_index')}
+    assert held == {('operation', str(key), *named)
+                    for named in reference_rows(read_rows(conn, correction, entries=True))}
+    assert ('operation', str(key), 'succession', winner.id, winner.incarnation_id) in held
+    # Writing again changes nothing, and a decision the rows no longer hold keeps no names.
+    index_names(conn, key)
+    assert conn.execute('SELECT COUNT(*) FROM correction_reference_index').fetchone()[0] == len(held)
+    for invalid_key in (0, -key):
+        with pytest.raises(sqlite3.IntegrityError, match='operation_key > 0'):
+            conn.execute('UPDATE correction_operations SET operation_key = ? WHERE operation_key = ?', (invalid_key, key))
+    for table in ('correction_effects', 'correction_participants', 'correction_operations'):
+        conn.execute(f'DELETE FROM {table}')
+    index_names(conn, key)
+    assert conn.execute('SELECT COUNT(*) FROM correction_reference_index').fetchone()[0] == 0
+    # A decision is named by its key and cites nothing.
+    insert = ('INSERT INTO correction_reference_index(owner_kind, owner_id, owner, target_id, target_incarnation_id)'
+              " VALUES ('operation', ?, ?, ?, '')")
+    # Its key has one spelling, so writing a decision's names again always replaces every row it had.
+    other_spellings = [f'0{key}', f'+{key}', f' {key}', f'{key}.0', '0', f'-{key}', '9' * 30, '']
+    for owner_id, owner in ((correction, 'structure'), (str(key), 'body'),
+                            *((spelling, 'structure') for spelling in other_spellings)):
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(insert, (owner_id, owner, target.id))
+
+
+def test_writing_one_decision_s_names_again_leaves_every_other_decision_s_as_they_were(store):
+    pairs = [[store.remember(f'The {age} policy on {subject}.', now=NOW).record for age in ('earlier', 'current')]
+             for subject in ('ports', 'hosts')]
+    changed, _other = (_correct(store, target, winner) for target, winner in pairs)
+    _events, conn = converted(store)
+    # A decision without a public id that names one memory, and a readoption that names none.
+    conn.execute(
+        'INSERT INTO correction_operations(operation_key, kind, description, inventory, reason, attribution,'
+        " disposition) VALUES (70, 'unknown', 'unknown', 'unknown', ?, '{}', 'unknown')",
+        (f'Replaced by {mem_ref("named")}.',))
+    conn.execute(
+        'INSERT INTO correction_operations(operation_key, public_id, kind, description, inventory, reason,'
+        " attribution, disposition, assertion) VALUES (71, ?, 'readopt', 'kept', 'known', 'Applies again.', '{}',"
+        " 'none', '{}')", (evt_ref('adoption'),))
+    keys = [row[0] for row in conn.execute('SELECT operation_key FROM correction_operations')]
+    for key in keys:
+        index_names(conn, key)
+
+    def held():
+        return {tuple(row) for row in conn.execute(
+            'SELECT owner_kind, owner_id, owner, target_id, target_incarnation_id FROM correction_reference_index')}
+
+    before = held()
+    assert ('operation', '70', 'written', mem_ref('named'), '') in before
+    assert not any(owner_id == '71' for _kind, owner_id, *_named in before)
+    # One decision's reason comes to name another memory; only its own rows change.
+    (key,) = (row[0] for row in conn.execute(
+        'SELECT operation_key FROM correction_operations WHERE public_id = ?', (changed,)))
+    conn.execute('UPDATE correction_operations SET reason = ? WHERE operation_key = ?',
+                 (f'The policy changed; see {mem_ref("later")}.', key))
+    index_names(conn, key)
+    after = held()
+    assert after - before == {('operation', str(key), owner, mem_ref('later'), '')
+                              for owner in ('structure', 'written')}
+    assert not before - after
+    conn.execute('UPDATE correction_operations SET reason = ? WHERE operation_key = ?', ('The policy changed.', key))
+    index_names(conn, key)
+    assert held() == before
 
 
 @pytest.mark.parametrize('forgotten', [False, True])

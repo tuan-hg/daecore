@@ -378,6 +378,12 @@ def read_rows(conn, public_id: str, *, entries: bool = False) -> OperationRows |
     return _rows(conn, 'public_id = ?', public_id, entries=entries)
 
 
+def read_rows_by_key(conn, operation_key: int, *, entries: bool = False) -> OperationRows | None:
+    """Everything the rows hold about the operation with this internal key, which every operation has, as
+    ``read_rows`` gives it; None when no row holds it."""
+    return _rows(conn, 'operation_key = ?', operation_key, entries=entries)
+
+
 def _rows(conn, where: str, value: Any, *, entries: bool = False) -> OperationRows | None:
     found = {'operation': [], 'slot': [], 'cancellation': [], 'effect': [], 'compensation': [], 'entry': []}
     for part, document in conn.execute(_ROWS_SQL.format(where=where) + (_ENTRIES_SQL if entries else ''), (value,)):
@@ -795,4 +801,5 @@ def read_history(conn):
 
 __all__ = ['OperationRows', 'Position', 'RouteEvidence', 'StoredCancellation', 'StoredOperation', 'Timeline',
            'erase_instances', 'prove', 'prove_timeline', 'read_history', 'read_operation', 'read_rows',
+           'read_rows_by_key',
            'stored_time', 'write_cancellation', 'write_operation', 'write_undo']

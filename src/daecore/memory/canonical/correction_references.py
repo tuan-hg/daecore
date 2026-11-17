@@ -16,7 +16,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from daecore.memory.canonical.correction_rows import OperationRows
+from daecore.memory.canonical.correction_rows import OperationRows, read_rows_by_key
 from daecore.memory.canonical.reference_cleanup import (
     indexed_reference_rows,
     structural_reference_signatures,
@@ -178,4 +178,21 @@ def reference_rows(rows: OperationRows) -> set[tuple[str, str, str]]:
     return named
 
 
-__all__ = ['Holder', 'named_by', 'reference_rows']
+def index_names(conn, operation_key: int) -> None:
+    """Make the index hold, for the decision with this key, exactly the memories its rows name now; a decision
+    the rows no longer hold keeps none.
+
+    This is part of the write that changed the decision's rows: it runs on that write's connection, inside its
+    transaction, once for every decision the write touched, so the rows and their index are saved together or
+    not at all. The names are read before anything is removed.
+    """
+    owner = str(operation_key)
+    rows = read_rows_by_key(conn, operation_key)
+    named = sorted(reference_rows(rows)) if rows is not None else []
+    conn.execute("DELETE FROM correction_reference_index WHERE owner_kind='operation' AND owner_id=?", (owner,))
+    conn.executemany(
+        'INSERT INTO correction_reference_index(owner_kind, owner_id, owner, target_id, target_incarnation_id) '
+        "VALUES ('operation', ?, ?, ?, ?)", [(owner, *found) for found in named])
+
+
+__all__ = ['Holder', 'index_names', 'named_by', 'reference_rows']
