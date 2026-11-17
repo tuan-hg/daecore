@@ -70,11 +70,13 @@ def _embed_delta_texts(texts, *, document_embedder, model_id):
     except Exception as exc:
         if owned is None:
             from daecore.inference.profile import ModelRole, note_failure
+            from daecore.inference.role_health import ROLE_HEALTH
 
             note_failure(
                 ModelRole.CORPUS_EMBEDDING,
                 exc,
             )
+            ROLE_HEALTH.failed(ModelRole.CORPUS_EMBEDDING, exc, provider=providers[0])
         raise
     else:
         if owned is None and texts:

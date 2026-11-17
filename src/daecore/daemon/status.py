@@ -94,6 +94,7 @@ def build_snapshot(
     models_warm = None
     accelerator = None
     execution_profile = None
+    models = None
     attachments = None
     readiness = None
     locked = None
@@ -117,6 +118,7 @@ def build_snapshot(
             models_warm = bool(health.get("models_warm"))
         accelerator = _mapping(health.get("accelerator"))
         execution_profile = _mapping(health.get("execution_profile"))
+        models = _mapping(health.get("models"))
         attachments = _mapping(health.get("attachments"))
         readiness = _mapping(health.get("readiness"))
         locked = _mapping(health.get("locked"))
@@ -148,6 +150,8 @@ def build_snapshot(
         "models_warm": models_warm,
         "accelerator": accelerator,
         "execution_profile": execution_profile,
+        # Live per-model state exists only in a running daemon.
+        "models": models,
         **({'labeling': health['labeling']} if isinstance(health, dict) and 'labeling' in health else {}),
         "attachments": attachments,
         "readiness": readiness,

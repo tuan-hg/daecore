@@ -11,6 +11,7 @@ from mcp.shared.exceptions import MCPError
 from daecore.relay_support import protocol
 from daecore.server import content_access, lifecycle, model_residency, tool_runtime
 from daecore.server.tool_codes import MCP_TOOL_WARMING_ERROR_CODE
+from tests._helpers.reranking import RerankerSession
 from tests._helpers.serving_index import create_index
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
@@ -45,7 +46,7 @@ def test_recall_admission_uses_completed_model_execution_and_health_stays_availa
         block('embedder')
         return Embedder()
 
-    class Reranker:
+    class Reranker(RerankerSession):
         def rerank(self, _query, passages, **_kwargs):
             block('reranker')
             return [0.5] * len(passages)

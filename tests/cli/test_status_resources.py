@@ -136,6 +136,23 @@ def test_compute_counts_the_ready_models_and_only_verbose_names_them(states, sho
     assert 'daecore/embedder' in _flat(snapshot, verbose=True)
 
 
+def test_compute_names_installed_models_the_running_service_reports_not_serving():
+    snapshot = status_snapshot()
+    roles = tuple({'role': role, 'model_id': f'daecore/{role}', 'state': 'ready'}
+                  for role in ('embedder', 'reranker', 'classifier'))
+    live = {'embedder': {'state': 'ready'},
+            'reranker': {'state': 'degraded', 'failure': {'route': 'reranking', 'code': 'gpu_provider_failed',
+                                                          'provider': 'CUDAExecutionProvider'}},
+            'classifier': {'state': 'recovering', 'recovery': {'failure_code': 'gpu_worker_suspect'}}}
+    snapshot = replace(snapshot, daemon=replace(snapshot.daemon, execution_profile={'mode': 'cuda'}, models=live),
+                       models=replace(snapshot.models, roles=roles, detail=None))
+    assert ('compute CUDA · 3 models ready · reranker degraded (gpu_provider_failed), '
+            'classifier recovering (gpu_worker_suspect)') in _flat(snapshot)
+    healthy = replace(snapshot, daemon=replace(snapshot.daemon, models={'embedder': {'state': 'ready'}}))
+    assert _flat(healthy).count('compute CUDA · 3 models ready') == 1
+    assert 'degraded' not in _flat(healthy)
+
+
 @pytest.mark.parametrize(('labeling', 'shown'), [
     ({'state': 'idle', 'owed': {'inputs': 0, 'retrying': 0}}, False),
     ({'state': 'unavailable', 'detail': 'no classifier'}, False),

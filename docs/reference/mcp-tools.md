@@ -1600,7 +1600,12 @@ naming each problem; it describes the service, not the review queues.
 `readiness` says whether memory and the index can serve; `content`
 counts current memories and the passages recall can return;
 `memory_search` shows search updates still pending or failed; `models`
-names each model and its configured routes, not a fresh inference test.
+names each model, its configured routes and the provider each route
+last served on in this process, and is not a fresh inference test. A
+`degraded` model names its `failure`, which only a later real
+inference on that route clears; `recovery` gives the phase of the GPU
+worker's recovery, or of the model's own, its failed attempts and the
+seconds until the next use retries it.
 `citations` counts current memory citations needing rechecking (`gone`,
 `changed` or probably `moved`; `pending` is not yet judged), and
 `recheck` gives the first five memories holding them, owned first, worst

@@ -13,7 +13,7 @@ from daecore.time_utils import utc_now
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_store import store_config
 from tests._helpers.records import commit_test_records, make_record
-from tests._helpers.reranking import serving_reranker
+from tests._helpers.reranking import RerankerSession, serving_reranker
 from tests.retrieval.test_unique_text_ranking import _put
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -158,7 +158,7 @@ def test_memory_change_during_scoring_invalidates_the_whole_candidate_order(nati
     _put(native_text_searcher, 'a.md', 'anchor corpus survives')
     calls = []
 
-    class Reranker:
+    class Reranker(RerankerSession):
         def rerank(self, _query, passages):
             calls.append(list(passages))
             if len(calls) == 1:
@@ -186,7 +186,7 @@ def test_a_correction_during_scoring_retries_without_returning_the_retired_body(
         _project(native_text_searcher, winner)
         calls = []
 
-        class Reranker:
+        class Reranker(RerankerSession):
             def rerank(self, _query, passages):
                 calls.append(list(passages))
                 if len(calls) == 1:
@@ -295,7 +295,7 @@ def test_repeated_queries_reuse_independent_validated_read_handles(
     if withdraw_during_rerank:
         _put(native_text_searcher, 'a.md', 'anchor healthy corpus')
 
-        class Reranker:
+        class Reranker(RerankerSession):
             def rerank(self, _query, passages):
                 if record.invalid_at is None:
                     record.invalid_at = utc_now()
@@ -375,7 +375,7 @@ def test_canonical_change_before_attachment_retries_before_reranking(native_text
             commit_test_records(database, [record])
         return attach(owner, connection)
 
-    class Reranker:
+    class Reranker(RerankerSession):
         def rerank(self, _query, passages):
             scores.append(list(passages))
             return [1.0] * len(passages)
@@ -462,7 +462,7 @@ def test_lifecycle_and_operational_commits_do_not_rerun_a_healthy_query(native_t
     query_revision = database.query_revision()
     calls = []
 
-    class Reranker:
+    class Reranker(RerankerSession):
         def rerank(self, query, passages):
             calls.append(list(passages))
             record.dormant_at = utc_now() - timedelta(days=1)

@@ -64,12 +64,14 @@ def test_reranker_executes_after_embedder_execution_finishes(warm_context, monke
     def construct(**_kwargs):
         assert embed_started.wait(5)
         reranker_opened.set()
-        return SimpleNamespace(rerank=lambda _q, passages, **_kw: (
+        return SimpleNamespace(provider='CPUExecutionProvider', weights_path=None,
+                               rerank=lambda _q, passages, **_kw: (
             prime_observations.append(embed_finished.is_set()) or [0.5] * len(passages)
         ))
 
     monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: SimpleNamespace(embed=embed))
-    monkeypatch.setattr(profile, 'placement', lambda _role: SimpleNamespace(served=True, detail='test profile', realization='fixture'))
+    monkeypatch.setattr(profile, 'placement', lambda _role: SimpleNamespace(
+        served=True, detail='test profile', realization='fixture', provider='CPUExecutionProvider'))
     monkeypatch.setattr(providers, 'rerank_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(lora_reranker, 'make_reranker', construct)
     warm_context.warm()
@@ -170,14 +172,16 @@ def test_reranker_cache_contention_respects_its_caller(warm_context, monkeypatch
             (), runtime_path=tmp_path / 'runtime',
             lock_timeout=(0.2 if mode == 'startup_timeout' else 5.0) if cache_wait else 0.0,
         )
-        return SimpleNamespace(rerank=lambda _q, passages, **_kw: (
+        return SimpleNamespace(provider='CPUExecutionProvider', weights_path=None,
+                               rerank=lambda _q, passages, **_kw: (
             executed.set() or [0.5] * len(passages)
         ))
 
     monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: SimpleNamespace(
         embed=lambda texts, **_kw: [[0.0] * 768 for _ in texts],
     ))
-    monkeypatch.setattr(profile, 'placement', lambda _role: SimpleNamespace(served=True, detail='test profile', realization='fixture'))
+    monkeypatch.setattr(profile, 'placement', lambda _role: SimpleNamespace(
+        served=True, detail='test profile', realization='fixture', provider='CPUExecutionProvider'))
     monkeypatch.setattr(providers, 'rerank_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(lora_reranker, 'make_reranker', construct)
     searcher = warm_context.searcher(allow_build=False)

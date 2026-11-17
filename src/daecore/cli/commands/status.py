@@ -309,16 +309,29 @@ def _compute_label(snapshot, dot) -> str:
     if mode in _GPU_MODES and daemon.device:
         device = re.sub(r'^GPU \d+: ', '', daemon.device).partition(' (UUID:')[0]
         compute = f'{device} {dot} {compute}'
+    live = _not_serving(daemon)
+    live = f' {dot} {live}' if live else ''
     models = snapshot.models
     if models is None:
-        return f'{compute} {dot} model status unavailable'
+        return f'{compute} {dot} model status unavailable{live}'
     applicable = [role for role in models.roles if role['state'] != 'not-applicable']
     # Unverified bytes still serve, as the serving posture counts them.
     ready = sum(role['state'] in {'ready', 'unverified'} for role in applicable)
     if ready == len(applicable):
-        return f"{compute} {dot} {term.count(ready, 'model')} ready"
+        return f"{compute} {dot} {term.count(ready, 'model')} ready{live}"
     return (f"{compute} {dot} {ready:,} of {term.count(len(applicable), 'model')} ready"
-            + (f' {dot} {models.detail}' if models.detail else ''))
+            + (f' {dot} {models.detail}' if models.detail else '') + live)
+
+
+def _not_serving(daemon) -> str:
+    """Installed models the running daemon reports not serving, and the fault each waits on."""
+    rows = []
+    for name, entry in (daemon.models or {}).items():
+        if entry.get('state') in {None, 'ready', 'disabled'}:
+            continue
+        code = (entry.get('failure') or {}).get('code') or (entry.get('recovery') or {}).get('failure_code')
+        rows.append(f"{name} {entry['state']}" + (f' ({code})' if code else ''))
+    return ', '.join(rows)
 
 
 def _uptime(seconds: float) -> str:

@@ -26,7 +26,8 @@ pressure can leave model checks unavailable too; it is not by itself proof that
 models need downloading again.
 
 For an agent diagnosing a failed or incomplete call, MCP `health` gives a compact
-report of readiness, memory publication backlog and configured model routes.
+report of readiness, memory publication backlog and each model's configured
+routes, current failure and recovery.
 Its outcomes are `healthy`, `degraded` and `unavailable`; a healthy report does
 not establish that particular evidence exists. On a readable, compatible index,
 `content.corpus_chunks` counts current passages from serving workspaces that

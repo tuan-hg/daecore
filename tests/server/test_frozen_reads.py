@@ -17,6 +17,7 @@ from daecore.server.frozen_reads import FrozenReads
 from tests._helpers.query_log import channel_status
 from tests._helpers.records import commit_test_records, make_record
 from tests._helpers.replies import internal_packet, rendered
+from tests._helpers.reranking import RerankerSession
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -85,7 +86,7 @@ def frozen_world(monkeypatch):
         def close(self):
             pass
 
-    class Reranker:
+    class Reranker(RerankerSession):
         failure = None
         model_manifest_sha256 = 'a' * 64
         serving_realization_sha256 = 'b' * 64

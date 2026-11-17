@@ -22,6 +22,7 @@ def reranker(monkeypatch):
     model.batch_size = 16
     model._batch_lock = threading.Lock()
     model._provider = 'CUDAExecutionProvider'
+    model.weights_path = None
     model._budget_observed_at = float('-inf')
     model.input_names = {'input_ids', 'attention_mask'}
     model._pad_id, model._pad_type_id, model._pad_token = 0, 0, '[PAD]'
@@ -282,6 +283,8 @@ def test_one_row_refusals_with_ample_memory_recover_within_the_recall(reranker, 
     from functools import partial
     from multiprocessing import get_context
 
+    from daecore.inference.profile import ModelRole
+    from daecore.inference.role_health import ROLE_HEALTH
     from daecore.inference.sessions import accelerator_worker as worker
     from tests._helpers.reranking import serving_reranker
     from tests.inference._worker_recovery_support import faulting_worker
@@ -297,6 +300,9 @@ def test_one_row_refusals_with_ample_memory_recover_within_the_recall(reranker, 
         assert _recall_through(lifetime) == [1., 2., 3., 4.]
         assert lifetime.status == 'warm' and lifetime.degradation is None
         assert client.generation == 2 and client.recovery.snapshot()['state'] == 'ready'
+        # A recall that recovered within its deadline is a success to health, with no failure left behind.
+        evidence = ROLE_HEALTH.evidence(ModelRole.RERANKING)
+        assert evidence.served_by == reranker.provider and evidence.failure_on(reranker.provider) is None
     finally:
         reranker.session.close()
         client.shutdown()
@@ -328,11 +334,17 @@ def test_a_recall_after_a_failed_recovery_retries_once_the_worker_wait_ends(rera
         # Within the worker's first wait, no rebuild is attempted.
         assert _recall_through(lifetime).code == 'gpu_context_failed'
         assert client.generation == 2 and client.recovery.snapshot()['attempts'] == 1
+        # Health names the failing route until real inference there succeeds.
+        from daecore.inference.role_health import ROLE_HEALTH
+
+        assert ROLE_HEALTH.evidence(ModelRole.RERANKING).failure_on(reranker.provider).code == 'gpu_context_failed'
         now[0] += 2.
         # No role cooldown remains on top of the worker's own wait.
         assert _recall_through(lifetime) == [1., 2., 3., 4.]
         assert lifetime.status == 'warm' and client.generation == 3
         assert execution_profile.breaker_snapshot(ModelRole.RERANKING).state == 'closed'
+        evidence = ROLE_HEALTH.evidence(ModelRole.RERANKING)
+        assert evidence.served_by == reranker.provider and evidence.failure_on(reranker.provider) is None
     finally:
         reranker.session.close()
         client.shutdown()

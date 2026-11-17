@@ -346,6 +346,8 @@ def build_health_snapshot(*, include_private: bool = True) -> dict:
         # (one stat against a parse memo) plus this process's live breaker
         # state. No hashing, no hardware probes, no model execution.
         'execution_profile': _execution_profile_health(),
+        # Each model's live state, from the producer MCP health reads.
+        'models': _model_states(),
         **({'labeling': serving.labeling} if serving.labeling is not None else {}),
         # Which index generation is served, and when its pointer was installed
         # (the last atomic flip). None before anything is published, and in the
@@ -384,6 +386,15 @@ def _identity_block(serving) -> dict:
         'started_at': serving.started_wall,
         'drain': drain_block,
     }
+
+
+def _model_states() -> dict | None:
+    try:
+        from daecore.server.model_health import model_states
+
+        return model_states(rerank_degradation=get_context().rerank_degradation())[0]
+    except Exception:  # noqa: BLE001 - /health stays serializable when one subsystem is broken
+        return None
 
 
 def _models_warm() -> bool:

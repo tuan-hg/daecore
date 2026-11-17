@@ -22,6 +22,8 @@ from daecore.inference.batch_geometry import (
 from daecore.inference.execution import GPU_PROVIDERS, inference_batch, request_lock
 from daecore.inference.failures import AcceleratorError, is_capacity_refusal
 from daecore.inference.model.registry import EmbedModelSpec
+from daecore.inference.profile import ModelRole
+from daecore.inference.role_health import ROLE_HEALTH
 from daecore.inference.sequence_budget import QueryWindowExceeded
 from daecore.inference.sessions.locked_session import LockedSession
 
@@ -58,8 +60,9 @@ class _RoleEncoder(CustomTextEmbedding):
         query_counter.no_padding()
         # Prepare all fallible tokenizer state before allocating a replacement.
         # A failed reload must not leave an unowned native session behind.
+        self.model_path = Path(model_dir) / model_file
         session = LockedSession(create_resident_session(
-            Path(model_dir) / model_file,
+            self.model_path,
             providers=list(providers),
             intra_op_threads=threads,
             geometry=self._geometry.geometry if self._geometry is not None else None,
@@ -269,6 +272,9 @@ class ManagedTextEmbedding:
                     seconds = elapsed if isinstance(elapsed, float) else time.perf_counter() - tick
                     if len(values) != len(group):
                         raise RuntimeError("embedding batch returned the wrong number of vectors")
+                    ROLE_HEALTH.succeeded(ModelRole.QUERY_EMBEDDING if input_role == 'query'
+                                          else ModelRole.CORPUS_EMBEDDING, self._provider,
+                                          model=getattr(encoder, 'model_path', None))
                     if plan.ran_like_overflow(len(group), tokens, seconds):
                         plan.note_overflow(len(group), tokens)
                     for index, value in zip(group, values, strict=True):

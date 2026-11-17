@@ -320,18 +320,27 @@ class WorkerRecovery:
         worker = self._episodes.get(_WORKER)  # the model's fault became the worker's
         return None if worker is None else self._copy(worker, 'unresolved')
 
-    def snapshot(self):
-        """The worker's recovery; a model's own fault reaches health through its role."""
+    def snapshot(self, model=None):
+        """The worker's recovery and, given ``model``, that model's own open fault, if any."""
         with self._lock:
+            now = self.clock()
             worker = self._episodes.get(_WORKER)
             building = worker is not None and worker.building
-            return {'state': 'recovering' if building else 'degraded' if worker is not None else
-                            'ready' if self._last_success is not None else 'warming',
-                    'owner_active': building, 'attempts': self._attempts,
-                    'failed_recoveries': 0 if worker is None else worker.failed,
-                    'retry_after_seconds': 0. if worker is None else max(0., worker.retry_at - self.clock()),
-                    'last_success_monotonic': self._last_success,
-                    'failure': None if worker is None else {
-                        'code': worker.cause.code, 'provider': worker.cause.provider,
-                        'kind': worker.cause.fault_kind, 'evidence': worker.cause.evidence.payload()},
-                    'history': deepcopy(list(self._history))}
+            state = {'state': 'recovering' if building else 'degraded' if worker is not None else
+                             'ready' if self._last_success is not None else 'warming',
+                     'owner_active': building, 'attempts': self._attempts,
+                     'failed_recoveries': 0 if worker is None else worker.failed,
+                     'retry_after_seconds': 0. if worker is None else max(0., worker.retry_at - now),
+                     'last_success_monotonic': self._last_success,
+                     'failure': None if worker is None else {
+                         'code': worker.cause.code, 'provider': worker.cause.provider,
+                         'kind': worker.cause.fault_kind, 'evidence': worker.cause.evidence.payload()},
+                     'history': deepcopy(list(self._history))}
+            if model is not None:
+                own = self._episodes.get(model)
+                state['model'] = None if own is None else {
+                    'owner_active': own.building, 'failed_recoveries': own.failed,
+                    'retry_after_seconds': max(0., own.retry_at - now),
+                    'failure': {'code': own.cause.code, 'provider': own.cause.provider,
+                                'kind': own.cause.fault_kind}}
+            return state

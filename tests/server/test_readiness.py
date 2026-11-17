@@ -34,6 +34,7 @@ from daecore.relay_support.protocol import MODEL_REPAIR_COMMAND
 from daecore.server import content_access, readiness, tool_requests, tool_runtime
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.tool_codes import MCP_TOOL_TIMEOUT_ERROR_CODE, MCP_TOOL_WARMING_ERROR_CODE
+from tests._helpers.reranking import RerankerSession
 from tests._helpers.search_membership import memory_store_stub
 
 _BUNDLE = object()
@@ -638,7 +639,7 @@ def test_warmed_posture_follows_the_real_reranker_outcome(monkeypatch, tmp_path,
         def embed(self, texts, **_kwargs):
             return [[0.0] * 768 for _ in texts]
 
-    class Reranker:
+    class Reranker(RerankerSession):
         def rerank(self, query, passages, **_kwargs):
             primed.append((query, len(passages)))
             if outcome == 'prime-failed':
@@ -656,7 +657,9 @@ def test_warmed_posture_follows_the_real_reranker_outcome(monkeypatch, tmp_path,
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_args, **_kwargs: None)
     monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kwargs: Embedder())
     monkeypatch.setattr(model_residency, 'query_path_providers', lambda: ['CPUExecutionProvider'])
-    monkeypatch.setattr(profile, 'placement', lambda _role: types.SimpleNamespace(served=outcome != 'unserved', detail='test profile', realization='fixture'))
+    monkeypatch.setattr(profile, 'placement', lambda _role: types.SimpleNamespace(
+        served=outcome != 'unserved', detail='test profile', realization='fixture',
+        provider='CPUExecutionProvider'))
     monkeypatch.setattr(providers, 'rerank_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(lora_reranker, 'make_reranker', construct)
     with lifecycle.ServingContext(config_for_index(index)) as serving:

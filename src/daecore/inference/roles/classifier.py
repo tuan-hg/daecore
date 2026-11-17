@@ -68,6 +68,7 @@ from daecore.inference.failures import (
 )
 from daecore.inference.hardware import CPU_PROVIDER
 from daecore.inference.profile import ModelRole
+from daecore.inference.role_health import ROLE_HEALTH
 from daecore.inference.roles import classifier_artifacts as artifacts
 from daecore.inference.sessions.accelerator_worker import (
     construction_admitted,
@@ -648,6 +649,7 @@ class FacetClassifier:
                 if isinstance(exc, AcceleratorError) and exc.code == 'gpu_request_deadline':
                     record_failure(exc)
                     raise
+                ROLE_HEALTH.failed(self._role, exc, provider=lead, model=self.model_dir / 'model.onnx')
                 fault = accelerator_failure(exc)
                 if kind == CAPACITY or fault is not None and (fault.temporary or fault.worker_owned):
                     self._hold_primary_briefly()
@@ -827,6 +829,7 @@ class FacetClassifier:
                 if kind in (CAPACITY, INPUT, QUEUE) or lead == CPU_PROVIDER:
                     raise
                 reason = exception_text.reason(exc)[:200]
+                ROLE_HEALTH.failed(self._role, exc, provider=lead, model=self.model_dir / 'model.onnx')
                 fault = accelerator_failure(exc)
                 if fault is not None and fault.worker_owned:
                     record_failure(exc)
@@ -837,6 +840,7 @@ class FacetClassifier:
                 if not self._fall_through(reason):
                     raise
                 raise _SessionReplaced from exc
+            ROLE_HEALTH.succeeded(self._role, lead, model=self.model_dir / 'model.onnx')
             elapsed = getattr(self._session, 'last_run_seconds', None)
             seconds = elapsed if isinstance(elapsed, float) else time.perf_counter() - started
             from daecore._exclusive_lock import LockHeldError

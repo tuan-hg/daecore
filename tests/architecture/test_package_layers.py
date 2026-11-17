@@ -15,7 +15,8 @@ assurance and artifact cleanup) build on both.
 
 Inference: hardware facts, device memory and the execution vocabulary; the
 execution-profile authority, one deep module whose own loop stays inside it,
-beside the batch geometry and budgets the roles plan with; the accelerator and
+beside the batch geometry and budgets the roles plan with and the live
+evidence of what each role last served; the accelerator and
 provider selection, whose paths are frozen; the managed-model substrate and
 the build-time placement decision; the sessions that run models; the three
 model roles; and the flows above them: model preparation, status and progress,
@@ -162,6 +163,7 @@ LAYERS = {
             'daecore.inference.admission_teacher',
             'daecore.inference.batch_geometry',
             'daecore.inference.profile',
+            'daecore.inference.role_health',
             'daecore.inference.sequence_budget',
         ),
         'providers': ('daecore.inference.accelerator', 'daecore.inference.providers'),

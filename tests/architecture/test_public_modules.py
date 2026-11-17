@@ -193,6 +193,7 @@ PUBLIC_MODULES = {
         'daecore.inference.profile',
         'daecore.inference.providers',
         'daecore.inference.residency',
+        'daecore.inference.role_health',
         'daecore.inference.roles',
         'daecore.inference.roles.classifier',
         'daecore.inference.roles.classifier_artifacts',
@@ -430,6 +431,8 @@ FAULT_TEST_INTERNALS = {
     'daecore.inference.sessions._recovery': {
         'tests/inference/test_worker_recovery.py':
             'refusals carrying real admission readings, observed without a worker process',
+        'tests/server/test_health_tool.py':
+            'worker and model faults the recovery owner records without a worker process',
     },
     'daecore.inference.device_memory': {
         'tests/inference/test_native_failures.py':

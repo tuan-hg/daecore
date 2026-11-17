@@ -9,11 +9,11 @@ import pytest
 
 from daecore.inference.sequence_budget import QueryWindowExceeded, RerankQueryOverflow
 from daecore.storage.index import chunk_projection, connections
-from tests._helpers.reranking import serving_reranker
+from tests._helpers.reranking import RerankerSession, serving_reranker
 from tests.retrieval.test_searcher import searcher
 
 
-class _Counted:
+class _Counted(RerankerSession):
     """A serving session that reports a fixed query count and must never score."""
 
     def __init__(self, tokens):
@@ -109,7 +109,7 @@ class RegisteredRerankerBoundaryTests:
     def test_registered_warmup_inputs_reach_the_warmup_probe(self, monkeypatch):
         calls = []
 
-        class _Registered:
+        class _Registered(RerankerSession):
             batch_size = 4
 
             def warmup_inputs(self, batch_size=16):

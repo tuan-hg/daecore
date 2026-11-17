@@ -248,6 +248,19 @@ def test_unconfigured_installation_boots_without_writing_state(
     assert not execution_profile.state_path().exists()
 
 
+def test_authenticated_health_carries_each_models_live_state(profile_home, monkeypatch):
+    """HTTP health reads the producer MCP health reads; a broken one leaves the block out."""
+    _record("vulkan.r1")
+    from daecore.server import model_health
+
+    monkeypatch.setattr(model_health, 'model_states',
+                        lambda **_kw: ({'reranker': {'state': 'degraded'}}, [{'code': 'x', 'message': 'y'}]))
+    assert server_health.build_health_snapshot()['models'] == {'reranker': {'state': 'degraded'}}
+    assert 'models' not in server_health.build_health_snapshot(include_private=False)
+    monkeypatch.setattr(model_health, 'model_states', lambda **_kw: (_ for _ in ()).throw(RuntimeError('boom')))
+    assert server_health.build_health_snapshot()['models'] is None
+
+
 def test_health_snapshot_renders_and_never_raises(profile_home, monkeypatch):
     _record("vulkan.r1")
 

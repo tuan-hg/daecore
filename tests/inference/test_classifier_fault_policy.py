@@ -1,6 +1,7 @@
 """The classifier's provider-fault policy: native recovery, then fallthrough, then recovery by campaign."""
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -45,6 +46,7 @@ def _classifier(
     ``capacity_builds`` like a device with no room for the session."""
     classifier = object.__new__(FacetClassifier)
     classifier._role = ROLE
+    classifier.model_dir = Path('classifier')
     classifier._providers = None
     classifier._tiers = list(tiers)
     classifier._tier_index = 0

@@ -193,7 +193,12 @@ def health(
     `readiness` says whether memory and the index can serve; `content`
     counts current memories and the passages recall can return;
     `memory_search` shows search updates still pending or failed; `models`
-    names each model and its configured routes, not a fresh inference test.
+    names each model, its configured routes and the provider each route
+    last served on in this process, and is not a fresh inference test. A
+    `degraded` model names its `failure`, which only a later real
+    inference on that route clears; `recovery` gives the phase of the GPU
+    worker's recovery, or of the model's own, its failed attempts and the
+    seconds until the next use retries it.
     `citations` counts current memory citations needing rechecking (`gone`,
     `changed` or probably `moved`; `pending` is not yet judged), and
     `recheck` gives the first five memories holding them, owned first, worst
@@ -350,11 +355,7 @@ def _figures(packet: dict, notices: list, profile, *, telemetry: bool) -> None:
                 'indexed_at': shown_epoch(profile.indexed_at, calendar),
                 'last_index_duration_ms': _number(profile.last_index_duration_ms, float),
             }
-    live_rerank = get_context().rerank_degradation()
     reranker = packet['models'].get('reranker')
-    if live_rerank is not None and reranker:
-        reranker['state'] = 'degraded'
-        notices.append({'code': str(live_rerank.code), 'message': str(live_rerank.message)})
     if windows['rerank_attempts']['objective']['breached']:
         if reranker and reranker['state'] == 'ready':
             reranker['state'] = 'recent_degradation'
@@ -381,29 +382,13 @@ def _disk(profile) -> dict:
 
 
 def _models(packet: dict, notices: list) -> None:
-    """Each model, its configured routes and whether it is serving, and the selector when it is not loaded."""
-    from daecore.inference.profile import ModelRole, active_profile, effective_suspect
-    from daecore.model_ids import CLASSIFIER_MODEL_ID
+    """Each model's live state from the shared producer, and the selector when it is not loaded."""
     from daecore.retrieval.prefix_selection import calibration_status
+    from daecore.server.model_health import model_states
 
-    active = active_profile()
-    suspect = effective_suspect(active) or {}
-    groups = {'embedder': (ModelRole.CORPUS_EMBEDDING, ModelRole.QUERY_EMBEDDING),
-              'reranker': (ModelRole.RERANKING,),
-              'classifier': (ModelRole.BULK_CLASSIFICATION,)}
-    for name, roles in groups.items():
-        placements = [active.profile.placement(role) for role in roles]
-        packet['models'][name] = {
-            # Named as status names it; the profile keys the classifier by its bundle.
-            'model': CLASSIFIER_MODEL_ID if name == 'classifier' else placements[0].model_id,
-            'state': ('degraded' if any(role.value in suspect for role in roles) else
-                      'ready' if any(p.served for p in placements) else 'disabled'),
-            'configured_routes': {p.role.value: p.provider for p in placements},
-        }
-    if active.provenance == 'corrupt' or suspect:
-        notices.append({'code': 'execution_profile_degraded',
-                        'message': active.detail or 'A model provider is marked degraded.',
-                        'action': 'Run daecore doctor for the affected provider and repair.'})
+    models, model_notices = model_states(rerank_degradation=get_context().rerank_degradation())
+    packet['models'].update(models)
+    notices.extend(model_notices)
     calibration = calibration_status()
     if calibration['status'] != 'loaded':
         # Shown only while recall uses its fallback; a loaded selector needs no mention.

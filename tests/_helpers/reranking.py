@@ -5,6 +5,13 @@ from daecore.inference.profile import ModelRole, profile_for_mode
 from daecore.retrieval.reranking import RerankerLifetime
 
 
+class RerankerSession:
+    """A test reranker session's identity, as the serving lifetime reads it besides its scores."""
+
+    provider = 'CPUExecutionProvider'
+    weights_path = None  # no worker session, so no model recovery to report
+
+
 def serving_reranker(monkeypatch, session, model_id: str | None = None) -> RerankerLifetime:
     """Load ``session`` as a CUDA profile would: placement serves reranking, the providers are its chain, and the
     factory returns the session."""

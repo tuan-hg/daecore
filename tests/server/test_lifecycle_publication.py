@@ -43,7 +43,7 @@ def test_publication_outcomes_are_recorded_without_undoing_the_swap(tmp_path, mo
 @pytest.mark.parametrize('degraded', [False, True])
 def test_reader_retirement_keeps_the_serving_reranker_observable(tmp_path, monkeypatch, degraded):
     from daecore.inference.failures import AcceleratorError
-    from tests._helpers.reranking import serving_reranker
+    from tests._helpers.reranking import RerankerSession, serving_reranker
     from tests._helpers.serving_index import create_index
 
     index = tmp_path / 'index.db'
@@ -53,7 +53,7 @@ def test_reader_retirement_keeps_the_serving_reranker_observable(tmp_path, monke
     monkeypatch.setattr(resource_posture, 'decide_daemon_build_residency',
                         lambda _c: decision(ResidencyMode.SEQUENTIAL))
     monkeypatch.setattr(rebuild, 'rebuild_while_leased', lambda *_a, **_kw: {'chunk_count': 0})
-    session = object()
+    session = RerankerSession()
     serving_reranker(monkeypatch, session)
     with ServingContext(config_for_index(index)) as serving:
         lifetime = serving.searcher(allow_build=False).reranker

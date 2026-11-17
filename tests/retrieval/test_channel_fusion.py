@@ -4,7 +4,7 @@ from daecore.retrieval.channel_fusion import RerankChannel, shared_order
 from daecore.retrieval.selection import ChunkSelection
 from daecore.storage.index import chunk_projection
 from tests._helpers.records import make_record
-from tests._helpers.reranking import serving_reranker
+from tests._helpers.reranking import RerankerSession, serving_reranker
 from tests.retrieval.test_unique_text_ranking import _put
 
 
@@ -31,7 +31,7 @@ def test_combined_top_50_is_scored_once_without_a_channel_quota(native_text_sear
     _memory(searcher, 'anchor memory')
     calls = []
 
-    class Reranker:
+    class Reranker(RerankerSession):
         def rerank(self, query, passages):
             calls.append((query, list(passages)))
             return [10.0 if text == 'anchor memory' else 1.0 for text in passages]

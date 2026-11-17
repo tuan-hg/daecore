@@ -428,18 +428,21 @@ def _isolate_external_control_state(
 def _reset_execution_profile_process_state():
     """Clear execution-profile process globals around every test.
 
-    The circuit breaker and the profile-state stat memo
+    The circuit breaker, live role evidence and the profile-state stat memo
     are process-wide by design — a serving daemon wants exactly that — but a
     test that latches a role (five reranker failures) or seeds a temp-home
     record would otherwise leak into every later test in the process: an
-    order-dependent failure no per-test home isolation can prevent. Both
+    order-dependent failure no per-test home isolation can prevent. All three
     resets are dictionary clears, so the whole-suite cost is negligible."""
     from daecore.inference.profile import invalidate_cache, reset_breakers_for_tests
+    from daecore.inference.role_health import ROLE_HEALTH
 
     reset_breakers_for_tests()
+    ROLE_HEALTH.reset_for_tests()
     invalidate_cache()
     yield
     reset_breakers_for_tests()
+    ROLE_HEALTH.reset_for_tests()
     invalidate_cache()
 
 

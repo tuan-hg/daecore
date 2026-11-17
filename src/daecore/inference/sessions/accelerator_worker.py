@@ -406,6 +406,11 @@ def construction_admitted(model_path) -> bool:
     return _CLIENT.recovery.construction_due(_model_key(model_path))
 
 
+def recovery_snapshot(model_path=None):
+    """The worker's recovery and, given a model file, that model's own; starts nothing."""
+    return _CLIENT.recovery.snapshot(None if model_path is None else _model_key(model_path))
+
+
 def _release_remote_state(
     operation: str,
     identity_key: str,
@@ -818,7 +823,9 @@ __all__ = [
     "AcceleratorSession",
     "AcceleratorWorkerCrashed",
     "AcceleratorWorkerError",
+    "construction_admitted",
     "create_resident_session",
     "device_capacity",
+    "recovery_snapshot",
     "reset_accelerator_worker_for_tests",
 ]

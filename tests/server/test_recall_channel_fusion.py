@@ -33,6 +33,7 @@ from tests._helpers.evidence_ids import shown
 from tests._helpers.memory_revisions import ABSENT_REVISION
 from tests._helpers.query_log import read_query_entries
 from tests._helpers.replies import internal_packet, shown_packet
+from tests._helpers.reranking import RerankerSession
 from tests._helpers.search_membership import membership_connection, memory_store_stub
 from tests._server_test_helpers import configured_server
 from tests._server_test_helpers import text_of as _text  # noqa: E402
@@ -167,7 +168,7 @@ def test_memory_channel_stays_workspace_invariant_and_coordinate_exempt(
 # End-to-end — one scoring pass through the real searcher
 # ---------------------------------------------------------------------------
 
-class _CountingReranker:
+class _CountingReranker(RerankerSession):
     """Records every rerank invocation and the batch it was handed."""
 
     def __init__(self):

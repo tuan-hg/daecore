@@ -190,12 +190,12 @@ def test_shutdown_refuses_new_requests_but_retains_an_active_worker(tmp_path):
 
 
 def test_shutdown_retires_reranking_only_after_the_admitted_call_finishes(tmp_path, monkeypatch):
-    from tests._helpers.reranking import serving_reranker
+    from tests._helpers.reranking import RerankerSession, serving_reranker
     from tests._helpers.serving_index import config_for_index, create_index
 
     path = tmp_path / 'index.db'
     create_index(path)
-    session = object()
+    session = RerankerSession()
     serving_reranker(monkeypatch, session)
     serving = ServingContext(config_for_index(path))
     lifetime = serving.searcher(allow_build=False).reranker

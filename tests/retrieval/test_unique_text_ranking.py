@@ -8,7 +8,7 @@ import pytest
 from daecore.retrieval.selection import ChunkSelection
 from daecore.storage.index import chunk_projection, connections, vector_encoding
 from tests._helpers.chunks import make_chunk, project_chunks
-from tests._helpers.reranking import serving_reranker
+from tests._helpers.reranking import RerankerSession, serving_reranker
 
 
 def _put(native_text_searcher, path, text, *, workspace='a', retired=False, vector=(1.0, 0.0, 0.0), commit=True):
@@ -35,7 +35,7 @@ def test_release_ranking_resolves_its_packaged_calibration(native_text_searcher,
     spec = RERANK_BUNDLE_SPECS[RERANKER_MODEL_ID]
     realization = next(item for item in spec.realizations if item.realization == realization_name)
 
-    class Reranker:
+    class Reranker(RerankerSession):
         model_manifest_sha256 = spec.managed_bundle().manifest_sha256
         serving_realization_sha256 = spec.serving_identity(realization)['sha256']
         ranking_contract_sha256 = spec.ranking_contract_identity()['sha256']
@@ -234,7 +234,7 @@ def test_reranker_gets_one_unique_top_50_and_keeps_full_precision(native_text_se
         _put(native_text_searcher, f'{number}.md', f'anchor passage {number}')
     calls = []
 
-    class Reranker:
+    class Reranker(RerankerSession):
         def rerank(self, query, passages):
             calls.append((query, list(passages)))
             return [1.0 + position * 1e-8 for position in range(len(passages))]
@@ -258,7 +258,7 @@ def test_fused_query_preserves_original_and_both_decomposed_forms(native_text_se
     _put(searcher, 'c.md', 'third evidence', vector=(0., 0., 1.))
     calls = []
 
-    class Reranker:
+    class Reranker(RerankerSession):
         def rerank(self, query, passages):
             calls.append((query, passages))
             return [1.] * len(passages)
@@ -287,7 +287,7 @@ def test_deletion_during_reranking_retries_without_returning_deleted_text(native
     _put(native_text_searcher, 'keep.md', 'anchor retained')
     calls = []
 
-    class Reranker:
+    class Reranker(RerankerSession):
         def rerank(self, _query, passages):
             calls.append(list(passages))
             if len(calls) == 1:
@@ -312,7 +312,7 @@ def test_concurrent_recalls_have_independent_read_transactions(native_text_searc
     _put(native_text_searcher, 'a.md', 'anchor first')
     rendezvous = Barrier(2)
 
-    class Reranker:
+    class Reranker(RerankerSession):
         def rerank(self, _query, passages):
             rendezvous.wait(timeout=5)
             return [1.0] * len(passages)
@@ -337,7 +337,7 @@ def test_incomplete_or_nonfinite_reranking_discards_every_pair_score(native_text
     _put(native_text_searcher, 'b.md', 'anchor second')
     original = [row['search_text_id'] for row in _search(native_text_searcher)]
 
-    class Reranker:
+    class Reranker(RerankerSession):
         def rerank(self, _query, _passages):
             return scores
 

@@ -96,6 +96,114 @@ def test_reranker_distinguishes_live_faults_recent_failures_and_disabled(indexed
         assert 'rerank_circuit_open' in {notice['code'] for notice in packet['notices']}
 
 
+def _worker_fault(code='gpu_worker_suspect', generation=1):
+    from daecore.inference.failures import AcceleratorError, FailureEvidence
+
+    return AcceleratorError(code, provider='CUDAExecutionProvider', operation='run_session',
+                            evidence=FailureEvidence(scope='worker', worker_generation=generation,
+                                                     attempt_id=f'attempt-{generation}', recovery='unresolved'))
+
+
+@pytest.mark.parametrize('stage', ['resident', 'construction'])
+def test_a_query_embedder_failing_now_is_not_reported_ready(indexed, monkeypatch, stage):
+    from daecore.server.reads.degradation import CORPUS_EMBEDDER_UNAVAILABLE, embed_query_or_degrade
+
+    fault = _worker_fault()
+
+    def refuse(*_args, **_kwargs):
+        raise fault
+
+    # A resident model failing, or one its worker will not build while it waits to recover.
+    monkeypatch.setattr(get_context(), 'embed' if stage == 'resident' else '_get_model', refuse)
+    assert embed_query_or_degrade('query')[1] == CORPUS_EMBEDDER_UNAVAILABLE
+    packet, _ = surfaces()
+    embedder = packet['models']['embedder']
+    assert embedder['state'] == 'degraded' and packet['outcome'] == 'degraded'
+    assert embedder['failure'] == {'route': 'query_embedding', 'code': 'gpu_worker_suspect',
+                                   'provider': 'CUDAExecutionProvider'}
+    assert 'gpu_worker_suspect' in {notice['code'] for notice in packet['notices']}
+
+
+def test_only_real_inference_on_the_failed_route_clears_its_failure(indexed, monkeypatch):
+    from daecore.inference.profile import ModelRole
+    from daecore.inference.role_health import ROLE_HEALTH
+    from daecore.server.reads.degradation import embed_query_or_degrade
+
+    def refuse(_query):
+        raise _worker_fault()
+
+    monkeypatch.setattr(get_context(), 'embed', refuse)
+    embed_query_or_degrade('query')
+    # A compatible CPU route serving meanwhile does not show the GPU recovered.
+    ROLE_HEALTH.succeeded(ModelRole.QUERY_EMBEDDING, 'CPUExecutionProvider')
+    packet, _ = surfaces()
+    embedder = packet['models']['embedder']
+    assert embedder['state'] == 'degraded'
+    assert embedder['serving_routes']['query_embedding'] == 'CPUExecutionProvider'
+    ROLE_HEALTH.succeeded(ModelRole.QUERY_EMBEDDING, 'CUDAExecutionProvider')
+    packet, _ = surfaces()
+    embedder = packet['models']['embedder']
+    assert embedder['state'] == 'ready' and 'failure' not in embedder
+    assert embedder['serving_routes']['query_embedding'] == 'CUDAExecutionProvider'
+
+
+def _recovery_owner(monkeypatch, clock):
+    """The worker's real recovery owner, read through the accessor health uses."""
+    from daecore.inference.sessions import accelerator_worker
+    from daecore.inference.sessions._recovery import WorkerRecovery
+
+    recovery = WorkerRecovery(SimpleNamespace(generation=1, generation_is_live=lambda generation: generation == 1),
+                              clock=clock)
+    monkeypatch.setattr(accelerator_worker, 'recovery_snapshot', recovery.snapshot)
+    return recovery
+
+
+def test_an_unresolved_worker_fault_degrades_every_model_routed_to_that_worker(indexed, monkeypatch):
+    recovery = _recovery_owner(monkeypatch, clock=lambda: 100.)
+    # Background labeling met the fault; no recall has run since.
+    recovery.observe_failure(_worker_fault('gpu_context_failed'))
+    packet, _ = surfaces()
+    for name in ('embedder', 'reranker'):
+        model = packet['models'][name]
+        assert model['state'] == 'degraded'
+        assert model['recovery'] == {'scope': 'worker', 'phase': 'next_use', 'failure_code': 'gpu_context_failed',
+                                     'failed_recoveries': 0, 'retry_after_seconds': 0.}
+    assert packet['outcome'] == 'degraded'
+
+
+def test_a_model_waiting_out_its_own_fault_reports_that_wait_alone(indexed, monkeypatch):
+    """A model whose fresh session failed waits on its own; the worker and the
+    models it still serves stay ready."""
+    from daecore.inference.failures import AcceleratorError, FailureEvidence
+    from daecore.inference.profile import ModelRole
+    from daecore.inference.role_health import ROLE_HEALTH
+
+    recovery = _recovery_owner(monkeypatch, clock=lambda: 100.)
+    model = 'reranker.onnx'
+
+    def session_fault(attempt):
+        return AcceleratorError('gpu_provider_failed', provider='CUDAExecutionProvider', operation='run_session',
+                                evidence=FailureEvidence(worker_generation=1, session_id=attempt,
+                                                         attempt_id=attempt))
+
+    fault = recovery.observe_failure(session_fault('first'), model=model)
+
+    def replacement_fails(_fault):
+        raise session_fault('replacement')
+
+    with pytest.raises(AcceleratorError):
+        recovery.attempt(fault, replacement_fails, model=model)
+    ROLE_HEALTH.failed(ModelRole.RERANKING, fault, provider='CUDAExecutionProvider', model=model)
+    packet, _ = surfaces()
+    reranker = packet['models']['reranker']
+    assert reranker['state'] == 'degraded'
+    assert reranker['failure'] == {'route': 'reranking', 'code': 'gpu_provider_failed',
+                                   'provider': 'CUDAExecutionProvider'}
+    assert reranker['recovery'] == {'scope': 'model', 'phase': 'waiting', 'failure_code': 'gpu_provider_failed',
+                                    'failed_recoveries': 1, 'retry_after_seconds': 2.}
+    assert packet['models']['embedder']['state'] == 'ready' and 'recovery' not in packet['models']['embedder']
+
+
 def test_the_operator_figures_appear_only_on_request_while_their_notices_always_do(indexed, monkeypatch):
     from daecore.observability.rolling import health_windows
     from daecore.server.tools.admin import TELEMETRY

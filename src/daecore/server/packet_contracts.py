@@ -353,10 +353,31 @@ class IndexHealth(TypedDict):
     last_index_duration_ms: float | None
 
 
+class ModelFailure(TypedDict):
+    route: str
+    code: str
+    provider: str
+
+
+class ModelRecovery(TypedDict):
+    # Whether the GPU worker serving this model is recovering, or the model alone.
+    scope: Literal['worker', 'model']
+    phase: Literal['recovering', 'waiting', 'next_use']
+    failure_code: str
+    failed_recoveries: int
+    retry_after_seconds: float
+
+
 class ModelHealth(TypedDict):
     model: str | None
-    state: str
+    state: Literal['ready', 'recovering', 'degraded', 'recent_degradation', 'disabled']
     configured_routes: dict[str, str | None]
+    # The provider each route last served real inference on in this process; null before any.
+    serving_routes: dict[str, str | None]
+    # The latest failure on a configured route that no later inference there has cleared.
+    failure: NotRequired[ModelFailure]
+    # The open recovery of the GPU worker serving this model, or of the model alone.
+    recovery: NotRequired[ModelRecovery]
 
 
 class SelectorHealth(TypedDict):

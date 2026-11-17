@@ -10,6 +10,7 @@ from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.storage.index import chunk_projection, connections
 from daecore.storage.index import generations as gens
 from tests._helpers.chunks import make_chunk, project_chunks
+from tests._helpers.reranking import RerankerSession
 from tests._helpers.serving_index import create_index
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
@@ -34,7 +35,7 @@ def test_generation_replacement_keeps_the_serving_reranker_warm(monkeypatch, tmp
         def embed(self, texts, **_kwargs):
             return [[0.0] * 768 for _ in texts]
 
-    class Reranker:
+    class Reranker(RerankerSession):
         def query_window(self, _query):
             return None  # No registered query envelope to count against.
 

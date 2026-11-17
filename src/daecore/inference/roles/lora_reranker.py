@@ -206,6 +206,11 @@ class LoraOnnxReranker:
             sequence_profile.pair_total_tokens if sequence_profile is not None else max_length
         )
 
+    @property
+    def provider(self) -> str:
+        """The execution provider this reranker's session runs on."""
+        return self._provider
+
     def _load_session(self) -> None:
         """Construct the registered session and retire its previous arena estimates."""
         try:

@@ -169,11 +169,14 @@ class ModelResidency:
                     **({'share_with': peer} if peer is not None else {}),
                 )
             except Exception as exc:
+                from daecore.inference.role_health import ROLE_HEALTH
+
                 note_failure(
                     ModelRole.CORPUS_EMBEDDING,
                     exc,
                     context='resident session construction failed',
                 )
+                ROLE_HEALTH.failed(ModelRole.CORPUS_EMBEDDING, exc, provider=corpus.provider_chain[0])
                 # ResidencyRefused = "already fed the breaker": the embed path
                 # re-raises it without a second note_failure.
                 raise ResidencyRefused(

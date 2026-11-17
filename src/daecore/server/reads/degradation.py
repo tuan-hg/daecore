@@ -90,8 +90,13 @@ def embed_query_or_degrade(
         raise
     except Exception as exc:  # noqa: BLE001 - lexical retrieval remains available
         from daecore.inference.execution import record_failure
+        from daecore.inference.profile import ModelRole
+        from daecore.inference.providers import query_path_providers
+        from daecore.inference.role_health import ROLE_HEALTH
 
         record_failure(exc, operation='query_embedding')
+        # Health then reports the failing embedder, whatever stage failed.
+        ROLE_HEALTH.failed(ModelRole.QUERY_EMBEDDING, exc, provider=query_path_providers()[0])
     return [(query, None)], degradation_code
 
 

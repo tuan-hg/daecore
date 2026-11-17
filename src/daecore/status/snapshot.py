@@ -8,7 +8,7 @@ from typing import Any
 from daecore import exception_text, file_probe
 from daecore.artifact_observation import ARTIFACT_TIMES
 
-STATUS_SCHEMA_VERSION = 19
+STATUS_SCHEMA_VERSION = 20
 
 # The instants in the daemon's watcher snapshot, as key paths for ``time_utils.shown_times``: status
 # carries the snapshot as ``live_updates``, and sources and sync as ``watcher``.
@@ -55,6 +55,8 @@ class DaemonStatus:
     # RAM of the service, its workers and agent connections; see status.process_memory.
     process_memory: dict[str, Any] | None = None
     labeling: dict[str, Any] | None = None
+    # Each model's live state in the running daemon; None while it is not running.
+    models: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -325,6 +327,7 @@ def build_status_snapshot(
         uptime_sec=daemon_raw.get('uptime_sec') if alive else None,
         process_memory=memory,
         labeling=daemon_raw.get('labeling') if alive else None,
+        models=dict(daemon_raw['models']) if alive and isinstance(daemon_raw.get('models'), dict) else None,
     )
 
     from daecore.daemon.sync_policy import SyncPolicyError, read_sync_policy

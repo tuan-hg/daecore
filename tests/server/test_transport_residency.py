@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.server import lifecycle, model_residency
+from tests._helpers.reranking import RerankerSession
 from tests._helpers.serving_index import create_index
 
 
@@ -24,7 +25,7 @@ def test_health_distinguishes_open_resources_from_completed_recall_warmup(health
         def embed(self, texts, **_kwargs):
             return [[0.0] * 768 for _ in texts]
 
-    class Reranker:
+    class Reranker(RerankerSession):
         def rerank(self, _query, passages, **_kwargs):
             return [0.5] * len(passages)
 

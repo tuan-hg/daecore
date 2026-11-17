@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from daecore import envconf, exception_text, read_posture
+from daecore.inference.role_health import ROLE_HEALTH
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.storage.index import model_policy
 
@@ -97,6 +98,8 @@ def _breaker_degradation() -> RerankDegradation:
         code='gpu_cooling' if snapshot.temporary else 'rerank-suspended',
         reason=snapshot.last_failure_reason or snapshot.state,
     )
+
+
 
 
 def _is_finite_score(value) -> bool:
@@ -253,6 +256,7 @@ class RerankerLifetime:
             # measurably degrades but the failure mode is subtle.
             reason = exception_text.reason(e)
             snapshot = note_failure(ModelRole.RERANKING, e)
+            ROLE_HEALTH.failed(ModelRole.RERANKING, e, provider=rerank_placement.provider)
             from daecore.inference.failures import accelerator_failure
 
             fault = accelerator_failure(e)
@@ -343,6 +347,7 @@ class RerankerLifetime:
         with self._lock:
             if self._session is session:
                 note_failure(ModelRole.RERANKING, error, context=context)
+                ROLE_HEALTH.failed(ModelRole.RERANKING, error, provider=session.provider, model=session.weights_path)
                 self._warmed = False
                 if fault is None or not (fault.temporary or fault.worker_owned):
                     # Neither a smaller batch nor the worker's recovery owner
@@ -360,6 +365,7 @@ class RerankerLifetime:
             # A late success cannot resurrect a session retired by another call.
             if self._session is session:
                 note_success(ModelRole.RERANKING)
+                ROLE_HEALTH.succeeded(ModelRole.RERANKING, session.provider, model=session.weights_path)
                 self._warmed = True
                 self._failed = False
                 self._degradation = None
