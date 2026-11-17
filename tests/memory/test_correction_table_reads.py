@@ -5,8 +5,10 @@ tables created in the temporary schema of a read connection to the same store. E
 on that one connection, with every memory as the root.
 """
 import sqlite3
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,6 +24,8 @@ from daecore.memory.canonical.correction_schema import CORRECTION_INDEXES, CORRE
 from daecore.memory.correction import merge_records, revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.correction_state import review_retirement
+from daecore.memory.name_state import ASSERTION_BASIS_EVENT_TYPES
+from daecore.memory.records import lifecycle
 from daecore.memory.records.citations import CitationInput
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.correction_history.occurrences import (
@@ -33,6 +37,7 @@ from daecore.memory.records.correction_history.operations import (
     named_corrections,
     retirement_activity,
 )
+from daecore.memory.records.correction_history.undone_effects import UndoneCorrection, UndoneEffects
 from daecore.memory.records.remember import ReadoptionIntent
 from daecore.memory.records.schema import MemoryEvent
 from daecore.time_utils import format_time
@@ -416,6 +421,172 @@ def test_an_undo_answers_only_for_its_own_correction_replacement_and_effects(sto
         history.compensating_effects(inverse, effects[:-1], winner_history, **bound)
 
 
+def _entries(store, memory, kind) -> list[MemoryEvent]:
+    """A memory's timeline entries of one kind, in append order."""
+    return [event for event in store.subject_events_for_record(memory.id) if event.event_type is kind]
+
+
+def _undone_citing_correction(store, attach):
+    """A correction that reused a current replacement and cited evidence for it, undone a second later: the
+    tables, the correction's id, its target and its replacement."""
+    evidence = store.remember('Ports are assigned by the network team.', now=NOW).record
+    target = store.remember('The earlier policy.', now=NOW).record
+    winner = store.remember('The current policy.', now=NOW).record
+    tables = attach()
+    correction = _correct(store, target, winner, citations=(CitationInput(evidence.id),))['correction_id']
+    assert tables.read('undone_effects', [winner.id, target.id]) == {winner.id: UndoneEffects(),
+                                                                     target.id: UndoneEffects()}
+    revert_correction(store, correction, now=NOW + timedelta(seconds=1))
+    return tables, correction, target, winner
+
+
+def test_what_an_undo_took_back_on_its_replacement_answers_from_the_tables(store, attach):
+    tables, correction, target, winner = _undone_citing_correction(store, attach)
+    history = store.subject_events_for_record(winner.id)
+    (assertion,) = _entries(store, winner, MemoryEventType.REAFFIRMED)
+    cited, cleanup = _entries(store, winner, MemoryEventType.CITATIONS_CHANGED)
+    undone = tables.read('undone_effects', iter([winner.id, target.id]))
+    # The undo took back the assertion that adopted the replacement and the citation the correction brought, and
+    # wrote one citation change of its own; nothing was taken back on the restored target.
+    assert undone[target.id] == UndoneEffects()
+    assert undone[winner.id].assertions(history) == {assertion.event_id}
+    assert undone[winner.id].citations(history) == {cited.event_id}
+    assert undone[winner.id].compensating(history) == {cleanup.event_id}
+    assert undone[winner.id].owner(assertion.event_id) == undone[winner.id].owner(cited.event_id) == correction
+    with pytest.raises(CorrectionHistoryError, match='no undone correction'):
+        undone[winner.id].owner(cleanup.event_id)
+    # Until the undo was recorded, the assertion still stood.
+    assert undone[winner.id].assertions(history, at=NOW) == frozenset()
+    assert undone[winner.id].assertions(history, at=NOW + timedelta(seconds=1)) == {assertion.event_id}
+    # Name tracking reads only some kinds of entry; the citation changes it leaves out are not asked about.
+    selected = [event for event in history if event.event_type in ASSERTION_BASIS_EVENT_TYPES]
+    assert cited not in selected and undone[winner.id].assertions(selected) == {assertion.event_id}
+    # A history that holds no entry of the undo holds nothing it took back.
+    without = [event for event in history if event.event_type is not MemoryEventType.CORRECTION_REVERTED]
+    assert undone[winner.id].assertions(without) == undone[winner.id].compensating(without) == frozenset()
+
+
+def test_an_undo_takes_back_only_entries_its_replacement_holds_before_it(store, attach):
+    tables, correction, target, winner = _undone_citing_correction(store, attach)
+    history = store.subject_events_for_record(winner.id)
+    (assertion,) = _entries(store, winner, MemoryEventType.REAFFIRMED)
+    cited, cleanup = _entries(store, winner, MemoryEventType.CITATIONS_CHANGED)
+    (undo,) = _entries(store, winner, MemoryEventType.CORRECTION_REVERTED)
+    undone = tables.read('undone_effects', [winner.id])[winner.id]
+
+    def with_entry(changed):
+        return [changed if event.event_id == changed.event_id else event for event in history]
+
+    def without(entry):
+        return [event for event in history if event.event_id != entry.event_id]
+
+    assert undone.assertions(history) == {assertion.event_id}
+    for misplaced in (
+        without(assertion),  # not on the history that holds the undo
+        [*without(assertion), assertion],  # after the undo's entry
+        with_entry(replace(assertion, record_id=target.id)),  # on another memory
+        with_entry(replace(assertion, event_type=MemoryEventType.REINFORCED)),  # another kind of entry
+    ):
+        with pytest.raises(CorrectionHistoryError, match='unbound assertion'):
+            undone.assertions(misplaced)
+    with pytest.raises(CorrectionHistoryError, match='unbound assertion'):
+        undone.citations(without(cited))
+    retyped = with_entry(replace(undo, event_type=MemoryEventType.REAFFIRMED))
+    with pytest.raises(CorrectionHistoryError, match='typed inverse'):
+        undone.assertions(retyped)
+    # Only an undo entry makes the undo's own citation change one to pass over.
+    assert undone.compensating(history) == {cleanup.event_id} and undone.compensating(retyped) == frozenset()
+    # An undo that holds no entry on its replacement is still named, so its own entry must still be an undo's.
+    tables.conn.execute('DELETE FROM correction_effects')
+    empty = tables.read('undone_effects', [winner.id])[winner.id]
+    assert empty == UndoneEffects((UndoneCorrection(correction, undo.event_id, NOW + timedelta(seconds=1)),))
+    assert empty.assertions(history) == empty.citations(history) == frozenset()
+    with pytest.raises(CorrectionHistoryError, match='typed inverse'):
+        empty.assertions(retyped)
+    tables.conn.rollback()
+    # An owned entry the timeline holds as neither an assertion nor a citation change leaves the undo unable to
+    # say what it took back.
+    store_conn = store.database._connection()
+    store_conn.execute("UPDATE events SET event_type = 'created' WHERE event_id = ?", (cited.event_id,))
+    store_conn.commit()
+    unplaced = tables.read('undone_effects', [winner.id])[winner.id]
+    for question in (unplaced.assertions, unplaced.citations):
+        with pytest.raises(CorrectionHistoryError, match='unbound assertion'):
+            question(history)
+
+
+def test_an_undo_takes_entries_back_from_the_time_its_own_record_holds(store, attach):
+    tables, _correction, target, winner = _undone_citing_correction(store, attach)
+    history = store.subject_events_for_record(winner.id)
+    (assertion,) = _entries(store, winner, MemoryEventType.REAFFIRMED)
+    # The undo's stored time, not the time of its entry a second after the correction, decides from when.
+    tables.conn.execute('UPDATE correction_cancellations SET decided_at = ?', (format_time(NOW + timedelta(hours=1)),))
+    later = tables.read('undone_effects', [winner.id])[winner.id]
+    assert later.assertions(history, at=NOW + timedelta(minutes=1)) == frozenset()
+    assert later.assertions(history, at=NOW + timedelta(hours=1)) == {assertion.event_id}
+    # A stored time that cannot be read refuses for that undo alone: a memory read with it still answers.
+    tables.conn.execute("UPDATE correction_cancellations SET decided_at = 'not a time'")
+    unreadable = tables.read('undone_effects', [winner.id, target.id])
+    assert unreadable[target.id] == UndoneEffects()
+    for question in (unreadable[winner.id].assertions, unreadable[winner.id].citations):
+        with pytest.raises(CorrectionHistoryError, match='cannot be read'):
+            question(history)
+
+
+def test_an_undo_being_prepared_takes_back_its_correction_s_entries_before_it_is_stored(store, attach, monkeypatch):
+    evidence = store.remember('Ports are assigned by the network team.', now=NOW).record
+    target = store.remember('The earlier policy.', now=NOW).record
+    winner = store.remember('The current policy.', now=NOW).record
+    tables = attach()
+    correction = _correct(store, target, winner, citations=(CitationInput(evidence.id),))['correction_id']
+    owned = tables.read('correction_history', correction).owned_effects(store.subject_events_for_record(winner.id))
+    prepared = []
+    derive = lifecycle.derive_lifecycle
+
+    def capture(*, created_at, events, now):
+        # The undo derives its replacement's lifecycle from a history ending with the entry it is about to write.
+        if events and events[-1].event_type is MemoryEventType.CORRECTION_REVERTED and not prepared:
+            prepared.append((events, now, tables.read('undone_effects', [winner.id])[winner.id]))
+        return derive(created_at=created_at, events=events, now=now)
+
+    monkeypatch.setattr(lifecycle, 'derive_lifecycle', capture)
+    revert_correction(store, correction, now=NOW + timedelta(seconds=1))
+    (events, horizon, stored), = prepared
+    by_kind = {kind: tuple(event.event_id for event in owned if event.event_type is kind)
+               for kind in (MemoryEventType.REAFFIRMED, MemoryEventType.CITATIONS_CHANGED)}
+    pending = UndoneCorrection(correction, events[-1].event_id, NOW + timedelta(seconds=1),
+                               assertions=by_kind[MemoryEventType.REAFFIRMED],
+                               citations=by_kind[MemoryEventType.CITATIONS_CHANGED])
+    assert stored == UndoneEffects() and stored.assertions(events, at=horizon) == frozenset()
+    assert stored.with_undo(pending).assertions(events, at=horizon) == set(by_kind[MemoryEventType.REAFFIRMED]) != set()
+    # Once the undo is stored, the tables answer what the prepared undo did.
+    after = tables.read('undone_effects', [winner.id])[winner.id]
+    history = store.subject_events_for_record(winner.id)
+    assert after.assertions(history) == stored.with_undo(pending).assertions(events, at=horizon)
+    assert after.citations(history) == set(by_kind[MemoryEventType.CITATIONS_CHANGED]) != set()
+
+
+@pytest.mark.parametrize('shape', UNDONE_SHAPES)
+def test_an_undo_keeps_the_citation_change_it_wrote_after_the_memory_that_listed_it_is_forgotten(store, shape):
+    correction, winner = undone_then_described_memory_forgotten(store, shape, now=NOW)
+    # A second correction onto the same replacement, citing other evidence, undone as well.
+    evidence = store.remember('Ports above 3000 are free.', now=NOW + timedelta(seconds=10)).record
+    target = store.remember('Use port 3009.', now=NOW + timedelta(seconds=10)).record
+    later = _correct(store, target, store.get(winner.id), citations=(CitationInput(evidence.id),),
+                     at=NOW + timedelta(seconds=11))['correction_id']
+    revert_correction(store, later, now=NOW + timedelta(seconds=12))
+    _events, conn = converted(store)
+    history = store.subject_events_for_record(winner.id)
+    assertions = [event.event_id for event in _entries(store, winner, MemoryEventType.REAFFIRMED)]
+    first_cited, first_cleanup, second_cited, second_cleanup = (
+        event.event_id for event in _entries(store, winner, MemoryEventType.CITATIONS_CHANGED))
+    undone = by_rows.undone_effects(conn, [winner.id])[winner.id]
+    assert undone.assertions(history) == set(assertions) and len(assertions) == 2
+    assert undone.citations(history) == {first_cited, second_cited}
+    assert undone.compensating(history) == {first_cleanup, second_cleanup}
+    assert (undone.owner(first_cited), undone.owner(second_cited)) == (correction, later)
+
+
 def test_a_decision_time_that_cannot_be_read_is_not_taken_from_the_entry(store, attach):
     target = store.remember('The earlier policy.', now=NOW).record
     tables = attach()
@@ -465,6 +636,19 @@ def test_every_read_from_the_tables_answers_without_what_the_entries_record_abou
     _correct(store, later, earlier, at=NOW + timedelta(seconds=3))
     tables.agree()
     expected = tables.answers(by_rows, entries=False)
+
+    memories = [row[0] for row in tables.conn.execute('SELECT id FROM record_queries ORDER BY id')]
+    histories = {memory: store.subject_events_for_record(memory) for memory in memories}
+
+    def taken_back(histories) -> dict:
+        """What undos took back on every memory, asked over each memory's own entries."""
+        undone = tables.read('undone_effects', memories)
+        return {memory: (undone[memory].assertions(history, at=NOW + timedelta(days=1)),
+                         undone[memory].citations(history), undone[memory].compensating(history))
+                for memory, history in histories.items()}
+
+    undone_before = taken_back(histories)
+    assert all(undone_before[winner.id])
     # Every entry a decision holds keeps only where it sits, on which memory, and of which kind.
     store_conn = store.database._connection()
     held = [row[0] for row in tables.conn.execute(
@@ -476,6 +660,11 @@ def test_every_read_from_the_tables_answers_without_what_the_entries_record_abou
     store_conn.commit()
     assert stripped == len(held) > 8
     assert tables.answers(by_rows, entries=False) == expected
+    # What undos took back needs nothing more of an entry than its id, memory and kind, in order: not even its
+    # time, since an undo's time is its own.
+    assert taken_back({memory: [SimpleNamespace(event_id=event.event_id, record_id=event.record_id,
+                                                event_type=event.event_type)
+                                for event in history] for memory, history in histories.items()}) == undone_before
 
 
 def _attached_copy(conn) -> sqlite3.Connection:
@@ -627,6 +816,7 @@ def test_a_read_of_one_memory_s_history_costs_the_same_however_much_other_histor
         *(lambda conn, correction=correction: by_rows.correction_history(conn, correction).assessment()
           for correction in (merged, undone)),
         lambda conn: by_rows.held_entries(conn, held),
+        lambda conn: by_rows.undone_effects(conn, memories),
         *(lambda conn, fragment=fragment, memory=memory: conn.execute(
             f'SELECT {fragment} FROM record_queries r WHERE r.id = ?', (memory,)).fetchall()
           for fragment in fragments for memory in memories),

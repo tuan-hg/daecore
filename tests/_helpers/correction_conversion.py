@@ -37,17 +37,19 @@ def converted(store):
     """The store's timeline beside rows converted from it: each correction as its history proves it, at the place of
     its first entry, with its undo. One that lists no effects holds those its entries show it wrote; an undone
     reopening whose description is gone keeps, as its replacement's prior state, the state its undo restored; an
-    undo's compensating entries are those its own entries list."""
+    undo's compensating entries are the citation changes the timeline records for it, which stay when the undo
+    entry that listed them is forgotten."""
     events = store.list_events()
     conn = timeline(tables(), events)
     rowids = {row[0]: row[1] for row in conn.execute('SELECT event_id, rowid FROM events')}
-    groups, effects = {}, {}
+    groups, effects, compensating = {}, {}, {}
     for event in events:
         correction = (event.metadata or {}).get('correction_id')
         if event.event_type.value in _HISTORY_TYPES:
             groups.setdefault(correction, []).append(event)
-        elif isinstance(correction, str) and event.metadata.get('operation') != 'revert':
-            effects.setdefault(correction, []).append(event.event_id)
+        elif isinstance(correction, str):
+            written = compensating if event.metadata.get('operation') == 'revert' else effects
+            written.setdefault(correction, []).append(event.event_id)
     for correction, group in groups.items():
         assessment = store.database.correction_history(correction).assessment()
         operation = assessment.operation
@@ -63,14 +65,13 @@ def converted(store):
             position=Position(min(retiring)) if retiring else None,
             effects=() if operation.ownership is not None else effects.get(correction, ()))
         if undo:
-            carrier = next((event for event in undo if 'inverse_effect_ids' in event.metadata), None)
             write_cancellation(conn, key, commitment=undo[0].metadata.get('cancellation_commitment'),
                                decided_at=undo[0].created_at, attribution={},
                                position=Position(rowids[undo[0].event_id]),
                                undo_entries={next(place for place, part in enumerate(operation.participants)
                                                   if part.known_id == event.record_id): event.event_id
                                              for event in undo},
-                               compensating_ids=tuple(carrier.metadata['inverse_effect_ids']) if carrier else ())
+                               compensating_ids=tuple(compensating.get(correction, ())))
     return events, conn
 
 

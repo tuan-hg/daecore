@@ -30,6 +30,7 @@ from daecore.memory.records.correction_history.operations import (
     Operation,
     Transition,
 )
+from daecore.memory.records.correction_history.undone_effects import UndoneCorrection, UndoneEffects
 from daecore.memory.records.schema import MemoryEvent
 
 
@@ -523,6 +524,56 @@ def held_entries(conn, event_ids) -> dict[str, HeldEntry]:
     return {row[0]: HeldEntry(row[1], row[2], row[3], row[4]) for row in rows}
 
 
+def undone_effects(conn, memory_ids) -> dict[str, UndoneEffects]:
+    """What undos took back on each of these memories, by memory id; every id asked for is a key.
+
+    For each undone correction whose replacement is the memory and whose undo wrote an entry on it: the entries the
+    correction owned there, each as the kind the timeline holds it as, the entries its undo wrote to compensate, and
+    when the undo was decided. An undo that holds no such entry is still named, and one whose time cannot be read
+    is named without it, so that only asking what that undo took back refuses.
+    """
+    ids = list(dict.fromkeys(memory_ids))
+    # From each memory's own slots to their undos, then to the entries each holds: the read never walks a table.
+    rows = conn.execute(
+        'WITH wanted(id) AS (SELECT DISTINCT value FROM json_each(?)), '
+        'undone(memory, operation_key, correction, cancellation_key, undo_entry_id, decided_at) AS ('
+        'SELECT wanted.id, slot.operation_key, op.public_id, gone.cancellation_key, slot.undo_entry_id, '
+        'gone.decided_at FROM wanted '
+        'CROSS JOIN correction_participants slot INDEXED BY idx_correction_participant_memory '
+        "ON slot.memory_id=wanted.id AND slot.role='winner' AND slot.undo_entry_id IS NOT NULL "
+        'CROSS JOIN correction_cancellations gone ON gone.operation_key=slot.operation_key '
+        'CROSS JOIN correction_operations op ON op.operation_key=slot.operation_key) '
+        'SELECT undone.memory, undone.operation_key, undone.correction, undone.undo_entry_id, undone.decided_at, '
+        'effect.effect_id, entry.event_type, 0 AS compensating, effect.ordinal FROM undone '
+        'LEFT JOIN correction_effects effect ON effect.operation_key=undone.operation_key '
+        'LEFT JOIN events entry ON entry.event_id=effect.effect_id '
+        'UNION ALL SELECT undone.memory, undone.operation_key, undone.correction, undone.undo_entry_id, '
+        'undone.decided_at, effect.effect_id, NULL, 1, effect.ordinal FROM undone '
+        'CROSS JOIN correction_effects effect ON effect.cancellation_key=undone.cancellation_key '
+        'ORDER BY 1, 2, 8, 9',
+        (json.dumps(sorted(ids)),))
+    kinds = {MemoryEventType.REAFFIRMED.value: 'assertions', MemoryEventType.CITATIONS_CHANGED.value: 'citations'}
+    found: dict[str, dict[int, tuple[tuple, dict[str, list[str]]]]] = {}
+    for memory, key, correction, undo_entry, decided, effect, kind, compensating, _ordinal in rows:
+        undos = found.setdefault(memory, {})
+        if key not in undos:
+            undos[key] = ((correction, undo_entry, _readable_time(decided)),
+                          {'assertions': [], 'citations': [], 'compensating': [], 'unplaced': []})
+        if effect is not None:
+            undos[key][1]['compensating' if compensating else kinds.get(kind, 'unplaced')].append(effect)
+    return {memory: UndoneEffects(tuple(
+        UndoneCorrection(*undo, **{name: tuple(held) for name, held in entries.items()})
+        for undo, entries in found.get(memory, {}).values())) for memory in ids}
+
+
+def _readable_time(value):
+    """A stored time, or None when it cannot be read, for a value that refuses when it is asked about."""
+    try:
+        return stored_time(value, required=True)
+    except CorrectionHistoryError:
+        return None
+
+
 # A step that retired one target, as a typed transition: the decision's time and reason, its id and replacement.
 _RETIRING = ("SELECT entry.rowid AS position, 'applied' AS kind, target.memory_id, target.entry_id AS event_id, "
              'COALESCE(op.decision_at, entry.created_at) AS at, op.reason, op.public_id AS correction_id, '
@@ -615,4 +666,4 @@ __all__ = ['RETIREMENT_KINDS', 'CorrectionRecord', 'CorrectionRows', 'HeldEntry'
            'closing_entry_rowid_sql', 'closing_event_id', 'closing_transition', 'correction_chain',
            'correction_dependents', 'correction_history', 'correction_rows', 'held_entries', 'latest_transition',
            'matching_correction_ids', 'named_as_winner_sql', 'replaced_memories', 'replacement_component',
-           'replacement_relationship', 'retirement_sql', 'subject_events_after_correction']
+           'replacement_relationship', 'retirement_sql', 'subject_events_after_correction', 'undone_effects']
