@@ -46,6 +46,7 @@ from tests._helpers.correction_conversion import (
     converted,
     undone_then_described_memory_forgotten,
 )
+from tests._helpers.correction_names import names_agree
 from tests._helpers.evidence_ids import corr_ref, evt_ref
 from tests._helpers.memory_revisions import reviewed_revisions
 
@@ -166,11 +167,12 @@ class _Tables:
 
     def agree(self) -> None:
         """Every read answers the same from the tables as from the history entries, and every entry the tables
-        hold names the correction its own metadata names."""
+        hold names the correction its own metadata names and, by its decision's rows, the memories it names."""
         expected, actual = self.answers(by_entries), self.answers(by_rows)
         differing = {key: (expected[key], actual[key]) for key in expected if expected[key] != actual[key]}
         assert not differing, dict(list(differing.items())[:3])
         events = self.store.list_events()
+        names_agree(self.conn, events)
         held = by_rows.held_entries(self.conn, [event.event_id for event in events])
         assert [held[event.event_id].correction_id if event.event_id in held else None
                 for event in events] == named_corrections(events)

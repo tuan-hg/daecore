@@ -6,9 +6,15 @@ import sqlite3
 from dataclasses import replace
 from datetime import timedelta
 
-from daecore.memory.canonical.correction_rows import Position, write_cancellation, write_operation
+from daecore.memory.canonical.correction_rows import (
+    Position,
+    RouteEvidence,
+    write_cancellation,
+    write_operation,
+)
 from daecore.memory.canonical.correction_schema import CORRECTION_INDEXES, CORRECTION_TABLES
 from daecore.memory.records.contracts import MemoryEventType
+from daecore.memory.records.correction_history.erasure import erasure_succession
 from daecore.memory.records.correction_history.occurrences import WinnerDisposition
 
 _HISTORY_TYPES = ('superseded', 'canceled_correction', 'correction_reverted')
@@ -35,7 +41,8 @@ def timeline(conn, entries):
 
 def converted(store):
     """The store's timeline beside rows converted from it: each correction as its history proves it, at the place of
-    its first entry, with its undo. One that lists no effects holds those its entries show it wrote; an undone
+    its first entry, with its undo and any route forgetting recorded for a target. One that lists no effects holds
+    those its entries show it wrote; an undone
     reopening whose description is gone keeps, as its replacement's prior state, the state its undo restored; an
     undo's compensating entries are the citation changes the timeline records for it, which stay when the undo
     entry that listed them is forgotten."""
@@ -60,9 +67,13 @@ def converted(store):
             operation = replace(operation, participants=tuple(
                 replace(part, preimage=restored) if part.role == 'winner' else part for part in operation.participants))
         retiring = [rowids[event.event_id] for event in group if event.event_type is not MemoryEventType.CORRECTION_REVERTED]
+        recorded = {event.event_id: erasure_succession(event.metadata) for event in group}
         key = write_operation(
             conn, operation, description='kept' if assessment.description == 'kept' else assessment.description.value,
             position=Position(min(retiring)) if retiring else None,
+            route_evidence={place: RouteEvidence('forgotten', recorded[part.event_id])
+                            for place, part in enumerate(operation.participants)
+                            if part.role == 'target' and recorded.get(part.event_id) is not None},
             effects=() if operation.ownership is not None else effects.get(correction, ()))
         if undo:
             write_cancellation(conn, key, commitment=undo[0].metadata.get('cancellation_commitment'),

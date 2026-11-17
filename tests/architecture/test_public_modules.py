@@ -215,6 +215,7 @@ PUBLIC_MODULES = {
         'daecore.memory.canonical',
         'daecore.memory.canonical.access_lock',
         'daecore.memory.canonical.correction_reads',
+        'daecore.memory.canonical.correction_references',
         'daecore.memory.canonical.correction_rows',
         'daecore.memory.canonical.correction_schema',
         'daecore.memory.canonical.correction_table_reads',
