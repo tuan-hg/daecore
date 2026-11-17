@@ -1,6 +1,10 @@
 Checking Daecore
   Installation & settings · <t>
-    ✓ Installation and settings
+    ✓ Daecore folder
+      checked 11 Oct 00:00
+    ✓ Installed program
+      checked 11 Oct 00:00
+    ✓ Settings file
       checked 11 Oct 00:00
   Models & hardware · <t>
     ✓ Hardware setup
@@ -47,10 +51,14 @@ Checking Daecore
     ✓ Backups and restore
       checked 11 Oct 00:00
 
-✓ 19 passed · <t>
+✓ 21 passed · <t>
 Checking Daecore
   Installation & settings · <t>
-    ✓ Installation and settings
+    ✓ Daecore folder
+      checked 11 Oct 00:00
+    ✓ Installed program
+      checked 11 Oct 00:00
+    ✓ Settings file
       checked 11 Oct 00:00
   ▲ Models & hardware · <t> — could not run
     ✓ Hardware setup
@@ -100,10 +108,14 @@ Checking Daecore
     ✓ Backups and restore
       checked 11 Oct 00:00
 
-▲ 18 passed · 1 could not run · <t>
+▲ 20 passed · 1 could not run · <t>
 Checking Daecore
   Installation & settings · <t>
-    ✓ Installation and settings
+    ✓ Daecore folder
+      checked 11 Oct 00:00
+    ✓ Installed program
+      checked 11 Oct 00:00
+    ✓ Settings file
       checked 11 Oct 00:00
   Models & hardware · <t>
     ✓ Hardware setup
@@ -156,4 +168,4 @@ Checking Daecore
            daecore memory backup <path>.
       checked 11 Oct 00:00
 
-✗ 18 passed · 1 failed · <t>
+✗ 20 passed · 1 failed · <t>

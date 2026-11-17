@@ -28,7 +28,7 @@ def test_absent_authority_is_partial_unsealed_and_non_provisioning(tmp_path) -> 
     assert result.scan.providers
     records = {record.provider_id: record for record in result.scan.providers}
     assert records['monitoring.repair.provider'].reason_code == 'authority_absent'
-    assert records['runtime.configuration.provider'].terminal.value == 'observed'
+    assert records['runtime.settings.provider'].terminal.value == 'observed'
     assert records['observability.event-schema.provider'].terminal.value == 'observed'
 
 

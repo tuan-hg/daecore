@@ -887,24 +887,59 @@ def _invalid_setting(exc: Exception, path: Path) -> tuple[str, ...]:
     return (f'{path.name}: {rule}'[:512],)
 
 
-class RuntimeConfigurationProvider:
-    """Runtime and configuration identity.
+class HomeFolderProvider:
+    """The Daecore folder: whether Daecore may write there, and the record of where it lives.
 
-    The runtime half reads the pointer and asks runtime custody whether the
-    selected runtime carries a relay and whether the stable relay copy and the
-    pipx launcher still match it. Missing artifacts in a structurally valid
-    runtime are report-only failures; they cannot enter the pointer-only repair.
-    A stale artifact is reported for attention and names ``daecore update`` as
-    the fix; nothing here repairs it. The custody verdict is reused while the
-    files it was read from are unchanged, so the periodic monitor stats a
-    handful of paths instead of re-reading the relays.
-
-    It also compares the record of the home's location with ``DAECORE_HOME``: a
-    damaged record fails, and a variable naming another folder needs attention,
-    because it outranks the record in every program that inherits it.
+    It applies the custody check every control write makes, then compares the
+    record of the home's location with ``DAECORE_HOME``: a damaged record fails,
+    and a variable naming another folder needs attention, because it outranks
+    the record in every program that inherits it.
     """
 
-    provider_id = "runtime.configuration.provider"
+    provider_id = "runtime.folder.provider"
+    provider_version = "1"
+
+    def __init__(
+        self,
+        home: Path,
+        *,
+        location: Callable[[], object] | None = None,
+        clock=utc_now,
+    ) -> None:
+        if location is None:
+            from daecore.home_pointer import inspect_location as location
+        self._home = Path(home)
+        self._location = location
+        self._clock = clock
+
+    def observe(self, health: HealthContract) -> ProviderResult:
+        if health.provider_id != self.provider_id:
+            raise ValueError("folder provider received the wrong health contract")
+        from daecore.private_files import control_refusal
+
+        # The same check every control write makes before writing here.
+        refusal = control_refusal(self._home) if file_probe.path_is_dir(self._home) else None
+        if refusal is not None:
+            return _result(self.provider_id, self._clock, ObservationVerdict.FAIL, _HOME_REFUSALS[refusal.kind], {})
+        # Every program without DAECORE_HOME stops on a damaged record, so it outranks a disagreeing variable.
+        location = self._location()
+        if location.damaged is not None:
+            return _result(self.provider_id, self._clock, ObservationVerdict.FAIL, "home_location_record_damaged",
+                           {}, location.details())
+        if location.disagreeing:
+            return _result(self.provider_id, self._clock, ObservationVerdict.WARN, "home_location_override_disagrees",
+                           {"disagreeing_overrides": len(location.disagreeing)}, location.details())
+        return _result(self.provider_id, self._clock, ObservationVerdict.PASS, "home_folder_verified", {})
+
+
+class SettingsFileProvider:
+    """The settings file: present, readable, valid, and holding only keys this release reads.
+
+    The workspace registry's file name is checked first: a registry still
+    under its retired name needs a manual rename before settings are read.
+    """
+
+    provider_id = "runtime.settings.provider"
     provider_version = "1"
 
     def __init__(
@@ -912,16 +947,76 @@ class RuntimeConfigurationProvider:
         home: Path,
         *,
         document_loader: Callable[[Path], object] | None = None,
-        location: Callable[[], object] | None = None,
         clock=utc_now,
     ) -> None:
-        if document_loader is None:
-            document_loader = _load_settings_document
-        if location is None:
-            from daecore.home_pointer import inspect_location as location
         self._home = Path(home)
-        self._document_loader = document_loader
-        self._location = location
+        self._document_loader = document_loader or _load_settings_document
+        self._clock = clock
+
+    def observe(self, health: HealthContract) -> ProviderResult:
+        if health.provider_id != self.provider_id:
+            raise ValueError("settings provider received the wrong health contract")
+        from daecore.workspace.registry import (
+            RegistryRenameRequiredError,
+            require_current_registry_name,
+        )
+
+        try:
+            require_current_registry_name(self._home)
+        except RegistryRenameRequiredError:
+            return self._result(ObservationVerdict.FAIL, "workspace_registry_rename_required", 0)
+        config_path = self._home / "daecore.toml"
+        try:
+            stat = config_path.stat()
+        except FileNotFoundError:
+            return self._result(ObservationVerdict.FAIL, "configuration_authority_missing", 0)
+        except OSError:
+            return self._result(ObservationVerdict.FAIL, "configuration_authority_unreadable", 0)
+        if not file_probe.path_is_file(config_path) or stat.st_size > MAX_STANDARD_CONFIG_BYTES:
+            reason = (
+                "configuration_authority_oversized"
+                if stat.st_size > MAX_STANDARD_CONFIG_BYTES
+                else "configuration_authority_invalid"
+            )
+            return self._result(ObservationVerdict.FAIL, reason, 1)
+        try:
+            ignored_keys = self._document_loader(config_path).unknown_keys
+        except Exception as exc:  # noqa: BLE001 - invalid authority is the evidence
+            return self._result(ObservationVerdict.FAIL, "configuration_authority_invalid", 1,
+                                details=_invalid_setting(exc, config_path))
+        if ignored_keys:
+            # Names only, never values: a key path is structure, not content.
+            shown = ignored_keys if len(ignored_keys) <= 20 else (
+                *ignored_keys[:19], f"and {len(ignored_keys) - 19} more"
+            )
+            return self._result(ObservationVerdict.WARN, "configuration_keys_ignored", 1,
+                                {"ignored_keys": len(ignored_keys)}, details=tuple(shown))
+        return self._result(ObservationVerdict.PASS, "settings_file_verified", 1)
+
+    def _result(self, verdict: ObservationVerdict, reason: str, files: int,
+                extra: Mapping[str, int] | None = None, *, details: tuple[str, ...] = ()) -> ProviderResult:
+        return _result(self.provider_id, self._clock, verdict, reason,
+                       {"configuration_files": files, **(extra or {})}, details)
+
+
+class RuntimeConfigurationProvider:
+    """The installed program: the selected runtime and the copies that start it.
+
+    It reads the pointer and asks runtime custody whether the selected runtime
+    carries a relay and whether the stable relay copy and the pipx launcher
+    still match it. Missing artifacts in a structurally valid runtime are
+    report-only failures; they cannot enter the pointer-only repair. A stale
+    artifact is reported for attention and names ``daecore update`` as the fix;
+    nothing here repairs it. The custody verdict is reused while the files it
+    was read from are unchanged, so the periodic monitor stats a handful of
+    paths instead of re-reading the relays.
+    """
+
+    provider_id = "runtime.configuration.provider"
+    provider_version = "2"
+
+    def __init__(self, home: Path, *, clock=utc_now) -> None:
+        self._home = Path(home)
         self._clock = clock
         # (runtime root, stat signature of the files custody read, verdict)
         self._artifacts_memo: tuple[Path, tuple, object] | None = None
@@ -970,156 +1065,39 @@ class RuntimeConfigurationProvider:
     def observe(self, health: HealthContract) -> ProviderResult:
         if health.provider_id != self.provider_id:
             raise ValueError("runtime provider received the wrong health contract")
-        from daecore.private_files import control_refusal
-        from daecore.workspace.registry import (
-            RegistryRenameRequiredError,
-            require_current_registry_name,
-        )
-
-        # The same check every control write makes before writing here.
-        refusal = control_refusal(self._home) if file_probe.path_is_dir(self._home) else None
-        if refusal is not None:
-            return self._result(
-                ObservationVerdict.FAIL,
-                _HOME_REFUSALS[refusal.kind],
-                {"configuration_files": 0, "runtime_pointer": 0},
-            )
-        # This process resolved its home past the record, through DAECORE_HOME. Every program
-        # without that variable stops on a damaged record, so it outranks what follows.
-        location = self._location()
-        if location.damaged is not None:
-            return self._result(
-                ObservationVerdict.FAIL,
-                "home_location_record_damaged",
-                {"configuration_files": 0, "runtime_pointer": 0},
-                details=location.details(),
-            )
-        try:
-            require_current_registry_name(self._home)
-        except RegistryRenameRequiredError:
-            return self._result(
-                ObservationVerdict.FAIL,
-                "workspace_registry_rename_required",
-                {"configuration_files": 0, "runtime_pointer": 0},
-            )
-        config_path = self._home / "daecore.toml"
-        try:
-            stat = config_path.stat()
-        except FileNotFoundError:
-            return self._result(
-                ObservationVerdict.FAIL,
-                "configuration_authority_missing",
-                {"configuration_files": 0, "runtime_pointer": 0},
-            )
-        except OSError:
-            return self._result(
-                ObservationVerdict.FAIL,
-                "configuration_authority_unreadable",
-                {"configuration_files": 0, "runtime_pointer": 0},
-            )
-        if not file_probe.path_is_file(config_path) or stat.st_size > MAX_STANDARD_CONFIG_BYTES:
-            reason = (
-                "configuration_authority_oversized"
-                if stat.st_size > MAX_STANDARD_CONFIG_BYTES
-                else "configuration_authority_invalid"
-            )
-            return self._result(
-                ObservationVerdict.FAIL,
-                reason,
-                {"configuration_files": 1, "runtime_pointer": 0},
-            )
-        try:
-            ignored_keys = self._document_loader(config_path).unknown_keys
-        except Exception as exc:  # noqa: BLE001 - invalid authority is the evidence
-            return self._result(
-                ObservationVerdict.FAIL,
-                "configuration_authority_invalid",
-                {"configuration_files": 1, "runtime_pointer": 0},
-                details=_invalid_setting(exc, config_path),
-            )
+        from daecore.relay_support.runtime_selection import select_runtime
 
         pointer = self._home / "runtime" / "current"
         pointer_present = file_probe.path_exists(pointer, follow_symlinks=False)
-        from daecore.relay_support.runtime_selection import select_runtime
-
-        if select_runtime(self._home).managed:
-            from daecore.daemon.runtime import (
-                artifact_currency,
-                is_managed_runtime,
-                pointer_target,
-            )
-
-            target = pointer_target(pointer.parent)
-            if target is None or not is_managed_runtime(target, runtime_root=pointer.parent):
-                return self._result(
-                    ObservationVerdict.FAIL,
-                    "runtime_pointer_broken",
-                    {"configuration_files": 1, "runtime_pointer": int(pointer_present)},
-                )
-            artifacts = self._artifacts(target, artifact_currency)
-            if artifacts.unassessable:
-                # Host artifacts remain separate from structural launch
-                # validity and cannot enter the pointer-only repair.
-                return self._result(
-                    ObservationVerdict.FAIL,
-                    "runtime_artifacts_unavailable",
-                    {"configuration_files": 1, "runtime_pointer": 1},
-                )
-            stale = artifacts.stale
-            if stale:
-                checked = sum(
-                    state.applicable
-                    for state in (artifacts.relay, artifacts.launcher)
-                )
-                return self._result(
-                    ObservationVerdict.WARN,
-                    "runtime_artifacts_stale",
-                    {
-                        "configuration_files": 1,
-                        "runtime_pointer": 1,
-                        "stale_artifacts": len(stale),
-                        "checked_artifacts": checked,
-                    },
-                )
-        counts = {"configuration_files": 1, "runtime_pointer": int(pointer_present)}
-        if location.disagreeing:
-            return self._result(
-                ObservationVerdict.WARN,
-                "home_location_override_disagrees",
-                {**counts, "disagreeing_overrides": len(location.disagreeing)},
-                details=location.details(),
-            )
-        if ignored_keys:
-            # Names only, never values: a key path is structure, not content.
-            shown = ignored_keys if len(ignored_keys) <= 20 else (
-                *ignored_keys[:19], f"and {len(ignored_keys) - 19} more"
-            )
-            return self._result(
-                ObservationVerdict.WARN,
-                "configuration_keys_ignored",
-                {**counts, "ignored_keys": len(ignored_keys)},
-                details=tuple(shown),
-            )
-        return self._result(
-            ObservationVerdict.PASS, "runtime_configuration_verified", counts,
+        if not select_runtime(self._home).managed:
+            # The command runs its installed package directly: there is no managed program to check.
+            return self._result(ObservationVerdict.NOT_APPLICABLE, "runtime_unmanaged",
+                                {"runtime_pointer": int(pointer_present)})
+        from daecore.daemon.runtime import (
+            artifact_currency,
+            is_managed_runtime,
+            pointer_target,
         )
 
-    def _result(
-        self,
-        verdict: ObservationVerdict,
-        reason: str,
-        counts: dict[str, int],
-        *,
-        details: tuple[str, ...] = (),
-    ) -> ProviderResult:
-        return ProviderResult(
-            verdict,
-            digest_evidence(self.provider_id, verdict, reason, counts),
-            reason_code=reason,
-            counts=counts,
-            observed_at=self._clock(),
-            details=details,
-        )
+        target = pointer_target(pointer.parent)
+        if target is None or not is_managed_runtime(target, runtime_root=pointer.parent):
+            return self._result(ObservationVerdict.FAIL, "runtime_pointer_broken",
+                                {"runtime_pointer": int(pointer_present)})
+        artifacts = self._artifacts(target, artifact_currency)
+        if artifacts.unassessable:
+            # Host artifacts remain separate from structural launch
+            # validity and cannot enter the pointer-only repair.
+            return self._result(ObservationVerdict.FAIL, "runtime_artifacts_unavailable", {"runtime_pointer": 1})
+        stale = artifacts.stale
+        if stale:
+            checked = sum(state.applicable for state in (artifacts.relay, artifacts.launcher))
+            return self._result(ObservationVerdict.WARN, "runtime_artifacts_stale", {
+                "runtime_pointer": 1, "stale_artifacts": len(stale), "checked_artifacts": checked,
+            })
+        return self._result(ObservationVerdict.PASS, "runtime_verified", {"runtime_pointer": 1})
+
+    def _result(self, verdict: ObservationVerdict, reason: str, counts: dict[str, int]) -> ProviderResult:
+        return _result(self.provider_id, self._clock, verdict, reason, counts)
 
 
 __all__ = [
@@ -1128,6 +1106,7 @@ __all__ = [
     "BackgroundTasksProvider",
     "ContinuityEvidenceError",
     "FolderPrivacyProvider",
+    "HomeFolderProvider",
     "LabelingProvider",
     "LiveUpdatesProvider",
     "MAX_STANDARD_CONFIG_BYTES",
@@ -1137,6 +1116,7 @@ __all__ = [
     "RuntimeConfigurationProvider",
     "ServiceProbe",
     "ServiceReading",
+    "SettingsFileProvider",
     "inspect_background_state",
     "probe_local_service",
 ]

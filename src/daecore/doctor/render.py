@@ -270,6 +270,7 @@ _REASON_MESSAGES = {
     ),
     "runtime_artifacts_unavailable": "The selected runtime is missing readable host integration artifacts.",
     "runtime_pointer_broken": "The active runtime pointer does not resolve to an installed runtime.",
+    "runtime_unmanaged": "Daecore runs from its installed package directly, so there is no managed program to check.",
     "runtime_provider_execution_failed": "The configured accelerator could not execute a test inference.",
     "runtime_provider_shadowed": "Another ONNX Runtime package is masking the accelerator.",
     "runtime_provider_unavailable": "The configured inference runtime is unavailable.",

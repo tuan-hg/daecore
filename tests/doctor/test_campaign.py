@@ -535,7 +535,7 @@ def test_publication_failure_keeps_valid_observations_and_next_campaign_recovers
     result = runner.run()
     assert result.verdict.value == 'failed' and not result.evidence_persisted
     assert result.scan.seal_digest is None and result.blocker is not None
-    assert len([call for call in calls if call[0] == 'observe']) == 19
+    assert len([call for call in calls if call[0] == 'observe']) == 21
     assert all(check.available and check.verdict.value == 'pass'
                for area in result.areas for check in area.checks)
     monkeypatch.undo()

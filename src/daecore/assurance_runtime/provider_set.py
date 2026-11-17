@@ -159,6 +159,7 @@ def build_assurance_provider_set(
         BackgroundServicesProvider,
         BackgroundTasksProvider,
         FolderPrivacyProvider,
+        HomeFolderProvider,
         LabelingProvider,
         LiveUpdatesProvider,
         McpContinuityProvider,
@@ -166,6 +167,7 @@ def build_assurance_provider_set(
         RunningModelsProvider,
         RuntimeConfigurationProvider,
         ServiceReading,
+        SettingsFileProvider,
     )
     from daecore.inference.assurance_provider import (
         AccelerationProvider,
@@ -203,12 +205,21 @@ def build_assurance_provider_set(
         add(provider, estimate=provider.campaign_estimate, action=action,
             observe=provider.observe_campaign)
 
+    from daecore.relay_support.home_location import home_pointer_path
+
     add(RuntimeConfigurationProvider(resolved_home),
         estimate=lambda _health: _path_estimate(
-            "daecore.runtime-assurance-subject.v1",
-            (resolved_home / "daecore.toml", resolved_home / "runtime" / "current"),
+            "daecore.runtime-assurance-subject.v2", (resolved_home / "runtime" / "current",),
             hash_small_files=True),
-        action="Checking runtime configuration . . .")
+        action="Checking the installed program . . .")
+    add(SettingsFileProvider(resolved_home),
+        estimate=lambda _health: _path_estimate(
+            "daecore.settings-assurance-subject.v1", (resolved_home / "daecore.toml",), hash_small_files=True),
+        action="Checking the settings file . . .")
+    add(HomeFolderProvider(resolved_home),
+        estimate=lambda _health: _path_estimate(
+            "daecore.folder-assurance-subject.v1", (home_pointer_path(),), hash_small_files=True),
+        action="Checking the Daecore folder . . .")
     if config is not None:
         add_campaign(ModelInferenceProvider(config), "Checking model artifacts . . .")
     else:

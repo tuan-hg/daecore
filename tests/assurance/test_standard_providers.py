@@ -10,9 +10,9 @@ _VALID_DOCUMENT = SimpleNamespace(unknown_keys=())
 
 
 @pytest.mark.parametrize('both', [False, True])
-def test_runtime_provider_reports_the_registry_rename_with_a_manual_fix(tmp_path, monkeypatch, both):
+def test_settings_check_reports_the_registry_rename_with_a_manual_fix(tmp_path, monkeypatch, both):
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
+    from daecore.daemon.assurance_provider import SettingsFileProvider
     from daecore.doctor.guidance import action_for_reason
     from daecore.doctor.render import message_for_reason
 
@@ -20,11 +20,11 @@ def test_runtime_provider_reports_the_registry_rename_with_a_manual_fix(tmp_path
     (tmp_path / 'config.toml').write_bytes(b'registry_version = 3\n')
     if both:
         (tmp_path / 'workspaces.toml').write_bytes(b'registry_version = 3\n')
-    provider = RuntimeConfigurationProvider(
+    provider = SettingsFileProvider(
         tmp_path, document_loader=lambda _path: pytest.fail('rename must precede settings reads'),
     )
 
-    result = provider.observe(_health('runtime.configuration.health'))
+    result = provider.observe(_health('runtime.settings.health'))
 
     assert result.verdict is ObservationVerdict.FAIL
     assert result.reason_code == 'workspace_registry_rename_required'
@@ -53,47 +53,47 @@ def _intact_runtime(home, relay_bytes=None):
     return root, relay
 
 
-def test_runtime_provider_is_bounded_and_fails_a_missing_authority(tmp_path) -> None:
+def test_settings_check_fails_a_missing_settings_file(tmp_path) -> None:
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
+    from daecore.daemon.assurance_provider import SettingsFileProvider
 
-    result = RuntimeConfigurationProvider(tmp_path).observe(
-        _health("runtime.configuration.health")
+    result = SettingsFileProvider(tmp_path).observe(
+        _health("runtime.settings.health")
     )
 
     assert result.verdict is ObservationVerdict.FAIL
     assert result.reason_code == "configuration_authority_missing"
 
 
-def test_runtime_provider_validates_one_capped_authority_file(tmp_path) -> None:
+def test_settings_check_validates_one_capped_settings_file(tmp_path) -> None:
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
+    from daecore.daemon.assurance_provider import SettingsFileProvider
 
     config = tmp_path / "daecore.toml"
     config.write_text("schema_version = 2\n", encoding="utf-8")
     loaded = []
-    provider = RuntimeConfigurationProvider(
+    provider = SettingsFileProvider(
         tmp_path,
         document_loader=lambda path: loaded.append(path) or _VALID_DOCUMENT,
     )
 
-    result = provider.observe(_health("runtime.configuration.health"))
+    result = provider.observe(_health("runtime.settings.health"))
 
     assert result.verdict is ObservationVerdict.PASS
     assert loaded == [config]
 
 
-def test_runtime_provider_names_the_keys_the_settings_file_carries_in_vain(tmp_path) -> None:
+def test_settings_check_names_the_keys_the_settings_file_carries_in_vain(tmp_path) -> None:
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
+    from daecore.daemon.assurance_provider import SettingsFileProvider
 
     (tmp_path / "daecore.toml").write_text(
         'schema_version = 2\n[old_table]\nvalue = 1\n[setup.daemon]\nbind_host = "x"\n',
         encoding="utf-8",
     )
 
-    result = RuntimeConfigurationProvider(tmp_path).observe(
-        _health("runtime.configuration.health")
+    result = SettingsFileProvider(tmp_path).observe(
+        _health("runtime.settings.health")
     )
 
     assert (result.verdict, result.reason_code) == (
@@ -103,14 +103,14 @@ def test_runtime_provider_names_the_keys_the_settings_file_carries_in_vain(tmp_p
     assert result.details == ("old_table", "setup.daemon.bind_host")
 
 
-def test_runtime_provider_bounds_any_number_and_length_of_ignored_keys(tmp_path) -> None:
-    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
+def test_settings_check_bounds_any_number_and_length_of_ignored_keys(tmp_path) -> None:
+    from daecore.daemon.assurance_provider import SettingsFileProvider
 
     long_stanza = f'[workspace.ws-{"a" * 600}]\n' + ''.join(f'old_{n} = 1\n' for n in range(25))
     (tmp_path / "daecore.toml").write_text('schema_version = 2\n' + long_stanza, encoding="utf-8")
 
-    result = RuntimeConfigurationProvider(tmp_path).observe(
-        _health("runtime.configuration.health")
+    result = SettingsFileProvider(tmp_path).observe(
+        _health("runtime.settings.health")
     )
 
     assert result.counts["ignored_keys"] == 25
@@ -135,16 +135,16 @@ def test_runtime_provider_bounds_any_number_and_length_of_ignored_keys(tmp_path)
     # The decoder quotes what was written, so only the position is kept.
     ('["client-acme"]\nx = 1\n["client-acme"]\n', "daecore.toml: invalid TOML (at line 4, column 15)"),
 ])
-def test_runtime_provider_names_an_invalid_setting_without_its_value(tmp_path, body, detail) -> None:
+def test_settings_check_names_an_invalid_setting_without_its_value(tmp_path, body, detail) -> None:
     # Doctor records persist, so the detail carries the key and the rule but
     # neither the value nor the full path.
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
+    from daecore.daemon.assurance_provider import SettingsFileProvider
 
     (tmp_path / "daecore.toml").write_text("schema_version = 2\n" + body, encoding="utf-8")
 
-    result = RuntimeConfigurationProvider(tmp_path).observe(
-        _health("runtime.configuration.health")
+    result = SettingsFileProvider(tmp_path).observe(
+        _health("runtime.settings.health")
     )
 
     assert (result.verdict, result.reason_code) == (
@@ -166,12 +166,11 @@ def test_runtime_provider_reports_a_stale_runtime_artifact_for_attention(
 
     monkeypatch.delenv("DAECORE_SEED_VENV", raising=False)
     monkeypatch.setattr(sys, "executable", str(tmp_path / "plain" / "python"))
-    (tmp_path / "daecore.toml").write_text("schema_version = 2\n", encoding="utf-8")
     _intact_runtime(tmp_path, b"# relay v2\n")
     stable = relay_script_path()
     stable.parent.mkdir(parents=True)
     stable.write_bytes(b"# relay v1\n")
-    provider = RuntimeConfigurationProvider(tmp_path, document_loader=lambda path: _VALID_DOCUMENT)
+    provider = RuntimeConfigurationProvider(tmp_path)
 
     stale = provider.observe(_health("runtime.configuration.health"))
     stable.write_bytes(b"# relay v2\n")
@@ -180,13 +179,12 @@ def test_runtime_provider_reports_a_stale_runtime_artifact_for_attention(
     assert stale.verdict is ObservationVerdict.WARN
     assert stale.reason_code == "runtime_artifacts_stale"
     assert dict(stale.counts) == {
-        "configuration_files": 1,
         "runtime_pointer": 1,
         "stale_artifacts": 1,
         "checked_artifacts": 1,
     }
     assert current.verdict is ObservationVerdict.PASS
-    assert current.reason_code == "runtime_configuration_verified"
+    assert current.reason_code == "runtime_verified"
 
 
 def test_storage_provider_does_not_resolve_or_mint_a_key_without_authority(tmp_path) -> None:
@@ -608,16 +606,61 @@ def test_runtime_provider_fails_a_pointer_that_selects_an_incomplete_runtime(
 
     monkeypatch.delenv("DAECORE_SEED_VENV", raising=False)
     monkeypatch.setattr(sys, "executable", str(tmp_path / "plain" / "python"))
-    (tmp_path / "daecore.toml").write_text("schema_version = 2\n", encoding="utf-8")
     root = tmp_path / "runtime" / "daecore-1"
     root.mkdir(parents=True)
     (tmp_path / "runtime" / "current").write_text(str(root), encoding="utf-8")
-    provider = RuntimeConfigurationProvider(tmp_path, document_loader=lambda path: _VALID_DOCUMENT)
+    provider = RuntimeConfigurationProvider(tmp_path)
 
     result = provider.observe(_health("runtime.configuration.health"))
 
     assert result.verdict is ObservationVerdict.FAIL
     assert result.reason_code == "runtime_pointer_broken"
+
+
+def test_the_installed_program_check_does_not_apply_without_a_managed_runtime(tmp_path) -> None:
+    """Without a managed runtime the command runs its installed package directly."""
+    from daecore.assurance.providers import ObservationVerdict
+    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
+
+    result = RuntimeConfigurationProvider(tmp_path).observe(_health("runtime.configuration.health"))
+
+    assert (result.verdict, result.reason_code) == (ObservationVerdict.NOT_APPLICABLE, "runtime_unmanaged")
+
+
+def test_each_installation_check_reports_its_own_problem(tmp_path, monkeypatch) -> None:
+    """A damaged location record, a missing settings file and a broken runtime
+    pointer each show on their own row; none hides another."""
+    import sys
+
+    from daecore.assurance.providers import ObservationVerdict
+    from daecore.daemon.assurance_provider import (
+        HomeFolderProvider,
+        RuntimeConfigurationProvider,
+        SettingsFileProvider,
+    )
+
+    monkeypatch.setattr('daecore.private_files.control_refusal', lambda _path: None)
+    monkeypatch.delenv("DAECORE_SEED_VENV", raising=False)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "plain" / "python"))
+    root = tmp_path / "runtime" / "daecore-1"
+    root.mkdir(parents=True)
+    (tmp_path / "runtime" / "current").write_text(str(root), encoding="utf-8")
+    checks = {
+        "runtime.folder.health": HomeFolderProvider(tmp_path, location=_location(damaged="record damaged")),
+        "runtime.settings.health": SettingsFileProvider(tmp_path),
+        "runtime.configuration.health": RuntimeConfigurationProvider(tmp_path),
+    }
+
+    seen = {}
+    for health_id, provider in checks.items():
+        result = provider.observe(_health(health_id))
+        seen[health_id] = (result.verdict, result.reason_code)
+
+    assert seen == {
+        "runtime.folder.health": (ObservationVerdict.FAIL, "home_location_record_damaged"),
+        "runtime.settings.health": (ObservationVerdict.FAIL, "configuration_authority_missing"),
+        "runtime.configuration.health": (ObservationVerdict.FAIL, "runtime_pointer_broken"),
+    }
 
 
 def test_missing_runtime_artifacts_cannot_trigger_the_pointer_only_repair(tmp_path, monkeypatch):
@@ -631,12 +674,9 @@ def test_missing_runtime_artifacts_cannot_trigger_the_pointer_only_repair(tmp_pa
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
     monkeypatch.delenv("DAECORE_SEED_VENV", raising=False)
     monkeypatch.setattr(sys, "executable", str(tmp_path / "plain" / "python"))
-    (tmp_path / "daecore.toml").write_text("schema_version = 2\n", encoding="utf-8")
     _intact_runtime(tmp_path)  # launchable, but its package carries no relay module
 
-    result = RuntimeConfigurationProvider(tmp_path, document_loader=lambda path: _VALID_DOCUMENT).observe(
-        _health("runtime.configuration.health"),
-    )
+    result = RuntimeConfigurationProvider(tmp_path).observe(_health("runtime.configuration.health"))
 
     assert (result.verdict, result.reason_code) == (
         ObservationVerdict.FAIL, "runtime_artifacts_unavailable",
@@ -662,12 +702,11 @@ def test_runtime_provider_reuses_its_artifact_verdict_until_an_input_changes(
 
     monkeypatch.delenv("DAECORE_SEED_VENV", raising=False)
     monkeypatch.setattr(sys, "executable", str(tmp_path / "plain" / "python"))
-    (tmp_path / "daecore.toml").write_text("schema_version = 2\n", encoding="utf-8")
     _intact_runtime(tmp_path, b"# relay v2\n")
     stable = relay_script_path()
     stable.parent.mkdir(parents=True)
     stable.write_bytes(b"# relay v1\n")
-    provider = RuntimeConfigurationProvider(tmp_path, document_loader=lambda path: _VALID_DOCUMENT)
+    provider = RuntimeConfigurationProvider(tmp_path)
     counting = mock.Mock(wraps=runtime.artifact_currency)
 
     with mock.patch("daecore.daemon.runtime.artifact_currency", counting):
@@ -697,12 +736,11 @@ def test_runtime_provider_notices_an_install_completed_under_an_existing_lib(
 
     monkeypatch.delenv("DAECORE_SEED_VENV", raising=False)
     monkeypatch.setattr(sys, "executable", str(tmp_path / "plain" / "python"))
-    (tmp_path / "daecore.toml").write_text("schema_version = 2\n", encoding="utf-8")
     root, _relay = _intact_runtime(tmp_path)  # launchable; no relay module in any layout yet
     stable = relay_script_path()
     stable.parent.mkdir(parents=True)
     stable.write_bytes(b"# completed relay\n")
-    provider = RuntimeConfigurationProvider(tmp_path, document_loader=lambda path: _VALID_DOCUMENT)
+    provider = RuntimeConfigurationProvider(tmp_path)
     for _ in range(3):
         assert provider.observe(_health("runtime.configuration.health")).verdict is ObservationVerdict.FAIL
 
@@ -736,12 +774,11 @@ def test_runtime_provider_never_vouches_for_a_relay_replaced_during_its_read(
 
     monkeypatch.delenv("DAECORE_SEED_VENV", raising=False)
     monkeypatch.setattr(sys, "executable", str(tmp_path / "plain" / "python"))
-    (tmp_path / "daecore.toml").write_text("schema_version = 2\n", encoding="utf-8")
     _intact_runtime(tmp_path, b"# relay v2\n")
     stable = relay_script_path()
     stable.parent.mkdir(parents=True)
     stable.write_bytes(published_first)
-    provider = RuntimeConfigurationProvider(tmp_path, document_loader=lambda path: _VALID_DOCUMENT)
+    provider = RuntimeConfigurationProvider(tmp_path)
     real = runtime.artifact_currency
 
     def replaced_during_read(target):
@@ -798,19 +835,19 @@ def _location(*, damaged=None, disagreeing=()):
                                 damaged=damaged, disagreeing=disagreeing)
 
 
-def test_runtime_provider_fails_a_damaged_location_record_and_names_setup(tmp_path, monkeypatch):
+def test_folder_check_fails_a_damaged_location_record_and_names_setup(tmp_path, monkeypatch):
     """This Doctor run reached the home through DAECORE_HOME; every program without it cannot."""
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
+    from daecore.daemon.assurance_provider import HomeFolderProvider
     from daecore.doctor.guidance import action_for_reason
 
     monkeypatch.setattr('daecore.private_files.control_refusal', lambda _path: None)
-    provider = RuntimeConfigurationProvider(
-        tmp_path, document_loader=lambda _path: pytest.fail('a damaged record precedes settings reads'),
+    provider = HomeFolderProvider(
+        tmp_path,
         location=_location(damaged='control/home.json is damaged'),
     )
 
-    result = provider.observe(_health('runtime.configuration.health'))
+    result = provider.observe(_health('runtime.folder.health'))
 
     assert result.verdict is ObservationVerdict.FAIL
     assert result.reason_code == 'home_location_record_damaged'
@@ -818,18 +855,17 @@ def test_runtime_provider_fails_a_damaged_location_record_and_names_setup(tmp_pa
     assert 'daecore setup' in action_for_reason(result.reason_code)
 
 
-def test_runtime_provider_warns_when_the_variable_names_another_folder_than_the_record(tmp_path, monkeypatch):
+def test_folder_check_warns_when_the_variable_names_another_folder_than_the_record(tmp_path, monkeypatch):
     from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import RuntimeConfigurationProvider
+    from daecore.daemon.assurance_provider import HomeFolderProvider
 
     monkeypatch.setattr('daecore.private_files.control_refusal', lambda _path: None)
-    (tmp_path / 'daecore.toml').write_text('schema_version = 2\n', encoding='utf-8')
-    provider = RuntimeConfigurationProvider(
-        tmp_path, document_loader=lambda _path: _VALID_DOCUMENT,
+    provider = HomeFolderProvider(
+        tmp_path,
         location=_location(disagreeing=(('saved', Path('elsewhere')),)),
     )
 
-    result = provider.observe(_health('runtime.configuration.health'))
+    result = provider.observe(_health('runtime.folder.health'))
 
     assert result.verdict is ObservationVerdict.WARN
     assert result.reason_code == 'home_location_override_disagrees'

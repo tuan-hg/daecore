@@ -1,6 +1,8 @@
 Checking Daecore
   Installation & settings · <t>
-    ✓ Installation and settings
+    ✓ Daecore folder
+    ✓ Installed program
+    ✓ Settings file
   Models & hardware · <t>
     ✓ Hardware setup
     ✓ Model test run
@@ -28,10 +30,12 @@ Checking Daecore
   Backups & recovery · <t>
     ✓ Backups and restore
 
-✓ 19 passed · <t>
+✓ 21 passed · <t>
 Checking Daecore
   Installation & settings · <t>
-    ✓ Installation and settings
+    ✓ Daecore folder
+    ✓ Installed program
+    ✓ Settings file
   ▲ Models & hardware · <t> — could not run
     ✓ Hardware setup
     ▲ Model test run: Model verification could not finish while accelerator
@@ -62,10 +66,12 @@ Checking Daecore
   Backups & recovery · <t>
     ✓ Backups and restore
 
-▲ 18 passed · 1 could not run · <t>
+▲ 20 passed · 1 could not run · <t>
 Checking Daecore
   Installation & settings · <t>
-    ✓ Installation and settings
+    ✓ Daecore folder
+    ✓ Installed program
+    ✓ Settings file
   Models & hardware · <t>
     ✓ Hardware setup
     ✓ Model test run
@@ -99,4 +105,4 @@ Checking Daecore
            `daecore doctor`. For a separate manual copy, run
            `daecore memory backup <path>`.
 
-✗ 18 passed · 1 failed · <t>
+✗ 20 passed · 1 failed · <t>

@@ -18,6 +18,11 @@ from daecore.assurance.declarations import FeatureDeclarations
 
 _CAPABILITY_ID = "runtime.configuration"
 _PROVIDER_ID = "runtime.configuration.provider"
+# The checks beside the installed program's, each with its own public name.
+_CHECKS = (
+    ("runtime.folder", "Daecore folder"),
+    ("runtime.settings", "Settings file"),
+)
 
 
 def assurance_declarations() -> FeatureDeclarations:
@@ -38,25 +43,30 @@ def assurance_declarations() -> FeatureDeclarations:
         ),
         persisted_authority_refs=(),
     )
-    health = HealthContract(
-        health_id="runtime.configuration.health",
-        capability_id=_CAPABILITY_ID,
-        owner=capability.owner,
-        public_name="Installation and settings",
-        area=AssuranceArea.RUNTIME_CONFIGURATION,
-        provider_id=_PROVIDER_ID,
-        standard_evidence=StandardEvidencePolicy.LIVE_BOUNDED,
-        doctor_requirement=DoctorRequirement.REQUIRED,
-        monitor_policy=MonitorPolicy(60.0, ("configuration.changed",)),
-        freshness=FreshnessPolicy(180.0, 120.0, 60.0),
-        finding_policy=FindingPolicy("runtime.configuration"),
-        repair_recipe_ids=("runtime.current-pointer.repair",),
-        privacy_class=EvidencePrivacyClass.CONTENT_FREE,
-    )
+    def check(stem: str, public_name: str, recipes: tuple[str, ...] = ()) -> HealthContract:
+        return HealthContract(
+            health_id=f"{stem}.health",
+            capability_id=_CAPABILITY_ID,
+            owner=capability.owner,
+            public_name=public_name,
+            area=AssuranceArea.RUNTIME_CONFIGURATION,
+            provider_id=f"{stem}.provider",
+            standard_evidence=StandardEvidencePolicy.LIVE_BOUNDED,
+            doctor_requirement=DoctorRequirement.REQUIRED,
+            monitor_policy=MonitorPolicy(60.0, ("configuration.changed",)),
+            freshness=FreshnessPolicy(180.0, 120.0, 60.0),
+            finding_policy=FindingPolicy(stem),
+            repair_recipe_ids=recipes,
+            privacy_class=EvidencePrivacyClass.CONTENT_FREE,
+        )
+
+    # The installed program keeps the configuration id and the pointer repair bound to it.
+    checks = (check("runtime.configuration", "Installed program", ("runtime.current-pointer.repair",)),
+              *(check(*entry) for entry in _CHECKS))
     return FeatureDeclarations(
         capabilities=(capability,),
-        health_contracts=(health,),
-        provider_ids=(_PROVIDER_ID,),
+        health_contracts=checks,
+        provider_ids=tuple(health.provider_id for health in checks),
         recipe_ids=("runtime.current-pointer.repair",),
         agent_capabilities=(
             AgentCapabilityDeclaration(
