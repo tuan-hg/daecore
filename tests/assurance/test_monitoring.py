@@ -173,28 +173,108 @@ def test_each_declared_cadence_is_scheduled_independently(tmp_path) -> None:
         store.close()
 
 
-def test_due_work_can_be_bounded_without_starving_later_health_checks(tmp_path) -> None:
+class CostlyProvider(StubProvider):
+    """A passing check that takes ``cost`` seconds of the monitor's clock."""
+
+    def __init__(self, provider_id, now, cost):
+        super().__init__(provider_id, _pass_result())
+        self.now, self.cost = now, cost
+
+    def observe(self, health):
+        self.now[0] += timedelta(seconds=self.cost)
+        return super().observe(health)
+
+
+def test_a_pass_runs_due_checks_until_its_budget_is_spent(tmp_path) -> None:
     from daecore.assurance.monitoring import AssuranceMonitor
 
-    catalog = _catalog()
+    now, clock = _clock()
+    fast = CostlyProvider("test.provider.fast", now, 0.4)
+    slow = CostlyProvider("test.provider.slow", now, 0.4)
+    store = _open(tmp_path)
+    try:
+        monitor = AssuranceMonitor(_catalog(), _registry(fast, slow), store.assurance_ledger(), clock=clock)
+
+        # A budget of 0 runs exactly one check; the other waits for the next pass.
+        assert [item.health_id for item in monitor.run_due(budget_seconds=0)] == ["test.health.fast"]
+        assert [item.health_id for item in monitor.run_due(budget_seconds=0)] == ["test.health.slow"]
+        now[0] += timedelta(seconds=31)
+        # Both fit a one-second budget, so they share one pass.
+        assert len(monitor.run_due(budget_seconds=1.0)) == 2
+        now[0] += timedelta(seconds=31)
+        fast.cost = 1.5
+        # The check that fell due first spends the budget, so the pass ends after it.
+        assert len(monitor.run_due(budget_seconds=1.0)) == 1
+        with pytest.raises(ValueError, match="budget_seconds cannot be negative"):
+            monitor.run_due(budget_seconds=-1)
+    finally:
+        store.close()
+
+
+def test_when_passes_cannot_keep_up_every_check_still_takes_its_turn(tmp_path) -> None:
+    """More checks fall due than one-check passes can run: each still runs in
+    turn, the one that fell due longest ago first, and none is left behind."""
+    from daecore.assurance.monitoring import AssuranceMonitor
+
+    now, clock = _clock()
     fast = StubProvider("test.provider.fast", _pass_result())
     slow = StubProvider("test.provider.slow", _pass_result("b" * 64))
     store = _open(tmp_path)
     try:
-        monitor = AssuranceMonitor(
-            catalog,
-            _registry(fast, slow),
-            store.assurance_ledger(),
-        )
+        # Each falls due every 5 s, and a one-check pass runs every 5 s.
+        monitor = AssuranceMonitor(_catalog(fast_cadence=5.0, slow_cadence=5.0), _registry(fast, slow),
+                                   store.assurance_ledger(), clock=clock)
+        for _ in range(10):
+            monitor.run_due(budget_seconds=0)
+            now[0] += timedelta(seconds=5)
 
-        first = monitor.run_due(max_checks=1)
-        second = monitor.run_due(max_checks=1)
+        assert (fast.calls, slow.calls) == (5, 5)
+    finally:
+        store.close()
 
-        assert tuple(item.health_id for item in first) == ("test.health.fast",)
-        assert tuple(item.health_id for item in second) == ("test.health.slow",)
-        assert fast.calls == slow.calls == 1
-        with pytest.raises(ValueError, match="max_checks must be positive"):
-            monitor.run_due(max_checks=0)
+
+def test_every_builtin_check_stays_fresh_under_the_daemon_pass_budget(tmp_path) -> None:
+    """The daemon's passes keep every built-in check within its freshness
+    limit, so a catalog that grows past what they can run fails here."""
+    from daecore.assurance.monitoring import AssuranceMonitor
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
+    from daecore.daemon_process.services import (
+        ASSURANCE_MONITOR_PASS_BUDGET_SECONDS,
+        ASSURANCE_MONITOR_POLL_SECONDS,
+    )
+
+    catalog = build_builtin_catalog()
+    now, clock = _clock()
+    # A deliberately slow estimate of each check's quick observation: model
+    # and store probes take most of a pass, the others a little of it.
+    heavy = ("index.", "memory.", "models.", "recovery.", "storage.")
+    providers = {
+        health.provider_id: CostlyProvider(
+            health.provider_id, now, 0.8 if health.health_id.startswith(heavy) else 0.1)
+        for health in catalog.health_contracts.values()
+    }
+    store = _open(tmp_path)
+    try:
+        monitor = AssuranceMonitor(catalog, _registry(*providers.values()), store.assurance_ledger(), clock=clock)
+        monitor.run_due()
+        checked = {health_id: now[0] for health_id in catalog.health_contracts}
+        longest = dict.fromkeys(catalog.health_contracts, 0.0)
+        end = now[0] + timedelta(minutes=30)
+        while now[0] < end:
+            now[0] += timedelta(seconds=ASSURANCE_MONITOR_POLL_SECONDS)
+            for snapshot in monitor.run_due(budget_seconds=ASSURANCE_MONITOR_PASS_BUDGET_SECONDS):
+                gap = (now[0] - checked[snapshot.health_id]).total_seconds()
+                longest[snapshot.health_id] = max(longest[snapshot.health_id], gap)
+                checked[snapshot.health_id] = now[0]
+        for health_id, at in checked.items():
+            longest[health_id] = max(longest[health_id], (now[0] - at).total_seconds())
+
+        stale = {
+            health_id: round(gap)
+            for health_id, gap in longest.items()
+            if gap > catalog.health_contracts[health_id].freshness.max_age_seconds
+        }
+        assert stale == {}
     finally:
         store.close()
 
@@ -227,7 +307,7 @@ def test_a_replaced_subject_reads_pending_and_takes_the_next_slot_without_starvi
         overdue = monitor.current_evidence(recorded, now=slow.changed_at + timedelta(seconds=91))
         assert (overdue.verdict, overdue.reason_code) == (ObservationVerdict.FAIL, "evidence_recheck_overdue")
 
-        assert [item.health_id for item in monitor.run_due(max_checks=1)] == ["test.health.slow"]
+        assert [item.health_id for item in monitor.run_due(budget_seconds=0)] == ["test.health.slow"]
         # Publications keep arriving: the next slot still goes to ordinary due work.
         assert monitor.due_health_ids() == ("test.health.fast", "test.health.slow")
         slow.changed_at = None
@@ -716,7 +796,8 @@ def test_durable_event_trigger_survives_restart_and_clears_only_after_observatio
         assert store.assurance_ledger().schedule_states()[0]["state"] == "pending"
 
         restarted = AssuranceMonitor(catalog, _registry(provider), store.assurance_ledger(), clock=clock)
-        assert restarted.due_health_ids() == ("test.health.fast", "test.health.slow")
+        # The trigger survived; the never-checked slow check still fell due first.
+        assert restarted.due_health_ids() == ("test.health.slow", "test.health.fast")
         restarted.run_health("test.health.fast")
         assert store.assurance_ledger().schedule_states()[0]["state"] == "idle"
     finally:

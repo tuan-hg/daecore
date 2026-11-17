@@ -288,6 +288,10 @@ def start_drift_monitor(
 
 
 ASSURANCE_MONITOR_POLL_SECONDS = 5.0
+# After the first pass, each pass starts due checks until it has run this
+# long: quick checks share a pass, and a slow probe takes one to itself, so
+# the monitor neither falls behind nor bursts beside live requests.
+ASSURANCE_MONITOR_PASS_BUDGET_SECONDS = 1.0
 ASSURANCE_MONITOR_UNIT = "assurance-monitor"
 _MANAGED_CHECKPOINT_POLL_SECONDS = 60.0
 _MANAGED_CHECKPOINT_FAILURE_BASE_SECONDS = 60.0
@@ -469,11 +473,11 @@ class _AssurancePasses:
         try:
             self.monitor.reconcile_all_freshness()
             # Seed every missing/stale proof before startup can
-            # claim readiness. Later cadence boundaries are
-            # spread across ticks so model, store, and host
-            # probes do not form a periodic CPU burst.
+            # claim readiness. Later passes are budgeted, so
+            # model, store, and host probes do not form a
+            # periodic CPU burst.
             self.monitor.run_due(
-                max_checks=None if self._initial_pass else 1,
+                budget_seconds=None if self._initial_pass else ASSURANCE_MONITOR_PASS_BUDGET_SECONDS,
             )
             self._initial_pass = False
             self.repair_engine.run_queued()

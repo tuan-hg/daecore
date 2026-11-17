@@ -6,7 +6,7 @@ import json
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from daecore._exclusive_lock import lock_fault
@@ -26,6 +26,9 @@ from daecore.assurance.providers import (
 )
 from daecore.assurance.repair.engine import RepairEngine
 from daecore.time_utils import format_time, parse_time, utc_now
+
+# The due time of a check never attempted: before any real one.
+_NEVER_CHECKED = datetime.min.replace(tzinfo=UTC)
 
 
 @dataclass(frozen=True, slots=True)
@@ -339,7 +342,8 @@ class AssuranceMonitor:
 
     def _due_checks(self, *, now: datetime | None = None) -> tuple[tuple[str, bool], ...]:
         current_time = (now or self._now()).astimezone(UTC)
-        due: list[str] = []
+        # Each due check with the time it fell due; one never checked fell due first.
+        due: dict[str, datetime] = {}
         changed_subjects: set[str] = set()
         pending = {
             str(row["health_id"])
@@ -366,18 +370,23 @@ class AssuranceMonitor:
                 }
             ):
                 last_attempt = self._time(row["evaluated_at"], field="evaluated_at")
-            if (
-                health.health_id in pending
-                or health.health_id in changed_subjects
-                or last_attempt is None
-                or (current_time - last_attempt).total_seconds() >= policy.cadence_seconds
-            ):
-                due.append(health.health_id)
+            if last_attempt is None:
+                due[health.health_id] = _NEVER_CHECKED
+                continue
+            scheduled = last_attempt + timedelta(seconds=policy.cadence_seconds)
+            if health.health_id in pending or health.health_id in changed_subjects:
+                due[health.health_id] = min(scheduled, current_time)
+            elif scheduled <= current_time:
+                due[health.health_id] = scheduled
         # Give a replacement the first available slot, but reserve the next
         # for ordinary due work if publications keep arriving. One churned
-        # subject must not monopolize the daemon's single-check polls.
+        # subject must not monopolize the daemon's passes. Otherwise the
+        # check that fell due longest ago goes first, so when a pass cannot
+        # run every due check, the ones it leaves are the ones checked most
+        # recently, and none waits forever behind the others.
         ordered = sorted(due, key=lambda health_id: (
             (health_id in changed_subjects) == self._last_due_was_recheck,
+            due[health_id],
             health_id,
         ))
         return tuple((health_id, health_id in changed_subjects) for health_id in ordered)
@@ -388,20 +397,28 @@ class AssuranceMonitor:
     def run_due(
         self,
         *,
-        max_checks: int | None = None,
+        budget_seconds: float | None = None,
     ) -> tuple[HealthSnapshot, ...]:
-        """Run due providers, optionally bounding work in one scheduler pass."""
-        if max_checks is not None and (
-            not isinstance(max_checks, int)
-            or isinstance(max_checks, bool)
-            or max_checks <= 0
+        """Run the due checks, the one that fell due longest ago first.
+
+        With a budget, the pass starts no further check once it has run for
+        ``budget_seconds``. It always runs one, so a budget of 0 runs exactly
+        one. Quick checks then share a pass, while a slow probe takes a pass
+        to itself instead of joining others in one burst.
+        """
+        if budget_seconds is not None and (
+            isinstance(budget_seconds, bool)
+            or not isinstance(budget_seconds, int | float)
+            or not budget_seconds >= 0
         ):
-            raise ValueError("max_checks must be positive")
-        due = self._due_checks()
-        if max_checks is not None:
-            due = due[:max_checks]
+            raise ValueError("budget_seconds cannot be negative")
+        started = self._now()
         results = []
-        for health_id, changed in due:
+        for health_id, changed in self._due_checks(now=started):
+            if results and budget_seconds is not None and (
+                (self._now() - started).total_seconds() >= budget_seconds
+            ):
+                break
             self._last_due_was_recheck = changed
             results.append(self.run_health(health_id))
         return tuple(results)

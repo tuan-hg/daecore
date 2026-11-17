@@ -61,7 +61,7 @@ def test_continuous_replacements_do_not_starve_other_due_checks(evidence):
     for generation in range(2, 14):
         evidence.now[0] += timedelta(seconds=5)
         evidence.publish(generation)
-        chosen.append(evidence.monitor.run_due(max_checks=1)[0].health_id)
+        chosen.append(evidence.monitor.run_due(budget_seconds=0)[0].health_id)
     assert chosen[0] == "index.retrieval.health"
     assert chosen[::2] == ["index.retrieval.health"] * 6
     assert all(health_id != "index.retrieval.health" for health_id in chosen[1::2])

@@ -32,6 +32,39 @@ def test_assurance_monitor_default_poll_avoids_one_hertz_idle_work() -> None:
     assert ASSURANCE_MONITOR_POLL_SECONDS == 5.0
 
 
+def test_the_monitor_seeds_every_check_then_runs_budgeted_passes(
+    tmp_path, monkeypatch, canonical_store_authority,
+) -> None:
+    from daecore.assurance.monitoring import AssuranceMonitor
+    from daecore.daemon_process.services import (
+        ASSURANCE_MONITOR_PASS_BUDGET_SECONDS,
+        start_assurance_monitor,
+    )
+
+    del canonical_store_authority
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    stop, budgets = threading.Event(), []
+
+    def run_due(_monitor, *, budget_seconds=None):
+        budgets.append(budget_seconds)
+        if len(budgets) == 3:
+            stop.set()
+        return ()
+
+    monkeypatch.setattr(AssuranceMonitor, "run_due", run_due)
+    start_assurance_monitor(home=tmp_path, master_key=b"d" * 32, stop_event=stop, poll_seconds=0.01)
+    try:
+        assert stop.wait(30)
+    finally:
+        stop.set()
+        for thread in threading.enumerate():
+            if thread.name == "daecore-assurance-monitor":
+                thread.join(10)
+
+    # The first pass seeds every check; each later one stops starting checks at the budget.
+    assert budgets[:3] == [None, ASSURANCE_MONITOR_PASS_BUDGET_SECONDS, ASSURANCE_MONITOR_PASS_BUDGET_SECONDS]
+
+
 def test_managed_checkpoint_schedule_rate_limits_and_backs_off() -> None:
     from daecore.daemon_process.services import _ManagedCheckpointSchedule
 
