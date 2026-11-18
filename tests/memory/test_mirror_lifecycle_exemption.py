@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from daecore.memory.policy import may_earn_lifecycle_events
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.coordinates import Governance, Origin, governance
+from daecore.memory.records.correction_history.undone_effects import UndoneEffects
 from daecore.memory.records.lifecycle import MemoryTier, TierMode, derive_lifecycle
 from daecore.memory.records.schema import (
     MemoryEvent,
@@ -125,7 +126,7 @@ def test_materialization_leaves_a_mirrored_record_untouched():
             event_type=MemoryEventType.CREATED,
             created_at=ANCIENT,
         )],
-        now=NOW,
+        undone=UndoneEffects(), now=NOW,
     )
 
     assert record.tier_mode is None
@@ -157,7 +158,7 @@ def test_a_mirror_that_already_carries_a_tier_mode_is_still_left_untouched():
             event_type=MemoryEventType.CREATED,
             created_at=ANCIENT,
         )],
-        now=NOW,
+        undone=UndoneEffects(), now=NOW,
     )
 
     assert record.dormant_at is None
@@ -189,6 +190,6 @@ def test_the_derivation_itself_is_never_asked_about_a_mirror():
     the boundary lives in `materialize_lifecycle` and in `MemoryRecord`, and a
     future caller that derives straight from events must keep it.
     """
-    state = derive_lifecycle(created_at=ANCIENT, events=[], now=NOW)
+    state = derive_lifecycle(created_at=ANCIENT, events=[], undone=UndoneEffects(), now=NOW)
     assert state.dormant_at is not None
     assert _bare(Origin.IMPORTED).dormant_at is None

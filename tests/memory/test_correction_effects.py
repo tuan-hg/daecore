@@ -29,7 +29,7 @@ def _healthy(store):
     for record in records.values():
         lifecycle = derive_lifecycle(created_at=record.created_at,
                                      events=[event for event in events if event.record_id == record.id],
-                                     now=record.updated_at)
+                                     undone=store.database.undone_effects_for_record(record.id), now=record.updated_at)
         assert lifecycle.dormant_at == record.dormant_at
 
 

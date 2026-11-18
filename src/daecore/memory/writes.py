@@ -30,6 +30,7 @@ from daecore.memory.records.contracts import (
     MemoryEventType,
     memory_id,
 )
+from daecore.memory.records.correction_history.undone_effects import UndoneEffects
 from daecore.memory.records.lifecycle import (
     LIFECYCLE_CREDIT_RANK_MAX,
     OUTCOME_COMMITTED,
@@ -168,6 +169,7 @@ class MemoryWriter:
             # The stored state always equals what the events derive at write time.
             materialize_lifecycle(
                 target, events=[*self._database.subject_events_for_record(target.id), event], now=created_at,
+                undone=self._database.undone_effects_for_record(target.id),
             )
         else:
             event = MemoryEvent(
@@ -262,7 +264,7 @@ class MemoryWriter:
         # Creation is the first qualifying anchor: materialize through the
         # shared helper so a new record's stored state is derived from its
         # own creation event, exactly like every later lifecycle write.
-        materialize_lifecycle(record, events=[created_event], now=created_at)
+        materialize_lifecycle(record, events=[created_event], undone=UndoneEffects(), now=created_at)
         citation_events = cite_record(
             record, request.citations, operation='create', author=author, store=self._store,
             corpus_resolver=request.corpus_resolver, now=created_at,
@@ -353,8 +355,8 @@ class MemoryWriter:
 
     def _credit_history(
         self, link: dict[str, Any], record: MemoryRecord | None, at: datetime,
-    ) -> list[MemoryEvent] | None:
-        """The record's events when this delivered link earns credit, otherwise None."""
+    ) -> tuple[list[MemoryEvent], UndoneEffects] | None:
+        """The record's events and undone effects when this delivered link earns credit, otherwise None."""
         revision_identity = str(link.get('revision_identity') or '').strip()
         could_earn = (
             link.get('lifecycle_credit') is True
@@ -374,8 +376,9 @@ class MemoryWriter:
         ):
             return None
         history = self._database.subject_events_for_record(record.id)
-        current = derive_lifecycle(created_at=record.created_at, events=history, now=at)
-        return history if return_credit_due(current.last_credited_at, at) else None
+        undone = self._database.undone_effects_for_record(record.id)
+        current = derive_lifecycle(created_at=record.created_at, events=history, undone=undone, now=at)
+        return (history, undone) if return_credit_due(current.last_credited_at, at) else None
 
     def record_return(
         self,
@@ -441,10 +444,11 @@ class MemoryWriter:
                     record = self._delivered_record(link, link_id, kind, consent)
                     if record is None:
                         continue
-                history = self._credit_history(link, record, at)
-                retained_links.append({**link, 'lifecycle_credit': history is not None})
-                if history is None:
+                credit = self._credit_history(link, record, at)
+                retained_links.append({**link, 'lifecycle_credit': credit is not None})
+                if credit is None:
                     continue
+                history, undone = credit
                 event = MemoryEvent(
                     record_id=record.id,
                     event_type=MemoryEventType.RETURNED,
@@ -460,7 +464,7 @@ class MemoryWriter:
                         'score_kind': link.get('score_kind'),
                     },
                 )
-                materialize_lifecycle(record, events=[*history, event], now=at)
+                materialize_lifecycle(record, events=[*history, event], undone=undone, now=at)
                 record.updated_at = event.created_at
                 events.append(event)
                 updated.append(record)

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from daecore.memory.canonical import correction_table_reads
+from daecore.memory.canonical import correction_reads
 from daecore.memory.canonical.correction_references import named_by, reference_rows
 from daecore.memory.canonical.correction_row_data import read_rows
 from daecore.memory.canonical.reference_cleanup import (
@@ -23,7 +23,7 @@ def names_agree(conn, events) -> Counter:
     replacement had since become, which the correction's rows do not hold. That state is left out of its payload
     before comparing, and counted.
     """
-    held = correction_table_reads.held_entries(conn, [event.event_id for event in events])
+    held = correction_reads.held_entries(conn, [event.event_id for event in events])
     memories = {event.record_id for event in events}
     compared, decisions, named = Counter(), {}, {}
     for event in events:

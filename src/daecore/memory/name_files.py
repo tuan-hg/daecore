@@ -92,21 +92,23 @@ class NameFileRead:
                      and (self.state != 'retired' or not record.is_current)]
             ids = [record.id for record in batch]
             events = self.reader.subject_events_for_records(ids, event_types=ASSERTION_BASIS_EVENT_TYPES)
-            bases = {record.id: assertion_basis(record, events[record.id]) for record in batch}
+            undone = self.reader.undone_effects(ids)
+            bases = {record.id: assertion_basis(record, events[record.id], undone[record.id]) for record in batch}
             assertions = {key: basis.identity for key, basis in bases.items()}
             stored = self.reader.name_assertion_targets(ids, assertion_ids=assertions)
             observations = self.reader.name_file_observations(ids, self.workspaces, assertion_ids=assertions)
             files = self.reader.name_file_matches(ids, workspace_ids=self.workspaces, assertion_ids=assertions)
             for record in batch:
                 check_read_budget()
-                basis, targets = read_assertion_targets(record, events[record.id], stored, basis=bases[record.id])
+                basis = bases[record.id]
+                targets = read_assertion_targets(record, basis, stored)
                 # A finished round proves the complete saved target set. A
                 # partly published assertion does not, even if its first name
                 # has already been observed successfully.
                 if any((observation := observations.get((record.id, basis.identity, target.key, workspace))) is None
                        or observation.scan_id != self.markers[workspace].scan_id
                        for target in targets for workspace in self.workspaces):
-                    basis, targets = read_assertion_targets(record, events[record.id], {}, basis=basis)
+                    targets = read_assertion_targets(record, basis, {})
                 matched = {}
                 for target in targets:
                     if not target.reference.kinds & {'path', 'filename'}:

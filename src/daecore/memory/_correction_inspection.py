@@ -2,8 +2,8 @@
 
 The view shows only what the store keeps, and only through memories the read
 can open: a correction none of whose memories opens is not found, a memory
-that does not open is counted and never named, and the reason and author are
-read from the memory that keeps them. A correction that was undone keeps its
+that does not open is counted and never named, and a visible participant
+can show the decision's reason and author. A correction that was undone keeps its
 id, its dates and the memories it restored; its reason and a replacement the
 undo removed are gone and never reappear here.
 """
@@ -17,6 +17,7 @@ from daecore.memory.correction_errors import CorrectionDependencyError, Correcti
 from daecore.memory.records.annotations import notes_left
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.correction_history.occurrences import WinnerDisposition
+from daecore.memory.records.correction_history.operations import Absent
 from daecore.memory.reference import resolve_correction_reference
 from daecore.time_utils import format_time
 
@@ -101,38 +102,43 @@ def inspect_correction(store, reference: str) -> dict[str, Any]:
         history = reader.correction_history(correction_id)
         steps = history.transitions()
         get_record = _read_once(reader.get_record)
-        # A whole id is found as an abbreviated one is: through a memory that keeps its history and opens.
-        if not any(get_record(step.memory_id) is not None for step in steps):
+        # Recreating a memory with the same text never discloses the older instance's correction.
+        visible = {identity: record for identity, instance in history.participants
+                   if (record := get_record(identity)) is not None and (instance is None or record.incarnation_id == instance)}
+        if not visible:
             raise UnknownEvidenceReference(f'no correction {correction_id!r} was found')
         assessment = history.assessment()
         operation = assessment.operation
         # After an erasure an undone correction can keep its undo alone, with no target and no date of its own.
         applied = [step for step in steps if step.kind in ('applied', 'canceled')]
         shown: dict[str, Any] = {'correction_id': correction_id, 'operation': operation.kind}
-        if applied:
+        if operation.at is not None:
+            shown['at'] = format_time(operation.at)
+        elif applied:
             shown['at'] = format_time(min(step.at for step in applied))
-        targets = {step.memory_id: get_record(step.memory_id) for step in applied}
+        forgotten = (operation.forgotten_targets or 0) + int(operation.winner is not None
+                                                            and operation.winner.memory_id is Absent.ERASED)
+        if forgotten:
+            shown['forgotten_participants'] = forgotten
+        targets = {step.memory_id: visible.get(step.memory_id) for step in applied}
         # A memory this read cannot open is counted, never named.
         shown['retired'] = [{'id': identity, 'state': _state(record)}
                             for identity, record in targets.items() if record is not None]
         if len(shown['retired']) < len(targets):
             shown['retired_unavailable'] = len(targets) - len(shown['retired'])
-        winner = get_record(operation.winner_id) if operation.winner_id else None
+        winner = visible.get(operation.winner_id)
         if winner is not None and operation.disposition in _DISPOSITIONS:
             shown['replacement'] = {'id': winner.id, 'disposition': _DISPOSITIONS[operation.disposition],
                                     'state': _state(winner)}
         if notes := notes_left(record for record in targets.values() if record is not None):
             shown['notes_left'] = notes
         if assessment.canceled:
-            undone = [step.at for step in steps if step.kind == 'reverted']
-            shown.update(undone=True, undone_at=format_time(max(undone)))
+            shown.update(undone=True, undone_at=format_time(history.undone_at))
         else:
-            # The reason and author are one retired memory's history, shown when that memory opens.
-            if any(targets.get(holder) is not None for holder in operation.disclosed_by):
-                if operation.reason:
-                    shown['reason'] = operation.reason
-                if operation.author:
-                    shown['created_by'] = operation.author
+            if operation.reason:
+                shown['reason'] = operation.reason
+            if operation.author:
+                shown['created_by'] = operation.author
             if winner is not None:
                 shown['citations_added'] = _added_citations(reader, operation)
             check = read_undo_check(reader, correction_id, get_record=get_record)

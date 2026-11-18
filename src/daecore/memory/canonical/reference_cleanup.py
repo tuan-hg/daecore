@@ -199,9 +199,25 @@ def _protected_captured_state(value: Any) -> Any:
     return result
 
 
+def map_captured_references(value, transform):
+    return _restore_exact_bodies(transform(_protected_captured_state(value)))
+
+
 def scrub_captured_references(value: Any, erased: set[str]) -> Any:
     """Remove structural references from a participant's saved state, keeping authorship and provenance intact."""
-    return _restore_exact_bodies(scrub_reference_value(_protected_captured_state(value), erased))
+    return map_captured_references(value, lambda structural: scrub_reference_value(structural, erased))
+
+
+def scrub_incoming_evidence(incoming, ids, *, winner_lost):
+    kept = None if incoming is None else []
+    if incoming and not winner_lost:
+        for entry in incoming:
+            value, changed = scrub_owned_references(entry, ids)
+            # An intact entry survives. A dependency that loses a required field no longer establishes a baseline.
+            if value is not DROP_REFERENCE_VALUE and (not changed or isinstance(value, dict) and
+                    value.keys() == {'kind', 'identity', 'subject', 'signature'}):
+                kept.append(value)
+    return kept
 
 
 def scrub_reference_value(value: Any, erased: set[str]) -> Any:
@@ -333,9 +349,8 @@ def scrub_citation_entries(entries: Any, erased: set[str]) -> tuple[Any, bool]:
 def _count_forgotten_corrections(metadata: Any, erased: set[str]) -> tuple[Any, bool]:
     """Replace a correction's erased targets with a count of them.
 
-    The forgotten memory's correction history leaves with it, so the winner's
-    provenance is what remains: it keeps the reason and says how many of the
-    memories it replaced were forgotten, never which.
+    The winner's summary keeps the reason and the count of forgotten targets.
+    Erasure removes each target's identity from that summary.
     """
 
     provenance = metadata.get(SAC_CORRECTION_PROVENANCE_KEY) if isinstance(metadata, dict) else None

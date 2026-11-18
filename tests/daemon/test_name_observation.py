@@ -184,8 +184,8 @@ def test_real_inventory_records_absence_and_clears_it_when_a_file_returns(instal
         run_git(root, 'commit', '-qm', 'Initial contents')
     with closing(MemoryStore(config)) as store:
         record = store.remember('Use `code.py`.', now=instant).record
-        target, = current_targets(record, store.subject_events_for_record(record.id))
-        basis = assertion_basis(record, store.subject_events_for_record(record.id))
+        basis = assertion_basis(record, store.subject_events_for_record(record.id), store.database.undone_effects_for_record(record.id))
+        target, = current_targets(record, basis)
 
         def observe(at):
             with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):

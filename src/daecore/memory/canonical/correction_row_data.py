@@ -17,10 +17,11 @@ class RouteEvidence:
 
     ``forgotten``: forgetting recorded it when the replacement was erased or rerouted, so an undo could no longer
     restore everything. ``recorded``: the target's stored route named the replacement's instance, which the
-    operation itself never recorded.
+    operation itself never recorded. A ``historical`` hint belongs to an old notice that does not establish the
+    memory's current retirement.
     """
 
-    basis: Literal['forgotten', 'recorded']
+    basis: Literal['forgotten', 'recorded', 'historical']
     route: SuccessionEndpoint
 
     def to_dict(self) -> dict:
@@ -32,7 +33,7 @@ class RouteEvidence:
     @classmethod
     def from_json(cls, value: str) -> RouteEvidence:
         document = json.loads(value)
-        if set(document) != {'basis', 'route'} or document['basis'] not in ('forgotten', 'recorded'):
+        if set(document) != {'basis', 'route'} or document['basis'] not in ('forgotten', 'recorded', 'historical'):
             raise ValueError('route evidence has an unknown shape')
         return cls(document['basis'], SuccessionEndpoint.from_dict(document['route']))
 
@@ -52,6 +53,10 @@ class OperationRows:
     effects: tuple[str, ...]
     compensating: tuple[str, ...]
     entries: Mapping[str, Mapping[str, Any]]
+
+    def timeline(self) -> dict[str, tuple[int, str, str, str]]:
+        return {identity: (entry['rowid'], entry['event_type'], entry['created_at'], entry['record_id'])
+                for identity, entry in self.entries.items()}
 
     def retains_all_evidence(self) -> bool:
         """Whether the description and every participant's evidence survived erasure. Shape is proved separately."""
@@ -81,7 +86,7 @@ UNION ALL SELECT 'slot', {_object('slot', 'slot_key', 'role', 'ordinal', 'identi
                                   'instance_state', 'incarnation_id', 'preimage', 'entry_id', 'undo_entry_id',
                                   'route_evidence')}
     FROM op JOIN correction_participants slot ON slot.operation_key=op.operation_key
-UNION ALL SELECT 'cancellation', {_object('undone', 'cancellation_key', 'commitment', 'decided_at', 'attribution',
+UNION ALL SELECT 'cancellation', {_object('undone', 'cancellation_key', 'commitment', 'decided_at', 'reason', 'attribution',
                                           'anchor_rowid', 'anchor_step')}
     FROM op JOIN correction_cancellations undone ON undone.operation_key=op.operation_key
 UNION ALL SELECT 'effect', {_object('effect', 'effect_id', 'ordinal')}

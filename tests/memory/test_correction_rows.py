@@ -65,8 +65,7 @@ _CORRECTION_ENTRIES = ('superseded', 'canceled_correction', 'correction_reverted
 
 
 class _Rows:
-    """The new tables beside a copy of one store's timeline, filled only by the row writers from what each write
-    boundary of that store prepared."""
+    """A separate copy of the timeline with decision rows rebuilt from the inputs to each store write."""
 
     def __init__(self, store, monkeypatch) -> None:
         self.store = store
@@ -95,7 +94,8 @@ class _Rows:
             result = commit_cancellation(capture, admit, complete)
             self.sync()
             decision, _records, appended, removals, _result = captured[-1]
-            write_undo(self.conn, decision, appended, removals)
+            erase(self.conn, removals.keys(), removals.items())
+            write_undo(self.conn, decision, appended)
             self.decisions.append(decision)
             return result
 
@@ -533,18 +533,26 @@ def test_without_its_description_only_a_reopening_keeps_a_state_for_its_replacem
 
 @pytest.mark.parametrize('shape', UNDONE_SHAPES)
 def test_an_undone_correction_whose_description_was_forgotten_reads_as_its_history_does(store, shape):
+    from tests._helpers.event_correction_reads import correction_history
+
     correction, winner = undone_then_described_memory_forgotten(store, shape, now=NOW)
     events, conn = converted(store)
-    history = store.database.correction_history(correction).assessment()
+    history = correction_history(conn, correction).assessment()
     assert history.description is Absent.ERASED and history.canceled
+    active = store.database.correction_history(correction).assessment()
+    assert active.description == 'kept' and active.canceled and not active.complete
     stored = read_operation(conn, correction).assessment
     # Converting keeps what the undo restored a reopened replacement to, which its description would have held.
     restored = next(event.metadata['state_after'] for event in events
                     if event.metadata.get('correction_id') == correction and event.metadata.get('role') == 'winner')
     captured = restored if shape != 'reused' else None
     assert stored.operation.winner.preimage == captured
-    assert stored == replace(history, operation=replace(history.operation, participants=tuple(
-        replace(part, preimage=captured) if part.role == 'winner' else part for part in history.operation.participants)))
+    # A remaining retirement notice still establishes the original decision time.
+    original_at = next((event.created_at for event in events if event.metadata.get('correction_id') == correction
+                        and event.event_type is MemoryEventType.CANCELED_CORRECTION), history.operation.at)
+    expected = replace(history.operation, at=original_at, participants=tuple(
+        replace(part, preimage=captured) if part.role == 'winner' else part for part in history.operation.participants))
+    assert stored == replace(history, operation=expected)
     by_rows, by_history = derive(read_history(conn)), derive(decode(events))
     assert (by_rows.expected, by_rows.faults) == (by_history.expected, by_history.faults)
     # A reopened replacement returns to the retirement its undo restored.

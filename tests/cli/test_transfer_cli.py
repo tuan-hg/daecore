@@ -366,7 +366,7 @@ def test_json_renders_the_typed_outcome_on_stdout_only(monkeypatch, capsys) -> N
         receive_file='receive.json',
         counts={
             'records': 3, 'preserved_records': 2, 'converted_native_records': 2,
-            'combined_native_duplicates': 1, 'events': 3,
+            'combined_native_duplicates': 1, 'corrections': 0, 'events': 3,
         },
         verified=True,
         request_consumed=True,
@@ -404,12 +404,12 @@ def test_second_hop_does_not_report_historical_conversions_as_new(capsys) -> Non
             'records': 3,
             'preserved_records': 3,
             'converted_native_records': 0,
-            'combined_native_duplicates': 0,
+            'combined_native_duplicates': 0, 'corrections': 0,
             'events': 4,
         },
         counts={
             'records': 3,
-            'converted_records': 2,
+            'converted_records': 2, 'corrections': 0,
             'events': 4,
         },
     )
@@ -435,12 +435,12 @@ def test_source_completion_does_not_claim_its_own_memory_was_converted(capsys) -
             'records': 2,
             'preserved_records': 1,
             'converted_native_records': 1,
-            'combined_native_duplicates': 0,
+            'combined_native_duplicates': 0, 'corrections': 0,
             'events': 2,
         },
         counts={
             'records': 2,
-            'converted_records': 1,
+            'converted_records': 1, 'corrections': 0,
             'events': 2,
         },
     )
@@ -552,7 +552,7 @@ def test_transfer_approval_shows_the_offer_and_its_fingerprint_before_asking(mon
     from daecore.transfer.receiver import TransferPresentation
 
     counts = {'records': 3, 'preserved_records': 1, 'converted_native_records': 2,
-              'combined_native_duplicates': 0, 'events': 4}
+              'combined_native_duplicates': 0, 'corrections': 0, 'events': 4}
     prompts: list[str] = []
 
     def _receive(_config, *, approve_transfer, **_kwargs):

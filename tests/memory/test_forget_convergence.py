@@ -175,8 +175,7 @@ def test_erasure_scrubs_record_and_event_references_via_reverse_index(tmp_path):
 
 @pytest.mark.parametrize('merged', [False, True], ids=['supersede', 'merge'])
 def test_forgetting_corrected_memories_leaves_the_winner_counting_them(tmp_path, merged):
-    """The correction's history leaves with the memories it corrected; the
-    winner keeps the reason and counts each forgotten memory, never naming it."""
+    """The surviving winner keeps the correction's reason and a count of the targets whose identities were erased."""
     from daecore.memory.correction import merge_records, supersede_record
     from daecore.memory.correction_request import CorrectionRequest, Replacement
     from daecore.memory.records.contracts import SAC_CORRECTION_PROVENANCE_KEY

@@ -92,10 +92,11 @@ def inspect_memory(store, observation, view: MemoryView) -> dict[str, Any]:
     # One indexed read serves the events page and detailed lifecycle history.
     # Recall uses materialized labels and does not read these events.
     events = store.subject_events_for_record(record.id)
+    undone = store.undone_effects_for_record(record.id)
     state = None
     creator = None
     if record.is_owned:
-        state = derive_lifecycle(created_at=record.created_at, events=events, now=view.now)
+        state = derive_lifecycle(created_at=record.created_at, events=events, undone=undone, now=view.now)
         stamp_lifecycle(record, state)
         creator = creation_attribution(events)
     payload: dict[str, Any] = {
@@ -125,7 +126,7 @@ def inspect_memory(store, observation, view: MemoryView) -> dict[str, Any]:
         payload['citation_facts'] = stated
     if view.reads('code_references'):
         payload['code_references'] = read.names_details(record)
-    payload['watched_files'] = _watched_files(store, record, events)
+    payload['watched_files'] = _watched_files(store, record, events, undone)
     payload['read_state'] = [observation.memory_revision]
     payload['annotations'] = _annotations_payload(record)
     payload['delivered_queries'] = _delivered_queries_payload(
@@ -139,13 +140,13 @@ def inspect_memory(store, observation, view: MemoryView) -> dict[str, Any]:
 WATCHED_FILES_SHOWN = 32
 
 
-def _watched_files(store, record: MemoryRecord, events) -> list[str]:
+def _watched_files(store, record: MemoryRecord, events, undone) -> list[str]:
     """The file paths and file names the code-name watch tracks for the memory's current text, as its last
     pass stored them: none until a pass has read this text. A dotted name that may as well be code is left
     out. The names are read, never extracted again here, so a long text costs one indexed read."""
     from daecore.memory.name_state import assertion_basis
 
-    basis = assertion_basis(record, events)
+    basis = assertion_basis(record, events, undone)
     stored = store.name_assertion_targets([record.id], assertion_ids={record.id: basis.identity})
     files = {target.reference.value for target in stored.get((record.id, basis.identity), ())
              if 'path' in target.reference.kinds or target.reference.kinds == {'filename'}}
@@ -373,9 +374,8 @@ def _delivered_queries_payload(store, memory_id: str, *, limit: int, rows: bool 
 def _lifecycle_payload(record: MemoryRecord, *, now, state) -> dict[str, Any] | None:
     """The derived lifecycle state with the exact evidence behind it.
 
-    The record is stamped from ``state``, the one event-derived lifecycle,
-    before this runs, so every value here is that derivation or computed from
-    it plus the clock — never a separate authority. ``basis_event_*`` names
+    The record already reflects ``state``, including the effect of recorded undos.
+    Use those same deadlines and the inspection clock for the displayed values. ``basis_event_*`` names
     the exact qualifying event the current deadline runs from, so the
     derivation is inspectable rather than asserted. Its fields keep their
     stored form, and its sentences name the fields that hold their times

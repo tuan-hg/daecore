@@ -662,7 +662,7 @@ def receive():
     from daecore.transfer.contracts import TransferOutcome
 
     counts = {'records': 1204, 'preserved_records': 1180, 'converted_native_records': 30,
-              'combined_native_duplicates': 6, 'events': 3410}
+              'combined_native_duplicates': 6, 'events': 3410, 'corrections': 18}
     with term.lifecycle('Receiving on 0.0.0.0:7431', stream=sys.stdout) as flow:
         flow.stage('resolved', 'Checking this installation is empty', detail='receive.json')
         _show_receive_ready(_receive_request(), Path('receive.json'), False, show_time=term.format_when,
@@ -675,7 +675,8 @@ def receive():
         report('received', 'the complete payload is staged and validated')
         report('consumed', 'the private request key and staging are gone')
         _finish(TransferOutcome(ok=True, role='destination', detail='published and verified',
-                                counts={'records': 1204}, offered_counts=counts), as_json=False, flow=flow)
+                                counts={'records': 1204, 'converted_records': 30, 'events': 3410, 'corrections': 18},
+                                offered_counts=counts), as_json=False, flow=flow)
 
 
 def reclassify():

@@ -1,8 +1,7 @@
 """Complete dependency evidence for a correction's selective inverse.
 
-The canonical reference index names every record and event whose structure
-or text names a memory, so the proof reads only those; the written-link
-parser then decides what each one's bodies, notes and retained versions name.
+The canonical reference index finds records, events and correction decisions that may
+name a memory. The written-link parser resolves references in bodies, notes and reasons.
 The index generation lease pins the retained source snapshot before the memory
 writer lock is acquired; unindexed files remain outside this proof.
 """
@@ -188,7 +187,7 @@ def canonical_dependencies(store, target_id, *, omitted_events=frozenset(), omit
                                        unavailable=True)
     found = set()
     asserted_references = {}
-    records, events = store.database.reference_candidates(target_id)
+    records, events, decisions = store.database.reference_candidates(target_id)
     for payload in records:
         require_proof_budget(deadline)
         try:
@@ -211,8 +210,8 @@ def canonical_dependencies(store, target_id, *, omitted_events=frozenset(), omit
             if kind == 'body':
                 asserted_references[record.id].update(written)
 
-    # Reasserted citations, assertion chains and reasons are held by events and
-    # survive retirement; notes were read with their records above.
+    # An assertion can reaffirm its record's links without repeating them. A citation
+    # event can do the same by edge ID, so visit those events in append order.
     cited_edges = set()
     for payload in events:
         require_proof_budget(deadline)
@@ -236,6 +235,20 @@ def canonical_dependencies(store, target_id, *, omitted_events=frozenset(), omit
         if event.reason:
             signatures |= _written_signatures(event.reason, target_id)
         found.update(_entries('event', event.event_id, event.record_id, signatures))
+    omitted_subjects = {identity for identity, _instance in omitted_records}
+    for holder, survivor in decisions:
+        require_proof_budget(deadline)
+        subject = holder.memory_id or survivor
+        if (subject is None or subject == target_id or subject in omitted_subjects
+                or holder.entry_id is not None and holder.entry_id in omitted_events):
+            continue
+        signatures = holder.signatures(target_id)
+        reason = holder.naming.get('reason')
+        if reason:
+            signatures.update(_written_signatures(reason, target_id))
+        identity = holder.entry_id or holder.correction_id
+        if identity is not None:
+            found.update(_entries('event', identity, subject, signatures))
     return found
 
 

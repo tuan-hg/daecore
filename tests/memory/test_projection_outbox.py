@@ -898,7 +898,7 @@ def test_transfer_publication_commits_every_family_and_its_obligations_once(tmp_
         erasure_generation=3,
     )
 
-    assert counts == {'records': 2, 'events': 2}
+    assert counts == {'records': 2, 'events': 2, 'corrections': 0}
     assert database.get_record(first.id).content == first.content
     assert [event.record_id for event in database.list_events()] == [first.id, second.id]
     assert [(item.record_id, item.op) for item in database.pending_projection()] == [

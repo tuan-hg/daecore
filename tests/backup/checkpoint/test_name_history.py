@@ -1,4 +1,5 @@
 """Checkpoint restoration preserves local name history without a fresh check."""
+
 from contextlib import closing
 
 from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
@@ -6,6 +7,7 @@ from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.memory.name_state import (
     ABSENCE_SECONDS,
     NameObservation,
+    assertion_basis,
     current_targets,
     missing_workspaces,
 )
@@ -33,7 +35,7 @@ def test_checkpoint_keeps_history_and_still_requires_the_new_process_check(tmp_p
     with _canonical_mutation():
         with closing(project(home)) as database:
             database.commit_remember(record, make_created_event(record.id, at=record.created_at))
-            targets = current_targets(record, database.subject_events_for_record(record_id))
+            targets = current_targets(record, assertion_basis(record, database.subject_events_for_record(record_id), database.undone_effects_for_record(record_id)))
             at = record.created_at.timestamp()
             for offset, present in ((1, True), (100, False), (101 + ABSENCE_SECONDS, False)):
                 observed = NameObservation('workspace', f'scan-{offset}', 'previous-process',
@@ -46,7 +48,7 @@ def test_checkpoint_keeps_history_and_still_requires_the_new_process_check(tmp_p
             assert before
             named = make_record('Read `config.py`.')
             database.commit_remember(named, make_created_event(named.id, at=named.created_at))
-            named_targets = current_targets(named, database.subject_events_for_record(named.id))
+            named_targets = current_targets(named, assertion_basis(named, database.subject_events_for_record(named.id), database.undone_effects_for_record(named.id)))
             named_at = named.created_at.timestamp() + 1
             observed = NameObservation('workspace', 'candidate-scan', 'previous-process', named_at, named_at + 1,
                                        'a' * 64, True, file_paths=('/workspace/alpha/config.py', '/workspace/beta/config.py'))

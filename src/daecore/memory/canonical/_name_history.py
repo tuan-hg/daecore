@@ -336,7 +336,7 @@ def _forget_name(conn, key) -> int:
                for table in _ASSERTION_TABLES)
 
 
-def apply_batch(conn, targets, observations, *, extracted, record_reader, event_reader) -> int:
+def apply_batch(conn, targets, observations, *, extracted, record_reader, event_reader, read_undone) -> int:
     """Commit one batch of captured evidence while its record instance/text still exists.
 
     Previously tracked assertions keep their evidence through later assertions
@@ -358,11 +358,12 @@ def apply_batch(conn, targets, observations, *, extracted, record_reader, event_
                 for stored in _targets_where(conn, named).values() for target in stored}
     changed = 0
     workspaces = set()
+    undone = read_undone(by_record)
     for record_id, selected in by_record.items():
         record = record_reader(record_id)
         if record is None:
             continue
-        basis = assertion_basis(record, event_reader(record_id))
+        basis = assertion_basis(record, event_reader(record_id), undone[record_id])
         for target in selected:
             key = (record_id, target.assertion_id, target.key)
             unchanged = target.assertion_id == basis.identity

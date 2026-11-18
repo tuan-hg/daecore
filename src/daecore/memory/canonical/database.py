@@ -53,6 +53,12 @@ from daecore.memory.canonical import (
 from daecore.memory.canonical._erasure import ErasureCommitCounts
 from daecore.memory.canonical._facet_labels import StoredLabel
 from daecore.memory.canonical.connections import StoreConnections
+from daecore.memory.canonical.correction_rows import (
+    Position,
+    require_consistent_history,
+    write_operation,
+    write_undo,
+)
 from daecore.memory.canonical.erasure_ledger import (
     ErasurePermission,
 )
@@ -230,13 +236,21 @@ class CanonicalDatabase(StoreConnections):
     ) -> dict[str, str]:
         """Atomically persist one correction or readoption: the records it changed and the entries it writes."""
         return self._commit_changes(records, list(recording.entries), enqueue_projection=True,
-                                    expected_revisions=expected_revisions, revision_ids=revision_ids)
+                                    expected_revisions=expected_revisions, revision_ids=revision_ids,
+                                    operation=recording.operation)
 
-    def _commit_changes(self, records, events, *, enqueue_projection, expected_revisions, revision_ids):
+    def _commit_changes(self, records, events, *, enqueue_projection, expected_revisions, revision_ids, operation=None):
         with mutation_transaction(self, records, events, expected_revisions=expected_revisions) as conn:
+            if operation is not None:
+                participants = {part.known_id for part in operation.participants if part.known_id is not None}
+                require_consistent_history(conn, participants)
             for record in records:
                 _rows.upsert_record(conn, record, force_projection=enqueue_projection)
             _rows.insert_events(conn, events)
+            if operation is not None:
+                first = conn.execute('SELECT rowid FROM events WHERE event_id=?', (events[0].event_id,)).fetchone()[0]
+                write_operation(conn, operation, description='kept', position=Position(first))
+                require_consistent_history(conn, participants)
             from daecore.memory.canonical._revisions import receipt_revisions
 
             revisions = receipt_revisions(conn, revision_ids)
@@ -258,6 +272,8 @@ class CanonicalDatabase(StoreConnections):
         try:
             with mutation_writer(self) as writer:
                 decision, records, events, removals, result = prepare()
+                participants = {ref.record_id for ref in decision.references if ref.record_id is not None}
+                require_consistent_history(writer.connection, participants)
                 writer.set_changes(records, events)
                 for record in records:
                     _rows.upsert_record(writer.connection, record, force_projection=True)
@@ -270,6 +286,8 @@ class CanonicalDatabase(StoreConnections):
                 erasure = replace(erasure, admitted_successions=tuple(
                     (pair, UNAVAILABLE_SUCCESSION) for pair in erasure.targets))
                 counts = _erasure.apply(writer.connection, erasure, erasure_generation=None)
+                write_undo(writer.connection, decision, events)
+                require_consistent_history(writer.connection, participants)
                 from daecore.testing.crashpoints import crashpoint
 
                 crashpoint('correction-cancel-before-intent')
@@ -305,7 +323,10 @@ class CanonicalDatabase(StoreConnections):
         The caller pins source evidence and holds store/publication coordination.
         """
         from daecore.evidence_identity import EvidenceKind
+        from daecore.memory.canonical.correction_erasure import erase_undo_intermediates
         from daecore.memory.records.cancellation import ordered_cancellations
+        from daecore.memory.records.correction_history.occurrences import WinnerDisposition
+        from daecore.memory.records.exclusion_identity import instance_commitment
 
         with mutation_writer(self) as writer:
             conn = writer.connection
@@ -319,19 +340,25 @@ class CanonicalDatabase(StoreConnections):
                        if identity in converted_refusals or any(exclusions.proofs[key].origin == 'forget'
                               for key in exclusions.matching(identity, incarnation))}
             state = exclusions
+            pending_removals = set(all_removals.items())
 
             def remove(targets):
                 nonlocal state
                 prepared = _erasure.prepare(conn, targets, retained_successions=state.successions_for(targets))
                 state, routes = state.extend_successions(dict(prepared.targets), dict(prepared.successions))
-                referenced = state.successions_for(dict(prepared.referenced_instances))
-                permission = ErasurePermission(0, tuple(routes.items()), tuple(
-                    (pair, referenced[pair[0]]) for pair in prepared.referenced_instances if pair[0] in referenced))
+                # A later undo must still see the replacement it owns, including its captured effects.
+                # Retire that instance's references in the same step that removes its body.
+                pending_removals.difference_update(prepared.targets)
+                referenced = state.instance_successions(set(prepared.referenced_instances) - pending_removals)
+                permission = ErasurePermission(0, tuple(routes.items()), tuple(referenced.items()))
                 prepared = replace(prepared, admitted_successions=tuple(permission.routes_for(prepared.targets).items()))
                 return _erasure.apply(conn, prepared, erasure_generation=None)
 
             counts = remove(privacy)
             records, events, processed, recovered = {}, [], [], []
+            removed = set(privacy)
+            removing_instances = {instance_commitment(identity, incarnation): (identity, incarnation)
+                                  for identity, incarnation in all_removals.items()}
             for decision in ordered_cancellations(tuple(state.cancellations.values())):
                 changed, added = prepare_inverse(decision, state, tuple(processed), frozenset(all_removals.items()))
                 if writer.invocation is not None:
@@ -341,10 +368,19 @@ class CanonicalDatabase(StoreConnections):
                     records[record.id] = record
                 _rows.insert_events(conn, added)
                 _erasure.minimize_cancellation(conn, decision)
+                if decision.winner_disposition is WinnerDisposition.CREATED:
+                    pair = removing_instances.get(decision.winner.commitment)
+                    if pair is not None and pair[0] not in removed:
+                        result = remove({pair[0]: pair[1]})
+                        counts.records_deleted += result.records_deleted
+                        counts.events_deleted += result.events_deleted
+                        removed.add(pair[0])
+                erase_undo_intermediates(conn, decision, removing_instances)
+                write_undo(conn, decision, added)
                 events.extend(added)
                 processed.append(decision)
                 recovered.append((decision, added))
-            remaining = remove({identity: incarnation for identity, incarnation in all_removals.items() if identity not in privacy})
+            remaining = remove({identity: incarnation for identity, incarnation in all_removals.items() if identity not in removed})
             counts.records_deleted += remaining.records_deleted
             counts.events_deleted += remaining.events_deleted
             writer.set_changes([record for identity, record in records.items() if identity not in all_removals],
@@ -584,7 +620,7 @@ class CanonicalDatabase(StoreConnections):
                 return None
             return _name_history.apply_batch(conn, targets, observations, extracted=extracted,
                                              record_reader=self.get_record,
-                                             event_reader=self.subject_events_for_record)
+                                             event_reader=self.subject_events_for_record, read_undone=self.undone_effects)
 
     @_requires_store_effect(Effect.MUTATE)
     def finish_name_round(self, changed: int, *, unused=(), erasure_generation: int,
@@ -702,7 +738,7 @@ class CanonicalDatabase(StoreConnections):
     # record, so they do not make the destination non-empty. Result links are
     # allowed only when they name corpus evidence.
 
-    def iter_transfer_snapshot(self) -> Iterable[tuple[str, Any]]:
+    def iter_transfer_snapshot(self, *, retained_event=None) -> Iterable[tuple[str, Any]]:
         """Yield one coherent snapshot of the transferable families.
 
         Every row is read inside a single read transaction, so a concurrent
@@ -710,12 +746,12 @@ class CanonicalDatabase(StoreConnections):
         refuses the whole read, and a malformed row raises rather than being
         quarantined: transfer opens the source read-only and never mutates it.
         Yields ``('meta', dict)`` first, then ``('record', MemoryRecord)`` in
-        ``(created_at, id)`` order, then ``('event', MemoryEvent)`` in stored order.
+        ``(created_at, id)`` order, events in stored order, then the decisions that own their effects.
         """
         conn = self._connection()
         conn.execute('BEGIN')
         try:
-            yield from _transfer.members(conn)
+            yield from _transfer.members(conn, retained_event=retained_event)
         finally:
             if conn.in_transaction:
                 conn.rollback()

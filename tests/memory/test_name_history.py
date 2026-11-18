@@ -50,9 +50,9 @@ def current_flags(store, record_id, *, boot='boot'):
     if record is None or not record.is_current:
         return ()
     events = store.subject_events_for_record(record_id)
-    basis = assertion_basis(record, events)
+    basis = assertion_basis(record, events, store.database.undone_effects_for_record(record_id))
     histories = store.name_histories((record_id,))
-    return tuple(target.reference.value for target in current_targets(record, events)
+    return tuple(target.reference.value for target in current_targets(record, basis)
                  if missing_workspaces(histories.get((record_id, basis.identity, target.key), {}).values(),
                                        workspace_ids=('workspace',), boot_id=boot, recheck_after=basis.recheck_after))
 
@@ -125,13 +125,13 @@ def test_lifecycle_initialization_keeps_the_original_name_assertion(store):
     from tests._helpers.memory_state import append_historical_events
 
     record = store.remember('Use `old.py`.', now=NOW).record
-    original = assertion_basis(record, store.subject_events_for_record(record.id))
+    original = assertion_basis(record, store.subject_events_for_record(record.id), store.database.undone_effects_for_record(record.id))
     event = MemoryEvent(record_id=record.id, event_type=MemoryEventType.REAFFIRMED,
                         created_at=NOW + timedelta(days=2),
                         reason='memory-core.v6: active at lifecycle cutover',
                         metadata={'migration_id': 'memory-core.v6'})
     append_historical_events(store, [event])
-    assert assertion_basis(store.get(record.id), store.subject_events_for_record(record.id)) == original
+    assert assertion_basis(store.get(record.id), store.subject_events_for_record(record.id), store.database.undone_effects_for_record(record.id)) == original
     seed_flag(store, record.id)
     assert event in store.subject_events_for_record(record.id)
     store.remember(record.content, now=NOW + timedelta(days=3))
@@ -150,7 +150,7 @@ def test_an_authored_save_with_migration_attribution_is_still_an_assertion(store
         record_id=record.id, event_type=MemoryEventType.REAFFIRMED, created_at=at,
         reason='The author confirms this still applies.', metadata={'migration_id': 'memory-core.v6'},
     )])
-    assert assertion_basis(store.get(record.id), store.subject_events_for_record(record.id)).asserted_at == at.timestamp()
+    assert assertion_basis(store.get(record.id), store.subject_events_for_record(record.id), store.database.undone_effects_for_record(record.id)).asserted_at == at.timestamp()
     assert not current_flags(store, record.id)
 
 
@@ -652,7 +652,7 @@ def test_imports_keep_unchanged_history_and_remove_replaced_or_revoked_evidence(
     import_native_memory_sources(config, [source])
     with closing(MemoryStore(config)) as store:
         record, = store.list_records()
-        basis = assertion_basis(record, store.subject_events_for_record(record.id))
+        basis = assertion_basis(record, store.subject_events_for_record(record.id), store.database.undone_effects_for_record(record.id))
         seed_flag(store, record.id, at=basis.asserted_at)
         prior = store.name_histories((record.id,))
     if change == 'revoked':

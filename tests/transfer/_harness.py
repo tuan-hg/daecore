@@ -586,7 +586,8 @@ class TransferHomes:
                     *store.subject_events_for_record(record_id), *events,
                 ]
                 materialize_lifecycle(
-                    record, events=history, now=events[-1].created_at,
+                    record, events=history, undone=store.database.undone_effects_for_record(record_id),
+                    now=events[-1].created_at,
                 )
                 with canonical_mutation():
                     store.database.commit_record_events([record], events)

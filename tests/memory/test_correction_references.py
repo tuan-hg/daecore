@@ -6,22 +6,32 @@ decision explains.
 """
 import json
 import sqlite3
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from daecore.memory.canonical.correction_erasure import erase
+from daecore.memory.canonical.correction_reads import correction_history, latest_transition
 from daecore.memory.canonical.correction_references import index_names, named_by, reference_rows
 from daecore.memory.canonical.correction_row_data import OperationRows, RouteEvidence, read_rows
-from daecore.memory.correction import merge_records, revert_correction, supersede_record
+from daecore.memory.canonical.correction_transfer import admit_correction, correction_members
+from daecore.memory.correction import (
+    CorrectionDependencyError,
+    merge_records,
+    revert_correction,
+    supersede_record,
+)
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.succession import SuccessionEndpoint
 from tests._helpers.correction_conversion import (
     UNDONE_SHAPES,
     converted,
+    converted_entries,
     forget,
     tables,
+    timeline,
     undone_then_described_memory_forgotten,
 )
 from tests._helpers.correction_names import names_agree
@@ -38,6 +48,58 @@ def _correct(store, target, winner, *, created=False, at=NOW):
         reason='The policy changed.', now=at,
         expected_revisions=reviewed_revisions(store, target.id, winner=winner, winner_created=created),
     ), replacement=replacement)['correction_id']
+
+
+def test_a_reason_kept_only_on_a_surviving_replacement_still_explains_an_undo_blocker(store):
+    old = store.remember('First rule.', now=NOW).record
+    new = store.remember('Revised first rule.', now=NOW, _pending_winner_for=old.id).record
+    first = _correct(store, old, new, created=True)
+    target, survivor = [store.remember(text, now=NOW).record for text in ('Second rule.', 'Revised second rule.')]
+    supersede_record(store, target.id, CorrectionRequest(
+        reason='The second rule follows ' + new.id, now=NOW,
+        expected_revisions=reviewed_revisions(store, target.id, winner=survivor)), replacement=Replacement(survivor))
+    forget(store, target, NOW)
+    with pytest.raises(CorrectionDependencyError) as refused:
+        revert_correction(store, first, now=NOW + timedelta(days=2))
+    assert ('history', survivor.id) in refused.value.dependents
+    assert store.get(new.id).is_current
+
+
+def test_an_older_undos_own_reason_survives_transfer_and_forgets_the_memory_it_names(store):
+    target, winner, cited = [store.remember(text, now=NOW).record for text in ('Old rule.', 'New rule.', 'Evidence.')]
+    correction = _correct(store, target, winner)
+    revert_correction(store, correction, now=NOW + timedelta(days=1))
+    reason = f'The original decision overlooked {cited.id}.'
+    events = [replace(entry, reason=reason) if entry.event_type is MemoryEventType.CORRECTION_REVERTED else entry
+              for entry in store.list_events()]
+    source = converted_entries(events)
+    received = timeline(tables(), events)
+    for member in correction_members(source, list(source.execute('SELECT rowid,event_id FROM events ORDER BY rowid'))):
+        admit_correction(received, member)
+    for conn in (source, received):
+        assert latest_transition(conn, target.id).reason == reason
+        assert {step.reason for step in correction_history(conn, correction).transitions()
+                if step.kind == 'reverted'} == {reason}
+        assert ('structure', cited.id, '') in reference_rows(read_rows(conn, correction))
+        erase(conn, {cited.id}, {(cited.id, cited.incarnation_id)})
+        assert cited.id not in latest_transition(conn, target.id).reason
+        assert ('structure', cited.id, '') not in reference_rows(read_rows(conn, correction))
+
+
+def test_a_conflict_in_a_replacements_earlier_history_refuses_the_whole_new_correction(store):
+    old, winner, fresh = [store.remember(text, now=NOW).record for text in ('A rule.', 'Replacement.', 'Other rule.')]
+    first = _correct(store, old, winner)
+    conn = store.database._connection()
+    conn.execute("UPDATE correction_participants SET preimage='{}' WHERE role='target' AND memory_id=?", (old.id,))
+    conn.commit()
+    before = [row.event_id for row in store.list_events()]
+    with pytest.raises(ValueError, match=first):
+        _correct(store, fresh, winner)
+    assert store.get(fresh.id).is_current and [row.event_id for row in store.list_events()] == before
+    unrelated = store.remember('Unrelated policy.', now=NOW).record
+    supersede_record(store, unrelated.id, CorrectionRequest(
+        reason='Expired.', now=NOW, expected_revisions=reviewed_revisions(store, unrelated.id)))
+    assert not store.get(unrelated.id).is_current
 
 
 @pytest.mark.parametrize('shape', UNDONE_SHAPES)
@@ -79,7 +141,7 @@ def test_names_no_kept_entry_carries_are_held_by_the_rows_alone(store):
     described_on = next(event.record_id for event in events if event.event_type is MemoryEventType.SUPERSEDED)
     other = next(target for target in targets if target.id != described_on)
     whole = reference_rows(read_rows(conn, merged, entries=True))
-    # The memory whose entry describes the decision leaves; the rows keep the description, as they will.
+    # Forget the memory that held the original description. The surviving participants still share the decision.
     gone = next(target for target in targets if target.id == described_on)
     erase(conn, {gone.id}, {(gone.id, gone.incarnation_id)})
     conn.execute('DELETE FROM events WHERE record_id = ?', (gone.id,))
@@ -171,7 +233,8 @@ def test_a_participant_the_decision_has_no_place_for_is_still_named():
     assert ('structure', passed, '') in reference_rows(adoption)
 
 
-def test_the_entry_of_a_retirement_no_decision_explains_names_only_what_its_reason_names():
+@pytest.mark.parametrize('basis', ['recorded', 'historical'])
+def test_an_old_retirement_notice_names_only_the_evidence_it_carried(basis):
     memory, named, entry = mem_ref('retired'), mem_ref('named'), evt_ref('notice')
     route = SuccessionEndpoint('successor', mem_ref('elsewhere'), 'b' * 64)
     rows = OperationRows(
@@ -181,18 +244,20 @@ def test_the_entry_of_a_retirement_no_decision_explains_names_only_what_its_reas
                    'assertion': None, 'carried_date': None, 'anchor_rowid': 1, 'anchor_step': 0},
         slots=({'slot_key': 0, 'role': 'target', 'ordinal': 0, 'identity_state': 'known', 'memory_id': memory,
                 'instance_state': 'unknown', 'incarnation_id': None, 'preimage': None, 'entry_id': entry,
-                'undo_entry_id': None, 'route_evidence': RouteEvidence('recorded', route).to_json()},),
+                'undo_entry_id': None, 'route_evidence': RouteEvidence(basis, route).to_json()},),
         cancellation=None, effects=(), compensating=(),
         entries={entry: {'event_id': entry, 'rowid': 1, 'event_type': 'superseded', 'record_id': memory,
                          'created_at': '2026-06-11T00:00:00Z'}})
     holders = named_by(rows)
     (kept,) = [holder for holder in holders if holder.entry_id == entry]
-    # Its entry never named its own memory or a replacement: only the memory its reason spells.
-    assert {target for _owner, target, _instance in kept.reference_rows()} == {named}
+    expected = {named, route.target_id} if basis == 'historical' else {named}
+    assert {target for _owner, target, _instance in kept.reference_rows()} == expected
+    assert bool(kept.signatures(route.target_id)) == (basis == 'historical')
     assert kept.signatures(named) and not kept.signatures(memory)
-    # The recorded route and the memory itself are the rows' own names.
+    # Only a route copied from the record lacks a timeline entry that carried it.
     alone = {row for holder in holders if holder.entry_id is None for row in holder.reference_rows()}
-    assert {('succession', route.target_id, 'b' * 64), ('structure', memory, '')} <= alone
+    assert (('succession', route.target_id, 'b' * 64) in alone) == (basis == 'recorded')
+    assert ('structure', memory, '') in alone
 
 
 @pytest.mark.parametrize('kind,role', [('replace', 'target'), ('readopt', 'path')])
@@ -219,22 +284,22 @@ def test_the_index_holds_a_decision_s_names_under_its_key_and_nothing_a_decision
     (key,) = (row[0] for row in conn.execute('SELECT operation_key FROM correction_operations'))
     index_names(conn, key)
     held = {tuple(row) for row in conn.execute(
-        'SELECT owner_kind, owner_id, owner, target_id, target_incarnation_id FROM correction_reference_index')}
+        'SELECT owner_kind, owner_id, owner, target_id, target_incarnation_id FROM durable_reference_index')}
     assert held == {('operation', str(key), *named)
                     for named in reference_rows(read_rows(conn, correction, entries=True))}
     assert ('operation', str(key), 'succession', winner.id, winner.incarnation_id) in held
     # Writing again changes nothing, and a decision the rows no longer hold keeps no names.
     index_names(conn, key)
-    assert conn.execute('SELECT COUNT(*) FROM correction_reference_index').fetchone()[0] == len(held)
+    assert conn.execute('SELECT COUNT(*) FROM durable_reference_index').fetchone()[0] == len(held)
     for invalid_key in (0, -key):
         with pytest.raises(sqlite3.IntegrityError, match='operation_key > 0'):
             conn.execute('UPDATE correction_operations SET operation_key = ? WHERE operation_key = ?', (invalid_key, key))
     for table in ('correction_effects', 'correction_participants', 'correction_operations'):
         conn.execute(f'DELETE FROM {table}')
     index_names(conn, key)
-    assert conn.execute('SELECT COUNT(*) FROM correction_reference_index').fetchone()[0] == 0
+    assert conn.execute('SELECT COUNT(*) FROM durable_reference_index').fetchone()[0] == 0
     # A decision is named by its key and cites nothing.
-    insert = ('INSERT INTO correction_reference_index(owner_kind, owner_id, owner, target_id, target_incarnation_id)'
+    insert = ('INSERT INTO durable_reference_index(owner_kind, owner_id, owner, target_id, target_incarnation_id)'
               " VALUES ('operation', ?, ?, ?, '')")
     # Its key has one spelling, so writing a decision's names again always replaces every row it had.
     other_spellings = [f'0{key}', f'+{key}', f' {key}', f'{key}.0', '0', f'-{key}', '9' * 30, '']
@@ -264,7 +329,7 @@ def test_writing_one_decision_s_names_again_leaves_every_other_decision_s_as_the
 
     def held():
         return {tuple(row) for row in conn.execute(
-            'SELECT owner_kind, owner_id, owner, target_id, target_incarnation_id FROM correction_reference_index')}
+            'SELECT owner_kind, owner_id, owner, target_id, target_incarnation_id FROM durable_reference_index')}
 
     before = held()
     assert ('operation', '70', 'written', mem_ref('named'), '') in before

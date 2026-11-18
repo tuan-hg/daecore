@@ -8,6 +8,7 @@ from copy import deepcopy
 from types import SimpleNamespace
 
 from daecore.memory.records.contracts import MemoryEventType
+from daecore.memory.records.correction_history.undone_effects import UndoneEffects
 from tests._helpers.memory_revisions import observation_fixture
 
 
@@ -50,6 +51,12 @@ class CurrentInspectionStore:
 
     def subject_events_for_record(self, identity):
         return deepcopy(self._events) if identity == self._record.id else []
+
+    def undone_effects(self, record_ids):
+        return {identity: UndoneEffects() for identity in record_ids}
+
+    def undone_effects_for_record(self, identity):
+        return self.undone_effects((identity,))[identity]
 
     def name_assertion_targets(self, _record_ids, *, assertion_ids=None):
         # No name pass has read this record yet.

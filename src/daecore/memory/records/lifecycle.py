@@ -1,4 +1,4 @@
-"""Owned-memory lifecycle: one pure, event-derived tier/attention model.
+"""Derive an owned memory's tier and attention from its events and recorded undos.
 
 Only authored memory has lifecycle state. Every owned
 revision carries an effective tier that policy alone decides and an attention
@@ -7,13 +7,13 @@ a score: strength, half-life, decay, demotion thresholds, and population caps
 do not exist.
 
 The single derivation is :func:`derive_lifecycle` — a chronological walk over
-one revision's typed events. Every writer that appends a lifecycle-relevant
+one revision's typed events, excluding assertion credit withdrawn by a recorded undo. Every writer that appends a lifecycle-relevant
 event recomputes the state through it and materializes the result onto the
 record (``dormant_at``, ``auto_long_until``,
 ``dormancy_basis_event_id``); readers derive attention and effective tier by
 comparing those materialized deadlines with the current clock. Materialized
 fields are projections of this function and can always be revalidated against
-the authoritative events.
+the events and correction decisions.
 
 Exact rules (``owned-lifecycle``):
 
@@ -23,8 +23,8 @@ Exact rules (``owned-lifecycle``):
 - current qualifying events: revision creation; arrival on this installation
   through a continuity transfer; a completed response returning
   the exact revision at final rank 1-10, at least 24 hours after its last credit;
-  or exact-duplicate reaffirmation through
-  ``remember``. Each resets the dormancy anchor, including on a dormant
+  or a reaffirmation or readoption that grants credit. Each resets the
+  dormancy anchor, including on a dormant
   revision, which thereby becomes active again. An annotation is additive
   context only and never changes lifecycle state.
 - an auto revision promotes to long after credited top-ten deliveries on
@@ -48,6 +48,7 @@ from daecore.memory.records.contracts import (
     MemoryEventType,
     latest_arrival_index,
 )
+from daecore.memory.records.correction_history.undone_effects import UndoneEffects
 
 if TYPE_CHECKING:
     from daecore.memory.records.schema import MemoryEvent
@@ -187,9 +188,10 @@ def derive_lifecycle(
     *,
     created_at: datetime,
     events: list[MemoryEvent],
+    undone: UndoneEffects,
     now: datetime,
 ) -> LifecycleState:
-    """Derive one revision's lifecycle state from its typed event history.
+    """Derive one revision's lifecycle, excluding assertions undone by ``now``.
 
     ``events`` are this revision's own events (subject ``record_id`` equals
     the revision id), in durable append order so receipt boundaries survive
@@ -199,9 +201,7 @@ def derive_lifecycle(
     migrated revision with sparse history still derives a defined state.
     """
 
-    from daecore.memory.records.correction_history.effects import canceled_assertion_ids
-
-    canceled = canceled_assertion_ids(events, at=now)
+    canceled = undone.assertions(events, at=now)
     receipt_index = latest_arrival_index(events, at=now)
     receipt = events[receipt_index] if receipt_index is not None else None
     local_events = events[receipt_index:] if receipt_index is not None else events
@@ -323,7 +323,7 @@ def stamp_lifecycle(record, state: LifecycleState) -> None:
         setattr(record, field, getattr(state, 'policy_id' if field == 'lifecycle_policy_id' else field))
 
 
-def materialize_lifecycle(record, *, events: list, now: datetime) -> None:
+def materialize_lifecycle(record, *, events: list, undone: UndoneEffects, now: datetime) -> None:
     """Stamp one owned record's derived lifecycle state in place.
 
     The single materialization helper every lifecycle writer shares, so the
@@ -335,7 +335,7 @@ def materialize_lifecycle(record, *, events: list, now: datetime) -> None:
         return
     stamp_lifecycle(
         record,
-        derive_lifecycle(created_at=record.created_at, events=events, now=now),
+        derive_lifecycle(created_at=record.created_at, events=events, undone=undone, now=now),
     )
 
 

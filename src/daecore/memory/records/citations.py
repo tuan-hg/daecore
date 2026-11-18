@@ -760,11 +760,9 @@ class _CitationHistory:
         if not citations_match(self._replay(), record.citations):
             self._refuse_inverse(record)
 
-    def _surviving_assertions(self, canceled):
-        from daecore.memory.records.correction_history.effects import citation_cancelers
-
+    def _surviving_assertions(self, canceled, compensating):
         self._canceled = canceled
-        self._canceled_owners = citation_cancelers(self._events)
+        self._compensating = compensating
         self._actual, self._desired = {}, {}
         for event in self._ordered:
             self._apply_inverse_event(event)
@@ -776,7 +774,7 @@ class _CitationHistory:
         self._apply(self._actual, added, metadata['removed'])
         if event.event_id in self._canceled:
             return
-        if metadata['operation'] == 'revert' and metadata.get('correction_id') in self._canceled_owners:
+        if event.event_id in self._compensating:
             return
         self._apply(self._desired, added, metadata['removed'])
         for edge in metadata['reasserted']:
@@ -784,16 +782,14 @@ class _CitationHistory:
                 raise CitationRevertConflict('an independent citation assertion has no retained binding')
             self._desired[edge] = self._actual[edge]
 
-    def inverse(self, record, effect_ids):
-        from daecore.memory.records.correction_history.effects import canceled_citation_ids
-
+    def inverse(self, record, effect_ids, undone):
         self._require_effects(record, effect_ids)
-        canceled = canceled_citation_ids(self._events)
+        canceled = undone.citations(self._events)
         touched, material = self._scope(effect_ids)
         if not self._needs_replay(touched, material, canceled):
             return [], []
         self._require_current(record)
-        actual, desired = self._surviving_assertions(canceled | effect_ids)
+        actual, desired = self._surviving_assertions(canceled | effect_ids, undone.compensating(self._events))
         restore = [desired[edge] for edge in sorted(touched) if edge in desired and desired[edge] != actual.get(edge)]
         remove = sorted(edge for edge in touched if edge in actual and edge not in desired)
         return restore, remove
@@ -811,11 +807,11 @@ def citations_match(first: list[dict[str, Any]], second: list[dict[str, Any]]) -
     )
 
 
-def correction_citation_inverse(record: Any, events: list[Any], *, effect_ids: frozenset[str]) -> tuple[list, list[str]]:
+def correction_citation_inverse(record: Any, events: list[Any], *, effect_ids: frozenset[str], undone) -> tuple[list, list[str]]:
     """Undo correction-owned effects while retaining independent assertions."""
     if not effect_ids:
         return [], []
-    return _CitationHistory(events, str(record.incarnation_id)).inverse(record, effect_ids)
+    return _CitationHistory(events, str(record.incarnation_id)).inverse(record, effect_ids, undone)
 
 
 __all__ = [

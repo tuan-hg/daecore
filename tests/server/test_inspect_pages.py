@@ -18,6 +18,7 @@ from daecore.memory.records.schema import MemoryEvent
 from daecore.memory.records.succession import UNAVAILABLE_SUCCESSION
 from daecore.storage.index import connections
 from daecore.storage.index.document_writers import IndexedDocument, delete_document, write_document
+from tests._helpers.correction_conversion import seed_converted_history
 from tests._helpers.evidence_ids import shown
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_state import append_historical_events
@@ -175,7 +176,7 @@ def _older_chain(store, *words):
     newest = make_record(words[-1])
     at = newest.created_at
     records = [*(make_record(text, invalid_at=at, succession=UNAVAILABLE_SUCCESSION) for text in words[:-1]), newest]
-    store.database.commit_record_events(records, [
+    seed_converted_history(store, records, [
         *(make_created_event(record.id, at=record.created_at) for record in records),
         *(make_superseded_event(before.id, winner_id=after.id, at=at, correction_id=corr_ref(f'older-{index}'),
                                 authored=True)
@@ -200,21 +201,10 @@ def test_an_old_chain_with_no_stored_links_reads_whole_from_either_end(served):
 
 
 def test_a_merge_stays_whole_when_only_its_correction_joins_the_targets(served):
-    from tests._helpers.evidence_ids import corr_ref
-    from tests._helpers.records import make_created_event, make_record, make_superseded_event
-
     tools, _base, store = served
-    at = make_record('A clock for this history.').created_at
-    first = make_record('The first merged view.', invalid_at=at, succession=UNAVAILABLE_SUCCESSION)
-    second = make_record('The second merged view.', invalid_at=at, succession=UNAVAILABLE_SUCCESSION)
-    # The winner is gone, so the shared correction is all that links the two targets.
-    gone = make_record('The merged wording, since forgotten.')
-    identity = corr_ref('merge-without-a-winner')
-    store.database.commit_record_events([first, second], [
-        *(make_created_event(record.id, at=record.created_at) for record in (first, second)),
-        *(make_superseded_event(record.id, winner_id=gone.id, at=at, correction_id=identity, authored=False)
-          for record in (first, second)),
-    ])
+    winner, (first, second) = _family(store, ['The first merged view.', 'The second merged view.'])
+    with store._locked():
+        store.database.commit_erasure({winner.id: winner.incarnation_id})
     assert rendered(tools['inspect'](id=first.id, include=['bodies']))['bodies'] == _wording(second)
     assert rendered(tools['inspect'](id=second.id, include=['bodies']))['bodies'] == _wording(first)
 

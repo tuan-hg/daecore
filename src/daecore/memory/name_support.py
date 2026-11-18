@@ -10,6 +10,7 @@ from typing import Literal, NotRequired, TypedDict
 from daecore.documents.excerpts import bounded_prefix
 from daecore.memory.name_state import (
     NameHistory,
+    assertion_basis,
     countdown_start,
     missing_workspaces,
     read_assertion_targets,
@@ -166,6 +167,7 @@ class NameSupportRead:
         self.events, self.histories, self.reviews, self.targets = {}, {}, {}, {}
         # Per record: names whose current disappearance a reader acknowledged.
         self.acknowledged = {}
+        self.undone = {}
         self._missing = {}
         self._settled = None
         if index is None or not boot_id or not self.entries:
@@ -201,6 +203,7 @@ class NameSupportRead:
         for offset in range(0, len(ids), 400):
             batch = ids[offset:offset + 400]
             self.events.update(self.reader.subject_events_for_records(batch))
+            self.undone.update(self.reader.undone_effects(batch))
             self.histories.update(self.reader.name_histories(batch))
             self.reviews.update(self.reader.name_reviews(batch))
             self.targets.update(self.reader.name_assertion_targets(batch))
@@ -252,7 +255,8 @@ class NameSupportRead:
             return NamesAssessment(not_tracked=len(extract_names(record.content)))
         self.prefetch((record,))
         events = self.events[record.id]
-        basis, targets = read_assertion_targets(record, events, self.targets)
+        basis = assertion_basis(record, events, self.undone[record.id])
+        targets = read_assertion_targets(record, basis, self.targets)
         gone, acknowledged, recent = [], [], []
         unchecked = untracked = 0
         for target in targets:
@@ -292,7 +296,7 @@ class NameSupportRead:
             else:
                 recent.append((name.name, countdown_start(judged.values(), rows.values())))
         if exhaustive and self.targets.get((record.id, basis.identity)) and not self._settled_scans():
-            _basis, every = read_assertion_targets(record, events, {}, basis=basis)
+            every = read_assertion_targets(record, basis, {})
             unchecked += len({target.key for target in every} - {target.key for target in targets})
         self.acknowledged[record.id] = tuple(sorted(acknowledged, key=lambda item: item[0].name))
         return NamesAssessment(tuple(sorted(gone, key=lambda item: item.name)), len(recent), unchecked, untracked,

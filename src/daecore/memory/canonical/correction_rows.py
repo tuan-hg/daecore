@@ -19,9 +19,9 @@ from daecore.memory.records.correction_history.derivation import (
     DerivedState,
     History,
     RouteObservation,
+    derive,
     observed,
 )
-from daecore.memory.records.correction_history.entries import HistoryEntry
 from daecore.memory.records.correction_history.occurrences import (
     CorrectionHistoryError,
     WinnerDisposition,
@@ -30,7 +30,6 @@ from daecore.memory.records.correction_history.occurrences import (
     validate_snapshot,
 )
 from daecore.memory.records.correction_history.operations import (
-    STEP_KINDS,
     UNOBSERVED,
     Absent,
     CorrectionAssessment,
@@ -38,7 +37,6 @@ from daecore.memory.records.correction_history.operations import (
     Ownership,
     Participant,
 )
-from daecore.memory.records.schema import MemoryEvent
 from daecore.memory.records.succession import (
     TERMINAL_SUCCESSION,
     UNAVAILABLE_SUCCESSION,
@@ -46,7 +44,6 @@ from daecore.memory.records.succession import (
 )
 from daecore.time_utils import format_time, parse_time
 
-from .correction_erasure import erase
 from .correction_references import index_names
 from .correction_row_data import OperationRows, RouteEvidence, read_rows, read_rows_by_key
 
@@ -157,14 +154,14 @@ def write_operation(conn, operation: Operation, *, description: Literal['kept', 
 
 def write_cancellation(conn, operation_key: int, *, commitment: str | None, decided_at,
                        attribution: Mapping[str, Any], position: Position, undo_entries: Mapping[int, str],
-                       compensating_ids: tuple[str, ...] = ()) -> int:
+                       compensating_ids: tuple[str, ...] = (), reason: str | None = None) -> int:
     """Store one applied undo of ``operation_key``: the entry it wrote for each participant, by the participant's
-    place, and the compensating entries; returns its key. ``commitment`` is None for an undo from before undo
-    decisions were sealed."""
+    place, and the compensating entries. Preserve the undo's own reason when older history records one.
+    An undo written before decisions were sealed has no commitment. Return the stored undo's key."""
     cursor = conn.execute(
-        'INSERT INTO correction_cancellations(operation_key, commitment, decided_at, attribution, anchor_rowid,'
-        ' anchor_step) VALUES (?,?,?,?,?,?)',
-        (operation_key, commitment, format_time(decided_at), json.dumps(dict(attribution), sort_keys=True),
+        'INSERT INTO correction_cancellations(operation_key, commitment, decided_at, reason, attribution, anchor_rowid,'
+        ' anchor_step) VALUES (?,?,?,?,?,?,?)',
+        (operation_key, commitment, format_time(decided_at), reason, json.dumps(dict(attribution), sort_keys=True),
          position.rowid, position.step),
     )
     key = cursor.lastrowid
@@ -175,21 +172,24 @@ def write_cancellation(conn, operation_key: int, *, commitment: str | None, deci
             raise ValueError('an undo entry names no participant of its operation')
     conn.executemany('INSERT INTO correction_effects(effect_id, cancellation_key, ordinal) VALUES (?,?,?)',
                      [(effect, key, ordinal) for ordinal, effect in enumerate(compensating_ids)])
+    index_names(conn, operation_key)
     return key
 
 
-def write_undo(conn, decision, appended, removals: Mapping[str, str] | None = None) -> int | None:
+def write_undo(conn, decision, appended) -> int | None:
     """Store the undo a sealed ``decision`` applied, from the entries it appended, after they were inserted, and
-    the exact instances it removed (``removals``, memory id to instance); returns its key.
+    after the caller has erased any removed instances; returns its key.
 
     Each undo entry belongs to the participant whose memory it is on; every other appended entry compensates for an
-    effect. An undo that appended nothing sits after the last rowid ever allocated. The undo takes back the
-    decision's reason, and every slot of a removed instance becomes an erased slot. Applying the same sealed undo
-    again with nothing appended applies nothing new and returns None; an undo sealed by another decision is refused.
+    effect. An undo that appended nothing sits after the last rowid ever allocated. Clear the original correction's reason.
+    Reapplying the same sealed undo with nothing appended returns None. A conflicting undo is refused.
     The stored undo is then read back strictly, so an undo that leaves out a retained participant fails its write.
     """
     stored = read_operation(conn, decision.correction_id)
     if stored is None:
+        if not appended:
+            # Recovery can see a snapshot predating the correction, or one whose last participant was forgotten.
+            return None
         raise ValueError('an undo names an operation the store does not hold')
     if stored.cancellation is not None:
         if stored.cancellation.commitment != decision.commitment:
@@ -212,14 +212,11 @@ def write_undo(conn, decision, appended, removals: Mapping[str, str] | None = No
                                          (appended[0].event_id,)).fetchone()[0])
     else:
         position = _after_last_allocated(conn)
+    conn.execute('UPDATE correction_operations SET reason = NULL WHERE operation_key = ?', (stored.key,))
     key = write_cancellation(conn, stored.key, commitment=decision.commitment,
                              decided_at=parse_time(decision.canceled_at),
                              attribution=dict(zip(ATTRIBUTION_FIELDS, decision.actor, strict=True)),
                              position=position, undo_entries=undo, compensating_ids=tuple(compensating))
-    conn.execute('UPDATE correction_operations SET reason = NULL WHERE operation_key = ?', (stored.key,))
-    index_names(conn, stored.key)
-    if removals:
-        erase(conn, removals.keys(), removals.items())
     read_operation(conn, decision.correction_id)
     return key
 
@@ -391,6 +388,8 @@ def _proved(rows: OperationRows) -> StoredOperation:
     cancellation = _cancellation(rows, placed)
     for place in evidence:
         participant = operation.participants[place]
+        if evidence[place].basis == 'historical' and (operation.kind != 'unknown' or participant.role != 'target'):
+            raise CorrectionHistoryError('a historical route hint must belong to an unidentified retirement notice')
         if participant.role == 'winner' and (operation.disposition is not WinnerDisposition.CREATED or not cancellation):
             raise CorrectionHistoryError('a replacement owns a closed period only when its undo kept it closed')
     _require_proved(operation, description=description, complete=complete, cancellation=cancellation)
@@ -667,13 +666,14 @@ def _operation_steps(stored: StoredOperation, timeline: Timeline):
     for place, part in enumerate(operation.participants):
         if part.role == 'target' and part.event_id is not None:
             rowid, at = place_of(part.event_id, operation.at)
-            # A time and reason alone report a retirement. Only a proved period supplies a closing step.
-            if operation.kind == 'unknown' and place not in stored.route_evidence:
+            # A notice can retain a route hint after the memory has become current again.
+            # Only evidence for the recorded retirement establishes a closing step.
+            evidence = stored.route_evidence.get(place)
+            if operation.kind == 'unknown' and (evidence is None or evidence.basis == 'historical'):
                 continue
             kind = 'unknown_retirement' if operation.kind == 'unknown' else 'close'
             step = _RowStep(stored, place, kind, part.event_id, at)
             closing.append((rowid, step))
-            evidence = stored.route_evidence.get(place)
             if evidence is not None and evidence.basis == 'forgotten':
                 owner = stored.key if operation.kind == 'unknown' else operation.public_id
                 observations.append(RouteObservation(part.known_id, owner, format_time(at), evidence.route,
@@ -701,28 +701,55 @@ def _operation_steps(stored: StoredOperation, timeline: Timeline):
     return steps, closing, observations
 
 
-def read_history(conn):
-    """The derivation's whole timeline from the stored operations, in append order.
+def _history_rows(conn, memory_ids):
+    if memory_ids is None:
+        for (key,) in conn.execute('SELECT operation_key FROM correction_operations ORDER BY operation_key'):
+            yield read_rows_by_key(conn, key, entries=True)
+        return
+    pending = set(memory_ids)
+    seen_memories, seen_operations = set(), set()
+    while pending:
+        identities = sorted(pending)
+        seen_memories.update(pending)
+        pending.clear()
+        keys = conn.execute('SELECT DISTINCT slot.operation_key FROM json_each(?) seed'
+                            ' CROSS JOIN correction_participants slot INDEXED BY idx_correction_participant_memory'
+                            ' ON slot.memory_id=seed.value ORDER BY slot.operation_key', (json.dumps(identities),))
+        for (key,) in keys:
+            if key in seen_operations:
+                continue
+            seen_operations.add(key)
+            rows = read_rows_by_key(conn, key, entries=True)
+            pending.update(slot['memory_id'] for slot in rows.slots
+                           if slot['memory_id'] is not None and slot['memory_id'] not in seen_memories)
+            yield rows
 
-    Each operation and undo gives its steps from its rows, at the places of its own entries; an entry one of them
-    owns is that step and nothing more. Every other entry of the timeline is a step as it is stored.
+
+def require_consistent_history(conn, memory_ids):
+    """Refuse a decision when its connected history contradicts itself."""
+    result = derive(read_history(conn, memory_ids))
+    if result.faults:
+        faults = ', '.join(sorted(map(str, result.faults)))
+        raise CorrectionHistoryError(f'The retained correction history conflicts at {faults}.')
+    return result
+
+
+def read_history(conn, memory_ids=None):
+    """The ordered decisions connected to the selected memories, or every decision for a full inspection.
+
+    Timeline rows establish placement and event kind. All retirement facts, including reopenings, come from
+    the decisions themselves. An ordinary assertion or citation cannot open a new validity period.
     """
-    correction_types = frozenset(kind.value for kind in STEP_KINDS)
-    timeline, others = {}, []
-    for row in conn.execute('SELECT rowid, event_id, record_id, event_type, created_at, payload FROM events'):
-        timeline[row['event_id']] = (row['rowid'], row['event_type'], row['created_at'], row['record_id'])
-        if row['event_type'] not in correction_types:
-            others.append((row['rowid'], row['event_id'], row['payload']))
-    owned = {effect for (effect,) in conn.execute('SELECT effect_id FROM correction_effects')}
     steps, corrections, observations, faults = [], {}, [], set()
-    for row in conn.execute('SELECT * FROM correction_operations ORDER BY operation_key'):
+    for rows in _history_rows(conn, memory_ids):
+        row = rows.operation
         try:
             if row['kind'] == 'abandon':
-                step = _abandoned(read_rows_by_key(conn, row['operation_key']))
+                step = _abandoned(rows)
                 steps.append((step.position, step))
                 continue
-            stored = _stored(conn, row['operation_key'])
-            mine, closing, routes = _operation_steps(stored, timeline)
+            stored = prove(rows)
+            mine, closing, routes = _operation_steps(stored, rows.timeline())
         except CorrectionHistoryError:
             # A decision its rows do not prove is a fault under its own id; the rest of the timeline still reads.
             faults.add(row['public_id'] or row['operation_key'])
@@ -743,13 +770,36 @@ def read_history(conn):
                                          and winner is not None and isinstance(winner.memory_id, str)),
             created_winner_closing=stored.key,
         )
-    for rowid, event_id, payload in others:
-        if event_id not in owned:
-            steps.append((Position(rowid), HistoryEntry(MemoryEvent.from_dict(json.loads(payload)))))
     steps.sort(key=lambda item: item[0])
     return History(corrections, tuple(step for _rowid, step in steps), observations, frozenset(faults))
 
 
+def surviving_routes(conn, changes):
+    """Attach each published route to the slot closing that memory in this writer's snapshot."""
+    if not changes:
+        return {}
+    rebuilt = derive(read_history(conn, changes))
+    routes = {}
+    for identity, (invalid_at, closed_by, route) in changes.items():
+        expected = rebuilt.expected.get(identity)
+        if expected is None or (expected.state.invalid_at, expected.state.closed_by) != (invalid_at, closed_by):
+            continue
+        closing, _at = expected.state.period
+        if closing is None or closing in rebuilt.faults:
+            continue
+        if isinstance(closing, int):
+            row = conn.execute('SELECT operation_key, slot_key FROM correction_participants WHERE operation_key=?'
+                               " AND memory_id=? AND role IN ('target','winner')", (closing, identity)).fetchone()
+        else:
+            row = conn.execute('SELECT op.operation_key, slot.slot_key FROM correction_operations op'
+                               ' JOIN correction_participants slot USING(operation_key)'
+                               " WHERE op.public_id=? AND slot.memory_id=? AND slot.role='target'",
+                               (closing, identity)).fetchone()
+        if row is not None:
+            routes[tuple(row)] = route
+    return routes
+
+
 __all__ = ['Position', 'StoredCancellation', 'StoredOperation', 'Timeline',
-           'prove', 'prove_timeline', 'read_history', 'read_operation',
-           'stored_time', 'write_abandonment', 'write_cancellation', 'write_operation', 'write_undo']
+           'prove', 'prove_timeline', 'read_history', 'read_operation', 'require_consistent_history',
+           'stored_time', 'surviving_routes', 'write_abandonment', 'write_cancellation', 'write_operation', 'write_undo']

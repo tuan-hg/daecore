@@ -154,3 +154,36 @@ def test_restore_checks_one_source_snapshot_and_preserves_the_previous_state_on_
     with closing(MemoryStore(config)) as store:
         assert all(store.get(identity).is_current for identity in current)
         assert store.get(removed[0]) is None
+
+
+def test_restore_refuses_a_readoption_that_contradicts_a_sealed_undo(installation, tmp_path):
+    from daecore.memory.correction_state import review_retirement
+    from daecore.memory.records.remember import ReadoptionIntent
+
+    config, engine, _source = installation
+    original, readopted = tmp_path / 'original', tmp_path / 'readopted'
+    with _canonical_mutation(), closing(MemoryStore(config)) as store:
+        target = store.remember('Use the original address.').record
+        winner = store.remember('Use the second address.').record
+        change = supersede_record(store, target.id, CorrectionRequest(reason='Address changed.',
+            expected_revisions=reviewed_revisions(store, target.id, winner=winner)), replacement=Replacement(winner))
+        engine.create_explicit(original)
+        supersede_record(store, winner.id, CorrectionRequest(reason='No address applies.',
+            expected_revisions=reviewed_revisions(store, winner.id)))
+        review = review_retirement(store.database, target.id)
+        store.remember(target.content, readopt=ReadoptionIntent(review.token, 'Use the original address again.'))
+        engine.create_explicit(readopted)
+    _restore(engine, config, original)
+    correction = change['correction_id']
+    with _canonical_mutation(), closing(MemoryStore(config)) as store:
+        revert_correction(store, correction)
+        before = [event.to_dict() for event in store.list_events()]
+    with ErasureAuthority.open(config.memory_root.parent, key_config=config, read_only=True) as authority:
+        ledger = authority.generation(), authority.exclusions().inventory()
+    with pytest.raises(CheckpointError, match=correction):
+        _restore(engine, config, readopted)
+    with closing(MemoryStore(config)) as store:
+        assert store.get(target.id).is_current and store.get(winner.id).is_current
+        assert [event.to_dict() for event in store.list_events()] == before
+    with ErasureAuthority.open(config.memory_root.parent, key_config=config, read_only=True) as authority:
+        assert (authority.generation(), authority.exclusions().inventory()) == ledger

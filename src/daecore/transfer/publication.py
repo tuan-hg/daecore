@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from daecore import file_probe, term
+from daecore.memory.records.correction_history.undone_effects import UndoneEffects
 from daecore.transfer import verification
 from daecore.transfer.contracts import (
     PUBLICATION_RECEIPT_SCHEMA_VERSION,
@@ -19,6 +20,7 @@ from daecore.transfer.contracts import (
     TransferRefusal,
 )
 from daecore.transfer.members import (
+    MEMBER_CORRECTION,
     MEMBER_EVENT,
     MEMBER_RECORD,
     REPAIR_DOCTOR,
@@ -96,16 +98,16 @@ def validate_staged_payload(
     if payload_hash.hexdigest() != manifest.payload_sha256:
         raise TransferRefusal('payload_invalid', 'payload digest does not match the manifest')
     validator = MemberValidator(request_id=state.request().request_id)
-    try:
-        for kind, data in _staged_members(state):
-            validator.observe(kind, data)
-    except RecursionError as exc:
-        raise TransferRefusal(
-            'payload_invalid',
-            'a transferred payload is nested too deeply to validate safely',
-        ) from exc
-    validator.require_counts(manifest.counts)
-    validator.finish()
+    with validator.checking(state.path.parent):
+        try:
+            for kind, data in _staged_members(state):
+                validator.observe(kind, data)
+        except RecursionError as exc:
+            raise TransferRefusal(
+                'payload_invalid',
+                'a transferred payload is nested too deeply to validate safely',
+            ) from exc
+        validator.require_counts(manifest.counts)
     return validator
 
 
@@ -140,18 +142,21 @@ class _Published:
     counts: dict[str, int]
     _record_digest: Any = field(default_factory=hashlib.sha256, repr=False)
     _event_digest: Any = field(default_factory=hashlib.sha256, repr=False)
+    _correction_digest: Any = field(default_factory=hashlib.sha256, repr=False)
 
     def observe(self, kind: str, payload: dict[str, Any]) -> None:
         digest = {
             'record': self._record_digest,
             'event': self._event_digest,
+            'correction': self._correction_digest,
         }[kind]
         update_json_digest(digest, payload)
 
-    def payload_digests(self) -> tuple[str, str]:
+    def payload_digests(self) -> tuple[str, str, str]:
         return (
             self._record_digest.hexdigest(),
             self._event_digest.hexdigest(),
+            self._correction_digest.hexdigest(),
         )
 
 
@@ -240,56 +245,56 @@ def _anchor_here(record: Any, arrival: _Arrival) -> None:
     event = _arrival_event(record, arrival)
     materialize_lifecycle(
         record,
-        events=[event],
+        events=[event], undone=UndoneEffects(),
         now=arrival.at,
     )
 
 
 def _raw_members(state):
+    from daecore.memory.canonical.correction_transfer import TransferredCorrection
     from daecore.memory.records.schema import MemoryEvent, MemoryRecord
 
+    factories = {MEMBER_RECORD: MemoryRecord, MEMBER_EVENT: MemoryEvent, MEMBER_CORRECTION: TransferredCorrection}
     for kind, payload in _staged_members(state):
-        if kind == MEMBER_RECORD:
-            yield kind, MemoryRecord.from_dict(payload)
-        elif kind == MEMBER_EVENT:
-            yield kind, MemoryEvent.from_dict(payload)
+        yield kind, factories[kind].from_dict(payload)
 
 
-def _candidate_members(store, published, arrival, *, arrival_ids=None):
-    """Stream converged records/history, then deterministic local arrivals."""
-    from daecore.memory.records.continuity_provenance import CONTINUITY_TRANSFER_SUBTYPE
+def _arriving_members(store, arrival, arrival_ids):
+    """Insert local arrivals after retained events, before the decisions that reference them."""
     from daecore.transfer.convert import arrival_is_due
 
-    published.counts = {'records': 0, 'converted_records': 0, 'events': 0}
+    arrivals = []
     for kind, item in store.database.iter_transfer_snapshot():
         if kind == 'meta':
             continue
         if kind == MEMBER_RECORD:
             _anchor_here(item, arrival)
+            if arrival_is_due(item.origin):
+                event = _arrival_event(item, arrival)
+                arrivals.append((MEMBER_EVENT, event))
+                if arrival_ids is not None:
+                    arrival_ids.add(event.event_id)
+        elif kind == MEMBER_CORRECTION and arrivals:
+            yield from arrivals
+            arrivals.clear()
+        yield kind, item
+    yield from arrivals
+
+
+def _candidate_members(store, published, arrival, *, arrival_ids=None):
+    from daecore.memory.records.continuity_provenance import CONTINUITY_TRANSFER_SUBTYPE
+
+    published.counts = {'records': 0, 'converted_records': 0, 'events': 0, 'corrections': 0}
+    for kind, item in _arriving_members(store, arrival, arrival_ids):
+        published.counts[kind + 's'] += 1
+        if kind == MEMBER_RECORD:
             published.record_ids.append(item.id)
-            published.counts['records'] += 1
             if item.is_current:
                 published.current_ids.append(item.id)
             if item.origin_subtype == CONTINUITY_TRANSFER_SUBTYPE:
                 published.counts['converted_records'] += 1
-        else:
-            published.counts['events'] += 1
         published.observe(kind, item.to_dict())
         yield kind, item
-    # The candidate is immutable for this scope; re-read just its record prefix
-    # to avoid retaining bodies while carrying the ordered event history.
-    with closing(store.database.iter_transfer_snapshot()) as members:
-        for kind, record in members:
-            if kind == MEMBER_EVENT:
-                break
-            if kind != MEMBER_RECORD or not arrival_is_due(record.origin):
-                continue
-            event = _arrival_event(record, arrival)
-            if arrival_ids is not None:
-                arrival_ids.add(event.event_id)
-            published.counts['events'] += 1
-            published.observe(MEMBER_EVENT, event.to_dict())
-            yield MEMBER_EVENT, event
 
 
 def _elapsed(started: float) -> float:
@@ -348,7 +353,7 @@ def prepare_publication(config, *, home, state, master_key, plan: PublicationPla
     Convergence only proves the copy: its result is never written to this
     installation's ledger, so a failed publication always rolls back.
     """
-    from daecore.memory.exclusion_recovery import converge_exclusions
+    from daecore.memory.exclusion_recovery import SealedUndoConflict, converge_exclusions
     from daecore.memory.store import MemoryStore
     from daecore.operation_files import WorkArea
     from daecore.retrieval.build.source_selection import capture_sources
@@ -376,16 +381,19 @@ def prepare_publication(config, *, home, state, master_key, plan: PublicationPla
             return 0  # The unpublished copy cannot claim destination authority.
 
         with sources.dependency_view() as (references, deadline):
-            converge_exclusions(candidate, erasure.exclusions, source_references=references, deadline=deadline,
-                                admit=checked, converted_records=validator.converted_record_ids)
+            try:
+                converge_exclusions(candidate, erasure.exclusions, source_references=references, deadline=deadline,
+                                    admit=checked, converted_records=validator.converted_record_ids)
+            except SealedUndoConflict as exc:
+                raise TransferRefusal('sealed_undo_conflict', str(exc)) from exc
         # No pre-convergence arrival may become later work or grant attention to
         # the wrong revision. Validate the exact stream that will land instead.
         expected = _Published(record_ids=[], current_ids=[], counts={})
         admitted = MemberValidator()
         arrivals = set()
-        for kind, item in _candidate_members(candidate, expected, arrival, arrival_ids=arrivals):
-            admitted.observe(kind, item.to_dict())
-        admitted.finish()
+        with admitted.checking(work.payload):
+            for kind, item in _candidate_members(candidate, expected, arrival, arrival_ids=arrivals):
+                admitted.observe(kind, item.to_dict())
         recovered = admitted.event_ids - validator.event_ids - arrivals
         allowed = {decision.inverse_event_id(part) for decision in converged.cancellations.values()
                    for part in decision.participants}
@@ -428,7 +436,7 @@ def complete_publication(
     report('indexed', f'{term.count(index_chunk_count, "chunk")} in the rebuilt index')
     crashpoint('transfer-indexed-pre-verify')
 
-    record_payloads, event_payloads = published.payload_digests()
+    record_payloads, event_payloads, correction_payloads = published.payload_digests()
     identity = {
         'schema_version': PUBLICATION_RECEIPT_SCHEMA_VERSION,
         'counts': dict(published.counts),
@@ -437,6 +445,7 @@ def complete_publication(
         'current_ids_sha256': identity_sha256(published.current_ids),
         'record_payloads_sha256': record_payloads,
         'event_payloads_sha256': event_payloads,
+        'correction_payloads_sha256': correction_payloads,
         'index_memory_count': len(published.current_ids),
         'index_memory_ids_sha256': identity_sha256(published.current_ids),
         'exclusion_authority': _destination_erasure(config, home=home, master_key=master_key).exclusions.inventory(),
@@ -543,7 +552,7 @@ def _publish_store(config, *, master_key, prepared, generation):
         published = _Published(record_ids=[], current_ids=[], counts={})
         counts = database.publish_transfer(_candidate_members(prepared.candidate, published, prepared.arrival),
                                            erasure_generation=generation)
-        if (counts != {key: published.counts[key] for key in ('records', 'events')}
+        if (counts != {key: published.counts[key] for key in ('records', 'events', 'corrections')}
                 or published.counts != prepared.expected.counts
                 or published.payload_digests() != prepared.expected.payload_digests()):
             raise TransferError('published payload differs from its checked candidate')

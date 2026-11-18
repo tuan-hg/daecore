@@ -21,13 +21,13 @@ RECEIVE_REQUEST_FORMAT = 'daecore.transfer.receive-request'
 RECEIVE_REQUEST_VERSION = 1
 """Public receive-request file contract."""
 
-TRANSFER_WIRE_VERSION = 4
+TRANSFER_WIRE_VERSION = 5
 """Encrypted transfer wire, framing, and manifest contract."""
 
-TRANSFER_STATE_SCHEMA = 8
+TRANSFER_STATE_SCHEMA = 9
 """Persisted stamp of the destination's private request state."""
 
-PUBLICATION_RECEIPT_SCHEMA_VERSION = 4
+PUBLICATION_RECEIPT_SCHEMA_VERSION = 5
 """Encrypted publication record and derived plaintext receipt."""
 
 PUBLICATION_JOURNAL_KIND = 'continuity-transfer-publication-v1'
@@ -273,6 +273,7 @@ TRANSFER_COUNT_KEYS = (
     'converted_native_records',
     'combined_native_duplicates',
     'events',
+    'corrections',
 )
 """What one snapshot offers.
 
@@ -288,6 +289,7 @@ PUBLICATION_COUNT_KEYS = (
     'records',
     'converted_records',
     'events',
+    'corrections',
 )
 """What the destination published and can read back from its own store."""
 
@@ -395,6 +397,7 @@ class TransferManifest:
         validation_facts = (
             counts['records'] * 2
             + counts['events']
+            + counts['corrections']
         )
         if validation_facts > MAX_VALIDATION_FACTS:
             raise TransferRefusal(

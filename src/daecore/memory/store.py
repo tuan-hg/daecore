@@ -585,7 +585,7 @@ class MemoryStore:
 
     def capture_name_targets(self, *, cancelled=None):
         """Capture current assertions and retained local name histories together."""
-        from daecore.memory.name_state import NameCapture, current_targets
+        from daecore.memory.name_state import NameCapture, assertion_basis, current_targets
 
         with self._observation_snapshot() as reader:
             generation = reader.erasure_generation_floor()
@@ -594,12 +594,14 @@ class MemoryStore:
                        for target in reader.name_targets(cancelled=cancelled)}
             extracted = set()
             for batch in reader.iter_record_batches(batch_size=256):
-                events = reader.subject_events_for_records(record.id for record in batch)
+                ids = [record.id for record in batch]
+                events = reader.subject_events_for_records(ids)
+                undone = reader.undone_effects(ids)
                 for record in batch:
                     if cancelled is not None and cancelled():
                         raise InterruptedError('name target capture cancelled')
                     found = {(target.record_id, target.assertion_id, target.key): target
-                             for target in current_targets(record, events[record.id])}
+                             for target in current_targets(record, assertion_basis(record, events[record.id], undone[record.id]))}
                     targets.update(found)
                     extracted.update(found)
             values = tuple(targets.values())

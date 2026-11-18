@@ -17,13 +17,16 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable, Iterator
+from contextlib import ExitStack, contextmanager
 from datetime import datetime
 from typing import Any
 
 from daecore.memory.canonical.reference_cleanup import (
+    map_captured_references,
     map_citation_references,
     map_event_metadata_references,
     map_record_metadata_references,
+    owned_references,
 )
 from daecore.memory.records.continuity_provenance import CONTINUITY_NATIVE_RECORDS_KEY
 from daecore.transfer.contracts import (
@@ -39,7 +42,8 @@ from daecore.transfer.event_policy import owned_event_transfers
 
 MEMBER_RECORD = 'record'
 MEMBER_EVENT = 'event'
-MEMBER_ORDER = (MEMBER_RECORD, MEMBER_EVENT)
+MEMBER_CORRECTION = 'correction'
+MEMBER_ORDER = (MEMBER_RECORD, MEMBER_EVENT, MEMBER_CORRECTION)
 
 # Reserved native-import metadata about the old machine. Common domain names
 # such as ``source_path`` are intentionally absent: an owned record may use
@@ -211,6 +215,38 @@ def rewrite_event_references(
     return rewritten
 
 
+def carried_attribution(fields):
+    """Keep the writer's attribution while dropping its installation-local session handle."""
+    return {key: None if key == 'session' else value for key, value in fields.items()}
+
+
+def carried_correction(data, mapping, erased):
+    """Carry correction evidence through the same native conversion and privacy decisions as its records."""
+    from daecore.memory.canonical.reference_cleanup import (
+        scrub_incoming_evidence,
+        scrub_reference_value,
+    )
+
+    def structural(value):
+        rewritten = rewrite_references(value, mapping)
+        return scrub_reference_value(rewritten, erased) if erased else rewritten
+
+    operation = data['operation']
+    incoming = rewrite_references(operation['incoming_before'], mapping)
+    if erased:
+        incoming = scrub_incoming_evidence(incoming, erased, winner_lost=False)
+    def carry(decision):
+        return {**decision, 'reason': structural(decision['reason']),
+                'attribution': carried_attribution(decision['attribution'])}
+
+    decision = {**carry(operation), 'incoming_before': incoming}
+    slots = [{**slot, 'preimage': map_captured_references(slot['preimage'], structural)}
+             for slot in data['participants']]
+    undo = data['undo']
+    return {**data, 'operation': decision, 'participants': slots,
+            'undo': carry(undo) if undo is not None else None}
+
+
 def _imported_references(value: Any) -> set[str]:
     """Find source-owned identities in structural data only."""
 
@@ -262,14 +298,40 @@ def _event_imported_residue(payload: dict[str, Any]) -> set[str]:
     return found
 
 
+def _correction_references(payload, references, *, require_available=False) -> set[str]:
+    """Names in a decision, with each saved state's authors and provenance held out of the walk."""
+    operation = payload['operation']
+    undo = payload['undo']
+    found = references((operation['reason'], operation['incoming_before'], undo['reason'] if undo else None))
+
+    def collect(value: Any) -> Any:
+        found.update(references(value))
+        return value
+
+    for slot in payload['participants']:
+        evidence = slot['route_evidence']
+        if evidence is not None and not isinstance(evidence, dict):
+            raise ValueError('invalid saved route evidence in a correction')
+        route = evidence.get('route') if evidence else None
+        if not require_available or not isinstance(route, dict) or route.get('state') != 'unavailable':
+            collect(route)
+        collect(slot['memory_id'])
+        state = slot['preimage']
+        if require_available and isinstance(state, dict):
+            route = state.get('succession')
+            if isinstance(route, dict) and route.get('state') == 'unavailable':
+                state = {key: value for key, value in state.items() if key not in ('succession', 'superseded_by')}
+        map_captured_references(state, collect)
+    return found
+
+
 def _refuse_imported_residue(payload: dict[str, Any], *, kind: str) -> None:
-    residue = (
-        _record_imported_residue(payload)
-        if kind == MEMBER_RECORD
-        else _event_imported_residue(payload)
-        if kind == MEMBER_EVENT
-        else _imported_references(payload)
-    )
+    if kind == MEMBER_CORRECTION:
+        residue = _correction_references(payload, _imported_references)
+    elif kind == MEMBER_EVENT:
+        residue = _event_imported_residue(payload)
+    else:
+        residue = _record_imported_residue(payload)
     if residue:
         raise TransferRefusal(
             'source_state_inconsistent',
@@ -384,11 +446,27 @@ class MemberValidator:
         self._request_conversion_targets: set[str] = set()
         self.event_ids: set[str] = set()
         self.event_count = 0
+        self.correction_count = 0
+        self.timeline = {}
+        self._proof = None
+        self._proof_resources = None
         self._pending_owned_refs: dict[str, set[str]] = {}
         self._pending_typed_refs: list[tuple[str, str, str]] = []
         self._pending_event_refs: list[tuple[str, str, str]] = []
         self._stage = 0
         self._validation_facts = 0
+
+    @contextmanager
+    def checking(self, directory):
+        """Own the correction proof for one complete stream, including failed or interrupted validation."""
+        with ExitStack() as resources:
+            self._proof_resources = (resources, directory)
+            try:
+                yield self
+                self.finish()
+            finally:
+                self._proof_resources = None
+                self._proof = None
 
     def _add_facts(self, count: int = 1) -> None:
         self._validation_facts += int(count)
@@ -416,9 +494,44 @@ class MemberValidator:
             )
             self._add_facts()
             item = record
-        else:
+        elif kind == MEMBER_EVENT:
             item = self._observe_event(data)
             self.record_latest_at[item.record_id] = max(self.record_latest_at[item.record_id], item.created_at)
+            self.timeline[item.event_id] = (self.event_count, item.record_id, item.event_type.value, data['created_at'])
+        else:
+            from daecore.memory.canonical.correction_transfer import (
+                TransferredCorrection,
+                admit_correction,
+                correction_proof,
+            )
+            from daecore.storage.database import DB_DATABASE_ERRORS
+
+            try:
+                correction = TransferredCorrection.from_dict(data)
+                _refuse_host_fields(data, 'a correction')
+                for decision in (data['operation'], data['undo']):
+                    if decision is not None and (not isinstance(decision['attribution'], dict)
+                                                 or decision['attribution'].get('session') is not None):
+                        raise ValueError('a transferred decision must carry attribution without a local session')
+                _refuse_imported_residue(data, kind=MEMBER_CORRECTION)
+                references = _correction_references(data, owned_references, require_available=True)
+                self._add_facts(len(references))
+                if references - self.record_ids:
+                    raise ValueError('a correction references memory outside this snapshot')
+                for slot in data['participants']:
+                    identity, instance = slot['memory_id'], slot['incarnation_id']
+                    if identity is not None and (identity not in self.incarnations or
+                            instance is not None and self.incarnations[identity] != instance):
+                        raise ValueError('a correction names a participant outside this snapshot')
+                self._add_facts(1 + len(data['participants']) + len(data['effects']) + len(data['compensating']))
+                if self._proof is None:
+                    resources, directory = self._proof_resources
+                    self._proof = resources.enter_context(correction_proof(directory, self.timeline))
+                admit_correction(self._proof, correction)
+            except (KeyError, TypeError, ValueError, *DB_DATABASE_ERRORS) as exc:
+                raise TransferRefusal('source_state_inconsistent', str(exc), repair=REPAIR_DOCTOR) from exc
+            self.correction_count += 1
+            return correction
         instances = entry_succession_instances(data) if kind == MEMBER_EVENT else succession_instances(data)
         references = instances - self.succession_references
         self._add_facts(len(references))
@@ -593,6 +706,12 @@ class MemberValidator:
     # -- closure -------------------------------------------------------------
 
     def finish(self) -> None:
+        from daecore.memory.canonical.correction_transfer import verify_corrections
+
+        try:
+            verify_corrections(self._proof, self.timeline, self.succession_nodes)
+        except ValueError as exc:
+            raise TransferRefusal('source_state_inconsistent', str(exc), repair=REPAIR_DOCTOR) from exc
         for owner, node in self.succession_nodes.items():
             route = node.succession
             if (route is not None and route.state == 'successor'
@@ -640,6 +759,7 @@ class MemberValidator:
             'records': self.record_count,
             'converted_records': self.converted_count,
             'events': self.event_count,
+            'corrections': self.correction_count,
         }
 
     def require_counts(self, manifest_counts: dict[str, int]) -> None:
@@ -652,7 +772,7 @@ class MemberValidator:
         """
         observed = self.published_counts()
         offered = {
-            key: int(manifest_counts[key]) for key in ('records', 'events')
+            key: int(manifest_counts[key]) for key in ('records', 'events', 'corrections')
         }
         if {key: observed[key] for key in offered} != offered:
             raise TransferRefusal(
@@ -675,6 +795,7 @@ class MemberValidator:
 __all__ = [
     'HOST_FIELDS',
     'MEMBER_EVENT',
+    'MEMBER_CORRECTION',
     'MEMBER_ORDER',
     'MEMBER_RECORD',
     'REPAIR_DOCTOR',

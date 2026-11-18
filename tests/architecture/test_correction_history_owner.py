@@ -50,7 +50,6 @@ ENTRY_FIELDS = HISTORY_FIELDS | SHARED_FIELDS
 KEY_CONSTANTS = frozenset({'ERASURE_SUCCESSION_KEY', 'REOPENED_INCARNATION_KEY'})
 _KEYWORD_WRITERS = frozenset({'update', 'dict'})
 _METADATA_PATH = re.compile(r'\$\.(?:metadata|"metadata")\.(?:(\w+)|"(\w+)")')
-_CITATION_EDIT = "metadata['operation'] == 'revert' and metadata.get('correction_id') in self._canceled_owners"
 ALLOWED = {
     ('memory/canonical/store_schema.py', 'correction_id',
      "CREATE INDEX IF NOT EXISTS idx_events_record_id ON events("
@@ -66,8 +65,6 @@ ALLOWED = {
         'an event index the correction reads rely on',
     ('memory/records/contracts.py', 'canceled_at', "(('created_at',), ('metadata', 'canceled_at'))"):
         "an event's header time, shown like its creation time",
-    ('memory/records/citations.py', 'operation', _CITATION_EDIT): "a citation edit's own kind of change",
-    ('memory/records/citations.py', 'correction_id', _CITATION_EDIT): 'the correction a citation edit belongs to',
 }
 
 

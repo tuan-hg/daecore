@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from daecore.memory.records.correction_history.undone_effects import UndoneEffects
 from tests._helpers.evidence_ids import mem_ref
 
 # Every test runs under the registered production capability for the surfaces
@@ -153,21 +154,21 @@ class LifecycleDerivationRobustnessTests:
         now = datetime(2026, 1, 3, tzinfo=UTC)
 
         baseline = derive_lifecycle(
-            created_at=created_at, events=self._events(), now=now,
+            created_at=created_at, events=self._events(), undone=UndoneEffects(), now=now,
         )
         forged = derive_lifecycle(
             created_at=created_at,
             events=self._events(**{
                 RETURN_RANK_METADATA_KEY: True, 'response_id': 'r',
             }),
-            now=now,
+            undone=UndoneEffects(), now=now,
         )
         genuine = derive_lifecycle(
             created_at=created_at,
             events=self._events(**{
                 RETURN_RANK_METADATA_KEY: 1, 'response_id': 'r',
             }),
-            now=now,
+            undone=UndoneEffects(), now=now,
         )
         assert forged.dormant_at == baseline.dormant_at
         assert genuine.dormant_at != baseline.dormant_at
@@ -181,14 +182,14 @@ class LifecycleDerivationRobustnessTests:
         now = datetime(2026, 1, 3, tzinfo=UTC)
 
         baseline = derive_lifecycle(
-            created_at=created_at, events=self._events(), now=now,
+            created_at=created_at, events=self._events(), undone=UndoneEffects(), now=now,
         )
         forged = derive_lifecycle(
             created_at=created_at,
             events=self._events(**{
                 RETURN_RANK_METADATA_KEY: 1, 'response_id': True,
             }),
-            now=now,
+            undone=UndoneEffects(), now=now,
         )
 
         assert forged.dormant_at == baseline.dormant_at

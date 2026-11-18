@@ -6,10 +6,13 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any
 
 from ..contracts import MemoryEventType
-from .effects import CorrectionHistoryError
 
 if TYPE_CHECKING:
     from ..schema import MemoryEvent
+
+
+class CorrectionHistoryError(ValueError):
+    """Retained facts cannot establish one complete correction occurrence."""
 
 
 CORRECTION_OCCURRENCE_SCHEMA_VERSION = 2

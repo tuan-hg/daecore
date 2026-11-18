@@ -22,7 +22,11 @@ from daecore.memory.correction_dependencies import (
     dependency_scope,
     require_proof_budget,
 )
-from daecore.memory.correction_errors import CorrectionDependencyError, CorrectionError
+from daecore.memory.correction_errors import (
+    CorrectionDependencyError,
+    CorrectionError,
+    SealedUndoConflict,
+)
 from daecore.memory.records import retirement
 from daecore.memory.records.authorship import (
     AUTHORS_KEY,
@@ -41,10 +45,6 @@ from daecore.memory.records.contracts import (
     ASSERTION_EVENT_TYPES,
     MemoryEventType,
 )
-from daecore.memory.records.correction_history.effects import (
-    canceled_assertion_ids,
-    owning_correction,
-)
 from daecore.memory.records.correction_history.occurrences import WinnerDisposition
 from daecore.memory.records.correction_history.recording import (
     UndoBinding,
@@ -52,6 +52,7 @@ from daecore.memory.records.correction_history.recording import (
     replacement_undo_entry,
     target_undo_entry,
 )
+from daecore.memory.records.correction_history.undone_effects import UndoneCorrection
 from daecore.memory.records.lifecycle import materialize_lifecycle
 from daecore.memory.records.schema import (
     MemoryEvent,
@@ -62,17 +63,17 @@ from daecore.memory.records.schema import (
 
 
 def _uncite_winner(
-    store: Any,
     winner: MemoryRecord,
     *,
     correction_id: str,
     effect_ids: frozenset[str],
+    history,
+    undone,
     author: MemoryAuthor,
     now: datetime,
 ) -> tuple[list[MemoryEvent], list[str]]:
     """Remove from a surviving winner only the citations this correction alone introduced."""
-    history = store.subject_events_for_record(winner.id)
-    restored, exclusive = correction_citation_inverse(winner, history, effect_ids=effect_ids)
+    restored, exclusive = correction_citation_inverse(winner, history, effect_ids=effect_ids, undone=undone)
     if not restored and not exclusive:
         return [], []
     event = apply_citation_delta(
@@ -108,22 +109,22 @@ def _read_correction(store, correction_id):
 
 
 
-def _canceled_provenance_basis(store, winner, before, history, assertions, first, exclusions):
+def _canceled_provenance_basis(store, winner, before, history, assertions, first, exclusions, undone):
     from daecore.memory.records.exclusion_identity import instance_commitment
 
     if first.event_id not in {event.event_id for event in assertions}:
-        identity = owning_correction(first)
+        identity = undone.owner(first.event_id)
+        earlier_history = store.database.correction_history(identity)
         decision = exclusions.cancellations.get(identity)
         if decision is not None:
             part = decision.winner
             if part is None or part.commitment != instance_commitment(winner.id, winner.incarnation_id):
                 raise CorrectionDependencyError('An earlier cancellation belongs to another winner instance.')
             before = decision.snapshot(part, exclusions=exclusions)
-            effects = decision.winner_effects(history, winner=winner)
+            effects = decision.winner_effects(earlier_history, history, winner=winner)
         else:
             # Undos completed before durable cancellation retain their original
             # description as the only supported restoration basis.
-            earlier_history = store.database.correction_history(identity)
             earlier = earlier_history.operation()
             before = earlier.winner.preimage if earlier.winner is not None else None
             effects = (earlier_history.owned_effects(history)
@@ -146,7 +147,7 @@ def _reapply_assertion(winner, event) -> None:
     reaffirm_provenance(winner, evidence=None, created_at=event.created_at, **fields)
 
 
-def _restore_winner_provenance(store, winner, before, history, assertions, *, exclusions):
+def _restore_winner_provenance(store, winner, before, history, assertions, *, exclusions, undone):
     """Recompute from before the earliest canceled assertion, in append order.
 
     Restoring a later snapshot verbatim could reintroduce an earlier cancellation.
@@ -154,11 +155,11 @@ def _restore_winner_provenance(store, winner, before, history, assertions, *, ex
     """
     if not assertions:
         return
-    canceled = canceled_assertion_ids(history) | {event.event_id for event in assertions}
+    canceled = undone.assertions(history) | {event.event_id for event in assertions}
     positions = {event.event_id: index for index, event in enumerate(history)}
     boundary = min(positions[identity] for identity in canceled)
     first = history[boundary]
-    before = _canceled_provenance_basis(store, winner, before, history, assertions, first, exclusions)
+    before = _canceled_provenance_basis(store, winner, before, history, assertions, first, exclusions, undone)
     for key in ('producer_history', 'corroboration_origins'):
         if key in before['provenance']:
             winner.metadata[key] = deepcopy(before['provenance'][key])
@@ -185,29 +186,31 @@ def _retirement_still_owned(record, decision, exclusions, *, recovery) -> bool:
                 and route is not None and route.state == 'unavailable' and actual is None)
 
 
-def _cancellation_targets(store, decision, participants, exclusions, *, recovery):
+def _cancellation_targets(history, decision, participants, exclusions, *, recovery):
     """Select only the saved instances and retirement edges this inverse still owns."""
     from daecore.memory.records.exclusion_identity import instance_commitment
 
     targets = []
-    unexplained = []
+    missing_target = False
     for part in decision.targets:
         record = participants.get(part.commitment)
         if record is None:
             if part.commitment in exclusions.instances:
                 continue
-            if recovery and not store.database.correction_history(decision.correction_id):
-                unexplained.append(part.commitment)
+            if recovery:
+                missing_target = True
                 continue
             raise CorrectionDependencyError('This correction no longer owns every target; a target is unavailable without an exclusion proof.')
         if instance_commitment(record.id, record.incarnation_id) != part.commitment:
             raise CorrectionDependencyError('A cancellation target belongs to another saved instance.')
         if _retirement_still_owned(record, decision, exclusions, recovery=recovery):
             targets.append((part, record))
-        elif not recovery:  # In recovery, an already restored or later changed state wins.
+        elif recovery and history and not history.undone:
+            raise SealedUndoConflict(decision.correction_id)
+        elif not recovery:
             raise CorrectionDependencyError(OWNERSHIP_LOST)
 
-    return targets, unexplained
+    return targets, missing_target
 
 
 @dataclass(frozen=True)
@@ -348,15 +351,16 @@ class _InverseRestoration:
         events_out = []
         citation_effects = [event for event in effects if event.event_type is MemoryEventType.CITATIONS_CHANGED]
         assertions = [event for event in effects if event.event_type is MemoryEventType.REAFFIRMED]
+        undone = self.store.database.undone_effects_for_record(winner.id)
         citation_events, citations_removed = _uncite_winner(
-            self.store, winner, correction_id=self.decision.correction_id,
+            winner, correction_id=self.decision.correction_id, history=history, undone=undone,
             effect_ids=frozenset(event.event_id for event in citation_effects), author=self.author, now=self.now,
         )
         for event in citation_events:
             event.event_id = self.decision.inverse_event_id(winner_part, effect='citations')
         events_out.extend(citation_events)
         before = self.decision.snapshot(winner_part, exclusions=self.exclusions)
-        _restore_winner_provenance(self.store, winner, before, history, assertions, exclusions=self.exclusions)
+        _restore_winner_provenance(self.store, winner, before, history, assertions, exclusions=self.exclusions, undone=undone)
         added_links = {self.refs[part.commitment].record_id for part in self.decision.targets} - set(before['linked_memory_ids'])
         winner.linked_memory_ids = [identity for identity in winner.linked_memory_ids if identity not in added_links]
         if self.decision.winner_disposition is WinnerDisposition.REOPENED_RETIRED:
@@ -373,7 +377,11 @@ class _InverseRestoration:
         # surviving winner. Retain that work's clock and lifecycle credit;
         # the undo audit itself still records its actual original instant.
         horizon = max(self.now, winner.updated_at, *(event.created_at for event in history))
-        materialize_lifecycle(winner, events=[*history, canceled], now=horizon)
+        pending = UndoneCorrection(self.decision.correction_id, canceled.event_id, self.now,
+                                   tuple(event.event_id for event in assertions),
+                                   tuple(event.event_id for event in citation_effects),
+                                   tuple(event.event_id for event in citation_events))
+        materialize_lifecycle(winner, events=[*history, canceled], undone=undone.with_undo(pending), now=horizon)
         _take_back_first_recorded(winner, self.decision.correction_id)
         winner.updated_at = max(winner.updated_at, self.now)
         return events_out, citations_removed
@@ -408,18 +416,27 @@ def prepare_cancellation_inverse(
         author = MemoryAuthor(client=client, model=model, session=session)
     refs = decision.reference_map
     get_record = _record_reader(store, participants)
-    targets, unexplained = _cancellation_targets(store, decision, participants, evidence.exclusions, recovery=recovery)
+    history = store.database.correction_history(decision.correction_id)
+    targets, missing_target = _cancellation_targets(history, decision, participants, evidence.exclusions, recovery=recovery)
     winner = _inverse_winner(store, decision, participants)
-    if unexplained and (targets or winner.applied or winner.removable):
-        raise CorrectionDependencyError('A cancellation target is missing from a snapshot that contains its correction.')
+    if missing_target and (history or targets or winner.applied or winner.removable):
+        raise CorrectionDependencyError(
+            f'A cancellation target is missing from a snapshot that contains correction {decision.correction_id}.')
     closing_winner = winner.removal or decision.winner_disposition is WinnerDisposition.REOPENED_RETIRED
-    inverse_ids = {decision.inverse_event_id(part) for part in decision.participants}
-    already_canceled = bool(inverse_ids & store.database.correction_history(decision.correction_id).event_ids)
-    if recovery and _recovery_is_settled(winner, targets, already_canceled=already_canceled):
+    if recovery and history.undone:
+        from daecore.memory.records.correction_history.occurrences import CorrectionHistoryError
+
+        try:
+            history.require_sealed_inverse(decision, participants, evidence.exclusions)
+        except CorrectionHistoryError as exc:
+            raise SealedUndoConflict(decision.correction_id) from exc
+        if store.database.retirement_conflicts({record.id for record in participants.values() if record is not None}):
+            raise SealedUndoConflict(decision.correction_id)
+    if recovery and _recovery_is_settled(winner, targets, already_canceled=history.undone):
         return [], [], {}, set()
     if winner.part is not None and winner.record is None and winner.part.commitment not in evidence.exclusions.instances:
         raise CorrectionDependencyError(REPLACEMENT_UNAVAILABLE)
-    effects = decision.winner_effects(winner.history, winner=winner.record) if winner.record is not None else []
+    effects = decision.winner_effects(history, winner.history, winner=winner.record) if winner.record is not None else []
     dependencies = (_prove_winner_isolated(store, decision, winner, targets, evidence)
                     if closing_winner and winner.record is not None else set())
     records, events, citations_removed = _InverseRestoration(store, decision, evidence.exclusions, now, author, refs).restore(

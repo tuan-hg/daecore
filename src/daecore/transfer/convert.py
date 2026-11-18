@@ -27,6 +27,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from daecore.memory.records.continuity_provenance import CONTINUITY_NATIVE_RECORDS_KEY
+from daecore.memory.records.correction_history.undone_effects import UndoneEffects
 from daecore.memory.records.schema import parse_time
 from daecore.transfer.contracts import (
     MAX_MEMBER_BYTES,
@@ -80,7 +81,6 @@ def _merge_refusal(subject_id: str, reason: str) -> TransferRefusal:
 # session handle identifies a conversation on a machine that does not exist
 # here; the client and model are durable provenance about who wrote the memory
 # and travel with it.
-HOST_EVENT_ATTRIBUTION = frozenset({'session'})
 
 
 def owned_event_metadata(event: Any) -> dict[str, Any]:
@@ -92,10 +92,9 @@ def owned_event_metadata(event: Any) -> dict[str, Any]:
     keeps one shape for an event whichever machine is reading it.
     """
     from daecore.memory.records.contracts import ASSERTION_EVENT_TYPES, MemoryEventType
+    from daecore.transfer.members import carried_attribution
 
-    carried = dict(event.metadata or {})
-    for key in HOST_EVENT_ATTRIBUTION & carried.keys():
-        carried[key] = None
+    carried = carried_attribution(event.metadata or {})
     if event.event_type in {MemoryEventType.CREATED, MemoryEventType.ARRIVED} | ASSERTION_EVENT_TYPES:
         # These instants describe prior installations. Preserve them for
         # history, but only this destination's new arrival anchors dormancy.
@@ -385,7 +384,7 @@ def build_converted_record(
     )
     materialize_lifecycle(
         record,
-        events=[creation],
+        events=[creation], undone=UndoneEffects(),
         now=max(record.created_at, record.updated_at),
     )
     try:
@@ -533,7 +532,6 @@ def absorbed_native_event(
 
 
 __all__ = [
-    'HOST_EVENT_ATTRIBUTION',
     'MAX_COMBINED_MEMBER_BYTES',
     'MERGE_REFUSAL_CODE',
     'NativeTarget',

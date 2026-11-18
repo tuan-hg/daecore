@@ -121,14 +121,14 @@ def test_round_trip_publishes_every_record_and_leaves_the_source_untouched(homes
     offered_events = len(seeded['record_ids']) + 2
     assert outcome.counts == {
         'records': len(seeded['record_ids']),
-        'converted_records': 1,
+        'converted_records': 1, 'corrections': 0,
         'events': offered_events + len(seeded['record_ids']),
     }
     assert outcome.offered_counts == {
         'records': len(seeded['record_ids']),
         'preserved_records': len(seeded['owned_ids']),
         'converted_native_records': 1,
-        'combined_native_duplicates': 0,
+        'combined_native_duplicates': 0, 'corrections': 0,
         'events': offered_events,
     }
     assert outcome.verified is True

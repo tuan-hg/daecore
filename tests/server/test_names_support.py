@@ -443,10 +443,12 @@ def test_an_acknowledgment_covers_only_names_flagged_now_and_only_their_sighting
     assert (reply['outcome'], reply['still_flagged']) == ('withdrawn', 1), reply
     # An acknowledgment of an earlier sighting does not cover the current disappearance.
     events = store.database.subject_events_for_record(record.id)
-    [target] = current_targets(store.get(record.id), events)
+    current = store.get(record.id)
+    basis = assertion_basis(current, events, store.database.undone_effects_for_record(record.id))
+    [target] = current_targets(current, basis)
     store.database.change_name_reviews(
         record.id, memory_revision=store.observe(record.id).memory_revision,
-        assertion_id=assertion_basis(store.get(record.id), events).identity,
+        assertion_id=basis.identity,
         entries={target.key: NameReview(1.0, 'An older disappearance.', 2.0, None, None)})
     assert rendered(tools['health'](include=['code_references']))['code_references']['flagged_memories'] == 1
     # A memory that is no longer current flags nothing, so it has nothing to acknowledge.

@@ -137,7 +137,7 @@ def test_manifest_conversion_split_is_proved_by_request_bound_events() -> None:
             'records': 1,
             'preserved_records': 0,
             'converted_native_records': 2,
-            'combined_native_duplicates': 1,
+            'combined_native_duplicates': 1, 'corrections': 0,
             'events': 1,
         })
 

@@ -257,7 +257,7 @@ def test_source_finishes_snapshot_before_opening_the_network(monkeypatch, tmp_pa
         encrypted_schema_version=1,
         counts={
             'records': 0, 'preserved_records': 0,
-            'converted_native_records': 0, 'combined_native_duplicates': 0,
+            'converted_native_records': 0, 'combined_native_duplicates': 0, 'corrections': 0,
             'events': 0,
         },
         chunks=(),
@@ -315,7 +315,7 @@ def test_manifest_limits_are_enforced_before_any_chunk_is_read(monkeypatch) -> N
         'encrypted_schema_version': 1,
         'counts': {
             'records': 0, 'preserved_records': 0,
-            'converted_native_records': 0, 'combined_native_duplicates': 0,
+            'converted_native_records': 0, 'combined_native_duplicates': 0, 'corrections': 0,
             'events': 0,
         },
         'chunks': [],
@@ -385,7 +385,7 @@ def test_a_manifest_must_name_this_runtime_payload_and_store_schemas() -> None:
         encrypted_schema_version=ENCRYPTED_SCHEMA_VERSION,
         counts={
             'records': 0, 'preserved_records': 0,
-            'converted_native_records': 0, 'combined_native_duplicates': 0,
+            'converted_native_records': 0, 'combined_native_duplicates': 0, 'corrections': 0,
             'events': 0,
         },
         chunks=(),
@@ -682,7 +682,7 @@ def test_wire_receipt_requires_exact_verified_publication_identity() -> None:
 
     counts = {
         'records': 1,
-        'converted_records': 0,
+        'converted_records': 0, 'corrections': 0,
         'events': 1,
     }
     identity = {
@@ -693,6 +693,7 @@ def test_wire_receipt_requires_exact_verified_publication_identity() -> None:
         'current_ids_sha256': 'b' * 64,
         'record_payloads_sha256': 'c' * 64,
         'event_payloads_sha256': 'd' * 64,
+        'correction_payloads_sha256': 'e' * 64,
         'index_memory_count': 1,
         'index_memory_ids_sha256': 'b' * 64,
         'exclusion_authority': {'families': 0, 'markers': 0, 'cancellations': 0, 'sha256': '5276f0450b22c360c01458627b271d2c821695ffe222699a32949755d23d7c99'},
@@ -760,7 +761,7 @@ def test_source_rejects_a_receipt_that_underpublishes_after_erasure(monkeypatch)
     survivor = mem_ref('published on destination')
     expected = {
         'records': 1,
-        'converted_records': 1,
+        'converted_records': 1, 'corrections': 0,
         'events': 3,
     }
     monkeypatch.setattr(
@@ -795,7 +796,7 @@ def test_erasure_bitmap_exists_only_on_the_live_wire_receipt() -> None:
         'schema_version': PUBLICATION_RECEIPT_SCHEMA_VERSION,
         'counts': {
             'records': 0,
-            'converted_records': 0,
+            'converted_records': 0, 'corrections': 0,
             'events': 0,
         },
         'current_count': 0,
@@ -803,6 +804,7 @@ def test_erasure_bitmap_exists_only_on_the_live_wire_receipt() -> None:
         'current_ids_sha256': 'b' * 64,
         'record_payloads_sha256': 'c' * 64,
         'event_payloads_sha256': 'd' * 64,
+        'correction_payloads_sha256': 'e' * 64,
         'index_memory_count': 0,
         'index_memory_ids_sha256': 'b' * 64,
         'exclusion_authority': {'families': 0, 'markers': 0, 'cancellations': 0, 'sha256': '5276f0450b22c360c01458627b271d2c821695ffe222699a32949755d23d7c99'},

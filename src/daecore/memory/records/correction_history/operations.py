@@ -19,12 +19,12 @@ from ..authorship import ATTRIBUTION_FIELDS
 from ..contracts import MemoryEventType
 from ._contracts import (
     CORRECTION_HISTORY_TYPES,
+    CorrectionHistoryError,
     CorrectionOccurrence,
     WinnerDisposition,
     correction_mode,
 )
 from ._validation import validate_first_recorded
-from .effects import CorrectionHistoryError
 from .occurrences import (
     canceled_operation_effects,
     owned_winner_effects,
@@ -87,7 +87,7 @@ def owns_retirement(record: MemoryRecord, correction_id: str | None, at: datetim
 
     A surviving route can lead elsewhere since; the closing decision stays the one that ended the period.
     """
-    return not record.is_current and record.closed_by == correction_id and record.invalid_at == at
+    return record.invalid_at is not None and record.closed_by == correction_id and record.invalid_at == at
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,16 +160,15 @@ class Operation:
     # The operation's public identity: a correction's ``corr_`` id, or a readoption's entry id.
     public_id: str
     kind: Literal['replace', 'merge', 'retire', 'readopt']
-    # When it was applied, from the entry that describes the whole operation.
+    # Decision time when the retained history establishes one.
     at: datetime | None
     reason: str | None
-    # What the describing entry records about the writer (``ATTRIBUTION_FIELDS``), each field as recorded: one the
-    # entry lacks stays missing, and a recorded None stays None.
+    # Writer attribution as recorded. A missing field and an explicitly unknown value remain distinct.
     attribution: Mapping[str, Any]
     # The provenance of the assertion a readoption makes; None for a correction, whose assertions are owned
     # entries of their own.
     assertion: Mapping[str, Any] | None
-    # The memory whose history records the operation's description, reason and author.
+    # The memory that held the original description, when its identity survives.
     recorded_on: str | None
     # Every memory involved, in order: a correction's targets then its replacement, if any, or a readoption's
     # path. Order and every slot, an erased one included, are kept as recorded; the role views below never drop
@@ -212,12 +211,6 @@ class Operation:
     def winner_incarnation(self) -> Any:
         return self.winner.known_incarnation if self.winner is not None else None
 
-    @property
-    def disclosed_by(self) -> tuple[str, ...]:
-        """The memories whose visibility lets a read show this correction's reason and author."""
-        return (self.recorded_on,) if self.recorded_on is not None else ()
-
-
 @dataclass(frozen=True, slots=True)
 class CorrectionAssessment:
     """A correction's facts, with what its retained history proves about them now."""
@@ -229,8 +222,8 @@ class CorrectionAssessment:
     complete: bool
     # Whether the history retains an undo of the correction.
     canceled: bool
-    # Whether the entry that describes the whole correction is retained: 'kept', ERASED when forgetting removed
-    # it, or UNKNOWN when the history never establishes one, as in entries written before descriptions existed.
+    # The description can survive its original entry. ERASED records a known loss in prior history.
+    # UNKNOWN means the available history never established a description.
     description: Literal['kept'] | Absent
 
 

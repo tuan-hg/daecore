@@ -14,6 +14,7 @@ from datetime import timedelta
 import pytest
 
 from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.records.correction_history.undone_effects import UndoneEffects
 from daecore.time_utils import utc_now
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests.transfer._harness import DESTINATION_USER, SOURCE_USER, TransferHomes
@@ -256,7 +257,7 @@ def test_a_clock_inside_the_tolerance_is_taken_at_face_value(homes):
         # A carried creation timestamp slightly ahead of the destination's
         # clock never resets its timer later or shifts arrival into the future.
         for at in (utc_now(), source[record_id].created_at + timedelta(hours=1)):
-            state = derive_lifecycle(created_at=destination[record_id].created_at, events=events, now=at)
+            state = derive_lifecycle(created_at=destination[record_id].created_at, events=events, undone=UndoneEffects(), now=at)
             assert state.dormancy_basis_event_at == arrival.created_at
             assert state.dormancy_basis_event_id == arrival.event_id
 

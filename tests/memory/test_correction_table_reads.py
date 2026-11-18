@@ -1,8 +1,6 @@
-"""Every stored correction read answers from the correction tables as it does from the history entries.
+"""Compare stored correction reads with an independent reader of the timeline entries.
 
-Each test runs real writes and stores what each write boundary prepared through the row writers, into the correction
-tables created in the temporary schema of a read connection to the same store. Every read is then answered both ways
-on that one connection, with every memory as the root.
+Real writes populate the store. Both readers use the same connection and visit each memory as the root.
 """
 import sqlite3
 from dataclasses import replace
@@ -12,15 +10,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory.canonical import correction_reads as by_entries
-from daecore.memory.canonical import correction_table_reads as by_rows
+from daecore.memory.canonical import correction_reads as by_rows
 from daecore.memory.canonical.correction_references import reference_rows
 from daecore.memory.canonical.correction_row_data import read_rows, read_rows_by_key
-from daecore.memory.canonical.correction_rows import (
-    Position,
-    write_operation,
-    write_undo,
-)
 from daecore.memory.canonical.correction_schema import CORRECTION_INDEXES, CORRECTION_TABLES
 from daecore.memory.correction import merge_records, revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
@@ -42,6 +34,7 @@ from daecore.memory.records.correction_history.undone_effects import UndoneCorre
 from daecore.memory.records.remember import ReadoptionIntent
 from daecore.memory.records.schema import MemoryEvent
 from daecore.time_utils import format_time
+from tests._helpers import event_correction_reads as by_entries
 from tests._helpers.correction_conversion import (
     UNDONE_SHAPES,
     converted,
@@ -56,27 +49,13 @@ NOW = datetime(2026, 11, 16, tzinfo=UTC)
 
 
 class _Tables:
-    """The correction tables beside one store's own tables, on a read connection of that store, filled only by the
-    row writers from what each write boundary prepared."""
+    """A read connection to the store under test and the sealed decisions captured at its undo boundary."""
 
     def __init__(self, store, conn, monkeypatch) -> None:
         self.store, self.conn = store, conn
         self.decisions: list = []
-        for ddl in CORRECTION_TABLES.values():
-            self.conn.execute(ddl.replace('CREATE TABLE', 'CREATE TEMP TABLE', 1))
-        for ddl in CORRECTION_INDEXES:
-            self.conn.execute(ddl)
-        self.conn.commit()
         database = store.database
-        commit_operation, commit_cancellation = database.commit_operation, database.commit_cancellation
-
-        def operation(records, recording, **options):
-            result = commit_operation(records, recording, **options)
-            first = self.conn.execute('SELECT rowid FROM events WHERE event_id = ?',
-                                      (recording.entries[0].event_id,)).fetchone()[0]
-            write_operation(self.conn, recording.operation, description='kept', position=Position(first))
-            self.conn.commit()
-            return result
+        commit_cancellation = database.commit_cancellation
 
         def cancellation(prepare, admit, complete):
             captured = []
@@ -86,13 +65,9 @@ class _Tables:
                 return captured[-1]
 
             result = commit_cancellation(capture, admit, complete)
-            decision, _records, appended, removals, _result = captured[-1]
-            write_undo(self.conn, decision, appended, removals)
-            self.conn.commit()
-            self.decisions.append(decision)
+            self.decisions.append(captured[-1][0])
             return result
 
-        monkeypatch.setattr(database, 'commit_operation', operation)
         monkeypatch.setattr(database, 'commit_cancellation', cancellation)
 
     def _keys(self) -> set[int]:
@@ -101,7 +76,8 @@ class _Tables:
     def _indexed(self) -> set[tuple]:
         """Every row the index holds, as stored."""
         return {tuple(row) for row in self.conn.execute(
-            'SELECT owner_kind, owner_id, owner, target_id, target_incarnation_id FROM correction_reference_index')}
+            'SELECT owner_kind, owner_id, owner, target_id, target_incarnation_id FROM durable_reference_index'
+            " WHERE owner_kind='operation'")}
 
     def answers(self, reads, *, entries: bool = True) -> dict:
         """Every read's answer for this store, by ``reads``: each memory as the root of every relationship read,
@@ -171,7 +147,8 @@ class _Tables:
         # A sealed undo asks whether the history holds its exact inverse, and which entries the inverse wrote.
         for decision in (decision for decision in self.decisions if decision.correction_id == correction):
             found[('undo effects', correction, decision.commitment)] = _outcome(
-                partial(decision.canceled_effects, history, winner_history))
+                partial((by_entries.EventCancellation.from_dict(decision.to_dict()) if reads is by_entries else decision
+                         ).canceled_effects, history, winner_history))
         return found
 
     def agree(self) -> None:
@@ -217,7 +194,7 @@ def _outcome(question):
 
 @pytest.fixture
 def attach(store, monkeypatch, request):
-    """Attach the correction tables to a read connection of ``store``, filled by every write from then on."""
+    """Open the store for comparison and capture subsequent undo decisions."""
     def attach_tables() -> _Tables:
         owner = store.database.projection_worker_database()
         request.addfinalizer(owner.close)
@@ -365,9 +342,12 @@ def test_an_undone_correction_whose_description_was_forgotten_answers_its_undo_a
     answers = {}
     for reads in (by_entries, by_rows):
         history = reads.correction_history(conn, correction)
+        decision = decisions[-1]
+        if reads is by_entries:
+            decision = by_entries.EventCancellation.from_dict(decision.to_dict())
         answers[reads] = (history.event_ids, history.undone, history.transitions(), history.applied(),
                           _outcome(history.assessment)[0],
-                          _outcome(partial(decisions[-1].canceled_effects, history, winner_history)))
+                          _outcome(partial(decision.canceled_effects, history, winner_history)))
     assert answers[by_rows] == answers[by_entries]
     # The undo and the citation change it wrote on the replacement are taken back together.
     assert answers[by_rows][-1][0] == 'answer' and len(answers[by_rows][-1][1]) > 2
@@ -425,7 +405,7 @@ def test_an_undo_answers_only_for_its_own_correction_replacement_and_effects(sto
     history = tables.read('correction_history', correction)
     winner_history = store.subject_events_for_record(winner.id)
     inverse = {decision.inverse_event_id(part) for part in decision.participants}
-    effects = decision.winner_effects(winner_history)
+    effects = decision.winner_effects(history, winner_history)
     bound = {'correction_id': correction, 'winner_id': winner.id, 'anchor_event_id': decision.header_id,
              'compensating_ids': set()}
     assert history.compensating_effects(inverse, effects, winner_history, **bound)
@@ -558,15 +538,15 @@ def test_an_undo_being_prepared_takes_back_its_correction_s_entries_before_it_is
     prepared = []
     derive = lifecycle.derive_lifecycle
 
-    def capture(*, created_at, events, now):
+    def capture(*, created_at, events, now, undone):
         # The undo derives its replacement's lifecycle from a history ending with the entry it is about to write.
         if events and events[-1].event_type is MemoryEventType.CORRECTION_REVERTED and not prepared:
-            prepared.append((events, now, tables.read('undone_effects', [winner.id])[winner.id]))
-        return derive(created_at=created_at, events=events, now=now)
+            prepared.append((events, now, tables.read('undone_effects', [winner.id])[winner.id], undone))
+        return derive(created_at=created_at, events=events, now=now, undone=undone)
 
     monkeypatch.setattr(lifecycle, 'derive_lifecycle', capture)
     revert_correction(store, correction, now=NOW + timedelta(seconds=1))
-    (events, horizon, stored), = prepared
+    (events, horizon, stored, prepared_effects), = prepared
     by_kind = {kind: tuple(event.event_id for event in owned if event.event_type is kind)
                for kind in (MemoryEventType.REAFFIRMED, MemoryEventType.CITATIONS_CHANGED)}
     pending = UndoneCorrection(correction, events[-1].event_id, NOW + timedelta(seconds=1),
@@ -574,6 +554,7 @@ def test_an_undo_being_prepared_takes_back_its_correction_s_entries_before_it_is
                                citations=by_kind[MemoryEventType.CITATIONS_CHANGED])
     assert stored == UndoneEffects() and stored.assertions(events, at=horizon) == frozenset()
     assert stored.with_undo(pending).assertions(events, at=horizon) == set(by_kind[MemoryEventType.REAFFIRMED]) != set()
+    assert prepared_effects.assertions(events, at=horizon) == stored.with_undo(pending).assertions(events, at=horizon)
     # Once the undo is stored, the tables answer what the prepared undo did.
     after = tables.read('undone_effects', [winner.id])[winner.id]
     history = store.subject_events_for_record(winner.id)
@@ -698,7 +679,7 @@ def _attached_copy(conn) -> sqlite3.Connection:
         'SELECT rowid, event_id, record_id, event_type, created_at, payload FROM events')])
     for name, ddl in CORRECTION_TABLES.items():
         copy.execute(ddl.replace('CREATE TABLE IF NOT EXISTS ', 'CREATE TABLE IF NOT EXISTS canonical_memory.', 1))
-        rows = [tuple(row) for row in conn.execute(f'SELECT * FROM temp.{name}')]
+        rows = [tuple(row) for row in conn.execute(f'SELECT * FROM main.{name}')]
         if rows:
             copy.executemany(f"INSERT INTO canonical_memory.{name} VALUES ({','.join('?' * len(rows[0]))})", rows)
     for ddl in CORRECTION_INDEXES:
@@ -774,7 +755,7 @@ def _beside(store, tables, request) -> object:
     for ddl in CORRECTION_INDEXES:
         conn.execute(ddl)
     for name in CORRECTION_TABLES:
-        rows = [tuple(row) for row in tables.conn.execute(f'SELECT * FROM temp.{name}')]
+        rows = [tuple(row) for row in tables.conn.execute(f'SELECT * FROM main.{name}')]
         if rows:
             conn.executemany(f"INSERT INTO temp.{name} VALUES ({','.join('?' * len(rows[0]))})", rows)
     conn.commit()

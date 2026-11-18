@@ -7,6 +7,7 @@ from typing import Any
 
 from daecore.memory.canonical import _rows
 from daecore.memory.canonical.citation_index import write_record_citations
+from daecore.memory.canonical.correction_references import index_names
 from daecore.memory.canonical.errors import MemoryStoreIntegrityError, MemoryStoreWriteError
 from daecore.memory.canonical.reference_cleanup import indexed_reference_rows
 from daecore.memory.records.schema import MemoryEvent, MemoryRecord
@@ -14,12 +15,10 @@ from daecore.operations.contract import Authority, Effect
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 
 _DIRECT_STORE_MUTATION = INTERNAL_OPERATION_TYPES["canonical-store-mutation"]
-DURABLE_REFERENCE_INDEX_REVISION = 10
+DURABLE_REFERENCE_INDEX_REVISION = 11
 """Semantic revision of the reconstructible durable-reference projection.
 
-Revision 10: a memory ID spelled in a body, note, retained wording or event
-reason has a ``written`` row, so an undo reads only the items that may name
-its replacement."""
+Revision 11 includes references in correction decisions and their participants."""
 _REFERENCE_INDEX_STATE_KEY = 'durable_reference_index_revision'
 
 
@@ -99,6 +98,8 @@ def rebuild_reference_index(conn: Any) -> bool:
              event=False, decode=MemoryRecord.from_dict, write=write_record_citations)
     _reindex(conn, conn.execute('SELECT event_id, payload FROM events ORDER BY rowid'), owner_kind='event',
              owner_column='event_id', event=True, decode=MemoryEvent.from_dict)
+    for (key,) in conn.execute('SELECT operation_key FROM correction_operations'):
+        index_names(conn, key)
     conn.execute(
         'INSERT INTO runtime_state(key, value) VALUES (?, ?) '
         'ON CONFLICT(key) DO UPDATE SET value=excluded.value',

@@ -12,6 +12,7 @@ from daecore.memory.correction_state import review_retirement
 from daecore.memory.read_facts import MemoryRead
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.remember import ReadoptionIntent
+from tests._helpers.correction_conversion import seed_converted_history
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_state import set_exact_record_state
 
@@ -179,7 +180,7 @@ def _long_chain(store, length):
         events += [make_created_event(records[-1].id, at=NOW),
                    make_superseded_event(records[-1].id, winner_id=records[-2].id, at=when, correction_id=identity,
                                          authored=False)]
-    store.database.commit_record_events(records, events)
+    seed_converted_history(store, records, events)
     return records[::-1]
 
 
@@ -323,7 +324,7 @@ def test_a_legacy_missing_winner_does_not_hide_its_surviving_route(store):
     events = [make_created_event(record.id, at=NOW) for record in (prior, current)]
     events.append(make_superseded_event(prior.id, winner_id=missing.id, at=NOW,
                                        correction_id=new_correction_id(), authored=False))
-    store.database.commit_record_events([prior, current], events)
+    seed_converted_history(store, [prior, current], events)
     with store.database.query_snapshot() as reader:
         link = replacement_link(reader.replacement_relationship(prior.id))
         assert link == (prior.id, current.id, {'route': True})

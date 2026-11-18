@@ -439,11 +439,12 @@ class CorrectionInspectionView(TypedDict):
     operation: Literal['replace', 'retire', 'merge']
     # Absent only when an erasure left an undone correction nothing but its undo.
     at: NotRequired[str]
-    # Absent, with the author, when the retired memory that keeps them cannot be read.
+    # A surviving, visible participant can disclose the decision that involved it.
     reason: NotRequired[str]
     created_by: NotRequired[dict[str, str]]
     retired: list[dict[str, str]]
     retired_unavailable: NotRequired[int]
+    forgotten_participants: NotRequired[int]
     replacement: NotRequired[CorrectionReplacement]
     # Every source the correction put on its replacement, carried over or named in the request.
     citations_added: NotRequired[list[str]]

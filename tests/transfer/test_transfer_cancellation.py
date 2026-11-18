@@ -103,21 +103,61 @@ def test_destination_cancellations_restore_old_targets_and_remove_only_canceled_
     assert ledger[1]['cancellations'] == (2 if disposition == 'nested' else 1)
 
 
-def test_an_undo_both_devices_made_separately_refuses_and_changes_nothing(homes, tmp_path):
-    """The sender's own undo of the same correction stays home, so this ledger cannot vouch for it.
+@pytest.mark.parametrize('disposition', ['created', 'reused', 'reopened', 'none'])
+def test_an_equivalent_independent_undo_can_reopen_with_the_receivers_ledger(homes, tmp_path, disposition):
+    from daecore.memory.forget import ensure_erasure_ready
 
-    Publishing that copy would leave a canceled fact this installation's ledger
-    does not record, which its next store open would refuse; the transfer rolls back.
-    """
-    _a, _removed, old, first = _canceled_source(homes, tmp_path)
+    target, removed, old, first = _canceled_source(homes, tmp_path, disposition=disposition)
     homes.prepare_destination()
     ledger = _undone_here(homes, first)
     homes.source = old
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
         revert_correction(store, next(iter(first.cancellations)), author=MemoryAuthor(client='another-device'), now=utc_now())
-    outcome, _sent = homes.receive()
-    assert not outcome.ok and outcome.refusal_code == 'publication_failed', outcome.to_dict()
+    outcome, sent = homes.receive()
+    assert outcome.ok and sent['ok'], (outcome.to_dict(), sent)
     assert not homes.maintenance_status().active
+    with homes.as_destination(), closing(MemoryStore(load_config())) as store:
+        ensure_erasure_ready(load_config(), store=store)
+        assert store.get(target.id).is_current
+        assert all(store.get(record.id) is None for record in removed)
+    assert _ledger_here(homes) == ledger
+
+
+def test_readopted_target_conflicts_with_a_sealed_undo_before_transfer_publication(homes, tmp_path):
+    from daecore.memory.correction_state import review_retirement
+    from daecore.memory.records.remember import ReadoptionIntent
+
+    target, _, old, exclusions = _canceled_source(homes, tmp_path, disposition='reused')
+    homes.prepare_destination()
+    ledger = _undone_here(homes, exclusions)
+    homes.source = old
+    correction_id, = exclusions.cancellations
+    with homes.as_source(), closing(MemoryStore(load_config())) as store:
+        winner = store.get(target.id).superseded_by
+        supersede_record(store, winner, CorrectionRequest(
+            reason='The replacement expired.', expected_revisions=reviewed_revisions(store, winner)))
+        review = review_retirement(store.database, target.id)
+        store.remember(target.content, readopt=ReadoptionIntent(review.token, 'Use the earlier wording again.'))
+    outcome, _sent = homes.receive()
+    assert not outcome.ok and correction_id in str(outcome.to_dict()), outcome.to_dict()
+    assert not homes.maintenance_status().active
+    assert _ledger_here(homes) == ledger
+    assert homes.read_store(homes.destination, DESTINATION_USER)['records'] == {}
+
+
+def test_matching_undo_identity_still_requires_the_state_the_receiver_sealed(homes, tmp_path):
+    target, _removed, _old, exclusions = _canceled_source(homes, tmp_path, disposition='reused')
+    correction_id, = exclusions.cancellations
+    homes.prepare_destination()
+    ledger = _undone_here(homes, exclusions)
+    with homes.as_source(), closing(MemoryStore(load_config())) as store:
+        conn = store.database._connection()
+        conn.execute("UPDATE correction_participants SET preimage=json_set(preimage,'$.authors',"
+                     "json_array(json_object('model','different writer'))) WHERE role='target' AND memory_id=?",
+                     (target.id,))
+        conn.commit()
+    outcome, _sent = homes.receive()
+    assert not outcome.ok and correction_id in str(outcome.to_dict()), outcome.to_dict()
     assert _ledger_here(homes) == ledger
     assert homes.read_store(homes.destination, DESTINATION_USER)['records'] == {}
 

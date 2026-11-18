@@ -19,6 +19,7 @@ from daecore.evidence_identity import (
     sql_reference_check,
 )
 from daecore.memory.canonical.citation_index import CITATION_INDEX_DDL
+from daecore.memory.canonical.correction_schema import CORRECTION_INDEXES, CORRECTION_TABLES
 from daecore.memory.canonical.name_schema import NAME_HISTORY_INDEXES, NAME_HISTORY_TABLES
 from daecore.memory.canonical.query_projection import (
     EVENT_ACTIVITY_DDL,
@@ -57,7 +58,8 @@ from daecore.sqlite_identity import sql_contract_tokens
 # Store 34 retains every physical file candidate for a name observation, and
 # requires the payload-22 correction events, whose reasons cite nothing.
 # Store 35 indexes the memory IDs written in text and the words of notes.
-ENCRYPTED_SCHEMA_VERSION = 35
+# Store 36 keeps corrections, their participants, effects and cancellations as canonical rows.
+ENCRYPTED_SCHEMA_VERSION = 36
 
 def _table_name(value: str) -> str:
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) is None:
@@ -385,9 +387,7 @@ CREATE TABLE {existence}{table} (
 MIRROR_RECONCILE_STATE_DDL = mirror_reconcile_state_ddl()
 
 
-def durable_reference_index_ddl(
-    table: str = "durable_reference_index", *, if_not_exists: bool = True, decisions: bool = False
-) -> str:
+def durable_reference_index_ddl(table: str = "durable_reference_index", *, if_not_exists: bool = True) -> str:
     """Render the reverse index for structured memory references.
 
     Record and event payloads can name another owned memory in metadata,
@@ -400,22 +400,14 @@ def durable_reference_index_ddl(
     its decoded text spells, shortened or not, which only marks text for a
     reader to parse. Erasure never rewrites text, so it leaves those rows.
 
-    ``decisions`` renders the form that also indexes what a stored correction
-    decision names, under the decision's internal key, a positive integer
-    in its one decimal spelling, so each decision has one owner id. A
-    decision cites nothing, so it never owns a body's citation.
+    Each correction is indexed under its internal key in decimal.
     """
 
     table = _table_name(table)
     existence = "IF NOT EXISTS " if if_not_exists else ""
-    kinds = "'record', 'event', 'operation'" if decisions else "'record', 'event'"
-    decision_owner = """
-        OR (owner_kind = 'operation' AND owner != 'body'
-            AND owner_id = CAST(CAST(owner_id AS INTEGER) AS TEXT)
-            AND CAST(owner_id AS INTEGER) > 0)""" if decisions else ""
     return f"""
 CREATE TABLE {existence}{table} (
-    owner_kind TEXT NOT NULL CHECK (owner_kind IN ({kinds})),
+    owner_kind TEXT NOT NULL CHECK (owner_kind IN ('record', 'event', 'operation')),
     owner_id   TEXT NOT NULL,
     owner      TEXT NOT NULL CHECK (
         owner IN ('body', 'structure', 'succession', 'written')
@@ -437,7 +429,10 @@ CREATE TABLE {existence}{table} (
         ))
         OR (owner_kind = 'event' AND (
             {sql_reference_check("owner_id", EvidenceKind.EVENT)}
-        )){decision_owner}
+        ))
+        OR (owner_kind = 'operation' AND owner != 'body'
+            AND owner_id = CAST(CAST(owner_id AS INTEGER) AS TEXT)
+            AND CAST(owner_id AS INTEGER) > 0)
     )
 )
 """
@@ -499,10 +494,20 @@ CURRENT_DDL = (
     FACET_LABEL_ATTEMPTS_DDL,
     *NAME_HISTORY_TABLES.values(),
     *INVOCATION_TABLES.values(),
+    *CORRECTION_TABLES.values(),
     *QUERY_DDL,
 )
 
+REFERENCE_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_durable_reference_target "
+    "ON durable_reference_index(target_id, owner_kind, owner_id)",
+    "CREATE INDEX IF NOT EXISTS idx_durable_succession_instance "
+    "ON durable_reference_index(target_id, target_incarnation_id, owner_kind, owner_id) WHERE owner='succession'",
+)
+
 INDEX_DDL = (
+    *REFERENCE_INDEXES,
+    *CORRECTION_INDEXES,
     *QUERY_INDEX_DDL,
     *INVOCATION_INDEX_DDL,
     *NAME_HISTORY_INDEXES,
@@ -523,10 +528,6 @@ INDEX_DDL = (
     "ON query_result_links(occurrence_id)",
     "CREATE INDEX IF NOT EXISTS idx_query_result_links_memory "
     "ON query_result_links(memory_id)",
-    "CREATE INDEX IF NOT EXISTS idx_durable_reference_target "
-    "ON durable_reference_index(target_id, owner_kind, owner_id)",
-    "CREATE INDEX IF NOT EXISTS idx_durable_succession_instance "
-    "ON durable_reference_index(target_id, target_incarnation_id, owner_kind, owner_id) WHERE owner='succession'",
 )
 
 EXPECTED_ENCRYPTED_TABLES = frozenset(
@@ -546,6 +547,7 @@ EXPECTED_ENCRYPTED_TABLES = frozenset(
         "facet_labels",
         "facet_label_attempts",
         *NAME_HISTORY_TABLES,
+        *CORRECTION_TABLES,
         *INVOCATION_TABLES,
         *QUERY_TABLES,
     }
@@ -778,6 +780,7 @@ def validate_encrypted_structure(conn: Any) -> None:
     # the defense behind it, so a store stamped current cannot smuggle one
     # unconstrained identity table past a records-only comparison.
     checked_contracts = (
+        *((name, ddl.replace('IF NOT EXISTS ', '', 1)) for name, ddl in CORRECTION_TABLES.items()),
         *((name, ddl.replace('IF NOT EXISTS ', '', 1)) for name, ddl in NAME_HISTORY_TABLES.items()),
         *((name, ddl.replace('IF NOT EXISTS ', '', 1)) for name, ddl in INVOCATION_TABLES.items()),
         ("records", records_ddl(if_not_exists=False)),
@@ -888,6 +891,7 @@ __all__ = [
     "EXPECTED_ENCRYPTED_TABLES",
     "EncryptedSchemaMismatchError",
     "INDEX_DDL",
+    "REFERENCE_INDEXES",
     "META_DDL",
     "MIRROR_RECONCILE_STATE_DDL",
     "PROJECTION_OUTBOX_DDL",

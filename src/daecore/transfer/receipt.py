@@ -24,6 +24,7 @@ _IDENTITY_FIELDS = frozenset({
     'current_ids_sha256',
     'record_payloads_sha256',
     'event_payloads_sha256',
+    'correction_payloads_sha256',
     'index_memory_count',
     'index_memory_ids_sha256',
     'exclusion_authority',
@@ -100,7 +101,7 @@ def validate_publication_identity(value: object) -> dict[str, Any]:
         raise TransferRefusal('receipt_invalid', 'served index count differs from current memory count')
     digest_fields = (
         'record_ids_sha256', 'current_ids_sha256', 'record_payloads_sha256',
-        'event_payloads_sha256',
+        'event_payloads_sha256', 'correction_payloads_sha256',
         'index_memory_ids_sha256',
     )
     if any(not is_sha256(value.get(field)) for field in digest_fields):

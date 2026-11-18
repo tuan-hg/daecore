@@ -15,10 +15,52 @@ from daecore.memory.records.correction_history.replay import correction_state_co
 from daecore.memory.records.lifecycle import derive_lifecycle, is_qualifying_event
 from daecore.memory.store import MemoryStore
 from daecore.time_utils import utc_now
+from daecore.transfer.contracts import TransferRefusal
+from daecore.transfer.members import MEMBER_CORRECTION, MemberValidator, carried_correction
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests.transfer._harness import DESTINATION_USER, TransferHomes
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+
+
+def test_decisions_remap_captured_links_and_preserve_the_writers_exact_attribution(homes, tmp_path):
+    homes.seed_source(imported=False, owned=0)
+    imported = 'imp_' + 'e' * 64
+    with homes.as_source(), closing(MemoryStore(load_config())) as store:
+        target, winner, linked = [store.remember(text).record for text in ('Old route.', 'New route.', 'Source note.')]
+        supersede_record(store, target.id, CorrectionRequest(
+            reason='Use the new route.', author=MemoryAuthor(model=imported, session='local-only'),
+            expected_revisions=reviewed_revisions(store, target.id, winner=winner)), replacement=Replacement(winner))
+        members = [(kind, item.to_dict()) for kind, item in store.database.iter_transfer_snapshot() if kind != 'meta']
+    kind, data = members.pop()
+    assert kind == MEMBER_CORRECTION
+    state = next(slot['preimage'] for slot in data['participants'] if slot['role'] == 'winner')
+    state.update(linked_memory_ids=[imported], authors=[{'model': imported}], provenance={'producer_history': [imported]})
+
+    def check(decision):
+        with MemberValidator().checking(tmp_path) as validator:
+            for kind, payload in members:
+                validator.observe(kind, payload)
+            validator.observe(MEMBER_CORRECTION, decision)
+
+    raw = carried_correction(data, {}, set())
+    with pytest.raises(TransferRefusal, match='source-owned memory'):
+        check(raw)
+    missing = carried_correction(data, {imported: 'mem_' + 'f' * 64}, set())
+    with pytest.raises(TransferRefusal, match='references memory outside'):
+        check(missing)
+    for erased, links in ((set(), [linked.id]), ({linked.id}, [])):
+        carried = carried_correction(data, {imported: linked.id}, erased)
+        saved = next(slot['preimage'] for slot in carried['participants'] if slot['role'] == 'winner')
+        assert saved == {**state, 'linked_memory_ids': links}
+        assert carried['operation']['attribution'] == {'client': None, 'model': imported, 'session': None}
+        check(carried)
+    misplaced = {**carried, 'operation': {**carried['operation'], 'position': [None, 1]}}
+    with pytest.raises(TransferRefusal, match='out of order with its own entry'):
+        check(misplaced)
+    unbound = {**carried, 'participants': [{**slot, 'slot_key': 0} for slot in carried['participants']]}
+    with pytest.raises(TransferRefusal, match='UNIQUE constraint'):
+        check(unbound)
 
 
 def test_transfer_preserves_the_owned_effects_of_a_reused_winner(homes):
@@ -130,7 +172,7 @@ def test_assertions_keep_their_authorship_across_moves_without_crediting_local_u
         arrival = events[-1]
         assert arrival.event_type is MemoryEventType.ARRIVED
         for now in (arrival.created_at, at + timedelta(hours=1)):
-            state = derive_lifecycle(created_at=record.created_at, events=events, now=now)
+            state = derive_lifecycle(created_at=record.created_at, events=events, undone=store.database.undone_effects_for_record(record.id), now=now)
             assert state.dormancy_basis_event_id == arrival.event_id
             assert state.credited_deliveries == 0
         store.remember(record.content, now=arrival.created_at + timedelta(seconds=1))

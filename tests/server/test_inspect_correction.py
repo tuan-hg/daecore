@@ -420,8 +420,8 @@ def test_a_retired_memory_that_cannot_be_read_is_counted_and_never_named(served,
     assert (refusal['error']['code'], refusal['error']['message']) == ('correction_unrecoverable', blocker['message'])
     assert refusal['error']['action'].startswith('This correction cannot be undone')
     assert held.id not in str(refusal) and shown(held.id) not in str(refusal)
-    # The reason and author are the first retired memory's history, shown only when that memory opens.
-    assert ('reason' in view, 'created_by' in view) == ((held_index == 1,) * 2)
+    assert (view['reason'], view['created_by']) == ('One fact, saved twice.', {'model': MODEL})
+    assert 'forgotten_participants' not in view
     assert _same_reply(_view(tools, _whole(store, done['correction_id'])), view)
 
 
@@ -439,6 +439,32 @@ def test_a_correction_none_of_whose_memories_opens_is_not_found_by_any_form_of_i
     assert 'A reason' not in str(whole) and old.id not in str(whole)
 
 
+def test_forgetting_the_only_target_keeps_the_decision_on_its_visible_replacement(served):
+    from daecore.memory.forget import (
+        FORGET_DELAY,
+        execute_due_forgets,
+        plan_forget,
+        schedule_forget,
+    )
+
+    tools, _base, store = served
+    old = store.remember('Use port 4001.').record
+    kept = store.remember('Use port 4002.').record
+    done = _correct(tools, 'replace', old.id, 'The old port was reassigned.', new_content=kept.content)
+    identity = _whole(store, done['correction_id'])
+    before = _view(tools, identity)
+    config, at = store.authority_config, utc_now()
+    schedule_forget(config, plan_forget(config, reference=old.id, now=at), now=at)
+    assert execute_due_forgets(config, now=at + FORGET_DELAY + timedelta(seconds=1), store=store)
+    after = _view(tools, done['correction_id'])
+    assert (after['reason'], after['at'], after['created_by']) == (before['reason'], before['at'], before['created_by'])
+    assert after['forgotten_participants'] == 1 and after['retired'] == []
+    assert after['replacement']['id'] == shown(kept.id) and shown(old.id) not in str(after)
+    assert after['undo']['state'] == 'blocked' and _same_reply(_view(tools, identity), after)
+    _hold(store, kept.id)
+    assert _view(tools, identity)['error']['code'] == 'not_found'
+
+
 def test_an_undone_correction_that_kept_only_its_undo_reads_the_same_by_any_form_of_its_id(served):
     from daecore.memory.forget import (
         FORGET_DELAY,
@@ -451,6 +477,7 @@ def test_an_undone_correction_that_kept_only_its_undo_reads_the_same_by_any_form
     old = store.remember('Use port 3001.').record
     kept = store.remember('Use port 3002.').record
     done = _correct(tools, 'replace', old.id, 'The port policy changed.', new_content='Use port 3002.')
+    recorded = _view(tools, done['correction_id'])['at']
     assert _revert(tools, done['correction_id'])['outcome'] == 'reverted'
     config, at = store.authority_config, utc_now()
     schedule_forget(config, plan_forget(config, reference=old.id, now=at), now=at)
@@ -460,9 +487,10 @@ def test_an_undone_correction_that_kept_only_its_undo_reads_the_same_by_any_form
     identity = _whole(store, done['correction_id'])
     whole, short = _view(tools, identity), _view(tools, done['correction_id'])
 
-    # The forgotten memory took the correction's date with it; the undo stays on the replacement it left alone.
+    # The surviving replacement keeps the dates of both the original decision and its undo.
     assert _same_reply(whole, short) and whole['outcome'] == 'served'
-    assert (whole['undone'], whole['retired'], 'at' in whole, 'undo' in whole) == (True, [], False, False)
+    assert (whole['undone'], whole['retired'], whole['at'], 'undo' in whole) == (True, [], recorded, False)
+    assert whole['forgotten_participants'] == 1 and 'reason' not in whole
     # The undo left the replacement it reused in place, so it is still named; the forgotten memory is not.
     assert whole['replacement'] == {'id': shown(kept.id), 'disposition': 'reused', 'state': 'current'}
     assert shown(old.id) not in str(whole)

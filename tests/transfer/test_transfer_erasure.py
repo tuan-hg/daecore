@@ -170,7 +170,10 @@ def test_receiver_exclusions_clean_absent_hints_without_withholding_a_new_same_c
             # their historical hints do not establish current-state authority.
             event = MemoryEvent(record_id=a.id, event_type=MemoryEventType.SUPERSEDED, created_at=at,
                                 metadata={ERASURE_SUCCESSION_KEY: hint.to_dict()})
-            store.database.commit_record_events([a], [event])
+            from tests._helpers.correction_conversion import seed_converted_history
+
+            seed_converted_history(store, [a], [event])
+            assert not store.database.retirement_conflicts([a.id])
         else:
             b = store.remember('Intermediate absent from the transferred source.', now=at).record
             supersede_record(store, a.id, CorrectionRequest(
@@ -191,6 +194,14 @@ def test_receiver_exclusions_clean_absent_hints_without_withholding_a_new_same_c
         after = next(item for item in received['event_list'] if item.event_id == event.event_id)
         assert after.metadata[ERASURE_SUCCESSION_KEY] == UNAVAILABLE_SUCCESSION.to_dict()
         assert received['records'][a.id].is_current
+        with homes.as_destination(), closing(MemoryStore(load_config())) as store:
+            from daecore.memory.canonical.correction_row_data import RouteEvidence
+
+            (raw,) = store.database._connection().execute(
+                'SELECT route_evidence FROM correction_participants WHERE entry_id=?', (event.event_id,),
+            ).fetchone()
+            assert RouteEvidence.from_json(raw) == RouteEvidence('historical', UNAVAILABLE_SUCCESSION)
+            assert not store.database.retirement_conflicts([a.id])
     else:
         assert received['records'][a.id].succession == TERMINAL_SUCCESSION
         assert not received['records'][a.id].is_current

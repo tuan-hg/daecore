@@ -433,6 +433,7 @@ class _CorrectionWrite:
             metadata={'correction_id': self.correction_id, **self.request.author.attribution, 'assertion': provenance},
         )
         materialize_lifecycle(change.winner, events=[*self.store.subject_events_for_record(change.winner.id), assertion],
+                              undone=self.store.database.undone_effects_for_record(change.winner.id),
                               now=now)
         return [assertion]
 
@@ -618,7 +619,7 @@ def readopt_record(
         # The citation changes commit with the readoption without being its facts.
         recording = replace(adoption, entries=(*adoption.entries, *cited))
         materialize_lifecycle(target, events=[*store.database.subject_events_for_record(identity),
-                                              *recording.entries], now=at)
+                                              *recording.entries], undone=store.database.undone_effects_for_record(identity), now=at)
         return recording, {'target_id': identity, 'record': target, 'adoption_event_id': adoption_id}, changed
 
     result = _commit_prepared(store, _prepare, now=now, reviewed_ids=tuple(expected), expected_revisions=expected)

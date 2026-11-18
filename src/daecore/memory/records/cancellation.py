@@ -21,7 +21,6 @@ from daecore.memory.records.correction_history.occurrences import (
     CorrectionHistoryError,
     WinnerDisposition,
     validate_snapshot,
-    verify_winner_effects,
 )
 from daecore.memory.records.correction_history.recording import canceled_target_entry
 from daecore.memory.records.exclusion_identity import instance_commitment
@@ -393,18 +392,14 @@ class Cancellation:
     def targets(self):
         return self._binding.targets
 
-    def winner_effects(self, history, *, winner=None):
+    def winner_effects(self, correction, history, *, winner=None):
         """The same exact ownership proof survives erasure of the original header."""
         winner_id, incarnation = self._binding.winner_instance(winner)
         if winner_id is None:
             if history:
                 raise CorrectionHistoryError('an erased winner cannot own another instance history')
             return []
-        return verify_winner_effects(
-            history, correction_id=self.correction_id, winner_id=winner_id,
-            winner_incarnation_id=incarnation, disposition=self.winner_disposition,
-            header_id=self.header_id, owned_event_ids=self.owned_event_ids,
-        )
+        return correction.sealed_winner_effects(self, history, winner_id, incarnation)
 
     def canceled_effects(self, history, winner_history):
         """Prove retained canceled bookkeeping without reviving erased participants.
@@ -415,7 +410,7 @@ class Cancellation:
         if not history.inverse_applied(inverse_ids, correction_id=self.correction_id, anchor_event_id=self.header_id,
                                        commitment=self.commitment):
             return None  # Admitted authority is not proof that this snapshot applied it.
-        effects = self.winner_effects(winner_history)
+        effects = self.winner_effects(history, winner_history)
         ref = self._binding.winner_reference
         # The original target's audit row may have been erased. The sealed
         # inverse still owns this exact citation cleanup event on its survivor.
@@ -500,12 +495,13 @@ class Cancellation:
     def inverse_event_id(self, participant, *, effect='state'):
         return derive(EvidenceKind.EVENT, f'correction-inverse-v1:{self.correction_id}:{participant.commitment}:{effect}')
 
-    def minimize_event(self, event):
+    def minimize_event(self, event, *, canonical_undo_at=None):
         """Replace only this decision's target event with a body-free audit fact."""
         entry = HistoryEntry(event)
         self._require_target_entry(entry)
         if entry.kind == 'canceled':
-            if entry.cancellation_commitment != self.commitment or entry.canceled_at not in self._audit_facts.times:
+            if (entry.cancellation_commitment != self.commitment
+                    or entry.canceled_at not in self._audit_facts.times and entry.canceled_at != canonical_undo_at):
                 raise CorrectionHistoryError('the canceled fact disagrees with its authenticated decision')
             return event
         if entry.kind != 'applied':

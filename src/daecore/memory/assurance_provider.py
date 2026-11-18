@@ -205,8 +205,8 @@ def inspect_memory_connection(
             correction_faults += 1
         provenance = metadata.get(SAC_CORRECTION_PROVENANCE_KEY)
         if isinstance(provenance, dict) and provenance.get("correction_id") not in corrections:
-            # A correction's history leaves only with the memories it corrected:
-            # the winner then counts them as forgotten and names none of them.
+            # Once every retirement entry is gone, the winner's summary may retain
+            # a count of forgotten targets, but it cannot still identify one.
             named = provenance.get("target_id") or provenance.get("target_ids")
             if named or not forgotten_count(provenance):
                 correction_faults += 1
@@ -214,11 +214,8 @@ def inspect_memory_connection(
         # already enforced their bound and closed shape, and each note's
         # revision derives from its own text, writer and time.
 
-    # occurrence; an occurrence must resolve to a retained response write; and any
-    # link that GRANTED lifecycle credit must still name a retained record.
-    # A break in that chain means credit was earned against evidence the
-    # store can no longer produce. Source-projection links are exempt from
-    # the record join: their identity is a corpus chunk, not a record.
+    # Each result link needs a query occurrence backed by a response write.
+    # Links that granted lifecycle credit also need the record that earned it.
     dangling_result_links = int(
         connection.execute(
             "SELECT COUNT(*) FROM query_result_links l "
@@ -236,6 +233,8 @@ def inspect_memory_connection(
         ).fetchone()[0]
     )
     missing_superseders = _missing_superseders(connection)
+    from daecore.memory.canonical.correction_references import reference_rows
+    from daecore.memory.canonical.correction_row_data import read_rows_by_key
     from daecore.memory.canonical.reference_cleanup import (
         indexed_reference_rows,
     )
@@ -257,6 +256,9 @@ def inspect_memory_connection(
         for _rowid, event in parsed_events
         for owner, target_id, incarnation in indexed_reference_rows(event.to_dict(), event=True)
     })
+    for (key,) in connection.execute('SELECT operation_key FROM correction_operations'):
+        expected_reference_rows.update(('operation', str(key), *reference)
+                                       for reference in reference_rows(read_rows_by_key(connection, key)))
     actual_reference_rows = {
         (str(row['owner_kind']), str(row['owner_id']), str(row['owner']), str(row['target_id']), str(row['target_incarnation_id']))
         for row in connection.execute(

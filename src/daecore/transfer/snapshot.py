@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from daecore import disk_capacity, file_probe, term
+from daecore.memory.records.correction_history.undone_effects import UndoneEffects
 from daecore.transfer.citations import CitationConversion, OwnedCopy
 from daecore.transfer.contracts import (
     DISK_SAFETY_MARGIN_BYTES,
@@ -48,12 +49,14 @@ from daecore.transfer.convert import (
 )
 from daecore.transfer.event_policy import owned_event_transfers, require_local_native_event
 from daecore.transfer.members import (
+    MEMBER_CORRECTION,
     MEMBER_EVENT,
     MEMBER_RECORD,
     REPAIR_DOCTOR,
     REPAIR_SOURCES,
     ChunkPacker,
     MemberValidator,
+    carried_correction,
     decode_member,
     encode_member,
     rewrite_event_references,
@@ -293,7 +296,7 @@ def expected_publication_after_withholding(
         for index, record_id in enumerate(offered_ids)
         if withheld_record_bitmap[index // 8] & (1 << (index % 8))
     }
-    counts = {'records': 0, 'converted_records': 0, 'events': 0}
+    counts = {'records': 0, 'converted_records': 0, 'events': 0, 'corrections': 0}
     record_ids: list[str] = []
     chunks = (body for _index, body in snapshot.staging.iter_chunks())
     for line in iter_member_lines(chunks):
@@ -304,6 +307,8 @@ def expected_publication_after_withholding(
                 continue
             record_ids.append(record_id)
             counts['records'] += 1
+            if data.get('pending_winner_for') in withheld:
+                counts['corrections'] += 1  # The destination records why this staged replacement was retired.
             if data.get('origin_subtype') == CONTINUITY_TRANSFER_SUBTYPE:
                 counts['converted_records'] += 1
             # The destination adds exactly one arrival anchor per record that
@@ -316,6 +321,10 @@ def expected_publication_after_withholding(
         elif kind == MEMBER_EVENT:
             if str(data.get('record_id') or '') not in withheld:
                 counts['events'] += 1
+        elif kind == MEMBER_CORRECTION:
+            from daecore.memory.canonical.correction_transfer import TransferredCorrection
+
+            counts['corrections'] += int(TransferredCorrection.from_dict(data).survives(withheld))
     return counts, record_ids
 
 
@@ -533,18 +542,18 @@ def capture_source_snapshot(
             chunks.append(entry)
             payload_hash.update(chunk_body)
 
-        for kind, data in _published_members(staging, conversion, request=request):
-            # Validate the final post-rewrite/post-scrub payload before it is
-            # packed. This calls the production record validator through
-            # MemoryRecord.from_dict; destination validation repeats it.
-            validator.observe(kind, data)
-            emitted = packer.add(encode_member(kind, data))
-            if emitted is not None:
-                _emit(emitted)
-        tail = packer.flush()
-        if tail is not None:
-            _emit(tail)
-        validator.finish()
+        with validator.checking(staging_path.parent):
+            for kind, data in _published_members(staging, conversion, request=request):
+                # Validate the final post-rewrite/post-scrub payload before it is
+                # packed. This calls the production record validator through
+                # MemoryRecord.from_dict; destination validation repeats it.
+                validator.observe(kind, data)
+                emitted = packer.add(encode_member(kind, data))
+                if emitted is not None:
+                    _emit(emitted)
+            tail = packer.flush()
+            if tail is not None:
+                _emit(tail)
         staging.discard_members()
         counts = validator.published_counts()
         converted = conversion.converted_native_records
@@ -560,6 +569,7 @@ def capture_source_snapshot(
                 'converted_native_records': converted,
                 'combined_native_duplicates': converted - minted,
                 'events': counts['events'],
+                'corrections': counts['corrections'],
             },
             chunks=tuple(chunks),
             payload_sha256=payload_hash.hexdigest(),
@@ -767,7 +777,10 @@ def _stage_body_members(
         )
         admission_finalized = True
 
-    for sequence, (kind, item) in enumerate(store.database.iter_transfer_snapshot()):
+    def retained(event):
+        return event.record_id not in mapping and owned_event_transfers(event)
+
+    for sequence, (kind, item) in enumerate(store.database.iter_transfer_snapshot(retained_event=retained)):
         if kind == 'meta':
             continue
         if kind != 'record':
@@ -825,6 +838,10 @@ def _stage_body_members(
                 key=f'{sequence:020d}',
                 line=encode_member(MEMBER_EVENT, data),
             )
+        elif kind == MEMBER_CORRECTION:
+            key = f'{sequence:020d}'
+            staging.append_member(MEMBER_CORRECTION, target_id=key, source_key=key, key=key,
+                                  line=encode_member(MEMBER_CORRECTION, item.to_dict()))
     _finalize_native_admission()
     return _Conversion(
         mapping=mapping,
@@ -963,6 +980,9 @@ def _published_members(
             MEMBER_EVENT,
             absorbed_native_event(native, request_id=request.request_id, occurred_at=request.created_at),
         )
+    for group in staging.iter_groups(MEMBER_CORRECTION):
+        for _key, data in group:
+            yield MEMBER_CORRECTION, carried_correction(data, mapping, erased)
 
 
 def _owned_payload(
@@ -1034,10 +1054,11 @@ def _restamp_lifecycle(payload, staging, *, request, native):
         MemoryEvent.from_dict({**event, 'record_id': record.id})
         for event in staging.iter_events(lifecycle_input_event_types(), target_id=record.id)
     )
-    # Export the current explicit decisions, including an accepted source
-    # clock ahead of request time. Receipt later resets the local timer.
+    # Creation and arrival are the only inputs here. Carried assertions grant no
+    # credit, so there are no assertion effects for a correction undo to withdraw.
+    # Include a source clock ahead of request time. Receipt resets the local timer.
     horizon = max([request.created_at, *(event.created_at for event in events)])
-    materialize_lifecycle(record, events=events, now=horizon)
+    materialize_lifecycle(record, events=events, undone=UndoneEffects(), now=horizon)
     stamped = record.to_dict()
     return {**payload, **{key: stamped[key] for key in LIFECYCLE_RECORD_FIELDS}}
 

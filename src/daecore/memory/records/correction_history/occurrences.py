@@ -17,7 +17,7 @@ from daecore.memory.records.contracts import (
 from daecore.memory.records.succession import SUCCESSION_KEY
 from daecore.time_utils import format_time
 
-from .effects import CorrectionHistoryError
+from ._contracts import CorrectionHistoryError
 from .erasure import ERASURE_SUCCESSION_KEY
 
 if TYPE_CHECKING:

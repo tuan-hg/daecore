@@ -15,9 +15,8 @@ from daecore.time_utils import format_time
 from .correction_references import index_names
 from .correction_row_data import RouteEvidence, carried_dates, read_rows_by_key
 from .reference_cleanup import (
-    DROP_REFERENCE_VALUE,
     scrub_captured_references,
-    scrub_owned_references,
+    scrub_incoming_evidence,
     scrub_reference_value,
 )
 
@@ -41,7 +40,7 @@ def _affected(conn, ids, pairs) -> set[int]:
         affected.update(row[0] for row in conn.execute(
             'SELECT operation_key FROM correction_participants WHERE memory_id = ?', (identity,)))
         affected.update(int(row[0]) for row in conn.execute(
-            'SELECT owner_id FROM correction_reference_index INDEXED BY idx_correction_reference_target'
+            'SELECT owner_id FROM durable_reference_index INDEXED BY idx_durable_reference_target'
             " WHERE target_id=? AND owner_kind='operation'"
             " AND owner!='written'", (identity,)))
     for identity, incarnation in pairs:
@@ -50,7 +49,7 @@ def _affected(conn, ids, pairs) -> set[int]:
                 'SELECT operation_key FROM correction_participants WHERE memory_id = ? AND incarnation_id = ?',
                 (identity, incarnation)))
             affected.update(int(row[0]) for row in conn.execute(
-                'SELECT owner_id FROM correction_reference_index INDEXED BY idx_correction_reference_instance'
+                'SELECT owner_id FROM durable_reference_index INDEXED BY idx_durable_succession_instance'
                 ' WHERE target_id=? AND target_incarnation_id=?'
                 " AND owner='succession' AND owner_kind='operation'", (identity, incarnation)))
     return affected
@@ -68,7 +67,9 @@ def _redact_slot(conn, operation, slot, ids, pairs, current_route):
     elif evidence is not None:
         route, lost = redact_stored_route(evidence.get('route'), kept.get('route'), ids, pairs)
         if lost:
-            kept.update(route=route, basis='forgotten')
+            kept['route'] = route
+            if evidence.get('basis') != 'historical':
+                kept['basis'] = 'forgotten'
     if before != state or evidence != kept:
         conn.execute('UPDATE correction_participants SET preimage=?, route_evidence=?'
                      ' WHERE operation_key=? AND slot_key=?', (
@@ -80,14 +81,7 @@ def _redact_slot(conn, operation, slot, ids, pairs, current_route):
 def _redact_description(conn, row, ids, *, winner_lost):
     reason = scrub_reference_value(row['reason'], ids)
     incoming = json.loads(row['incoming_before']) if row['incoming_before'] is not None else None
-    kept = None if incoming is None else []
-    if incoming and not winner_lost:
-        for entry in incoming:
-            value, changed = scrub_owned_references(entry, ids)
-            # An intact entry survives. A dependency that loses a required field no longer establishes a baseline.
-            if value is not DROP_REFERENCE_VALUE and (not changed or isinstance(value, dict) and
-                    value.keys() == {'kind', 'identity', 'subject', 'signature'}):
-                kept.append(value)
+    kept = scrub_incoming_evidence(incoming, ids, winner_lost=winner_lost)
     if reason != row['reason'] or kept != incoming:
         conn.execute('UPDATE correction_operations SET reason=?, incoming_before=? WHERE operation_key=?',
                      (reason, None if kept is None else json.dumps(kept, sort_keys=True), row['operation_key']))
@@ -124,9 +118,26 @@ def erase(conn, erased: Collection[str], excluded_instances: Collection[tuple[st
     ids = set(erased)
     pairs = set(excluded_instances)
     routes = closing_routes or {}
+    _erase_decisions(conn, _affected(conn, ids, pairs) | {key for key, _slot in routes}, ids, pairs, routes)
 
+
+def erase_undo_intermediates(conn, decision, removing):
+    """Omit targets the ledger already erased and this same transaction will physically remove.
+
+    A nested undo may still need an intermediate as its own replacement. Erase its slot in this decision
+    only; the other undo must prove ownership before removing the replacement and its other references.
+    """
+    pairs = {removing[part.commitment] for part in decision.targets
+             if part.before is None and part.commitment in removing}
+    if pairs:
+        keys = [key for key, in conn.execute('SELECT operation_key FROM correction_operations WHERE public_id=?',
+                                             (decision.correction_id,))]
+        _erase_decisions(conn, keys, set(), pairs, {})
+
+
+def _erase_decisions(conn, keys, ids, pairs, routes):
     affected = {}
-    for key in sorted(_affected(conn, ids, pairs) | {key for key, _slot in routes}):
+    for key in sorted(keys):
         rows = read_rows_by_key(conn, key)
         if rows is None:
             index_names(conn, key)
@@ -147,6 +158,11 @@ def erase(conn, erased: Collection[str], excluded_instances: Collection[tuple[st
                 _clear_effects(conn, key)
                 conn.execute('UPDATE correction_operations SET carried_date=NULL WHERE operation_key=?', (key,))
             _redact_description(conn, rows.operation, ids, winner_lost=winner_lost)
+            if rows.cancellation is not None:
+                reason = rows.cancellation['reason']
+                kept_reason = scrub_reference_value(reason, ids)
+                if kept_reason != reason:
+                    conn.execute('UPDATE correction_cancellations SET reason=? WHERE operation_key=?', (kept_reason, key))
             for slot in rows.slots:
                 if slot['slot_key'] not in leaving:
                     _redact_slot(conn, rows.operation, slot, ids, pairs, routes.get((key, slot['slot_key'])))

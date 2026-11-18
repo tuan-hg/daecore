@@ -31,7 +31,7 @@ def _derived_matches_stored(store: MemoryStore, record_id: str, *, now) -> bool:
     state = derive_lifecycle(
         created_at=record.created_at,
         events=store.subject_events_for_record(record_id),
-        now=now,
+        undone=store.database.undone_effects_for_record(record_id), now=now,
     )
     return (
         record.dormant_at == state.dormant_at

@@ -1,6 +1,7 @@
 """Compose cancellation inverses and erasure in one unpublished canonical writer."""
 from __future__ import annotations
 
+from daecore.memory.correction_errors import SealedUndoConflict
 from daecore.memory.correction_undo import InverseEvidence, prepare_cancellation_inverse
 from daecore.memory.records.exclusion_identity import instance_commitment
 from daecore.memory.records.validation import validate_record
@@ -32,3 +33,6 @@ def converge_exclusions(store, exclusions, *, source_references, deadline, admit
         return changed, events
 
     return store.database.converge_exclusions(exclusions, prepare, admit, converted_records=converted_records)
+
+
+__all__ = ['SealedUndoConflict', 'converge_exclusions']

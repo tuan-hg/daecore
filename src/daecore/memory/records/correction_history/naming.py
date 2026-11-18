@@ -48,9 +48,10 @@ def retirement_names(kind: str, reason: str | None, *, target_id: str, replaceme
     return _named(kind, reason, fields)
 
 
-def unexplained_names(kind: str, reason: str | None) -> dict[str, Any]:
-    """The entry of a retirement no recorded decision explains: it names only what its reason names."""
-    return _named(kind, reason, {})
+def unexplained_names(kind: str, reason: str | None, recorded_route: Any = None) -> dict[str, Any]:
+    """An old retirement notice names memories through its reason and any route the notice carried."""
+    fields = {ERASURE_SUCCESSION_KEY: recorded_route} if recorded_route is not None else {}
+    return _named(kind, reason, fields)
 
 
 def route_names(route: Any) -> dict[str, Any]:
@@ -78,7 +79,7 @@ def undescribed_names(reason: str | None, *, replacement: tuple[str, str | None]
     return _named(_RETIRED, reason, {**_replacement(replacement), 'operation': dict(description)})
 
 
-def undo_names(kind: str, *, target_id: str | None, replacement_id: str | None, described_on: str | None,
+def undo_names(kind: str, reason: str | None, *, target_id: str | None, replacement_id: str | None, described_on: str | None,
                restored: Any) -> dict[str, Any]:
     """An undo's entry: the restored target (None on the replacement's own entry), the replacement, the memory
     holding the description, and the retirement state the undo restored, taken from a captured state."""
@@ -86,7 +87,7 @@ def undo_names(kind: str, *, target_id: str | None, replacement_id: str | None, 
     fields = {'winner_id': replacement_id, 'operation_head_target': described_on, 'state_after': state}
     if target_id is not None:
         fields['target_id'] = target_id
-    return _named(kind, None, fields)
+    return _named(kind, reason, fields)
 
 
 def assertion_names(*, described_on: str | None) -> dict[str, Any]:

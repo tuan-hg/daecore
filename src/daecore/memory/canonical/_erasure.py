@@ -9,7 +9,9 @@ from daecore.memory.canonical import (
     _name_history,
     _returns,
     _rows,
+    correction_erasure,
     correction_reads,
+    correction_rows,
 )
 from daecore.memory.canonical.erasure_ledger import ERASURE_GENERATION_FLOOR_META_KEY
 from daecore.memory.canonical.errors import (
@@ -28,6 +30,7 @@ from daecore.memory.records.schema import (
     MemoryEvent,
 )
 from daecore.memory.records.succession import (
+    UNAVAILABLE_SUCCESSION,
     SuccessionEndpoint,
     SuccessionNode,
     prepare_surviving_successors,
@@ -84,7 +87,7 @@ def scrub_references(
         batch = ordered_instances[offset:offset + 400]
         values = ','.join('(?,?)' for _ in batch)
         for row in conn.execute(
-            "SELECT owner_kind,owner_id FROM durable_reference_index WHERE owner='succession' "
+            "SELECT owner_kind,owner_id FROM durable_reference_index WHERE owner='succession' AND owner_kind IN ('record','event') "
             f'AND (target_id,target_incarnation_id) IN (VALUES {values})',
             [part for instance in batch for part in instance],
         ):
@@ -97,7 +100,7 @@ def scrub_references(
         placeholders = ','.join('?' for _ in batch)
         for row in conn.execute(
             'SELECT owner_kind, owner_id FROM durable_reference_index '
-            f'WHERE target_id IN ({placeholders}) {linked}',
+            f"WHERE owner_kind IN ('record','event') AND target_id IN ({placeholders}) {linked}",
             batch,
         ).fetchall():
             if row['owner_kind'] == 'record':
@@ -123,9 +126,11 @@ def scrub_references(
     from daecore.memory.canonical.record_holds import decode_record, payload_sha256
 
     closing_routes: dict[str, SuccessionNode] = {}
+    route_changes = {}
     for survivor_id in sorted(affected_records - erased):
         row = conn.execute(
-            'SELECT payload, created_at, superseded_by, pending_winner_for, invalid_at FROM records WHERE id = ?',
+            'SELECT payload, created_at, incarnation_id, closed_by, superseded_by, pending_winner_for, invalid_at'
+            ' FROM records WHERE id = ?',
             (survivor_id,),
         ).fetchone()
         if row is None:
@@ -155,6 +160,11 @@ def scrub_references(
             state = retirement.held_erasure_columns(
                 payload, rewritten, columns=row, created_at=row['created_at'], erased=erased,
                 excluded_instances=excluded, staging_erased=pending_target is not None)
+            if pending_target is not None:
+                correction_rows.write_abandonment(conn, survivor_id, row['incarnation_id'], row['created_at'])
+            elif row['invalid_at'] is not None and (
+                    row['superseded_by'] in erased or succession_instances(payload) & excluded.keys()):
+                route_changes[survivor_id] = (row['invalid_at'], row['closed_by'], UNAVAILABLE_SUCCESSION)
             if not changed and state == tuple(row[key] for key in retirement.HELD_COLUMNS):
                 continue
             raw = json.dumps(rewritten, sort_keys=True)
@@ -187,10 +197,15 @@ def scrub_references(
                 'be decoded for erasure convergence'
             )
         route_changed = record.superseded_by in erased or bool(succession_instances(record.to_dict()) & excluded.keys())
+        abandoned = record.pending_winner_for in erased
         if scrub_record_fields(record, erased, successions=successions, keep_citations=keep_citations):
             # Erasure redacts retained evidence; it does not author a new
             # memory action or advance its recorded-action timestamp.
             _rows.upsert_record(conn, record, force_projection=True)
+            if abandoned:
+                correction_rows.write_abandonment(conn, record.id, record.incarnation_id, format_time(record.created_at))
+            elif route_changed and record.invalid_at is not None:
+                route_changes[record.id] = (format_time(record.invalid_at), record.closed_by, record.succession)
             if route_changed and record.closed_by is not None:
                 event_id = correction_reads.closing_event_id(
                     conn, record.id, record.closed_by, format_time(record.invalid_at))
@@ -198,6 +213,7 @@ def scrub_references(
                     affected_events.add(event_id)
                     closing_routes[event_id] = SuccessionNode.from_record(record)
 
+    correction_erasure.erase(conn, erased, excluded, closing_routes=correction_rows.surviving_routes(conn, route_changes))
     for event_id in sorted(affected_events):
         row = conn.execute(
             'SELECT rowid, record_id, payload FROM events WHERE event_id = ?',
@@ -414,12 +430,15 @@ def advance_generation(conn, generation):
 
 def minimize_cancellation(conn, decision):
     """Remove canceled reasons inside the same transaction as undo or recovery."""
+    undo = conn.execute('SELECT c.decided_at FROM correction_cancellations c JOIN correction_operations o'
+                        ' USING(operation_key) WHERE o.public_id=? AND c.commitment=?',
+                        (decision.correction_id, decision.commitment)).fetchone()
     for part in decision.targets:
         row = conn.execute('SELECT rowid,payload FROM events WHERE event_id=?', (part.event_id,)).fetchone()
         if row is None:
             continue  # A permanently erased participant has no event to retain.
         original = MemoryEvent.from_dict(json.loads(row['payload']))
-        event = decision.minimize_event(original)
+        event = decision.minimize_event(original, canonical_undo_at=undo[0] if undo else None)
         if event == original:
             continue
         payload = event.to_dict()

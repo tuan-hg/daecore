@@ -12,7 +12,6 @@ from daecore.memory.records.contracts import (
     MemoryEventType,
     latest_arrival_index,
 )
-from daecore.memory.records.correction_history.effects import canceled_assertion_ids
 from daecore.memory.records.origin_rights import recorded_time
 from daecore.memory.records.schema import parse_time
 from daecore.name_coverage import NameCoverage
@@ -55,7 +54,7 @@ def _authored_assertion(event) -> bool:
                 and event.metadata == {'migration_id': 'memory-core.v6'})
 
 
-def assertion_basis(record, events) -> AssertionBasis:
+def assertion_basis(record, events, undone) -> AssertionBasis:
     """Bind text to its current authored assertion, preserving an undone one.
 
     Authored assertions survive transfer. Arrival changes the local binding
@@ -66,7 +65,7 @@ def assertion_basis(record, events) -> AssertionBasis:
     asserted_at = parse_time(written).timestamp()
     arrival = latest_arrival_index(events)
     local = events[arrival + 1:] if arrival is not None else events
-    cancelled = canceled_assertion_ids(events)
+    cancelled = undone.assertions(events)
     assertions = [event for event in events if _authored_assertion(event)
                   and event.event_id not in cancelled]
     anchor = assertions[-1] if assertions else None
@@ -102,19 +101,14 @@ class NameTarget:
             ensure_ascii=False, separators=(',', ':')).encode()).hexdigest())
 
 
-def _targets(record, basis) -> tuple[NameTarget, ...]:
+def current_targets(record, basis) -> tuple[NameTarget, ...]:
     return tuple(NameTarget(record.id, record.incarnation_id, basis.identity, basis.asserted_at,
                             basis.content_digest, reference) for reference in extract_names(record.content))
 
 
-def current_targets(record, events) -> tuple[NameTarget, ...]:
-    return _targets(record, assertion_basis(record, events))
-
-
-def read_assertion_targets(record, events, stored, *, basis=None):
+def read_assertion_targets(record, basis, stored):
     """Reuse names bound to the current assertion; extract only when none were saved."""
-    basis = assertion_basis(record, events) if basis is None else basis
-    return basis, stored.get((record.id, basis.identity)) or _targets(record, basis)
+    return stored.get((record.id, basis.identity)) or current_targets(record, basis)
 
 
 @dataclass(frozen=True, slots=True)

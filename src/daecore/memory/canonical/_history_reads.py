@@ -8,7 +8,7 @@ from typing import Any
 from daecore.memory.canonical import correction_reads
 from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 from daecore.memory.records.contracts import MemoryEventType
-from daecore.memory.records.correction_history.operations import CorrectionHistory, Transition
+from daecore.memory.records.correction_history.operations import Transition
 from daecore.memory.records.schema import MemoryEvent
 
 
@@ -35,13 +35,29 @@ class HistoryReads:
         """Correction ids matching a prefix among visible owned history."""
         return correction_reads.matching_correction_ids(self._connection(), prefix, limit=limit)
 
+    def undone_effects(self, memory_ids):
+        return correction_reads.undone_effects(self._connection(), memory_ids)
+
+    def undone_effects_for_record(self, record_id):
+        return self.undone_effects((record_id,))[record_id]
+
     def correction_events(self, correction_id: str) -> list[MemoryEvent]:
         """The operation's applied, canceled and undo facts, in append order."""
         return correction_reads.correction_events(self._connection(), correction_id)
 
-    def correction_history(self, correction_id: str) -> CorrectionHistory:
+    def correction_history(self, correction_id: str) -> correction_reads.CorrectionRecord:
         """One correction's retained history, for typed questions about it."""
         return correction_reads.correction_history(self._connection(), correction_id)
+
+    def retirement_conflicts(self, memory_ids):
+        """Compare the retained correction component with the memories it governs in this snapshot."""
+        from daecore.memory.canonical.correction_rows import read_history
+        from daecore.memory.records.correction_history.derivation import compare, derive
+
+        rebuilt = derive(read_history(self._connection(), memory_ids))
+        records = {identity: record for identity in set(memory_ids) | rebuilt.expected.keys()
+                   if (record := self.get_record(identity)) is not None}
+        return compare(rebuilt, records).conflicts
 
     def correction_dependents(self, correction_id: str, winner_id: str) -> list[str]:
         """Active later corrections that retire or reuse this correction's winner, by id."""
@@ -54,18 +70,18 @@ class HistoryReads:
         return correction_reads.subject_events_after_correction(
             self._connection(), record_id, correction_id, applied_only=applied_only)
 
-    def reference_candidates(self, target_id: str) -> tuple[list[str], list[str]]:
-        """The stored records and events that can rely on ``target_id``: records by id, events in append order.
+    def reference_candidates(self, target_id: str):
+        """Find records, events and correction decisions that may depend on ``target_id``.
 
-        The reference index names every record and event whose structure
-        names the memory, and every one whose text spells an ID beginning with
-        its first eight digits, the shortest lookup the link parser accepts;
-        the proof parses that text to decide. The assertion and citation events
-        of the records found come too: an assertion relies on what its record
-        names, and a citation event can reassert an edge to the memory without
-        naming it.
+        The index finds exact structural references and possible written links. The caller
+        parses the text to resolve abbreviations. Include assertion and citation events for
+        matching records because they can reaffirm an existing reference without spelling it.
+        Pair each decision's references with a surviving participant so the caller can report
+        a dependency even after the entry that first described it has been forgotten.
         """
         from daecore.evidence_identity import MINIMUM_LOOKUP_LENGTH
+        from daecore.memory.canonical.correction_references import named_by
+        from daecore.memory.canonical.correction_row_data import read_rows_by_key
         from daecore.memory.records.contracts import ASSERTION_EVENT_TYPES
 
         prefix, _, body = target_id.partition('_')
@@ -91,7 +107,14 @@ class HistoryReads:
             'SELECT e.rowid FROM named n JOIN events e ON e.event_id=n.event_id '
             f'UNION SELECT e.rowid FROM holders h JOIN events e ON e.record_id=h.record_id AND e.event_type IN ({relying})'
             ') ORDER BY rowid', found)]
-        return records, events
+        decisions = []
+        for (key,) in conn.execute(f"WITH {owners} SELECT owner_id FROM owners WHERE owner_kind='operation'", found):
+            rows = read_rows_by_key(conn, int(key), entries=True)
+            if rows is None:
+                raise MemoryStoreIntegrityError('a reference names an absent correction decision')
+            survivor = next((slot['memory_id'] for slot in rows.slots if slot['memory_id'] is not None), None)
+            decisions.extend((holder, survivor) for holder in named_by(rows))
+        return records, events, decisions
 
     def canceled_correction_ids(self) -> list[str]:
         """Every correction that was undone, the only ones whose effects an undo proof passes over."""

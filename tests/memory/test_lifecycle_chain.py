@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 from daecore.memory.records.contracts import MemoryEventType
+from daecore.memory.records.correction_history.undone_effects import UndoneEffects
 from daecore.memory.records.lifecycle import (
     AUTO_LONG_RENEWAL,
     LONG_DORMANCY,
@@ -56,7 +57,7 @@ def _reaffirmed(at: datetime) -> MemoryEvent:
 
 
 def _derive(events, now):
-    return derive_lifecycle(created_at=CREATED_AT, events=events, now=now)
+    return derive_lifecycle(created_at=CREATED_AT, events=events, undone=UndoneEffects(), now=now)
 
 
 def test_two_credited_days_in_one_active_period_promote() -> None:

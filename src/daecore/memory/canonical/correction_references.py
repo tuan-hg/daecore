@@ -34,6 +34,7 @@ from daecore.memory.records.correction_history.naming import (
 )
 from daecore.memory.records.correction_history.occurrences import WinnerDisposition
 
+from ._rows import replace_reference_index
 from .correction_row_data import OperationRows, read_rows_by_key
 
 
@@ -68,13 +69,13 @@ def _state(slot) -> Any:
     return json.loads(slot['preimage']) if slot['preimage'] is not None else None
 
 
-def _recorded_route(slot) -> tuple[Any, bool]:
-    """The route stored for a target as it is stored, and whether forgetting recorded it. Finding what a decision
+def _recorded_route(slot) -> tuple[Any, str | None]:
+    """The route stored for a target as it is stored, and where it came from. Finding what a decision
     names must not depend on the route reading as one; proving the decision does that."""
     stored = json.loads(slot['route_evidence']) if slot['route_evidence'] is not None else None
     if not isinstance(stored, dict):
-        return None, False
-    return stored.get('route'), stored.get('basis') == 'forgotten'
+        return None, None
+    return stored.get('route'), stored.get('basis')
 
 
 def named_by(rows: OperationRows) -> tuple[Holder, ...]:
@@ -114,13 +115,16 @@ def named_by(rows: OperationRows) -> tuple[Holder, ...]:
         target_ids=[slot['memory_id'] for slot in targets if slot['memory_id'] is not None],
         replacement_before=_state(winner) if winner is not None else None,
         incoming=json.loads(row['incoming_before']) if row['incoming_before'] is not None else None)
+    undo_reason = rows.cancellation['reason'] if rows.cancellation is not None else None
     described = False
     for slot in targets:
-        route, forgotten = _recorded_route(slot)
+        route, basis = _recorded_route(slot)
         entry = kept.get(slot['entry_id']) if slot['entry_id'] is not None else None
-        carried = entry is not None and route is not None and forgotten and row['kind'] != 'unknown'
+        entry_basis = 'historical' if row['kind'] == 'unknown' else 'forgotten'
+        carried = entry is not None and route is not None and basis == entry_basis
         if entry is not None and row['kind'] == 'unknown':
-            held(slot['entry_id'], slot['memory_id'], unexplained_names(entry['event_type'], row['reason']))
+            held(slot['entry_id'], slot['memory_id'], unexplained_names(
+                entry['event_type'], row['reason'], route if carried else None))
         elif entry is not None:
             describes = slot['entry_id'] == anchor
             described = described or describes
@@ -138,7 +142,7 @@ def named_by(rows: OperationRows) -> tuple[Holder, ...]:
         undo = kept.get(slot['undo_entry_id']) if slot['undo_entry_id'] is not None else None
         if undo is not None:
             held(slot['undo_entry_id'], slot['memory_id'], undo_names(
-                undo['event_type'], target_id=slot['memory_id'],
+                undo['event_type'], undo_reason, target_id=slot['memory_id'],
                 replacement_id=replacement[0] if replacement is not None else None, described_on=described_on,
                 restored=_state(slot)))
     if replacement is not None:
@@ -148,12 +152,14 @@ def named_by(rows: OperationRows) -> tuple[Holder, ...]:
             # since become, which its own record and any later decision name.
             reopened = row['disposition'] == WinnerDisposition.REOPENED_RETIRED.value
             held(winner['undo_entry_id'], replacement[0], undo_names(
-                undo['event_type'], target_id=None, replacement_id=replacement[0], described_on=described_on,
+                undo['event_type'], undo_reason, target_id=None, replacement_id=replacement[0], described_on=described_on,
                 restored=_state(winner) if reopened else None))
         for effect in rows.effects:
             entry = kept.get(effect)
             if entry is not None and entry['event_type'] == MemoryEventType.REAFFIRMED.value:
                 held(effect, replacement[0], assertion_names(described_on=described_on))
+    if undo_reason and not any(slot['undo_entry_id'] in kept for slot in slots):
+        held(None, None, {'reason': undo_reason})
     if not described:
         held(None, None, undescribed_names(row['reason'], replacement=replacement, description=description))
     return tuple(holders)
@@ -170,6 +176,8 @@ def reference_rows(rows: OperationRows) -> set[tuple[str, str, str]]:
                                     incoming=json.loads(incoming) if incoming is not None else None)
     named = indexed_reference_rows(undescribed_names(op['reason'], replacement=None, description=description),
                                    event=True)
+    if rows.cancellation is not None:
+        named.update(indexed_reference_rows({'reason': rows.cancellation['reason']}, event=True))
     for slot in rows.slots:
         route = slot['route_evidence']
         instance = slot['incarnation_id'] if slot['role'] in ('winner', 'path') else None
@@ -187,13 +195,9 @@ def index_names(conn, operation_key: int) -> None:
     transaction, once for every decision the write touched, so the rows and their index are saved together or
     not at all. The names are read before anything is removed.
     """
-    owner = str(operation_key)
     rows = read_rows_by_key(conn, operation_key)
-    named = sorted(reference_rows(rows)) if rows is not None else []
-    conn.execute("DELETE FROM correction_reference_index WHERE owner_kind='operation' AND owner_id=?", (owner,))
-    conn.executemany(
-        'INSERT INTO correction_reference_index(owner_kind, owner_id, owner, target_id, target_incarnation_id) '
-        "VALUES ('operation', ?, ?, ?, ?)", [(owner, *found) for found in named])
+    replace_reference_index(conn, owner_kind='operation', owner_id=str(operation_key),
+                            references=reference_rows(rows) if rows is not None else set())
 
 
 __all__ = ['Holder', 'index_names', 'named_by', 'reference_rows']

@@ -47,6 +47,13 @@ class CorrectionDependencyError(CorrectionError):
         self.replacement = replacement
 
 
+class SealedUndoConflict(CorrectionDependencyError):
+    """Restoring this snapshot would contradict a completed local undo."""
+
+    def __init__(self, correction_id: str) -> None:
+        super().__init__(f'The incoming history conflicts with the sealed undo of {correction_id}.')
+
+
 
 class CurrentReplacementRequiredError(CorrectionTargetChangedError):
     """Reopening an ancestor must explicitly replace its current successor."""

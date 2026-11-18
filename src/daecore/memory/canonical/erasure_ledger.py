@@ -382,8 +382,7 @@ class ErasureAuthority:
                 for proof in changed.values():
                     proofs.store_route_proof(self._conn, proof, generation=generation)
                 self._conn.execute("UPDATE erasure_meta SET value=? WHERE key='generation'", (str(generation),))
-            excluded = tuple((instance, endpoint) for instance in referenced_instances
-                             for endpoint in updated.successions_for({instance[0]: instance[1]}).values())
+            excluded = tuple(updated.instance_successions(referenced_instances).items())
             admitted = ErasurePermission(generation, tuple(merged.items()), excluded)
             self._conn.commit()
             return admitted

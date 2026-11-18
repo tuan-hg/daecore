@@ -259,9 +259,13 @@ class Exclusions:
                                    self.matching)
 
     def successions_for(self, targets):
+        return {identity: route for (identity, _), route in self.instance_successions(targets.items()).items()}
+
+    def instance_successions(self, instances):
+        """Keep routes for separate incarnations distinct even when the content identity is shared."""
         routes = self.resolved_routes
-        return {identity: merge_succession_proofs([routes[key] for key in matches])
-                for identity, incarnation in targets.items() if (matches := self.matching(identity, incarnation))}
+        return {pair: merge_succession_proofs([routes[key] for key in matches])
+                for pair in instances if (matches := self.matching(*pair))}
 
     def normalized(self):
         """Replace only erased raw pairs, retaining the equality evidence behind them."""

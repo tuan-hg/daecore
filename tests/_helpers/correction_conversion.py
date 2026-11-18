@@ -13,9 +13,16 @@ from daecore.memory.canonical.correction_rows import (
     write_operation,
 )
 from daecore.memory.canonical.correction_schema import CORRECTION_INDEXES, CORRECTION_TABLES
+from daecore.memory.canonical.store_schema import DURABLE_REFERENCE_INDEX_DDL, REFERENCE_INDEXES
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.correction_history.erasure import erasure_succession
 from daecore.memory.records.correction_history.occurrences import WinnerDisposition
+from daecore.memory.records.correction_history.operations import (
+    Absent,
+    CorrectionHistory,
+    Operation,
+    Participant,
+)
 
 _HISTORY_TYPES = ('superseded', 'canceled_correction', 'correction_reverted')
 
@@ -24,7 +31,7 @@ def tables() -> sqlite3.Connection:
     """An empty database holding only the correction tables."""
     conn = sqlite3.connect(':memory:')
     conn.row_factory = sqlite3.Row
-    for ddl in (*CORRECTION_TABLES.values(), *CORRECTION_INDEXES):
+    for ddl in (DURABLE_REFERENCE_INDEX_DDL, *REFERENCE_INDEXES, *CORRECTION_TABLES.values(), *CORRECTION_INDEXES):
         conn.execute(ddl)
     return conn
 
@@ -47,18 +54,45 @@ def converted(store):
     undo's compensating entries are the citation changes the timeline records for it, which stay when the undo
     entry that listed them is forgotten."""
     events = store.list_events()
+    return events, converted_entries(events)
+
+
+def converted_entries(events):
     conn = timeline(tables(), events)
+    _write_converted_operations(conn, events)
+    return conn
+
+
+def seed_converted_history(store, records, events):
+    """Store a fixture with the operation evidence its older entries established."""
+    store.database.commit_record_events(records, events)
+    conn = store.database._connection()
+    with conn:
+        _write_converted_operations(conn, events)
+
+
+def _write_converted_operations(conn, events):
     rowids = {row[0]: row[1] for row in conn.execute('SELECT event_id, rowid FROM events')}
     groups, effects, compensating = {}, {}, {}
     for event in events:
         correction = (event.metadata or {}).get('correction_id')
-        if event.event_type.value in _HISTORY_TYPES:
+        if event.event_type is MemoryEventType.SUPERSEDED and correction is None:
+            # An unidentified historical notice can name a route without proving that its memory is retired.
+            route = erasure_succession(event.metadata)
+            notice = Operation(
+                public_id=None, kind='unknown', at=event.created_at, reason=event.reason, attribution={},
+                assertion=None, recorded_on=event.record_id,
+                participants=(Participant('target', event.record_id, Absent.UNKNOWN, None, event.event_id),),
+                disposition=Absent.UNKNOWN, ownership=None, forgotten_targets=0, incoming_before=None)
+            write_operation(conn, notice, description='kept', position=Position(rowids[event.event_id]),
+                            route_evidence={0: RouteEvidence('historical', route)} if route is not None else {})
+        elif event.event_type.value in _HISTORY_TYPES:
             groups.setdefault(correction, []).append(event)
         elif isinstance(correction, str):
             written = compensating if event.metadata.get('operation') == 'revert' else effects
             written.setdefault(correction, []).append(event.event_id)
     for correction, group in groups.items():
-        assessment = store.database.correction_history(correction).assessment()
+        assessment = CorrectionHistory(correction, group).assessment()
         operation = assessment.operation
         undo = [event for event in group if event.event_type is MemoryEventType.CORRECTION_REVERTED]
         restored = next((event.metadata['state_after'] for event in undo if event.metadata.get('role') == 'winner'),
@@ -66,24 +100,27 @@ def converted(store):
         if assessment.description != 'kept' and operation.disposition is WinnerDisposition.REOPENED_RETIRED and restored:
             operation = replace(operation, participants=tuple(
                 replace(part, preimage=restored) if part.role == 'winner' else part for part in operation.participants))
-        retiring = [rowids[event.event_id] for event in group if event.event_type is not MemoryEventType.CORRECTION_REVERTED]
+        notices = [event for event in group if event.event_type is not MemoryEventType.CORRECTION_REVERTED]
+        if notices and assessment.description != 'kept':
+            (reason, at), = {(event.reason, event.created_at) for event in notices}
+            operation = replace(operation, reason=reason, at=at)
         recorded = {event.event_id: erasure_succession(event.metadata) for event in group}
         key = write_operation(
             conn, operation, description='kept' if assessment.description == 'kept' else assessment.description.value,
-            position=Position(min(retiring)) if retiring else None,
+            position=Position(min(rowids[event.event_id] for event in notices)) if notices else None,
             route_evidence={place: RouteEvidence('forgotten', recorded[part.event_id])
                             for place, part in enumerate(operation.participants)
                             if part.role == 'target' and recorded.get(part.event_id) is not None},
             effects=() if operation.ownership is not None else effects.get(correction, ()))
         if undo:
-            write_cancellation(conn, key, commitment=undo[0].metadata.get('cancellation_commitment'),
+            reason, = {entry.reason for entry in undo}
+            write_cancellation(conn, key, commitment=undo[0].metadata.get('cancellation_commitment'), reason=reason,
                                decided_at=undo[0].created_at, attribution={},
                                position=Position(rowids[undo[0].event_id]),
                                undo_entries={next(place for place, part in enumerate(operation.participants)
                                                   if part.known_id == event.record_id): event.event_id
                                              for event in undo},
                                compensating_ids=tuple(compensating.get(correction, ())))
-    return events, conn
 
 
 UNDONE_SHAPES = ('reused', 'reopened', 'reopened, a target kept')

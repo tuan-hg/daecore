@@ -1,10 +1,10 @@
-"""Every stored read of correction history, from one canonical snapshot.
+"""Every stored read of correction history, from the correction tables of one canonical snapshot.
 
-This module is the only code that reads correction facts out of stored history
-entries; callers get history objects, typed steps, ids or relationship rows.
-A relationship row is one retained predecessor's participation in a correction.
-The caller may group rows, but never borrow a reason or time from another
-event. Canceled operations and unavailable instances do not enter the relation.
+The tables state each decision once; a memory's timeline entries only mark where each of its steps happened, so a
+read takes the decision's facts from its rows and an entry's place from the timeline. Callers get history objects,
+typed steps, ids or relationship rows. A relationship row is one retained predecessor's participation in a
+correction. The caller may group rows, but never borrow a reason or time from another operation. Canceled operations
+and unavailable instances do not enter the relation.
 """
 from __future__ import annotations
 
@@ -13,13 +13,23 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
+from daecore.memory.canonical.correction_row_data import OperationRows, read_rows
+from daecore.memory.canonical.correction_rows import (
+    prove,
+    prove_timeline,
+    stored_time,
+)
 from daecore.memory.policy import canonical_selection_sql
 from daecore.memory.records.contracts import MemoryEventType
+from daecore.memory.records.correction_history.occurrences import CorrectionHistoryError
 from daecore.memory.records.correction_history.operations import (
-    CorrectionHistory,
+    STEP_KINDS,
+    AppliedEntry,
+    CorrectionAssessment,
+    Operation,
     Transition,
-    transition,
 )
+from daecore.memory.records.correction_history.undone_effects import UndoneCorrection, UndoneEffects
 from daecore.memory.records.schema import MemoryEvent
 
 
@@ -33,16 +43,54 @@ class CorrectionRows:
     membership: str | None = None
 
 
-# The corrections and stored links a read loads. A read of one memory's own
-# history starts from the indexes that name it, so ordinary evidence cards never
-# touch unrelated correction history.
-_OWN_SCOPE = """scoped_corrections(correction_id) AS (
-        SELECT json_extract(e.payload,'$.metadata.correction_id') FROM events e WHERE e.record_id=:root
-        UNION SELECT json_extract(e.payload,'$.metadata.correction_id')
-            FROM durable_reference_index d JOIN events e ON e.event_id=d.owner_id
-            WHERE d.target_id=:root AND d.owner_kind='event'
-              AND json_extract(e.payload,'$.metadata.winner_id')=:root
-        UNION SELECT p.closed_by FROM record_queries p WHERE p.superseded_by=:root
+# How a retired record ended, by the decision that closed it.
+_RETIREMENTS = {'replace': 'replaced', 'merge': 'merged', 'retire': 'retired_outright'}
+RETIREMENT_KINDS = (*_RETIREMENTS.values(), 'unknown')
+
+# The kinds of entry a correction owns on its replacement.
+_EFFECT_KINDS = (MemoryEventType.REAFFIRMED, MemoryEventType.CITATIONS_CHANGED)
+
+# That an entry reached by its id still retires its target. The plus keeps SQLite from starting a read at the
+# event-type index, which holds every retirement in the store: each read starts from what it was asked about.
+_RETIRED = "+entry.event_type='superseded'"
+
+
+def _tables(database: str) -> str:
+    """How SQL names the correction tables of ``database``: the main store's resolve without a qualifier."""
+    if database not in ('main', 'canonical_memory'):
+        raise ValueError('unknown canonical memory database')
+    return '' if database == 'main' else f'{database}.'
+
+
+def retirement_sql(*, database: str = 'main') -> str:
+    """How the retired record of projection row ``r`` ended, as one SQL value.
+
+    The retained closing decision names it, never a surviving successor: the operation that closed this instance of
+    the memory, keeps the entry that retired it, and was not undone. A retirement no retained decision explains is
+    ``unknown``. Only owned memory is retired: an import its source withdrew is deleted.
+    """
+    tables = _tables(database)
+    named = ' '.join(f"WHEN '{operation}' THEN '{kind}'" for operation, kind in _RETIREMENTS.items())
+    return f"""COALESCE((SELECT CASE op.kind {named} END
+            FROM {tables}correction_participants target INDEXED BY idx_correction_participant_memory
+            JOIN {tables}correction_operations op ON op.operation_key=target.operation_key
+            JOIN {database}.events entry ON entry.event_id=target.entry_id
+            WHERE target.memory_id=r.id AND target.role='target' AND {_RETIRED}
+              AND (op.public_id=r.closed_by OR r.closed_by IS NULL AND op.decision_at=r.invalid_at)
+              AND (target.incarnation_id IS NULL OR target.incarnation_id=r.incarnation_id)
+              AND NOT EXISTS (SELECT 1 FROM {tables}correction_cancellations undone
+                              WHERE undone.operation_key=op.operation_key)
+            ORDER BY entry.rowid DESC LIMIT 1), 'unknown')"""
+
+
+# The operations and stored links a read loads. A read of one memory's own
+# history starts from the operations it took part in, so ordinary evidence
+# cards never touch unrelated correction history.
+_OWN_SCOPE = """scoped_operations(operation_key) AS (
+        SELECT slot.operation_key FROM correction_participants slot INDEXED BY idx_correction_participant_memory
+            WHERE slot.memory_id=:root
+        UNION SELECT op.operation_key FROM record_queries p JOIN correction_operations op ON op.public_id=p.closed_by
+            WHERE p.superseded_by=:root
     ),
     scoped_memories(id) AS (
         SELECT :root UNION SELECT p.id FROM record_queries p WHERE p.superseded_by=:root
@@ -50,79 +98,29 @@ _OWN_SCOPE = """scoped_corrections(correction_id) AS (
 
 # A component read widens that scope one link at a time, so its cost follows the
 # chain and not the store. ``reached`` only decides what to load, and may hold
-# more than the component: it ignores undone corrections, saved copies and
+# more than the component: it ignores undone operations, saved copies and
 # visibility, which ``relations`` and ``connected`` alone judge. It must never
 # hold less, so every way those two join memories has an arm here, each over an
-# index that covers every event or record: a missing arm would hide history.
-_COMPONENT_SCOPE = """reached(memory, correction) AS MATERIALIZED (
+# index: a missing arm would hide history.
+_COMPONENT_SCOPE = """reached(memory, operation) AS MATERIALIZED (
         SELECT :root, NULL
-        UNION SELECT NULL, json_extract(e.payload,'$.metadata.correction_id')
-            FROM reached r CROSS JOIN events e INDEXED BY idx_events_record_id
-                ON e.record_id=r.memory AND e.event_type='superseded'
-        UNION SELECT NULL, json_extract(e.payload,'$.metadata.correction_id')
-            FROM reached r CROSS JOIN events e INDEXED BY idx_events_winner
-                ON e.event_type='superseded' AND json_extract(e.payload,'$.metadata.winner_id')=r.memory
-        UNION SELECT e.record_id, NULL
-            FROM reached r CROSS JOIN events e INDEXED BY idx_events_correction
-                ON json_extract(e.payload,'$.metadata.correction_id')=r.correction AND e.event_type='superseded'
-        UNION SELECT json_extract(e.payload,'$.metadata.winner_id'), NULL
-            FROM reached r CROSS JOIN events e INDEXED BY idx_events_correction
-                ON json_extract(e.payload,'$.metadata.correction_id')=r.correction AND e.event_type='superseded'
+        UNION SELECT NULL, slot.operation_key
+            FROM reached r CROSS JOIN correction_participants slot INDEXED BY idx_correction_participant_memory
+                ON slot.memory_id=r.memory AND slot.role IN ('target', 'winner')
+        UNION SELECT slot.memory_id, NULL
+            FROM reached r CROSS JOIN correction_participants slot
+                ON slot.operation_key=r.operation AND slot.role IN ('target', 'winner') AND slot.memory_id IS NOT NULL
         UNION SELECT p.id, NULL FROM reached r CROSS JOIN record_queries p ON p.superseded_by=r.memory
         UNION SELECT p.superseded_by, NULL FROM reached r CROSS JOIN record_queries p ON p.id=r.memory
     ),
-    scoped_corrections(correction_id) AS (SELECT correction FROM reached WHERE correction IS NOT NULL),
+    scoped_operations(operation_key) AS (SELECT operation FROM reached WHERE operation IS NOT NULL),
     scoped_memories(id) AS (SELECT memory FROM reached WHERE memory IS NOT NULL),"""
-
-
-# The decision a retained correction event records. Events written before the
-# mode was stored say it by their merge flag and by whether a winner was named.
-_OPERATION_SQL = """COALESCE(json_extract(e.payload,'$.metadata.mode'),
-                    CASE WHEN json_extract(e.payload,'$.metadata.merge') THEN 'merge'
-                         WHEN json_type(e.payload,'$.metadata.winner_id')='null'
-                              AND COALESCE(json_extract(e.payload,'$.metadata.winner_erased'),0)<>1 THEN 'retire'
-                         ELSE 'replace' END)"""
-# The oldest events record neither a mode, a merge nor a winner field: they
-# state no decision. Lineage still reads one as a replacement whose winner is
-# not named; a retirement must not, because nothing says there was a winner.
-_UNDECIDED_SQL = """(json_extract(e.payload,'$.metadata.mode') IS NULL
-                     AND COALESCE(json_extract(e.payload,'$.metadata.merge'),0)=0
-                     AND json_type(e.payload,'$.metadata.winner_id') IS NULL)"""
-
-# How a retired record ended, by the decision that closed it.
-_RETIREMENTS = {'replace': 'replaced', 'merge': 'merged', 'retire': 'retired_outright'}
-RETIREMENT_KINDS = (*_RETIREMENTS.values(), 'unknown')
-
-
-def retirement_sql(*, database: str = 'main') -> str:
-    """How the retired record of projection row ``r`` ended, as one SQL value.
-
-    The retained closing decision names it, never a surviving successor: the
-    correction that closed the memory and was not undone. A retirement no
-    retained decision explains is ``unknown``. Only owned memory is retired:
-    an import its source withdrew is deleted.
-    """
-    if database not in ('main', 'canonical_memory'):
-        raise ValueError('unknown canonical memory database')
-    named = ' '.join(f"WHEN '{operation}' THEN '{kind}'" for operation, kind in _RETIREMENTS.items())
-    correction = "json_extract(e.payload,'$.metadata.correction_id')"
-    return f"""COALESCE((SELECT CASE WHEN {_UNDECIDED_SQL} THEN NULL ELSE CASE {_OPERATION_SQL} {named} END END
-            FROM {database}.events e INDEXED BY idx_events_record_id
-            WHERE e.record_id=r.id AND e.event_type='superseded'
-              AND ({correction}=r.closed_by
-                   OR r.closed_by IS NULL AND json_extract(e.payload,'$.created_at')=r.invalid_at)
-              AND (json_extract(e.payload,'$.metadata.snapshot.incarnation_id') IS NULL
-                   OR r.incarnation_id=json_extract(e.payload,'$.metadata.snapshot.incarnation_id'))
-              AND NOT EXISTS (SELECT 1 FROM {database}.events undo
-                  WHERE json_extract(undo.payload,'$.metadata.correction_id')={correction}
-                    AND undo.event_type='correction_reverted')
-            ORDER BY e.rowid DESC LIMIT 1), 'unknown')"""
 
 
 def _relations_sql(*, component: bool) -> str:
     """The retained relationships around ``:root``, ending in ``selected``.
 
-    Ordinary cues query only corrections touching the named record. Explicit
+    Ordinary cues query only operations touching the named record. Explicit
     lineage follows the connected component, including merge branches and
     successive decisions that reuse a content ID. UNION terminates revisits;
     neither timestamps nor a linear predecessor list establish that graph.
@@ -136,40 +134,36 @@ def _relations_sql(*, component: bool) -> str:
         ),
         -- Held once: every stored link checks these, so rereading them would cost the square.
         event_relations AS MATERIALIZED (
-            SELECT e.rowid AS position,e.record_id AS predecessor,
-                json_extract(e.payload,'$.metadata.correction_id') AS correction_id,
-                {_OPERATION_SQL} AS operation,
-                json_extract(e.payload,'$.created_at') AS at,e.reason AS reason,
-                w.id AS replacement,
+            SELECT entry.rowid AS position,target.memory_id AS predecessor,op.public_id AS correction_id,
+                op.kind AS operation,COALESCE(op.decision_at,entry.created_at) AS at,op.reason AS reason,w.id AS replacement,
                 route.id AS current_replacement,
-                CASE WHEN json_extract(e.payload,'$.metadata.winner_id') IS NOT NULL AND w.id IS NULL
-                          OR json_extract(e.payload,'$.metadata.winner_erased')=1 THEN 1 ELSE 0 END AS unavailable
-            FROM scoped_corrections selected_correction CROSS JOIN events e INDEXED BY idx_events_correction
-            JOIN visible p ON p.id=e.record_id
-            LEFT JOIN visible w ON w.id=json_extract(e.payload,'$.metadata.winner_id')
-                AND w.incarnation_id=COALESCE(json_extract(e.payload,'$.metadata.winner_incarnation_id'),
-                    CASE WHEN (p.closed_by=json_extract(e.payload,'$.metadata.correction_id')
-                               OR p.closed_by IS NULL AND p.invalid_at=json_extract(e.payload,'$.created_at'))
+                CASE WHEN winner_slot.identity_state='known' AND w.id IS NULL
+                          OR winner_slot.identity_state='erased' THEN 1 ELSE 0 END AS unavailable
+            FROM scoped_operations scoped CROSS JOIN correction_operations op ON op.operation_key=scoped.operation_key
+            JOIN correction_participants target ON target.operation_key=op.operation_key AND target.role='target'
+            JOIN events entry ON entry.event_id=target.entry_id
+            JOIN visible p ON p.id=target.memory_id
+            LEFT JOIN correction_participants winner_slot
+                ON winner_slot.operation_key=op.operation_key AND winner_slot.role='winner'
+            LEFT JOIN visible w ON w.id=winner_slot.memory_id
+                AND w.incarnation_id=COALESCE(winner_slot.incarnation_id,
+                    CASE WHEN (p.closed_by=op.public_id OR p.closed_by IS NULL AND p.invalid_at=op.decision_at)
                               AND p.superseded_by=w.id THEN p.successor_incarnation_id END,
                     w.incarnation_id)
             LEFT JOIN visible route ON p.superseded_by=route.id AND p.successor_incarnation_id=route.incarnation_id
-                AND p.closed_by=json_extract(e.payload,'$.metadata.correction_id')
-                AND p.invalid_at=json_extract(e.payload,'$.created_at')
-            WHERE e.event_type='superseded'
-                AND json_extract(e.payload,'$.metadata.correction_id')=selected_correction.correction_id
-                AND (json_extract(e.payload,'$.metadata.snapshot.incarnation_id') IS NULL
-                     OR p.incarnation_id=json_extract(e.payload,'$.metadata.snapshot.incarnation_id'))
-                AND NOT EXISTS (SELECT 1 FROM events undo
-                    WHERE json_extract(undo.payload,'$.metadata.correction_id')=
-                          json_extract(e.payload,'$.metadata.correction_id')
-                    AND undo.event_type='correction_reverted')
+                AND p.closed_by=op.public_id AND p.invalid_at=op.decision_at
+            WHERE op.kind IN ('replace', 'merge', 'retire') AND {_RETIRED}
+                AND (target.incarnation_id IS NULL OR p.incarnation_id=target.incarnation_id)
+                AND NOT EXISTS (SELECT 1 FROM correction_cancellations undone
+                                WHERE undone.operation_key=op.operation_key)
         ), raw_relations AS MATERIALIZED (
             SELECT * FROM event_relations
             UNION ALL
             SELECT -p.rowid,p.id,NULL,NULL,NULL,NULL,NULL,w.id,1
             FROM scoped_memories scoped CROSS JOIN visible p ON p.id=scoped.id
             JOIN visible w ON p.superseded_by=w.id AND p.successor_incarnation_id=w.incarnation_id
-            WHERE NOT EXISTS (SELECT 1 FROM event_relations e WHERE e.predecessor=p.id AND e.current_replacement=w.id)
+            WHERE NOT EXISTS (SELECT 1 FROM event_relations recorded
+                              WHERE recorded.predecessor=p.id AND recorded.current_replacement=w.id)
         ), relations AS MATERIALIZED (
             SELECT *,COALESCE(replacement,current_replacement) AS link_winner FROM raw_relations
         )
@@ -258,68 +252,53 @@ def correction_chain(conn, reference: str) -> tuple[str, ...]:
 def matching_correction_ids(conn, prefix: str, *, limit: int) -> list[str]:
     """Correction ids matching a prefix among visible owned history.
 
-    Match in the event index, excluding held or erased subjects before
-    deduplication and the limit. A merge's events name one correction,
-    and an undone one can keep its undo alone, on its replacement.
-    No event bodies need decoding to resolve a reference.
+    A single visible participant suffices, including a surviving replacement whose timeline has no entry
+    for the correction. Apply visibility before the limit so a held memory cannot hide a later match.
     """
     eligible, parameters = canonical_selection_sql({})
     upper = prefix[:-1] + chr(ord(prefix[-1]) + 1)
-    # Keep this a correction-id range lookup. An event-type index would
-    # scan unrelated corrections before applying the prefix and limit.
     return [str(row[0]) for row in conn.execute(
-        "SELECT DISTINCT json_extract(payload, '$.metadata.correction_id') AS correction_id "
-        "FROM events INDEXED BY idx_events_correction "
-        "WHERE json_extract(payload, '$.metadata.correction_id') >= ? "
-        "AND json_extract(payload, '$.metadata.correction_id') < ? AND event_type IN (?, ?, ?) "
-        f'AND EXISTS (SELECT 1 FROM record_queries r WHERE r.id = events.record_id AND {eligible}) '
-        'ORDER BY correction_id LIMIT ?',
-        (prefix, upper, MemoryEventType.SUPERSEDED.value, MemoryEventType.CANCELED_CORRECTION.value,
-         MemoryEventType.CORRECTION_REVERTED.value, *parameters, limit),
+        "SELECT op.public_id FROM correction_operations op WHERE op.public_id >= ? AND op.public_id < ? "
+        "AND op.kind != 'readopt' AND EXISTS (SELECT 1 FROM correction_participants slot "
+        'JOIN record_queries r ON r.id = slot.memory_id WHERE slot.operation_key = op.operation_key '
+          f'AND (slot.incarnation_id IS NULL OR slot.incarnation_id=r.incarnation_id) AND {eligible}) '
+        'ORDER BY op.public_id LIMIT ?',
+        (prefix, upper, *parameters, limit),
     )]
 
 
-def correction_events(conn, correction_id: str) -> list[MemoryEvent]:
-    """The operation's applied, canceled and undo facts, in append order.
-
-    Keep every participant here, including a held merge target: the undo
-    must refuse the whole operation if any target cannot be restored.
-    """
-    rows = conn.execute(
-        "SELECT payload FROM events WHERE json_extract(payload, '$.metadata.correction_id') = ? "
-        'AND event_type IN (?, ?, ?) ORDER BY rowid',
-        (correction_id, MemoryEventType.SUPERSEDED.value, MemoryEventType.CANCELED_CORRECTION.value,
-         MemoryEventType.CORRECTION_REVERTED.value),
-    )
-    return [MemoryEvent.from_dict(json.loads(row[0])) for row in rows]
-
-
-def correction_history(conn, correction_id: str) -> CorrectionHistory:
-    """One correction's retained history, for typed questions about it."""
-    return CorrectionHistory(correction_id, correction_events(conn, correction_id))
+# The position of the last entry an operation or its undo holds, and of the last entry that retired one of its
+# targets: where the work that came after it begins.
+_HELD_ENTRIES = """(SELECT MAX(entry.rowid) FROM events entry WHERE entry.event_id IN (
+        SELECT slot.entry_id FROM correction_participants slot WHERE slot.operation_key=({key})
+        UNION ALL SELECT slot.undo_entry_id FROM correction_participants slot WHERE slot.operation_key=({key})
+        UNION ALL SELECT effect.effect_id FROM correction_effects effect WHERE effect.operation_key=({key})
+        UNION ALL SELECT effect.effect_id FROM correction_effects effect JOIN correction_cancellations undone
+            ON undone.cancellation_key=effect.cancellation_key WHERE undone.operation_key=({key})))"""
+_RETIRING_ENTRIES = f"""(SELECT MAX(entry.rowid) FROM events entry WHERE {_RETIRED} AND entry.event_id IN (
+        SELECT target.entry_id FROM correction_participants target
+        WHERE target.operation_key=({{key}}) AND target.role='target'))"""
+_KEY = 'SELECT operation_key FROM correction_operations WHERE public_id=?'
 
 
 def correction_dependents(conn, correction_id: str, winner_id: str) -> list[str]:
-    """Active later corrections that retire or reuse this correction's winner, by id.
+    """Active later corrections that retire or reuse this correction's winner, by id, once per entry.
 
-    Follow indexed references, including winner-side references on another
-    target's event. Append order distinguishes corrections even at equal
-    timestamps. Unrelated history and already reverted operations stay out.
+    The winner is a participant of each, so its rows name it. Append order distinguishes corrections even at
+    equal timestamps. Unrelated history and already reverted operations stay out.
     """
     rows = conn.execute(
-        'SELECT DISTINCT e.payload FROM durable_reference_index r JOIN events e ON e.event_id=r.owner_id '
-        "WHERE r.target_id=? AND r.owner_kind='event' AND e.event_type=? "
-        "AND (e.record_id=? OR json_extract(e.payload, '$.metadata.winner_id')=?) "
-        'AND e.rowid > (SELECT MAX(rowid) FROM events '
-        "WHERE json_extract(payload, '$.metadata.correction_id')=?) "
-        'AND NOT EXISTS (SELECT 1 FROM events undo '
-        "WHERE json_extract(undo.payload, '$.metadata.correction_id')="
-        "json_extract(e.payload, '$.metadata.correction_id') AND undo.event_type=?) "
-        'ORDER BY e.rowid',
-        (winner_id, MemoryEventType.SUPERSEDED.value, winner_id, winner_id, correction_id,
-         MemoryEventType.CORRECTION_REVERTED.value),
+        'SELECT op.public_id FROM correction_participants slot INDEXED BY idx_correction_participant_memory '
+        'JOIN correction_operations op ON op.operation_key=slot.operation_key '
+        "JOIN correction_participants target ON target.operation_key=op.operation_key AND target.role='target' "
+        f'JOIN events entry ON entry.event_id=target.entry_id AND {_RETIRED} '
+        "WHERE slot.memory_id=? AND (slot.role='winner' OR slot.role='target' AND target.slot_key=slot.slot_key) "
+        f'AND entry.rowid > {_HELD_ENTRIES.format(key=_KEY)} '
+        'AND NOT EXISTS (SELECT 1 FROM correction_cancellations undone WHERE undone.operation_key=op.operation_key) '
+        'ORDER BY entry.rowid',
+        (winner_id, *(correction_id,) * 4),
     )
-    return [MemoryEvent.from_dict(json.loads(row[0])).metadata['correction_id'] for row in rows]
+    return [str(row[0]) for row in rows]
 
 
 def subject_events_after_correction(conn, record_id: str, correction_id: str, *,
@@ -328,82 +307,441 @@ def subject_events_after_correction(conn, record_id: str, correction_id: str, *,
 
     With ``applied_only`` the boundary is the correction's last retired-target entry instead.
     """
-    phase = " AND event_type='superseded'" if applied_only else ''
-    rows = conn.execute(
-        'SELECT payload FROM events WHERE record_id=? AND rowid > '
-        "(SELECT MAX(rowid) FROM events WHERE json_extract(payload,'$.metadata.correction_id')=?"
-        + phase + ') ORDER BY rowid',
-        (record_id, correction_id),
-    )
+    boundary = (_RETIRING_ENTRIES.format(key=_KEY) if applied_only else _HELD_ENTRIES.format(key=_KEY))
+    rows = conn.execute(f'SELECT payload FROM events WHERE record_id=? AND rowid > {boundary} ORDER BY rowid',
+                        (record_id, *(correction_id,) * (1 if applied_only else 4)))
     return [MemoryEvent.from_dict(json.loads(row[0])) for row in rows]
 
 
 def canceled_correction_ids(conn) -> list[str]:
     """Every correction that was undone, the only ones whose effects an undo proof passes over."""
     return [str(row[0]) for row in conn.execute(
-        "SELECT DISTINCT json_extract(payload, '$.metadata.correction_id') FROM events "
-        'WHERE event_type IN (?, ?) ORDER BY 1',
-        (MemoryEventType.CORRECTION_REVERTED.value, MemoryEventType.CANCELED_CORRECTION.value),
-    ) if row[0] is not None]
+        'SELECT op.public_id FROM correction_cancellations undone '
+        'JOIN correction_operations op ON op.operation_key=undone.operation_key ORDER BY 1')]
+
+
+class CorrectionRecord:
+    """One correction as the rows hold it, read once, for typed questions about it.
+
+    The entries it keeps on the timeline answer tolerantly: whether any is kept, which, in what order, and what each
+    records, without proving the whole decision. ``assessment`` proves the decision from the same read, and the
+    ownership and undo questions answer from its rows after that proof.
+    """
+
+    def __init__(self, correction_id: str, rows: OperationRows | None) -> None:
+        self.correction_id = correction_id
+        self._rows = rows
+        self._assessment: CorrectionAssessment | None = None
+
+    def _kept(self) -> list[tuple[int, Any, str, Any]]:
+        """Each entry retiring a target or undoing the correction that the timeline keeps, in append order, with
+        its slot and which of the two it is."""
+        rows = self._rows
+        if rows is None:
+            return []
+        kept = [(entry['rowid'], slot, column, entry) for slot in rows.slots for column in ('entry_id', 'undo_entry_id')
+                if slot[column] is not None and (entry := rows.entries.get(slot[column])) is not None]
+        return sorted(kept, key=lambda item: item[0])
+
+    def __bool__(self) -> bool:
+        return self._rows is not None
+
+    @property
+    def participants(self):
+        return () if self._rows is None else tuple((s['memory_id'], s['incarnation_id']) for s in self._rows.slots
+                                                   if s['memory_id'] is not None)
+
+    @property
+    def undone_at(self):
+        return (stored_time(self._rows.cancellation['decided_at'], required=True)
+                if self._rows is not None and self._rows.cancellation is not None else None)
+
+    @property
+    def event_ids(self) -> frozenset[str]:
+        return frozenset(entry['event_id'] for _rowid, _slot, _column, entry in self._kept())
+
+    @property
+    def undone(self) -> bool:
+        return self._rows is not None and self._rows.cancellation is not None
+
+    def transitions(self) -> tuple[Transition, ...]:
+        """Every kept step, in append order, at its decision's time and with the replacement its rows name."""
+        rows = self._rows
+        if rows is None:
+            return ()
+        operation = rows.operation
+        winner = next((slot['memory_id'] for slot in rows.slots if slot['role'] == 'winner'), None)
+        undo = rows.cancellation
+        steps = []
+        for _rowid, _slot, column, entry in self._kept():
+            kind = STEP_KINDS[MemoryEventType(entry['event_type'])]
+            decided = operation['decision_at']
+            reason = operation['reason'] if kind == 'applied' else None
+            if column == 'undo_entry_id' and undo is not None:
+                decided, reason = undo['decided_at'], undo['reason']
+            at = stored_time(decided) if decided is not None else stored_time(entry['created_at'], required=True)
+            steps.append(Transition(kind, entry['record_id'], entry['event_id'], at,
+                                    reason, self.correction_id, winner))
+        return tuple(steps)
+
+    def applied(self) -> tuple[AppliedEntry, ...]:
+        """Each retired target's entry, including one an undo since rewrote, in append order."""
+        applied = []
+        for _rowid, slot, column, entry in self._kept():
+            if column == 'entry_id':
+                try:
+                    captured = json.loads(slot['preimage']) if slot['preimage'] is not None else None
+                except ValueError:
+                    captured = None
+                target = slot['memory_id']
+                applied.append(AppliedEntry(entry['record_id'], target,
+                                            isinstance(target, str) and isinstance(captured, dict)))
+        return tuple(applied)
+
+    def assessment(self) -> CorrectionAssessment:
+        """Validate the decision rows and the timeline entries they name in the same snapshot.
+
+        A surviving participant can establish a decision after its original entry is gone."""
+        if self._assessment is None:
+            if not self:
+                raise CorrectionHistoryError('the correction has no retained target events')
+            stored = prove(self._rows)
+            prove_timeline(stored, self._rows.timeline())
+            self._assessment = stored.assessment
+        return self._assessment
+
+    def operation(self) -> Operation:
+        return self.assessment().operation
+
+    def require_sealed_inverse(self, decision, participants, exclusions) -> None:
+        """Match a completed canonical undo to the receiver's sealed restoration, including every kept slot."""
+        from daecore.memory.records.exclusion_identity import instance_commitment
+        from daecore.time_utils import format_time
+
+        operation = self.operation()
+        rows = self._rows
+        message = 'the retained undo disagrees with its sealed restoration'
+        if (rows.cancellation is None or rows.cancellation['commitment'] != decision.commitment
+                or operation.kind != decision.mode or operation.at is None or format_time(operation.at) != decision.original_at
+                or rows.operation['anchor_event_id'] not in (None, decision.header_id)):
+            raise CorrectionHistoryError(message)
+        sealed = {part.commitment: part for part in decision.participants}
+        kept = set()
+        target_ids = {part.known_id for part in operation.targets}
+        undo_entries = {slot['ordinal']: slot['undo_entry_id'] for slot in rows.slots}
+        for place, slot in enumerate(operation.participants):
+            if slot.known_id is None:
+                continue
+            key = instance_commitment(slot.known_id, slot.known_incarnation)
+            part = sealed.get(key)
+            captured = slot.preimage
+            if part is None or part.role != slot.role or part.event_id != slot.event_id:
+                raise CorrectionHistoryError(message)
+            expected = decision.snapshot(part, exclusions=exclusions)
+            if captured is not None and 'linked_memory_ids' in captured:
+                if expected is None or 'linked_memory_ids' not in expected:
+                    raise CorrectionHistoryError(message)
+                captured = {**captured, 'linked_memory_ids': sorted(set(captured['linked_memory_ids']) & target_ids)}
+                expected = {**expected, 'linked_memory_ids': sorted(expected['linked_memory_ids'])}
+            if captured != expected or undo_entries[place] != decision.inverse_event_id(part):
+                raise CorrectionHistoryError(message)
+            kept.add(key)
+        if kept != {key for key in sealed if participants.get(key) is not None}:
+            raise CorrectionHistoryError(message)
+        if operation.winner_id is not None and (set(rows.effects) != set(decision.owned_event_ids)
+                                                or operation.disposition != decision.winner_disposition):
+            raise CorrectionHistoryError(message)
+
+    def owned_effects(self, winner_history: list[MemoryEvent]) -> list[MemoryEvent]:
+        """The replacement's entries this correction's description lists as its own, each found on the
+        replacement; a correction whose description is not kept lists none."""
+        operation = self.operation()
+        owned = operation.ownership.owned_event_ids if operation.ownership is not None else ()
+        return self._effects_on(owned, winner_history, operation.winner_id)
+
+    def sealed_winner_effects(self, decision, winner_history, winner_id, incarnation):
+        """Recover ownership after a lost header only from the receiver's matching sealed undo."""
+        operation = self.operation()
+        undo = self._rows.cancellation
+        bound = undo is not None and undo['commitment'] == decision.commitment
+        if (bound and operation.winner_id is None and not winner_history and not decision.owned_event_ids
+                and not self._rows.effects and any(slot['role'] == 'winner' and slot['identity_state'] == 'erased'
+                                                   for slot in self._rows.slots)):
+            return []
+        if (operation.public_id != decision.correction_id or operation.winner_id != winner_id
+                or operation.winner_incarnation != incarnation and not (bound and operation.winner_incarnation is None)
+                or set(self._rows.effects) != set(decision.owned_event_ids)):
+            raise CorrectionHistoryError('the retained replacement effects disagree with the sealed undo')
+        return self._effects_on(decision.owned_event_ids, winner_history, winner_id)
+
+    @staticmethod
+    def _effects_on(owned, winner_history, winner_id):
+        by_id = {event.event_id: event for event in winner_history}
+        if any(identity not in by_id or by_id[identity].record_id != winner_id
+               or by_id[identity].event_type not in _EFFECT_KINDS for identity in owned):
+            raise CorrectionHistoryError('the correction cannot account for all of its winner effects')
+        return [by_id[identity] for identity in owned]
+
+    def canceled_effects(self, winner_history: list[MemoryEvent]) -> set[str]:
+        """Every entry a fully undone correction and its undo wrote, so later proofs can pass over them."""
+        assessment = self.assessment()
+        if not assessment.canceled or assessment.description != 'kept':
+            raise CorrectionHistoryError('the canceled operation has no retained ownership descriptor')
+        effects = self.owned_effects(winner_history)
+        compensating = self._compensating(winner_history, assessment.operation.winner_id, ())
+        return set(self.event_ids) | {event.event_id for event in effects} | compensating
+
+    def inverse_applied(self, inverse_ids: set[str], *, correction_id: str, anchor_event_id: str,
+                        commitment: str) -> bool:
+        """Whether this read holds the undo a sealed cancellation decision describes.
+
+        An entry the read keeps with one of the decision's undo identities that is not that exact undo, by the
+        stored decision's correction, commitment and anchor, raises; no such entry is no proof that the undo applied.
+        Rows whose correction lost its description hold no anchor; the stored commitment, which seals the correction
+        and its anchor together, then binds both.
+        """
+        inverse = self.event_ids & set(inverse_ids)
+        rows = self._rows
+        if not inverse:
+            return False
+        undo_entries = {slot['undo_entry_id'] for slot in rows.slots}
+        bound = (rows.cancellation is not None and correction_id == rows.operation['public_id']
+                 and rows.cancellation['commitment'] == commitment
+                 and rows.operation['anchor_event_id'] in (None, anchor_event_id))
+        if (not bound or not inverse <= undo_entries
+                or any(rows.entries[identity]['event_type'] != MemoryEventType.CORRECTION_REVERTED.value
+                       for identity in inverse)):
+            raise CorrectionHistoryError('the cancellation lacks its bound canonical inverse')
+        return True
+
+    def compensating_effects(self, inverse_ids: set[str], effects: list[MemoryEvent], winner_history: list[MemoryEvent],
+                             *, correction_id: str, winner_id: str | None, anchor_event_id: str,
+                             compensating_ids: set[str]) -> set[str]:
+        """The replacement's entries the undo wrote to compensate: those its undo holds while one of its undo entries
+        is kept, and ``compensating_ids``, each a citation change on the replacement.
+
+        The caller's correction and anchor must be the stored decision's, every compensating entry must be on
+        ``winner_id``, and ``effects``, what the caller proved the correction owned, must be what the rows hold while
+        the undo's entry on the replacement is kept. ``compensating_ids`` are entries the sealed decision itself
+        identifies, which hold even when the undo entry that listed them is gone.
+        """
+        held = self.event_ids & set(inverse_ids)
+        rows = self._rows
+        if held:
+            winner = next((slot for slot in rows.slots if slot['role'] == 'winner'), None)
+            if (correction_id != rows.operation['public_id']
+                    or rows.operation['anchor_event_id'] not in (None, anchor_event_id)):
+                raise CorrectionHistoryError('a cancellation names an unrelated inverse effect')
+            if (winner is not None and winner['undo_entry_id'] in held
+                    and {event.event_id for event in effects} != set(rows.effects)):
+                raise CorrectionHistoryError('a cancellation does not account for its exact owned effects')
+        return self._compensating(winner_history, winner_id, compensating_ids, held=bool(held))
+
+    def _compensating(self, winner_history, winner_id, extra, *, held: bool = True) -> set[str]:
+        found = (set(self._rows.compensating) if held and self._rows is not None else set()) | set(extra)
+        by_id = {event.event_id: event for event in winner_history}
+        for identity in found:
+            effect = by_id.get(identity)
+            if (effect is None or effect.record_id != winner_id
+                    or effect.event_type is not MemoryEventType.CITATIONS_CHANGED):
+                raise CorrectionHistoryError('a cancellation names an unrelated inverse effect')
+        return found
+
+
+def correction_history(conn, correction_id: str) -> CorrectionRecord:
+    """One correction's stored record and the timeline places of its entries, read in one statement."""
+    rows = read_rows(conn, correction_id, entries=True)
+    if rows is not None and rows.operation['kind'] == 'readopt':
+        rows = None
+    return CorrectionRecord(correction_id, rows)
+
+
+def correction_events(conn, correction_id: str) -> list[MemoryEvent]:
+    """The retained retirement and undo entries of one decision, including held participants."""
+    rows = conn.execute('WITH slots AS (SELECT slot.entry_id,slot.undo_entry_id FROM correction_operations op'
+                        ' JOIN correction_participants slot USING(operation_key) WHERE op.public_id=?)'
+                        ' SELECT payload FROM events WHERE event_id IN (SELECT entry_id FROM slots'
+                        ' UNION SELECT undo_entry_id FROM slots) ORDER BY rowid', (correction_id,))
+    return [MemoryEvent.from_dict(json.loads(row[0])) for row in rows]
+
+
+@dataclass(frozen=True)
+class HeldEntry:
+    """The decision that holds one timeline entry, and what the entry is to it."""
+
+    # The correction's public id; None for a retirement no recorded decision explains.
+    correction_id: str | None
+    role: str  # 'retirement', 'undo', 'effect' or 'compensation'
+    kind: str
+    replacement: str | None
+
+
+def held_entries(conn, event_ids) -> dict[str, HeldEntry]:
+    """The correction holding each of these entries, by entry id; an entry no correction holds is left out.
+
+    This is what an entry once said about its correction in its own metadata: which correction wrote it, whether
+    it retired a target, and the replacement and kind of that correction. A readoption's entry is no correction's.
+    """
+    # Each step looks up what the step before it found, in the order written, so the read never walks a table.
+    rows = conn.execute(
+        "WITH wanted(id) AS (SELECT DISTINCT value FROM json_each(?)), held(id, operation_key, role) AS ("
+        "SELECT wanted.id, slot.operation_key, 'retirement' FROM wanted CROSS JOIN correction_participants slot "
+        'INDEXED BY idx_correction_retirement_entries ON slot.entry_id=wanted.id '
+        "UNION ALL SELECT wanted.id, slot.operation_key, 'undo' FROM wanted CROSS JOIN correction_participants slot "
+        'INDEXED BY idx_correction_undo_entries ON slot.undo_entry_id=wanted.id '
+        "UNION ALL SELECT wanted.id, effect.operation_key, 'effect' FROM wanted "
+        'CROSS JOIN correction_effects effect ON effect.effect_id=wanted.id AND effect.operation_key IS NOT NULL '
+        "UNION ALL SELECT wanted.id, undone.operation_key, 'compensation' FROM wanted "
+        'CROSS JOIN correction_effects effect ON effect.effect_id=wanted.id '
+        'CROSS JOIN correction_cancellations undone ON undone.cancellation_key=effect.cancellation_key) '
+        'SELECT held.id, op.public_id, held.role, op.kind, winner_slot.memory_id FROM held '
+        "CROSS JOIN correction_operations op ON op.operation_key=held.operation_key AND op.kind != 'readopt' "
+        'LEFT JOIN correction_participants winner_slot '
+        "ON winner_slot.operation_key=op.operation_key AND winner_slot.role='winner'",
+        (json.dumps(sorted(set(event_ids))),))
+    return {row[0]: HeldEntry(row[1], row[2], row[3], row[4]) for row in rows}
+
+
+def undone_effects(conn, memory_ids) -> dict[str, UndoneEffects]:
+    """What undos took back on each of these memories, by memory id; every id asked for is a key.
+
+    For each undone correction whose replacement is the memory and whose undo wrote an entry on it: the entries the
+    correction owned there, each as the kind the timeline holds it as, the entries its undo wrote to compensate, and
+    when the undo was decided. An undo that holds no such entry is still named, and one whose time cannot be read
+    is named without it, so that only asking what that undo took back refuses.
+    """
+    ids = list(dict.fromkeys(memory_ids))
+    # From each memory's own slots to their undos, then to the entries each holds: the read never walks a table.
+    rows = conn.execute(
+        'WITH wanted(id) AS (SELECT DISTINCT value FROM json_each(?)), '
+        'undone(memory, operation_key, correction, cancellation_key, undo_entry_id, decided_at) AS ('
+        'SELECT wanted.id, slot.operation_key, op.public_id, gone.cancellation_key, slot.undo_entry_id, '
+        'gone.decided_at FROM wanted '
+        'CROSS JOIN correction_participants slot INDEXED BY idx_correction_participant_memory '
+        "ON slot.memory_id=wanted.id AND slot.role='winner' AND slot.undo_entry_id IS NOT NULL "
+        'CROSS JOIN correction_cancellations gone ON gone.operation_key=slot.operation_key '
+        'CROSS JOIN correction_operations op ON op.operation_key=slot.operation_key) '
+        'SELECT undone.memory, undone.operation_key, undone.correction, undone.undo_entry_id, undone.decided_at, '
+        'effect.effect_id, entry.event_type, 0 AS compensating, effect.ordinal FROM undone '
+        'LEFT JOIN correction_effects effect ON effect.operation_key=undone.operation_key '
+        'LEFT JOIN events entry ON entry.event_id=effect.effect_id '
+        'UNION ALL SELECT undone.memory, undone.operation_key, undone.correction, undone.undo_entry_id, '
+        'undone.decided_at, effect.effect_id, NULL, 1, effect.ordinal FROM undone '
+        'CROSS JOIN correction_effects effect ON effect.cancellation_key=undone.cancellation_key '
+        'ORDER BY 1, 2, 8, 9',
+        (json.dumps(sorted(ids)),))
+    kinds = {MemoryEventType.REAFFIRMED.value: 'assertions', MemoryEventType.CITATIONS_CHANGED.value: 'citations'}
+    found: dict[str, dict[int, tuple[tuple, dict[str, list[str]]]]] = {}
+    for memory, key, correction, undo_entry, decided, effect, kind, compensating, _ordinal in rows:
+        undos = found.setdefault(memory, {})
+        if key not in undos:
+            undos[key] = ((correction, undo_entry, _readable_time(decided)),
+                          {'assertions': [], 'citations': [], 'compensating': [], 'unplaced': []})
+        if effect is not None:
+            undos[key][1]['compensating' if compensating else kinds.get(kind, 'unplaced')].append(effect)
+    return {memory: UndoneEffects(tuple(
+        UndoneCorrection(*undo, **{name: tuple(held) for name, held in entries.items()})
+        for undo, entries in found.get(memory, {}).values())) for memory in ids}
+
+
+def _readable_time(value):
+    """A stored time, or None when it cannot be read, for a value that refuses when it is asked about."""
+    try:
+        return stored_time(value, required=True)
+    except CorrectionHistoryError:
+        return None
+
+
+# A step that retired one target, as a typed transition: the decision's time and reason, its id and replacement.
+_RETIRING = ("SELECT entry.rowid AS position, 'applied' AS kind, target.memory_id, target.entry_id AS event_id, "
+             'COALESCE(op.decision_at, entry.created_at) AS at, op.reason, op.public_id AS correction_id, '
+             'winner_slot.memory_id AS named_winner FROM correction_operations op '
+             "JOIN correction_participants target ON target.operation_key=op.operation_key AND target.role='target' "
+             f'JOIN events entry ON entry.event_id=target.entry_id AND {_RETIRED} '
+             'LEFT JOIN correction_participants winner_slot '
+             "ON winner_slot.operation_key=op.operation_key AND winner_slot.role='winner'")
+
+
+def _transition(row) -> Transition:
+    return Transition(row['kind'], row['memory_id'], row['event_id'], stored_time(row['at'], required=True),
+                      row['reason'], row['correction_id'], row['named_winner'], row['position'])
 
 
 def closing_transition(conn, record_id: str, correction_id: str) -> Transition | None:
-    """The unique indexed step that retired this memory; missing or ambiguous history proves none."""
-    rows = conn.execute(
-        "SELECT payload FROM events WHERE record_id=? AND event_type='superseded' "
-        "AND json_extract(payload, '$.metadata.correction_id')=? LIMIT 2",
-        (record_id, correction_id),
-    ).fetchall()
-    return transition(MemoryEvent.from_dict(json.loads(rows[0][0]))) if len(rows) == 1 else None
+    """The unique retained step that retired this memory; missing or ambiguous history proves none."""
+    rows = conn.execute(f'{_RETIRING} WHERE op.public_id=? AND target.memory_id=? LIMIT 2',
+                        (correction_id, record_id)).fetchall()
+    return _transition({**dict(rows[0]), 'position': None}) if len(rows) == 1 else None
 
 
 def closing_event_id(conn, record_id: str, correction_id: str, at: str) -> str | None:
-    """The newest retained entry that retired this memory in this correction at ``at``."""
-    row = conn.execute(
-        "SELECT event_id FROM events WHERE record_id=? AND event_type='superseded' "
-        "AND json_extract(payload, '$.metadata.correction_id')=? AND created_at=? ORDER BY rowid DESC LIMIT 1",
-        (record_id, correction_id, at),
-    ).fetchone()
+    """The newest retained entry that retired this memory in this correction decided at ``at``."""
+    row = conn.execute(f'{_RETIRING} WHERE op.public_id=? AND target.memory_id=?'
+                       ' AND COALESCE(op.decision_at, entry.created_at)=? ORDER BY entry.rowid DESC LIMIT 1',
+                       (correction_id, record_id, at)).fetchone()
     return str(row['event_id']) if row is not None else None
 
 
 def latest_transition(conn, record_id: str, *, after: int = 0) -> Transition | None:
     """Last correction, inverse or adoption touching a record, by append order, with its position.
 
-    The subject index covers a record's own transitions. The reference index
-    covers a reused winner or a readoption terminal without duplicating the
-    event's subject inside its metadata. Both candidates use one snapshot.
+    The record's own slots name every operation it took part in: as a retired target, as the replacement its
+    targets were retired for, or as the first or last memory of a readoption's path.
     """
-    event_types = (MemoryEventType.SUPERSEDED.value, MemoryEventType.CORRECTION_REVERTED.value,
-                   MemoryEventType.READOPTED.value)
-    steps = ("e.event_type IN (?, ?, ?) AND (e.event_type='readopted' "
-             "OR json_extract(e.payload, '$.metadata.correction_id') IS NOT NULL)")
     row = conn.execute(
-        'WITH subject AS (SELECT e.rowid AS position, e.payload FROM events e '
-        f'WHERE e.record_id=? AND {steps} AND e.rowid>? ORDER BY e.rowid DESC LIMIT 1), '
-        'related AS (SELECT e.rowid AS position, e.payload FROM durable_reference_index r '
-        'JOIN events e ON e.event_id=r.owner_id '
-        f"WHERE r.target_id=? AND r.owner_kind='event' AND {steps} "
-        "AND (json_extract(e.payload, '$.metadata.winner_id')=? "
-        "OR (e.event_type='readopted' AND json_extract(e.payload, '$.metadata.path[#-1].id')=?)) "
-        'AND e.rowid>? ORDER BY e.rowid DESC LIMIT 1) '
-        'SELECT position,payload FROM (SELECT * FROM subject UNION ALL SELECT * FROM related) '
-        'ORDER BY position DESC LIMIT 1',
-        (record_id, *event_types, after, record_id, *event_types, record_id, record_id, after),
+        'WITH mine AS (SELECT slot.operation_key, slot.slot_key, slot.role, slot.ordinal FROM correction_participants slot '
+        'INDEXED BY idx_correction_participant_memory WHERE slot.memory_id=:record), '
+        'steps AS ('
+        f"{_RETIRING} JOIN mine m ON m.operation_key=op.operation_key AND m.role='target' "
+        'AND m.slot_key=target.slot_key WHERE op.public_id IS NOT NULL '
+        f"UNION ALL {_RETIRING} JOIN mine m ON m.operation_key=op.operation_key AND m.role='winner' "
+        "UNION ALL SELECT entry.rowid, 'reverted', undone_slot.memory_id, undone_slot.undo_entry_id, "
+        'undone.decided_at, undone.reason, op.public_id, winner_slot.memory_id '
+        'FROM mine m JOIN correction_operations op ON op.operation_key=m.operation_key '
+        'JOIN correction_cancellations undone ON undone.operation_key=op.operation_key '
+        'JOIN correction_participants undone_slot ON undone_slot.operation_key=op.operation_key '
+        "AND undone_slot.undo_entry_id IS NOT NULL AND (undone_slot.slot_key=m.slot_key "
+        "OR m.role='winner' AND undone_slot.role='target') "
+        'JOIN events entry ON entry.event_id=undone_slot.undo_entry_id '
+        'LEFT JOIN correction_participants winner_slot '
+        "ON winner_slot.operation_key=op.operation_key AND winner_slot.role='winner' "
+        "UNION ALL SELECT entry.rowid, 'readopted', first_slot.memory_id, op.public_id, "
+        'COALESCE(op.decision_at, entry.created_at), op.reason, '
+        "NULL, NULL FROM mine m JOIN correction_operations op ON op.operation_key=m.operation_key AND op.kind='readopt' "
+        'JOIN correction_participants first_slot ON first_slot.operation_key=op.operation_key AND first_slot.ordinal=0 '
+        'JOIN events entry ON entry.event_id=op.public_id '
+        "WHERE m.role='path' AND (m.ordinal=0 OR m.ordinal=(SELECT MAX(last_slot.ordinal) "
+        'FROM correction_participants last_slot WHERE last_slot.operation_key=op.operation_key))) '
+        'SELECT * FROM steps WHERE position>:after ORDER BY position DESC LIMIT 1',
+        {'record': record_id, 'after': after},
     ).fetchone()
-    return transition(MemoryEvent.from_dict(json.loads(row[1])), int(row[0])) if row is not None else None
+    return _transition(row) if row is not None else None
 
 
 def named_as_winner_sql(*, database: str, record: str) -> str:
-    """SQL that holds when some retained correction entry names ``record``'s memory as its replacement."""
+    """SQL that holds when some retained correction entry names ``record``'s memory as its replacement: it is the
+    replacement of an operation that keeps an entry retiring one of its targets."""
     prefix = f'{database}.' if database else ''
-    return (f'EXISTS (SELECT 1 FROM {prefix}events e '
-            f"WHERE e.event_type='superseded' AND json_extract(e.payload, '$.metadata.winner_id')={record}.id)")
+    tables = '' if database in ('', 'main') else prefix
+    return (f'EXISTS (SELECT 1 FROM {tables}correction_participants winner_slot '
+            'INDEXED BY idx_correction_participant_memory '
+            f'JOIN {tables}correction_participants target '
+            "ON target.operation_key=winner_slot.operation_key AND target.role='target' "
+            f'JOIN {prefix}events entry ON entry.event_id=target.entry_id AND {_RETIRED} '
+            f"WHERE winner_slot.memory_id={record}.id AND winner_slot.role='winner')")
 
 
 def closing_entry_rowid_sql(record: str) -> str:
     """SQL for the position of the newest entry in which the correction now closing ``record`` retired it."""
-    return ('(SELECT retained.rowid FROM events retained '
-            f"WHERE json_extract(retained.payload, '$.metadata.correction_id')={record}.closed_by "
-            f"AND retained.event_type='superseded' AND retained.record_id={record}.id "
-            'ORDER BY retained.rowid DESC LIMIT 1)')
+    return ('(SELECT entry.rowid FROM correction_operations op '
+            "JOIN correction_participants target ON target.operation_key=op.operation_key AND target.role='target' "
+            f'JOIN events entry ON entry.event_id=target.entry_id AND {_RETIRED} '
+            f'WHERE op.public_id={record}.closed_by AND target.memory_id={record}.id '
+            'ORDER BY entry.rowid DESC LIMIT 1)')
+
+
+__all__ = ['RETIREMENT_KINDS', 'CorrectionRecord', 'CorrectionRows', 'HeldEntry', 'canceled_correction_ids',
+           'closing_entry_rowid_sql', 'closing_event_id', 'closing_transition', 'correction_chain',
+           'correction_dependents', 'correction_events', 'correction_history', 'correction_rows', 'held_entries', 'latest_transition',
+           'matching_correction_ids', 'named_as_winner_sql', 'replaced_memories', 'replacement_component',
+           'replacement_relationship', 'retirement_sql', 'subject_events_after_correction', 'undone_effects']

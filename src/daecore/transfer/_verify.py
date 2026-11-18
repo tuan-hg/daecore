@@ -45,6 +45,7 @@ def verify(home: Path, expected: dict[str, Any]) -> dict[str, Any]:
     meta: dict[str, Any] = {}
     record_digest = hashlib.sha256()
     event_digest = hashlib.sha256()
+    correction_digest = hashlib.sha256()
     try:
         erasure_floor = store.database.erasure_generation_floor()
         for kind, item in store.database.iter_transfer_snapshot():
@@ -59,6 +60,8 @@ def verify(home: Path, expected: dict[str, Any]) -> dict[str, Any]:
                 update_json_digest(record_digest, item.to_dict())
             elif kind == 'event':
                 update_json_digest(event_digest, item.to_dict())
+            elif kind == 'correction':
+                update_json_digest(correction_digest, item.to_dict())
     finally:
         store.close()
     counts = expected['counts']
@@ -66,6 +69,7 @@ def verify(home: Path, expected: dict[str, Any]) -> dict[str, Any]:
         'records': len(record_ids),
         'converted_records': converted_count,
         'events': int(meta.get('event_count', -1)),
+        'corrections': int(meta.get('correction_count', -1)),
     }
     for key, value in observed.items():
         if value != int(counts[key]):
@@ -77,6 +81,7 @@ def verify(home: Path, expected: dict[str, Any]) -> dict[str, Any]:
     for label, observed_digest, expected_field in (
         ('record payloads', record_digest.hexdigest(), 'record_payloads_sha256'),
         ('event payloads', event_digest.hexdigest(), 'event_payloads_sha256'),
+        ('correction payloads', correction_digest.hexdigest(), 'correction_payloads_sha256'),
     ):
         if observed_digest != expected[expected_field]:
             return {'ok': False, 'detail': f'{label} differ from what was published'}

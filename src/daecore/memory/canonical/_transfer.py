@@ -7,6 +7,8 @@ from typing import Any
 from daecore.memory.canonical import (
     _rows,
 )
+from daecore.memory.canonical.correction_schema import CORRECTION_TABLES
+from daecore.memory.canonical.correction_transfer import admit_correction, correction_members
 from daecore.memory.canonical.erasure_ledger import ERASURE_GENERATION_FLOOR_META_KEY
 from daecore.memory.canonical.errors import (
     MemoryStoreIntegrityError,
@@ -25,6 +27,7 @@ from daecore.memory.records.schema import (
 # Labels are derived from text and travel with neither side's records, so the
 # label tables are not part of a transfer's population.
 EMPTY_TABLES = (
+    *CORRECTION_TABLES,
     'records', 'events', 'record_holds',
     'projection_outbox', 'durable_reference_index', 'canonical_citations',
     'stamp_ledger', 'mirror_reconcile_state',
@@ -47,7 +50,7 @@ def population_is_empty(conn):
     return memory_links == 0
 
 
-def members(conn):
+def members(conn, *, retained_event=None):
     'Yield validated transfer members from the enclosing read snapshot.'
     held_count = int(
         conn.execute('SELECT COUNT(*) FROM record_holds').fetchone()[0]
@@ -59,11 +62,12 @@ def members(conn):
         )
     counts = {
         table: int(conn.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0])
-        for table in ('records', 'events')
+        for table in ('records', 'events', 'correction_operations')
     }
     yield ('meta', {
         'record_count': counts['records'],
         'event_count': counts['events'],
+        'correction_count': counts['correction_operations'],
     })
     for row in conn.execute(
         'SELECT id, payload FROM records ORDER BY '
@@ -75,6 +79,7 @@ def members(conn):
                 f'record {row["id"]!r} payload names another identity'
             )
         yield ('record', _decode_transfer_member('record', row['id'], payload, MemoryRecord.from_dict))
+    retained = []
     for row in conn.execute(
         'SELECT rowid, event_id, record_id, event_type, payload '
         'FROM events ORDER BY rowid ASC'
@@ -90,7 +95,12 @@ def members(conn):
             raise MemoryStoreIntegrityError(
                 f'event {row["event_id"]!r} payload disagrees with its indexed identity'
             )
+        if counts['correction_operations'] and (retained_event is None or retained_event(event)):
+            retained.append((row['rowid'], event.event_id))
         yield ('event', event)
+    if counts['correction_operations']:
+        for member in correction_members(conn, retained):
+            yield ('correction', member)
 
 
 def publish(conn, members, *, erasure_generation):
@@ -115,7 +125,7 @@ def publish(conn, members, *, erasure_generation):
             'destination store is not empty: query_result_links holds '
             f'{memory_links} memory-valued row(s)'
         )
-    counts = {'records': 0, 'events': 0}
+    counts = {'records': 0, 'events': 0, 'corrections': 0}
     for kind, item in members:
         if kind == 'record':
             validate_record(item)
@@ -136,6 +146,9 @@ def publish(conn, members, *, erasure_generation):
         elif kind == 'event':
             _rows.insert_event(conn, item)
             counts['events'] += 1
+        elif kind == 'correction':
+            admit_correction(conn, item)
+            counts['corrections'] += 1
         else:
             raise ValueError(f'unknown transfer member kind {kind!r}')
     _rows.advance_record_revision(conn)

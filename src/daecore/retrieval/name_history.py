@@ -282,8 +282,8 @@ def change_name_reviews(
                                   'memory now', names=unknown)
         # A flagged or acknowledged name means the memory was assessed, so its events are loaded.
         events = view.events[record.id]
-        basis = assertion_basis(record, events)
-        keys = {target.reference.value: target.key for target in current_targets(record, events)}
+        basis = assertion_basis(record, events, view.undone[record.id])
+        keys = {target.reference.value: target.key for target in current_targets(record, basis)}
         if withdraw:
             # A withdrawn acknowledgment returns its name to its state now, which need not be flagged:
             # a name no enabled workspace ever held, for one, is not tracked at all.

@@ -148,10 +148,11 @@ def acknowledge(state, missing):
 
     record = state.store.get(state.record.id)
     events = state.store.database.subject_events_for_record(record.id)
-    keys = {target.reference.value: target.key for target in current_targets(record, events)}
+    basis = assertion_basis(record, events, state.store.database.undone_effects_for_record(record.id))
+    keys = {target.reference.value: target.key for target in current_targets(record, basis)}
     state.store.database.change_name_reviews(
         record.id, memory_revision=state.store.observe(record.id).memory_revision,
-        assertion_id=assertion_basis(record, events).identity,
+        assertion_id=basis.identity,
         entries={keys[name.name]: NameReview(latest_sighting(name), 'A dated report.', 3.0, None, None)
                  for name in missing})
 

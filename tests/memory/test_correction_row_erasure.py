@@ -62,13 +62,13 @@ def test_an_excluded_instance_preserves_bare_references_a_new_instance_and_unkno
     rows = read_rows(conn, indirect)
     assert rows.operation['reason'] == subject
     assert json.loads(rows.slots[0]['preimage']) == {'superseded_by': None, 'succession': {'state': 'unavailable'}}
-    assert not list(conn.execute("SELECT 1 FROM correction_reference_index WHERE owner='succession'"
+    assert not list(conn.execute("SELECT 1 FROM durable_reference_index WHERE owner='succession'"
                                  ' AND target_id=? AND target_incarnation_id=?', (subject, old)))
     once = _dump(conn)
     erase(conn, set(), {(subject, old)})
     assert _dump(conn) == once
     erase(conn, {subject}, set())
-    assert not list(conn.execute('SELECT 1 FROM correction_reference_index WHERE target_id=?', (subject,)))
+    assert not list(conn.execute('SELECT 1 FROM durable_reference_index WHERE target_id=?', (subject,)))
     assert read_rows(conn, indirect).operation['reason'] is None
 
 
@@ -89,7 +89,7 @@ def test_erasure_follows_indirect_references_in_damaged_captures_and_retains_pro
         'linked_memory_ids': [kept], 'superseded_by': None, 'succession': {'state': 'unavailable'},
         'erased_references': ['superseded_by'], 'authors': [{'model': erased}], 'provenance': {'kept_verbatim': erased}}
     assert json.loads(rows.slots[1]['preimage']) == [kept]
-    assert not list(conn.execute('SELECT 1 FROM correction_reference_index WHERE target_id=?', (erased,)))
+    assert not list(conn.execute('SELECT 1 FROM durable_reference_index WHERE target_id=?', (erased,)))
 
 
 def test_subject_removal_forgets_the_readoption_and_unknown_slots_cannot_keep_an_empty_decision():
@@ -110,7 +110,7 @@ def test_subject_removal_forgets_the_readoption_and_unknown_slots_cannot_keep_an
         erase(conn, {subject}, {(subject, 'a' * 64)})
     assert read_rows(conn, adopt) is None and read_rows(conn, old) is None
     assert read_rows(conn, surviving).slots[0]['memory_id'] == later
-    assert {row[0] for row in conn.execute('SELECT owner_id FROM correction_reference_index')} == {'3'}
+    assert {row[0] for row in conn.execute('SELECT owner_id FROM durable_reference_index')} == {'3'}
 
 
 def test_forgetting_the_winner_drops_its_effects_and_inverse_evidence_while_the_target_keeps_the_decision():
