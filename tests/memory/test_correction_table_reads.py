@@ -26,7 +26,6 @@ from daecore.memory.records.correction_history.occurrences import (
     WinnerDisposition,
 )
 from daecore.memory.records.correction_history.operations import (
-    applied_correction_ids,
     named_corrections,
     retirement_activity,
 )
@@ -168,7 +167,9 @@ class _Tables:
                 for event in events] == named_corrections(events)
         assert {held[event.event_id].correction_id for event in events if event.event_id in held
                 and held[event.event_id].role == 'retirement'
-                and event.event_type is MemoryEventType.SUPERSEDED} - {None} == applied_correction_ids(events)
+                and event.event_type is MemoryEventType.SUPERSEDED} - {None} == {
+            event.metadata['correction_id'] for event in events if event.event_type is MemoryEventType.SUPERSEDED
+            and isinstance(event.metadata.get('correction_id'), str)}
         assert {event.event_id: (held[event.event_id].replacement,
                                  'merged' if held[event.event_id].kind == 'merge' else 'corrected')
                 for event in events if event.event_type is MemoryEventType.SUPERSEDED} == {

@@ -21,9 +21,9 @@ from daecore.memory.records.correction_history.occurrences import (
 )
 from daecore.memory.records.correction_history.operations import UNKNOWN
 from daecore.memory.records.correction_history.recording import prepare_correction
-from daecore.memory.records.correction_history.replay import decode
 from daecore.memory.records.succession import UNAVAILABLE_SUCCESSION, SuccessionEndpoint
 from daecore.time_utils import format_time
+from tests._helpers.event_correction_replay import decode
 from tests._helpers.evidence_ids import corr_ref, mem_ref
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')

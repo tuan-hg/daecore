@@ -5,16 +5,13 @@ import json
 import pytest
 
 from daecore.classifier.labels import FOCUS_VALUES
-from daecore.memory.canonical.reference_cleanup import scrub_record_fields
 from daecore.memory.read_facts import note_facts
 from daecore.memory.records.annotations import MORE_NOTES_HINT
-from daecore.memory.records.contracts import SAC_CORRECTION_PROVENANCE_KEY
 from daecore.memory.search import MemorySearchHit
 from daecore.retrieval import context_composer as composer
 from tests._helpers.annotations import make_annotation
 from tests._helpers.evidence_ids import corr_ref, mem_ref, shown
-from tests._helpers.memory_revisions import ABSENT_REVISION
-from tests._helpers.read_facts import correction_facts, uncorrected_facts
+from tests._helpers.read_facts import correction_facts, observed_facts
 from tests._helpers.recall_packet import (
     fuller_reads,
     omission_statement,
@@ -22,7 +19,6 @@ from tests._helpers.recall_packet import (
     rendered_size,
     with_recording_dates,
 )
-from tests._helpers.records import make_record
 
 
 def _bundle(items, focus='general'):
@@ -135,20 +131,28 @@ def test_more_notes_join_in_rounds_by_rank_until_the_reply_is_full():
 
 
 @pytest.mark.parametrize('state', ['single', 'reason-erased', 'partial-merge', 'whole-merge'])
-def test_erased_predecessors_do_not_break_recall_or_reappear_as_references(state):
-    first, second = mem_ref('first'), mem_ref('second')
-    reason = first if state == 'reason-erased' else 'The supported behavior changed.'
-    provenance = {'reason': reason, 'correction_id': corr_ref('operation'), 'at': '2026-09-12T00:00:00Z'}
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_erased_predecessors_do_not_break_recall_or_reappear_as_references(store, state):
+    from daecore.memory.correction import merge_records, supersede_record
+    from daecore.memory.correction_request import CorrectionRequest, Replacement
+    from tests._helpers.memory_revisions import reviewed_revisions
+
+    targets = [store.remember('The original rule.').record]
     if state.endswith('merge'):
-        provenance['target_ids'] = [first, second]
-    else:
-        provenance['target_id'] = first
-    record = make_record('The current memory remains available.',
-                         metadata={SAC_CORRECTION_PROVENANCE_KEY: provenance})
-    erased = {first, second} if state == 'whole-merge' else {first}
-    assert scrub_record_fields(record, erased)
+        targets.append(store.remember('The other original rule.').record)
+    record = store.remember('The current memory remains available.').record
+    reason = targets[0].id if state == 'reason-erased' else 'The supported behavior changed.'
+    ids = [target.id for target in targets]
+    correct = merge_records if len(ids) > 1 else supersede_record
+    correct(store, ids if len(ids) > 1 else ids[0], CorrectionRequest(
+        reason=reason, expected_revisions=reviewed_revisions(store, ids, winner=record)),
+        replacement=Replacement(record))
+    erased = {target.id: target.incarnation_id for target in (targets if state == 'whole-merge' else targets[:1])}
+    store.database.commit_erasure(erased)
+    record = store.get(record.id)
     context = composer.prepare_memory_context(
-        hits=[MemorySearchHit(record, 1., ['hybrid=1'], memory_revision=ABSENT_REVISION, read_facts=uncorrected_facts(record))],
+        hits=[MemorySearchHit(record, 1., ['hybrid=1'], memory_revision=store.database.observe_record(record.id).memory_revision,
+                              read_facts=observed_facts(store, record.id))],
     )
     packet = packaged(_bundle(context['items']))
     # A shown reference is a prefix of its canonical form, so neither appears.
@@ -157,12 +161,11 @@ def test_erased_predecessors_do_not_break_recall_or_reappear_as_references(state
     # The forgotten memories are counted, never named; a reason that was only
     # an erased id leaves the count alone.
     correction = packet['items'][0]['correction']
-    assert correction['relationships_total'] is None
+    if state != 'partial-merge':
+        assert correction['relationships_total'] is None
     event = correction['events'][0]
     assert event['replaced_forgotten'] == len(erased)
     assert event['reason'] == (None if state == 'reason-erased' else reason)
-    # Provenance alone cannot establish whether a surviving ID is visible;
-    # real retained participants are read by the relationship reader.
-    assert event['replaces'] == []
+    assert event['replaces'] == ([shown(ids[1])] if state == 'partial-merge' else [])
     assert packet['items'][0]['corrected'] is True
     assert ('lineage', 'bodies') in fuller_reads(packet)

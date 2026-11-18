@@ -1,15 +1,21 @@
-"""Check stored records against what retained correction history says they should be.
-
-The stored history is decoded into the derivation's facts: each correction proved from its entries, every entry as a
-timeline step, and the routes forgetting recorded. Readings of older history formats happen here and reach the
-derivation only as explicit facts. The derivation then computes each memory's expected state and the comparison
-reports where a record disagrees. Later reopening and undo change expected state, never history; recorded routes
-apply only to the final comparison, never to historical preimages.
-"""
+"""Independent reader for comparing correction decisions with the original event representation in tests."""
 from __future__ import annotations
 
 from collections.abc import Iterator
 
+from daecore.memory.records.correction_history.derivation import (
+    Correction,
+    DerivedState,
+    History,
+    RouteObservation,
+    compare,
+    derive,
+)
+from daecore.memory.records.correction_history.operations import (
+    UNKNOWN,
+    CorrectionHistory,
+    Operation,
+)
 from daecore.memory.records.schema import MemoryEvent, MemoryRecord
 from daecore.memory.records.succession import (
     TERMINAL_SUCCESSION,
@@ -17,10 +23,7 @@ from daecore.memory.records.succession import (
     SuccessionEndpoint,
 )
 from daecore.time_utils import format_time
-
-from .derivation import Correction, DerivedState, History, RouteObservation, compare, derive
-from .entries import HistoryEntry
-from .operations import UNKNOWN, CorrectionHistory, Operation
+from tests._helpers.event_history_entry import HistoryEntry
 
 
 def correction_state_conflicts(records: dict[str, MemoryRecord], events: list[MemoryEvent]) -> set[str]:

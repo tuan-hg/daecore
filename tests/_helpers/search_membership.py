@@ -27,6 +27,9 @@ class StoreReaderStub:
     def pending_projection_observations(self, *, limit):
         return []
 
+    def forgotten_predecessors(self, _identity):
+        return ()
+
     def correction_relationships(self, _record_id, **_page):
         return SimpleNamespace(rows=(), total=0, corrections=0)
 

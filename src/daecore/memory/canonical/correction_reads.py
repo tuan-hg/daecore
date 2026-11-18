@@ -209,6 +209,36 @@ def correction_rows(conn, reference: str, *, after: int = 0, limit: int = 32,
     return CorrectionRows(tuple(dict(row) for row in rows), int(counts[0]), int(counts[1]), digest)
 
 
+def forgotten_predecessors(conn, reference: str):
+    """Corrections a visible replacement can still describe after one or more targets were forgotten.
+
+    An erased slot supplies a count. A hidden or missing instance supplies no identity and does not count as
+    forgotten. Only a visible retirement entry can put a predecessor on the relationship page.
+    """
+    eligible, parameters = canonical_selection_sql({})
+    target_visible, target_parameters = canonical_selection_sql({}, alias='visible_target')
+    rows = conn.execute(f"""
+        SELECT op.public_id AS correction_id, op.kind AS operation, op.decision_at AS at, op.reason,
+               winner.memory_id AS replacement, SUM(target.identity_state='erased') AS replaced_forgotten,
+               COUNT(visible_target.id) AS visible_predecessors
+        FROM correction_participants winner
+        JOIN record_queries r ON r.id=winner.memory_id
+        JOIN correction_operations op ON op.operation_key=winner.operation_key
+        JOIN correction_participants target ON target.operation_key=op.operation_key AND target.role='target'
+        LEFT JOIN events entry ON entry.event_id=target.entry_id AND entry.event_type='superseded'
+        LEFT JOIN record_queries visible_target ON visible_target.id=target.memory_id AND {target_visible}
+            AND entry.event_id IS NOT NULL
+            AND (target.incarnation_id IS NULL OR target.incarnation_id=visible_target.incarnation_id)
+        WHERE winner.memory_id=? AND winner.role='winner' AND {eligible}
+          AND (winner.incarnation_id IS NULL OR winner.incarnation_id=r.incarnation_id)
+          AND op.kind IN ('replace','merge') AND op.decision_at IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM correction_cancellations c WHERE c.operation_key=op.operation_key)
+        GROUP BY op.operation_key HAVING SUM(target.identity_state='erased')>0
+        ORDER BY op.decision_at DESC, op.public_id
+    """, (*target_parameters, reference, *parameters))
+    return tuple(dict(row) for row in rows)
+
+
 def replaced_memories(conn, reference: str) -> tuple[str, ...]:
     """The memories retained history shows this one replacing, by id."""
     rows = conn.execute(_relations_sql(component=False) + ' SELECT DISTINCT predecessor FROM selected '
@@ -742,6 +772,6 @@ def closing_entry_rowid_sql(record: str) -> str:
 
 __all__ = ['RETIREMENT_KINDS', 'CorrectionRecord', 'CorrectionRows', 'HeldEntry', 'canceled_correction_ids',
            'closing_entry_rowid_sql', 'closing_event_id', 'closing_transition', 'correction_chain',
-           'correction_dependents', 'correction_events', 'correction_history', 'correction_rows', 'held_entries', 'latest_transition',
+           'correction_dependents', 'correction_events', 'correction_history', 'correction_rows', 'forgotten_predecessors', 'held_entries', 'latest_transition',
            'matching_correction_ids', 'named_as_winner_sql', 'replaced_memories', 'replacement_component',
            'replacement_relationship', 'retirement_sql', 'subject_events_after_correction', 'undone_effects']

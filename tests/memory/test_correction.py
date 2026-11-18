@@ -7,9 +7,7 @@ import pytest
 
 from daecore.memory.annotation_writes import annotate_record
 from daecore.memory.correction import (
-    SAC_MERGE_MARKER,
     CorrectionError,
-    correction_summary,
     merge_records,
     revert_correction,
     supersede_record,
@@ -180,7 +178,7 @@ def test_replacement_activation_and_revert_are_atomic_as_one_correction(store) -
     current = store.get(winner.id)
     assert old is not None and old.superseded_by == winner.id and not old.is_current
     assert current is not None and current.is_current
-    assert correction_summary(current)["corrected_memory_id"] == target.id
+    assert store.database.replaced_memories(current.id) == (target.id,)
 
     reverted = revert_correction(
         store,
@@ -457,7 +455,6 @@ def test_reused_winners_earlier_merge_marker_does_not_block_valid_undo(store):
 
 
 def test_a_replacement_carries_the_earliest_date_its_claims_were_first_recorded(store) -> None:
-    from daecore.memory.canonical.reference_cleanup import scrub_record_metadata
     from daecore.memory.correction import first_recorded_at
 
     admin = _remember(store, "Port 3003 serves the admin API.", now=NOW - timedelta(days=90))
@@ -482,11 +479,11 @@ def test_a_replacement_carries_the_earliest_date_its_claims_were_first_recorded(
     winner = store.get(merged.id)
     assert first_recorded_at(winner) == NOW - timedelta(days=90)
 
-    # Forgetting the replaced memories keeps the date with the count.
-    scrubbed, changed = scrub_record_metadata(winner.metadata, {moved.id, admin.id})
-    assert changed
-    winner.metadata = scrubbed
-    assert correction_summary(winner)["forgotten"] == 2
+    # The date survives even after the evidence that established it has been forgotten.
+    store.database.commit_erasure({record.id: record.incarnation_id for record in (moved, admin)})
+    (retained,) = store.database.forgotten_predecessors(winner.id)
+    assert retained['replaced_forgotten'] == 2
+    winner = store.get(winner.id)
     assert first_recorded_at(winner) == NOW - timedelta(days=90)
 
 
@@ -645,10 +642,8 @@ def test_merge_is_all_or_nothing_and_revert_restores_every_target(store) -> None
     assert not store.get(second.id).is_current
     merged = store.get(winner.id)
     assert merged.is_current
-    assert merged.metadata[SAC_MERGE_MARKER] == sorted([first.id, second.id])
-    assert correction_summary(merged)["corrected_memory_ids"] == sorted(
-        [first.id, second.id]
-    )
+    assert store.database.replaced_memories(merged.id) == tuple(sorted([first.id, second.id]))
+    assert not {'_sac_merges', '_sac_correction'} & merged.metadata.keys()
 
     revert_correction(store, result["correction_id"], now=NOW + timedelta(minutes=1))
 
@@ -675,7 +670,7 @@ def test_merge_event_references_grow_linearly_and_whole_group_remains_reversible
     assert len(events) == len(targets)
     assert references <= 8 * len(targets), 'merge history replicated the full group in every target'
     assert store.get(winner.id).linked_memory_ids == sorted(target_ids)
-    assert correction_summary(store.get(winner.id))['corrected_memory_ids'] == sorted(target_ids)
+    assert store.database.replaced_memories(winner.id) == tuple(sorted(target_ids))
 
     reverted = revert_correction(store, result['correction_id'], now=NOW + timedelta(minutes=1))
     assert set(reverted['target_ids']) == set(target_ids)

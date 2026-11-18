@@ -178,7 +178,6 @@ def test_forgetting_corrected_memories_leaves_the_winner_counting_them(tmp_path,
     """The surviving winner keeps the correction's reason and a count of the targets whose identities were erased."""
     from daecore.memory.correction import merge_records, supersede_record
     from daecore.memory.correction_request import CorrectionRequest, Replacement
-    from daecore.memory.records.contracts import SAC_CORRECTION_PROVENANCE_KEY
     from tests._helpers.memory_revisions import reviewed_revisions
 
     config = _config(tmp_path)
@@ -192,17 +191,16 @@ def test_forgetting_corrected_memories_leaves_the_winner_counting_them(tmp_path,
         reason='The schedule changed.', expected_revisions=reviewed_revisions(store, [target.id for target in targets]),
         now=_NOW,
     ), replacement=Replacement(winner, created=True, activate=True))
-    stamped = store.get(winner.id).metadata[SAC_CORRECTION_PROVENANCE_KEY]
 
     for forgotten, target in enumerate(targets, start=1):
         _schedule(config, target)
         execute_due_forgets(config, now=_DUE, store=store)
 
         remaining = [later.id for later in targets[forgotten:]]
-        assert store.get(winner.id).metadata[SAC_CORRECTION_PROVENANCE_KEY] == {
-            'reason': 'The schedule changed.', 'correction_id': correction['correction_id'], 'at': stamped['at'],
-            'forgotten_targets': forgotten, **({'target_ids': remaining} if merged else {}),
-        }
+        (group,) = store.database.forgotten_predecessors(winner.id)
+        assert group['correction_id'] == correction['correction_id'] and group['reason'] == 'The schedule changed.'
+        assert group['replaced_forgotten'] == forgotten and group['visible_predecessors'] == len(remaining)
+        assert set(store.database.replaced_memories(winner.id)) == set(remaining)
 
 
 def test_erasure_does_not_scan_unrelated_record_payloads(tmp_path):
@@ -303,12 +301,11 @@ def test_erasure_removes_a_held_record_s_citation_rows_for_the_erased_memory(tmp
 
 
 @pytest.mark.parametrize('damage', ['none', 'listed-target', 'object-in-targets', 'text-count'])
-def test_a_held_correction_never_blocks_erasure_and_is_counted_only_when_well_formed(tmp_path, damage):
-    """Damaged provenance is scrubbed like any held payload; only an intact one gains a count."""
+def test_damaged_metadata_on_a_held_memory_does_not_block_reference_erasure(tmp_path, damage):
+    """Erasure scrubs a held body without interpreting its arbitrary metadata as a correction."""
     from contextlib import closing
 
     from daecore.memory.canonical.record_holds import PayloadFailure, create_hold, payload_sha256
-    from daecore.memory.records.contracts import SAC_CORRECTION_PROVENANCE_KEY
 
     config = _config(tmp_path)
     with closing(MemoryStore(config)) as store:
@@ -324,7 +321,7 @@ def test_a_held_correction_never_blocks_erasure_and_is_counted_only_when_well_fo
         elif damage == 'text-count':
             provenance['forgotten_targets'] = '1'
         payload = {**winner.to_dict(), 'origin': 'invalid-origin',
-                   'metadata': {SAC_CORRECTION_PROVENANCE_KEY: provenance}}
+                   'metadata': {'old_correction': provenance}}
         raw = json.dumps(payload)
         conn = store.database._connection()
         with store._locked():
@@ -346,31 +343,9 @@ def test_a_held_correction_never_blocks_erasure_and_is_counted_only_when_well_fo
         assert target.id not in remaining
         assert conn.execute('SELECT payload_sha256 FROM record_holds WHERE record_id=?',
                             (winner.id,)).fetchone()[0] == payload_sha256(remaining)
-        stamped = held['metadata'][SAC_CORRECTION_PROVENANCE_KEY]
-        assert stamped.get('forgotten_targets') == {'none': 1, 'text-count': '1'}.get(damage)
+        stamped = held['metadata']['old_correction']
+        assert stamped.get('forgotten_targets') == ('1' if damage == 'text-count' else None)
         assert stamped['reason'] == 'The schedule changed.'
-
-
-@pytest.mark.parametrize('named,erased,count', [
-    ({'target_ids': ['first', 'first']}, {'first'}, 1),
-    ({'target_id': 'first', 'target_ids': ['first']}, {'first'}, 1),
-    ({'target_ids': ['first', 'second']}, {'first', 'second'}, 2),
-], ids=['listed-twice', 'scalar-and-listed', 'distinct'])
-def test_a_forgotten_memory_counts_once_however_often_the_correction_names_it(named, erased, count):
-    from daecore.memory.canonical.reference_cleanup import scrub_record_metadata
-    from daecore.memory.records.contracts import SAC_CORRECTION_PROVENANCE_KEY
-    from tests._helpers.evidence_ids import mem_ref
-
-    ids = {name: mem_ref(name) for name in ('first', 'second')}
-    provenance = {'reason': 'Consolidated.', 'correction_id': 'corr_' + 'c' * 64, 'at': '2026-08-29T12:00:00Z',
-                  **{key: [ids[name] for name in value] if isinstance(value, list) else ids[value]
-                     for key, value in named.items()}}
-
-    scrubbed, changed = scrub_record_metadata({SAC_CORRECTION_PROVENANCE_KEY: provenance},
-                                              {ids[name] for name in erased})
-
-    assert changed and scrubbed[SAC_CORRECTION_PROVENANCE_KEY]['forgotten_targets'] == count
-    assert not any(ids[name] in json.dumps(scrubbed) for name in erased)
 
 
 def test_erasure_refuses_when_an_indexed_citation_event_cannot_be_decoded(tmp_path):

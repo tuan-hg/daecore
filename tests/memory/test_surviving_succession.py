@@ -12,7 +12,6 @@ from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.correction_state import resolve_successor
 from daecore.memory.forget import FORGET_DELAY, execute_due_forgets, plan_forget, schedule_forget
 from daecore.memory.records.correction_history.erasure import ERASURE_SUCCESSION_KEY
-from daecore.memory.records.correction_history.replay import correction_state_conflicts
 from daecore.memory.records.succession import (
     TERMINAL_SUCCESSION,
     UNAVAILABLE_SUCCESSION,
@@ -20,6 +19,7 @@ from daecore.memory.records.succession import (
     prepare_surviving_successors,
 )
 from daecore.memory.store import MemoryStore
+from tests._helpers.event_correction_replay import correction_state_conflicts
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.records import make_record
 

@@ -43,6 +43,9 @@ class CurrentInspectionStore:
     def query_revision(self):
         return 0
 
+    def forgotten_predecessors(self, _identity):
+        return ()
+
     def correction_relationships(self, _identity, **_page):
         return SimpleNamespace(rows=(), total=0, corrections=0)
 

@@ -53,10 +53,8 @@ from daecore.memory.records.authorship import (
 from daecore.memory.records.citation_changes import apply_citation_delta
 from daecore.memory.records.citations import refuse_held_retired_targets
 from daecore.memory.records.contracts import (
-    SAC_CORRECTION_PROVENANCE_KEY,
     SAC_FIRST_RECORDED_KEY,
     MemoryEventType,
-    forgotten_count,
     normalize_correction_reason,
 )
 from daecore.memory.records.correction_history.occurrences import (
@@ -86,14 +84,6 @@ from daecore.memory.records.schema import (
 
 if TYPE_CHECKING:
     from daecore.memory.correction_request import CorrectionRequest, Replacement
-
-# Birth provenance retained for exact inspection. Effective correction ownership
-# belongs to the occurrence descriptor, never to these presentation markers.
-SAC_REPLACEMENT_MARKER = '_sac_corrects'
-
-# The corresponding birth provenance for a consolidated memory.
-SAC_MERGE_MARKER = '_sac_merges'
-
 
 def _required_reason(reason: str) -> str:
     try:
@@ -391,7 +381,7 @@ class _CorrectionWrite:
             set(change.winner.linked_memory_ids).union(target.id for target in change.targets))
         change.winner.updated_at = now
         self._open_pending_winner(change.winner, now)
-        self._mark_winner(change, now)
+        self._carry_first_recorded(change)
         return self._reaffirmed(change, now)
 
     def _open_pending_winner(self, winner: MemoryRecord, now) -> None:
@@ -400,21 +390,9 @@ class _CorrectionWrite:
         if self.replacement.activate and not winner.is_current and winner.pending_winner_for in self.targets:
             retirement.activate(winner, at=now)
 
-    def _mark_winner(self, change, now) -> None:
-        """Record on the winner the correction that created it, and when its targets were first recorded."""
+    def _carry_first_recorded(self, change) -> None:
+        """Record the date the replacement inherits from this correction."""
         wmeta = dict(change.winner.metadata or {})
-        if change.disposition is WinnerDisposition.CREATED:
-            # A retry can activate its earlier pending mint without creating
-            # a row. It still owns that winner, so its inverse must retire it.
-            if self.merge:
-                wmeta[SAC_MERGE_MARKER] = list(self.targets)
-                ancestry = {'target_ids': list(self.targets)}
-            else:
-                wmeta[SAC_REPLACEMENT_MARKER] = self.targets[0]
-                ancestry = {'target_id': self.targets[0]}
-            wmeta[SAC_CORRECTION_PROVENANCE_KEY] = {
-                **ancestry, 'reason': self.request.reason, 'correction_id': self.correction_id, 'at': format_time(now),
-            }
         wmeta[SAC_FIRST_RECORDED_KEY] = {
             **_first_recorded_dates(wmeta),
             self.correction_id: format_time(min(first_recorded_at(target) for target in change.targets)),
@@ -704,36 +682,6 @@ def merge_records(
     return _apply_correction(store, targets, replace(request, reason=reason), merge=True, replacement=replacement)
 
 
-def correction_summary(record: MemoryRecord) -> dict[str, Any] | None:
-    """Correction provenance for recall surfacing on a WINNER: which memory/memories
-    this record corrected and why. Denormalized at supersede/merge
-    (SAC_CORRECTION_PROVENANCE_KEY) so this is an O(1) metadata read — no event-log
-    scan. None when the record superseded nothing (the common case).
-
-    A 1→1 correction carries a scalar ``corrected_memory_id``; an N→1 merge carries
-    a ``corrected_memory_ids`` list AND a scalar ``corrected_memory_id`` (its first
-    entry) so a scalar-only consumer still sees a corrected id. ``forgotten`` counts
-    corrected memories since forgotten, whose ids erasure removed."""
-    prov = (record.metadata or {}).get(SAC_CORRECTION_PROVENANCE_KEY)
-    if not prov:
-        return None
-    summary = {
-        'reason': prov.get('reason'),
-        'correction_id': prov.get('correction_id'),
-        'at': prov.get('at'),
-    }
-    forgotten = forgotten_count(prov)
-    if forgotten:
-        summary['forgotten'] = forgotten
-    merged = prov.get('target_ids')
-    if merged is not None:
-        summary['corrected_memory_ids'] = list(merged)
-        summary['corrected_memory_id'] = merged[0] if merged else None
-    else:
-        summary['corrected_memory_id'] = prov.get('target_id')
-    return summary
-
-
 __all__ = [
     'undo_dependents',
     'CorrectionDependencyError',
@@ -741,10 +689,7 @@ __all__ = [
     'CorrectionTargetChangedError',
     'CurrentReplacementRequiredError',
     'require_reusable_winner',
-    'SAC_MERGE_MARKER',
-    'SAC_REPLACEMENT_MARKER',
     'commit_under_lock',
-    'correction_summary',
     'first_recorded_at',
     'merge_records',
     'new_correction_id',

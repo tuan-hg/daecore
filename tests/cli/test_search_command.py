@@ -283,7 +283,6 @@ def test_inspection_shows_its_times_in_local_time(tmp_path, canonical_store_auth
         'last_seen_at': '2026-10-02T12:00:00Z', 'summary': 'the daemon wrote this in UTC'}
     # Stored metadata: the times Daecore wrote into it, and a source's own stamp.
     inspection['record']['metadata'].update({
-        '_sac_correction': {'correction_id': 'corr_prior', 'at': '2026-10-22T02:52:00Z'},
         '_sac_first_recorded': {'corr_prior': '2026-10-22T02:52:00Z'},
         'authors': [{'action': 'authored', 'at': '2026-10-22T02:52:00Z'}],
         '_daecore_imported_at': '2026-10-22T02:52:00Z', '_daecore_source_written_at': '2026-10-22T02:52:00Z',
@@ -301,9 +300,9 @@ def test_inspection_shows_its_times_in_local_time(tmp_path, canonical_store_auth
     assert 'first seen 2026-10-01T07:00:00-05:00, last seen 2026-10-02T07:00:00-05:00' in (
         shown['record']['continuity']['summary'])
     metadata = shown['record']['metadata']
-    assert (metadata['_sac_correction']['at'], metadata['_sac_first_recorded']['corr_prior'],
+    assert (metadata['_sac_first_recorded']['corr_prior'],
             metadata['authors'][0]['at'], metadata['_daecore_imported_at'], metadata['_daecore_source_written_at'],
-            *metadata['continuity_provenance'].values(), metadata['_daecore_parser_date']) == (evening,) * 8
+            *metadata['continuity_provenance'].values(), metadata['_daecore_parser_date']) == (evening,) * 7
     assert cmd_search(_args(query=None, inspect=record.id)) == 0
     rendered = capsys.readouterr().out
     assert f'- `{evening}` `created`' in rendered and 'first seen 2026-10-01T07:00:00-05:00' in rendered

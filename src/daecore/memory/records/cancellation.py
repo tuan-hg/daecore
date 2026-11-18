@@ -16,13 +16,12 @@ from dataclasses import field as dataclass_field
 
 from daecore.digests import is_sha256
 from daecore.evidence_identity import EvidenceKind, derive, require_canonical_kind
-from daecore.memory.records.correction_history.entries import HistoryEntry
 from daecore.memory.records.correction_history.occurrences import (
     CorrectionHistoryError,
     WinnerDisposition,
     validate_snapshot,
 )
-from daecore.memory.records.correction_history.recording import canceled_target_entry
+from daecore.memory.records.correction_history.recording import minimize_target_entry
 from daecore.memory.records.exclusion_identity import instance_commitment
 from daecore.memory.records.succession import (
     SUCCESSION_KEY,
@@ -497,28 +496,10 @@ class Cancellation:
 
     def minimize_event(self, event, *, canonical_undo_at=None):
         """Replace only this decision's target event with a body-free audit fact."""
-        entry = HistoryEntry(event)
-        self._require_target_entry(entry)
-        if entry.kind == 'canceled':
-            if (entry.cancellation_commitment != self.commitment
-                    or entry.canceled_at not in self._audit_facts.times and entry.canceled_at != canonical_undo_at):
-                raise CorrectionHistoryError('the canceled fact disagrees with its authenticated decision')
-            return event
-        if entry.kind != 'applied':
-            raise CorrectionHistoryError('only a supersession target can become a canceled fact')
-        return canceled_target_entry(event, commitment=self.commitment, canceled_at=self.canceled_at)
-
-    def _require_target_entry(self, entry):
-        part = next((part for part in self.targets if part.event_id == entry.event_id), None)
-        message = 'a cancellation cannot minimize another decision or saved instance'
-        if part is None:
-            raise CorrectionHistoryError(message)
-        if (entry.correction_ref, entry.anchor_event_id) != (self.correction_id, self.header_id):
-            raise CorrectionHistoryError(message)
-        if format_time(entry.at) != self.original_at:
-            raise CorrectionHistoryError(message)
-        if instance_commitment(entry.memory_id, entry.preimage['incarnation_id']) != part.commitment:
-            raise CorrectionHistoryError(message)
+        times = self._audit_facts.times
+        if canonical_undo_at is not None:
+            times = times | {canonical_undo_at}
+        return minimize_target_entry(self, event, accepted_times=times)
 
     def minimize(self, exclusions):
         refs = tuple(item.minimize(exclusions) for item in self.references)

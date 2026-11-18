@@ -40,26 +40,7 @@ NOTE_ID_PREFIX = 'note_'
 NOTE_ID_HEX = 16
 REVISION_TOKEN_WIDTH = 32
 
-# Correction provenance denormalized onto the winner of a supersede or merge:
-# the corrected ``target_id`` (a merge's ``target_ids``), the ``reason``, the
-# ``correction_id`` and ``at``, so recall reads why a memory replaced another
-# without scanning the event log. Forgetting a corrected memory erases its
-# correction history with it; erasure then drops its id here and counts it under
-# CORRECTION_FORGOTTEN_KEY, so the winner still says why it replaced a memory
-# and that the memory was forgotten.
-SAC_CORRECTION_PROVENANCE_KEY = '_sac_correction'
-CORRECTION_FORGOTTEN_KEY = 'forgotten_targets'
 SAC_FIRST_RECORDED_KEY = '_sac_first_recorded'
-
-
-def forgotten_count(provenance: object) -> int:
-    """How many corrected memories erasure counted as forgotten.
-
-    Only a positive integer is a count; anything else, including a bool, is 0
-    so a damaged value never explains a missing correction or reaches a reader.
-    """
-    value = provenance.get(CORRECTION_FORGOTTEN_KEY) if isinstance(provenance, dict) else None
-    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
 def normalize_correction_reason(value: object) -> str:

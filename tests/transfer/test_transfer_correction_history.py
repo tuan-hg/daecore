@@ -11,12 +11,12 @@ from daecore.memory.correction import CorrectionDependencyError, revert_correcti
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.contracts import MemoryEventType
-from daecore.memory.records.correction_history.replay import correction_state_conflicts
 from daecore.memory.records.lifecycle import derive_lifecycle, is_qualifying_event
 from daecore.memory.store import MemoryStore
 from daecore.time_utils import utc_now
 from daecore.transfer.contracts import TransferRefusal
 from daecore.transfer.members import MEMBER_CORRECTION, MemberValidator, carried_correction
+from tests._helpers.event_correction_replay import correction_state_conflicts
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests.transfer._harness import DESTINATION_USER, TransferHomes
 

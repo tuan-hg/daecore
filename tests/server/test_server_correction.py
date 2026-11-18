@@ -404,7 +404,8 @@ class SupersedeEndToEndTests(_CorrectionToolCase):
         assert after.superseded_by is not None
         winner = store.get(after.superseded_by)
         assert winner.is_current
-        assert winner.metadata.get('_sac_corrects') == rec.id
+        assert store.database.replaced_memories(winner.id) == (rec.id,)
+        assert not {'_sac_corrects', '_sac_correction'} & winner.metadata.keys()
         assert json.loads(result)['outcome'] == 'replaced'
         assert 'notes_left' not in json.loads(result), 'a memory without notes leaves none behind'
 
@@ -1026,14 +1027,10 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         assert winners == []
 
     def test_replace_retry_after_failure_self_heals(self):
-        # A failed transaction leaves no winner. Retrying creates exactly one,
-        # and its cycle-back marker still makes a later revert retire it.
+        # A failed transaction leaves no winner. Retrying creates one and records who created it for undo.
         from unittest import mock
 
-        from daecore.memory.correction import (
-            SAC_REPLACEMENT_MARKER,
-            CorrectionError,
-        )
+        from daecore.memory.correction import CorrectionError
         from daecore.memory.correction import supersede_record as real_supersede
         store = self._fresh_store()
         target = store.remember('Port is 3001.').record
@@ -1066,7 +1063,8 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         winner = winners[0]
         assert winner.is_current  # activated by the flip
         assert winner.pending_winner_for is None
-        assert (winner.metadata or {}).get(SAC_REPLACEMENT_MARKER) == target.id  # cycle-back marker stamped on the retry path
+        operation = store.database.correction_history(recs[target.id].closed_by).assessment().operation
+        assert operation.winner.known_id == winner.id and operation.disposition.value == 'created'
         assert not recs[target.id].is_current  # target hidden now
 
     def test_collapse_failure_does_not_retire_bystander(self):

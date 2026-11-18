@@ -401,14 +401,7 @@ def named_corrections(events: list[MemoryEvent]) -> list[str | None]:
     return [(event.metadata or {}).get('correction_id') for event in events]
 
 
-def applied_correction_ids(events: list[MemoryEvent]) -> frozenset[str]:
-    """The corrections whose retired-target entries are still retained, uncanceled."""
-    return frozenset(event.metadata['correction_id'] for event in events
-                     if event.event_type is MemoryEventType.SUPERSEDED
-                     and isinstance((event.metadata or {}).get('correction_id'), str))
-
-
 __all__ = ['ERASED', 'STEP_KINDS', 'UNKNOWN', 'UNOBSERVED', 'Absent', 'AppliedEntry', 'CorrectionAssessment',
            'CorrectionHistory', 'CreatedReplacementState', 'DateBasis', 'Operation', 'Ownership', 'Participant',
-           'Transition', 'applied_correction_ids', 'named_corrections', 'owns_retirement', 'retirement_activity',
+           'Transition', 'named_corrections', 'owns_retirement', 'retirement_activity',
            'transition']

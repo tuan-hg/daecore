@@ -273,27 +273,18 @@ def test_a_note_changed_without_its_revision_is_a_payload_fault(field, value) ->
         connection.close()
 
 
-@pytest.mark.parametrize('provenance,faults', [
-    ({}, 1),
-    ({'forgotten_targets': 1}, 0),
-    ({'forgotten_targets': 1, 'target_id': mem_ref('still named')}, 1),
-    ({'forgotten_targets': 1, 'target_ids': [mem_ref('still named')]}, 1),
-    *(({'forgotten_targets': count}, 1) for count in (0, -1, True, '1', 1.5)),
-], ids=['unexplained', 'all-forgotten', 'forgotten-but-named', 'forgotten-but-merge-named',
-        'zero', 'negative', 'bool', 'text', 'fraction'])
-def test_a_correction_without_history_must_count_every_memory_it_corrected_as_forgotten(provenance, faults) -> None:
-    """Only erasing every corrected memory removes a correction's events."""
+def test_a_replacement_decision_with_no_participants_is_an_integrity_fault():
     from daecore.memory.assurance_provider import inspect_memory_connection
-    from daecore.memory.records.contracts import SAC_CORRECTION_PROVENANCE_KEY
 
-    connection = _connection_with_record(metadata={SAC_CORRECTION_PROVENANCE_KEY: {
-        'reason': 'The schedule changed.', 'correction_id': 'corr_' + 'c' * 64, 'at': '2026-08-14T12:00:00Z',
-        **provenance,
-    }})
-    inspection = inspect_memory_connection(connection, record_count=1, projection_outbox_count=0)
-
-    assert inspection.correction_faults == faults
-    connection.close()
+    connection = _connection_with_record()
+    try:
+        connection.execute(
+            "INSERT INTO correction_operations(public_id,kind,description,inventory,attribution,disposition)"
+            " VALUES (?, 'replace','erased','unknown','{}','unknown')", ('corr_' + 'c' * 64,))
+        inspection = inspect_memory_connection(connection, record_count=1, projection_outbox_count=0)
+        assert inspection.correction_faults == 1
+    finally:
+        connection.close()
 
 
 @pytest.mark.usefixtures('forget_executor_authority')

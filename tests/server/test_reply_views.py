@@ -165,7 +165,6 @@ def test_inspect_shows_the_times_daecore_wrote_in_the_request_calendar():
     # Updated within the second it was created, so the update time is not shown.
     packet['inspection']['record']['updated_at'] = '2026-01-02T00:00:00.400000Z'
     packet['inspection']['record']['metadata'].update({
-        '_sac_correction': {'correction_id': 'corr_prior', 'at': '2026-01-02T00:00:00Z'},
         'authors': [{'action': 'authored', 'at': '2026-01-02T00:00:00Z'}],
         '_daecore_imported_at': '2026-01-02T00:00:00Z', '_daecore_source_written_at': '2026-01-02T00:00:00Z',
         'continuity_provenance': {'first_seen_at': '2026-01-02T00:00:00Z', 'last_seen_at': '2026-01-02T00:00:00Z'},
@@ -189,9 +188,9 @@ def test_inspect_shows_the_times_daecore_wrote_in_the_request_calendar():
     # provider's own value, stored as the provider wrote it, stays as written.
     metadata = view['provenance']['metadata']
     assert metadata[SAC_FIRST_RECORDED_KEY] == {'corr_prior': '2025-07-16T10:52:57-05:00'}
-    assert (metadata['_sac_correction']['at'], metadata['authors'][0]['at'], metadata['_daecore_imported_at'],
+    assert (metadata['authors'][0]['at'], metadata['_daecore_imported_at'],
             metadata['_daecore_source_written_at'], *metadata['continuity_provenance'].values(),
-            metadata['_daecore_parser_date']) == (evening,) * 7
+            metadata['_daecore_parser_date']) == (evening,) * 6
     assert metadata['provider_updated_at'] == '2026-01-02T00:00:00Z'
     assert packet == before
     # A passage's dates known only to the day stay as written; a source's timestamp, stored only as its
@@ -388,23 +387,35 @@ def test_code_references_are_offered_only_when_a_name_has_gone_missing(total):
     assert 'code_references' not in result
 
 
-@pytest.mark.parametrize('surviving', [[], [mem_ref('kept')]], ids=['all-forgotten', 'one-forgotten'])
-@pytest.mark.parametrize('count,shown', [(2, 2), (True, None), ('1', None)], ids=['count', 'bool', 'text'])
-def test_a_correction_whose_replaced_memories_were_forgotten_says_so(surviving, count, shown):
-    from daecore.memory.records.contracts import SAC_CORRECTION_PROVENANCE_KEY
-    from tests._helpers.evidence_ids import corr_ref
+@pytest.mark.usefixtures('canonical_store_authority')
+@pytest.mark.parametrize('retired', [False, True])
+def test_inspect_keeps_a_correction_on_its_only_surviving_participant(tmp_path, retired):
+    from contextlib import closing
 
-    record = make_record('Retained corrected wording.', metadata={SAC_CORRECTION_PROVENANCE_KEY: {
-        'reason': 'Fixed', 'target_ids': surviving, 'forgotten_targets': count,
-        'correction_id': corr_ref('retained'), 'at': _AT.isoformat(),
-    }})
-    payload = inspect_evidence(record.id, store=CurrentInspectionStore(record), options=InspectionOptions(classifier_installed=False))
-    packet = inspection_result(outcome='served', duration_ms=0, inspection=payload).packet
-    result = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
-    event = result['correction']['events'][0]
-    assert result['corrected'] is True and event.get('replaced_forgotten') == shown
-    assert event['replaces'] == []  # No current visibility proof exists for metadata-only IDs.
-    assert result['correction']['relationships_total'] is None
+    from daecore.memory.correction import supersede_record
+    from daecore.memory.correction_request import CorrectionRequest, Replacement
+    from daecore.memory.store import MemoryStore
+    from tests._helpers.memory_revisions import reviewed_revisions
+    from tests._helpers.memory_store import store_config
+
+    with closing(MemoryStore(store_config(tmp_path))) as store:
+        target, winner = [store.remember(text).record for text in ('First wording.', 'Retained corrected wording.')]
+        decision = supersede_record(store, target.id, CorrectionRequest(
+            reason='Fixed.', expected_revisions=reviewed_revisions(store, target.id, winner=winner)),
+            replacement=Replacement(winner))
+        store.database.commit_erasure({target.id: target.incarnation_id})
+        if retired:
+            supersede_record(store, winner.id, CorrectionRequest(
+                reason='Out of date.', expected_revisions=reviewed_revisions(store, winner.id)))
+        timeline = [event.event_id for event in store.subject_events_for_record(winner.id)]
+        payload = inspect_evidence(winner.id, store=store, options=InspectionOptions(classifier_installed=False))
+        packet = inspection_result(outcome='served', duration_ms=0, inspection=payload).packet
+        result = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
+        events = result['correction']['events']
+        (event,) = [item for item in events if item['correction_id'] == decision['correction_id']]
+        assert result['corrected'] and event['replaced_forgotten'] == 1 and event['reason'] == 'Fixed.'
+        assert event['replaces'] == [] and result['correction']['relationships_total'] is None
+        assert [entry.event_id for entry in store.subject_events_for_record(winner.id)] == timeline
 
 
 def test_imported_view_uses_provider_without_inventing_owned_lifecycle_or_creator():

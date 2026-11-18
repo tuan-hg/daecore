@@ -11,11 +11,11 @@ from daecore.memory.correction import supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.correction_state import resolve_successor
 from daecore.memory.forget import FORGET_DELAY, execute_due_forgets, plan_forget, schedule_forget
-from daecore.memory.records.correction_history.replay import correction_state_conflicts
 from daecore.memory.store import MemoryStore
 from daecore.operations.contract import Initiator
 from daecore.operations.runtime import operation_scope
 from daecore.security.key_material import bootstrap_master, derive_memory_key
+from tests._helpers.event_correction_replay import correction_state_conflicts
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests.backup.checkpoint._restore_fixtures import (  # noqa: F401
     _config,

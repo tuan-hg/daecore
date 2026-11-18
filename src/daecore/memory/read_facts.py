@@ -201,12 +201,13 @@ class MemoryRead:
             facts['origin_workspace_ids'] = origins
         if record.is_owned:
             rows = self.reader.correction_relationships(record.id, limit=LINEAGE_RELATIONSHIPS, newest=True)
-            summary = self._summary(record, rows)
+            forgotten = self.reader.forgotten_predecessors(record.id)
+            summary = self._summary(record, rows, forgotten)
             if summary is not None:
                 facts['correction'] = summary
                 facts['corrected'] = True
                 if SUMMARY_RELATIONSHIPS < rows.total <= LINEAGE_RELATIONSHIPS:
-                    expanded = {**summary, 'events': group_relationships(rows.rows),
+                    expanded = {**summary, 'events': self._groups(rows.rows, forgotten),
                                 'relationships_shown': len(rows.rows)}
                     # These rows may show what the short summary only pointed past.
                     expanded.pop('older_history', None)
@@ -239,42 +240,38 @@ class MemoryRead:
 
     def summary(self, record) -> CorrectionSummary | None:
         rows = self.reader.correction_relationships(record.id, limit=SUMMARY_RELATIONSHIPS, newest=True)
-        return self._summary(record, rows)
+        return self._summary(record, rows, self.reader.forgotten_predecessors(record.id))
 
-    def _summary(self, record, rows) -> CorrectionSummary | None:
+    def _groups(self, selected, forgotten):
+        groups = group_relationships(selected)
+        by_id = {group['correction_id']: group for group in groups}
+        for row in forgotten:
+            group = by_id.get(row['correction_id'])
+            if group is not None:
+                group['replaced_forgotten'] = row['replaced_forgotten']
+            elif not row['visible_predecessors']:
+                # A surviving decision supplies these facts without adding a position to the memory's timeline.
+                groups.append({key: value for key, value in row.items() if key != 'visible_predecessors'} | {'replaces': []})
+        return groups
+
+    def _summary(self, record, rows, forgotten) -> CorrectionSummary | None:
         selected = rows.rows[:SUMMARY_RELATIONSHIPS]
         resolution = self.successor(record)
-        if not rows.total and record.is_current:
-            # Privacy removal can leave winner-side provenance after every
-            # predecessor event has gone. It proves a correction, not a list
-            # of missing identities or a complete retained event history.
-            from daecore.memory.correction import correction_summary
-
-            retained = correction_summary(record)
-            if retained is None:
-                return None
-        else:
-            retained = None
+        if not rows.total and not forgotten and record.is_current:
+            return None
         summary: CorrectionSummary = {
             'scope': 'direct',
             'resolution': 'unavailable' if resolution.state == 'pending' else resolution.state,
-            'events': group_relationships(selected), 'events_total': rows.corrections,
+            'events': self._groups(selected, forgotten), 'events_total': rows.corrections,
             'relationships_shown': len(selected), 'relationships_total': rows.total,
         }
         if missing := _unattributed(selected):
             summary['links_without_history'] = missing
         if self._reaches_further_back(record, selected):
             summary['older_history'] = True
-        if retained is not None:
+        if any(not group['visible_predecessors'] for group in forgotten):
+            # The original relationship history may be incomplete even when every surviving fact is shown.
             summary.update(events_total=None, relationships_total=None)
-            if retained.get('correction_id') and retained.get('at'):
-                summary['events'] = [{
-                    'correction_id': retained['correction_id'], 'at': retained['at'],
-                    'reason': retained.get('reason'), 'operation': 'merge' if
-                    'corrected_memory_ids' in retained else 'replace', 'replaces': [], 'replacement': record.id,
-                }]
-                if retained.get('forgotten'):
-                    summary['events'][0]['replaced_forgotten'] = retained['forgotten']
         if not record.is_current:
             row = self.reader.replacement_relationship(record.id)
             link = replacement_link(row) if row is not None else None

@@ -35,9 +35,9 @@ from daecore.memory.records.correction_history.recording import (
     replacement_undo_entry,
     target_undo_entry,
 )
-from daecore.memory.records.correction_history.replay import correction_state_conflicts, decode
 from daecore.memory.records.remember import ReadoptionIntent
 from daecore.memory.records.schema import MemoryEvent
+from tests._helpers.event_correction_replay import correction_state_conflicts, decode
 from tests._helpers.evidence_ids import corr_ref, evt_ref, mem_ref
 from tests._helpers.memory_revisions import reviewed_revisions
 

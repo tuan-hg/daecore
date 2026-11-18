@@ -12,11 +12,15 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from daecore.time_utils import format_time
+
 from ..contracts import MemoryEventType, memory_event_id
+from ..exclusion_identity import instance_commitment
 from ..schema import MemoryEvent
 from ._contracts import (
     CORRECTION_OCCURRENCE_SCHEMA_VERSION,
     REOPENED_INCARNATION_KEY,
+    CorrectionHistoryError,
     WinnerDisposition,
 )
 from .occurrences import retirement_state
@@ -221,6 +225,25 @@ def record_inverse_effects(entries: list[MemoryEvent]) -> None:
                                                if event.event_type is not MemoryEventType.CORRECTION_REVERTED]
 
 
+def minimize_target_entry(decision, event: MemoryEvent, *, accepted_times) -> MemoryEvent:
+    """Redact a retirement only when the sealed undo names this entry, time and exact memory instance."""
+    metadata = event.metadata
+    participant = next((part for part in decision.targets if part.event_id == event.event_id), None)
+    snapshot = metadata.get('snapshot')
+    if (participant is None or not isinstance(snapshot, dict) or not snapshot.get('incarnation_id')
+            or (metadata.get('correction_id'), metadata.get('operation_head')) != (decision.correction_id, decision.header_id)
+            or format_time(event.created_at) != decision.original_at
+            or instance_commitment(event.record_id, snapshot['incarnation_id']) != participant.commitment):
+        raise CorrectionHistoryError('a cancellation cannot minimize another decision or saved instance')
+    if event.event_type is MemoryEventType.CANCELED_CORRECTION:
+        if metadata.get('cancellation_commitment') != decision.commitment or metadata['canceled_at'] not in accepted_times:
+            raise CorrectionHistoryError('the canceled fact disagrees with its authenticated decision')
+        return event
+    if event.event_type is not MemoryEventType.SUPERSEDED:
+        raise CorrectionHistoryError('only a supersession target can become a canceled fact')
+    return canceled_target_entry(event, commitment=decision.commitment, canceled_at=decision.canceled_at)
+
+
 def canceled_target_entry(event: MemoryEvent, *, commitment: str, canceled_at: str) -> MemoryEvent:
     """A retired-target entry of an undone correction, kept without its reason and bound to the undo."""
     metadata = {key: deepcopy(value) for key, value in event.metadata.items()}
@@ -229,5 +252,5 @@ def canceled_target_entry(event: MemoryEvent, *, commitment: str, canceled_at: s
 
 
 __all__ = ['HISTORY_TIME_PATHS', 'PreparedRecording', 'UndoBinding', 'canceled_target_entry', 'correction_entries',
-           'prepare_correction', 'prepare_readoption', 'readoption_entries', 'record_inverse_effects',
+           'minimize_target_entry', 'prepare_correction', 'prepare_readoption', 'readoption_entries', 'record_inverse_effects',
            'replacement_undo_entry', 'target_undo_entry']

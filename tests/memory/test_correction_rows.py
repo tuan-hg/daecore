@@ -41,7 +41,6 @@ from daecore.memory.records.correction_history.recording import (
     prepare_correction,
     prepare_readoption,
 )
-from daecore.memory.records.correction_history.replay import decode
 from daecore.memory.records.remember import ReadoptionIntent
 from daecore.memory.records.schema import MemoryEvent
 from daecore.memory.records.succession import (
@@ -57,6 +56,7 @@ from tests._helpers.correction_conversion import (
     timeline,
     undone_then_described_memory_forgotten,
 )
+from tests._helpers.event_correction_replay import decode
 from tests._helpers.evidence_ids import corr_ref, mem_ref
 from tests._helpers.memory_revisions import reviewed_revisions
 

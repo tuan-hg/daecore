@@ -1,24 +1,26 @@
-"""Each stored history entry as a step of the derivation's timeline.
-
-The derivation asks each question at the moment it needs the answer, so a
-damaged entry fails at the same step, and is blamed on the same id, as it is
-read.
-"""
+"""Interpret the original event fields for the independent correction replay in tests."""
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Literal
 
-from ..contracts import MemoryEventType
-from ..succession import SuccessionEndpoint
-from ._validation import reopening_instance, validate_adoption_event
-from .derivation import AdoptionSlot, DerivedState, observed
-from .erasure import erasure_succession
-from .operations import STEP_KINDS
+from daecore.memory.records.contracts import MemoryEventType
+from daecore.memory.records.correction_history.derivation import (
+    AdoptionSlot,
+    DerivedState,
+    observed,
+)
+from daecore.memory.records.correction_history.erasure import erasure_succession
+from daecore.memory.records.correction_history.occurrences import (
+    reopening_instance,
+    validate_adoption_event,
+)
+from daecore.memory.records.correction_history.operations import STEP_KINDS
+from daecore.memory.records.succession import SuccessionEndpoint
 
 if TYPE_CHECKING:
     from datetime import datetime
 
-    from ..schema import MemoryEvent
+    from daecore.memory.records.schema import MemoryEvent
 
 
 class HistoryEntry:
@@ -64,21 +66,6 @@ class HistoryEntry:
     def correction_ref(self) -> Any:
         """The correction this entry names, exactly as recorded."""
         return self.event.metadata.get('correction_id')
-
-    @property
-    def anchor_event_id(self) -> Any:
-        """The entry that describes this entry's correction, as recorded."""
-        return self.event.metadata.get('operation_head')
-
-    @property
-    def cancellation_commitment(self) -> Any:
-        """The sealed undo decision a canceled target entry is bound to; an entry without one raises."""
-        return self.event.metadata['cancellation_commitment']
-
-    @property
-    def canceled_at(self) -> Any:
-        """When the undo that canceled this target entry happened; an entry without that time raises."""
-        return self.event.metadata['canceled_at']
 
     @property
     def is_bare_retirement_notice(self) -> bool:

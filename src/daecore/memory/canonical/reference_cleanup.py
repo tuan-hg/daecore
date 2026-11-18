@@ -36,9 +36,6 @@ from daecore.memory.records.contracts import (
     ALTERNATE_PHRASINGS_KEY,
     ANNOTATIONS_KEY,
     ASSERTION_EVENT_TYPES,
-    CORRECTION_FORGOTTEN_KEY,
-    SAC_CORRECTION_PROVENANCE_KEY,
-    forgotten_count,
 )
 from daecore.memory.records.correction_history.erasure import (
     entry_succession_instances,
@@ -346,46 +343,14 @@ def scrub_citation_entries(entries: Any, erased: set[str]) -> tuple[Any, bool]:
     return kept, len(kept) != len(entries)
 
 
-def _count_forgotten_corrections(metadata: Any, erased: set[str]) -> tuple[Any, bool]:
-    """Replace a correction's erased targets with a count of them.
-
-    The winner's summary keeps the reason and the count of forgotten targets.
-    Erasure removes each target's identity from that summary.
-    """
-
-    provenance = metadata.get(SAC_CORRECTION_PROVENANCE_KEY) if isinstance(metadata, dict) else None
-    if not isinstance(provenance, dict):
-        return metadata, False
-    if CORRECTION_FORGOTTEN_KEY in provenance and not forgotten_count(provenance):
-        # A damaged count stays as found: the generic scrub still removes the
-        # erased ids, and the lifecycle check keeps reporting the damage.
-        return metadata, False
-    rewritten = dict(provenance)
-    forgotten: set[str] = set()
-    target = rewritten.get('target_id')
-    if isinstance(target, str) and target in erased:
-        del rewritten['target_id']
-        forgotten.add(target)
-    targets = rewritten.get('target_ids')
-    if isinstance(targets, list):
-        forgotten.update(entry for entry in targets if isinstance(entry, str) and entry in erased)
-        rewritten['target_ids'] = [entry for entry in targets if not (isinstance(entry, str) and entry in erased)]
-    if not forgotten:
-        return metadata, False
-    # A memory named twice is still one forgotten memory.
-    rewritten[CORRECTION_FORGOTTEN_KEY] = forgotten_count(provenance) + len(forgotten)
-    return {**metadata, SAC_CORRECTION_PROVENANCE_KEY: rewritten}, True
-
-
 def scrub_record_metadata(metadata: Any, erased: set[str]) -> tuple[Any, bool]:
     """Scrub structural metadata while exact record-side bodies stay verbatim."""
 
-    metadata, counted = _count_forgotten_corrections(metadata, erased)
     rewritten, changed = scrub_owned_references(
         _protected_record_metadata(metadata),
         erased,
     )
-    return _restore_exact_bodies(rewritten), changed or counted
+    return _restore_exact_bodies(rewritten), changed
 
 
 def scrub_record_fields(

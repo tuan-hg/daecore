@@ -18,9 +18,9 @@ from daecore.memory.correction_state import review_retirement
 from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence
 from daecore.memory.records.citations import CitationInput
 from daecore.memory.records.contracts import MemoryEventType
-from daecore.memory.records.correction_history.replay import correction_state_conflicts
 from daecore.memory.records.remember import ReadoptionIntent, RememberDisposition
 from daecore.memory.records.revisions import MemoryRevisionError
+from tests._helpers.event_correction_replay import correction_state_conflicts
 from tests._helpers.memory_revisions import reviewed_revisions
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')

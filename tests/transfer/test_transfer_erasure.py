@@ -86,13 +86,13 @@ def test_withholding_an_intermediate_keeps_the_surviving_chain_and_only_reads_th
     from daecore.memory.canonical.erasure_ledger import ErasureAuthority, ErasureTarget
     from daecore.memory.correction import supersede_record
     from daecore.memory.records.correction_history.erasure import ERASURE_SUCCESSION_KEY
-    from daecore.memory.records.correction_history.replay import correction_state_conflicts
     from daecore.memory.records.succession import (
         TERMINAL_SUCCESSION,
         SuccessionEndpoint,
     )
     from daecore.memory.store import MemoryStore
     from daecore.time_utils import utc_now
+    from tests._helpers.event_correction_replay import correction_state_conflicts
     from tests._helpers.memory_revisions import reviewed_revisions
 
     homes.seed_source()

@@ -61,11 +61,7 @@ def inspect_memory_connection(
     """Fully validate lifecycle links on an already read-only connection."""
     from daecore.memory.canonical import word_index
     from daecore.memory.canonical.record_holds import decode_record, payload_sha256
-    from daecore.memory.records.contracts import (
-        SAC_CORRECTION_PROVENANCE_KEY,
-        MemoryEventType,
-        forgotten_count,
-    )
+    from daecore.memory.records.contracts import MemoryEventType
     from daecore.memory.records.schema import (
         MemoryEvent,
         format_time,
@@ -173,12 +169,10 @@ def inspect_memory_connection(
     for _rowid, event in parsed_events:
         if event.event_type is MemoryEventType.CITATIONS_CHANGED:
             citation_events.setdefault(event.record_id, []).append(event)
-    from daecore.memory.records.correction_history.operations import applied_correction_ids
-    from daecore.memory.records.correction_history.replay import correction_state_conflicts
+    from daecore.memory.canonical.correction_rows import read_history
+    from daecore.memory.records.correction_history.derivation import compare, derive
 
-    history = [event for _rowid, event in parsed_events]
-    corrections = applied_correction_ids(history)
-    correction_faults += len(correction_state_conflicts(records, history))
+    correction_faults += len(compare(derive(read_history(connection)), records).conflicts)
     from daecore.memory.records.citations import (
         citations_match,
         citations_revision_for,
@@ -186,7 +180,6 @@ def inspect_memory_connection(
     )
 
     for record in records.values():
-        metadata = record.metadata or {}
         if record.pending_winner_for is not None:
             correction_faults += 1
         # The materialized citation set must be exactly what its retained
@@ -203,16 +196,6 @@ def inspect_memory_connection(
             or replayed_revision != expected_revision
         ):
             correction_faults += 1
-        provenance = metadata.get(SAC_CORRECTION_PROVENANCE_KEY)
-        if isinstance(provenance, dict) and provenance.get("correction_id") not in corrections:
-            # Once every retirement entry is gone, the winner's summary may retain
-            # a count of forgotten targets, but it cannot still identify one.
-            named = provenance.get("target_id") or provenance.get("target_ids")
-            if named or not forgotten_count(provenance):
-                correction_faults += 1
-        # Notes are current state with no history to replay: decode_record
-        # already enforced their bound and closed shape, and each note's
-        # revision derives from its own text, writer and time.
 
     # Each result link needs a query occurrence backed by a response write.
     # Links that granted lifecycle credit also need the record that earned it.
