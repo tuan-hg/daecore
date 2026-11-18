@@ -59,7 +59,8 @@ from daecore.sqlite_identity import sql_contract_tokens
 # requires the payload-22 correction events, whose reasons cite nothing.
 # Store 35 indexes the memory IDs written in text and the words of notes.
 # Store 36 keeps corrections, their participants, effects and cancellations as canonical rows.
-ENCRYPTED_SCHEMA_VERSION = 36
+# Store 37 stores on every correction the first-recorded date it carries onto its replacement.
+ENCRYPTED_SCHEMA_VERSION = 37
 
 def _table_name(value: str) -> str:
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) is None:

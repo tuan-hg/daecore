@@ -243,12 +243,15 @@ def forgotten_predecessors(conn, reference: str, *, component: bool = False):
     eligible, _ = canonical_selection_sql({})
     target_visible, _ = canonical_selection_sql({}, alias='visible_target')
     scope = _relations_sql(component=True) if component else ''
-    winning = 'winner.memory_id IN (SELECT id FROM connected)' if component else 'winner.memory_id=:root'
+    # Start from the memories asked about, so the read costs their decisions and not the store's records.
+    members = 'connected' if component else '(SELECT :root AS id)'
     rows = conn.execute(scope + f"""
         SELECT op.public_id AS correction_id, op.kind AS operation, op.decision_at AS at, op.reason,
                winner.memory_id AS replacement, SUM(target.identity_state='erased') AS replaced_forgotten,
                COUNT(visible_target.id) AS visible_predecessors
-        FROM correction_participants winner
+        FROM {members} member
+        CROSS JOIN correction_participants winner INDEXED BY idx_correction_participant_memory
+             ON winner.memory_id=member.id AND winner.role='winner'
         JOIN record_queries r ON r.id=winner.memory_id
         JOIN correction_operations op ON op.operation_key=winner.operation_key
         JOIN correction_participants target ON target.operation_key=op.operation_key AND target.role='target'
@@ -256,7 +259,7 @@ def forgotten_predecessors(conn, reference: str, *, component: bool = False):
         LEFT JOIN record_queries visible_target ON visible_target.id=target.memory_id AND {target_visible}
             AND entry.event_id IS NOT NULL
             AND (target.incarnation_id IS NULL OR target.incarnation_id=visible_target.incarnation_id)
-        WHERE {winning} AND winner.role='winner' AND {eligible}
+        WHERE {eligible}
           AND (winner.incarnation_id IS NULL OR winner.incarnation_id=r.incarnation_id)
           AND op.kind IN ('replace','merge') AND op.decision_at IS NOT NULL
           AND NOT EXISTS (SELECT 1 FROM correction_cancellations c WHERE c.operation_key=op.operation_key)
@@ -375,8 +378,9 @@ def subject_events_after_correction(conn, record_id: str, correction_id: str, *,
 def canceled_correction_ids(conn) -> list[str]:
     """Every correction that was undone, the only ones whose effects an undo proof passes over."""
     return [str(row[0]) for row in conn.execute(
+        # Start from the undos, of which there are few, not from every decision.
         'SELECT op.public_id FROM correction_cancellations undone '
-        'JOIN correction_operations op ON op.operation_key=undone.operation_key ORDER BY 1')]
+        'CROSS JOIN correction_operations op ON op.operation_key=undone.operation_key ORDER BY 1')]
 
 
 class CorrectionRecord:

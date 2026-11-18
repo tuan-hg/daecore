@@ -11,7 +11,6 @@ _MESSAGES = {
         'Host model evidence could not be matched to this call. The supplied model declaration was retained.'
     ),
     'authoring_model_unknown': 'Model unknown; pass its name as your instructions give it, such as "Claude Opus 5.5".',
-    'retirement_state_repaired': 'Daecore repaired retirement information on connected memories from their correction history.',
     'projection_wakeup_deferred': 'Saved durably; search publication will resume on the next background retry.',
     'notes_left_unavailable': (
         'The correction is saved; the notes its retired memories keep could not be read. Inspect each retired '

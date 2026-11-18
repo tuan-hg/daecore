@@ -3,52 +3,46 @@ from __future__ import annotations
 
 import json
 
-from daecore.memory.canonical.correction_row_data import carried_dates
+from daecore.memory.canonical.correction_rows import carried_onward, recomputed_dates
 from daecore.memory.policy import canonical_selection_sql
-from daecore.time_utils import format_time
 
 
-def contribution_dates(conn, identities, *, canceled=()):
-    """Each requested memory's established dates, keyed by the decision that contributed them."""
+def contribution_dates(conn, identities):
+    """Each requested memory's established dates, keyed by the decision that carried them.
+
+    A decision stores the date it carries, so this is one indexed read whatever history lies behind it.
+    """
     if not identities:
         return {}
-    evaluate = carried_dates(conn, canceled=canceled)
     dates = {}
-    for identity, correction, frozen in conn.execute("""
+    for identity, correction, carried in conn.execute("""
         SELECT winner.memory_id, op.public_id, op.carried_date FROM json_each(?) requested
         CROSS JOIN correction_participants winner INDEXED BY idx_correction_participant_memory
               ON winner.memory_id=requested.value AND winner.role='winner'
         JOIN records r ON r.id=winner.memory_id
         JOIN correction_operations op ON op.operation_key=winner.operation_key
         WHERE (winner.incarnation_id IS NULL OR winner.incarnation_id=r.incarnation_id)
-          AND op.public_id IS NOT NULL AND NOT EXISTS (
+          AND op.public_id IS NOT NULL AND op.carried_date IS NOT NULL AND NOT EXISTS (
             SELECT 1 FROM correction_cancellations undo WHERE undo.operation_key=op.operation_key)
     """, (json.dumps(sorted(set(identities))),)):
-        instant = evaluate(correction, frozen)
-        if instant is not None:
-            dates.setdefault(identity, {})[correction] = format_time(instant)
+        dates.setdefault(identity, {})[correction] = carried
     return dates
 
 
 def dates_changed_by_undo(conn, canceled):
-    """Only reachable winners can inherit a change to one of these corrections' dates."""
-    reachable = [row[0] for row in conn.execute("""
-        WITH RECURSIVE winners(id) AS (
-            SELECT w.memory_id FROM json_each(?) seed
-            JOIN correction_operations op ON op.public_id=seed.value
-            JOIN correction_participants w ON w.operation_key=op.operation_key AND w.role='winner'
-            WHERE w.memory_id IS NOT NULL
-            UNION
-            SELECT w.memory_id FROM winners prior
-            CROSS JOIN correction_participants t INDEXED BY idx_correction_participant_memory
-                  ON t.memory_id=prior.id AND t.role='target'
-            JOIN correction_participants w ON w.operation_key=t.operation_key AND w.role='winner'
-            WHERE w.memory_id IS NOT NULL
-        ) SELECT id FROM winners ORDER BY id
-    """, (json.dumps(sorted(canceled)),))]
-    before = contribution_dates(conn, reachable)
-    after = contribution_dates(conn, reachable, canceled=canceled)
-    return [identity for identity in reachable if before.get(identity) != after.get(identity)]
+    """The replacements whose dates undoing these corrections changes: their own, which lose a contribution,
+    and those of later corrections that carried a date on from them."""
+    canceled = sorted(canceled)
+    changed = {row[0] for row in conn.execute("""
+        SELECT w.memory_id FROM json_each(?) seed
+        JOIN correction_operations op ON op.public_id=seed.value AND op.carried_date IS NOT NULL
+        JOIN correction_participants w ON w.operation_key=op.operation_key AND w.role='winner'
+        WHERE w.memory_id IS NOT NULL""", (json.dumps(canceled),))}
+    later = carried_onward(conn, canceled)
+    for (winner, _key, stored), value in zip(later, recomputed_dates(conn, later, canceled=canceled), strict=True):
+        if value != stored and winner is not None:
+            changed.add(winner)
+    return sorted(changed)
 
 
 def _links(conn, identities, *, from_targets=False):

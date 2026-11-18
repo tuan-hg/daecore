@@ -152,16 +152,20 @@ def index_generation(searcher) -> str:
 
 
 class _SnapshotStore:
-    """A canonical store read snapshot, as the graph and citation lookups read it."""
+    """A canonical store read snapshot, as the graph and citation lookups read it.
+
+    Links are read from a memory's own text, notes and citations, so these reads leave out what it replaced and
+    the dates it inherited: a link read costs the same however many corrections name the memory.
+    """
 
     def __init__(self, reader) -> None:
         self.database = reader
 
     def get(self, record_id: str):
-        return self.database.get_record(record_id)
+        return self.database.get_record(record_id, correction_facts=False)
 
     def observe(self, record_id: str):
-        return self.database.observe_record(record_id)
+        return self.database.observe_record(record_id, correction_facts=False)
 
 class _NoMemory:
     """An installation that has provisioned no memory store yet: nothing cites

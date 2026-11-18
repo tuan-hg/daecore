@@ -114,19 +114,16 @@ def read_rows(conn, public_id: str, *, entries: bool = False) -> OperationRows |
     return _rows(conn, 'public_id = ?', public_id, entries=entries)
 
 
-def read_rows_by_key(conn, operation_key: int, *, entries: bool = False, budget=None) -> OperationRows | None:
+def read_rows_by_key(conn, operation_key: int, *, entries: bool = False) -> OperationRows | None:
     """Everything the rows hold about the operation with this internal key, which every operation has, as
     ``read_rows`` gives it; None when no row holds it."""
-    return _rows(conn, 'operation_key = ?', operation_key, entries=entries, budget=budget)
+    return _rows(conn, 'operation_key = ?', operation_key, entries=entries)
 
 
-def _rows(conn, where: str, value: Any, *, entries: bool = False, budget=None) -> OperationRows | None:
+def _rows(conn, where: str, value: Any, *, entries: bool = False) -> OperationRows | None:
     found = {'operation': [], 'slot': [], 'cancellation': [], 'effect': [], 'compensation': [], 'entry': []}
     for part, document in conn.execute(_ROWS_SQL.format(where=where) + (_ENTRIES_SQL if entries else ''), (value,)):
-        fact = json.loads(document)
-        if budget is not None:
-            budget.consume(part, fact)
-        found[part].append(fact)
+        found[part].append(json.loads(document))
     if not found['operation']:
         return None
 
@@ -138,19 +135,24 @@ def _rows(conn, where: str, value: Any, *, entries: bool = False, budget=None) -
                          owned('compensation'), {item['event_id']: item for item in found['entry']})
 
 
-def carried_dates(conn, *, canceled=()):
-    """Read dates from the correction rows in this snapshot, sharing work between dependent claims."""
-    return date_evaluator(lambda identity: _date_history(conn, identity), canceled=canceled)
+def carried_dates(conn, *, canceled=(), recompute=frozenset()):
+    """An evaluator of the dates corrections carry onto their replacements, in this snapshot.
+
+    Every correction stores the date it carries. One named in ``recompute`` is worked out again from the dates
+    its targets captured, while it still holds that evidence; any other answers with its stored date, so the work
+    never follows a history further than the corrections being recomputed.
+    """
+    return date_evaluator(lambda identity: _date_history(conn, identity, recompute), canceled=canceled)
 
 
-def _date_history(conn, identity: str) -> DateHistory | None:
+def _date_history(conn, identity: str, recompute) -> DateHistory | None:
     """The date a correction has evidence for, independently of unrelated fields in its captured states."""
     rows = read_rows(conn, identity)
     if rows is None:
         return None
     if rows.cancellation is not None:
         return DateHistory(canceled=True)
-    if not rows.retains_all_evidence():
+    if identity not in recompute or not rows.retains_all_evidence():
         instant = rows.operation['carried_date']
         return DateHistory(frozen_date=instant) if instant is not None else None
     targets = [slot for slot in rows.slots if slot['role'] == 'target']

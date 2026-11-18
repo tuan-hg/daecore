@@ -104,8 +104,12 @@ class HistoryReads:
         conn = self._connection()
         linked = replacements_of(conn, (target_id,))
         prefix, _, body = target_id.partition('_')
-        owners = ('owners AS (SELECT owner_kind, owner_id FROM durable_reference_index WHERE target_id=:target '
-                  "UNION SELECT owner_kind, owner_id FROM durable_reference_index WHERE owner='written' "
+        # Each arm starts from the target's own index entries; without the named index a filter on the owner's
+        # kind makes the planner read every entry of that kind.
+        owners = ('owners AS (SELECT owner_kind, owner_id FROM durable_reference_index '
+                  'INDEXED BY idx_durable_reference_target WHERE target_id=:target '
+                  'UNION SELECT owner_kind, owner_id FROM durable_reference_index '
+                  "INDEXED BY idx_durable_reference_target WHERE owner='written' "
                   'AND target_id >= :shortest AND target_id < :beyond '
                   "UNION SELECT 'record',value FROM json_each(:linked))")
         # Every spelling that starts with the shortest lookup sorts before the same text followed by 'g',
@@ -121,10 +125,11 @@ class HistoryReads:
             f'WITH {owners}, '
             "named AS (SELECT owner_id AS event_id FROM owners WHERE owner_kind='event'), "
             "holders AS (SELECT owner_id AS record_id FROM owners WHERE owner_kind='record' "
-            'UNION SELECT e.record_id FROM named n JOIN events e ON e.event_id=n.event_id) '
+            'UNION SELECT e.record_id FROM named n CROSS JOIN events e ON e.event_id=n.event_id) '
             'SELECT payload FROM events WHERE rowid IN ('
-            'SELECT e.rowid FROM named n JOIN events e ON e.event_id=n.event_id '
-            f'UNION SELECT e.rowid FROM holders h JOIN events e ON e.record_id=h.record_id AND e.event_type IN ({relying})'
+            'SELECT e.rowid FROM named n CROSS JOIN events e ON e.event_id=n.event_id '
+            # The few holders first, each reading its own entries by index, not every entry in the store.
+            f'UNION SELECT e.rowid FROM holders h CROSS JOIN events e ON e.record_id=h.record_id AND e.event_type IN ({relying})'
             ') ORDER BY rowid', found)]
         decisions = []
         for (key,) in conn.execute(f"WITH {owners} SELECT owner_id FROM owners WHERE owner_kind='operation'", found):

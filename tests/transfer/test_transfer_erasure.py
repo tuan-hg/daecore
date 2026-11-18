@@ -138,6 +138,48 @@ def test_withholding_an_intermediate_keeps_the_surviving_chain_and_only_reads_th
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
+@pytest.mark.parametrize('erased_here', [None, 'first', 'middle'])
+def test_a_received_replacement_keeps_its_first_recorded_date_whatever_the_destination_erased(homes, erased_here):
+    from contextlib import closing
+    from datetime import timedelta
+
+    from daecore.config import load_config
+    from daecore.memory.canonical.correction_rows import carried_date_drift
+    from daecore.memory.correction import supersede_record
+    from daecore.memory.records.succession import TERMINAL_SUCCESSION
+    from daecore.memory.store import MemoryStore
+    from daecore.time_utils import format_time, utc_now
+    from tests._helpers.memory_revisions import reviewed_revisions
+
+    homes.seed_source()
+    homes.prepare_destination()
+    at = utc_now() - timedelta(days=3)
+    with homes.as_source(), closing(MemoryStore(load_config())) as store:
+        first = store.remember('Route A.', now=at).record
+        middle, last = [store.remember(text, now=at + timedelta(days=1)).record for text in ('Route B.', 'Route C.')]
+        supersede_record(store, first.id, CorrectionRequest(
+            reason='First change.', now=at + timedelta(days=2),
+            expected_revisions=reviewed_revisions(store, first.id, winner=middle),
+        ), replacement=Replacement(middle))
+        second = supersede_record(store, middle.id, CorrectionRequest(
+            reason='Second change.', now=at + timedelta(days=2, minutes=1),
+            expected_revisions=reviewed_revisions(store, middle.id, winner=last),
+        ), replacement=Replacement(last))['correction_id']
+        assert store.get(last.id).correction_dates == {second: format_time(at)}
+    erased = {'first': first, 'middle': middle}.get(erased_here)
+    if erased is not None:
+        homes.seal_destination_erasure(erased.id, erased.incarnation_id, succession=TERMINAL_SUCCESSION)
+
+    outcome, _sent = homes.receive()
+
+    assert outcome.ok is True, outcome.to_dict()
+    with homes.as_destination(), closing(MemoryStore(load_config())) as store:
+        # The date arrived stored on its correction. Losing an earlier version here leaves it as it was established.
+        assert store.get(last.id).correction_dates == {second: format_time(at)}
+        assert carried_date_drift(store.database._connection()) == set()
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
 @pytest.mark.parametrize('historical_only', [False, True])
 @pytest.mark.parametrize('new_incarnation_present', [False, True])
 def test_receiver_exclusions_clean_absent_hints_without_withholding_a_new_same_content_save(

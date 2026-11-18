@@ -43,8 +43,9 @@ CORRECTION_TABLES = {
     # the original description. The inventory is known when surviving evidence establishes every target slot,
     # including those since erased. Corrections keep their public correction id whenever it is known, even if
     # their kind is unknown. A readoption uses its subject's timeline entry id. ``carried_date`` is the first-recorded date
-    # the operation carried onto its replacement, stored only once the participants' captured dates no longer
-    # establish it.
+    # a correction carries onto its replacement. It is derived from the dates its targets captured and stored when
+    # the correction is written, so a read never walks the history behind it; an undo works out again the dates
+    # carried on from the correction it cancels, and a correction that has lost that evidence keeps its date.
     'correction_operations': f"""CREATE TABLE IF NOT EXISTS correction_operations (
     operation_key INTEGER PRIMARY KEY CHECK (operation_key > 0),
     public_id TEXT UNIQUE,

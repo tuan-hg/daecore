@@ -89,8 +89,7 @@ def test_written_top_ten_return_moves_lifecycle_once_and_records_atomic_history(
     )
 
 
-def test_return_credit_does_not_check_or_repair_connected_retirements(store, monkeypatch, canonical_store_authority):
-    from daecore.memory.canonical import correction_rows
+def test_return_credit_does_not_check_or_repair_connected_retirements(store, canonical_store_authority):
     from daecore.memory.correction import supersede_record
     from daecore.memory.correction_request import CorrectionRequest, Replacement
     from tests._helpers.memory_revisions import reviewed_revisions
@@ -104,8 +103,6 @@ def test_return_credit_does_not_check_or_repair_connected_retirements(store, mon
     conn = store.database._connection()
     with conn:
         conn.execute('UPDATE records SET closing_operation_key=NULL WHERE id=?', (old.id,))
-    budget = correction_rows.WriteHistoryBudget
-    monkeypatch.setattr(correction_rows, 'WriteHistoryBudget', lambda: budget(operations=0))
 
     result = store.record_return(response_id='resp_evidence', occurrence=_occurrence(),
                                  links=_links(store.get(winner.id)), now=NOW)

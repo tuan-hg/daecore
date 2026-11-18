@@ -286,7 +286,6 @@ class MutationInvocation:
         self._pending_cancellation = None
         self._complete_cancellation = None
         self.cancellation_completion_pending = False
-        self.retirement_repairs = 0
         self._resources = ExitStack()
 
     def __enter__(self):
@@ -532,8 +531,6 @@ class MutationInvocation:
 
         if not packet['ok'] or packet['tool'] != self.tool:
             raise ValueError('only this invocation\'s successful outcome may commit')
-        if self.retirement_repairs:
-            packet = {**packet, 'retirement_repairs': self.retirement_repairs}
         self.begin_write()  # successful no-ops still get a durable outcome
         required = set(record_ids)
         self.references.update(required)

@@ -36,33 +36,24 @@ class RetirementCheck:
             raise CorrectionHistoryError(f'The stored retirement fields disagree with their decisions at {identities}.')
 
 
-def _retained_evidence(conn, selected, *, bounded):
+def _retained_evidence(conn, selected):
     instances = {}
-    budget = correction_rows.WriteHistoryBudget() if bounded else None
-    history = correction_rows.read_history(conn, selected, budget=budget, retained_instances=instances)
+    history = correction_rows.read_history(conn, selected, retained_instances=instances)
     return derive(history), instances
 
 
-def check_retirements(conn, memory_ids=None, *, records=None, bounded=False):
-    """Observe the selected histories or, for a full health inspection, the entire store."""
-    if bounded and memory_ids is None:
-        raise ValueError('a write check requires the affected memory identities')
+def check_retirements(conn, memory_ids=None, *, records=None):
+    """Observe the selected memories against the decisions that name them or, for a full health inspection,
+    the entire store. A selection reads no other decision, so its cost does not grow with the histories those
+    decisions belong to; a contradiction between other memories is the full inspection's to report."""
     selected = None if memory_ids is None else set(memory_ids)
-    return _compare_stored(conn, selected, _retained_evidence(conn, selected, bounded=bounded),
-                           records=records, bounded=bounded)
+    return _compare_stored(conn, selected, _retained_evidence(conn, selected), records=records)
 
 
-def _compare_stored(conn, selected, evidence, *, records=None, bounded=False):
+def _compare_stored(conn, ids, evidence, *, records=None):
     derived, instances = evidence
     conflicts = set(derived.faults)
-    ids = None if selected is None else selected | instances.keys()
-    unowned = correction_rows.unowned_entry_memories(conn, ids)
-    if bounded:
-        first = next(unowned, None)
-        if first is not None:
-            conflicts.add(first)
-    else:
-        conflicts.update(unowned)
+    conflicts.update(correction_rows.unowned_entry_memories(conn, ids))
     where = '' if ids is None else ' WHERE id IN (SELECT value FROM json_each(?))'
     args = () if ids is None else (json.dumps(sorted(ids)),)
     keys = {}
@@ -110,7 +101,10 @@ def _compare_stored(conn, selected, evidence, *, records=None, bounded=False):
 
 @contextmanager
 def verified_retirement_write(conn, identities, *, invocation=None, rebind=False):
-    """Check the connected decisions on both sides of one change, before it can commit or seal an undo."""
+    """Check the memories one change names, on both sides of it, before it can commit or seal an undo.
+
+    A memory whose stored retirement disagrees with its decisions is repaired in a transaction of its own and the
+    change is refused once, so the caller reviews the repaired memory before trying again."""
     identities = set(identities)
     if not identities:
         yield
@@ -119,10 +113,10 @@ def verified_retirement_write(conn, identities, *, invocation=None, rebind=False
 
     if invocation is not None:
         identities.update(invocation.reviewed_memory_ids)
-    before = check_retirements(conn, identities, bounded=True)
+    before = check_retirements(conn, identities)
     if before.conflicts:
         before.require_consistent()
-    if before.drift.keys() & identities:
+    if before.drift:
         # A preceding batch in this invocation may already have staged a new replacement.
         # Discard the entire edit, then recheck the committed history under a fresh writer lock.
         conn.rollback()
@@ -132,22 +126,18 @@ def verified_retirement_write(conn, identities, *, invocation=None, rebind=False
         if repaired:
             raise RepairedMemoryReview(len(repaired))
         raise MemoryRevisionError('memory_changed', 'The affected memory changed. Inspect it again before retrying.')
-    if before.drift:
-        repaired = _apply_repairs(conn, identities, before)
-        if invocation is not None:
-            invocation.retirement_repairs += len(repaired)
     yield
-    evidence = _retained_evidence(conn, identities, bounded=True)
+    evidence = _retained_evidence(conn, identities)
     if rebind:
         correction_rows.bind_derived_closings(conn, evidence[0])
-    _compare_stored(conn, identities, evidence, bounded=True).require_consistent()
+    _compare_stored(conn, identities, evidence).require_consistent()
 
 
 def repair_retirements(conn, memory_ids):
     """Rebuild only the affected, provable fields under custody of the writer transaction."""
     if not conn.in_transaction:
         raise RuntimeError('retirement repair requires a writer transaction')
-    result = check_retirements(conn, memory_ids, bounded=True)
+    result = check_retirements(conn, memory_ids)
     if result.conflicts:
         result.require_consistent()
     return _apply_repairs(conn, memory_ids, result)
@@ -173,7 +163,7 @@ def _apply_repairs(conn, memory_ids, result):
             # The closing operation can change while every public retirement column stays equal.
             advance_record(conn, identity)
     if result.drift:
-        check_retirements(conn, memory_ids, bounded=True).require_consistent()
+        check_retirements(conn, memory_ids).require_consistent()
         conn.execute('INSERT INTO runtime_state(key,value) VALUES (?,?) '
                      'ON CONFLICT(key) DO UPDATE SET value=CAST(runtime_state.value AS INTEGER)+excluded.value',
                      (_REPAIR_COUNT, str(len(result.drift))))

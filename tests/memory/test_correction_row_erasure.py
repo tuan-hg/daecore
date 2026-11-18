@@ -174,7 +174,7 @@ def _replace(store, target, winner, at):
 
 @pytest.mark.parametrize('undo_first', [False, True])
 @pytest.mark.usefixtures('canonical_store_authority')
-def test_losing_a_target_freezes_the_date_the_replacement_currently_carries(store, undo_first):
+def test_losing_a_target_keeps_the_date_the_replacement_currently_carries(store, undo_first):
     old, middle, current, last = [
         store.remember(label, now=NOW - timedelta(days=days)).record
         for label, days in [('Older wording.', 60), ('Middle wording.', 10), ('Current wording.', 3), ('Last wording.', 1)]]
@@ -186,12 +186,13 @@ def test_losing_a_target_freezes_the_date_the_replacement_currently_carries(stor
     _events, conn = copied_history(store)
     expected = format_time(middle.created_at if undo_first else old.created_at)
     assert store.get(current.id).correction_dates[second] == expected
-    assert read_operation(conn, second).carried_date is None
+    # A correction stores the date it carries, and an undo works out again the dates carried on from it.
+    assert read_operation(conn, second).carried_date == expected
     erase(conn, {middle.id}, {(middle.id, middle.incarnation_id)})
     assert read_operation(conn, second).carried_date == expected
     erase(conn, {old.id}, {(old.id, old.incarnation_id)})
     assert read_operation(conn, second).carried_date == expected
     # The last correction kept its own evidence, including a snapshot of the older date.
-    # Recomputing from its dependencies sees the date frozen on the middle correction.
-    assert read_operation(conn, third).carried_date is None
-    assert format_time(carried_dates(conn)(third, None)) == expected
+    # Working its date out again reads the date the middle correction keeps.
+    assert read_operation(conn, third).carried_date == expected
+    assert format_time(carried_dates(conn, recompute=frozenset({third}))(third, None)) == expected

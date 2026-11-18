@@ -9,11 +9,6 @@ class CorrectionHistoryError(ValueError):
     code = 'correction_history_conflict'
 
 
-class CorrectionVerificationLimit(CorrectionHistoryError):
-    """Proving a write would exceed the bounded work allowed inside its transaction."""
-    code = 'correction_history_limit'
-
-
 _PROVENANCE_FIELDS = ('producer_history', 'corroboration_origins')
 
 

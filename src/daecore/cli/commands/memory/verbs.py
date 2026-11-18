@@ -359,8 +359,6 @@ def cmd_memory_correct(args):
                         )
                         receipt, records = _correction_receipt(applied)
                         started.complete(receipt, records)
-                        if started.retirement_repairs:
-                            receipt = {**receipt, 'retirement_repairs': started.retirement_repairs}
                         return False, receipt
 
                 with term.loading('Applying the correction', flow=flow):
@@ -443,9 +441,6 @@ def _show_corrected(result: dict, replayed: bool) -> None:
         if result.get('result_availability') != 'unchanged':
             term.step('warn', 'These memories changed since', detail='the result below is as first applied',
                       fix='daecore search to read their current state', persistent=True, stream=sys.stdout)
-    if count := result.get('retirement_repairs'):
-        term.step('info', 'Repaired retirement information', detail=f'{count} connected ' + ('memory' if count == 1 else 'memories'),
-                  persistent=True, stream=sys.stdout)
     verdict = {'replaced': 'Replaced', 'retired': 'Retired', 'merged': 'Merged'}.get(result.get('outcome'),
                                                                                   'Corrected')
     term.step('info', verdict, detail=', '.join(result.get('retired', ())), persistent=True,

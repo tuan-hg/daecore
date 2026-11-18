@@ -20,7 +20,6 @@ from daecore.memory.canonical.retry_outcomes import (
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.correction_history.contracts import (
     CorrectionHistoryError,
-    CorrectionVerificationLimit,
 )
 from daecore.memory.records.revisions import (
     MemoryRevisionError,
@@ -144,9 +143,6 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
         from daecore.server.notices import tool_notices
 
         notices = []
-        repaired = invocation.replay.get('retirement_repairs') if replayed else invocation.retirement_repairs
-        if repaired and invocation.availability != 'unavailable':
-            notices.append('retirement_state_repaired')
         if not replayed and _projection_wakeup_deferred():
             notices.append('projection_wakeup_deferred')
         if notices:
@@ -225,11 +221,8 @@ def _revision_conflict(tool_name: str, exc, _calendar) -> dict:
 
 
 def _history_refused(tool_name: str, exc, _calendar) -> dict:
-    # The checked history may include memories the caller did not name.
-    message = ('Verifying this change would exceed the correction history limit.'
-               if isinstance(exc, CorrectionVerificationLimit) else
-               'The stored correction history could not verify this change.')
-    return envelope(tool_name, outcome='refused', ok=False, code=exc.code, error=message, duration_ms=0.0)
+    return envelope(tool_name, outcome='refused', ok=False, code=exc.code,
+                    error='The stored correction history could not verify this change.', duration_ms=0.0)
 
 
 def _retry_refused(tool_name: str, exc, _calendar) -> dict:

@@ -4,16 +4,14 @@ from __future__ import annotations
 import json
 from collections.abc import Collection, Mapping
 
-from daecore.memory.correction_errors import CorrectionDependencyError
 from daecore.memory.records.correction_history.erasure import (
     redact_stored_route,
     redact_stored_state,
 )
 from daecore.memory.records.succession import SuccessionEndpoint
-from daecore.time_utils import format_time
 
 from .correction_references import index_names
-from .correction_row_data import RouteEvidence, carried_dates, read_rows_by_key
+from .correction_row_data import RouteEvidence, read_rows_by_key
 from .reference_cleanup import (
     scrub_captured_references,
     scrub_incoming_evidence,
@@ -87,25 +85,6 @@ def _redact_description(conn, row, ids, *, winner_lost):
                      (reason, None if kept is None else json.dumps(kept, sort_keys=True), row['operation_key']))
 
 
-def _dates_before_erasure(conn, affected):
-    """Read before the first deletion, since two affected corrections can depend on one another's dates."""
-    evaluate = carried_dates(conn)
-    dates = {}
-    for key, rows in affected.items():
-        row = rows.operation
-        if (row['kind'] not in ('replace', 'merge') or row['carried_date'] is not None or rows.cancellation
-                or not rows.retains_all_evidence()):
-            continue
-        try:
-            value = evaluate(row['public_id'], None)
-        except (CorrectionDependencyError, ValueError, KeyError, TypeError):
-            # A damaged date basis supplies no date. Its other fields can still be erased.
-            continue
-        if value is not None:
-            dates[key] = format_time(value)
-    return dates
-
-
 def erase(conn, erased: Collection[str], excluded_instances: Collection[tuple[str, str]], *,
           closing_routes: Mapping[tuple[int, int], SuccessionEndpoint] | None = None) -> set[int]:
     """Clear admitted IDs and exact instances, keeping newer instances that reuse the same ID.
@@ -146,7 +125,6 @@ def _erase_decisions(conn, keys, ids, pairs, routes):
             index_names(conn, key)
         else:
             affected[key] = rows
-    dates = _dates_before_erasure(conn, affected)
     for key, rows in affected.items():
         leaving = {slot['slot_key'] for slot in rows.slots
                    if slot['memory_id'] in ids or (slot['memory_id'], slot['incarnation_id']) in pairs}
@@ -182,6 +160,4 @@ def _erase_decisions(conn, keys, ids, pairs, routes):
                 " instance_state = 'erased', incarnation_id = NULL, preimage = NULL, entry_id = NULL,"
                 ' undo_entry_id = NULL, route_evidence = NULL WHERE operation_key = ? AND slot_key = ?',
                 [(key, slot_key) for slot_key in sorted(leaving)])
-            if key in dates and not winner_lost and not read_rows_by_key(conn, key).retains_all_evidence():
-                conn.execute('UPDATE correction_operations SET carried_date=? WHERE operation_key=?', (dates[key], key))
         index_names(conn, key)

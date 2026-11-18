@@ -15,7 +15,6 @@ from daecore.memory.records.authoring import validate_writer_evidence
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.correction_history.contracts import (
     CorrectionHistoryError,
-    CorrectionVerificationLimit,
     WinnerDisposition,
 )
 from daecore.memory.records.correction_history.derivation import (
@@ -48,7 +47,13 @@ from daecore.memory.records.succession import (
 from daecore.time_utils import format_time, parse_time
 
 from .correction_references import index_names
-from .correction_row_data import OperationRows, RouteEvidence, read_rows, read_rows_by_key
+from .correction_row_data import (
+    OperationRows,
+    RouteEvidence,
+    carried_dates,
+    read_rows,
+    read_rows_by_key,
+)
 
 
 @dataclass(frozen=True, slots=True, order=True)
@@ -150,7 +155,79 @@ def write_operation(conn, operation: Operation, *, description: Literal['kept', 
                      [(effect, key, ordinal) for ordinal, effect in enumerate(held)])
     _stored(conn, key)
     index_names(conn, key)
+    if carried_date is None and operation.public_id is not None and operation.kind in ('replace', 'merge'):
+        store_carried_dates(conn, [(None, key, None)])
     return key
+
+
+def carried_onward(conn, public_ids) -> list[tuple[str | None, int, str | None]]:
+    """The standing corrections whose carried dates can depend on these corrections': each one that retired a
+    replacement of theirs, and so on down, as ``(its replacement, its key, its stored date)``."""
+    return [tuple(row) for row in conn.execute("""
+        WITH RECURSIVE winners(id) AS (
+            SELECT w.memory_id FROM json_each(?) seed
+            JOIN correction_operations op ON op.public_id=seed.value
+            JOIN correction_participants w ON w.operation_key=op.operation_key AND w.role='winner'
+            WHERE w.memory_id IS NOT NULL
+            UNION
+            SELECT w.memory_id FROM winners prior
+            CROSS JOIN correction_participants t INDEXED BY idx_correction_participant_memory
+                  ON t.memory_id=prior.id AND t.role='target'
+            JOIN correction_participants w ON w.operation_key=t.operation_key AND w.role='winner'
+            WHERE w.memory_id IS NOT NULL
+        ) SELECT DISTINCT later_winner.memory_id, op.operation_key, op.carried_date FROM winners
+        CROSS JOIN correction_participants t INDEXED BY idx_correction_participant_memory
+              ON t.memory_id=winners.id AND t.role='target'
+        JOIN correction_operations op ON op.operation_key=t.operation_key
+             AND op.public_id IS NOT NULL AND op.kind IN ('replace','merge')
+        LEFT JOIN correction_participants later_winner
+             ON later_winner.operation_key=op.operation_key AND later_winner.role='winner'
+        WHERE op.public_id NOT IN (SELECT value FROM json_each(?))
+          AND NOT EXISTS (SELECT 1 FROM correction_cancellations undo WHERE undo.operation_key=op.operation_key)
+        ORDER BY op.operation_key""", (json.dumps(sorted(public_ids)),) * 2)]
+
+
+def recomputed_dates(conn, corrections, *, canceled=()) -> list[str | None]:
+    """The date each of ``corrections`` (as ``carried_onward`` gives them) carries, worked out again from what its
+    targets captured, with ``canceled`` corrections contributing nothing. One that no longer holds that evidence
+    keeps the date it has."""
+    public = dict(conn.execute('SELECT operation_key, public_id FROM correction_operations WHERE operation_key IN '
+                               '(SELECT value FROM json_each(?))', (json.dumps([key for _w, key, _d in corrections]),)))
+    evaluate = carried_dates(conn, canceled=canceled, recompute=frozenset(public.values()))
+    values = []
+    for _winner, key, stored in corrections:
+        value = evaluate(public[key], stored)
+        values.append(format_time(value) if value is not None else None)
+    return values
+
+
+def store_carried_dates(conn, corrections, *, canceled=()) -> None:
+    """Store the first-recorded date each of these corrections carries onto its replacement."""
+    for (_winner, key, stored), value in zip(corrections, recomputed_dates(conn, corrections, canceled=canceled),
+                                             strict=True):
+        if value != stored:
+            conn.execute('UPDATE correction_operations SET carried_date=? WHERE operation_key=?', (value, key))
+
+
+def carried_date_drift(conn) -> set[str]:
+    """The standing corrections whose stored date differs from what their retained evidence gives, for a health
+    inspection of the whole store; evidence that cannot be read counts as a difference."""
+    standing = [(None, key, stored) for key, stored in conn.execute(
+        "SELECT op.operation_key, op.carried_date FROM correction_operations op WHERE op.public_id IS NOT NULL"
+        " AND op.kind IN ('replace','merge') AND NOT EXISTS (SELECT 1 FROM correction_cancellations undo"
+        ' WHERE undo.operation_key=op.operation_key) ORDER BY op.operation_key')]
+    public = dict(conn.execute('SELECT operation_key, public_id FROM correction_operations'))
+    drift = set()
+    evaluate = carried_dates(conn, recompute=frozenset(public[key] for _w, key, _d in standing))
+    for _winner, key, stored in standing:
+        try:
+            value = evaluate(public[key], stored)
+        except (ValueError, KeyError, TypeError):
+            drift.add(public[key])
+            continue
+        if (format_time(value) if value is not None else None) != stored:
+            drift.add(public[key])
+    return drift
 
 
 def write_cancellation(conn, operation_key: int, *, commitment: str | None, decided_at,
@@ -221,6 +298,9 @@ def write_undo(conn, decision, appended, *, attribution=None) -> int | None:
                              attribution=decision.attribution if attribution is None else attribution,
                              position=position, undo_entries=undo, compensating_ids=tuple(compensating))
     read_operation(conn, decision.correction_id)
+    # The undone correction now carries nothing, so the corrections that carried a date on from it are worked out
+    # again; the rest of the store's dates are untouched.
+    store_carried_dates(conn, carried_onward(conn, [decision.correction_id]))
     return key
 
 
@@ -712,48 +792,21 @@ def _operation_steps(stored: StoredOperation, timeline: Timeline):
     return steps, closing, observations
 
 
-@dataclass
-class WriteHistoryBudget:
-    """Remaining facts a single check may read while the writer lock is held."""
-    operations: int = 128
-    edges: int = 512
-    historical: int = 128
+def _history_rows(conn, memory_ids):
+    """Every decision, or only the decisions that name one of ``memory_ids``.
 
-    def consume(self, kind, fact):
-        if kind == 'operation':
-            self.operations -= 1
-        elif kind in ('slot', 'effect', 'compensation'):
-            self.edges -= 1
-            if kind == 'slot' and fact['identity_state'] == 'erased':
-                self.historical -= 1
-        elif kind == 'cancellation':
-            self.historical -= 1
-        if min(self.operations, self.edges, self.historical) < 0:
-            raise CorrectionVerificationLimit('The connected correction history exceeds the write verification budget.')
-
-
-def _history_rows(conn, memory_ids, budget):
+    A memory's own retirement state follows from the decisions that name it and from no other, so a read for
+    some memories costs what names them, however long the history those decisions belong to.
+    """
     if memory_ids is None:
-        for (key,) in conn.execute('SELECT operation_key FROM correction_operations ORDER BY operation_key'):
-            yield read_rows_by_key(conn, key, entries=True)
-        return
-    pending = set(memory_ids)
-    seen_memories, seen_operations = set(), set()
-    while pending:
-        identities = sorted(pending)
-        seen_memories.update(pending)
-        pending.clear()
-        keys = conn.execute('SELECT slot.operation_key FROM json_each(?) seed'
+        keys = conn.execute('SELECT operation_key FROM correction_operations ORDER BY operation_key')
+    else:
+        keys = conn.execute('SELECT DISTINCT slot.operation_key FROM json_each(?) seed'
                             ' CROSS JOIN correction_participants slot INDEXED BY idx_correction_participant_memory'
-                            ' ON slot.memory_id=seed.value', (json.dumps(identities),))
-        for (key,) in keys:
-            if key in seen_operations:
-                continue
-            seen_operations.add(key)
-            rows = read_rows_by_key(conn, key, entries=True, budget=budget)
-            pending.update(slot['memory_id'] for slot in rows.slots
-                           if slot['memory_id'] is not None and slot['memory_id'] not in seen_memories)
-            yield rows
+                            ' ON slot.memory_id=seed.value ORDER BY slot.operation_key',
+                            (json.dumps(sorted(memory_ids)),))
+    for (key,) in keys.fetchall():
+        yield read_rows_by_key(conn, key, entries=True)
 
 
 def unowned_entry_memories(conn, memory_ids=None):
@@ -792,17 +845,20 @@ def bind_derived_closings(conn, history, *, memory_ids=None):
                      (closing, identity, closing))
 
 
-def read_history(conn, memory_ids=None, *, budget=None, retained_instances=None):
-    """The ordered decisions connected to the selected memories, or every decision for a full inspection.
+def read_history(conn, memory_ids=None, *, retained_instances=None):
+    """The ordered decisions that name the selected memories, or every decision for a full inspection.
 
-    Timeline rows establish placement and event kind. All retirement facts, including reopenings, come from
-    the decisions themselves. An ordinary assertion or citation cannot open a new validity period.
+    A history read for some memories establishes their states alone (``History.scope``); ``retained_instances``
+    then collects only their instances. Timeline rows establish placement and event kind. All retirement facts,
+    including reopenings, come from the decisions themselves. An ordinary assertion or citation cannot open a
+    new validity period.
     """
+    scope = None if memory_ids is None else frozenset(memory_ids)
     steps, corrections, observations, faults = [], {}, [], set()
-    for rows in _history_rows(conn, memory_ids, budget):
+    for rows in _history_rows(conn, scope):
         if retained_instances is not None:
             for slot in rows.slots:
-                if slot['memory_id'] is not None:
+                if slot['memory_id'] is not None and (scope is None or slot['memory_id'] in scope):
                     instances = retained_instances.setdefault(slot['memory_id'], set())
                     if slot['incarnation_id'] is not None:
                         instances.add(slot['incarnation_id'])
@@ -835,7 +891,7 @@ def read_history(conn, memory_ids=None, *, budget=None, retained_instances=None)
             created_winner_closing=stored.key,
         )
     steps.sort(key=lambda item: item[0])
-    return History(corrections, tuple(step for _rowid, step in steps), observations, frozenset(faults))
+    return History(corrections, tuple(step for _rowid, step in steps), observations, frozenset(faults), scope)
 
 
 def surviving_routes(conn, changes):
@@ -864,6 +920,7 @@ def surviving_routes(conn, changes):
     return routes
 
 
-__all__ = ['Position', 'StoredCancellation', 'StoredOperation', 'Timeline', 'WriteHistoryBudget',
-           'bind_closing_operations', 'bind_derived_closings', 'prove', 'prove_timeline', 'read_history', 'read_operation',
-           'stored_time', 'surviving_routes', 'unowned_entry_memories', 'write_abandonment', 'write_cancellation', 'write_operation', 'write_undo']
+__all__ = ['Position', 'StoredCancellation', 'StoredOperation', 'Timeline', 'bind_closing_operations',
+           'bind_derived_closings', 'carried_date_drift', 'carried_onward', 'prove', 'prove_timeline', 'read_history',
+           'read_operation', 'recomputed_dates', 'store_carried_dates', 'stored_time', 'surviving_routes',
+           'unowned_entry_memories', 'write_abandonment', 'write_cancellation', 'write_operation', 'write_undo']

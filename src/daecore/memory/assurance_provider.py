@@ -172,9 +172,11 @@ def inspect_memory_connection(
         if event.event_type is MemoryEventType.CITATIONS_CHANGED:
             citation_events.setdefault(event.record_id, []).append(event)
     from daecore.memory.canonical.correction_integrity import check_retirements, repair_count
+    from daecore.memory.canonical.correction_rows import carried_date_drift
 
     retirement = check_retirements(connection, records=records)
-    correction_faults += len(retirement.conflicts | retirement.drift.keys())
+    # A stored carried date that its correction's evidence no longer gives is a fault of that correction.
+    correction_faults += len(retirement.conflicts | retirement.drift.keys() | carried_date_drift(connection))
     from daecore.memory.records.citations import (
         citations_match,
         citations_revision_for,

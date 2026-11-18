@@ -177,12 +177,18 @@ class RouteObservation:
 @dataclass(frozen=True)
 class History:
     """Everything the derivation reads: accepted corrections, the ordered timeline, recorded routes, and the faults
-    found while reading them. Recorded routes resolve the final periods after replay."""
+    found while reading them. Recorded routes resolve the final periods after replay.
+
+    ``scope`` names the memories a history was read for. Such a history holds every decision that names one of
+    them and no other, so it establishes those memories' states and nothing about the other memories its decisions
+    name. Without a scope the history is the whole store's.
+    """
 
     corrections: Mapping[str, Correction]
     steps: tuple[Step, ...]
     observations: Iterable[RouteObservation]
     faults: frozenset[Any]
+    scope: frozenset[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -254,7 +260,7 @@ def derive(history: History) -> Derivation:
     derivation = Derivation(faults=set(history.faults),
                             closings={identity: tuple((step.memory_id, step.at) for step in correction.targets)
                                       for identity, correction in history.corrections.items()})
-    _Walk(history.corrections, derivation).run(history.steps)
+    _Walk(history.corrections, derivation, history.scope).run(history.steps)
     derivation.resolve_routes(history.observations)
     return derivation
 
@@ -291,11 +297,17 @@ def compare(derivation: Derivation, records: Mapping[str, MemoryRecord]) -> Comp
 
 
 class _Walk:
-    """One ordered pass over the timeline."""
+    """One ordered pass over the timeline.
 
-    def __init__(self, corrections: Mapping[str, Correction], derivation: Derivation) -> None:
+    With a scope, a step establishes and checks only the memories in it. The other memories a decision names
+    are never remembered: their own histories were not read, so nothing here can be held against them.
+    """
+
+    def __init__(self, corrections: Mapping[str, Correction], derivation: Derivation,
+                 scope: frozenset[str] | None = None) -> None:
         self.corrections = corrections
         self.derivation = derivation
+        self.scope = scope
         self.opened: set[str] = set()
         self.before_reopening: dict[str, DerivedState] = {}
 
@@ -306,8 +318,17 @@ class _Walk:
     def fault(self, identity: Any) -> None:
         self.derivation.faults.add(identity)
 
+    def within(self, identity: str | None) -> bool:
+        return self.scope is None or identity in self.scope
+
+    def remember(self, identity: str, state: DerivedState, *, instance: Any = UNOBSERVED) -> None:
+        if self.within(identity):
+            self.derivation.remember(identity, state, instance=instance)
+
     def apply(self, step: Step) -> None:
         if step.step in ('adopt', 'unknown_retirement', 'abandon'):
+            if step.step != 'adopt' and not self.within(step.memory_id):
+                return
             try:
                 if step.step == 'unknown_retirement':
                     if not self.derivation.permits(step.memory_id, OPEN):
@@ -323,13 +344,15 @@ class _Walk:
         identity = step.correction_ref
         correction = self.corrections.get(identity) if isinstance(identity, str) else None
         try:
-            self._reopen(step, correction)
+            if self.within(step.memory_id):
+                self._reopen(step, correction)
             if correction is None:
                 return
             if step.step == 'close':
                 self._close_target(step, correction, identity)
             elif step.step == 'undo_replacement':
-                self._undo_replacement(step, correction, identity)
+                if self.within(step.memory_id):
+                    self._undo_replacement(step, correction, identity)
             elif step.step == 'undo_target':
                 self._undo_target(step, correction, identity)
         except _FAULTS:
@@ -350,15 +373,15 @@ class _Walk:
         path = step.path()
         derivation = self.derivation
         for slot in path:
-            if slot.erased:
+            if slot.erased or not self.within(slot.memory_id):
                 continue
             # The committed path proves the state reviewed at this
             # adoption, even if an earlier entry was removed by erasure.
             before = self._capture(slot.memory_id, slot.before, step.fault_ref, slot.instance)
             derivation.remember(slot.memory_id, before, instance=slot.instance)
-        derivation.remember(step.memory_id, OPEN)
+        self.remember(step.memory_id, OPEN)
         terminal = path[-1]
-        if len(path) > 1 and not terminal.erased:
+        if len(path) > 1 and not terminal.erased and self.within(terminal.memory_id):
             route = SuccessionEndpoint('successor', step.memory_id, path[0].instance)
             derivation.remember(terminal.memory_id, derivation.expected[terminal.memory_id].state.with_route(route))
 
@@ -386,11 +409,12 @@ class _Walk:
                 self.derivation.remember(step.memory_id, OPEN, instance=opened)
 
     def _close_target(self, step: Step, correction: Correction, identity: str) -> None:
-        before = step.before()
-        derivation = self.derivation
-        if not before.agrees(OPEN) or not derivation.permits(step.memory_id, before):
-            self.fault(identity)
-        derivation.remember(step.memory_id, step.closed(), instance=step.captured_instance())
+        if self.within(step.memory_id):
+            before = step.before()
+            derivation = self.derivation
+            if not before.agrees(OPEN) or not derivation.permits(step.memory_id, before):
+                self.fault(identity)
+            derivation.remember(step.memory_id, step.closed(), instance=step.captured_instance())
         if identity not in self.opened and correction.operation.winner_id is not None:
             self._open_replacement(correction.operation, identity)
 
@@ -405,7 +429,7 @@ class _Walk:
             if disposition is WinnerDisposition.REOPENED_RETIRED:
                 self.before_reopening[identity] = captured
         if disposition in {WinnerDisposition.CREATED, WinnerDisposition.REOPENED_RETIRED}:
-            derivation.remember(winner, OPEN, instance=observed(operation.winner_incarnation))
+            self.remember(winner, OPEN, instance=observed(operation.winner_incarnation))
         elif disposition is WinnerDisposition.REUSED_CURRENT and not derivation.permits(winner, OPEN):
             self.fault(identity)
 
@@ -434,14 +458,15 @@ class _Walk:
     def _undo_target(self, step: Step, correction: Correction, identity: str) -> None:
         operation = correction.operation
         winner = operation.winner_id
-        source = next(item for item in correction.targets if item.memory_id == step.memory_id)
-        after = source.before()
         derivation = self.derivation
-        if correction.undo_records_states and not step.after().agrees(after, partial=True):
-            self.fault(identity)
-        if not derivation.matches(step.memory_id, source.closed(), partial=True):
-            self.fault(identity)
-        derivation.remember(step.memory_id, after)
+        if self.within(step.memory_id):
+            source = next(item for item in correction.targets if item.memory_id == step.memory_id)
+            after = source.before()
+            if correction.undo_records_states and not step.after().agrees(after, partial=True):
+                self.fault(identity)
+            if not derivation.matches(step.memory_id, source.closed(), partial=True):
+                self.fault(identity)
+            derivation.remember(step.memory_id, after)
         if (correction.undo_retains_created_winner and operation.disposition is WinnerDisposition.CREATED
                 and winner is not None and derivation.matches(winner, OPEN)):
             derivation.remember(winner, DerivedState(format_time(step.at),

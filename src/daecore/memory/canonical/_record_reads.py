@@ -73,15 +73,20 @@ class RecordReads:
         return decode_or_hold(row, connection=self._connection,
                               read_only=self._mode == 'recovery-ro' or _READS_WITHOUT_HOLDS.get())
 
-    def _documents(self, sql, parameters=()):
-        """Read bodies, edit tokens and correction facts together. Release an owned read before isolating bad bytes."""
+    def _documents(self, sql, parameters=(), *, correction_facts=True):
+        """Read bodies, edit tokens and correction facts together. Release an owned read before isolating bad bytes.
+
+        A reader that uses neither what a memory replaced nor the dates it inherited leaves the correction facts
+        out, so its read costs the same however many corrections name the memory.
+        """
         conn = self._connection()
         own_snapshot = not conn.in_transaction
         if own_snapshot:
             conn.execute('BEGIN')
         try:
             rows = conn.execute(sql, parameters).fetchall()
-            facts = correction_winners.winner_facts(conn, (row['id'] for row in rows))
+            facts = (correction_winners.winner_facts(conn, (row['id'] for row in rows)) if correction_facts
+                     else {row['id']: ({}, []) for row in rows})
         finally:
             if own_snapshot:
                 conn.rollback()
@@ -233,19 +238,21 @@ class RecordReads:
             })
         return out
 
-    def _one_document(self, record_id, *, observed):
+    def _one_document(self, record_id, *, observed, correction_facts=True):
         from daecore.memory.canonical._revisions import PUBLICATION_EPOCH_KEY
 
-        documents = self._documents(_OBSERVED_RECORDS_SQL + ' AND id=?', (PUBLICATION_EPOCH_KEY, record_id))
+        documents = self._documents(_OBSERVED_RECORDS_SQL + ' AND id=?', (PUBLICATION_EPOCH_KEY, record_id),
+                                    correction_facts=correction_facts)
         return self._document(*documents[0], observed=observed) if documents else None
 
-    def get_record(self, record_id: str) -> MemoryRecord | None:
-        """Read a current or retired body by primary key. Only its own corrections and their date dependencies are read."""
-        return self._one_document(record_id, observed=False)
+    def get_record(self, record_id: str, *, correction_facts: bool = True) -> MemoryRecord | None:
+        """Read a current or retired body by primary key, with what it replaced and the dates it inherited unless
+        ``correction_facts`` is off; those come from the decisions that name it as their replacement."""
+        return self._one_document(record_id, observed=False, correction_facts=correction_facts)
 
-    def observe_record(self, record_id: str) -> ObservedMemory | None:
+    def observe_record(self, record_id: str, *, correction_facts: bool = True) -> ObservedMemory | None:
         """Read the body, correction facts and edit token from one snapshot, or withhold them together."""
-        return self._one_document(record_id, observed=True)
+        return self._one_document(record_id, observed=True, correction_facts=correction_facts)
 
     def require_revisions(self, expected: dict[str, str]) -> None:
         """Refuse with ``memory_changed`` unless each memory reads with its reviewed token in this snapshot,

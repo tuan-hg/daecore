@@ -18,7 +18,13 @@ from daecore.memory.records.correction_history.derivation import (
 
 from .correction_references import index_names
 from .correction_row_data import read_rows_by_key
-from .correction_rows import prove, prove_timeline, read_history, unowned_entry_memories
+from .correction_rows import (
+    carried_date_drift,
+    prove,
+    prove_timeline,
+    read_history,
+    unowned_entry_memories,
+)
 from .correction_schema import CORRECTION_INDEXES, CORRECTION_TABLES
 from .store_schema import DURABLE_REFERENCE_INDEX_DDL, REFERENCE_INDEXES
 
@@ -206,19 +212,15 @@ def verify_corrections(conn, timeline, records):
                for _, _, kind, _ in timeline.values()):
             raise CorrectionHistoryError('a correction entry has no transferred decision')
         return
-    checked = set()
-    for (identity,) in conn.execute('SELECT DISTINCT memory_id FROM correction_participants WHERE memory_id IS NOT NULL'):
-        if identity in checked:
-            continue
-        result = derive(read_history(conn, (identity,)))
-        subjects = result.expected.keys() | {identity}
-        if compare(result, {key: records[key] for key in subjects if key in records}).conflicts:
-            raise CorrectionHistoryError('the transferred retirement state disagrees with its correction history')
-        checked.update(result.expected)
-    if needs_witness - checked:
+    result = derive(read_history(conn))
+    if compare(result, {key: records[key] for key in result.expected if key in records}).conflicts:
+        raise CorrectionHistoryError('the transferred retirement state disagrees with its correction history')
+    if needs_witness - result.expected.keys():
         raise CorrectionHistoryError('a transferred retirement has no correction history')
     if next(unowned_entry_memories(conn), None) is not None:
         raise CorrectionHistoryError('a correction entry has no transferred decision')
+    if carried_date_drift(conn):
+        raise CorrectionHistoryError('a transferred first-recorded date disagrees with its correction history')
 
 
 __all__ = ['TransferredCorrection', 'admit_correction', 'correction_members', 'correction_proof', 'verify_corrections']

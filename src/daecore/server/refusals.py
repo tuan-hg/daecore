@@ -69,7 +69,6 @@ _STEPS: dict[str, NextStep] = {
     'readoption_ineligible': NextStep('Inspect the memory and its history: save different wording, or correct its '
                                       'current replacement.', _AGENT),
     'correction_history_conflict': NextStep('Ask the operator to inspect the correction history with a full health check.', _OPERATOR),
-    'correction_history_limit': NextStep('Ask the operator to review the size of the connected correction history.', _OPERATOR),
     'correction_inactive': NextStep('Nothing is left to undo; inspect the memory for its current state.', _AGENT),
     'correction_unrecoverable': NextStep('This correction cannot be undone; make a new correction instead.', _AGENT),
     'correction_has_dependents': NextStep('Later work relies on this correction; make a new correction instead of '

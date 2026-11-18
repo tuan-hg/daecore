@@ -667,14 +667,16 @@ def test_a_store_read_while_it_changed_or_that_failed_is_read_again(tmp_path) ->
 def test_health_observes_retirement_drift_and_counts_repairs_without_writing(tmp_path):
     from contextlib import closing
 
-    from daecore.memory.annotation_writes import annotate_record
+    from daecore.memory.annotation_writes import annotate_record, withdraw_annotation
     from daecore.memory.assurance_provider import inspect_memory_connection
     from daecore.memory.correction import supersede_record
+    from daecore.memory.records.revisions import MemoryRevisionError
     from daecore.memory.store import MemoryStore
     from tests._helpers.memory_store import store_config
 
     with closing(MemoryStore(store_config(tmp_path))) as store:
         old, new = [store.remember(text).record for text in ('Use the old rule.', 'Use the new rule.')]
+        note = annotate_record(store, old.id, content='Check this rule.', expected_revisions=reviewed_revisions(store, old.id))
         supersede_record(store, old.id, CorrectionRequest(
             reason='The rule changed.', expected_revisions=reviewed_revisions(store, old.id, winner=new)),
             replacement=Replacement(new))
@@ -689,6 +691,8 @@ def test_health_observes_retirement_drift_and_counts_repairs_without_writing(tmp
             return inspection.correction_faults, inspection.retirement_drift, inspection.retirement_repairs
 
         assert observe() == (1, 1, 0)
-        annotate_record(store, new.id, content='The new rule applies here.',
-                        expected_revisions=reviewed_revisions(store, new.id))
+        # The edit that names the drifted memory repairs it and is refused once.
+        with pytest.raises(MemoryRevisionError, match='repaired'):
+            withdraw_annotation(store, old.id, note_id=note['note_id'],
+                                expected_revisions=reviewed_revisions(store, old.id))
         assert observe() == (0, 0, 1)
