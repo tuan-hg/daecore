@@ -128,7 +128,7 @@ def upsert_record(
     payload = record.to_dict()
     from daecore.memory.canonical._revisions import next_revision
 
-    previous = conn.execute('SELECT payload, state_revision FROM records WHERE id=?', (record.id,)).fetchone()
+    previous = conn.execute('SELECT document, state_revision FROM records WHERE id=?', (record.id,)).fetchone()
     new_semantic_state = semantic_state(payload)
     old_payload = None
     try:
@@ -316,7 +316,7 @@ _RECORD_INSERT_SQL = (
     + ") VALUES ("
     + ", ".join("?" for _ in RECORD_COLUMNS)
     + ") ON CONFLICT(id) DO UPDATE SET "
-    + ", ".join(f"{column}=excluded.{column}" for column in RECORD_COLUMNS if column != 'id')
+    + ", ".join(f"{column}=excluded.{column}" for column in RECORD_COLUMNS if column not in ('id', 'closing_operation_key'))
     + " RETURNING rowid"
 )
 
@@ -356,9 +356,17 @@ def write_held_payload(conn, record_id: str, raw_payload: str, columns: tuple) -
     A held payload does not decode as a record, so it cannot take ``write_record``'s path.
     """
     conn.execute(
-        'UPDATE records SET payload = ?, superseded_by = ?, pending_winner_for = ?, invalid_at = ? WHERE id = ?',
+        'UPDATE records SET payload=?, superseded_by=?, pending_winner_for=?, invalid_at=?,'
+        ' route_state=?, route_incarnation_id=? WHERE id=?',
         (raw_payload, *columns, record_id),
     )
+
+
+def stored_payload(document: dict) -> dict:
+    """The part of a memory document stored as JSON. Retirement lives in the record columns."""
+    from daecore.memory.records.retirement import RETIREMENT_FIELDS
+
+    return {key: value for key, value in document.items() if key not in RETIREMENT_FIELDS}
 
 
 def record_row(
@@ -367,13 +375,7 @@ def record_row(
     state_revision: int,
     payload: dict[str, Any] | None = None,
 ) -> tuple:
-    """Build the explicit-column tuple for the records INSERT.
-
-    The payload column stores the full to_dict() JSON; explicit columns
-    are a subset used for SQL filtering. read_records() always rehydrates
-    from payload so any future field added to MemoryRecord without a
-    column update still survives round-trip.
-    """
+    """Split one logical memory document into its persisted columns and JSON payload."""
     d = record.to_dict() if payload is None else payload
     return (
         d['id'],
@@ -389,12 +391,15 @@ def record_row(
         input_digest(memory_input(d['content'])),
         d.get('invalid_at'),
         d['closed_by'],
+        None,  # Assigned from the completed operation history inside the same transaction.
+        record.succession.state if record.succession else None,
+        record.succession.target_incarnation_id if record.succession else None,
         d.get('pending_winner_for'),
         d.get('tier_mode'),
         d.get('dormant_at'),
         d.get('auto_long_until'),
         int(d['schema_version']),
-        json.dumps(d, sort_keys=True),
+        json.dumps(stored_payload(d), sort_keys=True),
     )
 
 

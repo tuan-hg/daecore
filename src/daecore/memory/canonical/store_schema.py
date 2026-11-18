@@ -81,6 +81,9 @@ RECORD_COLUMNS = (
     "classifier_input_digest",
     "invalid_at",
     "closed_by",
+    "closing_operation_key",
+    "route_state",
+    "route_incarnation_id",
     "pending_winner_for",
     "tier_mode",
     "dormant_at",
@@ -140,6 +143,11 @@ CREATE TABLE {existence}{table} (
     closed_by                    TEXT CHECK (
         closed_by IS NULL OR ({_CLOSED_BY_CHECK})
     ),
+    closing_operation_key        INTEGER REFERENCES correction_operations(operation_key)
+                                 ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED,
+    route_state                  TEXT CHECK (route_state IN ('terminal','successor','unavailable')),
+    route_incarnation_id         TEXT CHECK (route_incarnation_id IS NULL OR
+                                 (length(route_incarnation_id)=64 AND route_incarnation_id NOT GLOB '*[^0-9a-f]*')),
     pending_winner_for           TEXT CHECK (
         pending_winner_for IS NULL OR ({_PENDING_CHECK})
     ),
@@ -153,6 +161,15 @@ CREATE TABLE {existence}{table} (
         schema_version = {MEMORY_SCHEMA_VERSION}
     ),
     payload                      TEXT NOT NULL,
+    document                     TEXT GENERATED ALWAYS AS (
+        CASE WHEN json_valid(payload) THEN
+            json_set(payload, '$.invalid_at', invalid_at, '$.closed_by', closed_by, '$.superseded_by', superseded_by,
+                '$.succession', json(CASE WHEN route_state IS NULL THEN NULL
+                    WHEN superseded_by IS NULL THEN json_object('state', route_state)
+                    ELSE json_object('state', route_state, 'target_id', superseded_by,
+                                     'target_incarnation_id', route_incarnation_id) END))
+        ELSE payload END
+    ) VIRTUAL,
     CHECK (
         origin_subtype IS NOT NULL
         AND length(origin_subtype) BETWEEN 1 AND 64

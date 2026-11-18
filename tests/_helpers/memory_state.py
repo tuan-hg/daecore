@@ -131,7 +131,12 @@ def append_historical_events(store, events: Sequence[MemoryEvent]) -> None:
 def raw_record_values(record: MemoryRecord) -> tuple:
     """Current-format columns for tests that intentionally bypass normal admission."""
     payload = record.to_dict()
-    values = {**payload, 'payload': json.dumps(payload, sort_keys=True), 'state_revision': 1,
+    route = record.succession
+    document = {key: value for key, value in payload.items()
+                if key not in ('invalid_at', 'closed_by', 'superseded_by', 'succession')}
+    values = {**payload, 'payload': json.dumps(document, sort_keys=True), 'state_revision': 1,
+              'route_state': route.state if route else None,
+              'route_incarnation_id': route.target_incarnation_id if route else None,
               'classifier_input_digest': input_digest(memory_input(payload['content']))}
     return tuple(values.get(column) for column in RECORD_COLUMNS)
 

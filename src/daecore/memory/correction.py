@@ -230,7 +230,7 @@ def _participant_ids(result: dict[str, Any]) -> tuple[str, ...]:
 
 
 # --------------------------------------------------------------------------
-# Supersede (SAC entry point)
+# Apply a correction
 # --------------------------------------------------------------------------
 
 def _require_correction_winner(

@@ -55,6 +55,7 @@ from daecore.memory.canonical._facet_labels import StoredLabel
 from daecore.memory.canonical.connections import StoreConnections
 from daecore.memory.canonical.correction_rows import (
     Position,
+    bind_closing_operations,
     require_consistent_history,
     write_operation,
     write_undo,
@@ -250,7 +251,7 @@ class CanonicalDatabase(StoreConnections):
             if operation is not None:
                 first = conn.execute('SELECT rowid FROM events WHERE event_id=?', (events[0].event_id,)).fetchone()[0]
                 write_operation(conn, operation, description='kept', position=Position(first))
-                require_consistent_history(conn, participants)
+                bind_closing_operations(conn, participants)
             from daecore.memory.canonical._revisions import receipt_revisions
 
             revisions = receipt_revisions(conn, revision_ids)
@@ -287,7 +288,7 @@ class CanonicalDatabase(StoreConnections):
                     (pair, UNAVAILABLE_SUCCESSION) for pair in erasure.targets))
                 counts = _erasure.apply(writer.connection, erasure, erasure_generation=None)
                 write_undo(writer.connection, decision, events)
-                require_consistent_history(writer.connection, participants)
+                bind_closing_operations(writer.connection, participants)
                 from daecore.testing.crashpoints import crashpoint
 
                 crashpoint('correction-cancel-before-intent')
@@ -383,6 +384,9 @@ class CanonicalDatabase(StoreConnections):
             remaining = remove({identity: incarnation for identity, incarnation in all_removals.items() if identity not in removed})
             counts.records_deleted += remaining.records_deleted
             counts.events_deleted += remaining.events_deleted
+            if processed:
+                touched = {ref.record_id for decision in processed for ref in decision.references if ref.record_id is not None}
+                bind_closing_operations(conn, touched)
             writer.set_changes([record for identity, record in records.items() if identity not in all_removals],
                                [event for event in events if event.record_id not in all_removals])
             from daecore.memory.canonical.retry_outcomes import recover_cancellation_outcome

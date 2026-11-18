@@ -1,4 +1,4 @@
-"""SAC MCP tools — correct_memory + revert_correction (server surface).
+"""The correct_memory and revert_correction MCP tools.
 
 Field-validation pins plus end-to-end retire/replace/revert against a temp store,
 mirroring test_server_conflict_validation.py's harness.

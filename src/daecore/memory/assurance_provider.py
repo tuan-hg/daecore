@@ -81,7 +81,7 @@ def inspect_memory_connection(
     payload_faults = 0
     for row in record_rows:
         record_id = str(row["id"])
-        record, failure = decode_record(record_id, row["payload"])
+        record, failure = decode_record(record_id, row["document"])
         if failure is not None:
             undecoded[record_id] = row["payload"]
             hold = holds.get(record_id)

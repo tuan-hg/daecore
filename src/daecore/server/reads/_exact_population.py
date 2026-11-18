@@ -230,7 +230,7 @@ class MemoryPopulation:
             citations = ', ' + assertion_count_sql('rec.payload') + ' AS citation_count'
         extra = f', {retired_how_sql(database=database)} AS retired_how' if columns.retirement else ''
         extra += f', {memory_size_sql()} AS size' if columns.size else ''
-        return (f'{"rec.payload, " if columns.payload else ""}{_STORED_BODY if columns.body else ""}'
+        return (f'{"rec.document AS payload, " if columns.payload else ""}{_STORED_BODY if columns.body else ""}'
                 f'{_MEMORY_COLUMNS}, {_label_columns(self.snapshot.label_contract)}{citations}{extra}')
 
 

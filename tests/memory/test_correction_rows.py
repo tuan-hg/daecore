@@ -4,6 +4,7 @@ Each test runs real writes, stores what each write boundary prepared through the
 rows' answers with the answers the same store's history gives: each operation's facts and assessment, and the
 state the derivation expects of every memory.
 """
+import json
 import sqlite3
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -62,6 +63,29 @@ from tests._helpers.memory_revisions import reviewed_revisions
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 NOW = datetime(2026, 11, 15, tzinfo=UTC)
 _CORRECTION_ENTRIES = ('superseded', 'canceled_correction', 'correction_reverted', 'readopted')
+
+
+def test_retirement_columns_supply_the_memory_document_and_bind_the_exact_closing_operation(store):
+    target, winner = [store.remember(text, now=NOW).record for text in ('The earlier rule.', 'The later rule.')]
+    correction = supersede_record(store, target.id, CorrectionRequest(
+        reason='The rule changed.', now=NOW, expected_revisions=reviewed_revisions(store, target.id, winner=winner)),
+        replacement=Replacement(winner))
+    conn = store.database._connection()
+
+    def stored():
+        return conn.execute('SELECT r.payload, r.document, r.route_state, r.route_incarnation_id, op.public_id'
+                            ' FROM records r LEFT JOIN correction_operations op ON op.operation_key=r.closing_operation_key'
+                            ' WHERE r.id=?', (target.id,)).fetchone()
+
+    row = stored()
+    assert {'invalid_at', 'closed_by', 'superseded_by', 'succession'}.isdisjoint(json.loads(row['payload']))
+    assert (row['public_id'], row['route_state'], row['route_incarnation_id']) == (
+        correction['correction_id'], 'successor', winner.incarnation_id)
+    assert json.loads(row['document']) == store.get(target.id).to_dict()
+    revert_correction(store, correction['correction_id'], now=NOW)
+    row = stored()
+    assert (row['public_id'], row['route_state'], row['route_incarnation_id']) == (None, None, None)
+    assert store.get(target.id).is_current
 
 
 class _Rows:

@@ -175,7 +175,7 @@ def citation_record_reader(store_conn, consent, *, references=None):
             return {}
         # Read from the named memories, so a read's cost follows how many are named.
         return {str(row[0]): MemoryRecord.from_dict(json.loads(row[1])) for row in store_conn.execute(
-            'SELECT r.id, p.payload FROM json_each(?) wanted CROSS JOIN record_queries r ON r.id=wanted.value '
+            'SELECT r.id, p.document FROM json_each(?) wanted CROSS JOIN record_queries r ON r.id=wanted.value '
             f'JOIN records p ON p.id=r.id WHERE {visible}',
             (json.dumps(sorted(set(wanted))), *parameters),
         )}
@@ -284,7 +284,7 @@ def citation_backlog(store_conn, index_conn, *, scopes, roots, consent,
     after = ''
     while True:
         rows = store_conn.execute(
-            'SELECT p.id, p.payload FROM records p JOIN record_queries r ON r.id=p.id '
+            'SELECT p.id, p.document FROM records p JOIN record_queries r ON r.id=p.id '
             f'WHERE r.id>? AND {eligible} AND EXISTS ('
             "SELECT 1 FROM canonical_citations c WHERE c.holder_id=r.id) "
             'ORDER BY r.id LIMIT 128', (after, *params),

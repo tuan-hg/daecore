@@ -165,7 +165,7 @@ def test_erasure_scrubs_record_and_event_references_via_reverse_index(tmp_path):
     assert [tuple(row) for row in conn.execute(
         'SELECT owner_kind, owner_id, owner FROM durable_reference_index WHERE target_id = ?', (target.id,),
     )] == [('record', survivor.id, 'written')]
-    expected = {('record', str(row[0]), *reference) for row in conn.execute('SELECT id, payload FROM records')
+    expected = {('record', str(row[0]), *reference) for row in conn.execute('SELECT id, document FROM records')
                 for reference in indexed_reference_rows(json.loads(row[1]))}
     expected |= {('event', str(row[0]), *reference) for row in conn.execute('SELECT event_id, payload FROM events')
                  for reference in indexed_reference_rows(json.loads(row[1]), event=True)}
@@ -421,7 +421,8 @@ def test_erasing_a_target_unlinks_its_pending_winner_without_publishing_it(tmp_p
     _schedule(config, target)
     connection = store.database._connection()
     if held:
-        malformed = {**pending.to_dict(), 'origin': 'invalid-origin'}
+        malformed = json.loads(connection.execute('SELECT payload FROM records WHERE id=?', (pending.id,)).fetchone()[0])
+        malformed['origin'] = 'invalid-origin'
         if held == 'missing_created':
             malformed.pop('created_at')
         elif held == 'missing_pending':
@@ -437,12 +438,14 @@ def test_erasing_a_target_unlinks_its_pending_winner_without_publishing_it(tmp_p
             connection.commit()
     execute_due_forgets(config, now=_DUE, store=store)
     row = connection.execute(
-        'SELECT payload, pending_winner_for, invalid_at, created_at FROM records WHERE id = ?', (pending.id,),
+        'SELECT payload, document, closing_operation_key, pending_winner_for, invalid_at, created_at FROM records WHERE id=?',
+        (pending.id,),
     ).fetchone()
     assert row['pending_winner_for'] is None and row['invalid_at'] == row['created_at']
     if held:
         survivor = json.loads(row['payload'])
-        assert survivor['pending_winner_for'] is None and survivor['invalid_at'] == row['created_at']
+        assert survivor['pending_winner_for'] is None and 'invalid_at' not in survivor
+        assert json.loads(row['document'])['invalid_at'] == row['created_at']
         if held == 'missing_created':
             assert 'created_at' not in survivor, 'erasure must not repair unrelated damaged payload fields'
         else:
@@ -456,6 +459,8 @@ def test_erasing_a_target_unlinks_its_pending_winner_without_publishing_it(tmp_p
         assert survivor.content == pending.content
         assert survivor.pending_winner_for is None
         assert not survivor.is_current and survivor.invalid_at == survivor.created_at
+    assert connection.execute('SELECT kind FROM correction_operations WHERE operation_key=?',
+                              (row['closing_operation_key'],)).fetchone()[0] == 'abandon'
     assert store.database._connection().execute(
         'SELECT COUNT(*) FROM durable_reference_index WHERE target_id = ?', (target.id,),
     ).fetchone()[0] == 0
@@ -485,7 +490,7 @@ def test_one_failed_request_does_not_starve_a_later_due_request(
 
 
 def test_erasure_does_not_copy_unrelated_malformed_held_state_into_columns(tmp_path):
-    from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
+    from daecore.memory.canonical.record_holds import PayloadFailure, create_hold, payload_sha256
 
     config = _config(tmp_path)
     store = MemoryStore(config)
@@ -493,8 +498,8 @@ def test_erasure_does_not_copy_unrelated_malformed_held_state_into_columns(tmp_p
     survivor = _remember(store, 'A quarantined survivor.', linked_memory_ids=[target.id])
     _schedule(config, target)
     connection = store.database._connection()
-    malformed = {**survivor.to_dict(), 'invalid_at': 'not-a-time'}
-    raw = json.dumps(malformed)
+    stored = connection.execute('SELECT payload, updated_at FROM records WHERE id=?', (survivor.id,)).fetchone()
+    raw = json.dumps({**json.loads(stored['payload']), 'updated_at': 'not-a-time'})
     with store._locked():
         connection.execute('UPDATE records SET payload=? WHERE id=?', (raw, survivor.id))
         create_hold(connection, record_id=survivor.id, raw_payload=raw,
@@ -502,10 +507,14 @@ def test_erasure_does_not_copy_unrelated_malformed_held_state_into_columns(tmp_p
                     current_runtime_identity='erasure-test')
         connection.commit()
     execute_due_forgets(config, now=_DUE, store=store)
-    row = connection.execute('SELECT invalid_at, payload FROM records WHERE id=?', (survivor.id,)).fetchone()
-    assert row['invalid_at'] is None
+    row = connection.execute(
+        'SELECT r.invalid_at, r.updated_at, r.payload, h.payload_sha256 FROM records r '
+        'JOIN record_holds h ON h.record_id=r.id WHERE r.id=?', (survivor.id,),
+    ).fetchone()
+    assert row['invalid_at'] is None and row['updated_at'] == stored['updated_at']
+    assert row['payload_sha256'] == payload_sha256(row['payload'])
     payload = json.loads(row['payload'])
-    assert payload['linked_memory_ids'] == [] and payload['invalid_at'] == 'not-a-time'
+    assert payload['linked_memory_ids'] == [] and payload['updated_at'] == 'not-a-time'
 
 
 def test_erasure_keeps_a_survivor_alternate_phrasing_that_quotes_the_erased_id(tmp_path):

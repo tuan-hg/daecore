@@ -103,11 +103,10 @@ class MemoryProjection:
                 conn.close()
 
     def remove(self, memory_id: str) -> None:
-        """Drop a record's index row — the active reaper for SAC supersession (and the
-        replacement retired by undo). Mirror of ``_project_record_into_index``: a short
-        write connection, no embedder (removal is
-        content-free). Raising is fine — the store is the source of truth and the next
-        full reindex reconciles."""
+        """Remove a retired memory from the search index, including a replacement retired by undo.
+
+        This opens a short write connection. A later full reindex can retry a failed removal from the store.
+        """
         from daecore.memory import index_projection
         from daecore.storage.index import generations as gens
 

@@ -149,7 +149,7 @@ def stale_holds(conn: Any, *, current_runtime_identity: str) -> list[Any]:
     return conn.execute(
         "SELECT h.record_id, h.payload_sha256, h.reason_code, "
         "h.runtime_identity, h.record_schema_version, "
-        "r.payload FROM record_holds AS h "
+        "r.payload, r.document FROM record_holds AS h "
         "LEFT JOIN records AS r ON r.id = h.record_id "
         "WHERE h.runtime_identity <> ? "
         "ORDER BY h.record_id",
@@ -248,7 +248,7 @@ def decode_or_hold(row: Any, *, connection: Callable[[], Any], read_only: bool) 
             if create_hold(
                 conn,
                 record_id=record_id,
-                raw_payload=row['payload'],
+                raw_payload=row['raw_payload'],
                 failure=failure,
                 current_runtime_identity=runtime_identity(),
             ):
@@ -271,7 +271,7 @@ def _recheck_held(held: Any) -> tuple[MemoryRecord | None, str | None, PayloadFa
     raw_hash = payload_sha256(raw_payload)
     if not hmac.compare_digest(raw_hash, str(held['payload_sha256'])):
         return None, raw_hash, PayloadFailure('held_payload_hash_changed', version)
-    record, failure = decode_record(str(held['record_id']), raw_payload)
+    record, failure = decode_record(str(held['record_id']), held['document'])
     return record, raw_hash, failure
 
 

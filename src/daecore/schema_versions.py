@@ -56,6 +56,6 @@
 # Index schema 37 retains comparable coverage descriptions for name scans.
 # Index schema 38 records the files and directories a name scan excluded.
 INDEX_SCHEMA_VERSION = 38
-MEMORY_SCHEMA_VERSION = 22
+MEMORY_SCHEMA_VERSION = 23
 
 __all__ = ["INDEX_SCHEMA_VERSION", "MEMORY_SCHEMA_VERSION"]

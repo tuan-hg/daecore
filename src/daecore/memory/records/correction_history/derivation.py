@@ -38,8 +38,8 @@ class DerivedState:
 
     ``route_known`` is False when the evidence never established the route; such a state still fixes the period.
     ``closing`` names the operation that closed the period when it has no public correction id (an abandoned
-    staging, for one); a period is identified by it, or else by ``closed_by``. Stored records do not carry it yet,
-    so a comparison with a stored record compares the public owner only.
+    staging, for one); a period is identified by it, or else by ``closed_by``. A decoded memory exposes
+    the public correction ID. Its database row also holds the local closing operation key.
     """
 
     invalid_at: str | None
@@ -61,7 +61,7 @@ class DerivedState:
     def agrees(self, other: DerivedState | None, *, partial: bool = False, stored: bool = False) -> bool:
         """Whether ``other`` is the same period; ``partial`` relaxes only a route either side cannot compare.
 
-        ``stored`` says ``other`` was read from a stored record, which names only the period's public owner.
+        ``stored`` says ``other`` came from a decoded memory, which exposes the period's public owner.
         """
         if other is None:
             return False

@@ -94,7 +94,7 @@ class HistoryReads:
         found = {'target': target_id, 'shortest': shortest, 'beyond': shortest + 'g'}
         conn = self._connection()
         records = [str(row[0]) for row in conn.execute(
-            f'WITH {owners} SELECT payload FROM records '
+            f'WITH {owners} SELECT document FROM records '
             "WHERE id IN (SELECT owner_id FROM owners WHERE owner_kind='record') ORDER BY id", found)]
         relying = ', '.join(f"'{kind}'" for kind in sorted(
             {event.value for event in ASSERTION_EVENT_TYPES} | {MemoryEventType.CITATIONS_CHANGED.value}))

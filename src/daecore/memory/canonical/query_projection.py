@@ -159,20 +159,19 @@ QUERY_TRIGGERS = (
             INSERT INTO records_fts(rowid, content) VALUES (NEW.rowid, NEW.content);
         END""",
     """CREATE TRIGGER IF NOT EXISTS records_query_state_update
-        AFTER UPDATE OF origin, invalid_at, superseded_by, pending_winner_for, closed_by, incarnation_id ON records
+        AFTER UPDATE OF origin, invalid_at, superseded_by, pending_winner_for, closed_by, incarnation_id,
+            route_incarnation_id, route_state ON records
         WHEN OLD.origin IS NOT NEW.origin OR OLD.invalid_at IS NOT NEW.invalid_at
             OR OLD.superseded_by IS NOT NEW.superseded_by
             OR OLD.pending_winner_for IS NOT NEW.pending_winner_for
             OR OLD.closed_by IS NOT NEW.closed_by
             OR OLD.incarnation_id IS NOT NEW.incarnation_id
+            OR OLD.route_incarnation_id IS NOT NEW.route_incarnation_id OR OLD.route_state IS NOT NEW.route_state
         BEGIN UPDATE record_queries SET origin=NEW.origin, invalid_at=NEW.invalid_at,
             superseded_by=NEW.superseded_by, pending_winner_for=NEW.pending_winner_for, closed_by=NEW.closed_by,
             incarnation_id=NEW.incarnation_id,
-            successor_incarnation_id=CASE WHEN json_valid(NEW.payload) THEN
-                CASE WHEN json_extract(NEW.payload, '$.succession.target_id')=NEW.superseded_by
-                THEN json_extract(NEW.payload, '$.succession.target_incarnation_id') END END,
-            successor_unavailable=CASE WHEN json_valid(NEW.payload) THEN
-                CASE WHEN json_extract(NEW.payload, '$.succession.state')='unavailable' THEN 1 ELSE 0 END ELSE 0 END
+            successor_incarnation_id=NEW.route_incarnation_id,
+            successor_unavailable=CASE WHEN NEW.route_state='unavailable' THEN 1 ELSE 0 END
             WHERE rowid=NEW.rowid; END""",
     """CREATE TRIGGER IF NOT EXISTS events_activity_delete AFTER DELETE ON events
         BEGIN

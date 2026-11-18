@@ -37,6 +37,7 @@ from daecore.memory.records.correction_history.operations import (
     Ownership,
     Participant,
 )
+from daecore.memory.records.retirement import RETIREMENT_FIELDS
 from daecore.memory.records.succession import (
     TERMINAL_SUCCESSION,
     UNAVAILABLE_SUCCESSION,
@@ -46,8 +47,6 @@ from daecore.time_utils import format_time, parse_time
 
 from .correction_references import index_names
 from .correction_row_data import OperationRows, RouteEvidence, read_rows, read_rows_by_key
-
-_SUCCESSION_KEY = 'succession'
 
 
 @dataclass(frozen=True, slots=True, order=True)
@@ -462,13 +461,10 @@ def _require_proved(operation: Operation, *, description: str, complete: bool,
             raise CorrectionHistoryError('the inverse does not account for its retained winner')
 
 
-_RETIREMENT_FIELDS = frozenset({'superseded_by', 'invalid_at', 'closed_by', _SUCCESSION_KEY})
-
-
 def _require_retired(captured) -> None:
     """A reopened replacement's state before the reopening, held without the description: its retirement fields
     alone, as its undo restored them, and a retirement."""
-    if not isinstance(captured, dict) or set(captured) != _RETIREMENT_FIELDS or captured['invalid_at'] is None:
+    if not isinstance(captured, dict) or set(captured) != set(RETIREMENT_FIELDS) or captured['invalid_at'] is None:
         raise CorrectionHistoryError('a reopened replacement was retired before the reopening')
     validate_retirement_state(captured)
 
@@ -734,6 +730,20 @@ def require_consistent_history(conn, memory_ids):
     return result
 
 
+def bind_closing_operations(conn, memory_ids):
+    """Check the affected histories and bind each retirement to the operation that closed its current period."""
+    history = require_consistent_history(conn, memory_ids)
+    for identity, expected in history.expected.items():
+        closing, _at = expected.state.period
+        if isinstance(closing, str):
+            row = conn.execute('SELECT operation_key FROM correction_operations WHERE public_id=?', (closing,)).fetchone()
+            if row is None:
+                raise CorrectionHistoryError('the closing correction has no stored operation')
+            closing = row[0]
+        conn.execute('UPDATE records SET closing_operation_key=? WHERE id=? AND closing_operation_key IS NOT ?',
+                     (closing, identity, closing))
+
+
 def read_history(conn, memory_ids=None):
     """The ordered decisions connected to the selected memories, or every decision for a full inspection.
 
@@ -801,5 +811,5 @@ def surviving_routes(conn, changes):
 
 
 __all__ = ['Position', 'StoredCancellation', 'StoredOperation', 'Timeline',
-           'prove', 'prove_timeline', 'read_history', 'read_operation', 'require_consistent_history',
+           'bind_closing_operations', 'prove', 'prove_timeline', 'read_history', 'read_operation', 'require_consistent_history',
            'stored_time', 'surviving_routes', 'write_abandonment', 'write_cancellation', 'write_operation', 'write_undo']

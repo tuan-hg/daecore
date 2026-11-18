@@ -37,7 +37,7 @@ def _metadata_value(key: str) -> str:
 
 
 _OBSERVED_RECORDS_SQL = (
-    'SELECT id, incarnation_id, payload, state_revision, '
+    'SELECT id, incarnation_id, document AS payload, payload AS raw_payload, state_revision, '
     '(SELECT value FROM daecore_meta WHERE key=?) AS publication_epoch '
     'FROM records WHERE id NOT IN (SELECT record_id FROM record_holds)'
 )
@@ -82,7 +82,7 @@ class RecordReads:
         conn = self._connection()
         out: dict[str, MemoryRecord] = {}
         for row in conn.execute(
-            'SELECT id, payload FROM records '
+            'SELECT id, document AS payload, payload AS raw_payload FROM records '
             'WHERE id NOT IN (SELECT record_id FROM record_holds)'
         ).fetchall():
             record = self._decode_or_hold(row)
@@ -113,7 +113,7 @@ class RecordReads:
         mistaken for a new passage.
         """
         rows = self._connection().execute(
-            'SELECT r.id, r.payload, h.record_id AS held FROM record_queries q '
+            'SELECT r.id, r.document AS payload, r.payload AS raw_payload, h.record_id AS held FROM record_queries q '
             'JOIN records r ON r.id = q.id '
             'LEFT JOIN record_holds h ON h.record_id = r.id '
             "WHERE q.origin = 'imported' AND q.source_consent_key = ? "
@@ -145,7 +145,7 @@ class RecordReads:
         if not wanted:
             return []
         rows = self._connection().execute(
-            'SELECT q.id, r.payload FROM record_queries q JOIN records r ON r.id = q.id '
+            'SELECT q.id, r.document AS payload FROM record_queries q JOIN records r ON r.id = q.id '
             "WHERE q.origin = 'imported' AND q.source_consent_key = ? AND q.source_path = ? AND q.source_id = ? "
             'AND q.id NOT IN (SELECT record_id FROM record_holds) '
             f'AND {_metadata_value(CONTENT_HASH_KEY)} = ? '
@@ -159,19 +159,19 @@ class RecordReads:
         """Read bounded keyset pages, applying supplied access before decoding bodies."""
         if batch_size < 1:
             raise ValueError("record batch size must be positive")
-        relation, payload = 'records r', 'r.payload'
+        relation, stored = 'records r', 'r'
         predicate, parameters = 'r.id NOT IN (SELECT record_id FROM record_holds)', []
         if consent is not None:
             from daecore.memory.policy import canonical_selection_sql
 
-            relation, payload = 'record_queries r JOIN records rec ON rec.id=r.id', 'rec.payload'
+            relation, stored = 'record_queries r JOIN records rec ON rec.id=r.id', 'rec'
             predicate, parameters = canonical_selection_sql(consent, current=current_only)
         last_id: str | None = None
         while True:
             seek = '' if last_id is None else ' AND r.id>?'
             values = [*parameters, *(() if last_id is None else (last_id,)), batch_size]
             rows = self._connection().execute(
-                f'SELECT r.id,{payload} AS payload FROM {relation} WHERE {predicate}{seek} ORDER BY r.id LIMIT ?',
+                f'SELECT r.id,{stored}.document AS payload,{stored}.payload AS raw_payload FROM {relation} WHERE {predicate}{seek} ORDER BY r.id LIMIT ?',
                 values,
             ).fetchall()
             if not rows:

@@ -65,6 +65,11 @@ class PreparedErasure:
     admitted_successions: tuple[tuple[tuple[str, str], SuccessionEndpoint], ...] | None = None
 
 
+def _abandon_staging(conn, identity, incarnation, created_at):
+    closing = correction_rows.write_abandonment(conn, identity, incarnation, created_at)
+    conn.execute('UPDATE records SET closing_operation_key=? WHERE id=?', (closing, identity))
+
+
 def scrub_references(
     conn, erased: set[str], *, successions: dict[tuple[str, str], SuccessionEndpoint] | None = None,
     keep_citations: bool = False,
@@ -129,7 +134,8 @@ def scrub_references(
     route_changes = {}
     for survivor_id in sorted(affected_records - erased):
         row = conn.execute(
-            'SELECT payload, created_at, incarnation_id, closed_by, superseded_by, pending_winner_for, invalid_at'
+            'SELECT payload, document, created_at, incarnation_id, closed_by, superseded_by, pending_winner_for, invalid_at'
+            ', route_state, route_incarnation_id'
             ' FROM records WHERE id = ?',
             (survivor_id,),
         ).fetchone()
@@ -137,14 +143,12 @@ def scrub_references(
             continue
         if survivor_id in held_ids:
             try:
-                payload = json.loads(row['payload'])
+                payload = json.loads(row['document'])
             except (TypeError, ValueError):
                 continue
             if not isinstance(payload, dict):
                 continue
-            # Erasure must clear both copies of a structural reference,
-            # even when damaged payload fields disagree with the columns.
-            # Keep this narrow: unrelated malformed fields stay held.
+            # A held body still has a stored route and can be an abandoned staging.
             pending_target = retirement.held_staging_target(payload, row['pending_winner_for'], erased)
             scrub_input = payload
             if pending_target is not None:
@@ -161,13 +165,13 @@ def scrub_references(
                 payload, rewritten, columns=row, created_at=row['created_at'], erased=erased,
                 excluded_instances=excluded, staging_erased=pending_target is not None)
             if pending_target is not None:
-                correction_rows.write_abandonment(conn, survivor_id, row['incarnation_id'], row['created_at'])
+                _abandon_staging(conn, survivor_id, row['incarnation_id'], row['created_at'])
             elif row['invalid_at'] is not None and (
                     row['superseded_by'] in erased or succession_instances(payload) & excluded.keys()):
                 route_changes[survivor_id] = (row['invalid_at'], row['closed_by'], UNAVAILABLE_SUCCESSION)
             if not changed and state == tuple(row[key] for key in retirement.HELD_COLUMNS):
                 continue
-            raw = json.dumps(rewritten, sort_keys=True)
+            raw = json.dumps(_rows.stored_payload(rewritten), sort_keys=True)
             _rows.write_held_payload(conn, survivor_id, raw, state)
             from daecore.memory.canonical._revisions import advance_record
 
@@ -190,7 +194,7 @@ def scrub_references(
                     (survivor_id, json.dumps(sorted(erased))),
                 )
             continue
-        record, failure = decode_record(survivor_id, row['payload'])
+        record, failure = decode_record(survivor_id, row['document'])
         if failure is not None or record is None:
             raise MemoryStoreIntegrityError(
                 f'reference-indexed survivor {survivor_id!r} cannot '
@@ -203,7 +207,7 @@ def scrub_references(
             # memory action or advance its recorded-action timestamp.
             _rows.upsert_record(conn, record, force_projection=True)
             if abandoned:
-                correction_rows.write_abandonment(conn, record.id, record.incarnation_id, format_time(record.created_at))
+                _abandon_staging(conn, record.id, record.incarnation_id, format_time(record.created_at))
             elif route_changed and record.invalid_at is not None:
                 route_changes[record.id] = (format_time(record.invalid_at), record.closed_by, record.succession)
             if route_changed and record.closed_by is not None:
@@ -242,7 +246,7 @@ def _read_available_record(conn, identity):
     from daecore.memory.canonical.record_holds import decode_record
 
     row = conn.execute(
-        'SELECT r.payload FROM records r LEFT JOIN record_holds h ON h.record_id=r.id '
+        'SELECT r.document AS payload FROM records r LEFT JOIN record_holds h ON h.record_id=r.id '
         'WHERE r.id=? AND h.record_id IS NULL', (identity,),
     ).fetchone()
     if row is None:

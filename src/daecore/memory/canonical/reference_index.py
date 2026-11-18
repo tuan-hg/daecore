@@ -94,7 +94,7 @@ def rebuild_reference_index(conn: Any) -> bool:
         return False
     conn.execute('DELETE FROM durable_reference_index')
     conn.execute('DELETE FROM canonical_citations')
-    _reindex(conn, conn.execute('SELECT id, payload FROM records ORDER BY id'), owner_kind='record', owner_column='id',
+    _reindex(conn, conn.execute('SELECT id, document AS payload FROM records ORDER BY id'), owner_kind='record', owner_column='id',
              event=False, decode=MemoryRecord.from_dict, write=write_record_citations)
     _reindex(conn, conn.execute('SELECT event_id, payload FROM events ORDER BY rowid'), owner_kind='event',
              owner_column='event_id', event=True, decode=MemoryEvent.from_dict)

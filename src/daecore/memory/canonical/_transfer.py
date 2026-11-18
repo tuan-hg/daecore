@@ -7,6 +7,7 @@ from typing import Any
 from daecore.memory.canonical import (
     _rows,
 )
+from daecore.memory.canonical.correction_rows import bind_closing_operations
 from daecore.memory.canonical.correction_schema import CORRECTION_TABLES
 from daecore.memory.canonical.correction_transfer import admit_correction, correction_members
 from daecore.memory.canonical.erasure_ledger import ERASURE_GENERATION_FLOOR_META_KEY
@@ -70,7 +71,7 @@ def members(conn, *, retained_event=None):
         'correction_count': counts['correction_operations'],
     })
     for row in conn.execute(
-        'SELECT id, payload FROM records ORDER BY '
+        'SELECT id, document AS payload FROM records ORDER BY '
         f'{padded_time_sql("created_at")}, id'
     ):
         payload = _decode_transfer_member('record', row['id'], row['payload'], dict)
@@ -151,6 +152,7 @@ def publish(conn, members, *, erasure_generation):
             counts['corrections'] += 1
         else:
             raise ValueError(f'unknown transfer member kind {kind!r}')
+    bind_closing_operations(conn, None)
     _rows.advance_record_revision(conn)
     rotate_publication_epoch(conn)
     conn.execute(

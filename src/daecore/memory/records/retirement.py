@@ -129,7 +129,7 @@ def apply_erasure_change_to_payload(payload: dict[str, Any], change: ErasureChan
         payload[SUCCESSION_KEY] = UNAVAILABLE_SUCCESSION.to_dict()
 
 
-HELD_COLUMNS = ('superseded_by', 'pending_winner_for', 'invalid_at')
+HELD_COLUMNS = ('superseded_by', 'pending_winner_for', 'invalid_at', 'route_state', 'route_incarnation_id')
 
 
 def held_staging_target(payload: Mapping[str, Any], column: Any, erased: Collection[str]) -> str | None:
@@ -143,25 +143,23 @@ def held_staging_target(payload: Mapping[str, Any], column: Any, erased: Collect
 def held_erasure_columns(
     payload: Mapping[str, Any], rewritten: dict[str, Any], *, columns: Mapping[str, Any], created_at: Any,
     erased: Collection[str], excluded_instances: Collection[tuple[str, str]], staging_erased: bool,
-) -> tuple[Any, Any, Any]:
+) -> tuple:
     """The retirement columns a held record keeps after erasure, in ``HELD_COLUMNS`` order.
 
-    A held payload may carry unrelated malformed state, so a column takes the
-    scrubbed payload's value only where the scrub changed it. Nor can it prove
-    which copy of its replacement is true: when the column names an erased
-    memory, or the payload's route is bound to an excluded instance, both copies
-    lose the replacement (an explicit gap is written into ``rewritten``) rather
-    than publish an inferred link. An abandoned staging target leaves the record
-    closed at its creation.
+    Start from the stored columns because the held document can contain unrelated
+    malformed fields. If the route names an erased memory or an excluded instance,
+    mark it unavailable in the columns and in the document used to index references.
+    If the staging target was erased, close the unpublished record at its creation.
     """
-    state = [rewritten.get(key) if rewritten.get(key) != payload.get(key) else columns[key] for key in HELD_COLUMNS]
+    state = [columns[key] for key in HELD_COLUMNS]
     if columns['superseded_by'] in erased or any(
             instance in excluded_instances for instance in succession_instances(payload)):
         state[0] = None
+        state[3:] = ['unavailable', None]
         rewritten['superseded_by'] = None
         rewritten[SUCCESSION_KEY] = UNAVAILABLE_SUCCESSION.to_dict()
     if staging_erased:
-        state[1:] = [None, created_at]
+        state[:] = [None, None, created_at, 'unavailable', None]
     return tuple(state)
 
 
