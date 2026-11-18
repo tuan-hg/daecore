@@ -55,6 +55,9 @@ class HistoryReads:
         held = correction_reads.held_entries(self._connection(), ids)
         return [held[identity].correction_id for identity in ids if identity in held]
 
+    def timeline_participants(self, events):
+        return correction_reads.timeline_participants(self._connection(), events)
+
     def retirement_conflicts(self, memory_ids):
         """Compare the retained correction component with the memories it governs in this snapshot."""
         from daecore.memory.canonical.correction_rows import read_history

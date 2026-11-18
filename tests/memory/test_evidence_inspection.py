@@ -221,9 +221,15 @@ def test_owned_inspection_walks_supersession_chain_both_ways(tmp_path):
     assert winner_view['lineage']['events'][0]['replaces'] == [original.id]
     assert winner_view['lineage']['complete'] is True
     assert winner_view['expanded_bodies'][original.id] == 'stale durable claim'
+    participating = [entry for entry in winner_view['events']['rows'] if 'participant' in entry]
+    assert [(entry['event_type'], entry['participant']) for entry in participating] == [
+        ('correction_participant', {'operation_id': result['correction_id'], 'role': 'winner',
+                                    'incarnation_id': winner.incarnation_id})]
 
     original_view = inspect_evidence(original.id, store=store)
     assert original_view['record']['current'] is False
+    assert [entry['participant'] for entry in original_view['events']['rows'] if 'participant' in entry] == [
+        {'operation_id': result['correction_id'], 'role': 'target', 'incarnation_id': original.incarnation_id}]
     assert original_view['read_facts']['correction']['replaced_by'] == winner.id
     assert original_view['read_facts']['correction']['current_id'] == winner.id
 

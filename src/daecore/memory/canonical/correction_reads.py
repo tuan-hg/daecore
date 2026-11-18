@@ -622,6 +622,31 @@ class HeldEntry:
     replacement: str | None
 
 
+def timeline_participants(conn, events) -> dict[str, dict]:
+    """Resolve the participant references on one timeline page, including unidentified older retirements."""
+    kinds = {MemoryEventType.SUPERSEDED, MemoryEventType.CANCELED_CORRECTION, MemoryEventType.CORRECTION_REVERTED,
+             MemoryEventType.CORRECTION_PARTICIPANT, MemoryEventType.READOPTED}
+    subjects = {event.event_id: event.record_id for event in events if event.event_type in kinds}
+    if not subjects:
+        return {}
+    rows = conn.execute(
+        'WITH wanted(id) AS (SELECT value FROM json_each(?)),'
+        ' slots AS (SELECT wanted.id, p.operation_key, p.role, p.memory_id, p.incarnation_id FROM wanted'
+        ' CROSS JOIN correction_participants p ON p.entry_id=wanted.id'
+        ' UNION ALL SELECT wanted.id, p.operation_key, p.role, p.memory_id, p.incarnation_id FROM wanted'
+        ' CROSS JOIN correction_participants p ON p.undo_entry_id=wanted.id)'
+        ' SELECT s.id, o.public_id, s.role, s.memory_id, s.incarnation_id FROM slots s'
+        ' JOIN correction_operations o ON o.operation_key=s.operation_key', (json.dumps(list(subjects)),))
+    result = {}
+    for identity, decision, role, memory_id, instance in rows:
+        if subjects[identity] != memory_id or identity in result:
+            raise CorrectionHistoryError(f'timeline entry {identity} has a conflicting participant')
+        result[identity] = {'operation_id': decision, 'role': role, 'incarnation_id': instance}
+    if len(result) != len(subjects):
+        raise CorrectionHistoryError('a correction timeline entry has no retained participant')
+    return result
+
+
 def held_entries(conn, event_ids) -> dict[str, HeldEntry]:
     """The correction holding each of these entries, by entry id; an entry no correction holds is left out.
 

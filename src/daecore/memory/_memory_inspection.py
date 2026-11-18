@@ -109,7 +109,7 @@ def inspect_memory(store, observation, view: MemoryView) -> dict[str, Any]:
             **(label_payload(store, input_digest(memory_input(record.content)), contract=view.contract)
                if view.classifier_installed else {}),
         },
-        'events': _events_payload(events, record.id, view),
+        'events': _events_payload(store, events, record.id, view),
     }
     if creator is not None:
         payload['created_by'] = creator
@@ -211,7 +211,7 @@ def _annotations_payload(record: MemoryRecord) -> dict[str, Any]:
     return {'active': active, 'active_total': len(active)}
 
 
-def _events_payload(events, memory_id: str, view: MemoryView) -> dict[str, Any]:
+def _events_payload(store, events, memory_id: str, view: MemoryView) -> dict[str, Any]:
     """Typed events in durable append order, including received history, or their count alone."""
     rows = events if view.classifier_installed else [
         event for event in events if event.event_type not in {'classified', 'restamped'}
@@ -221,11 +221,13 @@ def _events_payload(events, memory_id: str, view: MemoryView) -> dict[str, Any]:
     limit = max(1, min(int(view.events_limit), _EVENTS_PAGE_MAX))
     offset = max(0, int(view.events_offset))
     page = rows[offset:offset + limit]
+    participation = store.timeline_participants(page)
     next_offset = offset + len(page)
     return {
         'total': len(rows),
         'returned': len(page),
-        'rows': [event.to_dict() for event in page],
+        'rows': [{**event.to_dict(), **({'participant': participation[event.event_id]}
+                                       if event.event_id in participation else {})} for event in page],
         'continuation': (
             events_cursor(memory_id, offset=next_offset, classifier_installed=view.classifier_installed)
             if next_offset < len(rows)
