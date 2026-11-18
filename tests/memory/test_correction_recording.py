@@ -10,20 +10,15 @@ from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.correction_state import review_retirement
 from daecore.memory.records.authorship import ATTRIBUTION_FIELDS, UNATTRIBUTED, author_chain
 from daecore.memory.records.contracts import MemoryEventType
+from daecore.memory.records.correction_history.contracts import (
+    CorrectionHistoryError,
+    WinnerDisposition,
+)
 from daecore.memory.records.correction_history.derivation import (
     AdoptionSlot,
     DerivedState,
     observed,
 )
-from daecore.memory.records.correction_history.occurrences import (
-    CorrectionHistoryError,
-    WinnerDisposition,
-    retirement_snapshot,
-    retirement_state,
-    validate_canceled_correction,
-    winner_snapshot,
-)
-from daecore.memory.records.correction_history.operations import CorrectionHistory
 from daecore.memory.records.correction_history.recording import (
     UndoBinding,
     canceled_target_entry,
@@ -35,8 +30,15 @@ from daecore.memory.records.correction_history.recording import (
     replacement_undo_entry,
     target_undo_entry,
 )
+from daecore.memory.records.correction_history.snapshots import (
+    retirement_snapshot,
+    retirement_state,
+    winner_snapshot,
+)
+from daecore.memory.records.correction_history.validation import validate_canceled_correction
 from daecore.memory.records.remember import ReadoptionIntent
 from daecore.memory.records.schema import MemoryEvent
+from tests._helpers.event_correction_operation import CorrectionHistory
 from tests._helpers.event_correction_replay import correction_state_conflicts, decode
 from tests._helpers.evidence_ids import corr_ref, evt_ref, mem_ref
 from tests._helpers.memory_revisions import reviewed_revisions

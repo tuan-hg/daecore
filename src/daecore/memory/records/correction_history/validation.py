@@ -16,13 +16,13 @@ from daecore.memory.records.succession import (
 )
 from daecore.time_utils import format_time, parse_time
 
-from ._contracts import CorrectionHistoryError
+from .contracts import CorrectionHistoryError
 from .erasure import ERASURE_SUCCESSION_KEY
 
 if TYPE_CHECKING:
     from daecore.memory.records.schema import MemoryEvent
 
-from ._contracts import (
+from .contracts import (
     _PROVENANCE_FIELDS,
     CORRECTION_OCCURRENCE_SCHEMA_VERSION,
     REOPENED_INCARNATION_KEY,

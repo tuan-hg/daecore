@@ -15,14 +15,10 @@ from daecore.memory.canonical.correction_rows import (
 from daecore.memory.canonical.correction_schema import CORRECTION_INDEXES, CORRECTION_TABLES
 from daecore.memory.canonical.store_schema import DURABLE_REFERENCE_INDEX_DDL, REFERENCE_INDEXES
 from daecore.memory.records.contracts import MemoryEventType
+from daecore.memory.records.correction_history.contracts import WinnerDisposition
 from daecore.memory.records.correction_history.erasure import erasure_succession
-from daecore.memory.records.correction_history.occurrences import WinnerDisposition
-from daecore.memory.records.correction_history.operations import (
-    Absent,
-    CorrectionHistory,
-    Operation,
-    Participant,
-)
+from daecore.memory.records.correction_history.operations import Absent, Operation, Participant
+from tests._helpers.event_correction_operation import CorrectionHistory
 
 _HISTORY_TYPES = ('superseded', 'canceled_correction', 'correction_reverted')
 

@@ -10,17 +10,14 @@ from typing import Any
 from daecore.memory.policy import canonical_selection_sql
 from daecore.memory.records.cancellation import Cancellation
 from daecore.memory.records.contracts import MemoryEventType
-from daecore.memory.records.correction_history.occurrences import (
+from daecore.memory.records.correction_history.contracts import (
     CorrectionHistoryError,
     correction_mode,
-    verify_winner_effects,
 )
-from daecore.memory.records.correction_history.operations import (
-    CorrectionHistory,
-    Transition,
-    transition,
-)
+from daecore.memory.records.correction_history.operations import Transition
 from daecore.memory.records.schema import MemoryEvent
+from tests._helpers.event_correction_occurrence import verify_winner_effects
+from tests._helpers.event_correction_operation import CorrectionHistory, transition
 
 
 def retirement_activity(metadata: Any) -> tuple[str | None, str]:

@@ -9,8 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from daecore.memory.records.correction_history.contracts import CorrectionHistoryError
 from daecore.memory.records.correction_history.derivation import compare, derive
-from daecore.memory.records.correction_history.occurrences import CorrectionHistoryError
 
 from .correction_references import index_names
 from .correction_row_data import read_rows_by_key

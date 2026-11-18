@@ -333,7 +333,7 @@ class CanonicalDatabase(StoreConnections):
         from daecore.evidence_identity import EvidenceKind
         from daecore.memory.canonical.correction_erasure import erase_undo_intermediates
         from daecore.memory.records.cancellation import ordered_cancellations
-        from daecore.memory.records.correction_history.occurrences import WinnerDisposition
+        from daecore.memory.records.correction_history.contracts import WinnerDisposition
         from daecore.memory.records.exclusion_identity import instance_commitment
 
         with mutation_writer(self) as writer:

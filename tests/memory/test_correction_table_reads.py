@@ -21,11 +21,10 @@ from daecore.memory.name_state import ASSERTION_BASIS_EVENT_TYPES
 from daecore.memory.records import lifecycle
 from daecore.memory.records.citations import CitationInput
 from daecore.memory.records.contracts import MemoryEventType
-from daecore.memory.records.correction_history.occurrences import (
+from daecore.memory.records.correction_history.contracts import (
     CorrectionHistoryError,
     WinnerDisposition,
 )
-from daecore.memory.records.correction_history.operations import named_corrections
 from daecore.memory.records.correction_history.undone_effects import UndoneCorrection, UndoneEffects
 from daecore.memory.records.remember import ReadoptionIntent
 from daecore.memory.records.schema import MemoryEvent
@@ -37,6 +36,7 @@ from tests._helpers.correction_conversion import (
     undone_then_described_memory_forgotten,
 )
 from tests._helpers.correction_names import names_agree
+from tests._helpers.event_correction_operation import named_corrections
 from tests._helpers.evidence_ids import corr_ref, evt_ref
 from tests._helpers.memory_revisions import reviewed_revisions
 

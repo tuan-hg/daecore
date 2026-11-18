@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from daecore.memory.correction_errors import CorrectionDependencyError
-from daecore.memory.records.correction_history.occurrences import WinnerDisposition
+from daecore.memory.records.correction_history.contracts import WinnerDisposition
 from daecore.memory.records.exclusion_identity import instance_commitment
 from daecore.time_utils import format_time
 

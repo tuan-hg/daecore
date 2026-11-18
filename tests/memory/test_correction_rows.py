@@ -28,18 +28,20 @@ from daecore.memory.correction_state import review_retirement
 from daecore.memory.records.authorship import UNATTRIBUTED
 from daecore.memory.records.citations import CitationInput
 from daecore.memory.records.contracts import MemoryEventType
-from daecore.memory.records.correction_history.derivation import compare, derive
-from daecore.memory.records.correction_history.occurrences import (
+from daecore.memory.records.correction_history.contracts import (
     CorrectionHistoryError,
     WinnerDisposition,
-    retirement_snapshot,
-    retirement_state,
-    winner_snapshot,
 )
+from daecore.memory.records.correction_history.derivation import compare, derive
 from daecore.memory.records.correction_history.operations import Absent, Operation, Participant
 from daecore.memory.records.correction_history.recording import (
     prepare_correction,
     prepare_readoption,
+)
+from daecore.memory.records.correction_history.snapshots import (
+    retirement_snapshot,
+    retirement_state,
+    winner_snapshot,
 )
 from daecore.memory.records.remember import ReadoptionIntent
 from daecore.memory.records.schema import MemoryEvent

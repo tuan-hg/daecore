@@ -16,12 +16,12 @@ from dataclasses import field as dataclass_field
 
 from daecore.digests import is_sha256
 from daecore.evidence_identity import EvidenceKind, derive, require_canonical_kind
-from daecore.memory.records.correction_history.occurrences import (
+from daecore.memory.records.correction_history.contracts import (
     CorrectionHistoryError,
     WinnerDisposition,
-    validate_snapshot,
 )
 from daecore.memory.records.correction_history.recording import minimize_target_entry
+from daecore.memory.records.correction_history.validation import validate_snapshot
 from daecore.memory.records.exclusion_identity import instance_commitment
 from daecore.memory.records.succession import (
     SUCCESSION_KEY,

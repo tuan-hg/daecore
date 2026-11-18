@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.memory.records.authorship import UNATTRIBUTED
+from daecore.memory.records.correction_history.contracts import WinnerDisposition
 from daecore.memory.records.correction_history.derivation import (
     OPEN,
     Derivation,
@@ -15,12 +16,9 @@ from daecore.memory.records.correction_history.derivation import (
     compare,
     derive,
 )
-from daecore.memory.records.correction_history.occurrences import (
-    WinnerDisposition,
-    retirement_snapshot,
-)
 from daecore.memory.records.correction_history.operations import UNKNOWN
 from daecore.memory.records.correction_history.recording import prepare_correction
+from daecore.memory.records.correction_history.snapshots import retirement_snapshot
 from daecore.memory.records.succession import UNAVAILABLE_SUCCESSION, SuccessionEndpoint
 from daecore.time_utils import format_time
 from tests._helpers.event_correction_replay import decode

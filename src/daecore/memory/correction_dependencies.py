@@ -22,7 +22,7 @@ from daecore.memory.canonical.reference_cleanup import (
 )
 from daecore.memory.records.cancellation import dependency_commitments
 from daecore.memory.records.contracts import ASSERTION_EVENT_TYPES, MemoryEventType
-from daecore.memory.records.correction_history.occurrences import WinnerDisposition
+from daecore.memory.records.correction_history.contracts import WinnerDisposition
 from daecore.operations.context import current_operation_context
 from daecore.time_utils import format_time
 

@@ -16,7 +16,7 @@ from daecore.memory.correction_blockers import UndoBlocker, dependent_blockers, 
 from daecore.memory.correction_errors import CorrectionDependencyError, CorrectionError
 from daecore.memory.records.annotations import notes_left
 from daecore.memory.records.contracts import MemoryEventType
-from daecore.memory.records.correction_history.occurrences import WinnerDisposition
+from daecore.memory.records.correction_history.contracts import WinnerDisposition
 from daecore.memory.records.correction_history.operations import Absent
 from daecore.memory.reference import resolve_correction_reference
 from daecore.time_utils import format_time

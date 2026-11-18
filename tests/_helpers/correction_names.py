@@ -11,7 +11,7 @@ from daecore.memory.canonical.reference_cleanup import (
     structural_reference_signatures,
 )
 from daecore.memory.records.contracts import MemoryEventType
-from daecore.memory.records.correction_history.occurrences import WinnerDisposition
+from daecore.memory.records.correction_history.contracts import WinnerDisposition
 
 
 def names_agree(conn, events) -> Counter:

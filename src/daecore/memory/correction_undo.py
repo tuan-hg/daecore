@@ -44,7 +44,7 @@ from daecore.memory.records.contracts import (
     ASSERTION_EVENT_TYPES,
     MemoryEventType,
 )
-from daecore.memory.records.correction_history.occurrences import WinnerDisposition
+from daecore.memory.records.correction_history.contracts import WinnerDisposition
 from daecore.memory.records.correction_history.recording import (
     UndoBinding,
     record_inverse_effects,
@@ -423,7 +423,7 @@ def prepare_cancellation_inverse(
             f'A cancellation target is missing from a snapshot that contains correction {decision.correction_id}.')
     closing_winner = winner.removal or decision.winner_disposition is WinnerDisposition.REOPENED_RETIRED
     if recovery and history.undone:
-        from daecore.memory.records.correction_history.occurrences import CorrectionHistoryError
+        from daecore.memory.records.correction_history.contracts import CorrectionHistoryError
 
         try:
             history.require_sealed_inverse(decision, participants, evidence.exclusions)

@@ -1,80 +1,51 @@
-"""One correction occurrence, its participants and the state its inverse owns.
-
-Memory identity can recur in several decisions. This reader groups events by
-operation identity and keeps effective retirement separate from retained history.
-"""
+"""Read an original event group for the independent conversion comparison."""
 from __future__ import annotations
 
 from copy import deepcopy
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass
+from typing import Any
 
 from daecore.evidence_identity import EvidenceKind, require_canonical_kind
-from daecore.memory.records.authorship import author_chain
-from daecore.memory.records.contracts import (
-    MemoryEventType,
-)
-from daecore.memory.records.succession import SUCCESSION_KEY
-from daecore.time_utils import format_time
-
-from ._contracts import CorrectionHistoryError
-from .erasure import ERASURE_SUCCESSION_KEY
-
-if TYPE_CHECKING:
-    from daecore.memory.records.schema import MemoryEvent, MemoryRecord
-
-from ._contracts import (
-    _PROVENANCE_FIELDS,
-    CORRECTION_HISTORY_TYPES,
+from daecore.memory.records.contracts import MemoryEventType
+from daecore.memory.records.correction_history.contracts import (
     CORRECTION_OCCURRENCE_SCHEMA_VERSION,
-    REOPENED_INCARNATION_KEY,
-    CorrectionOccurrence,
+    CorrectionHistoryError,
     WinnerDisposition,
     correction_mode,
 )
-from ._validation import (
-    _references,
+from daecore.memory.records.correction_history.erasure import ERASURE_SUCCESSION_KEY
+from daecore.memory.records.correction_history.validation import (
     reopening_instance,
-    validate_adoption_event,
-    validate_canceled_correction,
     validate_occurrence_event,
-    validate_retirement_state,
-    validate_snapshot,
 )
+from daecore.memory.records.schema import MemoryEvent
+from daecore.memory.records.succession import SUCCESSION_KEY
+
+CORRECTION_HISTORY_TYPES = frozenset({MemoryEventType.SUPERSEDED, MemoryEventType.CANCELED_CORRECTION})
 
 
-def retirement_state(record: MemoryRecord) -> dict[str, Any]:
-    """The effective validity fields, separate from a retained history occurrence."""
-    return {'superseded_by': record.superseded_by,
-            'invalid_at': format_time(record.invalid_at) if record.invalid_at else None,
-            'closed_by': record.closed_by,
-            SUCCESSION_KEY: record.succession.to_dict() if record.succession is not None else None}
+@dataclass(frozen=True)
+class CorrectionOccurrence:
+    correction_id: str
+    mode: str
+    targets: tuple[MemoryEvent, ...]
+    winner_id: str | None
+    winner_incarnation_id: str | None
+    winner_disposition: WinnerDisposition | None
+    winner_before: dict[str, Any] | None
+    owned_event_ids: tuple[str, ...]
+    header: MemoryEvent | None
+    legacy: bool
+    complete: bool
+    canceled: bool
 
 
-
-def retirement_snapshot(record: MemoryRecord) -> dict[str, Any]:
-    """Capture validity ownership and the bounded authorship it can displace.
-
-    Notes, citations, body text and delivery bookkeeping are not overwritten
-    when a target is restored, so they do not belong in this snapshot.
-    """
-    return {
-        'incarnation_id': record.incarnation_id,
-        **retirement_state(record),
-        'authors': deepcopy(author_chain(record)),
-        'first_recorded': {'created_at': format_time(record.created_at),
-                           'carried': dict(record.correction_dates)},
-    }
-
-
-
-def winner_snapshot(record: MemoryRecord) -> dict[str, Any]:
-    """Capture the replacement's prior validity, linked predecessors and provenance for its inverse."""
-    return {
-        **retirement_snapshot(record),
-        'linked_memory_ids': list(record.linked_memory_ids),
-        'provenance': {key: deepcopy(record.metadata[key]) for key in _PROVENANCE_FIELDS if key in record.metadata},
-    }
-
+def _references(value: object, kind: EvidenceKind | tuple[EvidenceKind, ...], name: str, *, unique: bool = True) -> None:
+    if (not isinstance(value, list) or any(not isinstance(item, str) for item in value)
+            or unique and len(set(value)) != len(value)):
+        raise CorrectionHistoryError(f'{name} must be a list of distinct identities')
+    for identity in value:
+        require_canonical_kind(identity, kind, operation=name)
 
 
 def read_occurrence(events: list[MemoryEvent]) -> CorrectionOccurrence:
@@ -260,7 +231,6 @@ def owned_winner_effects(occurrence: CorrectionOccurrence, history: list[MemoryE
     )
 
 
-
 def verify_winner_effects(history, *, correction_id, winner_id, winner_incarnation_id,
                          disposition, header_id, owned_event_ids):
     """Verify the same owned effects from retained history or sealed inverse evidence."""
@@ -285,7 +255,6 @@ def verify_winner_effects(history, *, correction_id, winner_id, winner_incarnati
     return effects
 
 
-
 def canceled_operation_effects(occurrence: CorrectionOccurrence, operation_events, winner_history) -> set[str]:
     """The exact effects and compensating deltas of a fully canceled operation."""
     if not occurrence.canceled or occurrence.header is None:
@@ -297,7 +266,6 @@ def canceled_operation_effects(occurrence: CorrectionOccurrence, operation_event
         effects, inverse, winner_history, correction_id=occurrence.correction_id,
         winner_id=occurrence.winner_id, header_id=occurrence.header.event_id,
     )
-
 
 
 def verify_canceled_effects(effects, inverse, winner_history, *, correction_id, winner_id, header_id,
@@ -324,12 +292,3 @@ def verify_canceled_effects(effects, inverse, winner_history, *, correction_id, 
             raise CorrectionHistoryError('a cancellation names an unrelated inverse effect')
         omitted.add(identity)
     return omitted
-
-
-
-__all__ = ['CORRECTION_OCCURRENCE_SCHEMA_VERSION', 'CORRECTION_HISTORY_TYPES', 'CorrectionHistoryError', 'CorrectionOccurrence',
-           'REOPENED_INCARNATION_KEY', 'reopening_instance',
-           'WinnerDisposition', 'correction_mode', 'read_occurrence', 'retirement_state', 'retirement_snapshot', 'winner_snapshot',
-           'validate_occurrence_event', 'validate_retirement_state', 'validate_snapshot', 'validate_adoption_event',
-           'owned_winner_effects', 'canceled_operation_effects',
-           'verify_winner_effects', 'verify_canceled_effects', 'validate_canceled_correction']

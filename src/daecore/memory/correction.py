@@ -56,17 +56,16 @@ from daecore.memory.records.contracts import (
     MemoryEventType,
     normalize_correction_reason,
 )
-from daecore.memory.records.correction_history.occurrences import (
+from daecore.memory.records.correction_history.contracts import (
     CorrectionHistoryError,
     WinnerDisposition,
-    retirement_snapshot,
-    winner_snapshot,
 )
 from daecore.memory.records.correction_history.recording import (
     PreparedRecording,
     prepare_correction,
     prepare_readoption,
 )
+from daecore.memory.records.correction_history.snapshots import retirement_snapshot, winner_snapshot
 from daecore.memory.records.lifecycle import materialize_lifecycle
 from daecore.memory.records.origin_rights import is_source_anchored
 from daecore.memory.records.remember import (

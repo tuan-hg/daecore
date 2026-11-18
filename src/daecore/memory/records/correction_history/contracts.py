@@ -1,14 +1,7 @@
-"""Correction occurrence vocabulary, result record and retained event meaning."""
+"""The kinds of correction decisions and their stored evidence."""
 from __future__ import annotations
 
-from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING, Any
-
-from ..contracts import MemoryEventType
-
-if TYPE_CHECKING:
-    from ..schema import MemoryEvent
 
 
 class CorrectionHistoryError(ValueError):
@@ -18,17 +11,10 @@ class CorrectionHistoryError(ValueError):
 CORRECTION_OCCURRENCE_SCHEMA_VERSION = 2
 
 
-
-CORRECTION_HISTORY_TYPES = frozenset({MemoryEventType.SUPERSEDED, MemoryEventType.CANCELED_CORRECTION})
-
-
-
 REOPENED_INCARNATION_KEY = 'reopened_incarnation_id'
 
 
-
 _PROVENANCE_FIELDS = ('producer_history', 'corroboration_origins')
-
 
 
 class WinnerDisposition(str, Enum):
@@ -36,24 +22,6 @@ class WinnerDisposition(str, Enum):
     CREATED = 'created'
     REUSED_CURRENT = 'reused_current'
     REOPENED_RETIRED = 'reopened_retired'
-
-
-
-@dataclass(frozen=True)
-class CorrectionOccurrence:
-    correction_id: str
-    mode: str
-    targets: tuple[MemoryEvent, ...]
-    winner_id: str | None
-    winner_incarnation_id: str | None
-    winner_disposition: WinnerDisposition | None
-    winner_before: dict[str, Any] | None
-    owned_event_ids: tuple[str, ...]
-    header: MemoryEvent | None
-    legacy: bool
-    complete: bool
-    canceled: bool
-
 
 
 def correction_mode(metadata: dict) -> str:

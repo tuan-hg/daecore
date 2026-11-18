@@ -368,7 +368,7 @@ def test_readoption_activity_is_counted_separately_from_creation(store):
 def test_assurance_refuses_an_adoption_that_names_an_unrelated_retired_terminal(store):
     from copy import deepcopy
 
-    from daecore.memory.records.correction_history.occurrences import retirement_state
+    from daecore.memory.records.correction_history.snapshots import retirement_state
 
     a, b, unrelated = [store.remember(body, now=NOW).record for body in ('First policy.', 'Last policy.', 'Unrelated.')]
     _retire(store, a, winner=b)

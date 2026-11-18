@@ -17,14 +17,14 @@ from daecore.time_utils import format_time
 from ..contracts import MemoryEventType, memory_event_id
 from ..exclusion_identity import instance_commitment
 from ..schema import MemoryEvent
-from ._contracts import (
+from .contracts import (
     CORRECTION_OCCURRENCE_SCHEMA_VERSION,
     REOPENED_INCARNATION_KEY,
     CorrectionHistoryError,
     WinnerDisposition,
 )
-from .occurrences import retirement_state
 from .operations import Operation, Ownership, Participant
+from .snapshots import retirement_state
 
 if TYPE_CHECKING:
     from ..schema import MemoryRecord

@@ -21,6 +21,7 @@ from daecore.memory.canonical.reference_cleanup import (
     structural_reference_signatures,
 )
 from daecore.memory.records.contracts import MemoryEventType
+from daecore.memory.records.correction_history.contracts import WinnerDisposition
 from daecore.memory.records.correction_history.naming import (
     adoption_names,
     assertion_names,
@@ -32,7 +33,6 @@ from daecore.memory.records.correction_history.naming import (
     undo_names,
     unexplained_names,
 )
-from daecore.memory.records.correction_history.occurrences import WinnerDisposition
 
 from ._rows import replace_reference_index
 from .correction_row_data import OperationRows, read_rows_by_key

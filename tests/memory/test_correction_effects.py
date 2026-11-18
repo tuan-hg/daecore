@@ -287,8 +287,9 @@ def test_assurance_rejects_an_effect_id_borrowed_from_independent_work(store):
 
 
 def test_a_correction_without_inverse_facts_reads_as_incomplete_with_its_unknowns_marked(store):
-    from daecore.memory.records.correction_history.occurrences import WinnerDisposition
-    from daecore.memory.records.correction_history.operations import UNKNOWN, CorrectionHistory
+    from daecore.memory.records.correction_history.contracts import WinnerDisposition
+    from daecore.memory.records.correction_history.operations import UNKNOWN
+    from tests._helpers.event_correction_operation import CorrectionHistory
     from tests._helpers.evidence_ids import corr_ref
     from tests._helpers.records import make_superseded_event
 
@@ -307,12 +308,10 @@ def test_a_correction_without_inverse_facts_reads_as_incomplete_with_its_unknown
 
 def test_a_retirement_carrying_an_erased_replacement_flag_reads_as_incomplete(store):
     from daecore.memory.records.authorship import UNATTRIBUTED
-    from daecore.memory.records.correction_history.occurrences import (
-        WinnerDisposition,
-        retirement_snapshot,
-    )
-    from daecore.memory.records.correction_history.operations import CorrectionHistory
+    from daecore.memory.records.correction_history.contracts import WinnerDisposition
     from daecore.memory.records.correction_history.recording import prepare_correction
+    from daecore.memory.records.correction_history.snapshots import retirement_snapshot
+    from tests._helpers.event_correction_operation import CorrectionHistory
     from tests._helpers.evidence_ids import corr_ref
 
     target = store.remember('A claim retired once.', now=NOW).record
@@ -331,7 +330,7 @@ def test_a_retirement_carrying_an_erased_replacement_flag_reads_as_incomplete(st
 
 
 def test_a_malformed_older_replacement_reference_is_kept_as_recorded_not_read_as_absent(store):
-    from daecore.memory.records.correction_history.operations import CorrectionHistory, transition
+    from tests._helpers.event_correction_operation import CorrectionHistory, transition
     from tests._helpers.evidence_ids import corr_ref
     from tests._helpers.records import make_superseded_event
 
@@ -346,9 +345,9 @@ def test_a_malformed_older_replacement_reference_is_kept_as_recorded_not_read_as
 @pytest.mark.parametrize('label', ['decided', 'other'])
 def test_an_undo_entry_naming_another_correction_does_not_prove_this_decision_applied(label):
     from daecore.memory.records.contracts import MemoryEventType
-    from daecore.memory.records.correction_history.occurrences import CorrectionHistoryError
-    from daecore.memory.records.correction_history.operations import CorrectionHistory
+    from daecore.memory.records.correction_history.contracts import CorrectionHistoryError
     from daecore.memory.records.schema import MemoryEvent
+    from tests._helpers.event_correction_operation import CorrectionHistory
     from tests._helpers.evidence_ids import corr_ref, evt_ref, mem_ref
 
     anchor, commitment = evt_ref('anchor'), 'c' * 64

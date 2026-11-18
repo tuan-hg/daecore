@@ -13,6 +13,10 @@ from typing import Any, Literal
 
 from daecore.memory.records.authorship import ATTRIBUTION_FIELDS
 from daecore.memory.records.contracts import MemoryEventType
+from daecore.memory.records.correction_history.contracts import (
+    CorrectionHistoryError,
+    WinnerDisposition,
+)
 from daecore.memory.records.correction_history.derivation import (
     AdoptionSlot,
     Correction,
@@ -22,13 +26,6 @@ from daecore.memory.records.correction_history.derivation import (
     derive,
     observed,
 )
-from daecore.memory.records.correction_history.occurrences import (
-    CorrectionHistoryError,
-    WinnerDisposition,
-    validate_adoption_event,
-    validate_retirement_state,
-    validate_snapshot,
-)
 from daecore.memory.records.correction_history.operations import (
     UNOBSERVED,
     Absent,
@@ -36,6 +33,11 @@ from daecore.memory.records.correction_history.operations import (
     Operation,
     Ownership,
     Participant,
+)
+from daecore.memory.records.correction_history.validation import (
+    validate_adoption_event,
+    validate_retirement_state,
+    validate_snapshot,
 )
 from daecore.memory.records.retirement import RETIREMENT_FIELDS
 from daecore.memory.records.succession import (

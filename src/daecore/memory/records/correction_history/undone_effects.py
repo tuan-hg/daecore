@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from daecore.memory.records.contracts import MemoryEventType
-from daecore.memory.records.correction_history._contracts import CorrectionHistoryError
+from daecore.memory.records.correction_history.contracts import CorrectionHistoryError
 
 if TYPE_CHECKING:
     from collections.abc import Iterator

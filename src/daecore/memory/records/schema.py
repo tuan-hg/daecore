@@ -412,7 +412,7 @@ class MemoryEvent:
         )
         self.event_type = MemoryEventType(self.event_type)
         self._validate_participation()
-        from daecore.memory.records.correction_history.occurrences import reopening_instance
+        from daecore.memory.records.correction_history.validation import reopening_instance
 
         reopening_instance(self)
         if self.event_type in ASSERTION_EVENT_TYPES:
@@ -444,7 +444,7 @@ class MemoryEvent:
 
             validate_citations_event_metadata(self.metadata, record_id=self.record_id)
         elif self.event_type is MemoryEventType.SUPERSEDED:
-            from daecore.memory.records.correction_history.occurrences import (
+            from daecore.memory.records.correction_history.validation import (
                 validate_occurrence_event,
             )
 
@@ -453,13 +453,11 @@ class MemoryEvent:
                 raise ValueError('a correction reason carries no citations')
             validate_occurrence_event(self.metadata, subject=self.record_id, event_id=self.event_id)
         elif self.event_type is MemoryEventType.READOPTED:
-            from daecore.memory.records.correction_history.occurrences import (
-                validate_adoption_event,
-            )
+            from daecore.memory.records.correction_history.validation import validate_adoption_event
 
             validate_adoption_event(self.metadata, subject=self.record_id)
         elif self.event_type is MemoryEventType.CANCELED_CORRECTION:
-            from daecore.memory.records.correction_history.occurrences import (
+            from daecore.memory.records.correction_history.validation import (
                 validate_canceled_correction,
             )
 

@@ -22,9 +22,9 @@ from daecore.memory.records.succession import (
 )
 from daecore.time_utils import format_time
 
-from ._contracts import WinnerDisposition
-from .occurrences import retirement_state
+from .contracts import WinnerDisposition
 from .operations import UNKNOWN, UNOBSERVED, Operation, owns_retirement
+from .snapshots import retirement_state
 
 if TYPE_CHECKING:
     from daecore.memory.records.schema import MemoryRecord

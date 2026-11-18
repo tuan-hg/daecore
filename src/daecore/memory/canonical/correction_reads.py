@@ -21,7 +21,7 @@ from daecore.memory.canonical.correction_rows import (
 )
 from daecore.memory.policy import canonical_selection_sql
 from daecore.memory.records.contracts import MemoryEventType
-from daecore.memory.records.correction_history.occurrences import CorrectionHistoryError
+from daecore.memory.records.correction_history.contracts import CorrectionHistoryError
 from daecore.memory.records.correction_history.operations import (
     STEP_KINDS,
     AppliedEntry,

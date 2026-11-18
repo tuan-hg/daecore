@@ -11,11 +11,7 @@ from daecore.memory.records.correction_history.derivation import (
     compare,
     derive,
 )
-from daecore.memory.records.correction_history.operations import (
-    UNKNOWN,
-    CorrectionHistory,
-    Operation,
-)
+from daecore.memory.records.correction_history.operations import UNKNOWN, Operation
 from daecore.memory.records.schema import MemoryEvent, MemoryRecord
 from daecore.memory.records.succession import (
     TERMINAL_SUCCESSION,
@@ -23,6 +19,7 @@ from daecore.memory.records.succession import (
     SuccessionEndpoint,
 )
 from daecore.time_utils import format_time
+from tests._helpers.event_correction_operation import CorrectionHistory
 from tests._helpers.event_history_entry import HistoryEntry
 
 
