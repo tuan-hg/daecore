@@ -27,15 +27,15 @@ from daecore.relay_support.protocol import (
 
 _CAPABILITY_ID = "background.services"
 _PROVIDER_ID = "background.services.provider"
-# Each check that judges one part of the running service, or its saved state,
-# by public name, with its area when it is not Background services.
+# Each check that judges one part of the running service, or its saved state:
+# its public name, its area, and how often the background service runs it.
 _SERVICE_CHECKS = (
-    ("background.models", "Running models", AssuranceArea.MODELS_ACCELERATION),
-    ("background.privacy", "Folder privacy", AssuranceArea.BACKGROUND_SERVICES),
-    ("background.live-updates", "Live updates", AssuranceArea.BACKGROUND_SERVICES),
-    ("background.tasks", "Background tasks", AssuranceArea.BACKGROUND_SERVICES),
-    ("background.labeling", "Labeling", AssuranceArea.BACKGROUND_SERVICES),
-    ("background.memory-imports", "Agent memory imports", AssuranceArea.BACKGROUND_SERVICES),
+    ("background.models", "Running models", AssuranceArea.MODELS_ACCELERATION, 60.0),
+    ("background.privacy", "Folder privacy", AssuranceArea.BACKGROUND_SERVICES, 900.0),
+    ("background.live-updates", "Live updates", AssuranceArea.BACKGROUND_SERVICES, 60.0),
+    ("background.tasks", "Background tasks", AssuranceArea.BACKGROUND_SERVICES, 300.0),
+    ("background.labeling", "Labeling", AssuranceArea.BACKGROUND_SERVICES, 300.0),
+    ("background.memory-imports", "Agent memory imports", AssuranceArea.BACKGROUND_SERVICES, 900.0),
 )
 _MCP_CONTINUITY_PROVIDER_ID = "background.mcp-continuity.provider"
 
@@ -74,7 +74,7 @@ def assurance_declarations() -> FeatureDeclarations:
         ),
         persisted_authority_refs=("authority:store:runtime_state",),
     )
-    def service_check(stem: str, public_name: str, area: AssuranceArea) -> HealthContract:
+    def service_check(stem: str, public_name: str, area: AssuranceArea, cadence: float) -> HealthContract:
         return HealthContract(
             health_id=f"{stem}.health",
             capability_id=_CAPABILITY_ID,
@@ -84,14 +84,14 @@ def assurance_declarations() -> FeatureDeclarations:
             provider_id=f"{stem}.provider",
             standard_evidence=StandardEvidencePolicy.LIVE_BOUNDED,
             doctor_requirement=DoctorRequirement.REQUIRED,
-            monitor_policy=MonitorPolicy(30.0, ("daemon.lifecycle",), durable_catch_up=True),
-            freshness=FreshnessPolicy(90.0, 60.0, 30.0),
+            monitor_policy=MonitorPolicy(cadence, ("daemon.lifecycle",), durable_catch_up=True),
+            freshness=FreshnessPolicy.for_cadence(cadence),
             finding_policy=FindingPolicy(stem),
             repair_recipe_ids=(),
             privacy_class=EvidencePrivacyClass.IDENTITY_ONLY,
         )
 
-    health = service_check("background.services", "Background service", AssuranceArea.BACKGROUND_SERVICES)
+    health = service_check("background.services", "Background service", AssuranceArea.BACKGROUND_SERVICES, 30.0)
     checks = tuple(service_check(*check) for check in _SERVICE_CHECKS)
     mcp_continuity = HealthContract(
         health_id="background.mcp-continuity.health",
@@ -112,7 +112,7 @@ def assurance_declarations() -> FeatureDeclarations:
             ),
             durable_catch_up=True,
         ),
-        freshness=FreshnessPolicy(90.0, 60.0, 30.0),
+        freshness=FreshnessPolicy.for_cadence(30.0),
         finding_policy=FindingPolicy("background.mcp-continuity"),
         repair_recipe_ids=(),
         privacy_class=EvidencePrivacyClass.CONTENT_FREE,

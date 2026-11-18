@@ -18,10 +18,11 @@ from daecore.assurance.declarations import FeatureDeclarations
 
 _CAPABILITY_ID = "runtime.configuration"
 _PROVIDER_ID = "runtime.configuration.provider"
-# The checks beside the installed program's, each with its own public name.
+# The checks beside the installed program's: each public name, and how often
+# the background service runs it.
 _CHECKS = (
-    ("runtime.folder", "Daecore folder"),
-    ("runtime.settings", "Settings file"),
+    ("runtime.folder", "Daecore folder", 900.0),
+    ("runtime.settings", "Settings file", 300.0),
 )
 
 
@@ -43,7 +44,7 @@ def assurance_declarations() -> FeatureDeclarations:
         ),
         persisted_authority_refs=(),
     )
-    def check(stem: str, public_name: str, recipes: tuple[str, ...] = ()) -> HealthContract:
+    def check(stem: str, public_name: str, cadence: float, recipes: tuple[str, ...] = ()) -> HealthContract:
         return HealthContract(
             health_id=f"{stem}.health",
             capability_id=_CAPABILITY_ID,
@@ -53,15 +54,15 @@ def assurance_declarations() -> FeatureDeclarations:
             provider_id=f"{stem}.provider",
             standard_evidence=StandardEvidencePolicy.LIVE_BOUNDED,
             doctor_requirement=DoctorRequirement.REQUIRED,
-            monitor_policy=MonitorPolicy(60.0, ("configuration.changed",)),
-            freshness=FreshnessPolicy(180.0, 120.0, 60.0),
+            monitor_policy=MonitorPolicy(cadence, ("configuration.changed",)),
+            freshness=FreshnessPolicy.for_cadence(cadence),
             finding_policy=FindingPolicy(stem),
             repair_recipe_ids=recipes,
             privacy_class=EvidencePrivacyClass.CONTENT_FREE,
         )
 
     # The installed program keeps the configuration id and the pointer repair bound to it.
-    checks = (check("runtime.configuration", "Installed program", ("runtime.current-pointer.repair",)),
+    checks = (check("runtime.configuration", "Installed program", 300.0, ("runtime.current-pointer.repair",)),
               *(check(*entry) for entry in _CHECKS))
     return FeatureDeclarations(
         capabilities=(capability,),

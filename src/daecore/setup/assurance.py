@@ -45,8 +45,9 @@ def assurance_declarations() -> FeatureDeclarations:
         # setup or launch host subprocesses.
         standard_evidence=StandardEvidencePolicy.PERSISTED,
         doctor_requirement=DoctorRequirement.REQUIRED,
-        monitor_policy=MonitorPolicy(300.0, ("host.configuration.changed",)),
-        freshness=FreshnessPolicy(600.0, 300.0, 120.0),
+        # Agent app files change when setup or a person edits them.
+        monitor_policy=MonitorPolicy(900.0, ("host.configuration.changed",)),
+        freshness=FreshnessPolicy.for_cadence(900.0),
         finding_policy=FindingPolicy("host.integrations"),
         repair_recipe_ids=(),
         privacy_class=EvidencePrivacyClass.IDENTITY_ONLY,

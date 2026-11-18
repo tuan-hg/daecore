@@ -91,7 +91,7 @@ def assurance_declarations() -> FeatureDeclarations:
         standard_evidence=StandardEvidencePolicy.PERSISTED,
         doctor_requirement=DoctorRequirement.REQUIRED,
         monitor_policy=MonitorPolicy(300.0, ("memory.changed",), durable_catch_up=True),
-        freshness=FreshnessPolicy(600.0, 300.0, 120.0),
+        freshness=FreshnessPolicy.for_cadence(300.0),
         finding_policy=FindingPolicy("memory.lifecycle"),
         repair_recipe_ids=(),
         privacy_class=EvidencePrivacyClass.CONTENT_FREE,

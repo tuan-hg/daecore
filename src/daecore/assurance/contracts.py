@@ -97,6 +97,21 @@ class FreshnessPolicy:
         if self.heartbeat_seconds > self.max_age_seconds:
             raise ValueError("heartbeat interval cannot exceed maximum evidence age")
 
+    @classmethod
+    def for_cadence(cls, cadence_seconds: float) -> FreshnessPolicy:
+        """How long evidence renewed every ``cadence_seconds`` by the background service stays fresh.
+
+        It stays current for twice the timer, and at least a minute beyond
+        it; status then warns for one more timer, at least a minute, before it
+        fails. An unchanged result is written again at most every two minutes,
+        and every run on a shorter timer, so its age never outgrows the timer.
+        """
+        return cls(
+            max_age_seconds=max(2 * cadence_seconds, cadence_seconds + 60.0),
+            grace_seconds=max(cadence_seconds, 60.0),
+            heartbeat_seconds=min(cadence_seconds, 120.0),
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class MonitorPolicy:

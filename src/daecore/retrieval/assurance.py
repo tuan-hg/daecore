@@ -57,8 +57,9 @@ def assurance_declarations() -> FeatureDeclarations:
         # Doctor itself never runs the retrieval inspector.
         standard_evidence=StandardEvidencePolicy.LIVE_BOUNDED,
         doctor_requirement=DoctorRequirement.REQUIRED,
-        monitor_policy=MonitorPolicy(120.0),
-        freshness=FreshnessPolicy(300.0, 180.0, 120.0),
+        # A newly published generation is rechecked as soon as the monitor sees it.
+        monitor_policy=MonitorPolicy(300.0),
+        freshness=FreshnessPolicy.for_cadence(300.0),
         finding_policy=FindingPolicy("index.retrieval"),
         repair_recipe_ids=(),
         privacy_class=EvidencePrivacyClass.CONTENT_FREE,

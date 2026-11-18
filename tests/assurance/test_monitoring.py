@@ -234,8 +234,11 @@ def test_when_passes_cannot_keep_up_every_check_still_takes_its_turn(tmp_path) -
 
 
 def test_every_builtin_check_stays_fresh_under_the_daemon_pass_budget(tmp_path) -> None:
-    """The daemon's passes keep every built-in check within its freshness
-    limit, so a catalog that grows past what they can run fails here."""
+    """The daemon's passes keep every built-in check's evidence fresh, so a
+    catalog that grows past what they can run, or a timer whose freshness
+    limit it outgrows, fails here."""
+    from daecore.assurance.contracts import ApplicabilityPolicy
+    from daecore.assurance.intent import ActivationIntent, CapabilityIntentRecord, IntentRegistry
     from daecore.assurance.monitoring import AssuranceMonitor
     from daecore.assurance_runtime.builtin import build_builtin_catalog
     from daecore.daemon_process.services import (
@@ -245,6 +248,14 @@ def test_every_builtin_check_stays_fresh_under_the_daemon_pass_budget(tmp_path) 
 
     catalog = build_builtin_catalog()
     now, clock = _clock()
+    # Every optional feature is in use, so every check runs and spends its share of a pass.
+    intents = IntentRegistry(1, {
+        capability.capability_id: CapabilityIntentRecord(
+            capability.capability_id, ActivationIntent.ENABLED, "operator_enabled", "test", "1",
+            "2026-08-14T00:00:00Z", 1)
+        for capability in catalog.capabilities.values()
+        if capability.applicability is not ApplicabilityPolicy.REQUIRED
+    }, ())
     # A deliberately slow estimate of each check's quick observation: model
     # and store probes take most of a pass, the others a little of it.
     heavy = ("index.", "memory.", "models.", "recovery.", "storage.")
@@ -255,13 +266,20 @@ def test_every_builtin_check_stays_fresh_under_the_daemon_pass_budget(tmp_path) 
     }
     store = _open(tmp_path)
     try:
-        monitor = AssuranceMonitor(catalog, _registry(*providers.values()), store.assurance_ledger(), clock=clock)
+        monitor = AssuranceMonitor(catalog, _registry(*providers.values()), store.assurance_ledger(),
+                                   intents=intents, clock=clock)
         monitor.run_due()
         checked = {health_id: now[0] for health_id in catalog.health_contracts}
         longest = dict.fromkeys(catalog.health_contracts, 0.0)
-        end = now[0] + timedelta(minutes=30)
+        read_stale = set()
+        end = now[0] + timedelta(hours=2)
         while now[0] < end:
             now[0] += timedelta(seconds=ASSURANCE_MONITOR_POLL_SECONDS)
+            # Evidence is oldest just before a pass; none may read stale then.
+            read_stale.update(
+                health_id for health_id in catalog.health_contracts
+                if monitor.snapshot(health_id).reason_code in {"evidence_stale_grace", "evidence_stale"}
+            )
             for snapshot in monitor.run_due(budget_seconds=ASSURANCE_MONITOR_PASS_BUDGET_SECONDS):
                 gap = (now[0] - checked[snapshot.health_id]).total_seconds()
                 longest[snapshot.health_id] = max(longest[snapshot.health_id], gap)
@@ -275,6 +293,9 @@ def test_every_builtin_check_stays_fresh_under_the_daemon_pass_budget(tmp_path) 
             if gap > catalog.health_contracts[health_id].freshness.max_age_seconds
         }
         assert stale == {}
+        assert read_stale == set()
+        # Every check really ran, so each spent its share of the budget.
+        assert [provider_id for provider_id, provider in providers.items() if not provider.calls] == []
     finally:
         store.close()
 
