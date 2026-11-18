@@ -372,6 +372,24 @@ class TestCircuitBreaker:
         local = AcceleratorError(code, provider='CUDAExecutionProvider', evidence=FailureEvidence(scope='worker'))
         assert profile.note_failure(role, local).state == 'cooling'
 
+    @pytest.mark.parametrize('code', ['gpu_queue_timeout', 'gpu_request_deadline', 'gpu_availability_timeout'])
+    def test_a_callers_spent_time_neither_cools_nor_pauses_its_role(self, monkeypatch, code):
+        from daecore.inference.failures import AcceleratorError
+
+        now = [100.]
+        monkeypatch.setattr(time, 'monotonic', lambda: now[0])
+        role = ModelRole.RERANKING
+        spent = AcceleratorError(code, provider='CUDAExecutionProvider')
+        assert profile.note_failure(role, spent).state == 'closed'
+        assert profile.should_attempt(role) and profile.breaker_snapshots() == {}
+        # Nor does it pause the retry a real fault's cooldown allows.
+        profile.note_failure(role, 'device lost')
+        now[0] += profile.RETRY_COOLDOWN_SECONDS - .5
+        profile.note_failure(role, spent)
+        now[0] += 1
+        assert profile.should_attempt(role)
+        assert profile.breaker_snapshot(role).last_failure_reason == 'device lost'
+
     def test_a_latched_role_retries_on_its_own_and_backs_off_when_it_still_fails(self, monkeypatch):
         now = [1000.0]
         monkeypatch.setattr(time, 'monotonic', lambda: now[0])
@@ -449,10 +467,7 @@ class TestCircuitBreaker:
         now[0] += 2
         assert profile.should_attempt(role)
 
-    @pytest.mark.parametrize('code', [
-        'gpu_memory_insufficient', 'gpu_allocation_failed', 'gpu_capacity_unknown', 'gpu_queue_timeout',
-        'gpu_request_deadline', 'gpu_availability_timeout',
-    ])
+    @pytest.mark.parametrize('code', ['gpu_memory_insufficient', 'gpu_allocation_failed', 'gpu_capacity_unknown'])
     def test_pressure_recovers_without_latching_or_erasing_a_real_fault(self, monkeypatch, code):
         from daecore.inference.failures import AcceleratorError
 

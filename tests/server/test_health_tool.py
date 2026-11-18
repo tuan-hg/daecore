@@ -152,6 +152,19 @@ def test_only_real_inference_on_the_failed_route_clears_its_failure(indexed, mon
     assert embedder['serving_routes']['query_embedding'] == 'CUDAExecutionProvider'
 
 
+@pytest.mark.parametrize('code', ['gpu_queue_timeout', 'gpu_request_deadline', 'gpu_availability_timeout'])
+def test_a_request_that_ran_out_of_its_own_time_leaves_its_model_ready(indexed, code):
+    from daecore.inference.failures import AcceleratorError
+    from daecore.inference.profile import ModelRole
+    from daecore.inference.role_health import ROLE_HEALTH
+
+    ROLE_HEALTH.succeeded(ModelRole.QUERY_EMBEDDING, 'CUDAExecutionProvider')
+    spent = AcceleratorError(code, provider='CUDAExecutionProvider')
+    assert ROLE_HEALTH.failed(ModelRole.QUERY_EMBEDDING, spent, provider='CUDAExecutionProvider') is False
+    embedder = surfaces()[0]['models']['embedder']
+    assert embedder['state'] == 'ready' and 'failure' not in embedder
+
+
 def _recovery_owner(monkeypatch, clock):
     """The worker's real recovery owner, read through the accessor health uses."""
     from daecore.inference.sessions import model_worker

@@ -83,7 +83,7 @@ def test_generation_replacement_keeps_the_serving_reranker_warm(monkeypatch, tmp
     assert len(primes) == 1
     if degraded:
         with previous.reranker.session() as (session, _):
-            previous.reranker.failed(session, AcceleratorError('gpu_queue_timeout'))
+            previous.reranker.failed(session, AcceleratorError('gpu_memory_insufficient'))
         monkeypatch.setattr(profile, 'should_attempt', lambda _role: False)
     degradation = previous.reranker.degradation
     publish()

@@ -228,6 +228,11 @@ class AcceleratorError(RuntimeError):
         """A recoverable fault reported through a worker, whose recovery owner paces its retries."""
         return self.recoverable and self.evidence.worker_generation is not None
 
+    @property
+    def caller_limit(self) -> bool:
+        """The caller's own time ran out; nothing failed in the model or for other callers."""
+        return self.code in CALLER_LIMIT_CODES
+
     def copy(self, *, operation=None, evidence=None, provider=None):
         state = dict(self.__dict__)
         if operation is not None:
@@ -298,7 +303,7 @@ def primary_unavailable(exc: BaseException) -> bool:
     expiry, a queue wait, missing memory telemetry, and any untyped error.
     """
     fault = accelerator_failure(exc)
-    return (fault is not None and fault.code not in CALLER_LIMIT_CODES and fault.code != 'gpu_capacity_unknown'
+    return (fault is not None and not fault.caller_limit and fault.code != 'gpu_capacity_unknown'
             and fault.fault_kind in {CAPACITY, RETRYABLE, CONTEXT_FATAL})
 
 

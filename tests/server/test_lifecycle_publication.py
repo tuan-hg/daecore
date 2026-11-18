@@ -60,7 +60,7 @@ def test_reader_retirement_keeps_the_serving_reranker_observable(tmp_path, monke
         lifetime.prepare()
         assert lifetime.succeeded(session)
         if degraded:
-            lifetime.failed(session, AcceleratorError('gpu_queue_timeout'))
+            lifetime.failed(session, AcceleratorError('gpu_memory_insufficient'))
         degradation = lifetime.degradation
         assert serving.index_rebuilds.rebuild()
         assert not serving.snapshot().searcher_resident

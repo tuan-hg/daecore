@@ -344,6 +344,10 @@ class RerankerLifetime:
         if context:
             detail = f'{context}: {detail}'
         degradation = RerankDegradation(code=fault.code if fault else 'rerank-failed', reason=detail)
+        if fault is not None and fault.caller_limit:
+            # This call alone ran out of time: the session, its warmth and
+            # every other caller's ranking are unaffected.
+            return degradation
         with self._lock:
             if self._session is session:
                 note_failure(ModelRole.RERANKING, error, context=context)

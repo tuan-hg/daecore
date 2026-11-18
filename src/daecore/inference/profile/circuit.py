@@ -151,11 +151,13 @@ def note_failure(role: ModelRole, reason: str | BaseException, *, context: str |
 
     The caller owns session retirement. Healthy sessions can survive pressure;
     the breaker decides when to retry and whether a native fault makes a role suspect.
+    A worker-owned fault belongs to the worker's recovery owner, and a caller's
+    spent time to that caller alone, so neither changes the breaker.
     """
     from daecore.inference.failures import accelerator_failure
 
     fault = accelerator_failure(reason) if isinstance(reason, BaseException) else None
-    if fault is not None and fault.worker_owned:
+    if fault is not None and (fault.worker_owned or fault.caller_limit):
         return breaker_snapshot(role)
     temporary = fault is not None and fault.temporary
     reason = exception_text.reason(reason) if isinstance(reason, BaseException) else reason

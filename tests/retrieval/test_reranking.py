@@ -8,7 +8,11 @@ import pytest
 
 from daecore.inference import execution
 from daecore.inference import profile as execution_profile
-from daecore.inference.failures import TEMPORARY_ACCELERATOR_CODES, AcceleratorError
+from daecore.inference.failures import (
+    CALLER_LIMIT_CODES,
+    TEMPORARY_ACCELERATOR_CODES,
+    AcceleratorError,
+)
 from daecore.inference.profile import ModelRole
 from daecore.inference.roles.lora_reranker import RerankerProviderUnavailable
 from daecore.retrieval.reranking import RerankerLifetime, resolve_rerank_mode
@@ -190,7 +194,22 @@ def test_a_failed_warmup_probe_tears_the_session_down_into_backoff(monkeypatch, 
     assert lifetime.succeeded(session) is False, 'the failed session was retired'
 
 
-@pytest.mark.parametrize('code', sorted(TEMPORARY_ACCELERATOR_CODES))
+@pytest.mark.parametrize('code', sorted(CALLER_LIMIT_CODES))
+def test_one_callers_spent_time_leaves_the_reranker_to_the_next_caller(code, monkeypatch):
+    """A request that ran out of its own time is degraded alone; the next
+    request, with time to spare, is ranked by the same session at once."""
+    session = RerankerSession()
+    lifetime = serving_reranker(monkeypatch, session)
+    assert lifetime.succeeded(session)
+    degradation = lifetime.failed(session, AcceleratorError(code, provider='CUDAExecutionProvider'))
+    assert degradation.code == code
+    with lifetime.session() as (retained, next_degradation):
+        assert retained is session and next_degradation is None
+    assert lifetime.status == 'warm' and lifetime.degradation is None
+    assert execution_profile.breaker_snapshot(ModelRole.RERANKING).state == 'closed'
+
+
+@pytest.mark.parametrize('code', sorted(TEMPORARY_ACCELERATOR_CODES - CALLER_LIMIT_CODES))
 def test_temporary_pressure_keeps_the_session_but_reports_fallback_until_success(code, monkeypatch, capsys):
     session = RerankerSession()
     lifetime = serving_reranker(monkeypatch, session)
@@ -209,7 +228,7 @@ def test_warmup_rechecks_a_retained_session_after_pressure_cools(monkeypatch):
     session.rerank.return_value = [.9]
     lifetime = serving_reranker(monkeypatch, session)
     assert lifetime.succeeded(session)
-    lifetime.failed(session, AcceleratorError('gpu_queue_timeout'))
+    lifetime.failed(session, AcceleratorError('gpu_memory_insufficient'))
     allowed = [False]
     monkeypatch.setattr(execution_profile, 'should_attempt', lambda role: allowed[0])
     assert lifetime.warm() is False
@@ -231,13 +250,13 @@ def test_served_session_does_not_reread_profile_placement(monkeypatch):
 
 def test_shared_cooldown_cannot_silently_disable_an_existing_session(monkeypatch):
     lifetime = serving_reranker(monkeypatch, mock.Mock(provider='CPUExecutionProvider', weights_path=None))
-    execution_profile.note_failure(ModelRole.RERANKING, AcceleratorError('gpu_queue_timeout'))
+    execution_profile.note_failure(ModelRole.RERANKING, AcceleratorError('gpu_memory_insufficient'))
     with lifetime.session() as (session, degradation):
         assert session is None and degradation.code == 'gpu_cooling'
 
 
 def test_new_lifetime_preserves_the_temporary_nature_of_a_shared_cooldown(monkeypatch):
-    execution_profile.note_failure(ModelRole.RERANKING, AcceleratorError('gpu_queue_timeout'))
+    execution_profile.note_failure(ModelRole.RERANKING, AcceleratorError('gpu_memory_insufficient'))
     monkeypatch.setattr('daecore.inference.profile.placement', CUDA_PROFILE.placement)
     lifetime = RerankerLifetime(MODEL_ID)
     lifetime.prepare()
