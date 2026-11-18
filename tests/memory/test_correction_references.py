@@ -12,8 +12,7 @@ import pytest
 
 from daecore.memory.canonical.correction_erasure import erase
 from daecore.memory.canonical.correction_references import index_names, named_by, reference_rows
-from daecore.memory.canonical.correction_row_data import OperationRows, read_rows
-from daecore.memory.canonical.correction_rows import RouteEvidence
+from daecore.memory.canonical.correction_row_data import OperationRows, RouteEvidence, read_rows
 from daecore.memory.correction import merge_records, revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.contracts import MemoryEventType

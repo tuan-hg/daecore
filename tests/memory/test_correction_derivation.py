@@ -31,25 +31,14 @@ NOW = datetime(2026, 11, 16, tzinfo=UTC)
 
 
 @dataclass(frozen=True)
-class _Administrative:
-    """A step no stored history yet records: a route forgetting changed, or a staged replacement abandoned."""
+class _Abandoned:
+    """A staged replacement left without the target for which it was created."""
 
-    step: str
     memory_id: str
     fault_ref: str
-    closing: tuple = ()
-    instance: str | None = None
-    new_route: SuccessionEndpoint | None = None
-    staged_at: str = ''
-
-    def period(self):
-        return self.closing
-
-    def subject_instance(self):
-        return self.instance
-
-    def route(self):
-        return self.new_route
+    instance: str
+    staged_at: str
+    step = 'abandon'
 
     def created_at(self):
         return self.staged_at
@@ -82,60 +71,23 @@ def _with(history, *steps, observations=()):
     return History(history.corrections, (*history.steps, *steps), observations, history.faults)
 
 
-def test_a_continuation_changes_only_the_route_of_the_period_it_names(store):
-    target, _winner, history = _replaced(store)
-    survivor = SuccessionEndpoint('successor', mem_ref('survivor'), 'f' * 64)
-    period = (corr_ref('replace'), format_time(NOW))
-    continued = _Administrative('continue', target.id, 'op-continue', period, target.incarnation_id, survivor)
-    derivation = derive(_with(history, continued))
-    state = derivation.expected[target.id].state
-    # The period stays as the correction closed it; only where it leads changes.
-    assert state.period == period
-    assert (state.superseded_by, state.succession) == (survivor.target_id, survivor)
-    assert derivation.faults == set()
-
-
-def test_a_continuation_outranks_a_route_recorded_for_the_same_period_without_an_order(store):
-    target, winner, history = _replaced(store)
-    period = (corr_ref('replace'), format_time(NOW))
-    older = RouteObservation(target.id, *period, SuccessionEndpoint('successor', mem_ref('older'), 'c' * 64))
-    continued = _Administrative('continue', target.id, 'op-continue', period, target.incarnation_id,
-                                UNAVAILABLE_SUCCESSION)
-    derivation = derive(_with(history, continued, observations=(older,)))
-    replacement = {winner.id: _record(winner.id, OPEN, winner.incarnation_id)}
-    unavailable = DerivedState(period[1], None, period[0], UNAVAILABLE_SUCCESSION)
-    stale = DerivedState(period[1], older.route.target_id, period[0], older.route)
-    for state, conflicts in ((unavailable, set()), (stale, {target.id})):
-        records = {**replacement, target.id: _record(target.id, state, target.incarnation_id)}
-        assert compare(derivation, records).conflicts == conflicts
-
-
-def test_a_recorded_route_applies_only_to_the_period_it_names():
+@pytest.mark.parametrize('earlier,other_instance', [(True, False), (False, True), (False, False)])
+def test_a_saved_route_rebuilds_only_its_own_instance_and_period(earlier, other_instance):
     memory, correction = mem_ref('retired'), corr_ref('replace')
-    closed_at, earlier = NOW, NOW - timedelta(days=1)
-    elsewhere = SuccessionEndpoint('successor', mem_ref('elsewhere'), 'c' * 64)
-    derivation = Derivation(closings={correction: ((memory, closed_at),)},
-                            observations=(RouteObservation(memory, correction, format_time(earlier), elsewhere),))
-    current = DerivedState(format_time(closed_at), None, correction, UNAVAILABLE_SUCCESSION)
-    derivation.remember(memory, current)
-    pointed = DerivedState(current.invalid_at, elsewhere.target_id, correction, elsewhere)
-    assert compare(derivation, {memory: _record(memory, current, 'a' * 64)}).conflicts == set()
-    assert compare(derivation, {memory: _record(memory, pointed, 'a' * 64)}).conflicts == {memory}
-
-
-def test_a_continuation_of_an_earlier_period_leaves_the_route_recorded_for_a_later_one():
-    memory, correction = mem_ref('retired'), corr_ref('replace')
+    route = SuccessionEndpoint('successor', mem_ref('elsewhere'), 'c' * 64)
     at = format_time(NOW)
-    elsewhere = SuccessionEndpoint('successor', mem_ref('elsewhere'), 'c' * 64)
-    earlier = (corr_ref('earlier'), format_time(NOW - timedelta(days=1)))
-    derivation = Derivation(closings={correction: ((memory, NOW),)},
-                            observations=(RouteObservation(memory, correction, at, elsewhere),),
-                            continued={(memory, earlier)})
-    current = DerivedState(at, None, correction, UNAVAILABLE_SUCCESSION)
-    derivation.remember(memory, current)
-    pointed = DerivedState(at, elsewhere.target_id, correction, elsewhere)
-    assert compare(derivation, {memory: _record(memory, pointed, 'a' * 64)}).conflicts == set()
-    assert compare(derivation, {memory: _record(memory, current, 'a' * 64)}).conflicts == {memory}
+    origin = DerivedState(at, None, correction, UNAVAILABLE_SUCCESSION)
+    pointed = DerivedState(at, route.target_id, correction, route)
+    derivation = Derivation(closings={correction: ((memory, NOW),)})
+    derivation.remember(memory, origin, instance='a' * 64)
+    recorded = RouteObservation(memory, correction, format_time(NOW - timedelta(days=1)) if earlier else at,
+                                route, ('d' if other_instance else 'a') * 64)
+    derivation.resolve_routes([recorded])
+    rebuilt = origin if earlier or other_instance else pointed
+    assert derivation.expected[memory].state == rebuilt
+    assert compare(derivation, {memory: _record(memory, rebuilt, 'a' * 64)}).conflicts == set()
+    wrong = pointed if rebuilt == origin else origin
+    assert compare(derivation, {memory: _record(memory, wrong, 'a' * 64)}).conflicts == {memory}
 
 
 def test_an_undo_of_history_written_before_descriptions_keeps_the_replacement_it_created():
@@ -162,20 +114,9 @@ def test_an_undo_of_history_written_before_descriptions_keeps_the_replacement_it
     assert derivation.expected[winner].state == DerivedState(format_time(undone_at), target, None, None, False)
 
 
-def test_a_continuation_for_another_period_or_instance_is_a_fault(store):
-    target, _winner, history = _replaced(store)
-    period = (corr_ref('replace'), format_time(NOW))
-    stale = (period[0], format_time(NOW - timedelta(days=1)))
-    for closing, instance in ((stale, target.incarnation_id), (period, 'd' * 64)):
-        continued = _Administrative('continue', target.id, 'op-continue', closing, instance, UNAVAILABLE_SUCCESSION)
-        derivation = derive(_with(history, continued))
-        assert derivation.faults == {'op-continue'}
-        assert derivation.expected[target.id].state.succession != UNAVAILABLE_SUCCESSION
-
-
 def test_an_abandoned_staged_replacement_is_closed_at_its_creation_and_never_current():
     staged_at = format_time(NOW)
-    abandoned = _Administrative('abandon', mem_ref('staged'), 'op-abandon', staged_at=staged_at, instance='e' * 64)
+    abandoned = _Abandoned(mem_ref('staged'), 'op-abandon', staged_at=staged_at, instance='e' * 64)
     derivation = derive(History({}, (abandoned,), (), frozenset()))
     expected = DerivedState(staged_at, None, None, UNAVAILABLE_SUCCESSION)
     assert derivation.expected[mem_ref('staged')].state.period == ('op-abandon', staged_at)
@@ -186,7 +127,7 @@ def test_an_abandoned_staged_replacement_is_closed_at_its_creation_and_never_cur
 
 def test_abandoning_a_replacement_a_correction_already_activated_is_a_fault(store):
     _target, winner, history = _replaced(store)
-    abandoned = _Administrative('abandon', winner.id, 'op-abandon', staged_at=format_time(NOW), instance='e' * 64)
+    abandoned = _Abandoned(winner.id, 'op-abandon', staged_at=format_time(NOW), instance='e' * 64)
     derivation = derive(_with(history, abandoned))
     assert derivation.faults == {'op-abandon'}
     assert derivation.expected[winner.id].state == OPEN

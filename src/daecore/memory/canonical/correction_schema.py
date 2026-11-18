@@ -51,9 +51,9 @@ CORRECTION_TABLES = {
     'correction_operations': f"""CREATE TABLE IF NOT EXISTS correction_operations (
     operation_key INTEGER PRIMARY KEY CHECK (operation_key > 0),
     public_id TEXT UNIQUE,
-    kind TEXT NOT NULL CHECK (kind IN ('replace', 'merge', 'retire', 'readopt', 'unknown')),
-    description TEXT NOT NULL CHECK (description IN ('kept', 'erased', 'unknown')),
-    inventory TEXT NOT NULL CHECK (inventory IN ('known', 'unknown')),
+    kind TEXT NOT NULL CHECK (kind IN ('replace', 'merge', 'retire', 'readopt', 'unknown', 'abandon')),
+    description TEXT NOT NULL CHECK (description IN ('kept', 'erased', 'unknown', 'none')),
+    inventory TEXT NOT NULL CHECK (inventory IN ('known', 'unknown', 'none')),
     decision_at TEXT,
     reason TEXT,
     {_json('attribution', 'object')},
@@ -65,7 +65,10 @@ CORRECTION_TABLES = {
     {_position(established=False)},
     CHECK (public_id IS NULL OR CASE WHEN kind = 'readopt' THEN ({sql_reference_check('public_id', _EVENT)})
                                      ELSE ({sql_reference_check('public_id', EvidenceKind.CORRECTION)}) END),
-    CHECK (kind = 'unknown' OR public_id IS NOT NULL),
+    CHECK (kind IN ('unknown', 'abandon') OR public_id IS NOT NULL),
+    CHECK ((kind = 'abandon') = (description = 'none') AND (kind = 'abandon') = (inventory = 'none')),
+    CHECK (kind != 'abandon' OR (public_id IS NULL AND decision_at IS NULL AND reason IS NULL
+           AND disposition = 'none' AND carried_date IS NULL AND anchor_rowid IS NOT NULL AND anchor_step > 0)),
     CHECK ((kind = 'readopt') = (assertion IS NOT NULL)),
     CHECK (kind != 'readopt' OR (description = 'kept' AND anchor_event_id IS NULL AND incoming_before IS NULL)),
     CHECK (kind IN ('readopt', 'unknown') OR (description = 'kept') = (anchor_event_id IS NOT NULL)),
@@ -81,7 +84,7 @@ CORRECTION_TABLES = {
     'correction_participants': f"""CREATE TABLE IF NOT EXISTS correction_participants (
     operation_key INTEGER NOT NULL REFERENCES correction_operations(operation_key),
     slot_key INTEGER NOT NULL CHECK (typeof(slot_key) = 'integer' AND slot_key >= 0),
-    role TEXT NOT NULL CHECK (role IN ('target', 'winner', 'path')),
+    role TEXT NOT NULL CHECK (role IN ('target', 'winner', 'path', 'staged')),
     ordinal INTEGER CHECK (ordinal IS NULL OR (typeof(ordinal) = 'integer' AND ordinal >= 0)),
     identity_state TEXT NOT NULL CHECK (identity_state IN ('known', 'unknown', 'erased')),
     memory_id TEXT CHECK (memory_id IS NULL OR ({sql_reference_check('memory_id', EvidenceKind.MEMORY)})),
@@ -97,7 +100,7 @@ CORRECTION_TABLES = {
     CHECK (identity_state != 'erased' OR (instance_state = 'erased' AND preimage IS NULL AND entry_id IS NULL
                                           AND undo_entry_id IS NULL AND route_evidence IS NULL)),
     CHECK (ordinal IS NOT NULL OR (role = 'target' AND identity_state = 'erased')),
-    CHECK (role = 'target' OR route_evidence IS NULL)
+    CHECK (role IN ('target', 'winner') OR route_evidence IS NULL)
 ) WITHOUT ROWID""",
     # One row per applied undo. A pending undo exists only in the erasure ledger until its inverse is written.
     # ``commitment`` binds it to the sealed undo decision; an undo from before decisions were sealed has none.
@@ -129,6 +132,8 @@ CORRECTION_INDEXES = (
     'ON correction_participants(operation_key, ordinal) WHERE ordinal IS NOT NULL',
     'CREATE INDEX IF NOT EXISTS idx_correction_participant_memory '
     'ON correction_participants(memory_id, incarnation_id) WHERE memory_id IS NOT NULL',
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_abandoned_staging '
+    "ON correction_participants(memory_id, incarnation_id) WHERE role='staged'",
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_correction_retirement_entries '
     'ON correction_participants(entry_id) WHERE entry_id IS NOT NULL',
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_correction_undo_entries '

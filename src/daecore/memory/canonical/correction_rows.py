@@ -31,6 +31,7 @@ from daecore.memory.records.correction_history.occurrences import (
 )
 from daecore.memory.records.correction_history.operations import (
     STEP_KINDS,
+    UNOBSERVED,
     Absent,
     CorrectionAssessment,
     Operation,
@@ -47,35 +48,12 @@ from daecore.time_utils import format_time, parse_time
 
 from .correction_erasure import erase
 from .correction_references import index_names
-from .correction_row_data import OperationRows, read_rows, read_rows_by_key
+from .correction_row_data import OperationRows, RouteEvidence, read_rows, read_rows_by_key
 
 _SUCCESSION_KEY = 'succession'
 
 
-@dataclass(frozen=True, slots=True)
-class RouteEvidence:
-    """The route recorded for the period a target's operation closed, when the operation cannot establish it.
-
-    ``forgotten``: forgetting recorded it when the replacement was erased or rerouted, so an undo could no longer
-    restore everything. ``recorded``: the target's stored route named the replacement's instance, which the
-    operation itself never recorded.
-    """
-
-    basis: Literal['forgotten', 'recorded']
-    route: SuccessionEndpoint
-
-    def to_json(self) -> str:
-        return json.dumps({'basis': self.basis, 'route': self.route.to_dict()}, sort_keys=True)
-
-    @classmethod
-    def from_json(cls, value: str) -> RouteEvidence:
-        document = json.loads(value)
-        if set(document) != {'basis', 'route'} or document['basis'] not in ('forgotten', 'recorded'):
-            raise ValueError('route evidence has an unknown shape')
-        return cls(document['basis'], SuccessionEndpoint.from_dict(document['route']))
-
-
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, order=True)
 class Position:
     """A place in the store's one append order: an entry's rowid, and a step for what wrote no entry."""
 
@@ -258,6 +236,60 @@ def _after_last_allocated(conn) -> Position:
 
 
 @dataclass(frozen=True, slots=True)
+class AbandonedStaging:
+    """An unactivated replacement whose target was erased. Only the surviving replacement is identified."""
+
+    fault_ref: int
+    memory_id: str
+    instance: str
+    staged_at: str
+    position: Position
+    step = 'abandon'
+
+    def created_at(self):
+        return self.staged_at
+
+    def staged_instance(self):
+        return self.instance
+
+
+def _abandoned(rows: OperationRows) -> AbandonedStaging:
+    op = rows.operation
+    if op['kind'] != 'abandon' or len(rows.slots) != 1 or rows.cancellation or rows.effects or rows.compensating:
+        raise CorrectionHistoryError('an abandoned staging names only the replacement it closed')
+    slot = rows.slots[0]
+    captured = json.loads(slot['preimage']) if slot['preimage'] is not None else None
+    if (slot['role'] != 'staged' or slot['ordinal'] != 0 or slot['identity_state'] != 'known'
+            or slot['instance_state'] != 'known' or slot['entry_id'] or slot['undo_entry_id']
+            or not isinstance(captured, dict) or captured.keys() != {'created_at'}):
+        raise CorrectionHistoryError('an abandoned staging must identify its saved instance and creation time')
+    created = stored_time(captured['created_at'], required=True)
+    return AbandonedStaging(op['operation_key'], slot['memory_id'], slot['incarnation_id'], format_time(created),
+                            Position(op['anchor_rowid'], op['anchor_step']))
+
+
+def write_abandonment(conn, identity: str, instance: str, created_at: str) -> int:
+    """Record a staged replacement's zero-length validity period at the current append position."""
+    at = format_time(stored_time(created_at, required=True))
+    prior = conn.execute("SELECT operation_key FROM correction_participants WHERE role='staged' AND memory_id=?"
+                         ' AND incarnation_id=?', (identity, instance)).fetchone()
+    if prior is not None:
+        stored = _abandoned(read_rows_by_key(conn, prior[0]))
+        if stored.staged_at != at:
+            raise CorrectionHistoryError('the saved instance was already abandoned with another creation time')
+        return prior[0]
+    position = _after_last_allocated(conn)
+    key = conn.execute('INSERT INTO correction_operations(kind, description, inventory, attribution, disposition,'
+                       " anchor_rowid, anchor_step) VALUES ('abandon','none','none','{}','none',?,?)",
+                       (position.rowid, position.step)).lastrowid
+    conn.execute('INSERT INTO correction_participants(operation_key, slot_key, role, ordinal, identity_state,'
+                 " memory_id, instance_state, incarnation_id, preimage) VALUES (?,0,'staged',0,'known',?,'known',?,?)",
+                 (key, identity, instance, json.dumps({'created_at': at})))
+    index_names(conn, key)
+    return key
+
+
+@dataclass(frozen=True, slots=True)
 class StoredCancellation:
     """An applied undo as stored: its decision, time, author, place and what it wrote."""
 
@@ -315,6 +347,8 @@ def _require_shape(kind: str, slots) -> None:
         raise CorrectionHistoryError('a readoption holds the whole reviewed path it restored')
     if kind != 'readopt' and 'path' in roles:
         raise CorrectionHistoryError('a correction holds its targets and replacement, not a reviewed path')
+    if 'staged' in roles:
+        raise CorrectionHistoryError('only abandonment holds the instance of an unactivated replacement')
 
 
 def _proved(rows: OperationRows) -> StoredOperation:
@@ -322,6 +356,8 @@ def _proved(rows: OperationRows) -> StoredOperation:
     key, kind, description = row['operation_key'], row['kind'], row['description']
     _require_shape(kind, slots)
     placed = sorted((slot for slot in slots if slot['ordinal'] is not None), key=lambda slot: slot['ordinal'])
+    if any(slot['ordinal'] != place for place, slot in enumerate(placed)):
+        raise CorrectionHistoryError('the established participant positions must be consecutive from the first')
     # Every forgotten target counts, whether or not its place was kept.
     forgotten = sum(1 for slot in slots if slot['role'] == 'target' and slot['identity_state'] == 'erased')
     participants = tuple(
@@ -353,6 +389,10 @@ def _proved(rows: OperationRows) -> StoredOperation:
     )
     complete = rows.retains_all_evidence()
     cancellation = _cancellation(rows, placed)
+    for place in evidence:
+        participant = operation.participants[place]
+        if participant.role == 'winner' and (operation.disposition is not WinnerDisposition.CREATED or not cancellation):
+            raise CorrectionHistoryError('a replacement owns a closed period only when its undo kept it closed')
     _require_proved(operation, description=description, complete=complete, cancellation=cancellation)
     assessment = CorrectionAssessment(operation, complete=complete, canceled=cancellation is not None,
                                       description='kept' if kept else Absent(description))
@@ -506,6 +546,9 @@ class _RowStep:
         return DerivedState.from_captured(self._part.preimage)
 
     def captured_instance(self):
+        if self.step == 'unknown_retirement':
+            # A historical notice without a capture observed no instance at this step.
+            return self._part.known_incarnation or UNOBSERVED
         captured = self._part.preimage
         return observed(captured.get('incarnation_id') if isinstance(captured, dict) else None)
 
@@ -513,6 +556,10 @@ class _RowStep:
         operation = self.stored.assessment.operation
         winner = operation.winner
         evidence = self.stored.route_evidence.get(self.place)
+        if self.step == 'unknown_retirement':
+            route = evidence.route if evidence is not None and evidence.basis == 'recorded' else UNAVAILABLE_SUCCESSION
+            return DerivedState(format_time(self.at), route.target_id, operation.public_id, route,
+                                route_known=evidence is not None, closing=self.stored.key)
         redacted = (winner is not None and winner.memory_id is Absent.ERASED) or (
             evidence is not None and evidence.basis == 'forgotten')
         winner_id, incarnation = operation.winner_id, operation.winner_incarnation
@@ -526,7 +573,9 @@ class _RowStep:
     def after(self):
         if self.step == 'undo_target' or self.stored.assessment.operation.disposition is not WinnerDisposition.CREATED:
             return self.before()
-        return DerivedState(format_time(self.at), None, None, TERMINAL_SUCCESSION)
+        evidence = self.stored.route_evidence.get(self.place)
+        return DerivedState(format_time(self.at), None, None, TERMINAL_SUCCESSION,
+                            route_known=evidence is None, closing=self.stored.key)
 
     def path(self):
         return [AdoptionSlot(None, None, None) if part.memory_id is Absent.ERASED
@@ -618,11 +667,17 @@ def _operation_steps(stored: StoredOperation, timeline: Timeline):
     for place, part in enumerate(operation.participants):
         if part.role == 'target' and part.event_id is not None:
             rowid, at = place_of(part.event_id, operation.at)
-            closing.append((rowid, _RowStep(stored, place, 'close', part.event_id, at)))
+            # A time and reason alone report a retirement. Only a proved period supplies a closing step.
+            if operation.kind == 'unknown' and place not in stored.route_evidence:
+                continue
+            kind = 'unknown_retirement' if operation.kind == 'unknown' else 'close'
+            step = _RowStep(stored, place, kind, part.event_id, at)
+            closing.append((rowid, step))
             evidence = stored.route_evidence.get(place)
             if evidence is not None and evidence.basis == 'forgotten':
-                observations.append(RouteObservation(part.known_id, operation.public_id, format_time(at),
-                                                     evidence.route))
+                owner = stored.key if operation.kind == 'unknown' else operation.public_id
+                observations.append(RouteObservation(part.known_id, owner, format_time(at), evidence.route,
+                                                     step.captured_instance()))
     steps.extend(closing)
     winner = operation.winner
     if operation.disposition is WinnerDisposition.REOPENED_RETIRED and isinstance(operation.winner_incarnation, str):
@@ -638,6 +693,11 @@ def _operation_steps(stored: StoredOperation, timeline: Timeline):
         rowid, at = place_of(entry, undo.decided_at)
         steps.append((rowid, _RowStep(stored, place, 'undo_replacement' if role == 'winner' else 'undo_target',
                                       entry, at)))
+    if undo is not None and winner is not None and operation.disposition is WinnerDisposition.CREATED:
+        evidence = stored.route_evidence.get(operation.participants.index(winner))
+        if evidence is not None:
+            observations.append(RouteObservation(winner.known_id, stored.key, format_time(undo.decided_at),
+                                                 evidence.route, observed(winner.known_incarnation)))
     return steps, closing, observations
 
 
@@ -655,19 +715,22 @@ def read_history(conn):
             others.append((row['rowid'], row['event_id'], row['payload']))
     owned = {effect for (effect,) in conn.execute('SELECT effect_id FROM correction_effects')}
     steps, corrections, observations, faults = [], {}, [], set()
-    # A decision whose kind is not established gives the derivation nothing to compare, as its history never did.
-    for row in conn.execute("SELECT * FROM correction_operations WHERE kind != 'unknown' ORDER BY operation_key"):
+    for row in conn.execute('SELECT * FROM correction_operations ORDER BY operation_key'):
         try:
+            if row['kind'] == 'abandon':
+                step = _abandoned(read_rows_by_key(conn, row['operation_key']))
+                steps.append((step.position, step))
+                continue
             stored = _stored(conn, row['operation_key'])
             mine, closing, routes = _operation_steps(stored, timeline)
         except CorrectionHistoryError:
             # A decision its rows do not prove is a fault under its own id; the rest of the timeline still reads.
-            faults.add(row['public_id'])
+            faults.add(row['public_id'] or row['operation_key'])
             continue
-        steps.extend(mine)
+        steps.extend((Position(rowid), step) for rowid, step in mine)
         observations.extend(routes)
         operation = stored.assessment.operation
-        if operation.kind == 'readopt':
+        if operation.kind in ('readopt', 'unknown'):
             continue
         winner = operation.winner
         # A created replacement its undo kept, closed, still has a slot with an identity; one the undo removed has
@@ -678,14 +741,15 @@ def read_history(conn):
             undo_retains_created_winner=(stored.cancellation is not None
                                          and operation.disposition is WinnerDisposition.CREATED
                                          and winner is not None and isinstance(winner.memory_id, str)),
+            created_winner_closing=stored.key,
         )
     for rowid, event_id, payload in others:
         if event_id not in owned:
-            steps.append((rowid, HistoryEntry(MemoryEvent.from_dict(json.loads(payload)))))
+            steps.append((Position(rowid), HistoryEntry(MemoryEvent.from_dict(json.loads(payload)))))
     steps.sort(key=lambda item: item[0])
     return History(corrections, tuple(step for _rowid, step in steps), observations, frozenset(faults))
 
 
-__all__ = ['Position', 'RouteEvidence', 'StoredCancellation', 'StoredOperation', 'Timeline',
+__all__ = ['Position', 'StoredCancellation', 'StoredOperation', 'Timeline',
            'prove', 'prove_timeline', 'read_history', 'read_operation',
-           'stored_time', 'write_cancellation', 'write_operation', 'write_undo']
+           'stored_time', 'write_abandonment', 'write_cancellation', 'write_operation', 'write_undo']

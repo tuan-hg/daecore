@@ -11,11 +11,12 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.memory.canonical.correction_erasure import erase
+from daecore.memory.canonical.correction_row_data import RouteEvidence
 from daecore.memory.canonical.correction_rows import (
     Position,
-    RouteEvidence,
     read_history,
     read_operation,
+    write_abandonment,
     write_cancellation,
     write_operation,
     write_undo,
@@ -34,8 +35,11 @@ from daecore.memory.records.correction_history.occurrences import (
     retirement_state,
     winner_snapshot,
 )
-from daecore.memory.records.correction_history.operations import Absent
-from daecore.memory.records.correction_history.recording import prepare_correction
+from daecore.memory.records.correction_history.operations import Absent, Operation, Participant
+from daecore.memory.records.correction_history.recording import (
+    prepare_correction,
+    prepare_readoption,
+)
 from daecore.memory.records.correction_history.replay import decode
 from daecore.memory.records.remember import ReadoptionIntent
 from daecore.memory.records.schema import MemoryEvent
@@ -52,7 +56,7 @@ from tests._helpers.correction_conversion import (
     timeline,
     undone_then_described_memory_forgotten,
 )
-from tests._helpers.evidence_ids import corr_ref
+from tests._helpers.evidence_ids import corr_ref, mem_ref
 from tests._helpers.memory_revisions import reviewed_revisions
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -733,6 +737,46 @@ def test_a_readoption_whose_rows_hold_no_path_is_a_fault_beside_the_rest(store, 
     assert history.faults == {readoption} and set(history.corrections) == {correction}
 
 
+@pytest.mark.parametrize('removed', [(0,), (1,), (2,), (0, 1), (0, 2), (1, 2), (0, 1, 2)])
+def test_rebuild_reads_surviving_routes_after_forgetting_part_of_a_readoption(store, monkeypatch, removed):
+    records = [store.remember(text, now=NOW).record for text in ('Earlier rule.', 'Middle rule.', 'Last rule.')]
+    rows = _Rows(store, monkeypatch)
+    for position, record in enumerate(records):
+        winner = records[position + 1] if position + 1 < len(records) else None
+        _correct(store, record, winner, at=NOW + timedelta(minutes=position))
+    review = review_retirement(store.database, records[0].id)
+    store.remember(records[0].content, readopt=ReadoptionIntent(review.token, 'Use the earlier rule.'),
+                   now=NOW + timedelta(minutes=3))
+    adoption = rows.public_ids[-1]
+    erased = {records[n].id: records[n].incarnation_id for n in removed}
+    before = [store.get(record.id) for record in records if record.id not in erased]
+    with store._locked():
+        store.database.commit_erasure(erased)
+    routes = {}
+    for prior in before:
+        current = store.get(prior.id)
+        if current.succession != prior.succession:
+            slot = rows.conn.execute('SELECT op.operation_key, p.slot_key FROM correction_operations op'
+                                     ' JOIN correction_participants p USING(operation_key)'
+                                     " WHERE op.public_id=? AND p.role='target' AND p.memory_id=?",
+                                     (prior.closed_by, prior.id)).fetchone()
+            routes[tuple(slot)] = current.succession
+    erase(rows.conn, erased, erased.items(), closing_routes=routes)
+    rows.sync()
+    assert (read_operation(rows.conn, adoption) is None) == (0 in removed)
+    rebuilt = derive(read_history(rows.conn))
+    assert not rebuilt.faults
+    for original in records:
+        if original.id in erased:
+            assert original.id not in rebuilt.expected
+        else:
+            actual = store.get(original.id)
+            state = rebuilt.expected[original.id].state
+            assert (state.invalid_at, state.closed_by, state.superseded_by, state.succession) == (
+                format_time(actual.invalid_at) if actual.invalid_at else None, actual.closed_by,
+                actual.superseded_by, actual.succession)
+
+
 def test_a_decision_whose_memories_are_all_removed_is_gone(store, monkeypatch):
     first = store.remember('The first policy.', now=NOW).record
     rows = _Rows(store, monkeypatch)
@@ -745,3 +789,141 @@ def test_a_decision_whose_memories_are_all_removed_is_gone(store, monkeypatch):
     # Undoing both removed the replacements each had created, so the later decision keeps none of its memories.
     assert read_operation(rows.conn, later) is None and read_operation(rows.conn, earlier) is not None
     rows.agree_with_history()
+
+
+def test_an_abandonment_without_a_timeline_entry_rebuilds_the_staged_instances_zero_length_period():
+    staged = mem_ref('abandoned')
+    conn = timeline(tables(), ())
+    key = write_abandonment(conn, staged, 'a' * 64, format_time(NOW))
+    assert write_abandonment(conn, staged, 'a' * 64, format_time(NOW)) == key
+    other = write_abandonment(conn, mem_ref('another'), 'b' * 64, format_time(NOW))
+    positions = [tuple(row) for row in conn.execute(
+        'SELECT operation_key, anchor_rowid, anchor_step FROM correction_operations ORDER BY anchor_rowid, anchor_step')]
+    assert positions == [(key, 0, 1), (other, 0, 2)]
+    rebuilt = derive(read_history(conn))
+    assert not rebuilt.faults
+    assert rebuilt.expected[staged].state.period == (key, format_time(NOW))
+    assert rebuilt.expected[staged].state.succession == UNAVAILABLE_SUCCESSION
+    assert rebuilt.expected[staged].instance == 'a' * 64
+    with pytest.raises(CorrectionHistoryError, match='another creation time'):
+        write_abandonment(conn, staged, 'a' * 64, format_time(NOW + timedelta(seconds=1)))
+    erase(conn, set(), {(staged, 'b' * 64)})
+    assert staged in derive(read_history(conn)).expected
+    erase(conn, {staged}, set())
+    assert set(derive(read_history(conn)).expected) == {mem_ref('another')}
+
+
+def _retire_without_public_id(conn, record, route):
+    entry = MemoryEvent(record_id=record.id, event_type=MemoryEventType.SUPERSEDED, created_at=NOW)
+    timeline(conn, [entry])
+    operation = Operation(public_id=None, kind='unknown', at=NOW, reason=None, attribution={},
+                          assertion=None, recorded_on=None, disposition=Absent.UNKNOWN, ownership=None,
+                          participants=(Participant('target', record.id, Absent.UNKNOWN, None, entry.event_id),),
+                          forgotten_targets=0, incoming_before=None)
+    rowid = conn.execute('SELECT rowid FROM events WHERE event_id=?', (entry.event_id,)).fetchone()[0]
+    return write_operation(conn, operation, description='kept', position=Position(rowid),
+                           route_evidence={0: RouteEvidence('recorded', route)})
+
+
+def _readopt_terminal(conn, record):
+    record.invalid_at = NOW
+    record.succession = TERMINAL_SUCCESSION
+    adoption = prepare_readoption(memory_id=record.id, path=[record], at=NOW, reason='Use this rule again.',
+                                 attribution=UNATTRIBUTED.attribution, assertion=UNATTRIBUTED.assertion)
+    timeline(conn, adoption.entries)
+    rowid = conn.execute('SELECT rowid FROM events WHERE event_id=?', (adoption.operation.public_id,)).fetchone()[0]
+    write_operation(conn, adoption.operation, description='kept', position=Position(rowid))
+
+
+def test_retirements_without_a_public_correction_id_keep_their_own_routes_even_at_identical_times(store):
+    subject = store.remember('An earlier wording.', now=NOW).record
+    conn = timeline(tables(), ())
+    first = _retire_without_public_id(conn, subject, TERMINAL_SUCCESSION)
+    _readopt_terminal(conn, subject)
+    second = _retire_without_public_id(conn, subject, TERMINAL_SUCCESSION)
+    later = SuccessionEndpoint('successor', mem_ref('surviving successor'), 'f' * 64)
+    erase(conn, set(), set(), closing_routes={(second, 0): later, (first, 0): TERMINAL_SUCCESSION})
+    rebuilt = derive(read_history(conn))
+    assert not rebuilt.faults
+    assert rebuilt.expected[subject.id].state.period == (second, format_time(NOW))
+    assert rebuilt.expected[subject.id].state.succession == later
+
+
+def test_a_notice_without_evidence_of_a_period_keeps_its_entry_without_closing_the_memory(store):
+    subject = store.remember('An older rule with two retirement notices.', now=NOW).record
+    conn = timeline(tables(), ())
+    first = _retire_without_public_id(conn, subject, TERMINAL_SUCCESSION)
+    last = _retire_without_public_id(conn, subject, UNAVAILABLE_SUCCESSION)
+    conn.execute('UPDATE correction_participants SET route_evidence=NULL WHERE operation_key=?', (first,))
+    conn.execute("UPDATE correction_operations SET reason='Other reason' WHERE operation_key=?", (first,))
+    rebuilt = derive(read_history(conn))
+    assert not rebuilt.faults and rebuilt.expected[subject.id].state.period == (last, format_time(NOW))
+    assert conn.execute('SELECT COUNT(*) FROM events').fetchone()[0] == 2
+    assert conn.execute('SELECT reason FROM correction_operations WHERE operation_key=?', (first,)).fetchone()[0] == 'Other reason'
+
+
+def test_two_retirements_competing_for_the_same_period_are_a_conflict(store):
+    subject = store.remember('A single validity period.', now=NOW).record
+    conn = timeline(tables(), ())
+    _retire_without_public_id(conn, subject, TERMINAL_SUCCESSION)
+    second = _retire_without_public_id(conn, subject, TERMINAL_SUCCESSION)
+    entry = conn.execute('SELECT entry_id FROM correction_participants WHERE operation_key=?', (second,)).fetchone()[0]
+    assert derive(read_history(conn)).faults == {entry}
+
+
+@pytest.mark.parametrize('action', ['readopt', 'undo_reopening'])
+def test_a_public_only_capture_keeps_the_period_it_actually_observed(store, action):
+    targets, winner, prepared = _merge(store, count=1, prepared=True)
+    conn = timeline(tables(), ())
+    _retire_without_public_id(conn, winner, TERMINAL_SUCCESSION)
+    _readopt_terminal(conn, winner)
+    last = _retire_without_public_id(conn, winner, TERMINAL_SUCCESSION)
+    winner.invalid_at = NOW
+    winner.succession = TERMINAL_SUCCESSION
+    target = targets[0]
+    if action == 'readopt':
+        target.invalid_at = NOW
+        target.superseded_by = winner.id
+        target.succession = SuccessionEndpoint('successor', winner.id, winner.incarnation_id)
+        _retire_without_public_id(conn, target, target.succession)
+        adoption = prepare_readoption(memory_id=target.id, path=[target, winner], at=NOW, reason='Use the first rule.',
+                                      attribution=UNATTRIBUTED.attribution, assertion=UNATTRIBUTED.assertion)
+        timeline(conn, adoption.entries)
+        write_operation(conn, adoption.operation, description='kept', position=Position(5))
+        route = SuccessionEndpoint('successor', target.id, target.incarnation_id)
+    else:
+        operation = replace(prepared.operation, disposition=WinnerDisposition.REOPENED_RETIRED,
+                            incoming_before=[], participants=(prepared.operation.targets[0],
+                                replace(prepared.operation.winner, preimage=winner_snapshot(winner))))
+        entries = [MemoryEvent(record_id=r.id, event_type=MemoryEventType.CORRECTION_REVERTED, created_at=NOW)
+                   for r in (target, winner)]
+        timeline(conn, [*prepared.entries, *entries])
+        key = write_operation(conn, operation, description='kept', position=Position(4))
+        write_cancellation(conn, key, commitment=None, decided_at=NOW, attribution={}, position=Position(5),
+                           undo_entries={i: entry.event_id for i, entry in enumerate(entries)})
+        route = TERMINAL_SUCCESSION
+    rebuilt = derive(read_history(conn))
+    assert rebuilt.faults == set()
+    assert rebuilt.expected[winner.id].state.period == (last, format_time(NOW))
+    assert rebuilt.expected[winner.id].state.succession == route
+    assert rebuilt.expected[winner.id].instance == winner.incarnation_id
+
+
+@pytest.mark.parametrize('winner_has_entry', [False, True])
+def test_a_replacement_closed_by_undo_keeps_its_route_on_its_own_slot(store, winner_has_entry):
+    targets, winner, prepared = _merge(store, count=1, prepared=True)
+    operation = replace(prepared.operation, disposition=WinnerDisposition.CREATED,
+                        participants=(prepared.operation.targets[0], replace(prepared.operation.winner, preimage=None)))
+    undone_at = NOW + timedelta(minutes=1)
+    restored = MemoryEvent(record_id=targets[0].id, event_type=MemoryEventType.CORRECTION_REVERTED, created_at=undone_at)
+    closed = MemoryEvent(record_id=winner.id, event_type=MemoryEventType.CORRECTION_REVERTED, created_at=undone_at)
+    conn = timeline(tables(), [*prepared.entries, restored, *([closed] if winner_has_entry else [])])
+    key = write_operation(conn, operation, description='kept', position=Position(1))
+    undo_entries = {0: restored.event_id, **({1: closed.event_id} if winner_has_entry else {})}
+    write_cancellation(conn, key, commitment=None, decided_at=undone_at, attribution={}, position=Position(2),
+                       undo_entries=undo_entries)
+    route = SuccessionEndpoint('successor', mem_ref('later valid route'), 'd' * 64)
+    erase(conn, set(), set(), closing_routes={(key, 1): route})
+    rebuilt = derive(read_history(conn))
+    assert not rebuilt.faults and rebuilt.expected[winner.id].state.period == (key, format_time(undone_at))
+    assert rebuilt.expected[winner.id].state.succession == route

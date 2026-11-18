@@ -2,8 +2,8 @@
 
 The derivation walks a timeline of steps in append order: a correction retiring each target (the first that reaches
 it also opens the replacement), an undo restoring a target or its replacement, an assertion reopening a retired
-replacement, a readoption, a route that forgetting changed, a staged replacement abandoned. It never reads stored
-entries; a decoder supplies the steps, including every reading of older history formats as explicit facts. Damaged
+replacement, a readoption, a staged replacement abandoned. It resolves each final period's route from its evidence.
+It never reads stored entries. A decoder supplies the steps, including older history formats as explicit facts. Damaged
 evidence is a fault reported under the identity it belongs to, at the step that needed it; it is never read as an
 unknown value. What a step leaves unknown stays explicit: a route that cannot be compared, an instance the step did
 not observe.
@@ -79,7 +79,17 @@ class DerivedState:
         """This state with a route forgetting recorded, when its own route cannot be compared."""
         if route is None or self.route_comparable:
             return self
+        return self.with_route(route)
+
+    def with_route(self, route: SuccessionEndpoint) -> DerivedState:
         return replace(self, superseded_by=route.target_id, succession=route, route_known=True)
+
+    def at_observed_period(self, prior: DerivedState) -> DerivedState:
+        """Bind a public-only snapshot to the period observed when the snapshot was taken."""
+        if (self.closing is None and prior.closing is not None
+                and prior.agrees(self, partial=True, stored=True)):
+            return replace(self, closing=prior.closing)
+        return self
 
     @classmethod
     def from_captured(cls, captured: Any) -> DerivedState:
@@ -124,7 +134,7 @@ class Step(Protocol):
     memory_id: str
     at: datetime
     correction_ref: Any
-    step: Literal['close', 'undo_target', 'undo_replacement', 'adopt', 'continue', 'abandon', 'other']
+    step: Literal['close', 'unknown_retirement', 'undo_target', 'undo_replacement', 'adopt', 'abandon', 'other']
     description_erased: bool
 
     def reopened_instance(self) -> str | None: ...
@@ -133,9 +143,6 @@ class Step(Protocol):
     def closed(self) -> DerivedState: ...
     def after(self) -> DerivedState: ...
     def path(self) -> list[AdoptionSlot]: ...
-    def period(self) -> tuple[Any, str]: ...
-    def subject_instance(self) -> Any: ...
-    def route(self) -> SuccessionEndpoint: ...
     def staged_instance(self) -> Any: ...
     def created_at(self) -> str: ...
 
@@ -153,6 +160,7 @@ class Correction:
     targets: tuple[Step, ...]
     undo_records_states: bool = True
     undo_retains_created_winner: bool = False
+    created_winner_closing: Any = None
 
 
 @dataclass(frozen=True)
@@ -160,15 +168,16 @@ class RouteObservation:
     """A route forgetting recorded for one closed period, without a time or position of its own."""
 
     memory_id: str
-    closed_by: Any
+    closing: Any
     invalid_at: str
     route: SuccessionEndpoint
+    instance: Any = UNOBSERVED
 
 
 @dataclass(frozen=True)
 class History:
     """Everything the derivation reads: accepted corrections, the ordered timeline, recorded routes, and the faults
-    found while reading them. Recorded routes are read only when the comparison needs them."""
+    found while reading them. Recorded routes resolve the final periods after replay."""
 
     corrections: Mapping[str, Correction]
     steps: tuple[Step, ...]
@@ -188,10 +197,10 @@ class _Expected:
             return True
         return self.instance == instance
 
-    def matches_record(self, record: MemoryRecord | None, route: SuccessionEndpoint | None) -> bool:
+    def matches_record(self, record: MemoryRecord | None) -> bool:
         if record is None:
             return False
-        desired = self.state.with_surviving_route(route)
+        desired = self.state
         actual = DerivedState.from_captured(retirement_state(record))
         if not desired.agrees(actual, partial=not desired.route_known, stored=True):
             return False
@@ -210,10 +219,14 @@ class Derivation:
     faults: set[Any] = field(default_factory=set)
     # The periods each accepted correction closed, as (memory, retirement time): what proves a record's owner.
     closings: dict[str, tuple[tuple[str, datetime], ...]] = field(default_factory=dict)
-    observations: Iterable[RouteObservation] = ()
-    # Periods whose route an ordered continuation set, as (memory, period); a recorded route for them no longer
-    # applies.
-    continued: set[tuple[str, tuple[Any, str | None]]] = field(default_factory=set)
+
+    def resolve_routes(self, routes: Iterable[RouteObservation]) -> None:
+        """Apply the surviving routing evidence of each final period to the state that can be rebuilt."""
+        by_period = {(route.memory_id, route.closing, route.invalid_at): route for route in routes}
+        for identity, expected in self.expected.items():
+            route = by_period.get((identity, *expected.state.period))
+            if route is not None and expected.agrees_with_instance(route.instance):
+                self.remember(identity, expected.state.with_surviving_route(route.route))
 
     def remember(self, identity: str, state: DerivedState, *, instance: Any = UNOBSERVED) -> None:
         """Set a memory's expected state; a step that observed no instance keeps the one already known."""
@@ -238,10 +251,11 @@ class Derivation:
 
 def derive(history: History) -> Derivation:
     """Every memory's expected state after the timeline, in append order, with the faults found on the way."""
-    derivation = Derivation(faults=set(history.faults), observations=history.observations,
+    derivation = Derivation(faults=set(history.faults),
                             closings={identity: tuple((step.memory_id, step.at) for step in correction.targets)
                                       for identity, correction in history.corrections.items()})
     _Walk(history.corrections, derivation).run(history.steps)
+    derivation.resolve_routes(history.observations)
     return derivation
 
 
@@ -258,12 +272,8 @@ class Comparison:
 def compare(derivation: Derivation, records: Mapping[str, MemoryRecord]) -> Comparison:
     """Compare every expected state with its stored record, and every recorded closing owner with its witness."""
     conflicts = set(derivation.faults)
-    routes = {(item.memory_id, item.closed_by, item.invalid_at): item.route for item in derivation.observations}
     for identity, expectation in derivation.expected.items():
-        desired = expectation.state
-        continued = (identity, desired.period) in derivation.continued
-        route = None if continued else routes.get((identity, desired.closed_by, desired.invalid_at))
-        if not expectation.matches_record(records.get(identity), route):
+        if not expectation.matches_record(records.get(identity)):
             conflicts.add(identity)
     for record in records.values():
         if record.closed_by is None:
@@ -282,6 +292,7 @@ class _Walk:
         self.corrections = corrections
         self.derivation = derivation
         self.opened: set[str] = set()
+        self.before_reopening: dict[str, DerivedState] = {}
 
     def run(self, steps: Iterable[Step]) -> None:
         for step in steps:
@@ -291,9 +302,16 @@ class _Walk:
         self.derivation.faults.add(identity)
 
     def apply(self, step: Step) -> None:
-        if step.step in ('adopt', 'continue', 'abandon'):
+        if step.step in ('adopt', 'unknown_retirement', 'abandon'):
             try:
-                {'adopt': self._adopt, 'continue': self._continue, 'abandon': self._abandon}[step.step](step)
+                if step.step == 'unknown_retirement':
+                    if not self.derivation.permits(step.memory_id, OPEN):
+                        self.fault(step.fault_ref)
+                    self.derivation.remember(step.memory_id, step.closed(), instance=step.captured_instance())
+                elif step.step == 'abandon':
+                    self._abandon(step)
+                else:
+                    self._adopt(step)
             except _FAULTS[:3]:
                 self.fault(step.fault_ref)
             return
@@ -312,37 +330,32 @@ class _Walk:
         except _FAULTS:
             self.fault(identity)
 
+    def _capture(self, identity: str, state: DerivedState, fault_ref: Any, instance: Any = UNOBSERVED) -> DerivedState:
+        previous = self.derivation.expected.get(identity)
+        if previous is None:
+            return state
+        if previous.agrees_with_instance(instance):
+            bound = state.at_observed_period(previous.state)
+            if previous.state.agrees(bound, partial=True):
+                return bound
+        self.fault(fault_ref)
+        return state
+
     def _adopt(self, step: Step) -> None:
         path = step.path()
         derivation = self.derivation
         for slot in path:
             if slot.erased:
                 continue
-            if not derivation.permits(slot.memory_id, slot.before, partial=True, instance=slot.instance):
-                self.fault(step.fault_ref)
             # The committed path proves the state reviewed at this
             # adoption, even if an earlier entry was removed by erasure.
-            derivation.remember(slot.memory_id, slot.before, instance=slot.instance)
+            before = self._capture(slot.memory_id, slot.before, step.fault_ref, slot.instance)
+            derivation.remember(slot.memory_id, before, instance=slot.instance)
         derivation.remember(step.memory_id, OPEN)
         terminal = path[-1]
         if len(path) > 1 and not terminal.erased:
-            derivation.remember(terminal.memory_id, replace(
-                terminal.before, superseded_by=step.memory_id,
-                succession=SuccessionEndpoint('successor', step.memory_id, path[0].instance),
-            ))
-
-    def _continue(self, step: Step) -> None:
-        """A route forgetting changed for one closed period of one instance; the period itself stays."""
-        period = step.period()
-        route = step.route()
-        current = self.derivation.expected.get(step.memory_id)
-        if (current is None or current.state.period != period
-                or not current.agrees_with_instance(observed(step.subject_instance()))):
-            self.fault(step.fault_ref)
-            return
-        self.derivation.remember(step.memory_id, replace(
-            current.state, superseded_by=route.target_id, succession=route, route_known=True))
-        self.derivation.continued.add((step.memory_id, current.state.period))
+            route = SuccessionEndpoint('successor', step.memory_id, path[0].instance)
+            derivation.remember(terminal.memory_id, derivation.expected[terminal.memory_id].state.with_route(route))
 
     def _abandon(self, step: Step) -> None:
         """A staged replacement whose target was forgotten: closed at its own creation, never current.
@@ -363,6 +376,8 @@ class _Walk:
             if correction is None and not step.description_erased:
                 self.fault(step.fault_ref)
             else:
+                if correction is not None and step.correction_ref not in self.opened:
+                    self._open_replacement(correction.operation, step.correction_ref)
                 self.derivation.remember(step.memory_id, OPEN, instance=opened)
 
     def _close_target(self, step: Step, correction: Correction, identity: str) -> None:
@@ -380,9 +395,10 @@ class _Walk:
         disposition = operation.disposition
         before = operation.winner.preimage
         derivation = self.derivation
-        if before is not None and winner in derivation.expected:
-            if not derivation.permits(winner, DerivedState.from_captured(before), partial=True):
-                self.fault(identity)
+        if before is not None:
+            captured = self._capture(winner, DerivedState.from_captured(before), identity)
+            if disposition is WinnerDisposition.REOPENED_RETIRED:
+                self.before_reopening[identity] = captured
         if disposition in {WinnerDisposition.CREATED, WinnerDisposition.REOPENED_RETIRED}:
             derivation.remember(winner, OPEN, instance=observed(operation.winner_incarnation))
         elif disposition is WinnerDisposition.REUSED_CURRENT and not derivation.permits(winner, OPEN):
@@ -399,10 +415,12 @@ class _Walk:
                 self.fault(identity)
             return
         if operation.disposition is WinnerDisposition.REOPENED_RETIRED and before is not None:
-            if not after.agrees(DerivedState.from_captured(before), partial=True):
+            prior = self.before_reopening.get(identity) or DerivedState.from_captured(before)
+            after = after.at_observed_period(prior)
+            if not after.agrees(prior, partial=True):
                 self.fault(identity)
         elif operation.disposition is WinnerDisposition.CREATED and not after.agrees(
-            DerivedState(format_time(step.at), None, None, TERMINAL_SUCCESSION),
+            DerivedState(format_time(step.at), None, None, TERMINAL_SUCCESSION, closing=after.closing),
             partial=not correction.undo_records_states,
         ):
             self.fault(identity)
@@ -422,7 +440,8 @@ class _Walk:
         if (correction.undo_retains_created_winner and operation.disposition is WinnerDisposition.CREATED
                 and winner is not None and derivation.matches(winner, OPEN)):
             derivation.remember(winner, DerivedState(format_time(step.at),
-                step.memory_id if operation.kind == 'replace' else None, None, None, False))
+                step.memory_id if operation.kind == 'replace' else None, None, None, False,
+                closing=correction.created_winner_closing))
 
 
 __all__ = ['OPEN', 'AdoptionSlot', 'Comparison', 'Correction', 'Derivation', 'DerivedState', 'History',

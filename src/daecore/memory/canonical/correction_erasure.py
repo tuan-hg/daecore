@@ -2,17 +2,18 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 
 from daecore.memory.correction_errors import CorrectionDependencyError
 from daecore.memory.records.correction_history.erasure import (
     redact_stored_route,
     redact_stored_state,
 )
+from daecore.memory.records.succession import SuccessionEndpoint
 from daecore.time_utils import format_time
 
 from .correction_references import index_names
-from .correction_row_data import carried_dates, read_rows_by_key
+from .correction_row_data import RouteEvidence, carried_dates, read_rows_by_key
 from .reference_cleanup import (
     DROP_REFERENCE_VALUE,
     scrub_captured_references,
@@ -55,14 +56,16 @@ def _affected(conn, ids, pairs) -> set[int]:
     return affected
 
 
-def _redact_slot(conn, operation, slot, ids, pairs):
+def _redact_slot(conn, operation, slot, ids, pairs, current_route):
     before = json.loads(slot['preimage']) if slot['preimage'] is not None else None
     captured = slot['role'] == 'target' or (slot['role'] == 'winner' and operation['description'] == 'kept')
     state = redact_stored_state(before, scrub_captured_references(before, ids), ids, pairs,
                                 captured=captured)
     evidence = json.loads(slot['route_evidence']) if slot['route_evidence'] is not None else None
     kept = scrub_reference_value(evidence, ids)
-    if evidence is not None:
+    if current_route is not None:
+        kept = RouteEvidence('forgotten', current_route).to_dict()
+    elif evidence is not None:
         route, lost = redact_stored_route(evidence.get('route'), kept.get('route'), ids, pairs)
         if lost:
             kept.update(route=route, basis='forgotten')
@@ -109,17 +112,21 @@ def _dates_before_erasure(conn, affected):
     return dates
 
 
-def erase(conn, erased: Collection[str], excluded_instances: Collection[tuple[str, str]]) -> None:
+def erase(conn, erased: Collection[str], excluded_instances: Collection[tuple[str, str]], *,
+          closing_routes: Mapping[tuple[int, int], SuccessionEndpoint] | None = None) -> None:
     """Clear admitted IDs and exact instances, keeping newer instances that reuse the same ID.
 
     A slot without an established incarnation can match only a whole-ID erasure. An unknown or erased
     participant cannot keep a decision alive. A readoption leaves with its subject, including its assertion.
+    Each newly established route belongs to the slot that closes the surviving memory's current period.
+    The writer identifies that slot in the same snapshot in which it resolves the route.
     """
     ids = set(erased)
     pairs = set(excluded_instances)
+    routes = closing_routes or {}
 
     affected = {}
-    for key in sorted(_affected(conn, ids, pairs)):
+    for key in sorted(_affected(conn, ids, pairs) | {key for key, _slot in routes}):
         rows = read_rows_by_key(conn, key)
         if rows is None:
             index_names(conn, key)
@@ -142,7 +149,7 @@ def erase(conn, erased: Collection[str], excluded_instances: Collection[tuple[st
             _redact_description(conn, rows.operation, ids, winner_lost=winner_lost)
             for slot in rows.slots:
                 if slot['slot_key'] not in leaving:
-                    _redact_slot(conn, rows.operation, slot, ids, pairs)
+                    _redact_slot(conn, rows.operation, slot, ids, pairs, routes.get((key, slot['slot_key'])))
             conn.executemany(
                 "UPDATE correction_participants SET identity_state = 'erased', memory_id = NULL,"
                 " instance_state = 'erased', incarnation_id = NULL, preimage = NULL, entry_id = NULL,"

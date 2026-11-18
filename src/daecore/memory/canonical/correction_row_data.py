@@ -4,11 +4,37 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from daecore.memory.correction_dates import DateHistory, date_evaluator
 from daecore.memory.records.correction_history.operations import DateBasis
-from daecore.memory.records.succession import SUCCESSION_KEY
+from daecore.memory.records.succession import SUCCESSION_KEY, SuccessionEndpoint
+
+
+@dataclass(frozen=True, slots=True)
+class RouteEvidence:
+    """The route recorded for the period a target's operation closed, when the operation cannot establish it.
+
+    ``forgotten``: forgetting recorded it when the replacement was erased or rerouted, so an undo could no longer
+    restore everything. ``recorded``: the target's stored route named the replacement's instance, which the
+    operation itself never recorded.
+    """
+
+    basis: Literal['forgotten', 'recorded']
+    route: SuccessionEndpoint
+
+    def to_dict(self) -> dict:
+        return {'basis': self.basis, 'route': self.route.to_dict()}
+
+    def to_json(self) -> str:
+        return json.dumps(self.to_dict(), sort_keys=True)
+
+    @classmethod
+    def from_json(cls, value: str) -> RouteEvidence:
+        document = json.loads(value)
+        if set(document) != {'basis', 'route'} or document['basis'] not in ('forgotten', 'recorded'):
+            raise ValueError('route evidence has an unknown shape')
+        return cls(document['basis'], SuccessionEndpoint.from_dict(document['route']))
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,4 +150,4 @@ def _date_history(conn, identity: str) -> DateHistory | None:
     return DateHistory(tuple(DateBasis.from_capture(json.loads(slot['preimage'])) for slot in targets))
 
 
-__all__ = ['OperationRows', 'carried_dates', 'read_rows', 'read_rows_by_key']
+__all__ = ['OperationRows', 'RouteEvidence', 'carried_dates', 'read_rows', 'read_rows_by_key']

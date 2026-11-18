@@ -6,9 +6,9 @@ import sqlite3
 from dataclasses import replace
 from datetime import timedelta
 
+from daecore.memory.canonical.correction_row_data import RouteEvidence
 from daecore.memory.canonical.correction_rows import (
     Position,
-    RouteEvidence,
     write_cancellation,
     write_operation,
 )
