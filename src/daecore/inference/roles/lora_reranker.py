@@ -19,6 +19,8 @@ import hashlib as _hashlib
 import json as _json
 import threading as _threading
 import time as _time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -31,7 +33,7 @@ from daecore.inference.batch_geometry import (
     SessionGeometry,
     padded_length,
 )
-from daecore.inference.execution import inference_batch, request_lock
+from daecore.inference.execution import inference_batch, operation_seconds, request_lock
 from daecore.inference.failures import AcceleratorError
 from daecore.inference.hardware import (
     CUDA_RUNTIME_REQUIREMENT,
@@ -94,6 +96,27 @@ class RerankerProviderUnavailable(RuntimeError):
     """The registered reranker cannot realize its required provider."""
 
     degradation_code = "reranker-provider-unavailable"
+
+
+# Set only around a pass that may decline, such as a fallback's: declining keeps
+# the order recall already has, so stopping early is better than a timeout.
+_STOP_UNLESS_FINISHING: ContextVar[bool] = ContextVar('rerank_stop_unless_finishing', default=False)
+
+
+@contextmanager
+def stop_unless_finishing():
+    """Within this scope a rerank stops before any batch its remaining work cannot finish behind.
+
+    Before each batch the rows still pending are priced at the realization's
+    reference time, scaled by the pace this pass has kept so far, waits for its
+    turn included. When that exceeds the request's remaining time the pass
+    raises a caller-limit ``gpu_request_deadline`` error and publishes nothing.
+    """
+    token = _STOP_UNLESS_FINISHING.set(True)
+    try:
+        yield
+    finally:
+        _STOP_UNLESS_FINISHING.reset(token)
 
 
 class LoraOnnxReranker:
@@ -259,6 +282,10 @@ class LoraOnnxReranker:
         tokens = len(self.tokenizer.encode(query, add_special_tokens=False).ids)
         return tokens, self.sequence_profile.query_content_tokens
 
+    def close(self) -> None:
+        """Release this session's worker model now, not when the last reference drops."""
+        self.session.close()
+
     def _encode_query(self, query: str):
         """Encode and enforce the registered query-content envelope."""
 
@@ -403,6 +430,7 @@ class LoraOnnxReranker:
         # A bucket this call lowered stays lowered for the rest of the call,
         # so no ceiling grows back within the call that lowered it.
         lowered: dict[int, int] = {}
+        started, reference_done = _time.perf_counter(), 0.0
         while pending:
             # Serialize one bounded GPU batch, not an entire rerank request.
             # Concurrent requests cannot each spend the same session budget.
@@ -421,6 +449,8 @@ class LoraOnnxReranker:
                         tokens = padded_length(self._padded_token_count(max(lengths[index] for index in indices)))
                         indices = indices[:min(plan.batch_rows(tokens), lowered.get(tokens, batch_size))]
                 tokens = padded_length(self._padded_token_count(max(lengths[index] for index in indices)))
+                if plan is not None and _STOP_UNLESS_FINISHING.get():
+                    self._stop_unless_finishing(plan, lengths, pending, started, reference_done, batch_size)
                 tick = _time.perf_counter()
                 identity = self.session.execution_identity
                 try:
@@ -447,11 +477,32 @@ class LoraOnnxReranker:
                     elapsed = getattr(self.session, 'last_run_seconds', None)
                     seconds = elapsed if isinstance(elapsed, float) else _time.perf_counter() - tick
                     plan.observe_completed(len(indices), tokens, seconds)
+                    reference_done += plan.geometry.expected_seconds(len(indices), tokens)
                 for index, score in zip(indices, scores, strict=True):
                     restored[index] = score
                 del pending[:len(indices)]
         # Nothing is published if a later batch failed.
         yield from restored
+
+    def _stop_unless_finishing(self, plan, lengths, pending, started, reference_done, batch_size) -> None:
+        """Raise before the next batch when the pending rows cannot finish in the request's remaining time."""
+        pace = (_time.perf_counter() - started) / reference_done if reference_done > 0 else 1.0
+        reference = 0.0
+        position = 0
+        while position < len(pending):
+            tokens = padded_length(self._padded_token_count(lengths[pending[position]]))
+            rows = max(1, min(batch_size, plan.batch_rows(tokens)))
+            reference += plan.geometry.expected_seconds(len(pending[position:position + rows]), tokens)
+            position += rows
+        needed, remaining = reference * pace, operation_seconds(float('inf'))
+        if needed > remaining:
+            stderr_note(f'daecore: reranking stopped before a batch it could not finish: about '
+                        f'{needed:.1f}s of work remain and {remaining:.1f}s are left')
+            # Not through the request's deadline result: the pass declines, and the
+            # caller keeps the order it already has.
+            raise AcceleratorError('gpu_request_deadline', provider=self._provider, operation='reranking',
+                                   detail=f'about {needed:.1f}s of ranking remain at this pass\'s pace, '
+                                          f'with {remaining:.1f}s left')
 
 
 def _gpu_dispatch_available(providers) -> bool:

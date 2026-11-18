@@ -875,7 +875,11 @@ class SemanticSearcher:
 
     @stage('reranking')
     def _rerank_head(self, query_text, fusion, stages, *, rerank):
-        """Score the complete head once and retain session and degradation accounting."""
+        """Score the complete head once and retain session and degradation accounting.
+
+        While the configured route cannot serve, an approved fallback scores the
+        same complete head instead, when the request has time left for it.
+        """
         texts = None
         scores = None
         reranker = None
@@ -886,29 +890,40 @@ class SemanticSearcher:
         from daecore.observability.rolling import record_rerank_attempt
 
         started = time.perf_counter()
+        pair_stats = {}
         with self.reranker.session() as (reranker, degradation):
             if reranker is not None:
-                pair_stats = {}
                 texts = self.result_rows.read_texts(fusion)
                 scores, degradation = self._score_passages(
                     query_text, fusion, texts=texts, reranker=reranker, stats=pair_stats,
                 )
-                stages['rerank_ms'] = (time.perf_counter() - started) * 1000
-                stages['reranked'] = len(fusion)
-                stages['cached_pairs'] = int(pair_stats.get('cached_pairs', 0))
-                _profile_recall('search_rerank', stages['rerank_ms'])
-                if scores:
-                    outcome = 'cached' if stages['cached_pairs'] else 'served'
-                else:
-                    outcome = str(getattr(degradation, 'code', 'rerank-failed'))
-                record_rerank_attempt(outcome, stages['rerank_ms'],
-                                      provider_fault=outcome not in TEMPORARY_ACCELERATOR_CODES)
-            elif degradation is not None:
-                # A failed load or open circuit still deprived this
-                # request of ranking; it cannot disappear from health.
-                stages.update(rerank_ms=(time.perf_counter() - started) * 1000, reranked=0, cached_pairs=0)
-                record_rerank_attempt(str(degradation.code), stages['rerank_ms'],
-                                      provider_fault=degradation.code not in TEMPORARY_ACCELERATOR_CODES)
+        if scores is None and degradation is not None and degradation.route_unavailable:
+            texts = texts if texts is not None else self.result_rows.read_texts(fusion)
+            with self.reranker.fallback_session(query_text) as fallback:
+                if fallback is not None:
+                    fallback_scores, _failure = self._score_passages(
+                        query_text, fusion, texts=texts, reranker=fallback, stats=pair_stats,
+                    )
+                    if fallback_scores is not None:
+                        # A complete ranking supersedes this request's failure only.
+                        scores, reranker, degradation = fallback_scores, fallback, None
+        if reranker is not None:
+            stages['rerank_ms'] = (time.perf_counter() - started) * 1000
+            stages['reranked'] = len(fusion)
+            stages['cached_pairs'] = int(pair_stats.get('cached_pairs', 0))
+            _profile_recall('search_rerank', stages['rerank_ms'])
+            if scores:
+                outcome = 'cached' if stages['cached_pairs'] else 'served'
+            else:
+                outcome = str(getattr(degradation, 'code', 'rerank-failed'))
+            record_rerank_attempt(outcome, stages['rerank_ms'],
+                                  provider_fault=outcome not in TEMPORARY_ACCELERATOR_CODES)
+        elif degradation is not None:
+            # A failed load or open circuit still deprived this
+            # request of ranking; it cannot disappear from health.
+            stages.update(rerank_ms=(time.perf_counter() - started) * 1000, reranked=0, cached_pairs=0)
+            record_rerank_attempt(str(degradation.code), stages['rerank_ms'],
+                                  provider_fault=degradation.code not in TEMPORARY_ACCELERATOR_CODES)
         return scores, texts, reranker, degradation
 
     def _calibration_binding(self, reranker):

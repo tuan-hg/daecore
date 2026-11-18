@@ -59,6 +59,11 @@ class ModelFallback:
     def built(self) -> bool:
         return self._view is not None
 
+    def holds(self, view) -> bool:
+        """Whether ``view`` is this fallback's built view."""
+        with self._lock:
+            return view is not None and view is self._view
+
     def mark_primed(self, view) -> bool:
         """Record completed inference by ``view``; False when it is not this fallback's view."""
         with self._lock:

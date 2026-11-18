@@ -875,19 +875,28 @@ def test_each_route_names_its_realizations_and_latest_outcomes_with_their_sessio
     }
 
 
-@pytest.mark.parametrize('case', ['warming', 'served', 'degraded'])
+@pytest.mark.parametrize('case', ['warming', 'served', 'degraded', 'fallback', 'fallback-failed'])
 def test_calibrated_reranking_is_available_only_after_the_configured_reranker_serves(indexed, monkeypatch, case):
+    from daecore.inference.failures import AcceleratorError
     from daecore.inference.profile import ModelRole
     from daecore.inference.role_health import ROLE_HEALTH
 
     serving = get_context()
     reranker = SimpleNamespace(status='cold', degradation=None)
     monkeypatch.setattr(serving, '_reranker', reranker)
-    if case in {'served', 'degraded'}:
+    if case != 'warming':
         reranker.status = 'warm'
         ROLE_HEALTH.succeeded(ModelRole.RERANKING, 'CUDAExecutionProvider', realization='cuda-fp16')
-    if case == 'degraded':
+    if case != 'warming' and case != 'served':
         reranker.degradation = SimpleNamespace(code='rerank_circuit_open', message='Reranking temporarily unavailable')
+    if case.startswith('fallback'):
+        # The approved CPU realization ranks in the failed GPU route's place.
+        monkeypatch.setattr(serving._rerank_fallback, 'serving_route', lambda: ('cpu-fp32', 'CPUExecutionProvider'))
+        ROLE_HEALTH.succeeded(ModelRole.RERANKING, 'CPUExecutionProvider', realization='cpu-fp32')
+    if case == 'fallback-failed':
+        ROLE_HEALTH.failed(ModelRole.RERANKING, AcceleratorError('gpu_worker_failed', provider='CPUExecutionProvider'),
+                           provider='CPUExecutionProvider')
     model = surfaces()[0]['models']['reranker']
     assert (model['state'], model['calibrated_reranking']) == {
-        'warming': ('warming', None), 'served': ('ready', True), 'degraded': ('degraded', False)}[case]
+        'warming': ('warming', None), 'served': ('ready', True), 'degraded': ('degraded', False),
+        'fallback': ('degraded', True), 'fallback-failed': ('degraded', False)}[case]

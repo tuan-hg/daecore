@@ -112,7 +112,8 @@ _RERANK_ETTIN_CUDA = RolePlacement(
     provider_chain=(CUDA_PROVIDER, CPU_PROVIDER),
     realization=RERANK_ETTIN_FP16_CUDA,
     model_id=RERANKER_MODEL_ID,
-    detail="Ettin CUDA FP16 realization; CPU shape/control allowance; no qualified fallback tier",
+    detail="Ettin CUDA FP16 realization; CPU shape/control allowance; the CPU realization while CUDA cannot serve",
+    fallback_realizations=(RERANK_ETTIN_FP32_CPU,),
 )
 
 _RERANK_ETTIN_CPU = RolePlacement(
@@ -130,7 +131,9 @@ _RERANK_ETTIN_VULKAN = RolePlacement(
     provider_chain=(WEBGPU_PROVIDER, CPU_PROVIDER),
     realization=RERANK_ETTIN_FP32_VULKAN,
     model_id=RERANKER_MODEL_ID,
-    detail="Ettin Vulkan FP32 realization; shared weights; CPU shape/control allowance; no qualified fallback tier",
+    detail="Ettin Vulkan FP32 realization; shared weights; CPU shape/control allowance; "
+           "the CPU realization while Vulkan cannot serve",
+    fallback_realizations=(RERANK_ETTIN_FP32_CPU,),
 )
 
 _GEMMA_QUERY_CPU_DETAIL = "single query vector; fp32 CPU realization, parity-qualified against CUDA and Vulkan"
@@ -221,7 +224,9 @@ METAL_PROFILE = ExecutionProfile(
             provider_chain=(WEBGPU_PROVIDER, CPU_PROVIDER),
             realization=RERANK_ETTIN_FP32_METAL,
             model_id=RERANKER_MODEL_ID,
-            detail="Ettin Metal FP32 realization; shared graph and weights; CPU shape/control allowance",
+            detail="Ettin Metal FP32 realization; shared graph and weights; CPU shape/control allowance; "
+                   "the CPU realization while Metal cannot serve",
+            fallback_realizations=(RERANK_ETTIN_FP32_CPU,),
         ),
         bulk_classify_provider=WEBGPU_PROVIDER,
         bulk_classify_chain=(WEBGPU_PROVIDER, CPU_PROVIDER),

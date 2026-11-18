@@ -24,7 +24,8 @@ seconds at the 95th percentile; 3 of 80 searches took longer than the
 30-second limit and would time out, and two overlapping searches wait for
 each other. Slower or busier machines take longer, faster ones less: this is
 a measurement on that machine, not a guarantee. A GPU profile ranks the same
-results in about two seconds.
+results in about two seconds; while its GPU reranker cannot serve, it ranks on
+the CPU at the CPU's speed, or keeps fusion order when too little time remains.
 
 `unconfirmed_no_reranker` means the operator turned reranking off. Reranker
 failure or missing relevance calibration instead produces an `unconfirmed`

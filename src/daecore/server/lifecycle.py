@@ -13,9 +13,14 @@ from pathlib import Path
 
 from daecore import envconf, read_posture
 from daecore.config import Config
+from daecore.inference.model_fallback import ModelFallback
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.retrieval.freshness import index_is_stale
-from daecore.retrieval.reranking import RerankerLifetime
+from daecore.retrieval.reranking import (
+    RerankerLifetime,
+    construct_rerank_fallback,
+    rerank_fallback_route,
+)
 from daecore.retrieval.searcher import SemanticSearcher
 from daecore.server.index_rebuilds import IndexRebuilds
 from daecore.server.memory_projection import MemoryProjection
@@ -109,6 +114,11 @@ class ServingContext:
             keep_failed_close=self._keep_for_close, served_contract=self._served_contract,
             run_background=lambda name, operation: self.run_background(name, operation),
         )
+        self._rerank_fallback = ModelFallback(
+            name='rerank', route=rerank_fallback_route, construct=self._construct_rerank_fallback,
+            run_background=lambda name, operation: self.run_background(name, operation),
+            keep_failed_close=self._keep_for_close,
+        )
         self._index_rebuilds = IndexRebuilds(
             config=lambda: self.config(), work=self._work,
             rebuild_lock=self._rebuild_lock, retire_searcher=self._retire_searcher,
@@ -187,7 +197,8 @@ class ServingContext:
         reranker = self._reranker
         return ModelServing(query_primed=primed, query_fallback=fallback,
                             reranker_cold=None if reranker is None else reranker.status == 'cold',
-                            rerank_degradation=self.rerank_degradation())
+                            rerank_degradation=self.rerank_degradation(),
+                            rerank_fallback=self._rerank_fallback.serving_route())
 
     def index_fault(self) -> str | None:
         """Why an unusable published index makes every content call refuse, or None."""
@@ -409,6 +420,7 @@ class ServingContext:
                 seen = set()
                 for resource in (
                     self._searcher, self._reranker, self._memory_store, *self._model_residency.retire(),
+                    self._rerank_fallback.retire(),
                 ):
                     if resource is not None and id(resource) not in seen:
                         self._pending_close.append(resource)
@@ -612,6 +624,10 @@ class ServingContext:
     def _resident_delta_embedder(self):
         return self._model_residency.delta_embedder()
 
+    def _construct_rerank_fallback(self, route):
+        with self._model_build_lock:
+            return construct_rerank_fallback(route, model_id=self.config().reranker_model)
+
     def _keep_for_close(self, resource) -> None:
         """Keep a resource whose release failed owned until shutdown retries it."""
         with self._singleton_lock:
@@ -742,7 +758,7 @@ class ServingContext:
                 db_path = str(snapshot.path)
                 try:
                     if self._reranker is None:
-                        self._reranker = RerankerLifetime(config.reranker_model)
+                        self._reranker = RerankerLifetime(config.reranker_model, fallback=self._rerank_fallback)
                     searcher = SemanticSearcher(
                         db_path,
                         embedder_model=config.embedder_model,

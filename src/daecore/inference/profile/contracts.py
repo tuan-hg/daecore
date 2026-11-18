@@ -43,7 +43,9 @@ class RolePlacement:
     bounded recovery; each is a realization key of the role's registered
     model. Classification also keeps CPU as its terminal floor whether or not
     it is listed. Query embedding falls back only to a listed realization that
-    the served index's compatibility contract approves.
+    the served index's compatibility contract approves. Reranking falls back to
+    a listed realization; the relevance mapping of whichever realization
+    produced the scores reads them.
     """
 
     role: ModelRole

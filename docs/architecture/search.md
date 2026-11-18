@@ -108,7 +108,11 @@ copy of the same model for queries, that copy loads in the background and
 semantic search continues on it; health then names the CPU route. Until it is
 ready, or without an approved copy, lexical search proceeds with the original
 query and a notice. The configured route takes over again once it serves.
-Neither fusion order nor lexical search alone establishes that the surviving
+Reranking on a GPU profile falls back the same way: if the GPU reranker fails
+and cannot recover, the CPU copy of the same model scores the same candidates
+with its own relevance mapping, once it has loaded and only when the request
+has time left for that slower pass. Otherwise the request keeps fusion order
+and reports the GPU failure. Neither fusion order nor lexical search alone establishes that the surviving
 ranking is as strong as the fully available path.
 
 ## Choose how much to return

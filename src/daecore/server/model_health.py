@@ -25,13 +25,16 @@ class ModelServing:
     ``query_primed`` is whether the configured query view has served;
     ``query_fallback`` is the (realization, provider) of an approved fallback
     serving in its place, or None; ``reranker_cold`` is whether the reranker
-    has yet to serve, None with no index open.
+    has yet to serve, None with no index open; ``rerank_fallback`` is the
+    (realization, provider) of an approved fallback ranking in the configured
+    reranker's place, or None.
     """
 
     query_primed: bool
     query_fallback: tuple[str, str] | None
     reranker_cold: bool | None
     rerank_degradation: Any
+    rerank_fallback: tuple[str, str] | None
 
 
 def _recovery(state: dict[str, Any], scope: str, provider: str) -> dict[str, Any]:
@@ -146,10 +149,8 @@ def model_states(serving: ModelServing) -> tuple[dict[str, dict], list[dict]]:
             entry['semantic_retrieval'] = _semantic_retrieval(serving, evidence['query_embedding'],
                                                               placements[1].provider)
         elif group == 'reranker':
-            entry['calibrated_reranking'] = (
-                False if state in {'disabled', 'recovering', 'degraded'}
-                else True if evidence['reranking'].success is not None
-                and evidence['reranking'].success.provider == placements[0].provider else None)
+            entry['calibrated_reranking'] = _calibrated_reranking(serving, evidence['reranking'],
+                                                                  placements[0].provider, state)
         if failures:
             route, failure = max(failures, key=lambda pair: pair[1].at)
             entry['failure'] = {'route': route, 'code': failure.code, 'provider': failure.provider}
@@ -161,6 +162,22 @@ def model_states(serving: ModelServing) -> tuple[dict[str, dict], list[dict]]:
             name(live_rerank.code, live_rerank.message)
         models[group] = entry
     return models, notices
+
+
+def _calibrated_reranking(serving: ModelServing, evidence, configured: str, state: str) -> bool | None:
+    """Whether a recall now ranks completely on a realization read by its own relevance mapping.
+
+    True while an approved fallback that has served ranks in the configured
+    route's place with no failure of its own since. Otherwise false while
+    the reranker is disabled, recovering or degraded, true once the
+    configured route has served, and None before it has.
+    """
+    fallback = serving.rerank_fallback
+    if fallback is not None and evidence.failure_on(fallback[1]) is None:
+        return True
+    if state in {'disabled', 'recovering', 'degraded'}:
+        return False
+    return True if evidence.success is not None and evidence.success.provider == configured else None
 
 
 def _semantic_retrieval(serving: ModelServing, evidence, configured: str) -> bool | None:

@@ -1,4 +1,5 @@
 """Resource planning must preserve the rerank window and its exact ordering."""
+import contextlib
 import threading
 import time
 from types import SimpleNamespace
@@ -93,6 +94,39 @@ def test_metal_padding_preserves_content_and_accounts_for_the_actual_width(reran
         assert feeds['input_ids'][0][mask.astype(bool)].tolist() == [length] * length
         if length % 4 == 0:
             assert mask[-1] == 0 and feeds['input_ids'][0][-1] == 0
+
+
+def _slow_pass(reranker, monkeypatch, *, stop_scope):
+    """Two 4-row batches that each take a second against a 4 ms reference, with 1.5 s to spare."""
+    from daecore.inference.execution import inference_request
+
+    run = reranker.session.run
+
+    def slow(names, feeds):
+        time.sleep(1.0)
+        return run(names, feeds)
+
+    monkeypatch.setattr(reranker.session, 'run', slow)
+    with inference_request(deadline=time.perf_counter() + 0.5 + 1.5):
+        with module.stop_unless_finishing() if stop_scope else contextlib.nullcontext():
+            return list(reranker.rerank('query', ['100'] * 8))
+
+
+def test_a_pass_that_may_decline_stops_before_a_batch_it_cannot_finish(reranker, monkeypatch):
+    """The first batch fits the reference with time to spare; at the pace it then shows, the second
+    would overrun the request, so the pass stops before it, as a caller limit, publishing nothing."""
+    from daecore.inference.failures import AcceleratorError
+
+    with pytest.raises(AcceleratorError) as stopped:
+        _slow_pass(reranker, monkeypatch, stop_scope=True)
+    assert stopped.value.code == 'gpu_request_deadline' and stopped.value.caller_limit
+    assert len(reranker.calls) == 1
+
+
+def test_a_pass_outside_that_scope_is_never_stopped_early(reranker, monkeypatch):
+    """A configured route keeps the request's ordinary deadline handling: nothing stops it early."""
+    assert _slow_pass(reranker, monkeypatch, stop_scope=False) == [100.0] * 8
+    assert len(reranker.calls) == 2
 
 
 def test_background_reranking_learns_completed_holds_without_reordering(reranker, monkeypatch):

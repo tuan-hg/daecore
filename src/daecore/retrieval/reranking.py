@@ -2,14 +2,16 @@
 
 `resolve_rerank_mode` reads the validated posture. A `RerankerLifetime` owns a serving session: lazy
 construction under the shared circuit breaker, retention by in-flight calls, failure and success accounting, and
-the warm-up probe. A degraded reranker leaves recall in fusion order, and `RerankDegradation` says why.
+the warm-up probe. While its configured route cannot serve, an approved fallback realization may rank the same
+complete head in its place; otherwise a degraded reranker leaves recall in fusion order, and `RerankDegradation`
+says why.
 """
 from __future__ import annotations
 
 import math
 import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -41,16 +43,18 @@ def rerank_requested() -> bool:
 class RerankDegradation:
     """A recall that served fusion order because the reranker is degraded.
 
-    Distinct from the designed fusion-only posture (a profile with no rerank
-    realization is not degraded — it is the registered serving behavior):
-    this records a realization that SHOULD serve but failed, with the shared
+    Records a realization that SHOULD serve but failed, with the shared
     circuit breaker's live state. Exposed as `rerank_degradation` so the
     response, health, and Doctor can mark the degradation instead of leaving
-    it to a stderr line.
+    it to a stderr line. ``route_unavailable`` says the configured route
+    cannot serve now after its own bounded recovery, so an approved fallback
+    may rank in its place; an input, configuration or caller-time failure
+    leaves it false.
     """
 
     code: str  # generic reranker state or a specific accelerator cause
     reason: str
+    route_unavailable: bool = False
 
     @property
     def message(self) -> str:
@@ -65,17 +69,69 @@ class RerankDegradation:
         )
 
 
-def _breaker_degradation() -> RerankDegradation:
-    """The shared breaker's refusal, as this searcher's degradation."""
+def _failure_degradation(error: BaseException, reason: str) -> RerankDegradation:
+    """One failure of a reranker session or its construction, as this searcher's degradation."""
+    from daecore.inference.failures import accelerator_failure, primary_unavailable
+
+    fault = accelerator_failure(error)
+    return RerankDegradation(code=fault.code if fault else 'rerank-failed', reason=reason,
+                             route_unavailable=primary_unavailable(error))
+
+
+def _breaker_degradation(previous: RerankDegradation | None) -> RerankDegradation:
+    """The shared breaker's refusal, as this searcher's degradation.
+
+    It keeps the route judgement of the failure this owner last recorded.
+    """
     from daecore.inference.profile import ModelRole, breaker_snapshot
 
     snapshot = breaker_snapshot(ModelRole.RERANKING)
     return RerankDegradation(
         code='gpu_cooling' if snapshot.temporary else 'rerank-suspended',
         reason=snapshot.last_failure_reason or snapshot.state,
+        route_unavailable=previous is not None and previous.route_unavailable,
     )
 
 
+def _refuse_partial_query(window: tuple[int, int] | None) -> None:
+    """Refuse a query the reranker would read only in part, whatever its overflow action would do."""
+    from daecore.inference.sequence_budget import QueryWindowExceeded
+
+    if window is not None and window[0] > window[1]:
+        raise QueryWindowExceeded(model='reranker', tokens=window[0], limit=window[1])
+
+
+def rerank_fallback_route() -> tuple[str, tuple[str, ...]] | None:
+    """The fallback realization the active profile approves for reranking, with its provider chain, or None.
+
+    No index approval is involved: stored vectors never depend on the
+    reranker, and the realization that produced scores selects the
+    relevance mapping that reads them.
+    """
+    from daecore.inference.profile import ModelRole, placement, realization_chain
+
+    for realization in placement(ModelRole.RERANKING).fallback_realizations:
+        if chain := realization_chain(ModelRole.RERANKING, realization):
+            return realization, chain
+    return None
+
+
+def construct_rerank_fallback(route: tuple[str, tuple[str, ...]], *, model_id: str | None):
+    """Build the fallback session for ``route``, refusing one that did not build as approved."""
+    from daecore.inference.failures import NON_RETRYABLE, AcceleratorError
+    from daecore.inference.roles.lora_reranker import make_reranker
+
+    realization, chain = route
+    # Built off the request path: it may wait for the short cache-ownership
+    # update, never for another process's first download.
+    session = make_reranker(providers=list(chain), model_id=model_id, wait=False, cache_wait=True)
+    if session.realization != realization or session.provider != chain[0]:
+        session.close()
+        # Typed on the fallback's own provider, so the configured route keeps its cause.
+        raise AcceleratorError('gpu_provider_failed', provider=chain[0], operation='rerank fallback construction',
+                               detail=f'the {realization} rerank fallback did not build as approved',
+                               fault_kind=NON_RETRYABLE)
+    return session
 
 
 def _is_finite_score(value) -> bool:
@@ -99,12 +155,19 @@ class RerankerLifetime:
     never a caller-specific constant, and never a permanent silent disable
     after one transient blip. Each call holds its session through `session()`,
     so a session retired by a failure stays resident until its last call returns.
+
+    A serving owner passes the ``fallback`` it owns. While the configured
+    route cannot serve, that fallback's session scores in its place; its
+    outcomes reach health on its own provider and never touch the configured
+    route's breaker, warmth or degradation. It is released once the
+    configured route serves again.
     """
 
-    def __init__(self, model_id: str | None = None) -> None:
+    def __init__(self, model_id: str | None = None, *, fallback=None) -> None:
         # `None` falls back to the env-time `model_policy.RERANKER_MODEL` for
         # callers that construct a searcher without a resolved Config.
         self._model_id = model_id
+        self._fallback = fallback
         self._session: Any = None
         self._lock = threading.RLock()
         self._warm_lock = threading.Lock()
@@ -177,7 +240,7 @@ class RerankerLifetime:
             self._session = None
             self._warmed = False
             self._failed = True
-            self._degradation = _breaker_degradation()
+            self._degradation = _breaker_degradation(self._degradation)
             return
         try:
             # Use fully-qualified `daecore.*` imports. Bare `from indexer
@@ -206,9 +269,6 @@ class RerankerLifetime:
             reason = exception_text.reason(e)
             snapshot = note_failure(ModelRole.RERANKING, e)
             ROLE_HEALTH.failed(ModelRole.RERANKING, e, provider=rerank_placement.provider)
-            from daecore.inference.failures import accelerator_failure
-
-            fault = accelerator_failure(e)
             if getattr(e, 'degradation_code', None) == (
                 'reranker-provider-unavailable'
             ):
@@ -225,9 +285,7 @@ class RerankerLifetime:
             self._session = None
             self._warmed = False
             self._failed = True
-            self._degradation = RerankDegradation(
-                code=fault.code if fault else 'rerank-failed', reason=reason,
-            )
+            self._degradation = _failure_degradation(e, reason)
 
     @contextmanager
     def session(self) -> Iterator[tuple[Any, RerankDegradation | None]]:
@@ -244,12 +302,12 @@ class RerankerLifetime:
                 session = self._session
                 if session is not None and not should_attempt(ModelRole.RERANKING):
                     session = None
-                    self._degradation = _breaker_degradation()
+                    self._degradation = _breaker_degradation(self._degradation)
                 degradation = self._degradation if session is None else None
                 if session is not None:
                     self._active += 1
         except AcceleratorError as exc:
-            degradation = RerankDegradation(code=exc.code, reason=str(exc))
+            degradation = _failure_degradation(exc, str(exc))
         try:
             yield session, degradation
         finally:
@@ -266,8 +324,6 @@ class RerankerLifetime:
         """
         if not rerank_requested():
             return
-        from daecore.inference.sequence_budget import QueryWindowExceeded
-
         with self.session() as (session, _degradation):
             if session is None:
                 return
@@ -277,8 +333,51 @@ class RerankerLifetime:
                 # Scoring would meet the same fault; fusion order serves, as it would then.
                 self.failed(session, exc, context='query count')
                 return
-        if window is not None and window[0] > window[1]:
-            raise QueryWindowExceeded(model='reranker', tokens=window[0], limit=window[1])
+        _refuse_partial_query(window)
+
+    @contextmanager
+    def fallback_session(self, query: str) -> Iterator[Any]:
+        """Lend the approved fallback's session for ``query`` after the configured route failed, or yield None.
+
+        Starts or joins its build off the request path. None when this owner
+        has no fallback, none is approved, a frozen read finds none built, the
+        build failed (recorded on the fallback's provider), or the session
+        could not count the query. A query it would read only in part is
+        refused, as the configured route refuses it. Its pass stops before any
+        batch it cannot finish in the request's remaining time, so a slow or
+        busy CPU keeps the configured route's failure for that request instead
+        of running into the deadline.
+        """
+        from daecore._exclusive_lock import ExecutionQueueLockError
+        from daecore.inference.model_fallback import NoFallback
+        from daecore.inference.profile import ModelRole
+        from daecore.inference.roles.lora_reranker import stop_unless_finishing
+
+        if self._fallback is None:
+            yield None
+            return
+        with ExitStack() as borrowed:
+            try:
+                session = borrowed.enter_context(self._fallback.borrowed(build=True))
+            except NoFallback:
+                session = None
+            except Exception as exc:  # noqa: BLE001 - a failed build leaves the configured route's failure standing
+                if isinstance(exc, ExecutionQueueLockError):
+                    raise
+                if (route := rerank_fallback_route()) is not None:
+                    ROLE_HEALTH.failed(ModelRole.RERANKING, exc, provider=route[1][0])
+                stderr_note(f'daecore: reranker fallback could not be built ({exception_text.reason(exc)})')
+                session = None
+            if session is not None:
+                try:
+                    window = session.query_window(query)
+                except Exception as exc:  # noqa: BLE001 - a counting fault degrades like a scoring fault
+                    self.failed(session, exc, context='query count')
+                    session = None
+                else:
+                    _refuse_partial_query(window)
+            with stop_unless_finishing():
+                yield session
 
     def failed(self, session, error: BaseException, *, context: str | None = None) -> RerankDegradation:
         """Count a failed session once, even when several active calls fail."""
@@ -292,10 +391,14 @@ class RerankerLifetime:
         detail = exception_text.reason(error)
         if context:
             detail = f'{context}: {detail}'
-        degradation = RerankDegradation(code=fault.code if fault else 'rerank-failed', reason=detail)
+        degradation = _failure_degradation(error, detail)
         if fault is not None and fault.caller_limit:
             # This call alone ran out of time: the session, its warmth and
             # every other caller's ranking are unaffected.
+            return degradation
+        if self._fallback is not None and self._fallback.holds(session):
+            ROLE_HEALTH.failed(ModelRole.RERANKING, error, provider=session.provider, model=session.weights_path)
+            stderr_note(f'daecore: reranker fallback failed ({detail}); returning fusion-order candidates')
             return degradation
         with self._lock:
             if self._session is session:
@@ -314,17 +417,24 @@ class RerankerLifetime:
     def succeeded(self, session) -> bool:
         from daecore.inference.profile import ModelRole, note_success
 
+        if self._fallback is not None and self._fallback.mark_primed(session):
+            ROLE_HEALTH.succeeded(ModelRole.RERANKING, session.provider, model=session.weights_path,
+                                  realization=session.realization, session=session_identity(session))
+            return True
         with self._lock:
             # A late success cannot resurrect a session retired by another call.
-            if self._session is session:
-                note_success(ModelRole.RERANKING)
-                ROLE_HEALTH.succeeded(ModelRole.RERANKING, session.provider, model=session.weights_path,
-                                      realization=session.realization, session=session_identity(session))
-                self._warmed = True
-                self._failed = False
-                self._degradation = None
-                return True
-            return False
+            if self._session is not session:
+                return False
+            note_success(ModelRole.RERANKING)
+            ROLE_HEALTH.succeeded(ModelRole.RERANKING, session.provider, model=session.weights_path,
+                                  realization=session.realization, session=session_identity(session))
+            self._warmed = True
+            self._failed = False
+            self._degradation = None
+        if self._fallback is not None:
+            # The configured route serves again; a fallback no call still uses is released.
+            self._fallback.release_if_idle()
+        return True
 
     def warm(self) -> bool:
         """Warm once without holding the status lock during native execution."""
