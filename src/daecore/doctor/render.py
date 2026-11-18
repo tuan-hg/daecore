@@ -78,7 +78,7 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
     ),
     "host_model_evidence_missing": (
         ("writes_without_model_evidence", "write without its model", "writes without their model", False),
-        ("model_evidence_writes", "recent host write", "recent host writes", False),
+        ("model_evidence_writes", "recent write", "recent writes", False),
     ),
     "memory_consistency_failed": (
         ("consistency_faults", "consistency fault", "consistency faults", False),
@@ -198,9 +198,10 @@ _REASON_MESSAGES = {
     "host_integration_drift": "Managed host files differ from the current Daecore templates.",
     "host_integration_not_installed": "No supported agent-host integration is installed.",
     "host_model_evidence_missing": (
-        "A host that sends the model with each call sent a recent write without it, "
-        "so that write kept only the agent's declared model."
+        "An agent app that reports its model sent its latest write without it, "
+        "so that write records only the model the agent named."
     ),
+    "host_model_evidence_unused": "No agent app that reports its model has written recently.",
     "host_plan_failed": "The managed host-file plan could not be resolved safely.",
     "insufficient_scratch_space": "There is not enough temporary space for the complete scan.",
     "invalid_intent": "The saved record of which features this installation uses is invalid.",

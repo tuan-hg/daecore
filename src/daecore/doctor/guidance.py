@@ -77,7 +77,10 @@ _REASON_ACTIONS = {
         "at the relay script setup names."
     ),
     "host_integration_drift": "Run `daecore setup`.",
-    "host_model_evidence_missing": "Check that the host is current and that its Daecore connection is the relay.",
+    "host_model_evidence_missing": (
+        "Update the agent app, then run `daecore setup --check` to confirm it connects through the "
+        "connection setup installed."
+    ),
     "host_plan_failed": "Run `daecore setup --check`.",
     "memory_consistency_failed": "Preserve the affected memory store and restore a verified backup if repair is needed.",
     "memory_projection_pending": "Run `daecore sync`.",

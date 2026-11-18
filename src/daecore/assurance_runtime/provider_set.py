@@ -184,7 +184,7 @@ def build_assurance_provider_set(
         EventSchemaProvider,
     )
     from daecore.retrieval.assurance_provider import RetrievalProvider
-    from daecore.setup.assurance_provider import HostIntegrationsProvider
+    from daecore.setup.assurance_provider import HostIntegrationsProvider, ModelReportingProvider
     from daecore.storage.assurance_provider import (
         StorageEncryptionProvider,
         StorageIntegrityProvider,
@@ -309,6 +309,11 @@ def build_assurance_provider_set(
     adapters.append(EventSchemaCampaignProvider(events, resolved_home))
     host = HostIntegrationsProvider()
     add(host, estimate=host.campaign_estimate, action="Checking host integrations . . .")
+    # The recent writes move with every call, so the check pins no files and a
+    # new write leaves the identity Doctor pins for it unchanged.
+    add(ModelReportingProvider(),
+        estimate=lambda _health: _path_estimate("daecore.model-reporting-assurance-subject.v1", ()),
+        action="Checking model reporting . . .")
     if ledger is not None and checkpoint_engine is not None and master_key is not None:
         providers.append(RecoveryCheckpointProvider(ledger, checkpoint_engine))
         adapters.append(RecoverySemanticProvider(

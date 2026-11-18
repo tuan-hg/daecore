@@ -51,11 +51,13 @@ Checking Daecore
   Agent apps · <t>
     ✓ Agent app setup
       checked 11 Oct 00:00
+    ✓ Model reporting
+      checked 11 Oct 00:00
   Backups & recovery · <t>
     ✓ Backups and restore
       checked 11 Oct 00:00
 
-✓ 23 passed · <t>
+✓ 24 passed · <t>
 Checking Daecore
   Installation & settings · <t>
     ✓ Daecore folder
@@ -112,11 +114,13 @@ Checking Daecore
   Agent apps · <t>
     ✓ Agent app setup
       checked 11 Oct 00:00
+    ✓ Model reporting
+      checked 11 Oct 00:00
   Backups & recovery · <t>
     ✓ Backups and restore
       checked 11 Oct 00:00
 
-▲ 22 passed · 1 could not run · <t>
+▲ 23 passed · 1 could not run · <t>
 Checking Daecore
   Installation & settings · <t>
     ✓ Daecore folder
@@ -170,6 +174,8 @@ Checking Daecore
   Agent apps · <t>
     ✓ Agent app setup
       checked 11 Oct 00:00
+    ✓ Model reporting
+      checked 11 Oct 00:00
   ✗ Backups & recovery · <t> — failed
     ✗ Backups and restore: No verified managed recovery checkpoint is
       available.
@@ -180,4 +186,4 @@ Checking Daecore
            daecore memory backup <path>.
       checked 11 Oct 00:00
 
-✗ 22 passed · 1 failed · <t>
+✗ 23 passed · 1 failed · <t>

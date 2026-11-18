@@ -18,6 +18,7 @@ from daecore.assurance.declarations import FeatureDeclarations
 
 _CAPABILITY_ID = "host.integrations"
 _PROVIDER_ID = "host.integrations.provider"
+_MODEL_REPORTING_PROVIDER_ID = "host.model-reporting.provider"
 
 
 def assurance_declarations() -> FeatureDeclarations:
@@ -52,10 +53,26 @@ def assurance_declarations() -> FeatureDeclarations:
         repair_recipe_ids=(),
         privacy_class=EvidencePrivacyClass.IDENTITY_ONLY,
     )
+    # Whether those apps still send their model, judged from the recent writes.
+    model_reporting = HealthContract(
+        health_id="host.model-reporting.health",
+        capability_id=_CAPABILITY_ID,
+        owner=capability.owner,
+        public_name="Model reporting",
+        area=AssuranceArea.HOST_INTEGRATIONS,
+        provider_id=_MODEL_REPORTING_PROVIDER_ID,
+        standard_evidence=StandardEvidencePolicy.PERSISTED,
+        doctor_requirement=DoctorRequirement.REQUIRED,
+        monitor_policy=MonitorPolicy(900.0, ("memory.changed",)),
+        freshness=FreshnessPolicy.for_cadence(900.0),
+        finding_policy=FindingPolicy("host.model-reporting"),
+        repair_recipe_ids=(),
+        privacy_class=EvidencePrivacyClass.CONTENT_FREE,
+    )
     return FeatureDeclarations(
         capabilities=(capability,),
-        health_contracts=(health,),
-        provider_ids=(_PROVIDER_ID,),
+        health_contracts=(health, model_reporting),
+        provider_ids=(_PROVIDER_ID, _MODEL_REPORTING_PROVIDER_ID),
         recipe_ids=(),
         agent_capabilities=(
             AgentCapabilityDeclaration(

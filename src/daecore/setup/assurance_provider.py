@@ -277,24 +277,21 @@ def inspect_model_evidence(home: Path | None = None) -> ModelEvidenceInspection:
 
 class HostIntegrationsProvider:
     provider_id = "host.integrations.provider"
-    # 6: a configuration that points inside the home is reported.
-    provider_version = "7"
+    # 8: whether agent apps still send their model is the Model reporting check.
+    provider_version = "8"
 
     def __init__(
         self,
         *,
         inspector: Callable[[], HostInspection] | None = None,
-        evidence_inspector: Callable[[], ModelEvidenceInspection] | None = None,
         clock=utc_now,
     ) -> None:
         self._inspector = inspector or inspect_host_integrations
-        self._evidence_inspector = evidence_inspector or inspect_model_evidence
         self._clock = clock
 
     def observe(self, health: HealthContract) -> ProviderResult:
         self._require_health(health)
         inspection = self._inspector()
-        evidence = self._evidence_inspector()
         counts = {
             "customized_targets": inspection.customized_targets,
             "drifted_targets": inspection.drifted_targets,
@@ -303,11 +300,7 @@ class HostIntegrationsProvider:
             "targets": inspection.targets,
             "targets_inside_home": len(inspection.entries_inside_home),
             "targets_naming_old_home": len(inspection.entries_naming_old_home),
-            "writes_without_model_evidence": evidence.without_evidence,
         }
-        # The window of recent writes moves with every call, so how many it
-        # holds is a measure; the writes that lacked their model stay a fact.
-        measures = {"model_evidence_writes": evidence.writes}
         if inspection.planning_failures:
             verdict, reason = ObservationVerdict.FAIL, "host_plan_failed"
         elif not inspection.managed_hosts and not inspection.targets:
@@ -320,11 +313,15 @@ class HostIntegrationsProvider:
             verdict, reason = ObservationVerdict.WARN, "host_entry_inside_home"
         elif inspection.drifted_targets or inspection.customized_targets:
             verdict, reason = ObservationVerdict.WARN, "host_integration_drift"
-        elif evidence.latest_without_evidence:
-            verdict, reason = ObservationVerdict.WARN, "host_model_evidence_missing"
         else:
             verdict, reason = ObservationVerdict.PASS, "host_integrations_verified"
-        return self._result(verdict, reason, counts, measures)
+        return ProviderResult(
+            verdict,
+            digest_evidence(self.provider_id, verdict, reason, counts),
+            reason_code=reason,
+            counts=counts,
+            observed_at=self._clock(),
+        )
 
     def campaign_estimate(self, health: HealthContract) -> CampaignEstimate:
         self._require_health(health)
@@ -339,13 +336,41 @@ class HostIntegrationsProvider:
         if health.provider_id != self.provider_id:
             raise ValueError("host provider received the wrong health contract")
 
-    def _result(
+
+class ModelReportingProvider:
+    """Whether the agent apps that send their model with each call still do.
+
+    A write that arrived without it kept only the model the agent declared.
+    The latest write decides, so a fixed app clears the warning with its next
+    write; with no recent write from such an app there is nothing to judge.
+    """
+
+    provider_id = "host.model-reporting.provider"
+    provider_version = "1"
+
+    def __init__(
         self,
-        verdict: ObservationVerdict,
-        reason: str,
-        counts: dict[str, int],
-        measures: dict[str, int],
-    ) -> ProviderResult:
+        *,
+        inspector: Callable[[], ModelEvidenceInspection] | None = None,
+        clock=utc_now,
+    ) -> None:
+        self._inspector = inspector or inspect_model_evidence
+        self._clock = clock
+
+    def observe(self, health: HealthContract) -> ProviderResult:
+        if health.provider_id != self.provider_id:
+            raise ValueError("model reporting provider received the wrong health contract")
+        evidence = self._inspector()
+        counts = {"writes_without_model_evidence": evidence.without_evidence}
+        # The window of recent writes moves with every call, so how many it
+        # holds is a measure; the writes that lacked their model stay a fact.
+        measures = {"model_evidence_writes": evidence.writes}
+        if not evidence.writes:
+            verdict, reason = ObservationVerdict.NOT_APPLICABLE, "host_model_evidence_unused"
+        elif evidence.latest_without_evidence:
+            verdict, reason = ObservationVerdict.WARN, "host_model_evidence_missing"
+        else:
+            verdict, reason = ObservationVerdict.PASS, "host_model_evidence_current"
         return ProviderResult(
             verdict,
             digest_evidence(self.provider_id, verdict, reason, counts),
@@ -360,6 +385,7 @@ __all__ = [
     "HostInspection",
     "HostIntegrationsProvider",
     "ModelEvidenceInspection",
+    "ModelReportingProvider",
     "inspect_host_integrations",
     "inspect_model_evidence",
 ]

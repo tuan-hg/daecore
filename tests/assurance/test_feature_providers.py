@@ -425,7 +425,6 @@ def test_host_provider_keeps_customization_visible_as_attention() -> None:
     from daecore.setup.assurance_provider import (
         HostInspection,
         HostIntegrationsProvider,
-        ModelEvidenceInspection,
     )
 
     provider = HostIntegrationsProvider(
@@ -437,8 +436,6 @@ def test_host_provider_keeps_customization_visible_as_attention() -> None:
             planning_failures=0,
             identity_digest="b" * 64,
         ),
-        evidence_inspector=lambda: ModelEvidenceInspection(writes=0, without_evidence=0,
-                                                           latest_without_evidence=False),
     )
 
     result = provider.observe(_health(provider.provider_id))
@@ -455,7 +452,6 @@ def test_host_provider_reports_what_an_earlier_version_left_without_a_managed_ho
     from daecore.setup.assurance_provider import (
         HostInspection,
         HostIntegrationsProvider,
-        ModelEvidenceInspection,
     )
 
     provider = HostIntegrationsProvider(
@@ -463,8 +459,6 @@ def test_host_provider_reports_what_an_earlier_version_left_without_a_managed_ho
             managed_hosts=0, targets=targets, drifted_targets=targets, customized_targets=0,
             planning_failures=0, identity_digest="c" * 64,
         ),
-        evidence_inspector=lambda: ModelEvidenceInspection(writes=0, without_evidence=0,
-                                                           latest_without_evidence=False),
     )
 
     result = provider.observe(_health(provider.provider_id))
@@ -472,41 +466,73 @@ def test_host_provider_reports_what_an_earlier_version_left_without_a_managed_ho
     assert (result.verdict.value, result.reason_code) == (verdict, reason)
 
 
-@pytest.mark.parametrize(("latest_without", "reason"), [
-    (True, "host_model_evidence_missing"),
-    (False, "host_integrations_verified"),
+@pytest.mark.parametrize(("writes", "latest_without", "verdict", "reason"), [
+    (3, True, "warn", "host_model_evidence_missing"),
+    (3, False, "pass", "host_model_evidence_current"),
+    (0, False, "not_applicable", "host_model_evidence_unused"),
 ])
-def test_host_provider_warns_when_a_host_stops_sending_the_model(latest_without, reason) -> None:
+def test_model_reporting_warns_when_an_app_stops_sending_the_model(writes, latest_without, verdict, reason) -> None:
+    from daecore.setup.assurance_provider import ModelEvidenceInspection, ModelReportingProvider
+
+    def observe(writes):
+        return ModelReportingProvider(inspector=lambda: ModelEvidenceInspection(
+            writes=writes, without_evidence=min(writes, 1), latest_without_evidence=latest_without,
+        )).observe(_health(ModelReportingProvider.provider_id))
+
+    result = observe(writes)
+
+    assert (result.verdict.value, result.reason_code) == (verdict, reason)
+    if writes:
+        assert (result.measures["model_evidence_writes"], result.counts["writes_without_model_evidence"]) == (3, 1)
+        # More recent writes in the window is not changed health.
+        busier = observe(9)
+        assert (busier.counts, busier.evidence_digest) == (result.counts, result.evidence_digest)
+
+
+def test_each_agent_app_check_reports_its_own_problem() -> None:
+    """Changed agent app files and an app that stopped sending its model each
+    show on their own row; the first no longer hides the second."""
     from daecore.setup.assurance_provider import (
         HostInspection,
         HostIntegrationsProvider,
         ModelEvidenceInspection,
+        ModelReportingProvider,
     )
 
-    provider = HostIntegrationsProvider(
-        inspector=lambda: HostInspection(
-            managed_hosts=1, targets=2, drifted_targets=0, customized_targets=0,
-            planning_failures=0, identity_digest="b" * 64,
-        ),
-        evidence_inspector=lambda: ModelEvidenceInspection(
-            writes=3, without_evidence=1, latest_without_evidence=latest_without),
+    files = HostIntegrationsProvider(inspector=lambda: HostInspection(
+        managed_hosts=1, targets=2, drifted_targets=1, customized_targets=0,
+        planning_failures=0, identity_digest="b" * 64,
+    )).observe(_health(HostIntegrationsProvider.provider_id))
+    model = ModelReportingProvider(inspector=lambda: ModelEvidenceInspection(
+        writes=2, without_evidence=1, latest_without_evidence=True,
+    )).observe(_health(ModelReportingProvider.provider_id))
+
+    assert (files.reason_code, model.reason_code) == ("host_integration_drift", "host_model_evidence_missing")
+
+
+def test_a_new_write_leaves_model_reportings_pinned_identity_unchanged(tmp_path, monkeypatch) -> None:
+    """Model reporting reads recent writes, which move with every call, so it
+    pins no files: a new write leaves the identity Doctor checks for it unchanged."""
+    from types import SimpleNamespace
+
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
+    from daecore.assurance_runtime.provider_set import build_assurance_provider_set
+    from daecore.config import ResourcesConfig
+
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    catalog = build_builtin_catalog()
+    providers = build_assurance_provider_set(
+        home=tmp_path, config=SimpleNamespace(index_path=tmp_path / "index.db", resources=ResourcesConfig()),
+        master=SimpleNamespace(key=b"k" * 32), ledger=SimpleNamespace(), catalog=catalog,
+        checkpoint_engine=SimpleNamespace(), integrity_owner=SimpleNamespace(), workspace_count=0,
     )
+    check = providers.campaign.require("host.model-reporting.provider")
+    health = catalog.health_contracts["host.model-reporting.health"]
+    before = check.identity_digest(health)
 
-    result = provider.observe(_health(provider.provider_id))
+    (tmp_path / "mcp_events.jsonl").write_text('{"kind": "write_audit"}\n', encoding="utf-8")
 
-    assert result.reason_code == reason
-    assert result.verdict.value == ("warn" if latest_without else "pass")
-    assert (result.measures["model_evidence_writes"], result.counts["writes_without_model_evidence"]) == (3, 1)
-    busier = HostIntegrationsProvider(
-        inspector=lambda: HostInspection(
-            managed_hosts=1, targets=2, drifted_targets=0, customized_targets=0,
-            planning_failures=0, identity_digest="b" * 64,
-        ),
-        evidence_inspector=lambda: ModelEvidenceInspection(
-            writes=9, without_evidence=1, latest_without_evidence=latest_without),
-    ).observe(_health(provider.provider_id))
-    # More recent writes in the window is not changed health.
-    assert (busier.counts, busier.evidence_digest) == (result.counts, result.evidence_digest)
+    assert check.identity_digest(health) == before
 
 
 def test_model_evidence_reads_only_writes_from_hosts_that_send_the_model(tmp_path) -> None:

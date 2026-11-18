@@ -72,7 +72,7 @@ def test_startup_batch_does_not_leave_recheck_priority_throttled(evidence):
     evidence.publish(2)
     initial = evidence.monitor.run_due()
     assert initial[0].health_id == "index.retrieval.health"
-    assert len(initial) == 23
+    assert len(initial) == 24
     evidence.now[0] += timedelta(seconds=121)
     evidence.publish(3)
     assert evidence.monitor.due_health_ids()[0] == "index.retrieval.health"

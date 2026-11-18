@@ -29,10 +29,11 @@ Checking Daecore
     ✓ Health records
   Agent apps · <t>
     ✓ Agent app setup
+    ✓ Model reporting
   Backups & recovery · <t>
     ✓ Backups and restore
 
-✓ 23 passed · <t>
+✓ 24 passed · <t>
 Checking Daecore
   Installation & settings · <t>
     ✓ Daecore folder
@@ -67,10 +68,11 @@ Checking Daecore
     ✓ Health records
   Agent apps · <t>
     ✓ Agent app setup
+    ✓ Model reporting
   Backups & recovery · <t>
     ✓ Backups and restore
 
-▲ 22 passed · 1 could not run · <t>
+▲ 23 passed · 1 could not run · <t>
 Checking Daecore
   Installation & settings · <t>
     ✓ Daecore folder
@@ -102,6 +104,7 @@ Checking Daecore
     ✓ Health records
   Agent apps · <t>
     ✓ Agent app setup
+    ✓ Model reporting
   ✗ Backups & recovery · <t> — failed
     ✗ Backups and restore: No verified managed recovery checkpoint is
       available.
@@ -111,4 +114,4 @@ Checking Daecore
            `daecore doctor`. For a separate manual copy, run
            `daecore memory backup <path>`.
 
-✗ 22 passed · 1 failed · <t>
+✗ 23 passed · 1 failed · <t>
