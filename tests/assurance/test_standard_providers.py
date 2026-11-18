@@ -872,3 +872,29 @@ def test_folder_check_warns_when_the_variable_names_another_folder_than_the_reco
     assert result.counts['disagreeing_overrides'] == 1
     [detail] = result.details
     assert 'elsewhere' in detail and 'recorded' in detail
+
+
+@pytest.mark.parametrize("check", ["labeling", "agent app setup"])
+def test_each_watching_check_notices_its_file_changing_after_it_ran(tmp_path, check) -> None:
+    """The background service re-runs a check when a file it judged changes. A check that
+    never noted its file while running would report no change forever."""
+    from daecore.daemon.assurance_provider import LabelingProvider
+    from daecore.setup.assurance_provider import HostInspection, HostIntegrationsProvider
+
+    if check == "labeling":
+        watched = tmp_path / "classifier-installation.json"
+        provider = LabelingProvider(tmp_path, reading=_probe)
+        health = _health("background.labeling.health")
+    else:
+        watched = tmp_path / "agent-app-settings.json"
+        provider = HostIntegrationsProvider(inspector=lambda: HostInspection(
+            managed_hosts=1, targets=1, drifted_targets=0, customized_targets=0, planning_failures=0,
+            identity_digest="b" * 64, target_paths=(watched,)))
+        health = _health("host.integrations.health")
+    assert provider.evidence_changed_at() is None
+
+    provider.observe(health)
+    assert provider.evidence_changed_at() is None
+    watched.write_text("changed", encoding="utf-8")
+
+    assert provider.evidence_changed_at() is not None

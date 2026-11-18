@@ -40,7 +40,7 @@ def assurance_declarations() -> FeatureDeclarations:
         standard_evidence=StandardEvidencePolicy.PERSISTED,
         doctor_requirement=DoctorRequirement.REQUIRED,
         # A badly formed event is a defect in Daecore, not something that changes by the minute.
-        monitor_policy=MonitorPolicy(900.0, ("observability.event-written",)),
+        monitor_policy=MonitorPolicy(900.0),
         freshness=FreshnessPolicy.for_cadence(900.0),
         finding_policy=FindingPolicy("observability.event-schema"),
         repair_recipe_ids=(),

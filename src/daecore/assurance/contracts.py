@@ -117,7 +117,9 @@ class FreshnessPolicy:
 class MonitorPolicy:
     cadence_seconds: float
     event_names: tuple[str, ...] = ()
-    durable_catch_up: bool = True
+    # Run on a newly started service's first pass, whatever the timer says: for a
+    # check of something only a restart changes, such as the installed program.
+    recheck_on_start: bool = False
 
     def __post_init__(self) -> None:
         if self.cadence_seconds <= 0:

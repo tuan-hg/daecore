@@ -47,8 +47,9 @@ def _health(
         # inventories, so the monitor and Doctor own fresh execution.
         standard_evidence=StandardEvidencePolicy.PERSISTED,
         doctor_requirement=DoctorRequirement.REQUIRED,
-        # Drivers and model files rarely change.
-        monitor_policy=MonitorPolicy(3600.0, ("runtime.changed",)),
+        # Drivers and model files rarely change; an update replaces them while the service
+        # is stopped, so the next start checks them.
+        monitor_policy=MonitorPolicy(3600.0, recheck_on_start=True),
         freshness=FreshnessPolicy.for_cadence(3600.0),
         finding_policy=FindingPolicy(capability.capability_id),
         repair_recipe_ids=repair_recipe_ids,

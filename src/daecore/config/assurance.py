@@ -44,7 +44,8 @@ def assurance_declarations() -> FeatureDeclarations:
         ),
         persisted_authority_refs=(),
     )
-    def check(stem: str, public_name: str, cadence: float, recipes: tuple[str, ...] = ()) -> HealthContract:
+    def check(stem: str, public_name: str, cadence: float, recipes: tuple[str, ...] = (),
+              *, recheck_on_start: bool = False) -> HealthContract:
         return HealthContract(
             health_id=f"{stem}.health",
             capability_id=_CAPABILITY_ID,
@@ -54,15 +55,17 @@ def assurance_declarations() -> FeatureDeclarations:
             provider_id=f"{stem}.provider",
             standard_evidence=StandardEvidencePolicy.LIVE_BOUNDED,
             doctor_requirement=DoctorRequirement.REQUIRED,
-            monitor_policy=MonitorPolicy(cadence, ("configuration.changed",)),
+            monitor_policy=MonitorPolicy(cadence, recheck_on_start=recheck_on_start),
             freshness=FreshnessPolicy.for_cadence(cadence),
             finding_policy=FindingPolicy(stem),
             repair_recipe_ids=recipes,
             privacy_class=EvidencePrivacyClass.CONTENT_FREE,
         )
 
-    # The installed program keeps the configuration id and the pointer repair bound to it.
-    checks = (check("runtime.configuration", "Installed program", 300.0, ("runtime.current-pointer.repair",)),
+    # The installed program keeps the configuration id and the pointer repair bound to it. An
+    # update replaces the program while the service is stopped, so the next start checks it.
+    checks = (check("runtime.configuration", "Installed program", 300.0, ("runtime.current-pointer.repair",),
+                    recheck_on_start=True),
               *(check(*entry) for entry in _CHECKS))
     return FeatureDeclarations(
         capabilities=(capability,),

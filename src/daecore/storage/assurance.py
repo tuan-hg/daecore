@@ -50,7 +50,7 @@ def assurance_declarations() -> FeatureDeclarations:
         standard_evidence=StandardEvidencePolicy.LIVE_BOUNDED,
         doctor_requirement=DoctorRequirement.REQUIRED,
         # Keys and encryption settings rarely change.
-        monitor_policy=MonitorPolicy(900.0, ("store.changed", "key.changed")),
+        monitor_policy=MonitorPolicy(900.0),
         freshness=FreshnessPolicy.for_cadence(900.0),
         finding_policy=FindingPolicy("storage.encryption"),
         repair_recipe_ids=(),
@@ -67,7 +67,7 @@ def assurance_declarations() -> FeatureDeclarations:
         # therefore monitor and Doctor work.
         standard_evidence=StandardEvidencePolicy.PERSISTED,
         doctor_requirement=DoctorRequirement.REQUIRED,
-        monitor_policy=MonitorPolicy(300.0, ("store.changed", "key.changed")),
+        monitor_policy=MonitorPolicy(300.0),
         freshness=FreshnessPolicy.for_cadence(300.0),
         finding_policy=FindingPolicy("storage.integrity-signals"),
         repair_recipe_ids=(),

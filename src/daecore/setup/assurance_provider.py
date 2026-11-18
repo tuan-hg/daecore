@@ -7,7 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore.assurance.campaign import CampaignEstimate, digest_identity
+from daecore.assurance.campaign import CampaignEstimate, SubjectWatch, digest_identity
 from daecore.assurance.contracts import HealthContract
 from daecore.assurance.providers import (
     ObservationVerdict,
@@ -30,6 +30,8 @@ class HostInspection:
     # folder the last move left: only the person can fix them, so they are named.
     entries_inside_home: tuple[Path, ...] = ()
     entries_naming_old_home: tuple[Path, ...] = ()
+    # Every managed file, so a change to one can be noticed without planning again.
+    target_paths: tuple[Path, ...] = ()
 
 
 _LAUNCH_KEYS = frozenset({'command', 'args', 'cwd', 'env'})
@@ -238,6 +240,7 @@ def inspect_host_integrations() -> HostInspection:
         planning_failures=failures,
         entries_inside_home=named("inside_home"),
         entries_naming_old_home=named("old_home"),
+        target_paths=tuple(paths[key] for key in sorted(paths)),
         identity_digest=digest_identity(
             {
                 "schema": "daecore.host-assurance.v3",
@@ -288,10 +291,14 @@ class HostIntegrationsProvider:
     ) -> None:
         self._inspector = inspector or inspect_host_integrations
         self._clock = clock
+        # An agent app file that setup or a person rewrites is re-checked on the next pass.
+        self._watch = SubjectWatch(clock)
+        self.evidence_changed_at = self._watch.evidence_changed_at
 
     def observe(self, health: HealthContract) -> ProviderResult:
         self._require_health(health)
         inspection = self._inspector()
+        self._watch.look(inspection.target_paths)
         counts = {
             "customized_targets": inspection.customized_targets,
             "drifted_targets": inspection.drifted_targets,

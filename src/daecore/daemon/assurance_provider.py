@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from daecore import exception_text, file_probe
+from daecore.assurance.campaign import SubjectWatch
 from daecore.assurance.contracts import HealthContract
 from daecore.assurance.events import validate_opaque_ref
 from daecore.assurance.providers import (
@@ -596,6 +597,22 @@ class LabelingProvider(_ServiceCheck):
     provider_version = "1"
     block = "labeling"
 
+    def __init__(
+        self,
+        home: Path,
+        *,
+        reading: Callable[[], ServiceProbe] | None = None,
+        clock=utc_now,
+    ) -> None:
+        super().__init__(home, reading=reading, clock=clock)
+        # Installing or removing the classifier is re-checked on the next pass.
+        self._watch = SubjectWatch(clock)
+        self.evidence_changed_at = self._watch.evidence_changed_at
+
+    def observe(self, health: HealthContract) -> ProviderResult:
+        self._watch.look((self._home / "classifier-installation.json",))
+        return super().observe(health)
+
     def _observe(self, health: HealthContract, *, campaign: bool) -> ProviderResult:
         from daecore.classifier.installation import ClassifierInstallationError, installed
 
@@ -952,10 +969,14 @@ class SettingsFileProvider:
         self._home = Path(home)
         self._document_loader = document_loader or _load_settings_document
         self._clock = clock
+        # A saved settings file is re-checked on the background service's next pass.
+        self._watch = SubjectWatch(clock)
+        self.evidence_changed_at = self._watch.evidence_changed_at
 
     def observe(self, health: HealthContract) -> ProviderResult:
         if health.provider_id != self.provider_id:
             raise ValueError("settings provider received the wrong health contract")
+        self._watch.look((self._home / "daecore.toml",))
         from daecore.workspace.registry import (
             RegistryRenameRequiredError,
             require_current_registry_name,

@@ -57,7 +57,7 @@ def assurance_declarations() -> FeatureDeclarations:
         provider_id=_PROVIDER_ID,
         standard_evidence=StandardEvidencePolicy.PERSISTED,
         doctor_requirement=DoctorRequirement.REQUIRED,
-        monitor_policy=MonitorPolicy(300.0, ("assurance.changed",), durable_catch_up=True),
+        monitor_policy=MonitorPolicy(300.0),
         freshness=FreshnessPolicy.for_cadence(300.0),
         finding_policy=FindingPolicy("monitoring.repair"),
         repair_recipe_ids=(),

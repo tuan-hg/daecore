@@ -79,7 +79,6 @@ class AssuranceMonitor:
         self._repair_engine = repair_engine
         self._integrity_owner = integrity_owner
         self._last_attempt: dict[str, datetime] = {}
-        self._ephemeral_pending: set[str] = set()
         self._last_due_was_recheck = False
 
     def _now(self) -> datetime:
@@ -349,7 +348,7 @@ class AssuranceMonitor:
             str(row["health_id"])
             for row in self._ledger.schedule_states()
             if row["state"] == "pending"
-        } | self._ephemeral_pending
+        }
         for health in self._catalog.health_contracts.values():
             policy = health.monitor_policy
             if policy is None:
@@ -360,8 +359,11 @@ class AssuranceMonitor:
                 if self.current_evidence(snapshot, now=current_time) is not snapshot:
                     changed_subjects.add(health.health_id)
             last_attempt = self._last_attempt.get(health.health_id)
+            # A new process continues the saved timers, except for a check that asks to
+            # run at start: what it judges may have changed while no service was running.
             if (
                 last_attempt is None
+                and not policy.recheck_on_start
                 and row is not None
                 and row["source_event_type"]
                 in {
@@ -748,9 +750,6 @@ class AssuranceMonitor:
             if policy is None or event_name not in policy.event_names:
                 continue
             matched.append(health.health_id)
-            if not policy.durable_catch_up:
-                self._ephemeral_pending.add(health.health_id)
-                continue
             current = self._schedule_row(health.health_id)
             if current is not None and current["state"] == "pending":
                 continue
@@ -767,7 +766,6 @@ class AssuranceMonitor:
         return tuple(sorted(matched))
 
     def _clear_trigger(self, health: HealthContract) -> None:
-        self._ephemeral_pending.discard(health.health_id)
         current = self._schedule_row(health.health_id)
         if current is None or current["state"] != "pending":
             return

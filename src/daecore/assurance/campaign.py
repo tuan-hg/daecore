@@ -6,8 +6,9 @@ import json
 import os
 import re
 import stat as stat_module
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -217,10 +218,48 @@ class CampaignProviderAdapter:
             raise ValueError("Doctor provider received the wrong health contract")
 
 
+class SubjectWatch:
+    """Notice that the files a check last judged have changed since.
+
+    A check calls :meth:`look` with its files when the background service
+    observes it, and offers :meth:`evidence_changed_at` as its provider's
+    hook: the service asks between passes and re-runs the check on the pass
+    after a change, instead of waiting for its timer. Only file facts are
+    compared, and nothing is reported before the first look in this process.
+    A watch suits a check that reads the files itself: one that judges
+    another process's report of them would re-run on a report made before
+    the change.
+    """
+
+    def __init__(self, clock: Callable[[], datetime]) -> None:
+        self._clock = clock
+        self._paths: tuple[Path, ...] = ()
+        self._seen: str | None = None
+        self._looked: datetime | None = None
+
+    def look(self, paths: Iterable[Path]) -> None:
+        """Remember ``paths`` as the check is about to judge them."""
+        self._paths = tuple(paths)
+        self._seen, self._looked = self._identity(), self._clock()
+
+    def evidence_changed_at(self, _counts: Any = None, _reason_code: str | None = None) -> datetime | None:
+        """The last look when the files have changed since it, or None while they have not."""
+        if self._seen is None or self._identity() == self._seen:
+            return None
+        # The change came after the last look, so that look is the earliest it can be. A time
+        # read now would be later than the asker's own reading of the clock, which it refuses,
+        # and a file's own time can be years old when the file was copied in.
+        return self._looked
+
+    def _identity(self) -> str:
+        return digest_identity([path_identity(path) for path in self._paths])
+
+
 __all__ = [
     "CampaignEstimate",
     "CampaignProviderAdapter",
     "CampaignWorkPlan",
+    "SubjectWatch",
     "digest_identity",
     "path_identity",
     "sqlite_wal_identity",

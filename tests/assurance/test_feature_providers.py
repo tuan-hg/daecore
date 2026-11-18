@@ -563,6 +563,37 @@ def test_checks_that_need_doctors_own_thread_ask_for_it(tmp_path, monkeypatch) -
     }
 
 
+def test_only_checks_of_files_written_from_outside_watch_them(tmp_path, monkeypatch) -> None:
+    """A check re-runs when a file it judged changes. Only a check that reads the
+    file itself, of files a person or setup writes, watches them. The service
+    rewrites its health records, logs, task results and memory store all the time,
+    so watching those would re-run their checks on every pass; and a check that
+    judges the running service's report would re-run on a report made before the
+    change."""
+    from types import SimpleNamespace
+
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
+    from daecore.assurance_runtime.provider_set import build_assurance_provider_set
+    from daecore.config import ResourcesConfig
+
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    providers = build_assurance_provider_set(
+        home=tmp_path, config=SimpleNamespace(index_path=tmp_path / "index.db", resources=ResourcesConfig()),
+        master=SimpleNamespace(key=b"k" * 32), ledger=SimpleNamespace(), catalog=build_builtin_catalog(),
+        checkpoint_engine=SimpleNamespace(), integrity_owner=SimpleNamespace(), workspace_count=0,
+    )
+
+    watching = {
+        provider_id for provider_id in providers.observations.ids()
+        if getattr(providers.observations.require(provider_id), "evidence_changed_at", None) is not None
+    }
+
+    assert watching == {
+        "background.labeling.provider", "host.integrations.provider", "index.retrieval.provider",
+        "runtime.settings.provider",
+    }
+
+
 def test_model_evidence_reads_only_writes_from_hosts_that_send_the_model(tmp_path) -> None:
     from daecore.setup.assurance_provider import inspect_model_evidence
 

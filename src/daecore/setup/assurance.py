@@ -47,7 +47,7 @@ def assurance_declarations() -> FeatureDeclarations:
         standard_evidence=StandardEvidencePolicy.PERSISTED,
         doctor_requirement=DoctorRequirement.REQUIRED,
         # Agent app files change when setup or a person edits them.
-        monitor_policy=MonitorPolicy(900.0, ("host.configuration.changed",)),
+        monitor_policy=MonitorPolicy(900.0),
         freshness=FreshnessPolicy.for_cadence(900.0),
         finding_policy=FindingPolicy("host.integrations"),
         repair_recipe_ids=(),
@@ -63,7 +63,7 @@ def assurance_declarations() -> FeatureDeclarations:
         provider_id=_MODEL_REPORTING_PROVIDER_ID,
         standard_evidence=StandardEvidencePolicy.PERSISTED,
         doctor_requirement=DoctorRequirement.REQUIRED,
-        monitor_policy=MonitorPolicy(900.0, ("memory.changed",)),
+        monitor_policy=MonitorPolicy(900.0),
         freshness=FreshnessPolicy.for_cadence(900.0),
         finding_policy=FindingPolicy("host.model-reporting"),
         repair_recipe_ids=(),

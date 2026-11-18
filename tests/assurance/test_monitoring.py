@@ -233,6 +233,98 @@ def test_when_passes_cannot_keep_up_every_check_still_takes_its_turn(tmp_path) -
         store.close()
 
 
+def test_saving_the_settings_file_rechecks_it_on_the_next_pass(tmp_path) -> None:
+    """The person saves daecore.toml while Daecore runs: its check re-runs on the
+    next pass instead of waiting up to its five-minute timer."""
+    from daecore.assurance.monitoring import AssuranceMonitor
+    from daecore.assurance.providers import ObservationVerdict
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
+    from daecore.daemon.assurance_provider import SettingsFileProvider
+
+    home = tmp_path / "home"
+    home.mkdir()
+    settings = home / "daecore.toml"
+    settings.write_text("schema_version = 2\n", encoding="utf-8")
+    now = [datetime(2026, 8, 14, tzinfo=UTC)]
+
+    def clock():
+        # A real clock has moved on by every reading; one that stands still hides ordering faults.
+        now[0] += timedelta(milliseconds=1)
+        return now[0]
+
+    store = _open(tmp_path)
+    try:
+        monitor = AssuranceMonitor(build_builtin_catalog(), _registry(SettingsFileProvider(home, clock=clock)),
+                                   store.assurance_ledger(), clock=clock)
+        assert monitor.run_health("runtime.settings.health").verdict is ObservationVerdict.PASS
+        now[0] += timedelta(seconds=10)
+        assert "runtime.settings.health" not in monitor.due_health_ids()
+
+        settings.write_text("schema_version = 2\n[old_table]\nvalue = 1\n", encoding="utf-8")
+
+        assert monitor.due_health_ids()[0] == "runtime.settings.health"
+        changed = monitor.current_evidence(monitor.recorded_snapshot("runtime.settings.health"))
+        assert (changed.verdict, changed.reason_code) == (ObservationVerdict.WARN, "evidence_changed")
+        recheck = monitor.run_due(budget_seconds=0)[0]
+        assert (recheck.health_id, recheck.reason_code) == ("runtime.settings.health", "configuration_keys_ignored")
+        assert "runtime.settings.health" not in monitor.due_health_ids()
+    finally:
+        store.close()
+
+
+def test_a_newly_started_service_rechecks_the_installed_program_at_once(tmp_path) -> None:
+    """An update replaces the program and its model files while the service is
+    stopped. The new service checks them on its first pass; every other check
+    carries on with the timer the stopped service left."""
+    from daecore.assurance.monitoring import AssuranceMonitor
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
+
+    catalog = build_builtin_catalog()
+    now, clock = _clock()
+    store = _open(tmp_path)
+    try:
+        providers = _registry(*(
+            StubProvider(health.provider_id, _pass_result()) for health in catalog.health_contracts.values()))
+        stopped = AssuranceMonitor(catalog, providers, store.assurance_ledger(), clock=clock)
+        stopped.run_due()
+        assert stopped.due_health_ids() == ()
+        now[0] += timedelta(seconds=5)
+
+        started = AssuranceMonitor(catalog, providers, store.assurance_ledger(), clock=clock)
+
+        assert set(started.due_health_ids()) == {
+            "models.acceleration.health", "models.inference.health", "runtime.configuration.health"}
+        started.run_due()
+        assert started.due_health_ids() == ()
+    finally:
+        store.close()
+
+
+def test_a_watch_dates_a_change_from_the_checks_last_look(tmp_path) -> None:
+    from daecore.assurance.campaign import SubjectWatch
+
+    now, clock = _clock()
+    watched = tmp_path / "state.json"
+    watch = SubjectWatch(clock)
+    # Nothing to compare before the check has looked once.
+    assert watch.evidence_changed_at() is None
+    watch.look((watched,))
+    looked = now[0]
+    now[0] += timedelta(seconds=30)
+    assert watch.evidence_changed_at() is None
+
+    watched.write_text("{}", encoding="utf-8")
+    now[0] += timedelta(seconds=30)
+
+    # Never a time after the asker's own clock reading, which the monitor would refuse.
+    assert watch.evidence_changed_at() == looked
+    watch.look((watched,))
+    assert watch.evidence_changed_at() is None
+    watched.write_text("{} ", encoding="utf-8")
+    # Each look starts again: a later change is not dated from the first one.
+    assert watch.evidence_changed_at() == looked + timedelta(seconds=60)
+
+
 def test_every_builtin_check_stays_fresh_under_the_daemon_pass_budget(tmp_path) -> None:
     """The daemon's passes keep every built-in check's evidence fresh, so a
     catalog that grows past what they can run, or a timer whose freshness

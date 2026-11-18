@@ -70,7 +70,6 @@ def _fixture_contracts():
         monitor_policy=c["MonitorPolicy"](
             cadence_seconds=60,
             event_names=("example.changed",),
-            durable_catch_up=True,
         ),
         freshness=c["FreshnessPolicy"](
             max_age_seconds=120,
