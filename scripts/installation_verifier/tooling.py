@@ -162,9 +162,11 @@ def ensure_root(path: Path | None = None) -> Path:
             payload = json.loads(sentinel.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise ToolingError(f"verifier tooling sentinel is unreadable: {root}") from exc
+        # The held walk above refused every link and junction, so resolving
+        # here only spells out the same folder, such as a short 8.3 name.
         if (
             not isinstance(payload, dict) or payload.get("schema") != SENTINEL_SCHEMA
-            or Path(str(payload.get("canonical_path", ""))) != root
+            or Path(str(payload.get("canonical_path", ""))) != root.resolve()
         ):
             raise ToolingError(f"verifier tooling sentinel does not own {root}")
         return root

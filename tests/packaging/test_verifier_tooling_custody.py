@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+from pathlib import Path
 
 import pytest
 from installation_verifier import tooling
@@ -45,6 +46,25 @@ def test_forged_marker_cannot_adopt_a_writable_tooling_root(tmp_path, monkeypatc
         with tooling.ensure_pipx(root):
             pytest.fail('untrusted runtime was admitted')
     assert refused.value.path == str(root)
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='short 8.3 names are a Windows path form')
+def test_a_tooling_folder_reached_by_its_short_name_is_its_own(tmp_path):
+    """A test session's temporary folders can be named in 8.3 form; the
+    verifier must still own the tooling folder it creates there."""
+    import ctypes
+
+    long_path = tmp_path / 'verifier tooling folder'
+    long_path.mkdir()
+    buffer = ctypes.create_unicode_buffer(32768)
+    if not ctypes.windll.kernel32.GetShortPathNameW(str(long_path), buffer, len(buffer)):
+        pytest.skip('this volume gives no short name')
+    short = buffer.value
+    if os.path.basename(short) == long_path.name:
+        pytest.skip('8.3 names are disabled on this volume')
+    root = tooling.ensure_root(Path(short) / 'tooling')
+    assert tooling.ensure_root(root) == root
+    assert tooling.ensure_root(long_path / 'tooling') == long_path / 'tooling'
 
 
 def test_tooling_directory_alias_is_refused_before_any_probe(tmp_path, monkeypatch):
