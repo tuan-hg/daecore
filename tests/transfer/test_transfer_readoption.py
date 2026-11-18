@@ -12,7 +12,6 @@ from daecore.memory.correction_state import review_retirement
 from daecore.memory.records.lifecycle import is_qualifying_event
 from daecore.memory.records.remember import ReadoptionIntent
 from daecore.memory.store import MemoryStore
-from tests._helpers.event_correction_replay import correction_state_conflicts
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests.transfer._harness import DESTINATION_USER
 
@@ -34,7 +33,8 @@ def test_transfer_keeps_the_history_needed_to_explain_a_readopted_chain(homes):
         source_event = next(event for event in store.list_events() if event.event_id == adopted.adoption_event_id)
         assert is_qualifying_event(source_event)
         source = {record.id: record for record in store.list_records(include_inactive=True)}
-        assert correction_state_conflicts(source, store.list_events()) == set()
+        assert store.database.retirement_conflicts(source) == set()
+        source_decision = store.database.readoption(source_event.event_id)
     homes.prepare_destination()
     outcome, sent = homes.receive()
     assert sent is not None and sent['ok'] and outcome.ok, (sent, outcome.to_dict())
@@ -45,11 +45,16 @@ def test_transfer_keeps_the_history_needed_to_explain_a_readopted_chain(homes):
     event = next(event for event in destination['event_list'] if event.event_id == adopted.adoption_event_id)
     assert event.to_dict() == {
         **source_event.to_dict(),
-        'metadata': {**source_event.metadata, 'session': None, 'lifecycle_credit': False},
+        'metadata': {'lifecycle_credit': False},
     }
     assert not is_qualifying_event(event)
     assert destination['records'][a.id].dormancy_basis_event_type == 'arrived'
-    assert correction_state_conflicts(destination['records'], destination['event_list']) == set()
+    with homes.as_destination(), closing(MemoryStore(load_config())) as store:
+        received = store.database.readoption(event.event_id)
+        assert received.reviewed_path() == source_decision.reviewed_path()
+        assert received.assertion == source_decision.assertion and received.reason == source_decision.reason
+        assert received.attribution == {**source_decision.attribution, 'session': None}
+        assert store.database.retirement_conflicts(destination['records']) == set()
 
 
 def test_transfer_preserves_partial_paths_after_an_earlier_adoption_is_erased(homes):
@@ -78,18 +83,18 @@ def test_transfer_preserves_partial_paths_after_an_earlier_adoption_is_erased(ho
         erased = records[0]
         with store._locked():
             store.database.commit_erasure({erased.id: erased.incarnation_id})
-        assert correction_state_conflicts(
-            {record.id: record for record in store.list_records(include_inactive=True)}, store.list_events(),
-        ) == set()
+        assert store.database.retirement_conflicts({record.id for record in store.list_records(include_inactive=True)}) == set()
     homes.prepare_destination()
     outcome, sent = homes.receive()
     assert sent is not None and sent['ok'] and outcome.ok, (sent, outcome.to_dict())
     destination = homes.read_store(homes.destination, DESTINATION_USER)
     assert erased.id not in destination['records']
     assert destination['records'][records[2].id].is_current
-    assert correction_state_conflicts(destination['records'], destination['event_list']) == set()
     adoptions = [event for event in destination['event_list'] if event.event_type is MemoryEventType.READOPTED]
-    paths = json.dumps([event.metadata['path'] for event in adoptions])
+    with homes.as_destination(), closing(MemoryStore(load_config())) as store:
+        assert store.database.retirement_conflicts(destination['records']) == set()
+        received_paths = [store.database.readoption(event.event_id).reviewed_path() for event in adoptions]
+    paths = json.dumps(received_paths)
     assert erased.id not in paths and erased.incarnation_id not in paths
-    assert any(row == {'erased': True} for event in adoptions for row in event.metadata['path'])
+    assert any(row == {'erased': True} for path in received_paths for row in path)
     assert all(not is_qualifying_event(event) for event in adoptions)

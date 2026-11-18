@@ -8,16 +8,11 @@ import pytest
 from daecore.memory.correction import revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.correction_state import review_retirement
-from daecore.memory.records.authorship import ATTRIBUTION_FIELDS, UNATTRIBUTED, author_chain
+from daecore.memory.records.authorship import UNATTRIBUTED, author_chain
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.correction_history.contracts import (
     CorrectionHistoryError,
     WinnerDisposition,
-)
-from daecore.memory.records.correction_history.derivation import (
-    AdoptionSlot,
-    DerivedState,
-    observed,
 )
 from daecore.memory.records.correction_history.recording import (
     UndoBinding,
@@ -39,7 +34,7 @@ from daecore.memory.records.correction_history.validation import validate_cancel
 from daecore.memory.records.remember import ReadoptionIntent
 from daecore.memory.records.schema import MemoryEvent
 from tests._helpers.event_correction_operation import CorrectionHistory
-from tests._helpers.event_correction_replay import correction_state_conflicts, decode
+from tests._helpers.event_correction_replay import correction_state_conflicts
 from tests._helpers.evidence_ids import corr_ref, evt_ref, mem_ref
 from tests._helpers.memory_revisions import reviewed_revisions
 
@@ -305,14 +300,11 @@ def test_a_readoption_commits_the_path_it_captured_before_reopening_it(store, mo
     assert author_chain(store.get(earlier.id))[-1]['adoption_event_id'] == operation.public_id
     # What the store kept reads back as these facts, slot by slot.
     stored = next(event for event in store.list_events() if event.event_id == operation.public_id)
-    assert (stored.record_id, stored.created_at, stored.reason) == (operation.recorded_on, operation.at,
-                                                                     operation.reason)
-    assert {key: stored.metadata[key] for key in ATTRIBUTION_FIELDS} == operation.attribution
-    assert stored.metadata['assertion'] == operation.assertion
-    (step,) = decode([stored]).steps
-    assert step.path() == [
-        AdoptionSlot(part.memory_id, observed(part.incarnation_id), DerivedState.from_captured(part.preimage))
-        for part in operation.path]
+    assert (stored.record_id, stored.created_at) == (operation.recorded_on, operation.at)
+    assert stored.reason is None and stored.metadata == {}
+    saved = store.database.readoption(stored.event_id)
+    assert saved == operation
+    assert [(part.memory_id, part.incarnation_id, part.preimage) for part in saved.path] == expected
 
 
 def test_a_prepared_readoption_shares_no_state_with_its_path_or_its_entry(store):
@@ -328,8 +320,7 @@ def test_a_prepared_readoption_shares_no_state_with_its_path_or_its_entry(store)
     facts = deepcopy(recording.operation)
     path[0].closed_by, path[-1].invalid_at = None, None
     assertion['workspace_id'] = 'changed'
-    recording.entries[0].metadata['path'][0]['succession']['state'] = 'changed'
-    recording.entries[0].metadata['assertion']['origin'] = 'changed'
+    recording.entries[0].metadata['lifecycle_credit'] = False
     assert recording.operation == facts
 
 

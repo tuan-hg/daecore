@@ -168,6 +168,20 @@ class Operation:
     def path(self) -> tuple[Participant, ...]:
         return tuple(part for part in self.participants if part.role == 'path')
 
+    def reviewed_path(self):
+        """The reviewed route in order, with a placeholder for each forgotten memory."""
+        return [{'erased': True} if part.memory_id is Absent.ERASED else {
+            'id': part.memory_id, 'incarnation_id': part.incarnation_id, **part.preimage} for part in self.path]
+
+    def validate_readoption(self) -> None:
+        from daecore.memory.records.authorship import ATTRIBUTION_FIELDS
+
+        from .validation import validate_adoption
+
+        if not set(ATTRIBUTION_FIELDS) <= self.attribution.keys():
+            raise ValueError('a readoption requires its recorded writer fields')
+        validate_adoption(path=self.reviewed_path(), subject=self.recorded_on, assertion=self.assertion)
+
     @property
     def author(self) -> dict[str, Any]:
         """The client and model that made the operation, those its history names with a value."""

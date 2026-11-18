@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 
 from daecore.digests import is_sha256
 from daecore.evidence_identity import EvidenceKind, require_canonical_kind
-from daecore.memory.records.authoring import MODEL_ATTRIBUTION_KEY, validate_event_attribution
+from daecore.memory.records.authoring import MODEL_ATTRIBUTION_KEY
 from daecore.memory.records.contracts import (
     READOPTION_MAX_HOPS,
     MemoryEventType,
@@ -133,26 +133,16 @@ def _validate_adoption_links(path) -> None:
                 raise CorrectionHistoryError('an erased adoption successor requires an explicit history gap')
 
 
-def validate_adoption_event(metadata: dict, *, subject: str) -> None:
-    """A new adoption records prior retirement, never a fabricated inverse."""
-    from daecore.memory.records.contracts import assertion_credit
-
-    required = {'path', 'client', 'model', 'session', 'assertion'}
-    if not isinstance(metadata, dict) or set(metadata) - {'lifecycle_credit', MODEL_ATTRIBUTION_KEY} != required:
-        raise CorrectionHistoryError('the adoption event has incomplete or unknown fields')
-    validate_event_attribution(metadata)
-    assertion_credit(metadata)
-    require_canonical_kind(subject, EvidenceKind.MEMORY, operation='readoption subject')
-    path = metadata['path']
-    _validate_adoption_path(path, subject)
-    _validate_adoption_links(path)
+def validate_adoption(*, path, subject, assertion) -> None:
+    """The reviewed path must lead from this subject through its exact instances to a retired terminal."""
     from daecore.memory.records.authorship import assertion_provenance
 
-    assertion = metadata['assertion']
+    require_canonical_kind(subject, EvidenceKind.MEMORY, operation='readoption subject')
+    _validate_adoption_path(path, subject)
+    _validate_adoption_links(path)
     if not isinstance(assertion, dict) or set(assertion) != {'origin', 'origin_subtype', 'workspace_id'}:
         raise CorrectionHistoryError('the adoption assertion provenance is invalid')
     assertion_provenance(**assertion)
-
 
 
 def validate_first_recorded(dates) -> None:

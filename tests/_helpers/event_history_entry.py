@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Literal
 
+from daecore.memory.records.authoring import MODEL_ATTRIBUTION_KEY, validate_event_attribution
 from daecore.memory.records.contracts import MemoryEventType
+from daecore.memory.records.correction_history.contracts import CorrectionHistoryError
 from daecore.memory.records.correction_history.derivation import (
     AdoptionSlot,
     DerivedState,
@@ -13,7 +15,7 @@ from daecore.memory.records.correction_history.erasure import erasure_succession
 from daecore.memory.records.correction_history.operations import STEP_KINDS
 from daecore.memory.records.correction_history.validation import (
     reopening_instance,
-    validate_adoption_event,
+    validate_adoption,
 )
 from daecore.memory.records.succession import SuccessionEndpoint
 
@@ -21,6 +23,18 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from daecore.memory.records.schema import MemoryEvent
+
+
+def validate_adoption_event(metadata: dict, *, subject: str) -> None:
+    """A new adoption records prior retirement, never a fabricated inverse."""
+    from daecore.memory.records.contracts import assertion_credit
+
+    required = {'path', 'client', 'model', 'session', 'assertion'}
+    if not isinstance(metadata, dict) or set(metadata) - {'lifecycle_credit', MODEL_ATTRIBUTION_KEY} != required:
+        raise CorrectionHistoryError('the adoption event has incomplete or unknown fields')
+    validate_event_attribution(metadata)
+    assertion_credit(metadata)
+    validate_adoption(path=metadata['path'], subject=subject, assertion=metadata['assertion'])
 
 
 class HistoryEntry:

@@ -256,6 +256,10 @@ class CanonicalDatabase(StoreConnections):
                 if invocation := current_invocation(self):
                     operation = replace(operation, attribution=invocation.attribute_writer(operation.attribution))
                 key = write_operation(conn, operation, description='kept', position=Position(first))
+                if invocation is not None:
+                    invocation.references.update(row[0] for row in conn.execute(
+                        "SELECT target_id FROM durable_reference_index WHERE owner_kind='operation' AND owner_id=? "
+                        "AND owner='structure'", (str(key),)))
                 refresh_retirement_activity(conn, (key,))
                 bind_closing_operations(conn, participants)
                 correction_winners.publish(conn, previous_winners)

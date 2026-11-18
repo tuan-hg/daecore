@@ -133,13 +133,14 @@ def _canceled_provenance_basis(store, winner, before, history, assertions, first
     return before
 
 
-def _reapply_assertion(winner, event) -> None:
+def _reapply_assertion(store, winner, event) -> None:
     """Assert one surviving later event again; one that cannot be rebuilt refuses."""
     from daecore.memory.records.continuity_provenance import is_native_absorption
 
     if is_native_absorption(event):
         return
-    fields = event.metadata.get('assertion')
+    fields = (store.database.readoption(event.event_id).assertion if event.event_type is MemoryEventType.READOPTED
+              else event.metadata.get('assertion'))
     if not isinstance(fields, dict) or set(fields) != {'origin', 'origin_subtype', 'workspace_id'}:
         raise CorrectionDependencyError('Later assertion provenance cannot be reconstructed safely.')
     fields = assertion_provenance(**fields)
@@ -166,7 +167,7 @@ def _restore_winner_provenance(store, winner, before, history, assertions, *, ex
             winner.metadata.pop(key, None)
     for event in history[boundary + 1:]:
         if event.event_id not in canceled and event.event_type in ASSERTION_EVENT_TYPES:
-            _reapply_assertion(winner, event)
+            _reapply_assertion(store, winner, event)
 
 
 def _retirement_still_owned(record, decision, exclusions, *, recovery) -> bool:

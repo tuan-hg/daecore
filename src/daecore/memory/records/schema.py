@@ -452,10 +452,6 @@ class MemoryEvent:
             if 'reason_citations' in self.metadata:
                 raise ValueError('a correction reason carries no citations')
             validate_occurrence_event(self.metadata, subject=self.record_id, event_id=self.event_id)
-        elif self.event_type is MemoryEventType.READOPTED:
-            from daecore.memory.records.correction_history.validation import validate_adoption_event
-
-            validate_adoption_event(self.metadata, subject=self.record_id)
         elif self.event_type is MemoryEventType.CANCELED_CORRECTION:
             from daecore.memory.records.correction_history.validation import (
                 validate_canceled_correction,
@@ -478,7 +474,11 @@ class MemoryEvent:
                 raise ValueError('arrived carried_notes must be sorted, distinct note revisions')
 
     def _validate_participation(self) -> None:
-        if self.event_type is MemoryEventType.CORRECTION_PARTICIPANT and (self.reason is not None or self.metadata):
+        if self.event_type is MemoryEventType.READOPTED:
+            if self.reason is not None or self.metadata.keys() - {'lifecycle_credit'}:
+                raise ValueError('readoption facts belong to its decision')
+            assertion_credit(self.metadata)
+        elif self.event_type is MemoryEventType.CORRECTION_PARTICIPANT and (self.reason is not None or self.metadata):
             raise ValueError('participation is recorded by the decision slot and carries no reason or metadata')
 
     def to_dict(self) -> dict[str, Any]:

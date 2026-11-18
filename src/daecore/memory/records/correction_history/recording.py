@@ -158,18 +158,14 @@ def prepare_readoption(*, memory_id: str, path: Sequence[MemoryRecord], at: date
                            for place, record in enumerate(path)),
         disposition=WinnerDisposition.NONE, ownership=None, forgotten_targets=0, incoming_before=None,
     )
+    operation.validate_readoption()
     return PreparedRecording(operation, readoption_entries(operation))
 
 
 def readoption_entries(operation: Operation) -> tuple[MemoryEvent, ...]:
     """Record the adoption once on its subject and a non-crediting entry on every other reviewed memory."""
-    adoption = MemoryEvent(
-        event_id=operation.public_id, record_id=operation.recorded_on, event_type=MemoryEventType.READOPTED,
-        created_at=operation.at, reason=operation.reason,
-        metadata={'path': [{'id': part.memory_id, 'incarnation_id': part.incarnation_id, **deepcopy(part.preimage)}
-                           for part in operation.path],
-                  **operation.attribution, 'assertion': deepcopy(operation.assertion)},
-    )
+    adoption = MemoryEvent(event_id=operation.public_id, record_id=operation.recorded_on,
+                           event_type=MemoryEventType.READOPTED, created_at=operation.at)
     return (adoption, *(_participant_entry(operation, part) for part in operation.path[1:] if part.event_id is not None))
 
 

@@ -130,11 +130,23 @@ class _Rows:
         self.store = store
         self.conn = timeline(tables(), ())
         self.public_ids: list[str] = []
+        self.earlier_adoptions = {}
         self.decisions: list = []
         database = store.database
         commit_operation, commit_cancellation = database.commit_operation, database.commit_cancellation
 
         def operation(records, recording, **options):
+            if recording.operation.kind == 'readopt':
+                # Capture the old representation from the inputs before the store writes anything.
+                from copy import copy, deepcopy
+
+                prior = copy(recording.entries[0])
+                adoption = recording.operation
+                prior.reason = adoption.reason
+                prior.metadata = {**adoption.attribution, 'assertion': deepcopy(adoption.assertion),
+                                  'path': [{'id': slot.memory_id, 'incarnation_id': slot.incarnation_id,
+                                            **deepcopy(slot.preimage)} for slot in adoption.path]}
+                self.earlier_adoptions[prior.event_id] = prior
             result = commit_operation(records, recording, **options)
             self.sync()
             write_operation(self.conn, recording.operation, description='kept',
@@ -190,7 +202,8 @@ class _Rows:
                      for name in ('complete', 'canceled', 'description')
                      if getattr(stored.assessment, name) != getattr(history, name)}
         events = self.store.list_events()
-        by_rows, by_history = derive(read_history(self.conn)), derive(decode(events))
+        earlier = [self.earlier_adoptions.get(event.event_id, event) for event in events]
+        by_rows, by_history = derive(read_history(self.conn)), derive(decode(earlier))
         assert by_rows.expected == by_history.expected and not by_rows.faults
         records = {record.id: record for record in self.store.list_records(include_inactive=True)}
         conflicts = compare(by_rows, records).conflicts

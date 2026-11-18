@@ -35,7 +35,6 @@ from daecore.memory.records.correction_history.operations import (
     Participant,
 )
 from daecore.memory.records.correction_history.validation import (
-    validate_adoption_event,
     validate_retirement_state,
     validate_snapshot,
 )
@@ -436,11 +435,7 @@ def _require_proved(operation: Operation, *, description: str, complete: bool,
     if any(part.role == 'target' and isinstance(part.memory_id, str) and part.event_id is None for part in participants):
         raise CorrectionHistoryError('a retained target keeps the entry that retired it')
     if operation.kind == 'readopt':
-        path = [{'erased': True} if part.memory_id is Absent.ERASED
-                else {'id': part.memory_id, 'incarnation_id': part.incarnation_id, **part.preimage}
-                for part in operation.path]
-        validate_adoption_event({'path': path, **operation.attribution, 'assertion': operation.assertion},
-                                subject=operation.recorded_on)
+        operation.validate_readoption()
     if operation.kind in ('replace', 'merge') and description != 'unknown' and (
             winner is None or winner.memory_id is Absent.UNKNOWN):
         raise CorrectionHistoryError('a replacement has no winner or erasure fact')

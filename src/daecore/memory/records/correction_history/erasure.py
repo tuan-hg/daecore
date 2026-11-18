@@ -112,8 +112,6 @@ def redact_erased_entry(kind: str, original: Any, rewritten: Any, erased: set[st
     if kind in _OCCURRENCE_KINDS:
         rewritten = _erased_occurrence_metadata(original, rewritten, erased, kind=kind,
                                                 excluded_instances=excluded_instances)
-    elif kind == 'readopted':
-        rewritten = _erased_adoption_metadata(original, rewritten, erased, excluded_instances=excluded_instances)
     if isinstance(rewritten, dict):
         _redact_route(original, rewritten, erased, excluded_instances=excluded_instances)
     return rewritten
@@ -131,23 +129,6 @@ def _redact_route(
         rewritten[field], lost = redact_stored_route(value, endpoint.to_dict(), erased, excluded_instances)
         return lost
     return False
-
-
-def _erased_adoption_metadata(original: dict, scrubbed: dict, erased: set[str], *, excluded_instances=()) -> dict:
-    """Retain an adoption fact after erasure without restoring any removed id."""
-    result = deepcopy(scrubbed)
-    # The closed path shape contains only identity and retirement fields. Keep
-    # erased positions, not their identities, so adjacent survivors never become
-    # an invented direct edge when an intermediate adoption is also erased.
-    result['path'] = []
-    for prior in original['path']:
-        if prior.get('id') in erased or (prior.get('id'), prior.get('incarnation_id')) in excluded_instances:
-            result['path'].append({'erased': True})
-        else:
-            kept = deepcopy(prior)
-            _redact_state_route(prior, kept, erased, excluded_instances=excluded_instances)
-            result['path'].append(kept)
-    return result
 
 
 def _redact_state_route(before: dict, after: dict, erased: set[str], *, excluded_instances) -> bool:

@@ -21,11 +21,10 @@ def _replace(store, target, winner, **kwargs):
 
 def _healthy(store):
     from daecore.memory.records.lifecycle import derive_lifecycle
-    from tests._helpers.event_correction_replay import correction_state_conflicts
 
     records = {record.id: record for record in store.list_records(include_inactive=True)}
     events = store.list_events()
-    assert correction_state_conflicts(records, events) == set()
+    assert store.database.retirement_conflicts(records) == set()
     for record in records.values():
         lifecycle = derive_lifecycle(created_at=record.created_at,
                                      events=[event for event in events if event.record_id == record.id],

@@ -41,9 +41,7 @@ def _intent(store, target):
 
 
 def _consistent(store):
-    assert correction_state_conflicts(
-        {record.id: record for record in store.list_records(include_inactive=True)}, store.list_events(),
-    ) == set()
+    assert store.database.retirement_conflicts({record.id for record in store.list_records(include_inactive=True)}) == set()
 
 
 def test_isolated_readoption_preserves_dated_context_and_records_a_new_adoption(store):
@@ -68,10 +66,12 @@ def test_isolated_readoption_preserves_dated_context_and_records_a_new_adoption(
     assert result.record.dormancy_basis_event_id == result.adoption_event_id
     adoption = next(event for event in store.list_events() if event.event_id == result.adoption_event_id)
     assert adoption.event_type is MemoryEventType.READOPTED
-    assert adoption.reason == 'The original policy applies again.'
-    assert adoption.metadata['path'][0]['closed_by'] == correction['correction_id']
+    assert adoption.reason is None and adoption.metadata == {}
+    decision = store.database.readoption(adoption.event_id)
+    assert decision.reason == 'The original policy applies again.'
+    assert decision.path[0].preimage['closed_by'] == correction['correction_id']
     assert adoption.created_at == NOW + timedelta(days=3)
-    assert len(adoption.metadata['path']) == 1
+    assert len(decision.path) == 1
     inspected = inspect_evidence(original.id, store=store, options=InspectionOptions(classifier_installed=False))
     assert inspected['adoption']['event_id'] == result.adoption_event_id
     _consistent(store)
@@ -134,7 +134,7 @@ def test_repeated_readoption_keeps_honest_history_after_intermediate_erasure(sto
     _consistent(store)
     import json
 
-    paths = json.dumps([event.metadata['path'] for event in store.list_events()
+    paths = json.dumps([store.database.readoption(event.event_id).reviewed_path() for event in store.list_events()
                        if event.event_type is MemoryEventType.READOPTED])
     assert all(records[index].id not in paths and records[index].incarnation_id not in paths for index in erased)
 
@@ -142,7 +142,6 @@ def test_repeated_readoption_keeps_honest_history_after_intermediate_erasure(sto
 @pytest.mark.parametrize('damage', ['empty', 'cycle', 'edge', 'instance', 'current', 'erased_integer'])
 def test_adoption_path_refuses_ambiguous_stored_proof_at_decode_and_commit(store, damage):
     from copy import deepcopy
-    from dataclasses import replace
 
     from daecore.memory.records.contracts import memory_event_id
     from daecore.memory.records.schema import MemoryEvent
@@ -151,10 +150,8 @@ def test_adoption_path_refuses_ambiguous_stored_proof_at_decode_and_commit(store
     _retire(store, a, winner=b)
     _retire(store, b, day=2)
     adopted = store.remember(a.content, readopt=_intent(store, a), now=NOW + timedelta(days=3))
-    adoption = next(event for event in store.list_events() if event.event_id == adopted.adoption_event_id)
-    event = replace(adoption, event_id=memory_event_id())
-    payload = deepcopy(event.to_dict())
-    path = payload['metadata']['path']
+    operation = store.database.readoption(adopted.adoption_event_id)
+    path = deepcopy(operation.reviewed_path())
     if damage == 'empty':
         path.clear()
     elif damage == 'cycle':
@@ -168,15 +165,19 @@ def test_adoption_path_refuses_ambiguous_stored_proof_at_decode_and_commit(store
     else:
         path[0]['superseded_by'] = None
         path[-1] = {'erased': 1}
+    from daecore.memory.records.correction_history.validation import validate_adoption
+
     with pytest.raises(ValueError):
-        MemoryEvent.from_dict(payload)
-    event.metadata = payload['metadata']
+        validate_adoption(path=path, subject=a.id, assertion=operation.assertion)
+    # Supplying the old path on a timeline entry is also refused at the storage boundary.
+    event = MemoryEvent(record_id=a.id, event_type=MemoryEventType.READOPTED, created_at=NOW, event_id=memory_event_id())
+    event.metadata = {'path': path}
     before = store.observe(a.id)
-    events = store.list_events()
-    with pytest.raises(ValueError):
+    entries = store.list_events()
+    with pytest.raises(ValueError, match='facts belong'):
         store.database.commit_record_events([before.record], [event])
     assert store.observe(a.id) == before
-    assert store.list_events() == events
+    assert store.list_events() == entries
 
 
 @pytest.mark.parametrize('ending', ['current', 'retired', 'erased'])
@@ -378,6 +379,8 @@ def test_assurance_refuses_an_adoption_that_names_an_unrelated_retired_terminal(
     records = {record.id: record for record in store.list_records(include_inactive=True)}
     events = deepcopy(store.list_events())
     event = next(event for event in events if event.event_id == adopted.adoption_event_id)
+    decision = store.database.readoption(event.event_id)
+    event.metadata = {'path': decision.reviewed_path(), 'assertion': decision.assertion, **decision.attribution}
     event.metadata['path'][0]['superseded_by'] = unrelated.id
     event.metadata['path'][-1] = {'id': unrelated.id, 'incarnation_id': unrelated.incarnation_id,
                                 **retirement_state(records[unrelated.id])}

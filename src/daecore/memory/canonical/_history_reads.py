@@ -49,6 +49,16 @@ class HistoryReads:
         """One correction's retained history, for typed questions about it."""
         return correction_reads.correction_history(self._connection(), correction_id)
 
+    def readoption(self, event_id):
+        """The decision recorded by this readoption entry, including its assertion and its reviewed path."""
+        from daecore.memory.canonical.correction_rows import read_operation
+        from daecore.memory.records.correction_history.contracts import CorrectionHistoryError
+
+        stored = read_operation(self._connection(), event_id)
+        if stored is None or stored.assessment.operation.kind != 'readopt':
+            raise CorrectionHistoryError('the readoption entry has no recorded decision')
+        return stored.assessment.operation
+
     def corrections_named_by(self, events):
         """The corrections the supplied entries belong to, in encounter order."""
         ids = [event.event_id for event in events]
