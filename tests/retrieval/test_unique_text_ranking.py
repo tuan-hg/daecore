@@ -335,12 +335,14 @@ def test_lexical_recall_sees_new_terms_without_a_stale_vocabulary_gate(native_te
 def test_incomplete_or_nonfinite_reranking_discards_every_pair_score(native_text_searcher, scores, monkeypatch):
     _put(native_text_searcher, 'a.md', 'anchor first')
     _put(native_text_searcher, 'b.md', 'anchor second')
+    monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
     original = [row['search_text_id'] for row in _search(native_text_searcher)]
 
     class Reranker(RerankerSession):
         def rerank(self, _query, _passages):
             return scores
 
+    monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
     native_text_searcher.reranker = serving_reranker(monkeypatch, Reranker())
     result = _search(native_text_searcher)
     assert [row['search_text_id'] for row in result] == original

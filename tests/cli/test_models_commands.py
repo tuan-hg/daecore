@@ -160,6 +160,7 @@ def test_provider_unavailable_reranker_exits_degraded_not_ok(capsys):
     from daecore.inference.roles.lora_reranker import RerankerProviderUnavailable
     with ExitStack() as stack:
         _embedder, reranker, classifier = _prepare_patches(stack)
+        stack.enter_context(patch('daecore.inference.providers.rerank_providers', lambda: ['CUDAExecutionProvider', 'CPUExecutionProvider']))
         reranker.side_effect = RerankerProviderUnavailable('no supported accelerator')
         rc = cmd_models_prepare(argparse.Namespace())
     out = capsys.readouterr().out

@@ -21,8 +21,9 @@ Retrieval and model inference run on your machine. Connected agents receive the 
 | An installed MCP-compatible agent | Needed for agent access. The command line also works independently. |
 
 A GPU is optional. Setup selects and verifies a profile for the available
-hardware; CPU search runs without the GPU reranker. Model and runtime storage
-varies by profile. Allow additional space while downloads and updates are
+hardware. Without a GPU, search ranks on the CPU, which is much slower; see
+[operating limits](limitations.md). Model and runtime storage varies by
+profile. Allow additional space while downloads and updates are
 prepared. See [operating limits](limitations.md) before choosing storage.
 
 ## 1. Choose an installer

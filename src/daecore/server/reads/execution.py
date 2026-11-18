@@ -15,7 +15,7 @@ from daecore.relay_support.diagnostics import stderr_note
 from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
 from daecore.retrieval.prefix_selection import MAX_SELECTED
 from daecore.retrieval.presentation import evidence_kind, evidence_reference
-from daecore.retrieval.reranking import rerank_configured, rerank_requested
+from daecore.retrieval.reranking import rerank_requested
 from daecore.server.lifecycle import ServingWarming, get_context
 from daecore.server.reads.clamps import validate_query
 from daecore.server.reads.degradation import (
@@ -483,7 +483,7 @@ def _selected_evidence(run: _SearchRun, ranked: _RankedChannels, memory_context:
         binding=binding,
         limit=run.result_limit,
         healthy=ranked.rerank_served and faults.clear,
-        reranker_configured=ranked.rerank_served or rerank_configured(),
+        reranker_configured=ranked.rerank_served or rerank_requested(),
         # Without the query embedder no channel ran dense search, so keyword
         # matching alone found the candidates.
         lexical_only=faults.embedder is not None,
@@ -553,7 +553,7 @@ def _reranker_state(items: list[dict[str, Any]], ranked: _RankedChannels, faults
         return 'not_run_no_candidates'
     if not rerank_requested():
         return 'operator_off'
-    return 'unavailable' if rerank_configured() else 'not_configured'
+    return 'unavailable'
 
 
 def _ranking_identity(config, *, items: list[dict[str, Any]], ranked: _RankedChannels, faults: SearchFaults,

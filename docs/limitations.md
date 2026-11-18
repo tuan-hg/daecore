@@ -18,9 +18,17 @@ are English-focused; semantic quality on unrelated languages and documents is
 not established by their development panels. Component scores and provider checks
 have the limits described on [the evaluation page](evaluation.md).
 
-The CPU profile deliberately runs without a reranker; `unconfirmed_no_reranker`
-names that normal posture. Reranker failure or missing relevance calibration
-instead produces an `unconfirmed` selection with its reason. Unconfirmed results
+The CPU profile reranks on the CPU with the same model, which is slow. On the 12-core Windows machine where it was qualified,
+using four threads, a warm search took 18.8 seconds at the median and 28.6
+seconds at the 95th percentile; 3 of 80 searches took longer than the
+30-second limit and would time out, and two overlapping searches wait for
+each other. Slower or busier machines take longer, faster ones less: this is
+a measurement on that machine, not a guarantee. A GPU profile ranks the same
+results in about two seconds.
+
+`unconfirmed_no_reranker` means the operator turned reranking off. Reranker
+failure or missing relevance calibration instead produces an `unconfirmed`
+selection with its reason. Unconfirmed results
 keep a valid reranker's order if available and fusion order otherwise; they
 carry no calibrated confidence or lifecycle credit. Status, Doctor and result
 notices identify what is available; keep that distinction when comparing results.

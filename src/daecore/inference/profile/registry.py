@@ -29,6 +29,7 @@ EMBED_GEMMA_FP32_CPU = "fp32-cpu"
 EMBED_GEMMA_FP32_VULKAN = "fp32-vulkan"
 EMBED_GEMMA_FP32_METAL = "fp32-metal"
 RERANK_ETTIN_FP16_CUDA = "cuda-fp16"
+RERANK_ETTIN_FP32_CPU = "cpu-fp32"
 RERANK_ETTIN_FP32_VULKAN = "vulkan-fp32"
 RERANK_ETTIN_FP32_METAL = "metal-fp32"
 
@@ -114,13 +115,13 @@ _RERANK_ETTIN_CUDA = RolePlacement(
     detail="Ettin CUDA FP16 realization; CPU shape/control allowance; no qualified fallback tier",
 )
 
-_RERANK_ETTIN_NOT_SERVED = RolePlacement(
+_RERANK_ETTIN_CPU = RolePlacement(
     role=ModelRole.RERANKING,
-    provider=None,
-    provider_chain=(),
-    realization=None,
+    provider=CPU_PROVIDER,
+    provider_chain=(CPU_PROVIDER,),
+    realization=RERANK_ETTIN_FP32_CPU,
     model_id=RERANKER_MODEL_ID,
-    detail="no qualified CPU Ettin realization; search serves fusion order with flagged results",
+    detail="Ettin CPU FP32 realization of the Vulkan graph and shared weights; whole head, four rows per batch",
 )
 
 _RERANK_ETTIN_VULKAN = RolePlacement(
@@ -135,7 +136,7 @@ _RERANK_ETTIN_VULKAN = RolePlacement(
 _GEMMA_QUERY_CPU_DETAIL = "single query vector; fp32 CPU realization, parity-qualified against CUDA and Vulkan"
 
 CPU_PROFILE = ExecutionProfile(
-    profile_id="cpu.r3",
+    profile_id="cpu.r4",
     mode="cpu",
     label="CPU",
     placements=_placements(
@@ -144,7 +145,7 @@ CPU_PROFILE = ExecutionProfile(
         corpus_realization=EMBED_GEMMA_FP32_CPU,
         query_realization=EMBED_GEMMA_FP32_CPU,
         query_detail=_GEMMA_QUERY_CPU_DETAIL,
-        rerank=_RERANK_ETTIN_NOT_SERVED,
+        rerank=_RERANK_ETTIN_CPU,
         bulk_classify_provider=CPU_PROVIDER,
         bulk_classify_chain=(CPU_PROVIDER,),
         bulk_classify_realization=CLASSIFY_GLICLASS_CPU,

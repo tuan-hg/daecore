@@ -27,7 +27,7 @@ def test_explicit_cpu_profile_replaces_a_vulkan_runtime(tmp_path, monkeypatch):
     profile.invalidate_cache()
     profile.write_activation(
         requested_mode='cpu', requested_source='explicit',
-        profile=profile.get_profile('cpu.r3'), runtime_target=None,
+        profile=profile.get_profile('cpu.r4'), runtime_target=None,
         onnx_runtime_version='1.24.4', selection_reason='test',
         verification_detail='test',
     )
@@ -67,4 +67,4 @@ def test_selectors_serve_the_cpu_floor_without_a_profile_record():
     assert providers.embedder_providers() == ["CPUExecutionProvider"]
     assert providers.query_path_providers() == ["CPUExecutionProvider"]
     assert providers.bulk_classifier_providers() == ["CPUExecutionProvider"]
-    assert providers.rerank_providers() == []
+    assert providers.rerank_providers() == ["CPUExecutionProvider"]

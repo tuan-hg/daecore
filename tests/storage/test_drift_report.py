@@ -413,7 +413,7 @@ def test_compatibility_evidence_follows_the_active_profile(conn):
     )
     # A generation the CPU profile wrote cannot serve under CUDA.
     _build(conn)
-    stamp_embedding_execution(conn, 'cpu.r3')
+    stamp_embedding_execution(conn, 'cpu.r4')
     conn.commit()
     report = _report(conn)
     assert report.kind == 'embed-compat'

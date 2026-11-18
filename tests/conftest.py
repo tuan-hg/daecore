@@ -425,6 +425,28 @@ def _isolate_external_control_state(
 
 
 @pytest.fixture(autouse=True)
+def _no_real_reranker_download(monkeypatch):
+    """Every profile serves a reranker, the CPU floor that tests select by
+    default included, so a real searcher would otherwise download the release
+    reranker into each test home. A test that needs ranking supplies its own
+    session; staging tests replace the download with their own fixture bytes."""
+    import huggingface_hub
+
+    from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
+
+    repositories = {spec.hf_repo for spec in RERANK_BUNDLE_SPECS.values()}
+    download = huggingface_hub.hf_hub_download
+
+    def refuse_reranker(*args, **kwargs):
+        repository = kwargs.get('repo_id', args[0] if args else None)
+        if repository in repositories:
+            raise RuntimeError(f'tests never download the release reranker {repository}; supply a session')
+        return download(*args, **kwargs)
+
+    monkeypatch.setattr(huggingface_hub, 'hf_hub_download', refuse_reranker)
+
+
+@pytest.fixture(autouse=True)
 def _reset_execution_profile_process_state():
     """Clear execution-profile process globals around every test.
 

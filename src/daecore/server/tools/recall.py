@@ -267,7 +267,7 @@ def recall(
     support_notices = _mark_support(bundle, workspaces=workspaces, cwd=request_cwd)
     view = reply_view(workspaces, corpus_selection.workspace_ids if corpus_selection is not None else ())
     status = (execution.response.selection or {}).get('status')
-    # A profile without a reranker always ranks unconfirmed, so it counts as settled. A settled
+    # Reranking turned off always ranks unconfirmed, so it counts as settled. A settled
     # recall offers the exact search only when empty or full, since a full set may leave matches out.
     settled = status in ('confident', 'reranker_not_configured')
     full = len(bundle['items']) >= MAX_SELECTED

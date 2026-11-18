@@ -254,9 +254,11 @@ or other memory states. An unresolved-workspace notice names
 serving workspaces the request can select; with no workspace registered, memory
 alone is normal and needs no such notice.
 
-The CPU profile's `unconfirmed_no_reranker` selection is its designed posture,
-not a broken reranker. Reranker failure or missing relevance calibration can
-also return a bounded unconfirmed selection. A valid rerank order is retained;
+An `unconfirmed_no_reranker` selection means reranking is turned off, not
+that the reranker is broken. Reranker failure or missing relevance calibration
+can also return a bounded unconfirmed selection. On the CPU profile a search
+near the 30-second limit can time out while reranking; asking again usually
+succeeds, and [operating limits](limitations.md) give the measured times. A valid rerank order is retained;
 otherwise results stay in fusion order. No calibration is borrowed from another
 runtime. Follow the stated retry or operator action rather than treating an
 unconfirmed result as verified confidence.

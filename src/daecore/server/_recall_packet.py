@@ -24,8 +24,8 @@ from .packet_contracts import (
     failure_outcome,
 )
 
-# What the agent reads about ranking: whether relevance was confirmed and, for
-# an installation without a reranker, that this is its normal state. A
+# What the agent reads about ranking: whether relevance was confirmed and, when
+# the operator turned reranking off, that this is the chosen state. A
 # confident or empty selection carries no label.
 _SELECTION_LABELS = {
     'low_confidence_best_available': 'low_confidence',

@@ -25,7 +25,7 @@ def write_execution_profile(mode: str = 'cpu', runtime_target=None, *, home=None
     )
 
 
-def stamp_embedding_execution(connection, profile_id: str = 'cpu.r3') -> None:
+def stamp_embedding_execution(connection, profile_id: str = 'cpu.r4') -> None:
     """Stamp one fixed registered profile without reading ambient user state."""
     selected = get_profile(profile_id)
     if selected is None:

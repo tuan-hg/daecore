@@ -20,7 +20,7 @@ def _identity(profile_id: str, *, generation: int = 7):
     )
 
 
-@pytest.mark.parametrize('source', ['cpu.r3', 'vulkan.r1'])
+@pytest.mark.parametrize('source', ['cpu.r4', 'vulkan.r1'])
 def test_same_contract_still_rebuilds_when_corpus_realization_changes(source):
     served = _identity(source)
     target = profile.get_profile('cuda-hybrid.r3')
@@ -29,7 +29,7 @@ def test_same_contract_still_rebuilds_when_corpus_realization_changes(source):
     assert embedding_transition.embedding_transition_required(served, target)
 
 
-@pytest.mark.parametrize('profile_id', ['cpu.r3', 'vulkan.r1', 'cuda-hybrid.r3'])
+@pytest.mark.parametrize('profile_id', ['cpu.r4', 'vulkan.r1', 'cuda-hybrid.r3'])
 def test_same_profile_keeps_the_exact_corpus_realization(profile_id):
     served = _identity(profile_id)
     target = profile.get_profile(profile_id)
@@ -45,7 +45,7 @@ def test_no_served_index_needs_no_transition_rebuild():
 
 def test_present_base_index_is_debt_even_when_execution_stamps_match():
     assert embedding_transition.embedding_transition_required(
-        _identity('cpu.r3', generation=None), profile.get_profile('cpu.r3'),
+        _identity('cpu.r4', generation=None), profile.get_profile('cpu.r4'),
     )
 
 
@@ -53,14 +53,14 @@ def test_profile_record_rewrites_when_its_runtime_target_is_stale():
     current = Path('C:/runtime/current')
     record = profile.build_activation_record(
         requested_mode='auto', requested_source='auto',
-        profile=profile.get_profile('cpu.r3'),
+        profile=profile.get_profile('cpu.r4'),
         runtime_target='C:/runtime/old', onnx_runtime_version='1.24.4',
         selection_reason='test', verification_detail='test',
     )
 
     assert embedding_transition.profile_record_needs_rewrite(
         record,
-        target_profile=profile.get_profile('cpu.r3'),
+        target_profile=profile.get_profile('cpu.r4'),
         requested_mode='auto', requested_source='auto',
         current_runtime=current, runtime_version='1.24.4',
         runtime_distribution='onnxruntime',
@@ -186,7 +186,7 @@ def test_suspect_runtime_requires_a_fresh_proof(tmp_path, monkeypatch):
     profile.invalidate_cache()
     profile.write_activation(
         requested_mode='cpu', requested_source='explicit',
-        profile=profile.get_profile('cpu.r3'), runtime_target=None,
+        profile=profile.get_profile('cpu.r4'), runtime_target=None,
         onnx_runtime_version='1.24.4', selection_reason='test',
         verification_detail='test',
     )
@@ -195,7 +195,7 @@ def test_suspect_runtime_requires_a_fresh_proof(tmp_path, monkeypatch):
 
     assert embedding_transition.profile_record_needs_rewrite(
         record,
-        target_profile=profile.get_profile('cpu.r3'),
+        target_profile=profile.get_profile('cpu.r4'),
         requested_mode='cpu', requested_source='explicit',
         current_runtime=None, runtime_version='1.24.4',
         runtime_distribution='onnxruntime',

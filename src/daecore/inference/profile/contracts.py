@@ -34,9 +34,7 @@ class RolePlacement:
     """Where one role executes under one profile.
 
     ``provider`` is the required lead provider, or ``None`` when the profile
-    intentionally does not serve the role (CPU-only reranking stays disabled,
-    so the cpu profile serves fusion order instead of inventing an
-    unqualified realization). ``provider_chain`` is the exact chain sessions
+    does not serve the role. ``provider_chain`` is the exact chain sessions
     are constructed with — a trailing CPU entry is the realization's declared
     shape/control allowance, never a silent whole-graph fallback; consumers
     that require provider-only execution enforce that themselves.

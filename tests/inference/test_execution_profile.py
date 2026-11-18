@@ -48,13 +48,13 @@ MACOS = _hw('darwin', 'ARM64', False, None)
         (WIN_NVIDIA, 'cuda-hybrid.r3'),
         (WIN_AMD, 'vulkan.r1'),
         (WIN_INTEL, 'vulkan.r1'),
-        (WIN_VIRTUAL, 'cpu.r3'),
-        (WIN_NO_GPU, 'cpu.r3'),
-        (WIN_ARM, 'cpu.r3'),
+        (WIN_VIRTUAL, 'cpu.r4'),
+        (WIN_NO_GPU, 'cpu.r4'),
+        (WIN_ARM, 'cpu.r4'),
         (LINUX_NVIDIA, 'cuda-hybrid.r3'),
-        (LINUX_NO_GPU, 'cpu.r3'),
-        (LINUX_ARM_NVIDIA, 'cpu.r3'),
-        (MACOS, 'cpu.r3'),
+        (LINUX_NO_GPU, 'cpu.r4'),
+        (LINUX_ARM_NVIDIA, 'cpu.r4'),
+        (MACOS, 'cpu.r4'),
     ],
 )
 def test_automatic_resolution_is_deterministic(snapshot, expected):
@@ -91,7 +91,7 @@ def test_unsupported_explicit_overrides_are_refused_with_the_supported_list(
 
 def test_explicit_cpu_is_supported_everywhere():
     for snapshot in (WIN_NVIDIA, LINUX_NO_GPU, MACOS, WIN_ARM):
-        assert profile.resolve_requested('cpu', snapshot).profile.profile_id == 'cpu.r3'
+        assert profile.resolve_requested('cpu', snapshot).profile.profile_id == 'cpu.r4'
 
 
 class TestPersistedState:
@@ -118,7 +118,7 @@ class TestPersistedState:
 
     def test_missing_state_is_the_visible_unconfigured_floor(self, tmp_path):
         active = profile.active_profile(tmp_path)
-        assert active.profile.profile_id == 'cpu.r3'
+        assert active.profile.profile_id == 'cpu.r4'
         assert active.provenance == 'unconfigured'
         assert active.repair == profile.PROFILE_STATE_REPAIR
         assert profile.load_state_strict(tmp_path) is None
@@ -130,7 +130,7 @@ class TestPersistedState:
         profile.invalidate_cache()
         active = profile.active_profile(tmp_path)
         assert active.provenance == 'corrupt'
-        assert active.profile.profile_id == 'cpu.r3'
+        assert active.profile.profile_id == 'cpu.r4'
         assert active.repair == 'daecore doctor -v'
         with pytest.raises(profile.ProfileStateError, match='daecore doctor -v'):
             profile.load_state_strict(tmp_path)
@@ -193,7 +193,7 @@ class TestPersistedState:
 
         active = profile.active_profile(tmp_path)
         assert active.provenance == 'corrupt'
-        assert active.profile.profile_id == 'cpu.r3'
+        assert active.profile.profile_id == 'cpu.r4'
 
     @pytest.mark.parametrize(
         ('field', 'mutate'),
@@ -210,7 +210,7 @@ class TestPersistedState:
             verification_detail='test', home=tmp_path,
         )
         profile.record_pending(
-            profile=profile.get_profile('cpu.r3'), runtime_target='candidate',
+            profile=profile.get_profile('cpu.r4'), runtime_target='candidate',
             reason='change', served_generation=1, home=tmp_path,
         )
         profile.record_suspect(ModelRole.RERANKING, 'fault', tmp_path)
@@ -221,6 +221,38 @@ class TestPersistedState:
         profile.invalidate_cache()
 
         assert profile.active_profile(tmp_path).provenance == 'corrupt'
+
+    def test_a_cpu_record_from_before_cpu_reranking_still_reads_and_update_keeps_the_choice(self, tmp_path):
+        """An install from the release whose CPU profile served no reranker
+        recorded `cpu.r3` with reranking unserved. Update must still read that
+        record, keep the operator's explicit CPU choice and move it to the
+        current CPU profile; rejecting it would re-select from the runtime."""
+        import sys
+
+        from daecore.daemon import embedding_transition
+
+        profile.write_activation(
+            requested_mode='cpu', requested_source='explicit', profile=profile.profile_for_mode('cpu'),
+            runtime_target=None, onnx_runtime_version='1.24.4', selection_reason='operator chose CPU',
+            verification_detail='test', home=tmp_path,
+        )
+        path = profile.state_path(tmp_path)
+        payload = json.loads(path.read_text(encoding='utf-8'))
+        payload['active_profile'] = 'cpu.r3'
+        payload['roles']['reranking'] = {'provider': None, 'realization': None}
+        path.write_text(json.dumps(payload), encoding='utf-8')
+        profile.invalidate_cache()
+
+        view = profile.load_state(tmp_path)
+        assert view.kind == 'configured' and view.record.active_profile == 'cpu.r3'
+        target, mode, source, reason = profile.select_update_target(None, view.record, sys.executable)
+        assert (target.profile_id, mode, source) == ('cpu.r4', 'cpu', 'explicit')
+        assert reason == 'cpu.r3 replaced by cpu.r4; kept cpu'
+        assert embedding_transition.profile_record_needs_rewrite(
+            view.record, target_profile=target, requested_mode=mode, requested_source=source,
+            current_runtime=None, runtime_version='1.24.4', runtime_distribution=profile.distribution_for_mode('cpu'),
+            profile_suspect=False,
+        )
 
     def test_pending_and_suspect_round_trip_into_the_snapshot(self, tmp_path):
         profile.write_activation(
@@ -234,7 +266,7 @@ class TestPersistedState:
             home=tmp_path,
         )
         profile.record_pending(
-            profile=profile.get_profile('cpu.r3'),
+            profile=profile.get_profile('cpu.r4'),
             runtime_target='daecore-1.1',
             reason='corpus-execution-change',
             served_generation=7,
@@ -251,7 +283,7 @@ class TestPersistedState:
         profile.write_activation(
             requested_mode='auto',
             requested_source='auto',
-            profile=profile.get_profile('cpu.r3'),
+            profile=profile.get_profile('cpu.r4'),
             runtime_target='daecore-1.1',
             onnx_runtime_version='1.24.4',
             selection_reason='test',

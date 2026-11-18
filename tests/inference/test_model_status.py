@@ -122,15 +122,12 @@ def test_managed_embedder_reports_exact_states(model_home, config, monkeypatch) 
     assert record.state == 'corrupt' and record.corrupt == ('tokenizer.json',)
 
 
-def test_reranker_without_a_supported_accelerator_is_not_applicable(
-    model_home, config, monkeypatch,
-) -> None:
+def test_a_cpu_chain_requires_the_cpu_reranker(model_home, config, monkeypatch) -> None:
     _providers(monkeypatch, ('CPUExecutionProvider',))
     record = reranker_status(config)
     assert record.posture == POSTURE_MANAGED
-    assert record.state == 'not-applicable'
-    assert not record.applicable and not record.ready
-    assert 'fusion' in record.detail
+    assert record.applicable and record.realization == 'cpu-fp32'
+    assert record.state == 'missing' and not record.ready
 
 
 def test_reranker_reports_the_selected_realization(model_home, config, monkeypatch) -> None:
@@ -163,7 +160,8 @@ def test_reranker_applicability_matches_serving_realizations(monkeypatch) -> Non
         )
         return reranker_applicable(_DEFAULT_RERANKER)
 
-    assert not _with('CPUExecutionProvider')
+    assert not _with('DmlExecutionProvider')
+    assert _with('CPUExecutionProvider')
     assert _with('WebGpuExecutionProvider', 'CPUExecutionProvider')
     assert _with('CUDAExecutionProvider', 'CPUExecutionProvider')
     # Unregistered ids stay applicable: applicability can never excuse a
@@ -249,9 +247,8 @@ def test_reranker_applicability_follows_the_serving_chain(
     model_home, config, monkeypatch,
 ) -> None:
     # Hardware advertises CUDA, but the recorded execution profile (e.g. an
-    # explicit CPU choice) drives the serving chain — a record reporting a
-    # role both "not applicable" and "still required" is a contradiction the
-    # assurance ledger could never repair.
+    # explicit CPU choice) drives the serving chain, so status reports the
+    # realization that chain serves, never the one the hardware could.
     status = SimpleNamespace(
         import_error=None,
         providers=('CUDAExecutionProvider', 'CPUExecutionProvider'),
@@ -264,8 +261,7 @@ def test_reranker_applicability_follows_the_serving_chain(
         lambda: ['CPUExecutionProvider'],
     )
     record = reranker_status(config)
-    assert not record.applicable
-    assert record.state == 'not-applicable'
+    assert record.applicable and record.realization == 'cpu-fp32'
 
 
 def test_classifier_defaults_to_the_managed_bundle(model_home) -> None:

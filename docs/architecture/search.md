@@ -92,8 +92,9 @@ produce usable scores, search retains the fusion order and reports the
 degradation instead of discarding otherwise usable candidates.
 
 CPU and GPU profiles determine which inference tasks run on which devices. The
-CPU profile deliberately serves fusion order without a reranker. A profile with
-GPU support can place corpus embedding, query embedding and reranking
+CPU profile reranks on the CPU too; it is much slower, as
+[operating limits](../limitations.md) describe. A profile
+with GPU support can place corpus embedding, query embedding and reranking
 differently; selecting a GPU profile does not mean every task runs on the GPU. Configuration also permits reranking to be disabled. These are
 different conditions from an enabled reranker failing during a request, and the
 response should be read with that distinction in mind.
@@ -131,9 +132,9 @@ keeps results from the top until one falls below 75%, within a ceiling of 20.
 | The same, and the query embedder did not run | Up to three, marked unconfirmed |
 
 Scores are unusable when calibration is unavailable or incompatible, the ranking
-lacks the required healthy scores, or the profile runs no reranker. Then nothing
-estimates relevance, and the reply names a profile without a reranker apart from a
-failure, since that is its normal state. When the query embedder did not run,
+lacks the required healthy scores, or reranking is turned off. Then nothing
+estimates relevance, and the reply names reranking turned off apart from a
+failure, since that is the operator's choice. When the query embedder did not run,
 keyword matching alone found the candidates, so the list stays short. Search does
 not invent filler to reach a target size.
 

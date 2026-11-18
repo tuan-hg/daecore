@@ -623,7 +623,7 @@ class SnapshotContractTests:
 
 
 @pytest.mark.usefixtures('generation_publication_authority')
-@pytest.mark.parametrize('outcome', ['healthy', 'construction-failed', 'prime-failed', 'unserved', 'off'])
+@pytest.mark.parametrize('outcome', ['healthy', 'construction-failed', 'prime-failed', 'off'])
 def test_warmed_posture_follows_the_real_reranker_outcome(monkeypatch, tmp_path, outcome):
     from daecore.inference import profile, providers
     from daecore.inference.model import registry
@@ -658,8 +658,7 @@ def test_warmed_posture_follows_the_real_reranker_outcome(monkeypatch, tmp_path,
     monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kwargs: Embedder())
     monkeypatch.setattr(model_residency, 'query_path_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(profile, 'placement', lambda _role: types.SimpleNamespace(
-        served=outcome != 'unserved', detail='test profile', realization='fixture',
-        provider='CPUExecutionProvider'))
+        served=True, detail='test profile', realization='fixture', provider='CPUExecutionProvider'))
     monkeypatch.setattr(providers, 'rerank_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(lora_reranker, 'make_reranker', construct)
     with lifecycle.ServingContext(config_for_index(index)) as serving:
@@ -670,7 +669,7 @@ def test_warmed_posture_follows_the_real_reranker_outcome(monkeypatch, tmp_path,
             readiness.POSTURE_RERANKER_FALLBACK if failed else readiness.POSTURE_FULL
         )
         assert (serving.rerank_degradation() is not None) is failed
-        assert len(constructed) == (0 if outcome in ('off', 'unserved') else 1)
+        assert len(constructed) == (0 if outcome == 'off' else 1)
         assert len(primed) == (1 if outcome in ('healthy', 'prime-failed') else 0)
 
 

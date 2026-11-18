@@ -504,7 +504,7 @@ def test_cards_distinguish_estimates_from_unavailable_ranking(monkeypatch, capsy
         assert f'estimated usefulness {probability:.0%}' in text
     assert ('▲ 1 result' if status != 'confident' else '✓ 1 result') in text
     # An installation without a reranker is told so plainly, not warned of a fault.
-    assert ('No reranker on this installation' in text) is (status == 'reranker_not_configured')
+    assert ('Reranking is turned off' in text) is (status == 'reranker_not_configured')
     assert ('Confidence unavailable' in text) is (status == 'ranking_degraded')
 
 

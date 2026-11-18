@@ -221,6 +221,11 @@ def _validate(payload: object) -> ProfileRecord:
             raise ValueError(f"roles[{role}] must carry provider and realization")
         provider, realization = entry["provider"], entry["realization"]
         if provider is None:
+            # Only a record from the release whose CPU profile served no
+            # reranker (cpu.r3) leaves a role unserved; update reads it to keep
+            # the operator's choice. No registered profile matches it, so it can
+            # never pass the registered-profile check below. It can go once no
+            # supported update baseline writes such a record.
             if role != ModelRole.RERANKING.value or realization is not None:
                 raise ValueError(f"roles[{role}] cannot be unserved")
         elif (

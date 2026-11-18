@@ -137,6 +137,7 @@ def test_prepare_marks_a_supported_degradation_as_lease_preserving(
         embedder_model="daecore/embeddinggemma-300m-memory-ft-v2",
         reranker_model="daecore/ettin-150m-memory-reranker-ft-v1",
     )
+    monkeypatch.setattr("daecore.inference.providers.rerank_providers", lambda: ['CUDAExecutionProvider', 'CPUExecutionProvider'])
     monkeypatch.setattr(prepare_mod, "prepare_embedder", lambda _model: None)
     monkeypatch.setattr(
         prepare_mod,

@@ -457,7 +457,11 @@ def prepare_models(config, *, observe=None, collect) -> PrepareResult:
         return result_for(outcomes)
 
     def _classify_reranker(exc: Exception) -> RolePrepareOutcome:
-        if isinstance(exc, RerankerProviderUnavailable):
+        from daecore.inference.providers import rerank_providers
+
+        # Only an accelerator can be missing; a CPU reranker that cannot be
+        # built has failed, whatever error the session construction raised.
+        if isinstance(exc, RerankerProviderUnavailable) and rerank_providers()[:1] != ['CPUExecutionProvider']:
             return RolePrepareOutcome(
                 'reranker',
                 PREPARE_DEGRADED,

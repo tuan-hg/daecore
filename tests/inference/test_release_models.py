@@ -101,10 +101,11 @@ def test_cpu_and_vulkan_profiles_use_cpu_queries(profile):
     placement = profile.placement(ModelRole.QUERY_EMBEDDING)
     assert (placement.provider, placement.realization, placement.provider_chain) == (CPU_PROVIDER, 'fp32-cpu', (CPU_PROVIDER,))
 
-def test_cpu_profile_skips_unqualified_reranking():
+def test_cpu_profile_reranks_with_its_qualified_cpu_realization():
     rerank = CPU_PROFILE.placement(ModelRole.RERANKING)
-    assert not rerank.served and rerank.realization is None and rerank.provider_chain == ()
-    assert 'fusion order' in rerank.detail
+    assert (rerank.provider, rerank.realization, rerank.provider_chain) == (CPU_PROVIDER, 'cpu-fp32', (CPU_PROVIDER,))
+    bundle = RERANK_BUNDLE_SPECS[RERANKER_MODEL_ID]
+    assert any(r.realization == rerank.realization and r.required_provider == rerank.provider for r in bundle.realizations)
 
 
 def test_vulkan_accelerates_bulk_embedding_classification_and_reranking():

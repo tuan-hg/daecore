@@ -251,11 +251,11 @@ class MakeRerankerArchitectureAwareTests:
         assert kwargs.get("required_provider") == "CUDAExecutionProvider"
         assert kwargs["geometry"].max_rows == 16
 
-    def test_registered_bundle_refuses_cpu_before_staging(self):
+    def test_registered_bundle_refuses_an_unregistered_provider_before_staging(self):
         with mock.patch.object(L, "_stage_rerank_bundle") as staged:
             with pytest.raises(L.RerankerProviderUnavailable, match="needs CUDA"):
                 L.make_reranker(
-                    providers=["CPUExecutionProvider"],
+                    providers=["DmlExecutionProvider"],
                     model_id="daecore/ettin-150m-memory-reranker-ft-v1",
                 )
         staged.assert_not_called()

@@ -133,7 +133,7 @@ def test_cpu_seed_builds_and_managed_retry_finishes_publication(environment, mon
     if not managed:
         current[0] = None
         monkeypatch.setattr(setup.sys, 'prefix', prior.runtime_target)
-    state = SimpleNamespace(active_profile='cpu.r3', requested_mode='cpu', requested_source='explicit',
+    state = SimpleNamespace(active_profile='cpu.r4', requested_mode='cpu', requested_source='explicit',
                             pending=None, acceleration_unfinished=None, verification={'result': 'pass'})
     monkeypatch.setattr(profile, 'load_state_strict', lambda: state)
     monkeypatch.setattr(profile, 'active_profile', lambda: object())

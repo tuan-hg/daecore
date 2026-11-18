@@ -88,7 +88,7 @@ def test_a_directml_runtime_fails_beside_the_required_provider(
 def test_a_pending_profile_transition_is_a_distinct_warning(tmp_path, monkeypatch) -> None:
     profile = _seed_profile(tmp_path, monkeypatch)
     profile.record_pending(
-        profile=profile.get_profile("cpu.r3"),
+        profile=profile.get_profile("cpu.r4"),
         runtime_target="daecore-9",
         reason="runtime-transition",
         served_generation=None,
@@ -146,7 +146,7 @@ def test_classifier_health_derives_from_ledger_without_mutating_profile(tmp_path
 
 
 def test_inactive_classifier_provider_does_not_degrade_a_cpu_profile(tmp_path, monkeypatch):
-    profile = _seed_profile(tmp_path, monkeypatch, profile_id='cpu.r3')
+    profile = _seed_profile(tmp_path, monkeypatch, profile_id='cpu.r4')
     profile.default_circuits().note_incident(profile.ModelRole.BULK_CLASSIFICATION, 'CUDAExecutionProvider', 'prior CUDA fault')
     assert profile.status_snapshot(include_live=False)['suspect'] is None
 
@@ -173,7 +173,7 @@ def test_explicitly_declined_acceleration_is_not_applicable(
     tmp_path, monkeypatch,
 ) -> None:
     _seed_profile(
-        tmp_path, monkeypatch, profile_id="cpu.r3",
+        tmp_path, monkeypatch, profile_id="cpu.r4",
         requested_mode="cpu", requested_source="explicit",
     )
     provider = AccelerationProvider(
@@ -257,7 +257,7 @@ def test_unfinished_profile_activation_is_a_distinct_warning(
     _seed_profile(
         tmp_path,
         monkeypatch,
-        profile_id="cpu.r3",
+        profile_id="cpu.r4",
         acceleration_unfinished={
             "profile": "vulkan.r1",
             "reason": "download failed",

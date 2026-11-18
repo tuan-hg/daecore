@@ -67,7 +67,7 @@ def test_no_drift_envelope_and_exit_zero():
     assert obj['runtime_version'] == runtime_version
 
 
-@pytest.mark.parametrize('profile_id', ['cpu.r3', 'vulkan.r1', 'cuda-hybrid.r3'])
+@pytest.mark.parametrize('profile_id', ['cpu.r4', 'vulkan.r1', 'cuda-hybrid.r3'])
 def test_clean_data_and_current_profile_need_no_update(profile_id):
     from daecore.inference import profile
 

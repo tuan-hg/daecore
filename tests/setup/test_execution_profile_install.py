@@ -59,7 +59,7 @@ def record(selected):
 
 
 @pytest.mark.parametrize(
-    "profile_id,available", [("vulkan.r1", False), ("vulkan.r1", True), ("cpu.r3", False)]
+    "profile_id,available", [("vulkan.r1", False), ("vulkan.r1", True), ("cpu.r4", False)]
 )
 def test_preparation_resolves_one_profile_without_applying_it(
     install_project, install_commands, monkeypatch, profile_id, available
@@ -86,7 +86,7 @@ def test_available_cpu_profile_is_recorded_when_the_approved_plan_is_applied(
     assert result.exit_code == 0
     active = profile.active_profile()
     assert active.provenance == "record"
-    assert active.profile.profile_id == "cpu.r3"
+    assert active.profile.profile_id == "cpu.r4"
     assert active.record.acceleration_unfinished is None
 
 
@@ -113,7 +113,7 @@ def test_model_command_exit_keeps_the_unfinished_acceleration_note(
 
 
 def test_fresh_cpu_requires_a_managed_runtime_without_probing_the_seed(install_project, install_commands, monkeypatch):
-    select(monkeypatch, 'cpu.r3')
+    select(monkeypatch, 'cpu.r4')
     monkeypatch.setattr('daecore.daemon.runtime.current_target', lambda: None)
     monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider',
                         lambda *a, **kw: pytest.fail('the unmanaged seed cannot satisfy full setup'))
@@ -122,7 +122,7 @@ def test_fresh_cpu_requires_a_managed_runtime_without_probing_the_seed(install_p
         assert plan.accelerator.mode == 'cpu'
 
 
-@pytest.mark.parametrize("profile_id", ["vulkan.r1", "cpu.r3"])
+@pytest.mark.parametrize("profile_id", ["vulkan.r1", "cpu.r4"])
 def test_empty_install_prepares_models_only_in_the_selected_runtime(
     apply_install_plan, install_project, install_commands, monkeypatch, profile_id,
 ):
@@ -168,7 +168,7 @@ def test_first_runtime_checkpoint_uses_the_durable_setup_key(
     from daecore.backup.checkpoint.verify import authenticate_manifest, load_manifest
     from daecore.security import key_material
 
-    selected = select(monkeypatch, 'cpu.r3')
+    selected = select(monkeypatch, 'cpu.r4')
     monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider',
                         lambda *_a, **_kw: (False, 'replacement required'))
     monkeypatch.setenv('DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK', '1' if weak_test_key else '')
@@ -208,7 +208,7 @@ def test_early_activation_rechecks_the_approved_configuration_after_provisioning
 ):
     from daecore.config import authority_config_path
 
-    select(monkeypatch, 'cpu.r3')
+    select(monkeypatch, 'cpu.r4')
     monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider',
                         lambda *_a, **_kw: (False, 'replacement required'))
     def changed_after_preflight(label, step=None):
@@ -233,7 +233,7 @@ def test_early_activation_does_not_accept_unapproved_host_or_relay_changes(
     from daecore.daemon import runtime
     from daecore.paths import relay_script_path
 
-    selected = select(monkeypatch, 'cpu.r3')
+    selected = select(monkeypatch, 'cpu.r4')
     monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider',
                         lambda *_a, **_kw: (False, 'replacement required'))
 
@@ -259,7 +259,7 @@ def test_early_activation_rechecks_the_frozen_registry_after_provisioning(
 ):
     from daecore.workspace import registry
 
-    select(monkeypatch, 'cpu.r3')
+    select(monkeypatch, 'cpu.r4')
     monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider',
                         lambda *_a, **_kw: (False, 'replacement required'))
     def changed_after_preflight(label, step=None):
@@ -297,7 +297,7 @@ def test_unfinished_acceleration_keeps_cpu_and_still_runs_independent_doctor(
     plan, result = apply_install_plan()
     assert [call[0] for call in install_commands['calls']].count('models') == 1
     active = profile.active_profile()
-    assert active.profile.profile_id == 'cpu.r3'
+    assert active.profile.profile_id == 'cpu.r4'
     assert active.record.acceleration_unfinished['profile'] == 'vulkan.r1'
     assert result.exit_code == (1 if mode == 'dead-daemon' else 4)
     assert result.readiness.verified is (mode != 'dead-daemon')
@@ -349,7 +349,7 @@ def test_resolution_fault_reports_unfinished_cpu_instead_of_hiding_it(
     assert result.exit_code == 4
     assert result.readiness.verified
     assert "runtime unavailable" in result.readiness.detail
-    assert profile.active_profile().profile.profile_id == "cpu.r3"
+    assert profile.active_profile().profile.profile_id == "cpu.r4"
 
 
 def test_reinstallation_preserves_a_verified_explicit_choice(install_project, install_commands, monkeypatch):

@@ -107,6 +107,7 @@ def test_provider_unavailable_reranker_is_supported_degradation(
     def unavailable(model_id):
         raise RerankerProviderUnavailable('CUDAExecutionProvider is unavailable')
 
+    monkeypatch.setattr('daecore.inference.providers.rerank_providers', lambda: ['CUDAExecutionProvider', 'CPUExecutionProvider'])
     monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_reranker', unavailable)
     monkeypatch.setattr(prepare_mod, 'prepare_classifier', lambda: None)
@@ -116,6 +117,24 @@ def test_provider_unavailable_reranker_is_supported_degradation(
     assert by_role['reranker'].state == PREPARE_DEGRADED
     assert 'search ranks results without it' in by_role['reranker'].detail
     assert by_role['classifier'].state == PREPARE_READY
+
+
+@pytest.mark.usefixtures('classifier_installed')
+def test_a_cpu_reranker_that_cannot_be_built_fails_preparation(model_home, config, monkeypatch):
+    """A CPU reranker needs no device, so a session that would not build is a
+    failure, never the degraded posture a missing accelerator allows."""
+    from daecore.inference.roles.lora_reranker import RerankerProviderUnavailable
+
+    def unbuildable(model_id):
+        raise RerankerProviderUnavailable('CPUExecutionProvider could not create the registered reranker session')
+
+    monkeypatch.setattr('daecore.inference.providers.rerank_providers', lambda: ['CPUExecutionProvider'])
+    monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
+    monkeypatch.setattr(prepare_mod, 'prepare_reranker', unbuildable)
+    monkeypatch.setattr(prepare_mod, 'prepare_classifier', lambda: None)
+    result = prepare_models(config, collect=CacheCollectionReport)
+    by_role = {outcome.role: outcome for outcome in result.roles}
+    assert by_role['reranker'].state == PREPARE_FAILED and not result.servable
 
 
 @pytest.mark.usefixtures('classifier_installed')

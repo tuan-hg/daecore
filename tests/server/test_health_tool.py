@@ -79,8 +79,8 @@ def test_profile_provenance_is_not_confused_with_a_provider_fault(indexed, monke
     assert ('execution_profile_degraded' in codes) is (provenance == 'corrupt')
 
 
-@pytest.mark.parametrize('state', ['live_fault', 'recent_fault', 'disabled'])
-def test_reranker_distinguishes_live_faults_recent_failures_and_disabled(indexed, monkeypatch, state):
+@pytest.mark.parametrize('state', ['live_fault', 'recent_fault'])
+def test_reranker_distinguishes_live_faults_from_recent_failures(indexed, monkeypatch, state):
     from daecore.observability.rolling import health_windows
 
     windows = health_windows()
@@ -88,11 +88,9 @@ def test_reranker_distinguishes_live_faults_recent_failures_and_disabled(indexed
     monkeypatch.setattr('daecore.observability.rolling.health_windows', lambda: windows)
     if state == 'live_fault':
         monkeypatch.setattr(get_context(), 'rerank_degradation', lambda: SimpleNamespace(code='rerank_circuit_open', message='Reranking temporarily unavailable'))
-    if state == 'disabled':
-        monkeypatch.setattr(profile, 'active_profile', lambda: ActiveProfile(FLOOR_PROFILE, 'record', None, None))
     packet, _ = surfaces()
     assert packet['models']['reranker']['state'] == {
-        'live_fault': 'degraded', 'recent_fault': 'recent_degradation', 'disabled': 'disabled',
+        'live_fault': 'degraded', 'recent_fault': 'recent_degradation',
     }[state]
     if state == 'live_fault':
         assert 'rerank_circuit_open' in {notice['code'] for notice in packet['notices']}
@@ -877,7 +875,7 @@ def test_each_route_names_its_realizations_and_latest_outcomes_with_their_sessio
     }
 
 
-@pytest.mark.parametrize('case', ['disabled', 'warming', 'served', 'degraded'])
+@pytest.mark.parametrize('case', ['warming', 'served', 'degraded'])
 def test_calibrated_reranking_is_available_only_after_the_configured_reranker_serves(indexed, monkeypatch, case):
     from daecore.inference.profile import ModelRole
     from daecore.inference.role_health import ROLE_HEALTH
@@ -885,8 +883,6 @@ def test_calibrated_reranking_is_available_only_after_the_configured_reranker_se
     serving = get_context()
     reranker = SimpleNamespace(status='cold', degradation=None)
     monkeypatch.setattr(serving, '_reranker', reranker)
-    if case == 'disabled':
-        monkeypatch.setattr(profile, 'active_profile', lambda: ActiveProfile(FLOOR_PROFILE, 'record', None, None))
     if case in {'served', 'degraded'}:
         reranker.status = 'warm'
         ROLE_HEALTH.succeeded(ModelRole.RERANKING, 'CUDAExecutionProvider', realization='cuda-fp16')
@@ -894,5 +890,4 @@ def test_calibrated_reranking_is_available_only_after_the_configured_reranker_se
         reranker.degradation = SimpleNamespace(code='rerank_circuit_open', message='Reranking temporarily unavailable')
     model = surfaces()[0]['models']['reranker']
     assert (model['state'], model['calibrated_reranking']) == {
-        'disabled': ('disabled', False), 'warming': ('warming', None),
-        'served': ('ready', True), 'degraded': ('degraded', False)}[case]
+        'warming': ('warming', None), 'served': ('ready', True), 'degraded': ('degraded', False)}[case]

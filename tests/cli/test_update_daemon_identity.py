@@ -173,12 +173,12 @@ def test_daemon_verification_requires_the_candidate_runtime_fingerprint(
                 'alive': True,
                 'health_error': None,
                 'runtime_fingerprint': 'different-runtime',
-                'execution_profile': {'active_profile': 'cpu.r3'},
+                'execution_profile': {'active_profile': 'cpu.r4'},
             }),
         ),
     )
 
-    assert runtime_switch.verify_activated_daemon(str(exe), 'cpu.r3') is False
+    assert runtime_switch.verify_activated_daemon(str(exe), 'cpu.r4') is False
 
 
 def test_daemon_verification_reads_the_candidate_internal_snapshot(
@@ -199,12 +199,12 @@ def test_daemon_verification_reads_the_candidate_internal_snapshot(
             'health_error': None,
             'drain_state': 'active',
             'runtime_fingerprint': 'candidate-fingerprint',
-            'execution_profile': {'active_profile': 'cpu.r3'},
+            'execution_profile': {'active_profile': 'cpu.r4'},
         }),
     ))
     monkeypatch.setattr(runtime_switch.subprocess, 'run', run)
 
-    assert runtime_switch.verify_activated_daemon(str(exe), 'cpu.r3') is True
+    assert runtime_switch.verify_activated_daemon(str(exe), 'cpu.r4') is True
 
     command = run.call_args.args[0]
     assert command == [str(candidate / 'Scripts' / 'python.exe'), '-I', '-m', 'daecore.entry', 'status-snapshot']

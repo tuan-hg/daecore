@@ -18,7 +18,7 @@ class FailSafeFloorTests(_IsolatedHome):
         assert embedder_providers() == ["CPUExecutionProvider"]
         assert query_path_providers() == ["CPUExecutionProvider"]
         assert bulk_classifier_providers() == ["CPUExecutionProvider"]
-        assert rerank_providers() == []
+        assert rerank_providers() == ["CPUExecutionProvider"]
 
     def test_corrupt_record_never_inherits_advertised_providers(self):
         state_path = execution_profile.state_path()
@@ -31,14 +31,14 @@ class FailSafeFloorTests(_IsolatedHome):
         ]
         with mock.patch.dict(sys.modules, {"onnxruntime": runtime}):
             assert embedder_providers() == ["CPUExecutionProvider"]
-            assert rerank_providers() == []
+            assert rerank_providers() == ["CPUExecutionProvider"]
         runtime.get_available_providers.assert_not_called()
         active = execution_profile.active_profile()
         assert active.provenance == "corrupt"
         assert active.repair == "daecore doctor -v"
 
     def test_unknown_recorded_profile_is_corrupt_and_serves_the_floor(self):
-        self._activate("cpu.r3")
+        self._activate("cpu.r4")
         payload = execution_profile.load_state().record.payload()
         payload["active_profile"] = "coreml.v9"
         execution_profile.state_path().write_text(json.dumps(payload), encoding="utf-8")

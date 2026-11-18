@@ -15,8 +15,8 @@ Establish which boundary failed before changing anything:
   content counts, pending search updates, model routes and notices; add
   `include: ["telemetry"]` when operator figures such as latency, faults or
   capacity matter. Unknown counts are null.
-  A CPU
-  profile's recall `relevance` of `unconfirmed_no_reranker` is its normal posture.
+  A recall `relevance` of `unconfirmed_no_reranker` means the operator turned
+  reranking off; it is not a fault.
   If an operation is still progressing,
   `daecore status --watch` provides a read-only view. Healthy service does
   not prove that particular evidence exists or is searchable.

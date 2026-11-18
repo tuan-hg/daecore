@@ -65,30 +65,6 @@ class RerankDegradation:
         )
 
 
-def _reranking_unserved() -> bool:
-    """Whether the active execution profile registers no rerank realization.
-
-    An unreadable profile reads as served: the searcher then looks cold to
-    the warm-admission gate, which refuses once and starts the background
-    warm whose `prepare` owns the profile's own error path.
-    """
-    try:
-        from daecore.inference.profile import ModelRole, placement
-
-        return not placement(ModelRole.RERANKING).served
-    except Exception:  # noqa: BLE001 - the init path reports the profile fault
-        return False
-
-
-def rerank_configured() -> bool:
-    """Whether both the operator and the active profile ask for reranking.
-
-    An unreadable profile is left to the serving failure path, rather than
-    mislabeled as an installation that deliberately has no reranker.
-    """
-    return rerank_requested() and not _reranking_unserved()
-
-
 def _breaker_degradation() -> RerankDegradation:
     """The shared breaker's refusal, as this searcher's degradation."""
     from daecore.inference.profile import ModelRole, breaker_snapshot
@@ -141,16 +117,6 @@ class RerankerLifetime:
         self._warmed = False
         self._attempted = False
         self._failed = False
-        # True when the active execution profile registers no rerank
-        # realization: fusion order is then the served behavior, not a cold
-        # or failed reranker. Read from the profile authority at construction
-        # so a searcher republished after an index swap carries the answer
-        # before `prepare` has run on it; that method refreshes it.
-        # The answer cannot go stale inside one process: the activation
-        # transaction stops the daemon before the profile record moves, so
-        # no serving process outlives a profile change.
-        self._unserved = _reranking_unserved()
-        self._fusion_only_noted = False
         self._degradation: RerankDegradation | None = None
 
     @property
@@ -159,9 +125,9 @@ class RerankerLifetime:
 
     @property
     def degradation(self) -> RerankDegradation | None:
-        """The live rerank degradation, or None when reranking is healthy or
-        fusion-only is the profile's designed posture. Sticky while the shared
-        breaker holds failures; cleared by the next successful rerank."""
+        """The live rerank degradation, or None when reranking is healthy or the
+        operator turned it off. Sticky while the shared breaker holds failures;
+        cleared by the next successful rerank."""
         return self._degradation
 
     @property
@@ -171,7 +137,7 @@ class RerankerLifetime:
             return 'fallback'
         if self._warmed:
             return 'warm'
-        if self._unserved or not rerank_requested():
+        if not rerank_requested():
             return 'off'
         return 'cold'
 
@@ -200,30 +166,13 @@ class RerankerLifetime:
             self._warmed = False
 
     def _init_locked(self, *, cache_wait: bool) -> None:
-        # Retry pacing and suspect latching live in the shared breaker; this
-        # method only distinguishes the DESIGNED fusion-only posture (the
-        # active profile registers no rerank realization) from a degraded one.
+        # Retry pacing and suspect latching live in the shared breaker.
         from daecore.inference.profile import ModelRole, note_failure, placement, should_attempt
 
-        if self._attempted and (self._session is not None or self._unserved
-                                or not should_attempt(ModelRole.RERANKING)):
+        if self._attempted and (self._session is not None or not should_attempt(ModelRole.RERANKING)):
             return
         self._attempted = True
         rerank_placement = placement(ModelRole.RERANKING)
-        self._unserved = not rerank_placement.served
-        if self._unserved:
-            # The registered serving behavior, not a failure: no breaker
-            # accounting, no retry churn, no degradation record.
-            if not self._fusion_only_noted:
-                self._fusion_only_noted = True
-                stderr_note(
-                    f"daecore: reranking is not served by the active "
-                    f"execution profile ({rerank_placement.detail}); serving fusion order",
-                )
-            self._session = None
-            self._warmed = False
-            self._failed = False
-            return
         if not should_attempt(ModelRole.RERANKING):
             self._session = None
             self._warmed = False
@@ -404,4 +353,4 @@ class RerankerLifetime:
             return self.succeeded(session)
 
 
-__all__ = ['RerankDegradation', 'RerankerLifetime', 'rerank_configured', 'rerank_requested', 'resolve_rerank_mode']
+__all__ = ['RerankDegradation', 'RerankerLifetime', 'rerank_requested', 'resolve_rerank_mode']

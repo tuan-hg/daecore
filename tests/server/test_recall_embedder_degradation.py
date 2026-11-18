@@ -223,9 +223,8 @@ def test_keyword_matching_alone_returns_only_three_results(recall_boundary, monk
         rerank_degradation=None if reranked else SimpleNamespace(
             code='rerank-failed', message='reranking failed; fused order served'),
     )
+    # Reranking is requested, so its failure is a fault, not the operator's choice.
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
-    # The profile registers a reranker, so its failure is a fault, not the designed absence.
-    monkeypatch.setattr(read_execution, 'rerank_configured', lambda: True)
     monkeypatch.setattr('daecore.retrieval.prefix_selection.registered_calibration',
                         lambda actual: calibration if actual == binding else None)
     monkeypatch.setattr(read_execution, 'search_channels', lambda _query, _embedding, **_kwargs: (results, None, {}))

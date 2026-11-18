@@ -314,8 +314,6 @@ def _quick_reranker_state(model_id: str) -> RoleServingState:
         from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
 
         placement = active_profile().profile.placement(ModelRole.RERANKING)
-        if not placement.served:
-            return RoleServingState("reranker", "not-applicable")
         if placement.model_id != model_id or placement.realization is None:
             return RoleServingState("reranker", "unknown")
         spec = RERANK_BUNDLE_SPECS.get(model_id)

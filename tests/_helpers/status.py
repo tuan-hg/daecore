@@ -23,7 +23,7 @@ def status_snapshot() -> SystemStatusSnapshot:
             attachments={"keep_running": False},
             readiness={"phase": "ready", "posture": "model-free"},
             locked=False,
-            execution_profile={"active_profile": "cpu.r3"},
+            execution_profile={"active_profile": "cpu.r4"},
         ),
         runtime=RuntimeStatus(state="up", repair_needed=False, rollback_error=None),
         sync=SyncStatus(automatic=True, source="default", error=None),

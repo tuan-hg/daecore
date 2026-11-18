@@ -102,39 +102,26 @@ def test_provider_failure_warns_and_keeps_fusion_order(profile, monkeypatch):
     assert lifetime.degradation.code == 'rerank-failed'
 
 
-def test_cpu_fusion_only_profile_is_designed_posture_not_degradation(monkeypatch):
-    factory = mock.Mock()
+def test_the_cpu_profile_builds_its_cpu_reranker(monkeypatch):
+    factory = mock.Mock(return_value=mock.Mock(provider='CPUExecutionProvider', weights_path=None))
     monkeypatch.setattr('daecore.inference.profile.placement', CPU_PROFILE.placement)
     monkeypatch.setattr('daecore.inference.roles.lora_reranker.make_reranker', factory)
     lifetime = RerankerLifetime(MODEL_ID)
-    with mock.patch('sys.stderr', new_callable=io.StringIO) as stderr:
-        lifetime.prepare()
+    lifetime.prepare()
 
-    # The warm-admission gate reads this: an unserved role is off, not a
-    # session that never primes.
-    assert lifetime.status == 'off'
-    assert 'not served by the active execution profile' in stderr.getvalue()
-    assert lifetime.degradation is None
-    assert execution_profile.breaker_snapshots() == {}
-    factory.assert_not_called()
+    assert factory.call_args.kwargs['providers'] == ['CPUExecutionProvider']
+    with lifetime.session() as (session, degradation):
+        assert session is factory.return_value and degradation is None
 
 
-@pytest.mark.parametrize('profile', [CUDA_PROFILE, VULKAN_PROFILE], ids=lambda profile: profile.mode)
-def test_a_new_lifetime_reads_the_rerank_placement_from_the_profile(profile, monkeypatch):
+@pytest.mark.parametrize('profile', [CPU_PROFILE, CUDA_PROFILE, VULKAN_PROFILE], ids=lambda profile: profile.mode)
+def test_a_new_lifetime_is_cold_until_it_ranks_and_off_only_by_the_operator(profile, monkeypatch):
     """An unprepared serving owner must still answer the warm-admission gate."""
-    monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
-    assert RerankerLifetime().status == 'off'
     monkeypatch.setattr('daecore.inference.profile.placement', profile.placement)
-    assert RerankerLifetime().status == 'cold'
-
-
-def test_an_unreadable_profile_reads_as_served(monkeypatch):
-    """The gate then refuses once and the background warm's `prepare`
-    reports the profile fault on its own path."""
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
-    monkeypatch.setattr('daecore.inference.profile.placement',
-                        mock.Mock(side_effect=RuntimeError('profile record unreadable')))
     assert RerankerLifetime().status == 'cold'
+    monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
+    assert RerankerLifetime().status == 'off'
 
 
 def test_recall_loads_the_reranker_without_waiting_for_a_download(monkeypatch):

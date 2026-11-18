@@ -212,8 +212,8 @@ def _render_search(response, *, verbose: bool) -> None:
     if status == 'low_confidence_best_available':
         term.report([('warn', 'Low confidence: showing the best available matches', '')], stream=sys.stdout)
     elif items and status == 'reranker_not_configured':
-        # The installation's normal posture, not a fault.
-        term.report([('info', 'No reranker on this installation: matches are in search order', '')],
+        # The operator's choice, not a fault.
+        term.report([('info', 'Reranking is turned off: matches are in search order', '')],
                     stream=sys.stdout)
     elif items and status != 'confident':
         term.report([('warn', 'Confidence unavailable: showing the best available matches', '')], stream=sys.stdout)

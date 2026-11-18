@@ -108,7 +108,7 @@ def test_boot_checks_the_native_backend_behind_webgpu(profile_home, monkeypatch,
 
 
 def test_realized_mode_clears_a_stale_boot_suspect(profile_home, monkeypatch):
-    _record("cpu.r3")
+    _record("cpu.r4")
     execution_profile.record_suspect("profile", "stale marker from a prior boot")
     _providers(monkeypatch, ["CPUExecutionProvider"])
 
@@ -118,7 +118,7 @@ def test_realized_mode_clears_a_stale_boot_suspect(profile_home, monkeypatch):
 
 
 def test_unknown_release_profile_is_reported_without_rewriting_update_metadata(profile_home, monkeypatch):
-    _record("cpu.r3")
+    _record("cpu.r4")
     path = execution_profile.state_path()
     payload = json.loads(path.read_text(encoding='utf-8'))
     payload['active_profile'] = 'earlier-release'
@@ -140,7 +140,7 @@ def test_role_scoped_suspect_survives_a_clean_boot(profile_home, monkeypatch):
     # Only the boot-scoped profile-wide marker clears on realization: a
     # steady-state role degradation (a retired reranker session) is not
     # disproven by the provider list existing.
-    _record("cpu.r3")
+    _record("cpu.r4")
     execution_profile.record_suspect(ModelRole.RERANKING, "device removed")
     _providers(monkeypatch, ["CPUExecutionProvider"])
 
@@ -157,7 +157,7 @@ def test_cpu_profile_refuses_an_accelerated_runtime_overlay(
 ):
     # Runtime flavor is part of profile identity. Merely passing an explicit
     # CPU chain would hide a plugin or a retired wheel in the wrong runtime.
-    _record("cpu.r3")
+    _record("cpu.r4")
     execution_profile.record_suspect('profile', 'previous overlay mismatch')
     _providers(
         monkeypatch,

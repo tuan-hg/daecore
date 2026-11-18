@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import tempfile
 import types
 import unittest
@@ -191,12 +192,12 @@ class RecallSurfaceTests(unittest.TestCase):
                         'filtered_reasons': {}}
 
         def recalled(context):
-            # A profile that registers no reranker, as CPU's does, whatever this machine has.
+            # Reranking turned off by the operator, whatever this machine has.
             with patch('daecore.retrieval.context_composer.prepare_memory_context',
                        return_value=context), \
                  patch.object(read_execution, 'search_channels',
                               return_value=([], [], {})), \
-                 patch('daecore.inference.profile.placement', return_value=types.SimpleNamespace(served=False)), \
+                 patch.dict(os.environ, {'DAECORE_RERANK_MODE': 'off'}), \
                  patch.object(serving_context(), 'memory_store', autospec=True,
                               return_value=memory_store_stub()):
                 return _text(server_tools_recall.recall('PNG export sizes', workspaces='all'))
@@ -208,8 +209,8 @@ class RecallSurfaceTests(unittest.TestCase):
         self.assertNotIn('kind', json.loads(body)['items'][0])
         # The one passage arrived whole: nothing points at another call.
         self.assertNotIn('inspect(id)', body)
-        # Without a reranker the selection is not confident, by design rather than
-        # failure; that is the profile's normal ranking, so results offer no exact search.
+        # Without reranking the selection is not confident, by the operator's choice
+        # rather than failure, so results offer no exact search.
         self.assertEqual(json.loads(body)['relevance'], 'unconfirmed_no_reranker')
         self.assertNotIn('next', json.loads(body))
         # An empty result still names it. The acronym is the query's distinctive
@@ -543,7 +544,6 @@ class RecallCorpusWorkspaceUnresolvedTests(unittest.TestCase):
         self.assertIn('corpus_workspace_unresolved', body)
 
     def test_request_inside_the_workspace_omits_the_notice(self):
-        import types
 
         from daecore.workspace.registry import load_registry
 
