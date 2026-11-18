@@ -200,7 +200,12 @@ measured entry points.
 Source tests do not prove the wheel, installed launcher, user-scoped host wiring,
 daemon startup, or persisted state. For a consequential installed boundary,
 first build one custody bundle with `python scripts/build_release.py`, then run
-the matching profile through `scripts/verify_installation.py`:
+the matching profile through `scripts/verify_installation.py`. On a development
+machine, run it through pytest instead, so the run stays inside pytest's
+isolation: set `DAECORE_QUALIFY_INSTALLED` to the verifier's arguments as a JSON
+list, including `--receipt`, and run
+`tests/packaging/test_installed_qualification.py` alone
+with `-p no:xdist`. Without the variable that test is skipped.
 
 #### Fresh installation
 
@@ -326,6 +331,18 @@ data verification, selected-identity publication or reopening. Each fresh sandbo
 recover through ordinary update and pass the same pipeline and no-op checks.
 Source crash tests exercise every boundary; installed receipts identify the
 exact boundaries actually run. The receipt also binds the verifier source.
+
+On a CUDA or Vulkan run, once the promoted candidate is resident, the verifier
+ends the sandbox daemon's model-worker processes from outside, as a crash
+would, touching only processes inside the sandbox. The next search, with no
+retry, uses text no earlier step searched, so no cached query vector or rerank
+score can answer it. It must be fully ranked and find the seeded content, and
+health must show the query embedder and the reranker serving again on the
+configured provider from a newer worker generation, with no standing failure.
+Repeating the search from before the kill must return the same results in the
+same order. A CPU fallback answering instead cannot pass. This proves recovery
+from losing a worker between calls, not from a device context that breaks
+during a call.
 
 **Rehearse any external migration separately.**
 

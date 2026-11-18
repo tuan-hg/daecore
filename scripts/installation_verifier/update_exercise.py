@@ -12,11 +12,13 @@ from installation_verifier import (
     lifecycle,
     memory_readback,
     payload_identity,
+    profiles,
     runner,
     sandbox,
     storage_rehearsal,
     update_drills,
     update_pipeline,
+    worker_recovery,
 )
 from installation_verifier.receipt import (
     STATUS_FAILED,
@@ -605,5 +607,8 @@ def _exercise_forward_update(
     )
 
     if not _identical_update_is_a_noop(drive, source):
+        return False
+    # Memory readback and the Doctor campaign then run against the recovered service.
+    if accelerator in profiles.WORKER_RECOVERY_LANES and not worker_recovery.exercise(drive):
         return False
     return _candidate_memory_and_doctor(drive)
