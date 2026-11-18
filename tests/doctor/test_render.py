@@ -44,28 +44,49 @@ def test_analyzing_fills_one_bar_with_an_equal_share_for_each_check() -> None:
     with term.observe_progress(lambda label, done, total, note: seen.append((label, done, total, note))):
         progress.phase(ANALYZING)
         with progress(2) as live:
-            live.begin(stores, SimpleNamespace(work_unit="bytes", work_units=3 << 29))
-            live.update(1 << 29)
-            live.begin(hosts, SimpleNamespace(work_unit="targets", work_units=3))
-            live.update(3)
+            timer = live.begin(stores, SimpleNamespace(work_unit="bytes", work_units=3 << 29))
+            timer.update(1 << 29)
+            timer.end()
+            timer = live.begin(hosts, SimpleNamespace(work_unit="targets", work_units=3))
+            timer.update(3)
+            timer.end()
         # Sealing runs inside the runner after its last check; the command then clears the loader.
-        live.update(3 << 29)
         progress.phase(None)
 
-    assert seen == [
-        (ANALYZING, None, None, ""),
-        # The bar replaces the loader at once.
-        (ANALYZING, 0, 200, ""),
-        # A third of the first check's bytes fill a third of its half; no check is named.
-        (ANALYZING, 33, 200, ""),
-        (ANALYZING, 100, 200, ""),
-        (ANALYZING, 200, 200, ""),
-        # The last check's end confirms the full bar before the results are saved.
-        (ANALYZING, 200, 200, ""),
-        ("Saving the results", None, None, ""),
-    ]
-    # Each check's time runs until the next one starts.
-    assert set(progress.seconds) == {"storage.encryption.health", "host.integrations.health"}
+    filled = [done for label, done, _total, _note in seen if label == ANALYZING and done is not None]
+    # The bar replaces the loader at once; a third of the first check's bytes fill a third of its
+    # half; no check is named, and each total is the whole bar of 200 steps.
+    assert [done for index, done in enumerate(filled) if index == 0 or done != filled[index - 1]] == [0, 33, 100, 200]
+    assert {total for label, _done, total, _note in seen if label == ANALYZING and total is not None} == {200}
+    assert seen[-1][0] == "Saving the results"
+    times = progress.times()
+    assert set(times.spans) == {"storage.encryption.health", "host.integrations.health"}
+    assert times.preparing is not None and times.saving is not None
+
+
+def test_checks_running_at_once_fill_the_bar_together_and_overlap_in_time() -> None:
+    from types import SimpleNamespace
+
+    from daecore import term
+    from daecore.doctor.render import CheckProgress
+
+    seen = []
+    progress = CheckProgress(io.StringIO())
+    with term.observe_progress(lambda label, done, total, note: seen.append(done)):
+        with progress(2) as live:
+            first = live.begin(SimpleNamespace(health_id="a.health"), SimpleNamespace(work_units=4))
+            second = live.begin(SimpleNamespace(health_id="b.health"), SimpleNamespace(work_units=2))
+            first.update(2)
+            second.update(1)
+            # Half of each running check is half the bar.
+            assert seen[-1] == 100
+            second.end()
+            first.end()
+        progress.phase(None)
+
+    spans = progress.times().spans
+    # The second check ran entirely within the first.
+    assert spans["a.health"][0] <= spans["b.health"][0] and spans["b.health"][1] <= spans["a.health"][1]
 
 
 def test_renderer_reuses_semantic_area_and_child_hierarchy(monkeypatch) -> None:
@@ -79,7 +100,7 @@ def test_renderer_reuses_semantic_area_and_child_hierarchy(monkeypatch) -> None:
         ScanCompleteness,
         ScanResult,
     )
-    from daecore.doctor.render import TITLE, render_human
+    from daecore.doctor.render import TITLE, DoctorTimes, render_human
 
     checks = tuple(
         CheckResult(
@@ -119,7 +140,7 @@ def test_renderer_reuses_semantic_area_and_child_hierarchy(monkeypatch) -> None:
     monkeypatch.setattr("daecore.term.term_width", lambda _stream=None: 80)
 
     with term.lifecycle(TITLE, stream=stream) as flow:
-        render_human(result, flow=flow, stream=stream, seconds={"test.0.health": 2.0})
+        render_human(result, flow=flow, stream=stream, times=DoctorTimes({"test.0.health": (10.0, 12.0)}))
 
     rendered = stream.getvalue()
     plain = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in rendered.splitlines()]

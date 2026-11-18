@@ -1,181 +1,183 @@
 Checking Daecore
   Installation & settings · <t>
     ✓ Daecore folder
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Installed program
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Settings file
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
   Models & hardware · <t>
     ✓ Hardware setup
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Model test run
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Running models
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
   Storage & encryption · <t>
     ✓ Encrypted storage
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Storage integrity
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
   Memory store · <t>
     ✓ Exact-word index
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Memory links
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Search updates
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
   Search index · <t>
     ✓ Index integrity
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
   Background services · <t>
     ✓ Agent connections
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Agent memory imports
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Background service
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Background tasks
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Folder privacy
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Labeling
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Live updates
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
   Self-checks · <t>
     ✓ Event log
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Health records
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
   Agent apps · <t>
     ✓ Agent app setup
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Model reporting
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
   Backups & recovery · <t>
     ✓ Backups and restore
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
+  · Time — preparing <t> · checks <t> · saving <t>
 
 ✓ 24 passed · <t>
 Checking Daecore
   Installation & settings · <t>
     ✓ Daecore folder
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Installed program
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Settings file
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
   ▲ Models & hardware · <t> — could not run
     ✓ Hardware setup
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ▲ Model test run: Model verification could not finish while accelerator
       resources were unavailable.
       fix: Wait for GPU work or memory pressure to clear, then rerun
            `daecore doctor`.
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Running models
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
   Storage & encryption · <t>
     ✓ Encrypted storage
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Storage integrity
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
   Memory store · <t>
     ✓ Exact-word index
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Memory links
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Search updates
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
   Search index · <t>
     ✓ Index integrity
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
   Background services · <t>
     ✓ Agent connections
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Agent memory imports
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Background service
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Background tasks
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Folder privacy
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Labeling
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Live updates
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
   Self-checks · <t>
     ✓ Event log
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Health records
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
   Agent apps · <t>
     ✓ Agent app setup
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Model reporting
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
   Backups & recovery · <t>
     ✓ Backups and restore
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
+  · Time — preparing <t> · checks <t> · saving <t>
 
 ▲ 23 passed · 1 could not run · <t>
 Checking Daecore
   Installation & settings · <t>
     ✓ Daecore folder
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Installed program
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Settings file
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
   Models & hardware · <t>
     ✓ Hardware setup
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Model test run
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Running models
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
   Storage & encryption · <t>
     ✓ Encrypted storage
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Storage integrity
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
   Memory store · <t>
     ✓ Exact-word index
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Memory links
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Search updates
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
   Search index · <t>
     ✓ Index integrity
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
   Background services · <t>
     ✓ Agent connections
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Agent memory imports
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Background service
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Background tasks
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Folder privacy
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Labeling
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Live updates
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
   Self-checks · <t>
     ✓ Event log
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Health records
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
   Agent apps · <t>
     ✓ Agent app setup
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
     ✓ Model reporting
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
   ✗ Backups & recovery · <t> — failed
     ✗ Backups and restore: No verified managed recovery checkpoint is
       available.
@@ -184,6 +186,7 @@ Checking Daecore
            to create or retry an automatic checkpoint, then rerun
            `daecore doctor`. For a separate manual copy, run
            `daecore memory backup <path>`.
-      checked 11 Oct 00:00
+      checked 11 Oct 00:00 · <t>
+  · Time — preparing <t> · checks <t> · saving <t>
 
 ✗ 23 passed · 1 failed · <t>

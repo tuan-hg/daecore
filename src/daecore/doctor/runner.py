@@ -419,13 +419,13 @@ class CampaignRunner:
                     provider = providers[health.health_id]
                     plan = plans[health.health_id]
                     local_done = 0
-                    if progress is not None:
-                        progress.begin(health, plan)
+                    timer = progress.begin(health, plan) if progress is not None else None
 
                     def advance(
                         done: int,
                         *,
                         _work_units: int = plan.work_units,
+                        _timer: Any = timer,
                     ) -> None:
                         nonlocal local_done
                         if isinstance(done, bool) or not isinstance(done, int):
@@ -433,9 +433,9 @@ class CampaignRunner:
                         if done < local_done or done > _work_units:
                             raise ValueError("provider progress left its measured work bound")
                         local_done = done
-                        if progress is not None:
+                        if _timer is not None:
                             # Each check reports its own work, in its own unit.
-                            progress.update(done)
+                            _timer.update(done)
 
                     try:
                         result = provider.observe_campaign(health, plan, advance)
@@ -483,6 +483,9 @@ class CampaignRunner:
                             identity_digest=plan.identity_digest,
                         )
                         continue
+                    finally:
+                        if timer is not None:
+                            timer.end()
                     records[health.health_id] = self._record_for_result(health, plan, result)
                     results[health.health_id] = result
 

@@ -336,10 +336,11 @@ def test_progress_is_created_after_all_plans_and_names_each_check_with_its_own_w
             progress_calls.append(("exit",))
 
         def begin(self, health, plan):
-            progress_calls.append(("begin", health.health_id))
+            from types import SimpleNamespace
 
-        def update(self, done):
-            progress_calls.append(("update", done))
+            progress_calls.append(("begin", health.health_id))
+            return SimpleNamespace(update=lambda done: progress_calls.append(("update", done)),
+                                   end=lambda: progress_calls.append(("end", health.health_id)))
 
     def factory(total):
         assert all(action == "plan" for action, _health_id in calls)
@@ -355,9 +356,10 @@ def test_progress_is_created_after_all_plans_and_names_each_check_with_its_own_w
     )
     assert progress_calls[1] == ("enter",)
     assert progress_calls[-1] == ("exit",)
-    assert [call[1] for call in progress_calls if call[0] == "begin"] == [
-        health.health_id for health in catalog.ordered_health_contracts
-    ]
+    began = [call[1] for call in progress_calls if call[0] == "begin"]
+    assert began == [health.health_id for health in catalog.ordered_health_contracts]
+    # Every check that began also ended, so its time is known.
+    assert sorted(call[1] for call in progress_calls if call[0] == "end") == sorted(began)
     # Each check counts its own work units, not the campaign's running total.
     assert {call[1] for call in progress_calls if call[0] == "update"} == {3}
 

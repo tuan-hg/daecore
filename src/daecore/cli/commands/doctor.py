@@ -127,7 +127,7 @@ def cmd_doctor(args, *, config_override=None) -> int:
             data.emit_json(shown_times(result.as_dict(), DOCTOR_TIMES, calendar()), stream=sys.stdout)
         else:
             render_human(result, flow=flow, verbose=bool(getattr(args, 'verbose', False)), stream=sys.stdout,
-                         seconds=progress.seconds)
+                         times=progress.times())
     if (result.scan.completeness is ScanCompleteness.INTERRUPTED and result.blocker
             and result.blocker['reason_code'] == 'operator_interrupted'):
         return exit_codes.INTERRUPTED

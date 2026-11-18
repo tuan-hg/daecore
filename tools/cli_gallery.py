@@ -168,11 +168,13 @@ def doctor(*, verbose=False):
 
     from daecore.doctor.contracts import DoctorVerdict
     from daecore.doctor.guidance import action_for_reason
-    from daecore.doctor.render import TITLE, render_human
+    from daecore.doctor.render import TITLE, DoctorTimes, render_human
     from tests._helpers.doctor import doctor_result
 
     checks = tuple(check for area in doctor_result().areas for check in area.checks)
-    seconds = {check.check_id: 0.4 for check in checks}
+    # One check after another, 0.4 s each.
+    times = DoctorTimes({check.check_id: (index * 0.4, index * 0.4 + 0.4) for index, check in enumerate(checks)},
+                        preparing=1.2, saving=0.3)
     # Every check passes; then a check that could not run, with its fix.
     unavailable = tuple(
         replace(check, verdict=DoctorVerdict.FAILED, available=False, reason_code='model_probe_unavailable',
@@ -186,7 +188,7 @@ def doctor(*, verbose=False):
         if check.check_id == 'recovery.checkpoints.health' else check for check in checks)
     for result in (doctor_result(), doctor_result(checks=unavailable), doctor_result(checks=missing_recovery)):
         with term.lifecycle(TITLE, stream=sys.stdout) as flow:
-            render_human(result, flow=flow, stream=sys.stdout, seconds=seconds, verbose=verbose)
+            render_human(result, flow=flow, stream=sys.stdout, times=times, verbose=verbose)
 
 
 def memory_health():
