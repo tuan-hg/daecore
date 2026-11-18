@@ -36,10 +36,15 @@ def model_states(*, rerank_degradation=None) -> tuple[dict[str, dict], list[dict
 
     active = active_profile()
     suspect = effective_suspect(active) or {}
-    worker = recovery_snapshot()
-    # A worker-wide fault holds every model that worker serves.
-    worker_recovery = None if worker['failure'] is None else _recovery(worker, 'worker')
+    workers = {}
     models, notices, named = {}, [], set()
+
+    def worker_recovery(provider):
+        """The open fault of the worker serving ``provider``, read once per reply."""
+        if provider not in workers:
+            state = recovery_snapshot(provider)
+            workers[provider] = None if state['failure'] is None else _recovery(state, 'worker')
+        return workers[provider]
 
     def name(code, message):
         if code not in named:
@@ -63,11 +68,14 @@ def model_states(*, rerank_degradation=None) -> tuple[dict[str, dict], list[dict
             'serving_routes': {role: evidence[role].served_by for role in roles},
         }
         on_worker = [placement for placement in served if placement.provider in GPU_PROVIDERS]
-        recovery = worker_recovery if on_worker else None
+        # A worker-wide fault holds every model that worker serves.
+        recovery = next((fault for placement in on_worker
+                         if (fault := worker_recovery(placement.provider)) is not None), None)
         if recovery is None:
             # A model's own fault, which its next fresh session retries.
-            for model in dict.fromkeys(evidence[placement.role.value].model for placement in on_worker):
-                if model is not None and (own := recovery_snapshot(model)['model']) is not None:
+            sessions = {evidence[placement.role.value].model: placement.provider for placement in on_worker}
+            for model, provider in sessions.items():
+                if model is not None and (own := recovery_snapshot(provider, model)['model']) is not None:
                     recovery = _recovery(own, 'model')
                     break
         live_rerank = rerank_degradation if group == 'reranker' else None

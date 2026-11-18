@@ -393,7 +393,16 @@ def _release_session(message, sessions):
     return None
 
 
-_CLIENT = _WorkerClient(worker_main=_worker_main)
+# One worker process serves every accelerator session. Each worker owns its
+# child process, its recovery and its queued releases.
+_GPU_WORKER = _WorkerClient(worker_main=_worker_main)
+
+
+def _worker_for(provider: str) -> _WorkerClient:
+    """The worker whose process runs sessions led by ``provider``."""
+    if provider in GPU_PROVIDERS:
+        return _GPU_WORKER
+    raise ValueError(f'no model worker runs {provider} sessions')
 
 
 def _model_key(model_path) -> str:
@@ -401,17 +410,18 @@ def _model_key(model_path) -> str:
     return str(Path(model_path).resolve())
 
 
-def construction_admitted(model_path) -> bool:
-    """Whether the model worker would admit a new session of this model now; starts nothing."""
-    return _CLIENT.recovery.construction_due(_model_key(model_path))
+def construction_admitted(provider: str, model_path) -> bool:
+    """Whether ``provider``'s worker would admit a new session of this model now; starts nothing."""
+    return _worker_for(provider).recovery.construction_due(_model_key(model_path))
 
 
-def recovery_snapshot(model_path=None):
-    """The worker's recovery and, given a model file, that model's own; starts nothing."""
-    return _CLIENT.recovery.snapshot(None if model_path is None else _model_key(model_path))
+def recovery_snapshot(provider: str, model_path=None):
+    """The recovery of ``provider``'s worker and, given a model file, that model's own; starts nothing."""
+    return _worker_for(provider).recovery.snapshot(None if model_path is None else _model_key(model_path))
 
 
 def _release_remote_state(
+    worker: _WorkerClient,
     operation: str,
     identity_key: str,
     state: dict[str, Any],
@@ -421,7 +431,7 @@ def _release_remote_state(
         generation = state.pop("generation", None)
     if not isinstance(identity, str) or not isinstance(generation, int):
         return
-    _CLIENT.release(
+    worker.release(
         operation,
         {identity_key: identity},
         generation=generation,
@@ -462,6 +472,7 @@ class AcceleratorSession:
     ) -> None:
         self._model_path = _model_key(model_path)
         self._requested_providers = list(providers)
+        self._worker = _worker_for(self._requested_providers[0])
         self._intra_op_threads = intra_op_threads
         self._log_severity_level = log_severity_level
         self._disable_cpu_fallback = bool(disable_cpu_fallback)
@@ -478,6 +489,7 @@ class AcceleratorSession:
         self._finalizer = weakref.finalize(
             self,
             _release_remote_state,
+            self._worker,
             "release_session",
             "session_id",
             self._release_state,
@@ -488,7 +500,7 @@ class AcceleratorSession:
         self._create_remote()
 
     def _create_remote(self):
-        return _CLIENT.recovery.construct(self._build, model=self._model_path)
+        return self._worker.recovery.construct(self._build, model=self._model_path)
 
     def _build(self):
         """Create this proxy's session, unless a concurrent borrower already did.
@@ -500,7 +512,7 @@ class AcceleratorSession:
         if not self._rebuild_required:
             return self._session_id
         provider = self._requested_providers[0]
-        _CLIENT.prepare_construction(provider, self._model_path)
+        self._worker.prepare_construction(provider, self._model_path)
         with self._admission('create_session') as ticket, request_lock(
             self._state_lock, provider=provider, availability_wait=False,
         ):
@@ -523,7 +535,7 @@ class AcceleratorSession:
                 "intra_op_threads": self._intra_op_threads,
             },
         }
-        result, generation = _CLIENT.request(
+        result, generation = self._worker.request(
             "create_session", payload, timeout_sec=self._operation_timeout_sec,
             start=True, provider=self._requested_providers[0], ticket=ticket, model=self._model_path,
         )
@@ -531,7 +543,7 @@ class AcceleratorSession:
         # publication share only this short lock, never a native call's wait.
         with self._release_state['lock']:
             if not self._finalizer.alive:
-                _CLIENT.release('release_session', {'session_id': session_id}, generation=generation)
+                self._worker.release('release_session', {'session_id': session_id}, generation=generation)
                 raise ValueError('accelerator session was closed during construction')
             self._release_state.update({'identity': session_id, 'generation': generation})
         try:
@@ -571,7 +583,7 @@ class AcceleratorSession:
 
     @property
     def execution_identity(self):
-        if not self._finalizer.alive or not _CLIENT.generation_is_live(self._generation):
+        if not self._finalizer.alive or not self._worker.generation_is_live(self._generation):
             return None
         if self._rebuild_required:
             return None
@@ -605,7 +617,7 @@ class AcceleratorSession:
                     raise ValueError('accelerator session is closed')
                 if self._rebuild_required:
                     return None  # nothing to measure until the next use builds a session
-                result, _generation = _CLIENT.request(
+                result, _generation = self._worker.request(
                     "session_memory",
                     {"session_id": self._session_id},
                     timeout_sec=self._operation_timeout_sec,
@@ -641,7 +653,7 @@ class AcceleratorSession:
             self._retire_unusable(failure)
             raise failure
         # The retry already runs inside recovery, so it builds directly.
-        return _CLIENT.recovery.attempt(
+        return self._worker.recovery.attempt(
             failure, self._replace_remote,
             lambda: self._run_current(output_names, feeds, build=self._build),
             model=self._model_path, superseded=self._superseded)
@@ -679,7 +691,7 @@ class AcceleratorSession:
             if self._rebuild_required or not self._produced(fault):
                 return  # already retired, or a borrower replaced it
             self._rebuild_required = True
-            _release_remote_state('release_session', 'session_id', self._release_state)
+            _release_remote_state(self._worker, 'release_session', 'session_id', self._release_state)
 
     def _replace_remote(self, fault):
         self._retire(fault)
@@ -707,7 +719,7 @@ class AcceleratorSession:
         return getattr(self._timing, 'seconds', None)
 
     def _run_remote(self, output_names, feeds, *, ticket=None) -> tuple[Any, int]:
-        return _CLIENT.request(
+        return self._worker.request(
             "run_session",
             {
                 "session_id": self._session_id,
@@ -800,7 +812,7 @@ def device_capacity(provider: str, model_path: Path):
     budget = request_budget()
     if budget is not None and budget.wait_remaining <= 0:
         return None
-    result, _generation = _CLIENT.request(
+    result, _generation = _worker_for(provider).request(
         'device_capacity', {'provider': provider, 'model_path': str(model_path)},
         timeout_sec=NATIVE_OPERATION_SECONDS, start=False, provider=provider,
     )
@@ -814,10 +826,10 @@ def device_capacity(provider: str, model_path: Path):
 
 
 def reset_accelerator_worker_for_tests() -> None:
-    _CLIENT.shutdown()
+    _GPU_WORKER.shutdown()
 
 
-atexit.register(_CLIENT.shutdown)
+atexit.register(_GPU_WORKER.shutdown)
 
 __all__ = [
     "AcceleratorSession",

@@ -235,10 +235,10 @@ def test_memory_budget_is_read_in_the_serving_worker_and_stale_proxies_cannot_re
     settings.write_bytes(f'schema_version = 2\n[resources]\ngpu_reserve_mb = {reserve_mb}\n'.encode())
     pin_gpu_reserve_mb(load_config().resources.gpu_reserve_mb)
     client = worker._WorkerClient(worker_main=_memory_after_ready, start_timeout_sec=5.0)
-    monkeypatch.setattr(worker, '_CLIENT', client)
     try:
         _, generation = client.request('session_memory', {'session_id': 's'}, timeout_sec=5.0, start=True)
         proxy = object.__new__(worker.AcceleratorSession)
+        proxy._worker = client
         proxy._rebuild_required = False
         proxy._finalizer = SimpleNamespace(alive=True)
         proxy._session_id = 's'
@@ -279,7 +279,7 @@ def test_capacity_for_a_model_the_worker_does_not_hold_is_read_in_the_worker(mon
     model.parent.mkdir()
     model.write_bytes(b'graph' * 100)
     client = worker._WorkerClient(worker_main=_memory_after_ready, start_timeout_sec=5.0)
-    monkeypatch.setattr(worker, '_CLIENT', client)
+    monkeypatch.setattr(worker, '_GPU_WORKER', client)
     try:
         with pytest.raises(worker.AcceleratorWorkerCrashed):
             worker.device_capacity('CUDAExecutionProvider', model)
@@ -560,7 +560,7 @@ def test_first_session_run_recreates_once_after_a_worker_crash(monkeypatch, tmp_
     ctx = get_context('spawn')
     counts, first_pid = ctx.Array('i', [0, 0, 0]), ctx.Value('i', 0)
     client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts, mode='crash'))
-    monkeypatch.setattr(worker, '_CLIENT', client)
+    monkeypatch.setattr(worker, '_GPU_WORKER', client)
     session = worker.AcceleratorSession(tmp_path / 'model.onnx', providers=['WebGpuExecutionProvider'])
     try:
         with execution.inference_batch(final=final):
@@ -581,7 +581,7 @@ def test_persistent_worker_crash_stops_after_one_replacement(monkeypatch, tmp_pa
     ctx = get_context('spawn')
     counts, first_pid = ctx.Array('i', [0, 0]), ctx.Value('i', 0)
     client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts, mode='always_crash'))
-    monkeypatch.setattr(worker, '_CLIENT', client)
+    monkeypatch.setattr(worker, '_GPU_WORKER', client)
     session = worker.AcceleratorSession(tmp_path / 'model.onnx', providers=['WebGpuExecutionProvider'])
     try:
         with pytest.raises(worker.AcceleratorWorkerCrashed) as caught:
@@ -912,12 +912,12 @@ def test_startup_exhaustion_does_not_send_work_or_kill_a_ready_worker(monkeypatc
         client.shutdown()
 
 
-def test_slow_best_effort_probe_returns_unknown_without_retiring_shared_worker(monkeypatch):
+def test_slow_best_effort_probe_returns_unknown_without_retiring_shared_worker():
     from daecore.inference.execution import inference_request
 
     client = worker._WorkerClient(worker_main=_delayed_after_ready, start_timeout_sec=5.)
-    monkeypatch.setattr(worker, '_CLIENT', client)
     proxy = object.__new__(worker.AcceleratorSession)
+    proxy._worker = client
     proxy._rebuild_required = False
     proxy._finalizer = SimpleNamespace(alive=True)
     proxy._requested_providers = ['CUDAExecutionProvider']
@@ -939,7 +939,7 @@ def test_slow_best_effort_probe_returns_unknown_without_retiring_shared_worker(m
         client.shutdown()
 
 
-def test_shared_proxy_registers_interactive_work_before_its_instance_lock(monkeypatch):
+def test_shared_proxy_registers_interactive_work_before_its_instance_lock():
     from concurrent.futures import ThreadPoolExecutor
 
     from daecore.inference.execution import MODEL_SCHEDULER, inference_request
@@ -952,8 +952,8 @@ def test_shared_proxy_registers_interactive_work_before_its_instance_lock(monkey
                 order.append(payload['feeds']['label'])
                 return {'outputs': [], 'native_seconds': 0.0}, 1
 
-    monkeypatch.setattr(worker, '_CLIENT', Client())
     proxy = object.__new__(worker.AcceleratorSession)
+    proxy._worker = Client()
     proxy._rebuild_required = False
     proxy._finalizer = SimpleNamespace(alive=True)
     proxy._requested_providers = ['CUDAExecutionProvider']
@@ -1034,7 +1034,7 @@ def test_close_survives_expired_deadline_and_preserves_started_native_work(monke
     from daecore.inference.execution import inference_request
 
     client = worker._WorkerClient(worker_main=_session_after_ready)
-    monkeypatch.setattr(worker, '_CLIENT', client)
+    monkeypatch.setattr(worker, '_GPU_WORKER', client)
     session = worker.AcceleratorSession('model.onnx', providers=['CUDAExecutionProvider'])
     native_started = tmp_path / 'started'
     try:
@@ -1064,6 +1064,7 @@ def test_spent_measurement_allowance_still_allows_an_immediately_available_singl
 
     client = worker._WorkerClient(worker_main=_echo_after_ready, start_timeout_sec=5.)
     proxy = object.__new__(worker.AcceleratorSession)
+    proxy._worker = client
     proxy._rebuild_required = False
     proxy._finalizer = SimpleNamespace(alive=True)
     proxy._requested_providers = ['CUDAExecutionProvider']
@@ -1083,6 +1084,7 @@ def test_spent_measurement_allowance_still_allows_an_immediately_available_singl
 def test_memory_probe_faults_are_unknown_until_the_execution_owner_handles_them(monkeypatch, code):
     client = worker._WorkerClient(worker_main=worker._worker_main)
     proxy = object.__new__(worker.AcceleratorSession)
+    proxy._worker = client
     proxy._rebuild_required = False
     proxy._finalizer = SimpleNamespace(alive=True)
     proxy._requested_providers = ['CUDAExecutionProvider']
@@ -1094,7 +1096,6 @@ def test_memory_probe_faults_are_unknown_until_the_execution_owner_handles_them(
         raise worker.AcceleratorError(code)
 
     monkeypatch.setattr(client, 'request', fail)
-    monkeypatch.setattr(worker, '_CLIENT', client)
     assert proxy.device_memory() is None
 
 
@@ -1110,7 +1111,7 @@ def test_close_during_recovery_releases_the_unpublished_replacement(monkeypatch,
     counts, first_pid = ctx.Array('i', [0, 0]), ctx.Value('i', 0)
     client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts,
         mode='fatal', create_entered=entered, create_release=finish))
-    monkeypatch.setattr(worker, '_CLIENT', client)
+    monkeypatch.setattr(worker, '_GPU_WORKER', client)
     session = worker.AcceleratorSession(tmp_path / 'model.onnx', providers=['CUDAExecutionProvider'])
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
@@ -1138,7 +1139,7 @@ def test_bad_creation_metadata_releases_the_allocation(monkeypatch, tmp_path, me
     counts, first_pid = ctx.Array('i', [0, 0]), ctx.Value('i', 0)
     client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts,
                                                      mode='healthy', metadata=metadata))
-    monkeypatch.setattr(worker, '_CLIENT', client)
+    monkeypatch.setattr(worker, '_GPU_WORKER', client)
     try:
         with pytest.raises(worker.AcceleratorWorkerError, match='invalid session metadata') as caught:
             worker.AcceleratorSession(tmp_path / 'model.onnx', providers=['CUDAExecutionProvider'])

@@ -30,7 +30,7 @@ def test_background_recovery_never_waits_for_admission_under_the_session_lock(mo
     ctx = get_context('spawn')
     first_pid, counts = ctx.Value('i', 0), ctx.Array('i', [0, 0])
     client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts, mode=mode))
-    monkeypatch.setattr(worker, '_CLIENT', client)
+    monkeypatch.setattr(worker, '_GPU_WORKER', client)
     session = worker.AcceleratorSession(tmp_path / 'model.onnx', providers=[CUDA])
     session._state_lock = state = OwnedLock()
     violations, ticketed, observed = [], set(), []
@@ -82,7 +82,7 @@ def test_a_borrower_failing_on_the_same_broken_session_joins_its_recovery(monkey
     first_pid, counts = ctx.Value('i', 0), ctx.Array('i', [0, 0])
     client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts,
                                                      mode='broken_session'))
-    monkeypatch.setattr(worker, '_CLIENT', client)
+    monkeypatch.setattr(worker, '_GPU_WORKER', client)
     session = worker.AcceleratorSession(tmp_path / 'model.onnx', providers=[CUDA])
     feeds = {'input_ids': np.ones((1, 32), dtype=np.int64)}
     outputs, errors, failures, replacements = {}, {}, [], []
@@ -140,7 +140,7 @@ def test_vulkan_refusals_rebuild_the_session_without_spending_recovery(monkeypat
     first_pid, counts = ctx.Value('i', 0), ctx.Array('i', [0, 0])
     client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts,
                                                      mode='webgpu_twice'))
-    monkeypatch.setattr(worker, '_CLIENT', client)
+    monkeypatch.setattr(worker, '_GPU_WORKER', client)
     session = worker.AcceleratorSession(tmp_path / 'model.onnx', providers=['WebGpuExecutionProvider'])
     try:
         with execution.inference_request(deadline=time.perf_counter() + 10) as budget, \
@@ -218,7 +218,7 @@ def test_query_embedding_recovers_within_its_request_through_the_worker(monkeypa
     ctx = get_context('spawn')
     first_pid, counts = ctx.Value('i', 0), ctx.Array('i', [0, 0])
     client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts, mode='opaque'))
-    monkeypatch.setattr(worker, '_CLIENT', client)
+    monkeypatch.setattr(worker, '_GPU_WORKER', client)
 
     class Encoder:
         """The release encoder's contract over a real worker session."""
@@ -254,7 +254,7 @@ def test_unpublished_inference_recovers_once_without_unnecessary_worker_replacem
     ctx = get_context('spawn')
     first_pid, counts = ctx.Value('i', 0), ctx.Array('i', [0, 0])
     client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts, mode=mode))
-    monkeypatch.setattr(worker, '_CLIENT', client)
+    monkeypatch.setattr(worker, '_GPU_WORKER', client)
     session = None
     try:
         with execution.inference_request(deadline=time.perf_counter() + 10), execution.inference_wait('required'):
@@ -279,7 +279,7 @@ def test_failed_recovery_uses_demand_backoff_and_one_replacement_per_request(mon
     first_pid, counts = ctx.Value('i', 0), ctx.Array('i', [0, 0])
     client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts,
                                                      mode='always_fatal'), clock=lambda: now[0])
-    monkeypatch.setattr(worker, '_CLIENT', client)
+    monkeypatch.setattr(worker, '_GPU_WORKER', client)
     sessions = []
     try:
         for expected in (2., 5., 15., 60., 60.):
@@ -312,7 +312,7 @@ def test_stale_sibling_joins_replacement_without_retiring_the_new_worker(monkeyp
     ctx = get_context('spawn')
     first_pid, counts = ctx.Value('i', 0), ctx.Array('i', [0, 0])
     client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts, mode='fatal'))
-    monkeypatch.setattr(worker, '_CLIENT', client)
+    monkeypatch.setattr(worker, '_GPU_WORKER', client)
     sessions = []
     try:
         for name in ('query', 'ranking'):
@@ -336,7 +336,7 @@ def test_interrupted_session_release_stays_owned_before_replacement(monkeypatch,
     first_pid, counts = ctx.Value('i', 0), ctx.Array('i', [0, 0, 0, 0])
     client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts,
                                                      mode='release_fault'))
-    monkeypatch.setattr(worker, '_CLIENT', client)
+    monkeypatch.setattr(worker, '_GPU_WORKER', client)
     session = worker.AcceleratorSession(tmp_path / 'model.onnx', providers=[CUDA])
     feeds = {'input_ids': np.ones((1, 32), dtype=np.int64)}
     try:
@@ -367,7 +367,7 @@ def test_concurrent_callers_share_one_worker_replacement(monkeypatch, tmp_path):
     ctx = get_context('spawn')
     first_pid, counts = ctx.Value('i', 0), ctx.Array('i', [0, 0])
     client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts, mode='fatal'))
-    monkeypatch.setattr(worker, '_CLIENT', client)
+    monkeypatch.setattr(worker, '_GPU_WORKER', client)
     sessions = [worker.AcceleratorSession(tmp_path / f'model-{i}.onnx', providers=[CUDA]) for i in range(2)]
     ready = threading.Barrier(2)
 
@@ -399,7 +399,7 @@ def _scripted_client(monkeypatch, *, mode='scripted', clock=None, **script):
     client = worker._WorkerClient(
         worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts, mode=mode, **script),
         **({} if clock is None else {'clock': clock}))
-    monkeypatch.setattr(worker, '_CLIENT', client)
+    monkeypatch.setattr(worker, '_GPU_WORKER', client)
     return client, counts
 
 

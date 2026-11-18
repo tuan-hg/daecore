@@ -154,7 +154,8 @@ def _recovery_owner(monkeypatch, clock):
 
     recovery = WorkerRecovery(SimpleNamespace(generation=1, generation_is_live=lambda generation: generation == 1),
                               clock=clock)
-    monkeypatch.setattr(accelerator_worker, 'recovery_snapshot', recovery.snapshot)
+    monkeypatch.setattr(accelerator_worker, 'recovery_snapshot',
+                        lambda _provider, model=None: recovery.snapshot(model))
     return recovery
 
 

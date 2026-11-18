@@ -230,7 +230,7 @@ def test_vulkan_recovery_preserves_the_complete_rerank_window(reranker, monkeypa
     context = get_context('spawn')
     counts, first_pid = context.Array('i', [0, 0]), context.Value('i', 0)
     client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts, mode=fault))
-    monkeypatch.setattr(worker, '_CLIENT', client)
+    monkeypatch.setattr(worker, '_GPU_WORKER', client)
     reranker._provider = 'WebGpuExecutionProvider'
     reranker.session = worker.AcceleratorSession(tmp_path / 'reranker.onnx', providers=[reranker._provider])
     original = reranker.session.execution_identity
@@ -293,7 +293,7 @@ def test_one_row_refusals_with_ample_memory_recover_within_the_recall(reranker, 
     counts, first_pid = context.Array('i', [0, 0]), context.Value('i', 0)
     client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts,
                                                      mode='opaque'))
-    monkeypatch.setattr(worker, '_CLIENT', client)
+    monkeypatch.setattr(worker, '_GPU_WORKER', client)
     reranker.session = worker.AcceleratorSession(tmp_path / 'reranker.onnx', providers=[reranker._provider])
     lifetime = serving_reranker(monkeypatch, reranker)
     try:
@@ -323,7 +323,7 @@ def test_a_recall_after_a_failed_recovery_retries_once_the_worker_wait_ends(rera
     counts, first_pid, starts = context.Array('i', [0, 0]), context.Value('i', 0), context.Value('i', 0)
     client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts,
                                                      mode='fatal_twice', starts=starts), clock=lambda: now[0])
-    monkeypatch.setattr(worker, '_CLIENT', client)
+    monkeypatch.setattr(worker, '_GPU_WORKER', client)
     reranker.session = worker.AcceleratorSession(tmp_path / 'reranker.onnx', providers=[reranker._provider])
     lifetime = serving_reranker(monkeypatch, reranker)
     try:
@@ -362,7 +362,7 @@ def test_frozen_reranking_never_reloads_a_failed_worker(reranker, monkeypatch, t
     context = get_context('spawn')
     counts, first_pid = context.Array('i', [0, 0]), context.Value('i', 0)
     client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts, mode='fatal'))
-    monkeypatch.setattr(worker, '_CLIENT', client)
+    monkeypatch.setattr(worker, '_GPU_WORKER', client)
     reranker._provider = 'WebGpuExecutionProvider'
     reranker.session = worker.AcceleratorSession(tmp_path / 'reranker.onnx', providers=[reranker._provider])
     try:

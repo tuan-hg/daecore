@@ -122,7 +122,7 @@ def test_native_recovery_precedes_classifier_fallthrough(monkeypatch, circuits, 
     counts, first_pid = ctx.Array('i', [0, 0]), ctx.Value('i', 0)
     client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts, mode=mode),
                                   clock=lambda: now[0])
-    monkeypatch.setattr(worker, '_CLIENT', client)
+    monkeypatch.setattr(worker, '_GPU_WORKER', client)
     builds = []
     classifier = _classifier(monkeypatch, [CUDA, CPU], rebuilds=builds)
     classifier.model_dir = tmp_path

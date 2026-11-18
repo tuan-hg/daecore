@@ -770,7 +770,7 @@ class FacetClassifier:
             decision = self._provider_admission(execution_profile.default_circuits(), primary)
             if decision.use == execution_profile.BLOCKED:
                 return
-            if self._primary_held and (not construction_admitted(self.model_dir / 'model.onnx')
+            if self._primary_held and (not construction_admitted(primary, self.model_dir / 'model.onnx')
                                        or self._primary_has_room() is False):
                 self._hold_primary(_RESTORE_CHECK_SECONDS)
                 return
