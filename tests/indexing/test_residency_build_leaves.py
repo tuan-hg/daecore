@@ -115,7 +115,7 @@ def test_build_release_frees_the_cpu_session_without_waiting_for_later_work(tmp_
     from onnx import TensorProto, helper
 
     from daecore.inference.admission_teacher import AdmissionTeacherEmbedder
-    from daecore.inference.sessions.accelerator_worker import create_resident_session
+    from daecore.inference.sessions.model_worker import create_resident_session
     from tests._helpers.model_memory import held_sessions, wait_until_released
 
     graph = helper.make_graph([helper.make_node('Identity', ['input'], ['output'])], 'build-release',

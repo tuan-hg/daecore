@@ -203,7 +203,7 @@ PUBLIC_MODULES = {
         'daecore.inference.placement',
         'daecore.inference.probe',
         'daecore.inference.sessions',
-        'daecore.inference.sessions.accelerator_worker',
+        'daecore.inference.sessions.model_worker',
         'daecore.inference.sessions.locked_session',
         'daecore.inference.system',
     }),
@@ -437,7 +437,7 @@ FAULT_TEST_INTERNALS = {
     'daecore.inference.device_memory': {
         'tests/inference/test_native_failures.py':
             'opaque allocator status and fatal memory observation after a different native failure',
-        'tests/inference/test_accelerator_worker.py':
+        'tests/inference/test_model_worker.py':
             'worker budgets changing after readiness, exhausted or unknown capacity, and stale memory replies',
         'tests/inference/test_batch_geometry.py':
             'missing native libraries, partial or ambiguous adapter evidence, and changing readings',

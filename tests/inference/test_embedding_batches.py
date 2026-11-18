@@ -7,7 +7,7 @@ import pytest
 from daecore.inference.model.registry import EMBED_MODEL_SPECS, RealizationGeometry
 from daecore.inference.roles import embedding
 from daecore.inference.sequence_budget import QueryWindowExceeded
-from daecore.inference.sessions.accelerator_worker import AcceleratorWorkerCrashed
+from daecore.inference.sessions.model_worker import ModelWorkerCrashed
 from tests._helpers.memory_capacity import capacity
 from tests.inference._batch_support import warm_background_holds
 
@@ -40,7 +40,7 @@ def planned(monkeypatch, request):
                 raise self.fault
             if self.crashes:
                 self.crashes -= 1
-                raise AcceleratorWorkerCrashed(exit_code=97, operation='run_session')
+                raise ModelWorkerCrashed(exit_code=97, operation='run_session')
             if self.fail_over is not None and len(texts) > self.fail_over:
                 raise RuntimeError('out of memory')
             return iter(int(text) for text in texts)
@@ -145,7 +145,7 @@ def test_provider_requires_measured_batch_geometry():
 @pytest.mark.parametrize('planned', ['WebGpuExecutionProvider'], indirect=True)
 def test_unresolved_worker_fault_does_not_start_a_second_role_recovery(planned):
     planned.model.crashes = 1
-    with pytest.raises(AcceleratorWorkerCrashed):
+    with pytest.raises(ModelWorkerCrashed):
         list(planned.embed(['1', '2', '3']))
     assert planned.model.rebuilds == 0
     assert len(planned.model.calls) == 1
@@ -257,7 +257,7 @@ def test_rebuild_publishes_only_fully_configured_tokenizers(monkeypatch):
     encoder.tokenizer.enable_truncation(max_length=8)
     monkeypatch.setattr(embedding, 'load_tokenizer', lambda **kw: (PublishingTokenizer(), {}))
     monkeypatch.setattr(embedding, 'LockedSession', lambda session: session)
-    monkeypatch.setattr('daecore.inference.sessions.accelerator_worker.create_resident_session', lambda *a, **kw: object())
+    monkeypatch.setattr('daecore.inference.sessions.model_worker.create_resident_session', lambda *a, **kw: object())
     with ThreadPoolExecutor(max_workers=1) as pool:
         rebuilt = pool.submit(encoder._load_onnx_model, '.', 'model.onnx', 1, ['CUDAExecutionProvider'])
         try:

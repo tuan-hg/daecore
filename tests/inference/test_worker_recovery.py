@@ -12,7 +12,7 @@ import pytest
 from daecore._exclusive_lock import ExecutionQueueLockError
 from daecore.inference import execution
 from daecore.inference.failures import AcceleratorError
-from daecore.inference.sessions import accelerator_worker as worker
+from daecore.inference.sessions import model_worker as worker
 from tests.inference._worker_recovery_support import OwnedLock, faulting_worker
 
 CUDA = 'CUDAExecutionProvider'
@@ -32,7 +32,7 @@ def test_background_recovery_never_waits_for_admission_under_the_session_lock(mo
     first_pid, counts = ctx.Value('i', 0), ctx.Array('i', [0, 0])
     client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts, mode=mode))
     monkeypatch.setattr(worker, '_GPU_WORKER', client)
-    session = worker.AcceleratorSession(tmp_path / 'model.onnx', providers=[CUDA])
+    session = worker.WorkerSession(tmp_path / 'model.onnx', providers=[CUDA])
     session._state_lock = state = OwnedLock()
     violations, ticketed, observed = [], set(), []
     dispatch, await_releases = execution.MODEL_SCHEDULER.dispatch, client._await_releases
@@ -84,7 +84,7 @@ def test_a_borrower_failing_on_the_same_broken_session_joins_its_recovery(monkey
     client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts,
                                                      mode='broken_session'))
     monkeypatch.setattr(worker, '_GPU_WORKER', client)
-    session = worker.AcceleratorSession(tmp_path / 'model.onnx', providers=[CUDA])
+    session = worker.WorkerSession(tmp_path / 'model.onnx', providers=[CUDA])
     feeds = {'input_ids': np.ones((1, 32), dtype=np.int64)}
     outputs, errors, failures, replacements = {}, {}, [], []
     second_failed = threading.Event()
@@ -142,7 +142,7 @@ def test_vulkan_refusals_rebuild_the_session_without_spending_recovery(monkeypat
     client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts,
                                                      mode='webgpu_twice'))
     monkeypatch.setattr(worker, '_GPU_WORKER', client)
-    session = worker.AcceleratorSession(tmp_path / 'model.onnx', providers=['WebGpuExecutionProvider'])
+    session = worker.WorkerSession(tmp_path / 'model.onnx', providers=['WebGpuExecutionProvider'])
     try:
         with execution.inference_request(deadline=time.perf_counter() + 10) as budget, \
                 execution.inference_wait('required'):
@@ -225,7 +225,7 @@ def test_query_embedding_recovers_within_its_request_through_the_worker(monkeypa
         """The release encoder's contract over a real worker session."""
 
         def __init__(self, spec, *, geometry, providers, threads, specific_model_path):
-            self.model = worker.AcceleratorSession(tmp_path / 'embedder.onnx', providers=[providers[0]])
+            self.model = worker.WorkerSession(tmp_path / 'embedder.onnx', providers=[providers[0]])
 
         def tokenize(self, texts, **_kwargs):
             return [SimpleNamespace(attention_mask=[1] * 8) for _ in texts]
@@ -259,7 +259,7 @@ def test_unpublished_inference_recovers_once_without_unnecessary_worker_replacem
     session = None
     try:
         with execution.inference_request(deadline=time.perf_counter() + 10), execution.inference_wait('required'):
-            session = worker.AcceleratorSession(tmp_path / 'model.onnx', providers=[CUDA])
+            session = worker.WorkerSession(tmp_path / 'model.onnx', providers=[CUDA])
             generation = client.generation
             output = session.run(None, {'input_ids': np.ones((1, 32), dtype=np.int64)})
         np.testing.assert_array_equal(output[0], [1])
@@ -286,7 +286,7 @@ def test_failed_recovery_uses_demand_backoff_and_one_replacement_per_request(mon
         for expected in (2., 5., 15., 60., 60.):
             before = client.generation
             with execution.inference_request(deadline=time.perf_counter() + 10), execution.inference_wait('required'):
-                session = worker.AcceleratorSession(tmp_path / 'model.onnx', providers=[CUDA])
+                session = worker.WorkerSession(tmp_path / 'model.onnx', providers=[CUDA])
                 sessions.append(session)
                 with pytest.raises(AcceleratorError):
                     session.run(None, {'input_ids': np.ones((1, 32), dtype=np.int64)})
@@ -297,7 +297,7 @@ def test_failed_recovery_uses_demand_backoff_and_one_replacement_per_request(mon
             assert client.generation - before == (2 if expected == 2. else 1)
             attempts, generation = status['attempts'], client.generation
             with execution.inference_request(deadline=time.perf_counter() + 10), pytest.raises(AcceleratorError):
-                worker.AcceleratorSession(tmp_path / 'model.onnx', providers=[CUDA])
+                worker.WorkerSession(tmp_path / 'model.onnx', providers=[CUDA])
             assert client.generation == generation
             assert client.recovery.snapshot()['attempts'] == attempts
             now[0] += expected
@@ -317,7 +317,7 @@ def test_stale_sibling_joins_replacement_without_retiring_the_new_worker(monkeyp
     sessions = []
     try:
         for name in ('query', 'ranking'):
-            sessions.append(worker.AcceleratorSession(tmp_path / (name + '.onnx'), providers=[CUDA]))
+            sessions.append(worker.WorkerSession(tmp_path / (name + '.onnx'), providers=[CUDA]))
         for session in sessions:
             with execution.inference_request(deadline=time.perf_counter() + 10), execution.inference_wait('required'):
                 result = session.run(None, {'input_ids': np.ones((1, 32), dtype=np.int64)})
@@ -338,7 +338,7 @@ def test_interrupted_session_release_stays_owned_before_replacement(monkeypatch,
     client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts,
                                                      mode='release_fault'))
     monkeypatch.setattr(worker, '_GPU_WORKER', client)
-    session = worker.AcceleratorSession(tmp_path / 'model.onnx', providers=[CUDA])
+    session = worker.WorkerSession(tmp_path / 'model.onnx', providers=[CUDA])
     feeds = {'input_ids': np.ones((1, 32), dtype=np.int64)}
     try:
         with execution.inference_request(deadline=time.perf_counter() + 10), execution.inference_wait('required'):
@@ -369,7 +369,7 @@ def test_concurrent_callers_share_one_worker_replacement(monkeypatch, tmp_path):
     first_pid, counts = ctx.Value('i', 0), ctx.Array('i', [0, 0])
     client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts, mode='fatal'))
     monkeypatch.setattr(worker, '_GPU_WORKER', client)
-    sessions = [worker.AcceleratorSession(tmp_path / f'model-{i}.onnx', providers=[CUDA]) for i in range(2)]
+    sessions = [worker.WorkerSession(tmp_path / f'model-{i}.onnx', providers=[CUDA]) for i in range(2)]
     ready = threading.Barrier(2)
 
     def run(session):
@@ -432,8 +432,8 @@ def test_a_models_unrecovered_fault_implicates_the_worker_only_until_it_serves(m
     CPU worker's models share it under the same rules."""
     client, _counts = _scripted_client(monkeypatch, fail_runs=(1, 4) if served_between else (1, 2),
                                        provider=provider)
-    first = worker.AcceleratorSession(tmp_path / 'first.onnx', providers=[provider])
-    second = worker.AcceleratorSession(tmp_path / 'second.onnx', providers=[provider])
+    first = worker.WorkerSession(tmp_path / 'first.onnx', providers=[provider])
+    second = worker.WorkerSession(tmp_path / 'second.onnx', providers=[provider])
     try:
         with _request() as budget:
             assert budget.recovery.claim()  # this request already replaced another owner
@@ -465,19 +465,19 @@ def test_one_models_failing_construction_never_retires_a_worker_serving_another(
     CPU worker, a failing classifier leaves the query embedder serving."""
     now = [1000.]
     client, counts = _scripted_client(monkeypatch, clock=lambda: now[0], fail_creates=(2, 3), provider=provider)
-    serving = worker.AcceleratorSession(tmp_path / 'serving.onnx', providers=[provider])
+    serving = worker.WorkerSession(tmp_path / 'serving.onnx', providers=[provider])
     try:
         with _request():
             serving.run(None, _one_row())
         with _request(), pytest.raises(AcceleratorError) as refused:
-            worker.AcceleratorSession(tmp_path / 'broken.onnx', providers=[provider])
+            worker.WorkerSession(tmp_path / 'broken.onnx', providers=[provider])
         assert (refused.value.code, refused.value.evidence.recovery) == ('gpu_provider_failed', 'unresolved')
         assert client.generation == 1 and serving.execution_identity is not None
         with _request():
             serving.run(None, _one_row())
         creates = counts[0]
         with _request(), pytest.raises(AcceleratorError) as waiting:
-            worker.AcceleratorSession(tmp_path / 'broken.onnx', providers=[provider])
+            worker.WorkerSession(tmp_path / 'broken.onnx', providers=[provider])
         assert waiting.value.evidence.recovery == 'waiting' and counts[0] == creates
         status = client.recovery.snapshot()
         assert (status['state'], status['failed_recoveries']) == ('ready', 0)
@@ -489,7 +489,7 @@ def test_one_models_failing_construction_never_retires_a_worker_serving_another(
 @pytest.mark.parametrize('spent', [False, True])
 def test_another_models_construction_never_inherits_an_unrecovered_fault(monkeypatch, tmp_path, spent):
     client, counts = _scripted_client(monkeypatch, mode='broken_session')
-    broken = worker.AcceleratorSession(tmp_path / 'broken.onnx', providers=[CUDA])
+    broken = worker.WorkerSession(tmp_path / 'broken.onnx', providers=[CUDA])
     other = None
     try:
         with _request() as budget:
@@ -499,7 +499,7 @@ def test_another_models_construction_never_inherits_an_unrecovered_fault(monkeyp
         with _request() as budget:
             if spent:
                 assert budget.recovery.claim()
-            other = worker.AcceleratorSession(tmp_path / 'other.onnx', providers=[CUDA])
+            other = worker.WorkerSession(tmp_path / 'other.onnx', providers=[CUDA])
             assert other.run(None, _one_row())[0].tolist() == [1]
             assert budget.recovery.used is spent
         assert counts[0] == 2 and client.recovery.snapshot()['attempts'] == 0
@@ -515,7 +515,7 @@ def test_a_vulkan_one_row_refusal_retries_on_a_fresh_session_without_recovery(mo
     independent one-row attempt runs on a fresh session. Succeeding there is
     a normal result, not a recovery."""
     client, counts = _scripted_client(monkeypatch, mode='webgpu_oom')
-    session = worker.AcceleratorSession(tmp_path / 'model.onnx', providers=['WebGpuExecutionProvider'])
+    session = worker.WorkerSession(tmp_path / 'model.onnx', providers=['WebGpuExecutionProvider'])
     try:
         with _request() as budget:
             assert session.run(None, _one_row())[0].tolist() == [1]
@@ -532,7 +532,7 @@ def test_one_failed_replacement_advances_the_wait_once_and_keeps_its_first_cause
     failing are one failed episode, whose cause is still the first fault."""
     now = [1000.]
     client, _counts = _scripted_client(monkeypatch, mode='always_fatal', clock=lambda: now[0])
-    session = worker.AcceleratorSession(tmp_path / 'shared.onnx', providers=[CUDA])
+    session = worker.WorkerSession(tmp_path / 'shared.onnx', providers=[CUDA])
     errors, observed, sibling_failed = {}, [], threading.Event()
     observe, run_current = client.recovery.observe_failure, session._run_current
 
@@ -553,7 +553,7 @@ def test_one_failed_replacement_advances_the_wait_once_and_keeps_its_first_cause
     sibling = threading.Thread(target=borrow, args=('sibling',), daemon=True)
 
     def retry_after_the_sibling(output_names, feeds, *, build):
-        if getattr(build, '__func__', None) is worker.AcceleratorSession._build and not sibling.is_alive() \
+        if getattr(build, '__func__', None) is worker.WorkerSession._build and not sibling.is_alive() \
                 and 'sibling' not in errors:
             sibling.start()  # a second borrower of this proxy runs on the replacement first
             assert sibling_failed.wait(10)
@@ -585,7 +585,7 @@ def test_constructions_refused_with_ample_memory_replace_the_worker_then_wait(mo
     now = [1000.]
     client, counts = _scripted_client(monkeypatch, clock=lambda: now[0], fail_runs=(1,),
                                       refuse_creates=tuple(range(2, 50)))
-    session = worker.AcceleratorSession(tmp_path / 'model.onnx', providers=[CUDA])
+    session = worker.WorkerSession(tmp_path / 'model.onnx', providers=[CUDA])
     try:
         for _ in range(2):
             with _request(), pytest.raises(AcceleratorError):
@@ -610,7 +610,7 @@ def test_an_unrecovered_fault_keeps_no_caller_batch_alive(monkeypatch, tmp_path)
     import weakref
 
     client, _counts = _scripted_client(monkeypatch, fail_runs=(1,))
-    session = worker.AcceleratorSession(tmp_path / 'model.onnx', providers=[CUDA])
+    session = worker.WorkerSession(tmp_path / 'model.onnx', providers=[CUDA])
     try:
         feeds = _one_row()
         batch = weakref.ref(feeds['input_ids'])
@@ -633,7 +633,7 @@ def test_a_frozen_read_never_turns_suspicion_into_a_worker_replacement(monkeypat
     from daecore import read_posture
 
     client, _counts = _scripted_client(monkeypatch, mode='opaque')
-    session = worker.AcceleratorSession(tmp_path / 'model.onnx', providers=[CUDA])
+    session = worker.WorkerSession(tmp_path / 'model.onnx', providers=[CUDA])
     try:
         with read_posture.bind(object()), _request(), pytest.raises(AcceleratorError) as refused:
             session.run(None, _one_row())
@@ -653,7 +653,7 @@ def test_a_model_that_served_failing_on_a_fresh_session_replaces_its_worker(monk
     its wait ends."""
     now = [1000.]
     client, _counts = _scripted_client(monkeypatch, clock=lambda: now[0], fail_runs=(2, 3))
-    session = worker.AcceleratorSession(tmp_path / 'model.onnx', providers=[CUDA])
+    session = worker.WorkerSession(tmp_path / 'model.onnx', providers=[CUDA])
     try:
         with _request():
             session.run(None, _one_row())
@@ -674,7 +674,7 @@ def test_a_replacement_exposing_a_different_model_interface_is_refused(monkeypat
     """A replacement rebuilds the same file, so the interface its role checked
     when the session was first built must still hold."""
     client, _counts = _scripted_client(monkeypatch, mode='changed_interface')
-    session = worker.AcceleratorSession(tmp_path / 'model.onnx', providers=[CUDA])
+    session = worker.WorkerSession(tmp_path / 'model.onnx', providers=[CUDA])
     try:
         with _request(), pytest.raises(AcceleratorError) as refused:
             session.run(None, _one_row())
@@ -691,7 +691,7 @@ def test_a_fresh_session_failing_where_nothing_has_served_replaces_the_worker(mo
     too is evidence against the worker, which the next demand replaces."""
     now = [1000.]
     client, _counts = _scripted_client(monkeypatch, clock=lambda: now[0], fail_runs=(1, 2))
-    session = worker.AcceleratorSession(tmp_path / 'model.onnx', providers=[CUDA])
+    session = worker.WorkerSession(tmp_path / 'model.onnx', providers=[CUDA])
     try:
         with _request(), pytest.raises(AcceleratorError) as failed:
             session.run(None, _one_row())
@@ -712,8 +712,8 @@ def test_a_models_recovery_while_its_worker_is_fenced_is_the_workers_attempt(mon
 
     now = [1000.]
     client, _counts = _scripted_client(monkeypatch, clock=lambda: now[0], fail_runs=(1, 2, 3))
-    first = worker.AcceleratorSession(tmp_path / 'first.onnx', providers=[CUDA])
-    second = worker.AcceleratorSession(tmp_path / 'second.onnx', providers=[CUDA])
+    first = worker.WorkerSession(tmp_path / 'first.onnx', providers=[CUDA])
+    second = worker.WorkerSession(tmp_path / 'second.onnx', providers=[CUDA])
     attempt, fenced, started = client.recovery.attempt, [], []
 
     def second_fails():
@@ -754,7 +754,7 @@ def test_a_frozen_vulkan_read_reruns_one_row_on_the_session_it_holds(monkeypatch
     from daecore import read_posture
 
     client, counts = _scripted_client(monkeypatch, mode='webgpu_oom')
-    session = worker.AcceleratorSession(tmp_path / 'model.onnx', providers=['WebGpuExecutionProvider'])
+    session = worker.WorkerSession(tmp_path / 'model.onnx', providers=['WebGpuExecutionProvider'])
     try:
         with read_posture.bind(object()), _request():
             assert session.run(None, _one_row())[0].tolist() == [1]

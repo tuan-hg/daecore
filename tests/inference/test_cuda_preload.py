@@ -4,7 +4,7 @@
 only after ``onnxruntime.preload_dlls()`` adds their directories to the DLL
 search path. A CUDA session built without that preload fails on Windows with a
 missing ``cublasLt64_12.dll``, even though every wheel is installed. The
-accelerator worker and the placement probe call this preload just before they
+GPU worker and the placement probe call this preload just before they
 build a session; choosing providers loads nothing.
 """
 

@@ -45,7 +45,7 @@ def test_explicit_cpu_profile_replaces_a_vulkan_runtime(tmp_path, monkeypatch):
 
 
 def test_cuda_profile_selectors_load_no_cuda_libraries(monkeypatch):
-    # A CUDA-led session runs in the accelerator worker, which loads the NVIDIA
+    # A CUDA-led session runs in the GPU worker, which loads the NVIDIA
     # libraries itself; a process that only chooses providers, such as the
     # daemon, would pay about half a gigabyte of committed memory for nothing.
     calls = []

@@ -388,7 +388,7 @@ def test_cancellation_racing_the_cleanup_workers_exit_keeps_an_owner(monkeypatch
 
 
 def _echo_worker(connection):
-    from daecore.inference.sessions import accelerator_worker as worker
+    from daecore.inference.sessions import model_worker as worker
 
     # Exercise the real process, protocol and admission. Native model work is
     # an echo so this queue regression needs no installed accelerator or model.
@@ -399,7 +399,7 @@ def _echo_worker(connection):
 @pytest.mark.parametrize('policy', ['allowance', 'required', 'never'])
 def test_worker_adoption_uses_and_returns_the_callers_remaining_allowance(monkeypatch, policy):
     from daecore.inference.execution import MODEL_SCHEDULER
-    from daecore.inference.sessions import accelerator_worker as worker
+    from daecore.inference.sessions import model_worker as worker
 
     client = worker._WorkerClient(worker_main=_echo_worker, start_timeout_sec=5)
     holder = None

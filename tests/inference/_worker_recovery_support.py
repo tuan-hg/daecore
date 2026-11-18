@@ -6,7 +6,7 @@ from dataclasses import asdict
 
 from daecore._exclusive_lock import ExecutionQueueLockError
 from daecore.inference.failures import AcceleratorError, FailureEvidence
-from daecore.inference.sessions import accelerator_worker as worker
+from daecore.inference.sessions import model_worker as worker
 from tests._helpers.memory_capacity import capacity
 
 CUDA = 'CUDAExecutionProvider'

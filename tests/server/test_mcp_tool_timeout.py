@@ -453,8 +453,8 @@ def test_a_failed_model_execution_lock_is_the_same_operator_error(monkeypatch, t
 
 
 def test_gpu_worker_timeout_returns_its_cause_without_arming_daemon_exit(monkeypatch, tmp_path):
-    from daecore.inference.sessions.accelerator_worker import _WorkerClient
-    from tests._helpers.accelerator_workers import stalled_after_ready
+    from daecore.inference.sessions.model_worker import _WorkerClient
+    from tests._helpers.model_workers import stalled_after_ready
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 3.0)

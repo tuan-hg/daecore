@@ -12,7 +12,7 @@ from pathlib import Path
 from test_locked_session import LockedSession
 
 from daecore.inference.execution import inference_request
-from daecore.inference.sessions import accelerator_worker as worker
+from daecore.inference.sessions import model_worker as worker
 
 
 def publish(path, value):

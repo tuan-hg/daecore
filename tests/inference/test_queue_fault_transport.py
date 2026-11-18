@@ -13,7 +13,7 @@ import pytest
 from daecore._exclusive_lock import ExecutionQueueLockError
 from daecore.inference import execution
 from daecore.inference.execution import ModelScheduler
-from daecore.inference.sessions import accelerator_worker as worker
+from daecore.inference.sessions import model_worker as worker
 
 
 @contextmanager
@@ -83,7 +83,7 @@ def test_worker_refuses_invalid_admission_before_dispatch():
     ]
     worker._worker_main(connection)
     assert connection.send.call_args_list[0].args[0] == {'kind': 'ready'}
-    assert connection.send.call_args_list[1].args[0]['detail'] == 'Accelerator worker request has invalid admission limits'
+    assert connection.send.call_args_list[1].args[0]['detail'] == 'Model worker request has invalid admission limits'
 
 
 @pytest.mark.parametrize('fields', [
@@ -101,7 +101,7 @@ def test_parent_rejects_inconsistent_queue_fault_fields(monkeypatch, fields):
     }
     discard = Mock()
     monkeypatch.setattr(client, '_discard_locked', discard)
-    with dispatcher(client), pytest.raises(worker.AcceleratorWorkerError, match='invalid queue fault'):
+    with dispatcher(client), pytest.raises(worker.ModelWorkerError, match='invalid queue fault'):
         client.request('unused', {}, timeout_sec=2, start=False, provider='CUDAExecutionProvider')
     discard.assert_called_once_with(terminate=True)
 

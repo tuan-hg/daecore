@@ -64,7 +64,7 @@ allows it. For messages between independently running processes, test the
 old/new pairing and every intentional copy of the protocol definition. An
 external standard's version follows that standard's negotiation rules.
 
-The accelerator worker is a private child of the same immutable runtime as its
+Each model worker is a private child of the same immutable runtime as its
 parent. Its ready frame and operation messages validate their actual fields;
 there is no independent worker protocol counter. The relay, daemon retrieval,
 update probes and transfer peers retain their separately checked boundaries.

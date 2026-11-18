@@ -14,7 +14,7 @@ from daecore.inference.failures import (
     cuda_failure,
     native_failure,
 )
-from daecore.inference.sessions import accelerator_worker as worker
+from daecore.inference.sessions import model_worker as worker
 
 CUDA = 'CUDAExecutionProvider'
 # A CPU worker can report every model failure code except a device-context

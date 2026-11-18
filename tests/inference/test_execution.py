@@ -324,10 +324,10 @@ def test_accelerator_errors_preserve_diagnosis_when_copied_or_serialized():
     import copy
     import pickle
 
-    from daecore.inference.sessions.accelerator_worker import AcceleratorWorkerCrashed
+    from daecore.inference.sessions.model_worker import ModelWorkerCrashed
 
     errors = [AcceleratorError('gpu_allocation_failed', provider=GPU, operation='embed', fault_kind='capacity'),
-              AcceleratorWorkerCrashed(exit_code=37, operation='run_session')]
+              ModelWorkerCrashed(exit_code=37, operation='run_session')]
     for error in errors:
         for restored in (copy.copy(error), copy.deepcopy(error), pickle.loads(pickle.dumps(error))):
             assert type(restored) is type(error)

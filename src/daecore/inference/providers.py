@@ -30,7 +30,7 @@ def ensure_cuda_ready(providers: list[str]) -> None:
     to the process DLL search path; without it, CUDA session creation fails
     on Windows with a missing ``cublasLt64_12.dll`` even though every wheel
     is installed. Only a process about to build a native CUDA session calls
-    this: the accelerator worker and the placement probe's own process.
+    this: the GPU worker and the placement probe's own process.
     Choosing providers loads nothing, because a CUDA-led session always runs
     in the worker, and the libraries cost each process that loads them about
     half a gigabyte of committed memory. Runs once per process; CPU runtimes

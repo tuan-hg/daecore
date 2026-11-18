@@ -204,7 +204,7 @@ def test_budget_source_follows_the_required_provider(tmp_path, monkeypatch):
 
     def session(_path, **kwargs):
         providers.append(kwargs['providers'])
-        return SimpleNamespace(get_inputs=lambda: [], device_memory=worker_memory, isolated_accelerator=True)
+        return SimpleNamespace(get_inputs=lambda: [], device_memory=worker_memory, worker_served=True)
 
     monkeypatch.setattr(module, 'create_resident_session', session)
     model = module.LoraOnnxReranker(
@@ -224,7 +224,7 @@ def test_vulkan_recovery_preserves_the_complete_rerank_window(reranker, monkeypa
 
     from daecore.inference.execution import inference_request, inference_wait
     from daecore.inference.failures import AcceleratorError
-    from daecore.inference.sessions import accelerator_worker as worker
+    from daecore.inference.sessions import model_worker as worker
     from tests.inference._worker_recovery_support import faulting_worker
 
     context = get_context('spawn')
@@ -232,7 +232,7 @@ def test_vulkan_recovery_preserves_the_complete_rerank_window(reranker, monkeypa
     client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts, mode=fault))
     monkeypatch.setattr(worker, '_GPU_WORKER', client)
     reranker._provider = 'WebGpuExecutionProvider'
-    reranker.session = worker.AcceleratorSession(tmp_path / 'reranker.onnx', providers=[reranker._provider])
+    reranker.session = worker.WorkerSession(tmp_path / 'reranker.onnx', providers=[reranker._provider])
     original = reranker.session.execution_identity
     shapes, run = [], reranker.session.run
 
@@ -285,7 +285,7 @@ def test_one_row_refusals_with_ample_memory_recover_within_the_recall(reranker, 
 
     from daecore.inference.profile import ModelRole
     from daecore.inference.role_health import ROLE_HEALTH
-    from daecore.inference.sessions import accelerator_worker as worker
+    from daecore.inference.sessions import model_worker as worker
     from tests._helpers.reranking import serving_reranker
     from tests.inference._worker_recovery_support import faulting_worker
 
@@ -294,7 +294,7 @@ def test_one_row_refusals_with_ample_memory_recover_within_the_recall(reranker, 
     client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts,
                                                      mode='opaque'))
     monkeypatch.setattr(worker, '_GPU_WORKER', client)
-    reranker.session = worker.AcceleratorSession(tmp_path / 'reranker.onnx', providers=[reranker._provider])
+    reranker.session = worker.WorkerSession(tmp_path / 'reranker.onnx', providers=[reranker._provider])
     lifetime = serving_reranker(monkeypatch, reranker)
     try:
         assert _recall_through(lifetime) == [1., 2., 3., 4.]
@@ -314,7 +314,7 @@ def test_a_recall_after_a_failed_recovery_retries_once_the_worker_wait_ends(rera
 
     from daecore.inference import profile as execution_profile
     from daecore.inference.profile import ModelRole
-    from daecore.inference.sessions import accelerator_worker as worker
+    from daecore.inference.sessions import model_worker as worker
     from tests._helpers.reranking import serving_reranker
     from tests.inference._worker_recovery_support import faulting_worker
 
@@ -324,7 +324,7 @@ def test_a_recall_after_a_failed_recovery_retries_once_the_worker_wait_ends(rera
     client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts,
                                                      mode='fatal_twice', starts=starts), clock=lambda: now[0])
     monkeypatch.setattr(worker, '_GPU_WORKER', client)
-    reranker.session = worker.AcceleratorSession(tmp_path / 'reranker.onnx', providers=[reranker._provider])
+    reranker.session = worker.WorkerSession(tmp_path / 'reranker.onnx', providers=[reranker._provider])
     lifetime = serving_reranker(monkeypatch, reranker)
     try:
         # The replacement worker fails too: this recall keeps fusion order.
@@ -356,7 +356,7 @@ def test_frozen_reranking_never_reloads_a_failed_worker(reranker, monkeypatch, t
 
     from daecore import read_posture
     from daecore.inference.failures import AcceleratorError
-    from daecore.inference.sessions import accelerator_worker as worker
+    from daecore.inference.sessions import model_worker as worker
     from tests.inference._worker_recovery_support import faulting_worker
 
     context = get_context('spawn')
@@ -364,7 +364,7 @@ def test_frozen_reranking_never_reloads_a_failed_worker(reranker, monkeypatch, t
     client = worker._WorkerClient(worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts, mode='fatal'))
     monkeypatch.setattr(worker, '_GPU_WORKER', client)
     reranker._provider = 'WebGpuExecutionProvider'
-    reranker.session = worker.AcceleratorSession(tmp_path / 'reranker.onnx', providers=[reranker._provider])
+    reranker.session = worker.WorkerSession(tmp_path / 'reranker.onnx', providers=[reranker._provider])
     try:
         with read_posture.bind(object()), pytest.raises(AcceleratorError):
             list(reranker.rerank('query', ['1', '2', '3', '4']))

@@ -261,7 +261,7 @@ class MakeRerankerArchitectureAwareTests:
         staged.assert_not_called()
 
     def test_cuda_reranker_loads_no_cuda_libraries_in_the_caller(self):
-        # Its CUDA session runs in the accelerator worker, which loads the
+        # Its CUDA session runs in the GPU worker, which loads the
         # NVIDIA libraries itself just before building it.
         staged = []
         runtime = mock.Mock()

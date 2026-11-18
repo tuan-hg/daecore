@@ -20,7 +20,7 @@ from daecore.inference.execution import (
     record_background_hold,
 )
 from daecore.inference.failures import AcceleratorError, is_capacity_refusal
-from daecore.inference.sessions import accelerator_worker as worker
+from daecore.inference.sessions import model_worker as worker
 from tests._helpers.memory_capacity import capacity
 
 MIB = 1024 * 1024

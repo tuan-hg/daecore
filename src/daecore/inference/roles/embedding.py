@@ -35,7 +35,7 @@ class _RoleEncoder(CustomTextEmbedding):
         super().__init__(spec.model_id, **kwargs)
 
     def _load_onnx_model(self, model_dir, model_file, threads, providers=None, **_kwargs):
-        from daecore.inference.sessions.accelerator_worker import create_resident_session
+        from daecore.inference.sessions.model_worker import create_resident_session
 
         if not providers:
             raise ValueError("managed embedding requires an explicit provider chain")

@@ -9,7 +9,7 @@ import pytest
 
 from daecore.inference import execution
 from daecore.inference.failures import AcceleratorError
-from daecore.inference.sessions import accelerator_worker as worker
+from daecore.inference.sessions import model_worker as worker
 from daecore.request_deadline import RequestDeadline, RequestDeadlineExceeded, bind_deadline
 
 

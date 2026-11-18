@@ -149,12 +149,12 @@ def test_only_real_inference_on_the_failed_route_clears_its_failure(indexed, mon
 
 def _recovery_owner(monkeypatch, clock):
     """The worker's real recovery owner, read through the accessor health uses."""
-    from daecore.inference.sessions import accelerator_worker
+    from daecore.inference.sessions import model_worker
     from daecore.inference.sessions._recovery import WorkerRecovery
 
     recovery = WorkerRecovery(SimpleNamespace(generation=1, generation_is_live=lambda generation: generation == 1),
                               clock=clock)
-    monkeypatch.setattr(accelerator_worker, 'recovery_snapshot',
+    monkeypatch.setattr(model_worker, 'recovery_snapshot',
                         lambda _provider, model=None: recovery.snapshot(model))
     return recovery
 
@@ -211,7 +211,7 @@ def test_each_route_reads_the_worker_that_runs_it(indexed, monkeypatch):
     from daecore.inference.failures import AcceleratorError, FailureEvidence
     from daecore.inference.profile import ModelRole
     from daecore.inference.role_health import ROLE_HEALTH
-    from daecore.inference.sessions import accelerator_worker
+    from daecore.inference.sessions import model_worker
     from daecore.inference.sessions._recovery import WorkerRecovery
 
     def owner():
@@ -219,7 +219,7 @@ def test_each_route_reads_the_worker_that_runs_it(indexed, monkeypatch):
                               clock=lambda: 100.)
 
     gpu, cpu = owner(), owner()
-    monkeypatch.setattr(accelerator_worker, 'recovery_snapshot', lambda provider, model=None: (
+    monkeypatch.setattr(model_worker, 'recovery_snapshot', lambda provider, model=None: (
         cpu if provider == 'CPUExecutionProvider' else gpu).snapshot(model))
     # The query embedder served on its CPU route, whose worker then failed.
     ROLE_HEALTH.succeeded(ModelRole.QUERY_EMBEDDING, 'CPUExecutionProvider')

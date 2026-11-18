@@ -70,12 +70,12 @@ from daecore.inference.hardware import CPU_PROVIDER
 from daecore.inference.profile import ModelRole
 from daecore.inference.role_health import ROLE_HEALTH
 from daecore.inference.roles import classifier_artifacts as artifacts
-from daecore.inference.sessions.accelerator_worker import (
+from daecore.inference.sessions.locked_session import LockedSession
+from daecore.inference.sessions.model_worker import (
     construction_admitted,
     create_resident_session,
     device_capacity,
 )
-from daecore.inference.sessions.locked_session import LockedSession
 from daecore.relay_support.diagnostics import stderr_note
 
 # The asserted facets (single taxonomy source: daecore/classifier/facets.py), in

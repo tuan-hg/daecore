@@ -1,4 +1,4 @@
-"""Accelerator worker stand-ins that a spawned child can import cheaply.
+"""Model worker stand-ins that a spawned child can import cheaply.
 
 A spawned worker imports the module defining its target. Keeping stand-ins
 here, away from test modules that import the MCP server stack, keeps child

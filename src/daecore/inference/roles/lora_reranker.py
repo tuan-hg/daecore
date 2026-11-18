@@ -63,10 +63,10 @@ from daecore.inference.sequence_budget import (
     tokenizer_identity_fingerprints,
     tokenizer_post_processor_fingerprint,
 )
-from daecore.inference.sessions.accelerator_worker import (
+from daecore.inference.sessions.locked_session import LockedSession
+from daecore.inference.sessions.model_worker import (
     create_resident_session,
 )
-from daecore.inference.sessions.locked_session import LockedSession
 from daecore.model_ids import RERANKER_MODEL_ID
 from daecore.observability import profile_io as _profile_io
 from daecore.operation_files import replace_file

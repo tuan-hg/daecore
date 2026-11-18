@@ -67,7 +67,7 @@ BUILT_SCRIPTS = {
 
 # Files that start a multiprocessing spawn: what the child runs.
 SPAWNS = {
-    'src/daecore/inference/sessions/_accelerator_transport.py': 'runs model sessions for its parent and admits nothing',
+    'src/daecore/inference/sessions/_worker_transport.py': 'runs model sessions for its parent and admits nothing',
     'src/daecore/workspace/probes.py': 'probes one filesystem path for its parent',
 }
 

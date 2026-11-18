@@ -341,7 +341,7 @@ def test_imports_point_down_the_layers(package):
         ('daecore.daemon.update.transaction', 'daecore.daemon.activation', 'deferred'),
         ('daecore.inference.hardware', 'daecore.inference.accelerator', 'module'),
         ('daecore.inference.profile.state', 'daecore.inference.model.registry', 'deferred'),
-        ('daecore.inference.model.cache', 'daecore.inference.sessions.accelerator_worker', 'deferred'),
+        ('daecore.inference.model.cache', 'daecore.inference.sessions.model_worker', 'deferred'),
         ('daecore.inference.roles.classifier', 'daecore.inference.model_status', 'string'),
         ('daecore.storage.native', 'daecore.storage.index.lexical', 'deferred'),
         ('daecore.storage.database.fs_probe', 'daecore.storage.index.errors', 'module'),

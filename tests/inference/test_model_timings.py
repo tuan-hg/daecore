@@ -4,7 +4,7 @@ import time
 import pytest
 
 from daecore.inference.execution import ModelScheduler, inference_request
-from daecore.inference.sessions import accelerator_worker as worker
+from daecore.inference.sessions import model_worker as worker
 from daecore.observability import rolling
 from daecore.observability.timings import CallTimings, bind_timings, stage
 

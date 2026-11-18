@@ -114,7 +114,7 @@ def test_native_recovery_precedes_classifier_fallthrough(monkeypatch, circuits, 
     import numpy as np
 
     from daecore.inference.execution import inference_request, inference_wait
-    from daecore.inference.sessions import accelerator_worker as worker
+    from daecore.inference.sessions import model_worker as worker
     from tests.inference._worker_recovery_support import faulting_worker
 
     now = [1000.]
@@ -126,7 +126,7 @@ def test_native_recovery_precedes_classifier_fallthrough(monkeypatch, circuits, 
     builds = []
     classifier = _classifier(monkeypatch, [CUDA, CPU], rebuilds=builds)
     classifier.model_dir = tmp_path
-    native = worker.AcceleratorSession(tmp_path / 'model.onnx', providers=[CUDA])
+    native = worker.WorkerSession(tmp_path / 'model.onnx', providers=[CUDA])
     classifier._session = native
 
     def direct_probs(batch):
@@ -394,7 +394,7 @@ def test_an_unanswered_room_check_rebuilds_only_when_no_worker_can_answer(
     checked again shortly: the check is advisory, so even an expiry reported as
     the request's deadline never aborts the call it serves."""
     from daecore.inference.failures import AcceleratorError
-    from daecore.inference.sessions.accelerator_worker import AcceleratorWorkerCrashed
+    from daecore.inference.sessions.model_worker import ModelWorkerCrashed
 
     rebuilds: list = []
     classifier = _classifier(monkeypatch, [CUDA, CPU], rebuilds=rebuilds, capacity_builds={CUDA})
@@ -403,7 +403,7 @@ def test_an_unanswered_room_check_rebuilds_only_when_no_worker_can_answer(
     classifier._session = None
     classifier._build_on_current_tier()
     outcomes = {
-        'no worker': AcceleratorWorkerCrashed(exit_code=None, operation='device_capacity'),
+        'no worker': ModelWorkerCrashed(exit_code=None, operation='device_capacity'),
         'busy': AcceleratorError('gpu_queue_timeout'),
         'no allowance': None,
         'deadline': AcceleratorError('gpu_request_deadline'),

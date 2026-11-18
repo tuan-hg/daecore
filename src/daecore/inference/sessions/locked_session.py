@@ -52,7 +52,7 @@ class LockedSession:
             providers = []
         self._provider = providers[0] if providers else 'unknown'
         # Remote proxies dispatch tickets; the worker owns their native lease.
-        self._remote = getattr(session, 'isolated_accelerator', False) is True
+        self._remote = getattr(session, 'worker_served', False) is True
 
         self._timing = threading.local()
         self._run_options = None

@@ -13,9 +13,9 @@ from daecore.inference.execution import record_background_hold
 from daecore.inference.failures import AcceleratorError
 from daecore.subprocesses import windowless_spawn_context
 
-from ._accelerator_protocol import (
-    AcceleratorWorkerCrashed,
-    AcceleratorWorkerError,
+from ._worker_protocol import (
+    ModelWorkerCrashed,
+    ModelWorkerError,
     _valid_seconds,
 )
 
@@ -60,10 +60,10 @@ class _WorkerTransport:
 
     def _start_locked(self, *, deadline: float) -> None:
         if self._closing:
-            raise AcceleratorWorkerError('The accelerator worker is shutting down.')
+            raise ModelWorkerError('The model worker is shutting down.')
         if self._process is not None and self._process.is_alive():
             if self._quarantined:
-                raise AcceleratorWorkerError('The retired worker has not exited; another worker cannot start yet.')
+                raise ModelWorkerError('The retired worker has not exited; another worker cannot start yet.')
             return
         self._discard_locked(terminate=False)
         self._quarantined = False
@@ -78,7 +78,7 @@ class _WorkerTransport:
         process = context.Process(
             target=_worker_bootstrap,
             args=(child, gpu_reserve_mb(), self._worker_main),
-            name="daecore-accelerator-worker",
+            name="daecore-model-worker",
             daemon=True,
         )
         try:
@@ -86,32 +86,32 @@ class _WorkerTransport:
         except (OSError, RuntimeError) as exc:
             parent.close()
             child.close()
-            raise AcceleratorWorkerError(
-                f"Accelerator worker could not start: {exc}"
+            raise ModelWorkerError(
+                f"Model worker could not start: {exc}"
             ) from exc
         child.close()
         self._process = process
         self._connection = parent
         if self._closing:
             self._discard_locked(terminate=True, wait_seconds=.1)
-            raise AcceleratorWorkerError('The accelerator worker shut down during startup.')
+            raise ModelWorkerError('The model worker shut down during startup.')
         startup_wait = max(0., min(self._start_timeout_sec, deadline - time.perf_counter()))
         if not parent.poll(startup_wait):
             self._discard_locked(terminate=True, wait_seconds=.1)
-            raise AcceleratorWorkerError("Accelerator worker did not become ready", code='gpu_execution_timeout',
+            raise ModelWorkerError("Model worker did not become ready", code='gpu_execution_timeout',
                                          operation='worker startup')
         try:
             ready = parent.recv()
         except (EOFError, OSError) as exc:
             exit_code = self._exit_code_locked()
             self._discard_locked(terminate=True)
-            raise AcceleratorWorkerCrashed(
+            raise ModelWorkerCrashed(
                 exit_code=exit_code,
                 operation="startup",
             ) from exc
         if ready != {"kind": "ready"}:
             self._discard_locked(terminate=True)
-            raise AcceleratorWorkerError("Accelerator worker returned an invalid ready frame")
+            raise ModelWorkerError("Model worker returned an invalid ready frame")
         self._generation += 1
 
 
@@ -166,14 +166,14 @@ class _WorkerTransport:
         process = self._process
         connection = self._connection
         if call.generation is not None and call.generation != self._generation:
-            raise AcceleratorWorkerCrashed(
+            raise ModelWorkerCrashed(
                 exit_code=None,
                 operation=operation,
             )
         if process is None or connection is None or not process.is_alive():
             exit_code = self._exit_code_locked()
             self._discard_locked(terminate=False)
-            raise AcceleratorWorkerCrashed(
+            raise ModelWorkerCrashed(
                 exit_code=exit_code,
                 operation=operation,
             )
@@ -218,12 +218,12 @@ class _WorkerTransport:
             timer.cancel()
         if expired:
             self._discard_locked(terminate=True, wait_seconds=.1)
-            raise AcceleratorWorkerError('The worker was stopped.',
+            raise ModelWorkerError('The worker was stopped.',
                                          code='gpu_execution_timeout', provider=provider, operation=operation)
         if failure is not None:
             exit_code = self._exit_code_locked()
             self._discard_locked(terminate=True)
-            raise AcceleratorWorkerCrashed(
+            raise ModelWorkerCrashed(
                 exit_code=exit_code,
                 operation=operation,
             ) from failure
@@ -252,23 +252,23 @@ class _WorkerTransport:
             })
         ):
             self._discard_locked(terminate=True)
-            raise AcceleratorWorkerError(
-                f"Accelerator worker returned an invalid {operation} response"
+            raise ModelWorkerError(
+                f"Model worker returned an invalid {operation} response"
             )
         spent, waited = response.get('admission_wait'), response.get('admission_seconds')
         allowance = 0. if call.admission is None else call.admission['wait_remaining']
         if not _valid_seconds(spent) or spent > allowance or not _valid_seconds(waited):
             self._discard_locked(terminate=True)
-            raise AcceleratorWorkerError('Accelerator worker returned invalid admission wait')
+            raise ModelWorkerError('Model worker returned invalid admission wait')
         held = response.get('hold_seconds')
         if 'hold_seconds' not in response or (held is not None and not _valid_seconds(held)):
             self._discard_locked(terminate=True)
-            raise AcceleratorWorkerError('Accelerator worker returned invalid execution duration')
+            raise ModelWorkerError('Model worker returned invalid execution duration')
         call.admission_wait, call.admission_seconds = spent, waited
         observations = response.get('memory_decisions', [])
         if not isinstance(observations, list) or not all(isinstance(row, dict) for row in observations):
             self._discard_locked(terminate=True)
-            raise AcceleratorWorkerError('Accelerator worker returned invalid memory observations')
+            raise ModelWorkerError('Model worker returned invalid memory observations')
         if call.budget is not None:
             call.budget.memory_decisions.extend(observations)
 
@@ -282,7 +282,7 @@ class _WorkerTransport:
                 fault = ExecutionQueueLockError.from_payload(response.get('queue_fault'))
             except ValueError as exc:
                 self._discard_locked(terminate=True)
-                raise AcceleratorWorkerError('Accelerator worker returned an invalid queue fault') from exc
+                raise ModelWorkerError('Model worker returned an invalid queue fault') from exc
             raise fault
 
     def _reported_failure(self, response, call):
@@ -290,11 +290,11 @@ class _WorkerTransport:
         if response.get("ok") is True:
             return None
         try:
-            return AcceleratorWorkerError.from_payload({key: response.get(key) for key in
+            return ModelWorkerError.from_payload({key: response.get(key) for key in
                 ('code', 'provider', 'operation', 'detail', 'fault_kind', 'evidence')})
         except ValueError as exc:
             self._discard_locked(terminate=True)
-            raise AcceleratorWorkerError('Accelerator worker returned an invalid model failure',
+            raise ModelWorkerError('Model worker returned an invalid model failure',
                                          provider=call.provider, operation=call.operation) from exc
 
     def _observed_failure(self, fault, call, *, fenced=False):

@@ -21,13 +21,13 @@ from daecore.inference.execution import (
 )
 from daecore.inference.failures import AcceleratorError
 
-from ._accelerator_protocol import (
-    AcceleratorWorkerError,
+from ._recovery import WorkerRecovery
+from ._worker_protocol import (
+    ModelWorkerError,
     _Call,
     _Release,
 )
-from ._accelerator_transport import _WorkerTransport
-from ._recovery import WorkerRecovery
+from ._worker_transport import _WorkerTransport
 
 # Best-effort readings: bounded by, and charged to, the request's availability
 # allowance rather than its operation deadline.
@@ -43,7 +43,7 @@ _RELEASE_TIMEOUT_SEC = 2.0
 _SHUTDOWN_TIMEOUT_SEC = 2.0
 
 
-_LOG = logging.getLogger('daecore.inference.sessions.accelerator_worker')
+_LOG = logging.getLogger('daecore.inference.sessions.model_worker')
 
 
 class _WorkerClient(_WorkerTransport):
@@ -136,11 +136,11 @@ class _WorkerClient(_WorkerTransport):
         try:
             with self._io_lock:
                 if self._closing:
-                    raise AcceleratorWorkerError('The accelerator worker is shutting down.')
+                    raise ModelWorkerError('The model worker is shutting down.')
                 if self._io_thread is None or not self._io_thread.is_alive():
                     self._io_quiet = call.quiet
                     thread = threading.Thread(target=Context().run, args=(self._serve_calls,),
-                                              name='daecore-accelerator-io', daemon=True)
+                                              name='daecore-model-io', daemon=True)
                     thread.start()
                     self._io_thread = thread
                 self._calls.put((call, lease))
@@ -204,7 +204,7 @@ class _WorkerClient(_WorkerTransport):
                     if entry is not None:
                         call, lease = entry
                         with call.lock:
-                            call.error = AcceleratorWorkerError('The model worker dispatcher stopped.',
+                            call.error = ModelWorkerError('The model worker dispatcher stopped.',
                                                                 provider=call.provider, operation=call.operation)
                             lease.release()
                             call.done.set()
@@ -218,7 +218,7 @@ class _WorkerClient(_WorkerTransport):
                 _LOG.exception('Model worker dispatcher recovered from an unexpected failure')
         except Exception:  # noqa: BLE001 - a broken logging handler cannot disable dispatch
             pass
-        return AcceleratorWorkerError(f'Model worker dispatch failed ({exception_text.error_kind(exc)}).',
+        return ModelWorkerError(f'Model worker dispatch failed ({exception_text.error_kind(exc)}).',
                                       provider=self.provider, operation=operation)
 
     def _drain_calls(self):
@@ -321,7 +321,7 @@ class _WorkerClient(_WorkerTransport):
                 thread.start()
             except RuntimeError as exc:
                 self._release_worker = None
-                raise AcceleratorWorkerError('Session cleanup could not start; its obligation remains queued.',
+                raise ModelWorkerError('Session cleanup could not start; its obligation remains queued.',
                                              provider=self.provider, operation='session release') from exc
 
     def _drain_releases(self):

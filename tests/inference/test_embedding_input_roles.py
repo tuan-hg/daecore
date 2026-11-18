@@ -60,7 +60,7 @@ def embedding(tmp_path, request):
 
 
 def test_managed_close_releases_native_memory_before_another_model_runs(embedding):
-    from daecore.inference.sessions.accelerator_worker import create_resident_session
+    from daecore.inference.sessions.model_worker import create_resident_session
 
     held = held_sessions()
     assert len(held) == 1

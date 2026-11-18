@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.inference import hardware, providers, webgpu
-from daecore.inference.sessions import accelerator_worker
+from daecore.inference.sessions import model_worker
 
 
 def _fresh_module(module, monkeypatch):
@@ -174,9 +174,9 @@ def test_cuda_settings_and_cpu_route_are_preserved():
 
 def test_vulkan_uses_the_native_worker_boundary(monkeypatch, tmp_path):
     calls = []
-    monkeypatch.setattr(accelerator_worker, 'AcceleratorSession', lambda *args, **kwargs: calls.append((args, kwargs)))
+    monkeypatch.setattr(model_worker, 'WorkerSession', lambda *args, **kwargs: calls.append((args, kwargs)))
     chain = [hardware.WEBGPU_PROVIDER, 'CPUExecutionProvider']
-    accelerator_worker.create_resident_session(tmp_path / 'model.onnx', providers=chain)
+    model_worker.create_resident_session(tmp_path / 'model.onnx', providers=chain)
     assert calls[0][1]['providers'] == chain
 
 
@@ -290,10 +290,10 @@ def test_vulkan_enumeration_failure_is_not_a_single_adapter(monkeypatch, enum_er
 def test_vulkan_native_oom_rebuilds_but_a_preflight_refusal_does_not():
     from daecore.inference.failures import AcceleratorError
 
-    assert accelerator_worker.needs_session_rebuild(RuntimeError('VK_ERROR_OUT_OF_DEVICE_MEMORY'), hardware.WEBGPU_PROVIDER)
+    assert model_worker.needs_session_rebuild(RuntimeError('VK_ERROR_OUT_OF_DEVICE_MEMORY'), hardware.WEBGPU_PROVIDER)
     refusal = AcceleratorError('gpu_memory_insufficient', provider=hardware.WEBGPU_PROVIDER,
                                operation='admission', detail='no room')
-    assert not accelerator_worker.needs_session_rebuild(refusal, hardware.WEBGPU_PROVIDER)
+    assert not model_worker.needs_session_rebuild(refusal, hardware.WEBGPU_PROVIDER)
 
 
 def test_vulkan_install_plan_pins_both_components():

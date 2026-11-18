@@ -21,7 +21,7 @@ from daecore.inference.execution import (
 from daecore.inference.failures import AcceleratorError, FailureEvidence, native_failure
 
 
-class AcceleratorWorkerError(AcceleratorError):
+class ModelWorkerError(AcceleratorError):
     """The isolated worker could not complete its operation."""
 
     def __init__(self, detail: str, *, provider: str = 'GPU', operation: str = 'worker',
@@ -29,7 +29,7 @@ class AcceleratorWorkerError(AcceleratorError):
         super().__init__(code, provider=provider, operation=operation, detail=detail, fault_kind=fault_kind, evidence=evidence)
 
 
-class AcceleratorWorkerCrashed(AcceleratorWorkerError):
+class ModelWorkerCrashed(ModelWorkerError):
     """The worker process exited before returning an operation result."""
 
     def __init__(self, *, exit_code: int | None, operation: str) -> None:
@@ -37,7 +37,7 @@ class AcceleratorWorkerCrashed(AcceleratorWorkerError):
         self.operation = operation
         detail = "unknown" if exit_code is None else str(exit_code)
         super().__init__(
-            f"Accelerator worker exited during {operation} (exit code {detail})",
+            f"Model worker exited during {operation} (exit code {detail})",
             operation=operation,
         )
 
@@ -108,21 +108,21 @@ def _valid_seconds(value):
 def _decode_worker_admission(message):
     admission, wait_policy = None, 'allowance'
     if not isinstance(message, dict):
-        raise ValueError('Accelerator worker request must be an object')
+        raise ValueError('Model worker request must be an object')
     message = dict(message)
     ticket = message.pop('ticket', None)
     quiet = message.pop('quiet', False)
     if type(quiet) is not bool:
         raise ValueError('invalid native execution diagnostic policy')
     if 'admission' not in message:
-        raise ValueError('Accelerator worker request is missing admission limits')
+        raise ValueError('Model worker request is missing admission limits')
     limits = message.pop('admission')
     if limits is not None:
         if (not isinstance(limits, dict) or set(limits) != {'deadline', 'wait_remaining', 'wait_policy'}
                 or not _valid_seconds(limits['wait_remaining'])
                 or (limits['deadline'] is not None and not _valid_seconds(limits['deadline']))
                 or not isinstance(limits['wait_policy'], str) or limits['wait_policy'] not in WAIT_POLICIES):
-            raise ValueError('Accelerator worker request has invalid admission limits')
+            raise ValueError('Model worker request has invalid admission limits')
         admission = RequestBudget(limits['deadline'], limits['wait_remaining'])
         wait_policy = limits['wait_policy']
     return message, ticket, quiet, admission, wait_policy

@@ -3,7 +3,7 @@
 Native execution providers can fail below Python: an access violation bypasses
 exception handling, so running a model inside the daemon can tear down the MCP
 connection mid-call. Every serving session therefore runs in a spawn-based
-child process, one for accelerator sessions and one for CPU sessions, so CPU
+child process, one for model sessions and one for CPU sessions, so CPU
 work outlives a failed device context. Requests use a private socket
 connection; native failure closes that connection and becomes a normal Python
 exception in the daemon, where that worker's recovery owner replaces the
@@ -39,19 +39,19 @@ from daecore.inference.execution import (
 from daecore.inference.failures import AcceleratorError, FailureEvidence, is_capacity_refusal
 from daecore.inference.hardware import CPU_PROVIDER
 
-from ._accelerator_client import _WorkerClient
-from ._accelerator_protocol import (
-    AcceleratorWorkerCrashed,
-    AcceleratorWorkerError,
+from ._recovery import WorkerRecovery, adequate_minimum, recoverable
+from ._worker_client import _WorkerClient
+from ._worker_protocol import (
+    ModelWorkerCrashed,
+    ModelWorkerError,
     _decode_worker_admission,
     _worker_failure,
 )
-from ._recovery import WorkerRecovery, adequate_minimum, recoverable
 
 
 def needs_session_rebuild(exc: BaseException, provider: str) -> bool:
     """Worker loss invalidates proxies; Vulkan OOM also rebuilds sessions."""
-    if isinstance(exc, AcceleratorWorkerCrashed) or isinstance(exc, AcceleratorError) and exc.worker_invalid:
+    if isinstance(exc, ModelWorkerCrashed) or isinstance(exc, AcceleratorError) and exc.worker_invalid:
         return True
     preflight = isinstance(exc, AcceleratorError) and exc.preflight_refusal
     return provider == 'WebGpuExecutionProvider' and is_capacity_refusal(exc) and not preflight
@@ -109,19 +109,19 @@ def _build_session_options(options: dict[str, Any], providers: list[str]):
         "intra_op_threads",
     }
     if set(options) != allowed:
-        raise ValueError("Accelerator session options do not match the protocol")
+        raise ValueError("Model session options do not match the protocol")
     severity = options["log_severity_level"]
     if severity is not None and (
         isinstance(severity, bool) or not isinstance(severity, int)
     ):
-        raise ValueError("Accelerator log severity must be an integer or null")
+        raise ValueError("Model worker log severity must be an integer or null")
     disable_cpu = options["disable_cpu_fallback"]
     if not isinstance(disable_cpu, bool):
-        raise ValueError("Accelerator CPU-fallback policy must be boolean")
+        raise ValueError("Model worker CPU-fallback policy must be boolean")
 
     threads = options['intra_op_threads']
     if threads is not None and (isinstance(threads, bool) or not isinstance(threads, int) or threads < 1):
-        raise ValueError('Accelerator thread count must be a positive integer or null')
+        raise ValueError('Model worker thread count must be a positive integer or null')
     session_options = resident_session_options(
         log_severity_level=severity, intra_op_threads=threads,
     )
@@ -137,7 +137,7 @@ def _validate_providers(raw: Any) -> list[str]:
     if not isinstance(raw, list) or not raw or not all(
         isinstance(value, str) and value for value in raw
     ):
-        raise ValueError("Accelerator providers must be a non-empty string list")
+        raise ValueError("Model worker providers must be a non-empty string list")
     # The parent chose this worker from the whole chain (see _worker_for).
     return list(raw)
 
@@ -229,10 +229,10 @@ def _handle_worker_request(
     sessions: dict[str, Any],
 ) -> Any:
     if not isinstance(message, dict):
-        raise ValueError("Accelerator worker request must be an object")
+        raise ValueError("Model worker request must be an object")
     request_id = message.get("request_id")
     if isinstance(request_id, bool) or not isinstance(request_id, int):
-        raise ValueError("Accelerator worker request id must be an integer")
+        raise ValueError("Model worker request id must be an integer")
     operation = message.get("operation")
 
     if operation == "create_session":
@@ -255,7 +255,7 @@ def _handle_worker_request(
         return _release_session(message, sessions)
 
 
-    raise ValueError(f"unknown Accelerator worker operation: {operation!r}")
+    raise ValueError(f"unknown model worker operation: {operation!r}")
 
 
 def _create_session(message, sessions):
@@ -269,18 +269,18 @@ def _create_session(message, sessions):
         "geometry",
     }
     if set(message) != required:
-        raise ValueError("Accelerator create-session request has unexpected fields")
+        raise ValueError("Model worker create-session request has unexpected fields")
     session_id = str(message["session_id"])
     if not session_id or session_id in sessions:
-        raise ValueError("Accelerator session id is missing or duplicated")
+        raise ValueError("Model session id is missing or duplicated")
     model_path = Path(str(message["model_path"]))
     if not model_path.is_absolute() or model_path.suffix.casefold() != ".onnx":
-        raise ValueError("Accelerator session model path must name an absolute ONNX file")
+        raise ValueError("Model session model path must name an absolute ONNX file")
     if not model_path.is_file():
-        raise FileNotFoundError(f"Accelerator model is missing: {model_path}")
+        raise FileNotFoundError(f"Model is missing: {model_path}")
     providers = _validate_providers(message["providers"])
     if not isinstance(message["options"], dict):
-        raise ValueError("Accelerator session options must be an object")
+        raise ValueError("Model session options must be an object")
     import onnxruntime as ort
 
     from daecore.inference.batch_geometry import (
@@ -319,12 +319,12 @@ def _run_inputs(message, resident):
         isinstance(output_names, list)
         and all(isinstance(value, str) for value in output_names)
     ):
-        raise ValueError("Accelerator output names must be a string list or null")
+        raise ValueError("Model worker output names must be a string list or null")
     feeds = message["feeds"]
     if not isinstance(feeds, dict) or not all(
         isinstance(key, str) for key in feeds
     ):
-        raise ValueError("Accelerator feeds must be a string-keyed object")
+        raise ValueError("Model worker feeds must be a string-keyed object")
     if resident.plan is not None:
         import numpy as np
 
@@ -344,12 +344,12 @@ def _run_session(message, sessions):
         "final_batch",
     }
     if set(message) != required:
-        raise ValueError("Accelerator run-session request has unexpected fields")
+        raise ValueError("Model worker run-session request has unexpected fields")
     if type(message['final_batch']) is not bool:
-        raise ValueError('Accelerator final batch marker must be a boolean')
+        raise ValueError('Model worker final batch marker must be a boolean')
     resident = sessions.get(str(message["session_id"]))
     if resident is None:
-        raise RuntimeError("Accelerator session is no longer available")
+        raise RuntimeError("Model session is no longer available")
     output_names, feeds = _run_inputs(message, resident)
     with inference_batch(final=message['final_batch']):
         outputs = resident.session.run(output_names, feeds)
@@ -359,9 +359,9 @@ def _run_session(message, sessions):
 def _session_memory(message, sessions):
     required = {"request_id", "operation", "session_id"}
     if set(message) != required:
-        raise ValueError("Accelerator session-memory request has unexpected fields")
+        raise ValueError("Model session-memory request has unexpected fields")
     if str(message["session_id"]) not in sessions:
-        raise RuntimeError("Accelerator session is no longer available")
+        raise RuntimeError("Model session is no longer available")
     reading = sessions[str(message['session_id'])].session.device_memory()
     return None if reading is None else asdict(reading)
 
@@ -369,11 +369,11 @@ def _session_memory(message, sessions):
 def _device_capacity(message, sessions):
     required = {"request_id", "operation", "provider", "model_path"}
     if set(message) != required:
-        raise ValueError("Accelerator device-capacity request has unexpected fields")
+        raise ValueError("Model worker device-capacity request has unexpected fields")
     provider = _validate_providers([message["provider"]])[0]
     model_path = Path(str(message["model_path"]))
     if not model_path.is_absolute() or model_path.suffix.casefold() != ".onnx":
-        raise ValueError("Accelerator model path must name an absolute ONNX file")
+        raise ValueError("Model path must name an absolute ONNX file")
     from daecore.inference.memory_budget import MEMORY_BUDGET
 
     capacity = MEMORY_BUDGET.observe(provider)
@@ -386,14 +386,14 @@ def _device_capacity(message, sessions):
 def _release_session(message, sessions):
     required = {"request_id", "operation", "session_id"}
     if set(message) != required:
-        raise ValueError("Accelerator release-session request has unexpected fields")
+        raise ValueError("Model worker release-session request has unexpected fields")
     resident = sessions.pop(str(message["session_id"]), None)
     if resident is not None:
         resident.session.close()
     return None
 
 
-# One worker process serves every accelerator session and another every CPU
+# One worker process serves every model session and another every CPU
 # session. Each worker owns its child process, its recovery and its queued
 # releases; both execute under the one user-wide model scheduler.
 _GPU_WORKER = _WorkerClient(worker_main=_worker_main, provider='GPU')
@@ -462,10 +462,10 @@ class _SessionRetired(Exception):
     """A borrower retired this proxy's session after the caller checked it."""
 
 
-class AcceleratorSession:
+class WorkerSession:
     """InferenceSession-shaped proxy backed by the worker that runs its provider chain."""
 
-    isolated_accelerator = True
+    worker_served = True
 
     def __init__(
         self,
@@ -491,7 +491,7 @@ class AcceleratorSession:
         self._inputs = self._outputs = None
         self._timing = threading.local()
         if not math.isfinite(self._operation_timeout_sec) or self._operation_timeout_sec <= 0:
-            raise ValueError("Accelerator operation timeout must be finite and positive")
+            raise ValueError("Model worker operation timeout must be finite and positive")
         self._state_lock = threading.RLock()
         self._release_state: dict[str, Any] = {'lock': threading.Lock()}
         self._finalizer = weakref.finalize(
@@ -530,7 +530,7 @@ class AcceleratorSession:
 
     def _create_once(self, ticket):
         if not self._finalizer.alive:
-            raise ValueError('accelerator session is closed')
+            raise ValueError('model session is closed')
         session_id = uuid.uuid4().hex
         payload = {
             "session_id": session_id,
@@ -552,19 +552,19 @@ class AcceleratorSession:
         with self._release_state['lock']:
             if not self._finalizer.alive:
                 self._worker.release('release_session', {'session_id': session_id}, generation=generation)
-                raise ValueError('accelerator session was closed during construction')
+                raise ValueError('model session was closed during construction')
             self._release_state.update({'identity': session_id, 'generation': generation})
         try:
             providers, options, inputs, outputs = _read_session_metadata(result)
         except (AttributeError, KeyError, TypeError, ValueError) as exc:
-            self._refuse_session('Accelerator worker returned invalid session metadata', exc)
+            self._refuse_session('Model worker returned invalid session metadata', exc)
         if self._inputs is not None and (inputs, outputs) != (self._inputs, self._outputs):
             # A replacement rebuilds the same file. The interface its role
             # validated when the first session was built must still hold.
             self._refuse_session('The model interface changed when its session was replaced')
         with self._release_state['lock']:
             if not self._finalizer.alive:
-                raise ValueError('accelerator session was closed during construction')
+                raise ValueError('model session was closed during construction')
             self._session_id, self._generation = session_id, generation
             self._providers, self._provider_options = providers, options
             self._inputs, self._outputs = inputs, outputs
@@ -573,7 +573,7 @@ class AcceleratorSession:
 
     def _refuse_session(self, detail, cause=None):
         self.close()
-        raise AcceleratorWorkerError(detail, code='gpu_provider_failed', fault_kind='non_retryable',
+        raise ModelWorkerError(detail, code='gpu_provider_failed', fault_kind='non_retryable',
             provider=self._requested_providers[0], operation='session construction',
             evidence=FailureEvidence(stage='construction')) from cause
 
@@ -613,7 +613,7 @@ class AcceleratorSession:
         from daecore.inference.memory_budget import Capacity
 
         if not self._finalizer.alive:
-            raise ValueError('accelerator session is closed')
+            raise ValueError('model session is closed')
         budget = request_budget()
         if budget is not None and budget.wait_remaining <= 0:
             return None  # no measurement allowance; the owner plans one conservative row
@@ -622,7 +622,7 @@ class AcceleratorSession:
                 self._state_lock, provider=self._requested_providers[0],
             ):
                 if not self._finalizer.alive:
-                    raise ValueError('accelerator session is closed')
+                    raise ValueError('model session is closed')
                 if self._rebuild_required:
                     return None  # nothing to measure until the next use builds a session
                 result, _generation = self._worker.request(
@@ -710,7 +710,7 @@ class AcceleratorSession:
             self._state_lock, provider=self._requested_providers[0],
         ):
             if not self._finalizer.alive:
-                raise ValueError('accelerator session is closed')
+                raise ValueError('model session is closed')
             if self._rebuild_required:
                 raise _SessionRetired
             result, _generation = self._run_remote(output_names, feeds, ticket=ticket)
@@ -718,7 +718,7 @@ class AcceleratorSession:
                 or not isinstance(result['outputs'], list)
                 or not isinstance(result['native_seconds'], float)
                 or not math.isfinite(result['native_seconds']) or result['native_seconds'] < 0):
-            raise AcceleratorWorkerError("Accelerator worker returned invalid session output")
+            raise ModelWorkerError("Model worker returned invalid session output")
         self._timing.seconds = result['native_seconds']
         return result['outputs']
 
@@ -767,7 +767,7 @@ def create_resident_session(
         isinstance(intra_op_threads, bool) or not isinstance(intra_op_threads, int) or intra_op_threads < 1
     ):
         raise ValueError('thread count must be a positive integer or null')
-    return AcceleratorSession(
+    return WorkerSession(
         model_path,
         providers=providers,
         intra_op_threads=intra_op_threads,
@@ -806,7 +806,7 @@ def device_capacity(provider: str, model_path: Path):
         return None
 
 
-def reset_accelerator_worker_for_tests() -> None:
+def reset_model_workers_for_tests() -> None:
     """Stop both workers and forget their recovery, as a new process would."""
     for client in (_GPU_WORKER, _CPU_WORKER):
         client.shutdown()
@@ -817,12 +817,12 @@ atexit.register(_GPU_WORKER.shutdown)
 atexit.register(_CPU_WORKER.shutdown)
 
 __all__ = [
-    "AcceleratorSession",
-    "AcceleratorWorkerCrashed",
-    "AcceleratorWorkerError",
+    "WorkerSession",
+    "ModelWorkerCrashed",
+    "ModelWorkerError",
     "construction_admitted",
     "create_resident_session",
     "device_capacity",
     "recovery_snapshot",
-    "reset_accelerator_worker_for_tests",
+    "reset_model_workers_for_tests",
 ]

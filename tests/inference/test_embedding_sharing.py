@@ -6,7 +6,7 @@ import pytest
 
 from daecore.inference.model.registry import EMBED_MODEL_SPECS
 from daecore.inference.roles import embedding
-from daecore.inference.sessions.accelerator_worker import AcceleratorWorkerCrashed
+from daecore.inference.sessions.model_worker import ModelWorkerCrashed
 from tests._helpers.memory_capacity import capacity
 
 
@@ -113,13 +113,13 @@ def test_native_replacement_during_a_probe_preserves_both_borrowers(factory, mon
 
 
 def test_failed_tokenizer_preparation_cannot_allocate_a_replacement(monkeypatch):
-    from daecore.inference.sessions import accelerator_worker
+    from daecore.inference.sessions import model_worker
 
     encoder = object.__new__(embedding._RoleEncoder)
     encoder.input_spec = next(iter(EMBED_MODEL_SPECS.values()))
     encoder._geometry = None
     monkeypatch.setattr(embedding, 'load_tokenizer', lambda **_kw: (_ for _ in ()).throw(ValueError('bad tokenizer')))
-    monkeypatch.setattr(accelerator_worker, 'create_resident_session',
+    monkeypatch.setattr(model_worker, 'create_resident_session',
                         lambda *_a, **_kw: pytest.fail('allocated before tokenizer validation'))
     with pytest.raises(ValueError, match='bad tokenizer'):
         encoder._load_onnx_model('unused', 'model.onnx', 1, providers=['CPUExecutionProvider'])
@@ -168,8 +168,8 @@ def test_frozen_embedding_propagates_native_failure_without_reconstructing(facto
 
     make, encoders = factory
     query = make()
-    query.model.failure = AcceleratorWorkerCrashed(exit_code=97, operation='run_session')
-    with read_posture.bind(object()), pytest.raises(AcceleratorWorkerCrashed):
+    query.model.failure = ModelWorkerCrashed(exit_code=97, operation='run_session')
+    with read_posture.bind(object()), pytest.raises(ModelWorkerCrashed):
         list(query.embed(['query'], input_role='query'))
     assert encoders[0].closed == 0 and encoders[0].rebuilds == 0
     # A later completed native attempt can serve through this same view.

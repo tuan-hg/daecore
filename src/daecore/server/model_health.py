@@ -30,7 +30,7 @@ def model_states(*, rerank_degradation=None) -> tuple[dict[str, dict], list[dict
     from daecore.inference.failures import accelerator_message
     from daecore.inference.profile import ModelRole, active_profile, effective_suspect
     from daecore.inference.role_health import ROLE_HEALTH
-    from daecore.inference.sessions.accelerator_worker import recovery_snapshot
+    from daecore.inference.sessions.model_worker import recovery_snapshot
     from daecore.model_ids import CLASSIFIER_MODEL_ID
 
     active = active_profile()
