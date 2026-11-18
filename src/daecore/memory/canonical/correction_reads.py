@@ -75,6 +75,18 @@ def contribution_metadata_sql(*, database: str = 'main', ordinary: str = "json_e
         ELSE {ordinary} END"""
 
 
+def entry_decision_reason(conn, entry_rowid: int) -> str | None:
+    """The reason the decision recorded for the retiring timeline entry at ``entry_rowid``, or None.
+
+    The entry marks where the step happened; its decision states the reason once.
+    """
+    row = conn.execute("""SELECT op.reason FROM events entry
+            JOIN correction_participants target ON target.entry_id=entry.event_id AND target.role='target'
+            JOIN correction_operations op ON op.operation_key=target.operation_key
+            WHERE entry.rowid=?""", (entry_rowid,)).fetchone()
+    return row[0] if row is not None and isinstance(row[0], str) else None
+
+
 def retirement_sql(*, database: str = 'main') -> str:
     """How the retired record of projection row ``r`` ended, as one SQL value.
 
@@ -826,6 +838,7 @@ def closing_entry_rowid_sql(record: str) -> str:
 
 __all__ = ['RETIREMENT_KINDS', 'CorrectionRecord', 'CorrectionRows', 'HeldEntry', 'canceled_correction_ids',
            'closing_entry_rowid_sql', 'closing_event_id', 'closing_transition', 'correction_chain',
-           'correction_dependents', 'correction_events', 'correction_history', 'correction_rows', 'forgotten_predecessors', 'held_entries', 'latest_transition',
+           'correction_dependents', 'correction_events', 'correction_history', 'correction_rows',
+           'entry_decision_reason', 'forgotten_predecessors', 'held_entries', 'latest_transition',
            'matching_correction_ids', 'named_as_winner_sql', 'replaced_memories', 'replacement_component',
            'replacement_relationship', 'retirement_sql', 'subject_events_after_correction', 'undone_effects']

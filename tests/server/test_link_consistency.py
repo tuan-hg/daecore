@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from collections import Counter
 from contextlib import closing
-from dataclasses import replace
 
 import pytest
 
@@ -14,14 +13,12 @@ from daecore.memory.canonical.record_holds import PayloadFailure, create_hold, r
 from daecore.memory.correction import merge_records, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.citations import CitationInput
-from daecore.memory.records.succession import UNAVAILABLE_SUCCESSION
 from daecore.server.lifecycle import get_context
 from daecore.server.reads.links import reader_access, recall_support
 from daecore.storage.index import connections
 from daecore.storage.index.document_writers import delete_document
 from tests._helpers.evidence_ids import shown
 from tests._helpers.memory_revisions import reviewed_revisions
-from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.replies import rendered
 from tests.server._link_fixture import OTHER, TEXTS, WS, _project, _remember, _resolve, _write
 from tests.server._link_fixture import served as served
@@ -58,10 +55,16 @@ def event_chain(served):
     """A valid retained history whose optional surviving routes were cleared."""
     ids = [_remember(served, text) for text in ('Port one is active.', 'Port two is active.', 'Port three is active.')]
     corrections = [correct(served, prior, winner) for prior, winner in zip(ids[:-1], ids[1:], strict=True)]
-    set_exact_record_state(served.store, [
-        replace(served.store.get(record_id), superseded_by=None, succession=UNAVAILABLE_SUCCESSION)
-        for record_id in ids[:-1]
-    ])
+    # Cleared in storage, as the 2026-10-25 conversion cleared them: no write
+    # path clears a route, and a write that touches one restores it.
+    with served.store._locked():
+        conn = served.store.database._connection()
+        with conn:
+            conn.executemany("UPDATE records SET superseded_by=NULL,route_state='unavailable',"
+                             'route_incarnation_id=NULL WHERE id=?', [(record_id,) for record_id in ids[:-1]])
+            conn.executemany('INSERT INTO runtime_state(key, value) VALUES (?, ?) ON CONFLICT(key) '
+                             'DO UPDATE SET value = CAST(runtime_state.value AS INTEGER) + 1',
+                             [('record_revision', '1'), ('query_revision', '1')])
     # The independently expected two decisions survive; this is not a corrupt
     # fixture or an attempt to invent a successor route from its events.
     inspected = read(served, 'inspect', id=ids[-1], include=['lineage'])

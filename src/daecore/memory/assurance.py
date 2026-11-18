@@ -55,6 +55,10 @@ def assurance_declarations() -> FeatureDeclarations:
         ),
         persisted_authority_refs=(
             "authority:store:canonical_citations",
+            "authority:store:correction_cancellations",
+            "authority:store:correction_effects",
+            "authority:store:correction_operations",
+            "authority:store:correction_participants",
             "authority:store:response_writes",
             "authority:store:durable_reference_index",
             "authority:store:event_activity",

@@ -7,7 +7,7 @@ from contextlib import ExitStack
 
 from daecore import file_probe
 from daecore.documents.excerpts import bounded_prefix, unframed_text
-from daecore.memory.canonical.correction_reads import closing_entry_rowid_sql
+from daecore.memory.canonical.correction_reads import closing_entry_rowid_sql, entry_decision_reason
 from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreIntegrityError
 from daecore.memory.canonical.query_projection import padded_time_sql, succession_join_sql
 from daecore.memory.policy import canonical_selection_sql, memory_context_filter_reason
@@ -269,12 +269,12 @@ def _memory_activity(reader, consent, after, *, memory_read, origins, since=None
         reason, note = None, None
         text = unframed_text(record.content, mirrored_header_length(record))
         if retired:
-            event = conn.execute('SELECT reason FROM events WHERE rowid=?', (row['event_rowid'],)).fetchone()
-            if event is None or not isinstance(event[0], str):
+            reason = entry_decision_reason(conn, row['event_rowid'])
+            if reason is None:
                 unreadable = True
                 items.append(omitted)
                 continue
-            reason, text = event[0], None
+            text = None
         elif row['activity_kind'] == 'annotated':
             # A note entry shows that note beside the opening of its memory.
             notes = annotation_previews(record)

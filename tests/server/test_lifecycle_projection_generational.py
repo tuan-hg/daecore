@@ -5,7 +5,6 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
-from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -97,7 +96,16 @@ def test_live_projection_adds_and_retires_records_in_the_serving_generation(serv
     assert serving.notify_projection()
     wait_for_projection(store)
     assert projected_ids(base) == {record.id}
-    persist(store, replace(record, invalid_at=utc_now()))
+    # A retirement arrives with the decision that closes it, as every correction writes it.
+    from daecore.memory.correction import supersede_record
+    from daecore.memory.correction_request import CorrectionRequest
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope('daecore.internal.canonical.store.mutation', initiator=Initiator.INTERNAL):
+        supersede_record(store, record.id, CorrectionRequest(
+            reason='The projection test retires it.', now=utc_now(),
+            expected_revisions=reviewed_revisions(store, record.id)))
     assert serving.notify_projection()
     wait_for_projection(store)
     assert projected_ids(base) == set()

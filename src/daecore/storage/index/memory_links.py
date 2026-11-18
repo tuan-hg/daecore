@@ -112,8 +112,10 @@ def read_memory_links(conn, memory_id: str, owner: str, *, after: int, limit: in
 # notes in their stored order, as ``memory_link_owners`` lists them. The canonical record is attached as
 # ``canonical_memory`` and ``:ids`` names the memories.
 _PAYLOAD_OWNERS = (
+    # The stored record with its retirement fields, which the bare payload column leaves to their own columns.
     'WITH selected AS MATERIALIZED ('
-    'SELECT id,origin,payload FROM canonical_memory.records WHERE id IN (SELECT value FROM json_each(:ids))), '
+    'SELECT id,origin,document AS payload FROM canonical_memory.records '
+    'WHERE id IN (SELECT value FROM json_each(:ids))), '
     'owners AS MATERIALIZED ('
     "SELECT id,0 AS position,'body' AS owner,json_extract(payload,'$.correction_revision_identity') AS revision "
     "FROM selected WHERE origin<>'imported' UNION ALL "

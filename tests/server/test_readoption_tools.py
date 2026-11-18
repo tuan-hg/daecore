@@ -92,8 +92,9 @@ def test_readoption_reason_boundary_is_checked_before_the_memory_changes(served,
     }))
     if length == 256:
         assert result['outcome'] == 'readopted', result
-        event = next(event for event in store.list_events() if shown(event.event_id) == result['adoption_event_id'])
-        assert event.reason == reason
+        # The decision states its reason once; inspection reads it from there.
+        adoption = rendered(tools['inspect'](id=original.id))['adoption']
+        assert adoption['event_id'] == result['adoption_event_id'] and adoption['reason'] == reason
     else:
         assert result['outcome'] == 'refused' and '256' in result['error']['message']
         assert store.get(original.id).to_dict() == before and store.list_events() == events

@@ -373,7 +373,9 @@ def test_imported_file_is_one_activity_and_disabled_or_retired_records_disappear
     searcher.conn.execute('DELETE FROM chunks WHERE rowid=?', (rowid,))
     searcher.conn.commit()
     after = snapshot()
-    assert after['items'] == []
+    # The disabled imports and the memory's own entry are gone; its standing
+    # retirement is reported once instead, as recent retirements are.
+    assert [(item['reference'], item['activity_kind']) for item in after['items']] == [(owned.id, 'retired_outright')]
     assert set(after) == {'items', 'cursor', 'degradations', 'span'}, 'no internal snapshot id leaves the read'
     assert set(after['span']) == {'from', 'to'}
     assert after['span']['to'] == sortable_time('2026-09-02T00:00:00Z')
