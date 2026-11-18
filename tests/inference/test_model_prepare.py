@@ -43,7 +43,7 @@ def test_prepare_models_reports_full_readiness(
     monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_reranker', lambda model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_classifier', lambda: None)
-    result = prepare_models(config, collect=CacheCollectionReport)
+    result = prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None)
     assert result.state == PREPARE_READY
     assert [outcome.state for outcome in result.roles] == [PREPARE_READY] * 3
     assert read_installation() == classifier_installed, 'preparation only reads the choice'
@@ -58,7 +58,7 @@ def test_embedder_failure_fails_the_run_and_stops(model_home, config, monkeypatc
     monkeypatch.setattr(
         prepare_mod, 'prepare_reranker', lambda model_id: touched.append('reranker'),
     )
-    result = prepare_models(config, collect=CacheCollectionReport)
+    result = prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None)
     assert result.state == PREPARE_FAILED
     assert [outcome.role for outcome in result.roles] == ['embedder']
     assert 'download refused' in result.roles[0].detail
@@ -75,7 +75,7 @@ def test_a_refused_model_folder_carries_its_path_and_remedy(model_home, config, 
         raise ControlCustodyError('control path has untrusted write access', managed, 'write')
 
     monkeypatch.setattr(prepare_mod, 'prepare_embedder', refuse)
-    result = prepare_models(config, collect=CacheCollectionReport)
+    result = prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None)
     assert result.state == PREPARE_FAILED
     [outcome] = result.roles
     assert outcome.detail == "Another account can change files in Daecore's model folder"
@@ -92,7 +92,7 @@ def test_a_failed_queue_lock_names_its_repair_on_the_failing_row(model_home, con
         raise fault
 
     monkeypatch.setattr(prepare_mod, 'prepare_embedder', refuse)
-    [outcome] = prepare_models(config, collect=CacheCollectionReport).roles
+    [outcome] = prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None).roles
     # The fault's own text carries the repair; no hook in preparation is needed for it.
     assert (outcome.state, outcome.detail) == (PREPARE_FAILED, f'{config.embedder_model}: {fault}')
     assert outcome.detail.endswith(f'{fault.action}.')
@@ -111,7 +111,7 @@ def test_provider_unavailable_reranker_is_supported_degradation(
     monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_reranker', unavailable)
     monkeypatch.setattr(prepare_mod, 'prepare_classifier', lambda: None)
-    result = prepare_models(config, collect=CacheCollectionReport)
+    result = prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None)
     assert result.state == PREPARE_DEGRADED
     by_role = {outcome.role: outcome for outcome in result.roles}
     assert by_role['reranker'].state == PREPARE_DEGRADED
@@ -132,9 +132,29 @@ def test_a_cpu_reranker_that_cannot_be_built_fails_preparation(model_home, confi
     monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_reranker', unbuildable)
     monkeypatch.setattr(prepare_mod, 'prepare_classifier', lambda: None)
-    result = prepare_models(config, collect=CacheCollectionReport)
+    result = prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None)
     by_role = {outcome.role: outcome for outcome in result.roles}
     assert by_role['reranker'].state == PREPARE_FAILED and not result.servable
+
+
+def test_a_reranker_no_packaged_mapping_reads_fails_preparation(model_home, config, monkeypatch):
+    """Setup and update count a reranker ready only once the relevance mapping
+    fitted to the session they probed is packaged."""
+    probed = SimpleNamespace(realization='cpu-fp32')
+    checked = []
+
+    def unmapped(identity):
+        checked.append(identity)
+        raise RuntimeError('no packaged relevance mapping reads the cpu-fp32 reranker')
+
+    monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
+    monkeypatch.setattr(prepare_mod, 'prepare_reranker', lambda model_id: probed)
+    monkeypatch.setattr(prepare_mod, 'prepare_classifier', lambda: None)
+    result = prepare_models(config, collect=CacheCollectionReport, require_mapping=unmapped)
+    by_role = {outcome.role: outcome for outcome in result.roles}
+    assert checked == [probed]
+    assert by_role['reranker'].state == PREPARE_FAILED and not result.servable
+    assert 'relevance mapping' in by_role['reranker'].detail
 
 
 @pytest.mark.usefixtures('classifier_installed')
@@ -147,7 +167,7 @@ def test_other_reranker_failure_is_a_failure_not_a_degradation(
     monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_reranker', boom)
     monkeypatch.setattr(prepare_mod, 'prepare_classifier', lambda: None)
-    result = prepare_models(config, collect=CacheCollectionReport)
+    result = prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None)
     assert result.state == PREPARE_FAILED
     by_role = {outcome.role: outcome for outcome in result.roles}
     assert by_role['reranker'].state == PREPARE_FAILED
@@ -164,7 +184,7 @@ def test_classifier_failure_degrades_but_names_its_cause(
     monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_reranker', lambda model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_classifier', boom)
-    result = prepare_models(config, collect=CacheCollectionReport)
+    result = prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None)
     assert result.state == PREPARE_DEGRADED
     classifier = result.roles[-1]
     assert classifier.state == PREPARE_DEGRADED
@@ -190,7 +210,7 @@ def test_a_broken_failure_classifier_reports_the_original_fault(
     monkeypatch.setattr(
         lora_reranker, 'RerankerProviderUnavailable', object(),  # not a type
     )
-    result = prepare_models(config, collect=CacheCollectionReport)
+    result = prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None)
     by_role = {outcome.role: outcome for outcome in result.roles}
     assert by_role['reranker'].state == PREPARE_FAILED
     assert 'the real fault' in by_role['reranker'].detail
@@ -209,7 +229,7 @@ def test_prepare_models_refuses_disallowed_ids_before_any_work(
         lambda model_id: (_ for _ in ()).throw(AssertionError('must not run')),
     )
     with pytest.raises(ValueError):
-        prepare_models(config, collect=CacheCollectionReport)
+        prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None)
 
 
 @pytest.mark.usefixtures('classifier_installed')
@@ -233,7 +253,7 @@ def test_prepare_models_reports_every_outcome_through_the_observer(
         yield received.append
         seen.append((role, received[0].state))
 
-    result = prepare_models(config, observe=observe, collect=CacheCollectionReport)
+    result = prepare_models(config, observe=observe, collect=CacheCollectionReport, require_mapping=lambda _reranker: None)
     assert result.state == PREPARE_FAILED
     assert seen == [
         ('embedder', PREPARE_READY),
@@ -333,6 +353,8 @@ def test_prepare_reranker_probes_the_exact_serving_session(model_home, monkeypat
 
     class _Instance:
         batch_size = 4
+        realization = 'vulkan-fp32'
+        serving_realization_sha256 = 'b' * 64
 
         def warmup_inputs(self, *, batch_size):
             calls['warmup_batch'] = batch_size
@@ -351,7 +373,9 @@ def test_prepare_reranker_probes_the_exact_serving_session(model_home, monkeypat
         lambda: ['WebGpuExecutionProvider', 'CPUExecutionProvider'],
     )
     monkeypatch.setattr(lora_reranker, 'make_reranker', construct)
-    prepare_mod.prepare_reranker('daecore/ettin-150m-memory-reranker-ft-v1')
+    identity = prepare_mod.prepare_reranker('daecore/ettin-150m-memory-reranker-ft-v1')
+    # The relevance-mapping check reads the session that was probed.
+    assert (identity.realization, identity.serving_realization_sha256) == ('vulkan-fp32', 'b' * 64)
     assert calls['constructed'] == (
         'daecore/ettin-150m-memory-reranker-ft-v1',
         ('WebGpuExecutionProvider', 'CPUExecutionProvider'),
@@ -389,7 +413,7 @@ def test_prepare_models_leaves_unrelated_model_home_files_alone(
     monkeypatch.setattr(prepare_mod, 'prepare_reranker', lambda _model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_classifier', lambda: None)
 
-    assert prepare_models(config, collect=CacheCollectionReport).state == PREPARE_READY
+    assert prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None).state == PREPARE_READY
     assert graph.read_bytes() == b'operator bytes'
     assert marker.is_file()
 
@@ -403,7 +427,7 @@ def test_a_new_installation_prepares_two_models_and_records_no_choice(
     monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_reranker', lambda model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_classifier', lambda: pytest.fail('the classifier is opt-in'))
-    result = prepare_models(config, collect=CacheCollectionReport)
+    result = prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None)
     assert result.state == PREPARE_READY and result.servable
     assert [row.role for row in result.roles] == ['embedder', 'reranker']
     assert read_installation() == ClassifierInstallation(False, 0)
@@ -416,7 +440,7 @@ def test_removed_classifier_is_not_prepared_or_reenabled_by_model_repair(model_h
     monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_reranker', lambda model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_classifier', lambda: pytest.fail('an absent classifier must not be staged or probed'))
-    result = prepare_models(config, collect=CacheCollectionReport)
+    result = prepare_models(config, collect=CacheCollectionReport, require_mapping=lambda _reranker: None)
     assert result.state == PREPARE_READY and result.servable
     assert [row.role for row in result.roles] == ['embedder', 'reranker']
     assert read_installation() == state

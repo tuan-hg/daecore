@@ -384,7 +384,7 @@ It bypasses the reusable model cache, refuses the weak encryption fallback,
 and on Windows requires a read-back of the sandbox's DPAPI-sealed key.
 `--accelerator` also selects this lane's expected runtime. The Metal lane
 checks both automatic and explicit selection through public setup and status.
-Both Metal release and update runs require an indexed search to consume the
+Every release and update run requires an indexed search to consume the
 measured relevance mapping packaged for the active installed runtime. A missing
 mapping or an unconfirmed result cannot pass that check.
 Release is not a routine local gate.

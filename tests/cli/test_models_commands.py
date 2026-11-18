@@ -71,6 +71,7 @@ def _prepare_patches(stack, plan=None):
     classifier = stack.enter_context(patch(
         'daecore.inference.model_preparation.prepare_classifier',
     ))
+    stack.enter_context(patch('daecore.retrieval.searcher.require_relevance_mapping'))
     stack.enter_context(patch(
         'daecore.inference.model.cache.record_runtime_lease', return_value=Path('lease'),
     ))
@@ -94,11 +95,14 @@ def test_prepare_probes_every_role_on_every_invocation(capsys):
     from daecore.cli.commands.models import cmd_models_prepare
     with ExitStack() as stack:
         embedder, reranker, classifier = _prepare_patches(stack)
+        mapping = stack.enter_context(patch('daecore.retrieval.searcher.require_relevance_mapping'))
         rc = cmd_models_prepare(argparse.Namespace())
     captured = capsys.readouterr()
     assert rc == exit_codes.OK
     embedder.assert_called_once_with(_CONFIG.embedder_model)
     reranker.assert_called_once_with(_CONFIG.reranker_model)
+    # The probed reranker must have the relevance mapping fitted to it for this embedder.
+    mapping.assert_called_once_with(reranker.return_value, _CONFIG.embedder_model)
     classifier.assert_called_once_with()
     assert captured.out.splitlines().count('Checking the local models') == 1
     assert sum(v.startswith('Complete —') for v in closing_verdicts(captured.out)) == 1

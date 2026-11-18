@@ -93,7 +93,7 @@ def test_prepare_leases_the_ready_release_reranker(monkeypatch) -> None:
     )
     report = CacheCollectionReport()
 
-    result = prepare_mod.prepare_models(config, collect=lambda: report)
+    result = prepare_mod.prepare_models(config, collect=lambda: report, require_mapping=lambda _reranker: None)
 
     assert result.state == prepare_mod.PREPARE_READY
     assert {bundle.label for bundle in leased} == {"cuda", "classifier"}

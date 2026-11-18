@@ -185,6 +185,51 @@ def index_fault(
     return None if report.is_ok else report.message
 
 
+def calibration_binding(reranker, embedder_model: str):
+    """Bind qualification to the unchanged ranking policy and the realization that produced the scores.
+
+    None for a reranker without its three serving identities.
+    """
+    from daecore.inference.model.registry import embed_model_fingerprint
+    from daecore.retrieval.prefix_selection import CalibrationBinding
+
+    model_sha = getattr(reranker, 'model_manifest_sha256', None)
+    runtime_sha = getattr(reranker, 'serving_realization_sha256', None)
+    contract_sha = getattr(reranker, 'ranking_contract_sha256', None)
+    if model_sha and runtime_sha and contract_sha:
+        from daecore.retrieval.dense import ranking_policy
+        from daecore.retrieval.lexical import ranking_policy as lexical_policy
+
+        policy = {
+            'reranker_contract': contract_sha,
+            'embedder': embed_model_fingerprint(embedder_model),
+            'text_identity': 'exact-utf8', 'lexical': lexical_policy(),
+            'eligibility': 'current-canonical-before-limit',
+            'dense': ranking_policy(),
+            'first_stage_depth': RERANK_MAX, 'rrf_k': RRF_K_DEFAULT,
+            'query_forms': _QUERY_VARIANT_MAX,
+        }
+        return CalibrationBinding(
+            model_sha, runtime_sha,
+            hashlib.sha256(json.dumps(policy, sort_keys=True, separators=(',', ':')).encode()).hexdigest(),
+        )
+    return None
+
+
+def require_relevance_mapping(reranker, embedder_model: str) -> None:
+    """Refuse a reranker whose scores no packaged relevance mapping reads.
+
+    Setup and update check the session they probed with the binding search
+    computes, so no installation counts a realization ready without the
+    mapping fitted to it.
+    """
+    from daecore.retrieval.prefix_selection import registered_calibration
+
+    if registered_calibration(calibration_binding(reranker, embedder_model)) is None:
+        raise RuntimeError(f'no packaged relevance mapping reads the {getattr(reranker, "realization", None)} '
+                           'reranker, so search could not estimate how relevant its results are')
+
+
 class SemanticSearcher:
     """Hybrid retrieval over a Daecore SQLite index."""
 
@@ -927,31 +972,7 @@ class SemanticSearcher:
         return scores, texts, reranker, degradation
 
     def _calibration_binding(self, reranker):
-        """Bind qualification to the unchanged ranking policy and model realization."""
-        from daecore.inference.model.registry import embed_model_fingerprint
-        from daecore.retrieval.prefix_selection import CalibrationBinding
-
-        model_sha = getattr(reranker, 'model_manifest_sha256', None)
-        runtime_sha = getattr(reranker, 'serving_realization_sha256', None)
-        contract_sha = getattr(reranker, 'ranking_contract_sha256', None)
-        if model_sha and runtime_sha and contract_sha:
-            from daecore.retrieval.dense import ranking_policy
-            from daecore.retrieval.lexical import ranking_policy as lexical_policy
-
-            policy = {
-                'reranker_contract': contract_sha,
-                'embedder': embed_model_fingerprint(self._effective_embedder_model()),
-                'text_identity': 'exact-utf8', 'lexical': lexical_policy(),
-                'eligibility': 'current-canonical-before-limit',
-                'dense': ranking_policy(),
-                'first_stage_depth': RERANK_MAX, 'rrf_k': RRF_K_DEFAULT,
-                'query_forms': _QUERY_VARIANT_MAX,
-            }
-            return CalibrationBinding(
-                model_sha, runtime_sha,
-                hashlib.sha256(json.dumps(policy, sort_keys=True, separators=(',', ':')).encode()).hexdigest(),
-            )
-        return None
+        return calibration_binding(reranker, self._effective_embedder_model())
 
     def _rank_snapshot(self, query_text, query_embedding, *, selection, query_variants=None, rerank=True,
                        canonical_revision=0):

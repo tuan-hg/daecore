@@ -25,7 +25,8 @@ RESTARTING_DAMAGE = "python-removed"
 RELAY_CONTINUITY_SCENARIOS = ("old_relay_reaches_the_new_daemon", "old_relay_starts_the_new_daemon")
 #: Owed when the run uses an isolated keychain on a disposable Mac.
 MACOS_KEYCHAIN_SCENARIOS = ("macos_keychain_isolated", "macos_keychain_roundtrip", "macos_keychain_restored")
-#: Owed by a Metal run whose profile maps a recall back to the memory it seeded.
+#: Owed by a run whose profile maps a recall back to the memory it seeded:
+#: that search reads the relevance mapping measured for the installed runtime.
 RELEVANCE_MAPPING_SCENARIO = "qualified_relevance_mapping"
 #: Owed by an update run whose models serve from a GPU worker: the
 #: promoted service recovers full results after losing its model workers.
@@ -45,7 +46,7 @@ class Profile:
     ``keeps_daemon_running`` keeps the sandbox daemon resident across the run.
     ``accepts_crash_boundary`` and ``accepts_accelerator`` admit
     ``--update-crash-at`` and a non-CPU ``--accelerator``. A Metal run also owes
-    ``metal_scenarios`` and, with ``metal_relevance_mapping``, the relevance
+    ``metal_scenarios``. With ``relevance_mapping``, every run owes the relevance
     mapping of the memory the profile's exercise seeded. With
     ``worker_recovery``, a CUDA or Vulkan run owes the worker-loss recovery.
     """
@@ -60,7 +61,7 @@ class Profile:
     accepts_crash_boundary: bool = False
     accepts_accelerator: bool = False
     metal_scenarios: tuple[str, ...] = ()
-    metal_relevance_mapping: bool = False
+    relevance_mapping: bool = False
     worker_recovery: bool = False
 
     def required_scenarios(self, *, crash_at: str | None, macos_keychain: bool, accelerator: str,
@@ -74,7 +75,7 @@ class Profile:
             + ((DAMAGED_AFTER_CRASH_SCENARIO,) if after_crash else ())
             + (MACOS_KEYCHAIN_SCENARIOS if macos_keychain else ())
             + (self.metal_scenarios if metal else ())
-            + ((RELEVANCE_MAPPING_SCENARIO,) if metal and self.metal_relevance_mapping else ())
+            + ((RELEVANCE_MAPPING_SCENARIO,) if self.relevance_mapping else ())
             + ((WORKER_RECOVERY_SCENARIO,) if self.worker_recovery and accelerator in WORKER_RECOVERY_LANES else ())
         )
 
@@ -142,7 +143,7 @@ _PROFILES = {
         keeps_daemon_running=True,
         accepts_crash_boundary=True,
         accepts_accelerator=True,
-        metal_relevance_mapping=True,
+        relevance_mapping=True,
         worker_recovery=True,
     ),
     PUBLISHED: Profile(
@@ -217,7 +218,7 @@ _PROFILES = {
         accepts_accelerator=True,
         # A Mac run proves automatic selection before the explicit choice.
         metal_scenarios=("daecore_install", "metal_auto_selection", "metal_explicit_selection"),
-        metal_relevance_mapping=True,
+        relevance_mapping=True,
     ),
 }
 

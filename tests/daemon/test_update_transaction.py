@@ -1426,6 +1426,27 @@ def test_a_two_model_preparation_can_commit(installation, monkeypatch):
     assert runtime.current_target() == item.candidate
 
 
+def test_update_requires_the_probed_reranker_to_have_its_relevance_mapping(installation, monkeypatch):
+    from daecore.inference.model_preparation import PrepareResult, RolePrepareOutcome
+
+    item = installation
+    outcomes = tuple(RolePrepareOutcome(name, "ready", name + " proof") for name in ("embedder", "reranker"))
+    prepared = []
+    checked = []
+
+    def prepare(config, **kwargs):
+        prepared.append((config, kwargs["require_mapping"]))
+        return PrepareResult(outcomes)
+
+    monkeypatch.setattr("daecore.inference.model_preparation.prepare_models", prepare)
+    monkeypatch.setattr("daecore.retrieval.searcher.require_relevance_mapping",
+                        lambda reranker, embedder_model: checked.append((reranker, embedder_model)))
+    transaction._execute(item.payload, item.directory)
+    [(config, require_mapping)] = prepared
+    require_mapping("probed reranker")
+    assert checked == [("probed reranker", config.embedder_model)]
+
+
 def test_update_preimage_shortfall_refuses_before_cutover_without_deleting_recovery(installation, monkeypatch):
     from daecore import artifact_cleanup, disk_capacity
 

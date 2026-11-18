@@ -195,6 +195,7 @@ def test_failed_ownership_publication_degrades_prepare_and_skips_collection(
     )
     result = prepare_mod.prepare_models(
         config, collect=lambda: pytest.fail("collection must not run without ownership proof"),
+        require_mapping=lambda _reranker: None,
     )
 
     assert result.state == prepare_mod.PREPARE_DEGRADED

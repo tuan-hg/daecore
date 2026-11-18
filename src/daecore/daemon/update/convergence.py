@@ -186,12 +186,14 @@ def _check_models(config):
     from daecore.daemon import runtime
     from daecore.inference.model.cache import collect_model_cache
     from daecore.inference.model_progress import prepare_or_refuse
+    from daecore.retrieval.searcher import require_relevance_mapping
 
     update_progress.progress_stage("Preparing and verifying the models")
     return prepare_or_refuse(
         config, rerun="daecore update", stream=sys.stdout,
         collect=lambda: collect_model_cache(runtime_targets=runtime.lease_runtime_targets),
         capacity=lambda: prepare_model_capacity(config),
+        require_mapping=lambda reranker: require_relevance_mapping(reranker, config.embedder_model),
     )
 
 

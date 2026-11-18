@@ -146,9 +146,12 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False,
                 ),
             )
         t0 = time.perf_counter()
+        from daecore.retrieval.searcher import require_relevance_mapping
+
         result = prepare_models(
             config, observe=model_preparation_observer(config, rerun=rerun),
             collect=lambda: collect_model_cache(runtime_targets=lease_runtime_targets),
+            require_mapping=lambda reranker: require_relevance_mapping(reranker, config.embedder_model),
         )
         failed = [o for o in result.roles if o.state == PREPARE_FAILED]
         degraded = [o.role for o in result.roles if o.state == PREPARE_DEGRADED]

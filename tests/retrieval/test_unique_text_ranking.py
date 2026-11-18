@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
@@ -26,19 +27,45 @@ def _search(native_text_searcher, selection=None):
     return native_text_searcher.hybrid_search('anchor', [1.0, 0.0, 0.0], selection=selection)
 
 
-@pytest.mark.parametrize('realization_name', ['cuda-fp16', 'vulkan-fp32', 'metal-fp32'])
-def test_release_ranking_resolves_its_packaged_calibration(native_text_searcher, realization_name, monkeypatch):
+RELEASE_REALIZATIONS = ('cuda-fp16', 'vulkan-fp32', 'metal-fp32')
+
+
+def _release_identity(realization_name):
+    """The serving identities a release session of ``realization_name`` carries."""
     from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
-    from daecore.model_ids import EMBEDDER_MODEL_ID, RERANKER_MODEL_ID
-    from daecore.retrieval.prefix_selection import registered_calibration, select_prefix
+    from daecore.model_ids import RERANKER_MODEL_ID
 
     spec = RERANK_BUNDLE_SPECS[RERANKER_MODEL_ID]
     realization = next(item for item in spec.realizations if item.realization == realization_name)
+    return SimpleNamespace(realization=realization_name,
+                           model_manifest_sha256=spec.managed_bundle().manifest_sha256,
+                           serving_realization_sha256=spec.serving_identity(realization)['sha256'],
+                           ranking_contract_sha256=spec.ranking_contract_identity()['sha256'])
+
+
+@pytest.mark.parametrize('realization_name', RELEASE_REALIZATIONS)
+def test_setup_accepts_a_realization_only_with_its_packaged_mapping(realization_name):
+    from daecore.model_ids import EMBEDDER_MODEL_ID
+    from daecore.retrieval.searcher import require_relevance_mapping
+
+    probed = _release_identity(realization_name)
+    require_relevance_mapping(probed, EMBEDDER_MODEL_ID)
+    unmapped = SimpleNamespace(**{**vars(probed), 'serving_realization_sha256': 'f' * 64})
+    with pytest.raises(RuntimeError, match='no packaged relevance mapping'):
+        require_relevance_mapping(unmapped, EMBEDDER_MODEL_ID)
+
+
+@pytest.mark.parametrize('realization_name', RELEASE_REALIZATIONS)
+def test_release_ranking_resolves_its_packaged_calibration(native_text_searcher, realization_name, monkeypatch):
+    from daecore.model_ids import EMBEDDER_MODEL_ID
+    from daecore.retrieval.prefix_selection import registered_calibration, select_prefix
+
+    identity = _release_identity(realization_name)
 
     class Reranker(RerankerSession):
-        model_manifest_sha256 = spec.managed_bundle().manifest_sha256
-        serving_realization_sha256 = spec.serving_identity(realization)['sha256']
-        ranking_contract_sha256 = spec.ranking_contract_identity()['sha256']
+        model_manifest_sha256 = identity.model_manifest_sha256
+        serving_realization_sha256 = identity.serving_realization_sha256
+        ranking_contract_sha256 = identity.ranking_contract_sha256
 
         def rerank(self, _query, passages):
             return [20.0 - rank for rank in range(len(passages))]

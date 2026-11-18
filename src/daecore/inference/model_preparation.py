@@ -19,6 +19,7 @@ import contextlib
 import math
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 from daecore import disk_capacity, exception_text
 from daecore.inference.model.assets import quiet_hub_download
@@ -187,12 +188,13 @@ def prepare_embedder(model_id: str) -> None:
         )
 
 
-def prepare_reranker(model_id: str) -> None:
+def prepare_reranker(model_id: str):
     """Deliver the configured reranker's realization and execute one probe.
 
     Stages the release-fixed realization selected for this host's providers,
     constructs the exact serving session, and runs a real full-envelope rerank
-    whose scores must be complete and finite. Raises
+    whose scores must be complete and finite. Returns the probed session's
+    identities, which bind its relevance mapping. Raises
     :class:`~daecore.inference.roles.lora_reranker.RerankerProviderUnavailable` when
     no supported provider exists — the caller treats that as the documented
     fusion-only degradation, not a failure."""
@@ -206,6 +208,8 @@ def prepare_reranker(model_id: str) -> None:
         providers=rerank_providers(),
     )
     _probe_reranker(instance)
+    identity = SimpleNamespace(**{name: getattr(instance, name, None) for name in (
+        'realization', 'model_manifest_sha256', 'serving_realization_sha256', 'ranking_contract_sha256')})
     from daecore.inference.accelerator import accelerator_label
     from daecore.inference.placement import placement_failure
 
@@ -216,7 +220,7 @@ def prepare_reranker(model_id: str) -> None:
     # two of them would hold the graph on the device twice.
     required = getattr(instance, 'required_provider', None)
     if required is None:
-        return
+        return identity
     chain = [required]
     if getattr(instance, 'include_cpu_control_provider', False):
         chain.append('CPUExecutionProvider')
@@ -227,6 +231,7 @@ def prepare_reranker(model_id: str) -> None:
         raise RuntimeError(
             f'reranker {accelerator_label(required)} placement probe: {reason}'
         )
+    return identity
 
 
 def prepare_classifier() -> None:
@@ -382,7 +387,7 @@ def _null_observe(role: str, detail: str):
     yield lambda outcome: None
 
 
-def prepare_models(config, *, observe=None, collect) -> PrepareResult:
+def prepare_models(config, *, observe=None, collect, require_mapping) -> PrepareResult:
     """Prepare every configured role; report what actually happened.
 
     THE preparation orchestration: setup and update both run their roles
@@ -404,7 +409,9 @@ def prepare_models(config, *, observe=None, collect) -> PrepareResult:
     ``collect`` runs cache collection once this runtime's ownership is
     recorded. Collection must know the runtimes that runtime custody selects,
     which loading code never imports, so every caller supplies it already
-    bound."""
+    bound. ``require_mapping`` receives the probed reranker's identities and
+    raises when no packaged relevance mapping reads its scores; retrieval owns
+    that catalog, so it arrives bound the same way."""
     from daecore.classifier.installation import installed
     from daecore.inference.roles.lora_reranker import RerankerProviderUnavailable
     from daecore.private_files import ControlCustodyError, custody_refusal
@@ -469,7 +476,7 @@ def prepare_models(config, *, observe=None, collect) -> PrepareResult:
             )
         return RolePrepareOutcome('reranker', PREPARE_FAILED, f'{reranker}: {exc}')
 
-    _run('reranker', reranker, lambda: prepare_reranker(reranker), _classify_reranker)
+    _run('reranker', reranker, lambda: require_mapping(prepare_reranker(reranker)), _classify_reranker)
     if classifier_requested:
         _run(
             'classifier', 'classifier', prepare_classifier,

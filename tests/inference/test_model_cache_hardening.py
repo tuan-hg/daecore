@@ -153,7 +153,7 @@ def test_prepare_marks_a_supported_degradation_as_lease_preserving(
         "record_runtime_lease",
         lambda bundles, **kwargs: calls.append((tuple(bundles), kwargs)),
     )
-    result = prepare_models(config, collect=cache_mod.CacheCollectionReport)
+    result = prepare_models(config, collect=cache_mod.CacheCollectionReport, require_mapping=lambda _reranker: None)
 
     assert result.state == PREPARE_DEGRADED
     assert calls and calls[0][1]["preserve_existing"] is True

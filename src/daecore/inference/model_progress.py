@@ -56,16 +56,18 @@ def report_capacity_preparation(preparation, *, rerun: str, stream, error_stream
     return False
 
 
-def prepare_or_refuse(config, *, rerun: str, stream, collect, capacity):
+def prepare_or_refuse(config, *, rerun: str, stream, collect, capacity, require_mapping):
     """Prepare the models, or refuse before downloading when the work
     cannot fit; ``None`` after a refusal. The caller supplies the shared
-    capacity preparation and its bound post-preparation model collection."""
+    capacity preparation, its bound post-preparation model collection and
+    the bound relevance-mapping check."""
     from daecore.inference.model_preparation import prepare_models
 
     if not report_capacity_preparation(capacity(), rerun=rerun, stream=stream):
         return None
     return prepare_models(
         config, observe=model_preparation_observer(config, rerun=rerun), collect=collect,
+        require_mapping=require_mapping,
     )
 
 

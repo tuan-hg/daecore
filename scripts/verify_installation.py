@@ -721,10 +721,11 @@ def _exercise_update(
         accelerator=args.accelerator,
         candidate_dependency_wheels=args.dependency_wheel if args.baseline_dependency_wheel else None,
     )
-    if result.cacheable and args.accelerator == 'metal':
+    if result.cacheable:
         # The baseline this exercise seeded holds the promotaris memory. A
         # mapping that fails revokes the cache; one that raises leaves it.
-        result.cacheable = memory_readback.record_relevance_mapping(drive, mode='metal', token='promotaris')
+        result.cacheable = memory_readback.record_relevance_mapping(drive, mode=args.accelerator,
+                                                                    token='promotaris')
     if result.cacheable:
         result.model_blobs = _keep_model_blobs(drive.box)
     _remove_completely(drive, args, tooling_root=tooling_root, passed=result.cacheable,
@@ -762,9 +763,9 @@ def _exercise_release(
 ) -> None:
     index_published = lifecycle.exercise_lifecycle(drive, args)
     measurements.measure_envelope(drive, args, index_published=index_published)
-    if index_published and args.accelerator == 'metal':
+    if index_published:
         # The lifecycle wrote and indexed the zarvintel memory.
-        memory_readback.record_relevance_mapping(drive, mode='metal', token='zarvintel')
+        memory_readback.record_relevance_mapping(drive, mode=args.accelerator, token='zarvintel')
     # After the measurements, which describe the default installation.
     switched = classifier_switch.exercise_classifier_switch(drive, index_published=index_published)
     adopted = switched and removal.exercise_removal(drive)

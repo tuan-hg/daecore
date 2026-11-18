@@ -97,9 +97,11 @@ def test_each_profile_owes_its_option_dependent_scenarios() -> None:
 
     assert required(quick) == quick.scenarios
     assert required(quick, macos_keychain=True) == quick.scenarios + keychain
-    assert required(update, crash_at=update_drills.UPDATE_CRASH_BOUNDARIES[0]) == update.scenarios + interrupted
+    assert required(update) == update.scenarios + mapping
+    assert required(update, crash_at=update_drills.UPDATE_CRASH_BOUNDARIES[0]) == (
+        update.scenarios + interrupted + mapping)
     assert required(update, crash_at=update_drills.UPDATE_CRASH_BOUNDARIES[0], after_crash="no-network") == (
-        update.scenarios + interrupted + ("update_damaged_after_interruption",))
+        update.scenarios + interrupted + ("update_damaged_after_interruption",) + mapping)
     published = profiles.resolve(profiles.PUBLISHED)
     restarted = required(published, crash_at=update_drills.UPDATE_CRASH_BOUNDARIES[0], after_crash="python-removed")
     assert set(profiles.RELAY_CONTINUITY_SCENARIOS) <= set(published.scenarios)
@@ -109,7 +111,7 @@ def test_each_profile_owes_its_option_dependent_scenarios() -> None:
                     accelerator="metal") == update.scenarios + interrupted + keychain + mapping
     assert required(release, accelerator="metal") == release.scenarios + metal + mapping
     assert required(release, macos_keychain=True, accelerator="metal") == release.scenarios + keychain + metal + mapping
-    assert required(release, accelerator="cuda") == release.scenarios
+    assert required(release, accelerator="cuda") == release.scenarios + mapping
     assert [profile.keeps_daemon_running for profile in (quick, update, release)] == [False, True, False]
 
 
@@ -134,9 +136,9 @@ def test_every_profile_has_exactly_one_exercise(verify_installation) -> None:
     assert set(verify_installation._EXERCISES) == set(profiles.names())
 
 
-def test_update_models_stay_publishable_when_the_metal_mapping_raises(verify_installation, monkeypatch) -> None:
-    """The update exercise proves the models before the Metal relevance mapping
-    runs, so an interrupted mapping still lets finalization publish them."""
+def test_update_models_stay_publishable_when_the_mapping_check_raises(verify_installation, monkeypatch) -> None:
+    """The update exercise proves the models before the relevance mapping check
+    runs, so an interrupted check still lets finalization publish them."""
     def interrupted(*_args, **_kwargs):
         raise KeyboardInterrupt
 
@@ -176,6 +178,7 @@ def test_a_failed_exercise_skips_the_removal_and_opens_its_claims(
         monkeypatch.setattr(module, name, lambda *_args, **_kwargs: False)
     monkeypatch.setattr(lifecycle, "exercise_lifecycle", lambda *_args: True)
     monkeypatch.setattr(measurements, "measure_envelope", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(memory_readback, "record_relevance_mapping", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(removal, "exercise_full_removal",
                         lambda *_args, **_kwargs: pytest.fail("a failed exercise must not be removed"))
     claims = []
@@ -198,6 +201,7 @@ def test_a_failed_exercise_skips_the_removal_and_opens_its_claims(
 def test_a_failed_classifier_switch_keeps_the_installation_for_diagnosis(verify_installation, monkeypatch) -> None:
     monkeypatch.setattr(lifecycle, "exercise_lifecycle", lambda *_args: True)
     monkeypatch.setattr(measurements, "measure_envelope", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(memory_readback, "record_relevance_mapping", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(classifier_switch, "exercise_classifier_switch", lambda *_args, **_kwargs: False)
     for name in ("exercise_removal", "exercise_full_removal"):
         monkeypatch.setattr(removal, name, lambda *_args, **_kwargs: pytest.fail("a failed switch must stay"))
@@ -216,6 +220,9 @@ def test_update_publishes_the_models_it_kept_before_the_purge(verify_installatio
     blob.parent.mkdir(parents=True)
     blob.write_bytes(b"model bytes")
     monkeypatch.setattr(update_exercise, "exercise_update", lambda *_args, **_kwargs: True)
+    mapped = []
+    monkeypatch.setattr(memory_readback, "record_relevance_mapping",
+                        lambda _drive, **kwargs: mapped.append(kwargs) or True)
     removed = []
 
     def purge(drive, *, installer_python):
@@ -240,6 +247,7 @@ def test_update_publishes_the_models_it_kept_before_the_purge(verify_installatio
         tooling_root=tmp_path / "tooling",
     )
 
+    assert mapped == [{"mode": "cpu", "token": "promotaris"}]
     assert removed == [Path("installer-python")]
     assert not box.models_home.exists()
     assert result.cacheable is True
