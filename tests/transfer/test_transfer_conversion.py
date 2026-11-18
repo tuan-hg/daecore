@@ -1086,6 +1086,7 @@ def test_every_event_type_has_an_explicit_conversion_ruling() -> None:
         MemoryEventType.TIER_MODE_CHANGED.value,
         MemoryEventType.SUPERSEDED.value,
         MemoryEventType.CANCELED_CORRECTION.value,
+        MemoryEventType.CORRECTION_PARTICIPANT.value,
         MemoryEventType.CORRECTION_REVERTED.value,
         MemoryEventType.READOPTED.value,
         # Mirrored memory cannot assert citations, so a citation change on a

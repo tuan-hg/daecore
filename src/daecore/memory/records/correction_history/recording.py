@@ -68,7 +68,7 @@ def prepare_correction(
     targets = tuple(Participant('target', target_id, snapshots[target_id]['incarnation_id'],
                                 deepcopy(snapshots[target_id]), event_id)
                     for target_id, event_id in zip(target_ids, event_ids, strict=True))
-    winners = ((Participant('winner', winner_id, winner_incarnation, deepcopy(winner_before)),)
+    winners = ((Participant('winner', winner_id, winner_incarnation, deepcopy(winner_before), memory_event_id()),)
                if winner_id is not None else ())
     operation = Operation(
         public_id=correction_id, kind=mode, at=at, reason=reason, attribution=dict(attribution), assertion=None,
@@ -84,9 +84,8 @@ def correction_entries(operation: Operation, *, assertions: Sequence[MemoryEvent
                        citation_effects: Sequence[MemoryEvent]) -> tuple[MemoryEvent, ...]:
     """A correction's stored entries, in commit order, from its facts and the effect entries it owns.
 
-    One retired-target entry per target, in target order, the first also describing the whole correction; then
-    the assertions bound to that description, as reopenings when the replacement was a retired memory; then the
-    citation changes. Nothing else is read, and nothing passed in changes: each assertion is bound as a copy.
+    The entries for the retired targets come first, followed by the replacement's participation, the bound
+    assertions (reopenings when the replacement was retired), and any citation changes. Nothing else is read, and nothing passed in changes: each assertion is bound as a copy.
     """
     ownership = operation.ownership
     if tuple(event.event_id for event in (*assertions, *citation_effects)) != ownership.owned_event_ids:
@@ -133,7 +132,14 @@ def correction_entries(operation: Operation, *, assertions: Sequence[MemoryEvent
         entry.metadata = {**deepcopy(assertion.metadata), 'operation_head': anchor,
                           'operation_head_target': recorded_on, **reopening}
         bound.append(entry)
-    return (*targets, *bound, *citation_effects)
+    participation = (_participant_entry(operation, winner),) if winner is not None and winner.event_id is not None else ()
+    return (*targets, *participation, *bound, *citation_effects)
+
+
+def _participant_entry(operation: Operation, part: Participant) -> MemoryEvent:
+    # The slot indexed by this entry's id holds the decision, role and memory instance together.
+    return MemoryEvent(event_id=part.event_id, record_id=part.memory_id, event_type=MemoryEventType.CORRECTION_PARTICIPANT,
+                       created_at=operation.at)
 
 
 def prepare_readoption(*, memory_id: str, path: Sequence[MemoryRecord], at: datetime, reason: str,
@@ -143,25 +149,28 @@ def prepare_readoption(*, memory_id: str, path: Sequence[MemoryRecord], at: date
     The entry's identity, minted here, is the readoption's public identity. Each path member keeps only its
     retirement fields, as they stood. Rendering here validates the whole path, before the path is reopened.
     """
+    adoption_id = memory_event_id()
     operation = Operation(
-        public_id=memory_event_id(), kind='readopt', at=at, reason=reason, attribution=dict(attribution),
+        public_id=adoption_id, kind='readopt', at=at, reason=reason, attribution=dict(attribution),
         assertion=deepcopy(assertion), recorded_on=memory_id,
-        participants=tuple(Participant('path', record.id, record.incarnation_id, retirement_state(record))
-                           for record in path),
+        participants=tuple(Participant('path', record.id, record.incarnation_id, retirement_state(record),
+                                       adoption_id if place == 0 else memory_event_id())
+                           for place, record in enumerate(path)),
         disposition=WinnerDisposition.NONE, ownership=None, forgotten_targets=0, incoming_before=None,
     )
     return PreparedRecording(operation, readoption_entries(operation))
 
 
 def readoption_entries(operation: Operation) -> tuple[MemoryEvent, ...]:
-    """A readoption's stored entry, from its facts alone: each memory on its reviewed path as it stood."""
-    return (MemoryEvent(
+    """Record the adoption once on its subject and a non-crediting entry on every other reviewed memory."""
+    adoption = MemoryEvent(
         event_id=operation.public_id, record_id=operation.recorded_on, event_type=MemoryEventType.READOPTED,
         created_at=operation.at, reason=operation.reason,
         metadata={'path': [{'id': part.memory_id, 'incarnation_id': part.incarnation_id, **deepcopy(part.preimage)}
                            for part in operation.path],
                   **operation.attribution, 'assertion': deepcopy(operation.assertion)},
-    ),)
+    )
+    return (adoption, *(_participant_entry(operation, part) for part in operation.path[1:] if part.event_id is not None))
 
 
 @dataclass(frozen=True, slots=True)

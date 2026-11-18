@@ -308,10 +308,10 @@ def test_a_retirement_takes_the_time_of_its_decision_not_of_its_entry(store, mon
 def test_an_undo_takes_the_time_it_was_decided_not_of_its_entries(store):
     targets, winner, described = _merge(store, count=1, prepared=True)
     target = described.operation.targets[0]
-    # Older history created the replacement, and its undo kept it, closed, instead of removing it.
+    # Older history recorded the correction only on the target. Its undo kept the created replacement retired.
     older = replace(described.operation, disposition=WinnerDisposition.CREATED, attribution={}, recorded_on=None,
                     ownership=None, forgotten_targets=None, incoming_before=None,
-                    participants=(target, replace(described.operation.winner, preimage=None)))
+                    participants=(target, replace(described.operation.winner, preimage=None, event_id=None)))
     conn = timeline(tables(), described.entries[:1])
     undo = [MemoryEvent(record_id=memory_id, event_type=MemoryEventType.CORRECTION_REVERTED, created_at=NOW)
             for memory_id in (target.known_id, winner.id)]

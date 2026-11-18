@@ -123,7 +123,7 @@ class Participant:
     # retirement fields as they stood. Its format is the stored one; the ledger's sealed undo and the restore read
     # it whole. None when none was captured, as for a replacement the correction created.
     preimage: dict[str, Any] | None
-    # The history entry that records a target.
+    # The timeline entry for this role. Older decisions can lack a replacement or path entry.
     event_id: str | None = None
 
     @property

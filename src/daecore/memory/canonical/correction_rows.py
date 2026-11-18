@@ -588,9 +588,16 @@ def _decision_entries(stored: StoredOperation):
     participants, undo = operation.participants, stored.cancellation
     if operation.kind == 'readopt':
         yield operation.public_id, operation.recorded_on, ('readopted',)
-    for part in participants:
-        if part.event_id is not None:
+    for place, part in enumerate(participants):
+        if part.event_id is None:
+            continue
+        if operation.kind == 'readopt' and place == 0:
+            if part.event_id != operation.public_id:
+                raise CorrectionHistoryError('the adopted memory must hold its own assertion')
+        elif part.role == 'target':
             yield part.event_id, part.known_id, ('superseded', 'canceled_correction')
+        else:
+            yield part.event_id, part.known_id, ('correction_participant',)
     for place, entry in (undo.undo_entries.items() if undo is not None else ()):
         yield entry, participants[place].known_id, ('correction_reverted',)
 
@@ -630,7 +637,7 @@ def prove_timeline(stored: StoredOperation, timeline: Timeline) -> None:
         raise CorrectionHistoryError('the decision is described by an entry that is not one of its own')
     if anchor is not None and anchor not in timeline and not operation.forgotten_targets:
         raise CorrectionHistoryError('the entry describing the decision is gone though none of its targets was forgotten')
-    retiring = [part.event_id for part in operation.participants if part.event_id is not None]
+    retiring = [part.event_id for part in operation.targets if part.event_id is not None]
     kinds = {timeline[entry][1] for entry in retiring}
     if 'canceled_correction' in kinds:
         if len(kinds) > 1 or undo is None:

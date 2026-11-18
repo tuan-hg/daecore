@@ -411,6 +411,7 @@ class MemoryEvent:
             kind='event',
         )
         self.event_type = MemoryEventType(self.event_type)
+        self._validate_participation()
         from daecore.memory.records.correction_history.occurrences import reopening_instance
 
         reopening_instance(self)
@@ -478,7 +479,13 @@ class MemoryEvent:
                     or not all(is_revision_token(item) for item in carried) or carried != sorted(set(carried))):
                 raise ValueError('arrived carried_notes must be sorted, distinct note revisions')
 
+    def _validate_participation(self) -> None:
+        if self.event_type is MemoryEventType.CORRECTION_PARTICIPANT and (self.reason is not None or self.metadata):
+            raise ValueError('participation is recorded by the decision slot and carries no reason or metadata')
+
     def to_dict(self) -> dict[str, Any]:
+        # Writers can amend events before committing them. A participation entry must still contain only a reference.
+        self._validate_participation()
         return {
             'schema_version': self.schema_version,
             'event_id': self.event_id,

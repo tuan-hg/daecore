@@ -89,6 +89,9 @@ class MemoryEventType(str, Enum):
     # One retained target of a correction or merge. Its occurrence identifies
     # the decision separately from the target's effective retirement state.
     SUPERSEDED = 'superseded'
+    # A replacement or reviewed path member took part in a decision. Its slot binds this entry
+    # to the operation and exact instance. The entry grants no assertion or lifecycle credit.
+    CORRECTION_PARTICIPANT = 'correction_participant'
     # A canceled decision retains structural proof but no reason or reason quotes.
     CANCELED_CORRECTION = 'canceled_correction'
     # Emitted when a record's routing facets are re-derived from its

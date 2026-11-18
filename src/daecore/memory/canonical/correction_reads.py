@@ -300,7 +300,7 @@ def matching_correction_ids(conn, prefix: str, *, limit: int) -> list[str]:
 # The position of the last entry an operation or its undo holds, and of the last entry that retired one of its
 # targets: where the work that came after it begins.
 _HELD_ENTRIES = """(SELECT MAX(entry.rowid) FROM events entry WHERE entry.event_id IN (
-        SELECT slot.entry_id FROM correction_participants slot WHERE slot.operation_key=({key})
+        SELECT slot.entry_id FROM correction_participants slot WHERE slot.operation_key=({key}) AND slot.role='target'
         UNION ALL SELECT slot.undo_entry_id FROM correction_participants slot WHERE slot.operation_key=({key})
         UNION ALL SELECT effect.effect_id FROM correction_effects effect WHERE effect.operation_key=({key})
         UNION ALL SELECT effect.effect_id FROM correction_effects effect JOIN correction_cancellations undone
@@ -335,10 +335,12 @@ def subject_events_after_correction(conn, record_id: str, correction_id: str, *,
                                     applied_only: bool = False) -> list[MemoryEvent]:
     """A memory's later history after a correction's last entry, in append order, including equal-clock writes.
 
-    With ``applied_only`` the boundary is the correction's last retired-target entry instead.
+    With ``applied_only`` the boundary is the correction's last retired-target entry instead. Participation
+    markers describe the same decision and cannot establish independent work on this memory.
     """
     boundary = (_RETIRING_ENTRIES.format(key=_KEY) if applied_only else _HELD_ENTRIES.format(key=_KEY))
-    rows = conn.execute(f'SELECT payload FROM events WHERE record_id=? AND rowid > {boundary} ORDER BY rowid',
+    rows = conn.execute(f"SELECT payload FROM events WHERE record_id=? AND rowid > {boundary} "
+                        "AND event_type!='correction_participant' ORDER BY rowid",
                         (record_id, *(correction_id,) * (1 if applied_only else 4)))
     return [MemoryEvent.from_dict(json.loads(row[0])) for row in rows]
 
@@ -370,7 +372,8 @@ class CorrectionRecord:
         if rows is None:
             return []
         kept = [(entry['rowid'], slot, column, entry) for slot in rows.slots for column in ('entry_id', 'undo_entry_id')
-                if slot[column] is not None and (entry := rows.entries.get(slot[column])) is not None]
+                if (column == 'undo_entry_id' or slot['role'] == 'target')
+                and slot[column] is not None and (entry := rows.entries.get(slot[column])) is not None]
         return sorted(kept, key=lambda item: item[0])
 
     def __bool__(self) -> bool:
@@ -465,7 +468,7 @@ class CorrectionRecord:
             key = instance_commitment(slot.known_id, slot.known_incarnation)
             part = sealed.get(key)
             captured = slot.preimage
-            if part is None or part.role != slot.role or part.event_id != slot.event_id:
+            if part is None or part.role != slot.role or (slot.role == 'target' and part.event_id != slot.event_id):
                 raise CorrectionHistoryError(message)
             expected = decision.snapshot(part, exclusions=exclusions)
             if captured is not None and 'linked_memory_ids' in captured:
@@ -588,9 +591,9 @@ def correction_history(conn, correction_id: str) -> CorrectionRecord:
 
 def correction_events(conn, correction_id: str) -> list[MemoryEvent]:
     """The retained retirement and undo entries of one decision, including held participants."""
-    rows = conn.execute('WITH slots AS (SELECT slot.entry_id,slot.undo_entry_id FROM correction_operations op'
+    rows = conn.execute('WITH slots AS (SELECT slot.role,slot.entry_id,slot.undo_entry_id FROM correction_operations op'
                         ' JOIN correction_participants slot USING(operation_key) WHERE op.public_id=?)'
-                        ' SELECT payload FROM events WHERE event_id IN (SELECT entry_id FROM slots'
+                        " SELECT payload FROM events WHERE event_id IN (SELECT entry_id FROM slots WHERE role='target'"
                         ' UNION SELECT undo_entry_id FROM slots) ORDER BY rowid', (correction_id,))
     return [MemoryEvent.from_dict(json.loads(row[0])) for row in rows]
 
@@ -616,7 +619,7 @@ def held_entries(conn, event_ids) -> dict[str, HeldEntry]:
     rows = conn.execute(
         "WITH wanted(id) AS (SELECT DISTINCT value FROM json_each(?)), held(id, operation_key, role) AS ("
         "SELECT wanted.id, slot.operation_key, 'retirement' FROM wanted CROSS JOIN correction_participants slot "
-        'INDEXED BY idx_correction_retirement_entries ON slot.entry_id=wanted.id '
+        "INDEXED BY idx_correction_retirement_entries ON slot.entry_id=wanted.id AND slot.role='target' "
         "UNION ALL SELECT wanted.id, slot.operation_key, 'undo' FROM wanted CROSS JOIN correction_participants slot "
         'INDEXED BY idx_correction_undo_entries ON slot.undo_entry_id=wanted.id '
         "UNION ALL SELECT wanted.id, effect.operation_key, 'effect' FROM wanted "

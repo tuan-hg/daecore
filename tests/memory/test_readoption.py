@@ -90,10 +90,29 @@ def test_readopting_ancestor_keeps_terminal_retired_and_preserves_its_original_r
     assert not store.get(c.id).is_current and store.get(c.id).superseded_by == a.id
     assert store.get(c.id).invalid_at == terminal.invalid_at
     assert store.get(c.id).closed_by == terminal_retirement['correction_id']
-    assert result.adoption_event_id is not None
+    conn = store.database._connection()
+    slots = list(conn.execute(
+        'SELECT slot.memory_id,slot.incarnation_id,slot.entry_id,e.event_type,e.record_id FROM correction_participants slot'
+        ' JOIN correction_operations op USING(operation_key) JOIN events e ON e.event_id=slot.entry_id'
+        " WHERE op.public_id=? AND slot.role='path' ORDER BY slot.ordinal", (result.adoption_event_id,)))
+    assert [tuple(row) for row in slots] == [
+        (a.id, a.incarnation_id, result.adoption_event_id, 'readopted', a.id),
+        (b.id, b.incarnation_id, slots[1][2], 'correction_participant', b.id),
+        (c.id, c.incarnation_id, slots[2][2], 'correction_participant', c.id),
+    ]
+    markers = {row[2] for row in slots[1:]}
+    assert len(markers) == 2
+    assert not conn.execute("SELECT 1 FROM event_activity a JOIN events e ON e.rowid=a.rowid"
+                            " WHERE e.event_id IN (?,?)", tuple(markers)).fetchone()
     _consistent(store)
     with pytest.raises(CorrectionError):
         revert_correction(store, terminal_retirement['correction_id'], now=NOW + timedelta(days=8))
+    _consistent(store)
+    store.database.commit_erasure({a.id: a.incarnation_id})
+    assert not conn.execute('SELECT 1 FROM correction_operations WHERE public_id=?', (result.adoption_event_id,)).fetchone()
+    assert not conn.execute('SELECT 1 FROM events WHERE event_id IN (?,?,?)',
+                            (result.adoption_event_id, *markers)).fetchone()
+    assert store.get(b.id) is not None and store.get(c.id) is not None
     _consistent(store)
 
 

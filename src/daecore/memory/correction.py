@@ -568,8 +568,7 @@ def readopt_record(
 
     def _prepare(get_record, at):
         participants = _retired_path(get_record, review)
-        # The facts and the entry are taken from the path as it stands, and the path is validated, before any of
-        # it reopens.
+        # Capture and validate the whole reviewed path before changing any member's state.
         adoption = prepare_readoption(memory_id=identity, path=participants, at=at, reason=intent.correction_reason,
                                       attribution=author.attribution, assertion=provenance)
         adoption_id = adoption.operation.public_id
@@ -582,8 +581,8 @@ def readopt_record(
                             corpus_resolver=corpus_resolver, now=at)
         # The citation changes commit with the readoption without being its facts.
         recording = replace(adoption, entries=(*adoption.entries, *cited))
-        materialize_lifecycle(target, events=[*store.database.subject_events_for_record(identity),
-                                              *recording.entries], undone=store.database.undone_effects_for_record(identity), now=at)
+        subject_events = [*store.database.subject_events_for_record(identity), adoption.entries[0], *cited]
+        materialize_lifecycle(target, events=subject_events, undone=store.database.undone_effects_for_record(identity), now=at)
         return recording, {'target_id': identity, 'record': target, 'adoption_event_id': adoption_id}, changed
 
     result = _commit_prepared(store, _prepare, now=now, reviewed_ids=tuple(expected), expected_revisions=expected)

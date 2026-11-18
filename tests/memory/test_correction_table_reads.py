@@ -119,7 +119,8 @@ class _Tables:
                 for applied_only in (False, True):
                     found[('after', memory, correction, applied_only)] = [
                         event.event_id for event in reads.subject_events_after_correction(
-                            conn, memory, correction, applied_only=applied_only)]
+                            conn, memory, correction, applied_only=applied_only)
+                        if reads is not by_entries or event.event_type is not MemoryEventType.CORRECTION_PARTICIPANT]
             found.update(self._history_answers(reads, correction, entries=entries))
         return found
 
@@ -127,9 +128,17 @@ class _Tables:
         """What one correction's history object answers, each question as its caller asks it; with ``entries``,
         also the questions a caller asks with the replacement's own timeline entries in hand."""
         history = reads.correction_history(self.conn, correction)
+        def shared_assessment():
+            assessment = history.assessment()
+            operation = assessment.operation
+            # Legacy events never identified a distinct entry on the replacement. Compare every other fact.
+            participants = tuple(replace(part, event_id=None) if part.role == 'winner' else part
+                                 for part in operation.participants)
+            return replace(assessment, operation=replace(operation, participants=participants))
+
         found = {('history', correction): (bool(history), history.event_ids, history.undone, history.transitions(),
                                            history.applied()),
-                 ('assessment', correction): _outcome(history.assessment)}
+                 ('assessment', correction): _outcome(shared_assessment)}
         if not entries:
             return found
         winner = self.conn.execute(

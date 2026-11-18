@@ -76,7 +76,8 @@ CORRECTION_TABLES = {
 )""",
     # One row per memory involved, in a slot of its own. ``ordinal`` is its place in the operation's ordered
     # participants; a target slot forgetting emptied in older history, whose place was not kept, has none and
-    # counts only as a forgotten target. ``undo_entry_id`` is the entry the operation's undo wrote for this
+    # counts only as a forgotten target. ``entry_id`` identifies this memory's entry when its timeline kept one.
+    # ``undo_entry_id`` is the entry the operation's undo wrote for this
     # memory; older undos chose these ids freely, so they are stored rather than derived. ``route_evidence`` is the
     # route recorded for the period a target's operation closed when the operation itself cannot establish it; it
     # closes nothing and has no position.

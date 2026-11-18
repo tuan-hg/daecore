@@ -40,6 +40,7 @@ def _owned_state_event_types() -> frozenset[str]:
         MemoryEventType.CREATED.value,
         MemoryEventType.SUPERSEDED.value,
         MemoryEventType.CANCELED_CORRECTION.value,
+        MemoryEventType.CORRECTION_PARTICIPANT.value,
         MemoryEventType.CORRECTION_REVERTED.value,
         MemoryEventType.CITATIONS_CHANGED.value,
         MemoryEventType.ARRIVED.value,

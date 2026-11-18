@@ -196,7 +196,7 @@ def verify_corrections(conn, timeline, records):
     if conn is None:
         if any(record.invalid_at is not None or record.closed_by is not None for record in records.values()):
             raise CorrectionHistoryError('a transferred retirement has no correction history')
-        if any(kind in ('superseded', 'canceled_correction', 'correction_reverted', 'readopted')
+        if any(kind in ('superseded', 'canceled_correction', 'correction_reverted', 'readopted', 'correction_participant')
                for _, _, kind, _ in timeline.values()):
             raise CorrectionHistoryError('a correction entry has no transferred decision')
         return
@@ -212,7 +212,7 @@ def verify_corrections(conn, timeline, records):
     if any(record.invalid_at is not None and record.id not in checked for record in records.values()):
         raise CorrectionHistoryError('a transferred retirement has no correction history')
     stray = conn.execute("SELECT event_id FROM events WHERE event_type IN"
-                         " ('superseded','canceled_correction','correction_reverted','readopted')"
+                         " ('superseded','canceled_correction','correction_reverted','readopted','correction_participant')"
                          ' EXCEPT SELECT entry_id FROM correction_participants'
                          ' EXCEPT SELECT undo_entry_id FROM correction_participants'
                          " EXCEPT SELECT public_id FROM correction_operations WHERE kind='readopt' LIMIT 1").fetchone()

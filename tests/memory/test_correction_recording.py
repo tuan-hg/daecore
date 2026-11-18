@@ -55,7 +55,8 @@ def _merge(store):
         winner_incarnation=winner.incarnation_id, disposition=WinnerDisposition.CREATED, winner_before=None,
         incoming_before=None, assertions=[], citation_effects=[],
     ).entries
-    return targets, winner, entries
+    # The old decoder only reads the target entries, as the old format had no entry on the replacement.
+    return targets, winner, [event for event in entries if event.event_type is MemoryEventType.SUPERSEDED]
 
 
 def test_a_recorded_correction_reads_back_as_the_same_complete_decision(store):
@@ -125,6 +126,7 @@ def test_an_undo_that_leaves_out_its_replacement_reads_back_as_nothing_not_even_
                                    disposition=WinnerDisposition.REUSED_CURRENT, canceled_assertions=[],
                                    canceled_citations=[])]
     record_inverse_effects(undo)
+    entries = [entry for entry in entries if entry.event_type is MemoryEventType.SUPERSEDED]
     assert CorrectionHistory(correction, [*entries, *undo]).assessment().canceled
     # The history keeps everything the undo restores, so the undo must account for the replacement as well. One
     # that does not proves nothing, and even the correction's facts are not read past it.
@@ -208,7 +210,11 @@ def test_a_correction_commits_the_facts_it_captured_before_changing_anything(sto
     history = store.database.correction_history(operation.public_id)
     assert history.operation() == operation
     if winner is not None:
-        owned = history.owned_effects(store.subject_events_for_record(winner.id))
+        winner_timeline = store.subject_events_for_record(winner.id)
+        marker, = [entry for entry in winner_timeline if entry.event_id == operation.winner.event_id]
+        assert marker.event_type is MemoryEventType.CORRECTION_PARTICIPANT and marker.metadata == {} and marker.reason is None
+        assert marker.event_id not in operation.ownership.owned_event_ids
+        owned = history.owned_effects(winner_timeline)
         assert tuple(event.event_id for event in owned) == operation.ownership.owned_event_ids
     stored = {event.event_id: event.to_dict() for event in store.list_events()}
     assert [stored[entry.event_id] for entry in recording.entries] == [entry.to_dict() for entry in recording.entries]
