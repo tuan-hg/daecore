@@ -209,15 +209,17 @@ def correction_rows(conn, reference: str, *, after: int = 0, limit: int = 32,
     return CorrectionRows(tuple(dict(row) for row in rows), int(counts[0]), int(counts[1]), digest)
 
 
-def forgotten_predecessors(conn, reference: str):
+def forgotten_predecessors(conn, reference: str, *, component: bool = False):
     """Corrections a visible replacement can still describe after one or more targets were forgotten.
 
     An erased slot supplies a count. A hidden or missing instance supplies no identity and does not count as
     forgotten. Only a visible retirement entry can put a predecessor on the relationship page.
     """
-    eligible, parameters = canonical_selection_sql({})
-    target_visible, target_parameters = canonical_selection_sql({}, alias='visible_target')
-    rows = conn.execute(f"""
+    eligible, _ = canonical_selection_sql({})
+    target_visible, _ = canonical_selection_sql({}, alias='visible_target')
+    scope = _relations_sql(component=True) if component else ''
+    winning = 'winner.memory_id IN (SELECT id FROM connected)' if component else 'winner.memory_id=:root'
+    rows = conn.execute(scope + f"""
         SELECT op.public_id AS correction_id, op.kind AS operation, op.decision_at AS at, op.reason,
                winner.memory_id AS replacement, SUM(target.identity_state='erased') AS replaced_forgotten,
                COUNT(visible_target.id) AS visible_predecessors
@@ -229,13 +231,13 @@ def forgotten_predecessors(conn, reference: str):
         LEFT JOIN record_queries visible_target ON visible_target.id=target.memory_id AND {target_visible}
             AND entry.event_id IS NOT NULL
             AND (target.incarnation_id IS NULL OR target.incarnation_id=visible_target.incarnation_id)
-        WHERE winner.memory_id=? AND winner.role='winner' AND {eligible}
+        WHERE {winning} AND winner.role='winner' AND {eligible}
           AND (winner.incarnation_id IS NULL OR winner.incarnation_id=r.incarnation_id)
           AND op.kind IN ('replace','merge') AND op.decision_at IS NOT NULL
           AND NOT EXISTS (SELECT 1 FROM correction_cancellations c WHERE c.operation_key=op.operation_key)
         GROUP BY op.operation_key HAVING SUM(target.identity_state='erased')>0
         ORDER BY op.decision_at DESC, op.public_id
-    """, (*target_parameters, reference, *parameters))
+    """, {'root': reference})
     return tuple(dict(row) for row in rows)
 
 

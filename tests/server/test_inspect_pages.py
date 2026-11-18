@@ -149,6 +149,55 @@ def _wording(*records):
     return {shown(record.id): record.content for record in records}
 
 
+def test_inspect_pages_corrections_whose_predecessors_were_forgotten(served):
+    tools, _base, store = served
+    winner = store.remember('The surviving policy.').record
+    targets = [store.remember(f'Old policy number {index}.').record for index in range(34)]
+    corrections = {_replace(store, target, winner)['correction_id'] for target in targets}
+    store.database.commit_erasure({target.id: target.incarnation_id for target in targets})
+
+    def inspect(cursor=None):
+        return rendered(tools['inspect'](id=winner.id, include=['lineage'], cursor=cursor))
+
+    first = inspect()
+    assert len(first['correction']['events']) == 4
+    assert first['lineage']['events'] == []
+    decisions = first['lineage']['corrections_with_forgotten_predecessors']
+    assert len(decisions) == 32 and first['lineage']['complete'] is False
+    second = inspect(first['cursor'])
+    assert second['lineage']['complete'] and 'cursor' not in second
+    decisions += second['lineage']['corrections_with_forgotten_predecessors']
+    assert len(decisions) == 34
+    assert {item['correction_id'] for item in decisions} == {shown(identity) for identity in corrections}
+    assert all(item['at'] and item['reason'] == 'A later decision.' and item['replaced_forgotten'] == 1
+               for item in decisions)
+    assert all(shown(target.id) not in json.dumps(decisions) for target in targets)
+    later = store.remember('One more previous policy.').record
+    _replace(store, later, winner)
+    store.database.commit_erasure({later.id: later.incarnation_id})
+    assert inspect(first['cursor'])['error']['code'] == 'cursor_stale'
+
+
+def test_forgotten_decisions_follow_the_last_full_page_of_surviving_relationships(served, monkeypatch):
+    tools, _base, store = served
+    monkeypatch.setattr('daecore.memory.read_facts.LINEAGE_RELATIONSHIPS', 2)
+    winner, targets = _family(store, ['First earlier rule.', 'Second earlier rule.'])
+    lost = store.remember('An earlier forgotten rule.').record
+    correction = _replace(store, lost, winner)
+    store.database.commit_erasure({lost.id: lost.incarnation_id})
+
+    def inspect(cursor=None):
+        return rendered(tools['inspect'](id=targets[0].id, include=['lineage'], cursor=cursor))
+
+    first = inspect()
+    assert not first['lineage']['complete'] and first['lineage']['relationships_shown'] == 2
+    assert 'corrections_with_forgotten_predecessors' not in first['lineage']
+    second = inspect(first['cursor'])
+    assert second['lineage']['complete'] and not second['lineage']['events']
+    only, = second['lineage']['corrections_with_forgotten_predecessors']
+    assert only['correction_id'] == shown(correction['correction_id']) and only['replaced_forgotten'] == 1
+
+
 def test_one_request_reads_every_version_of_a_chain(served):
     tools, _base, store = served
     first, second, third, last = _chain(store, 'first', 'second', 'third', 'last')

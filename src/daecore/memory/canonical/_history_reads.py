@@ -131,8 +131,8 @@ class HistoryReads:
         """Visible, uncanceled correction descriptors and exact snapshot counts."""
         return correction_reads.correction_rows(self._connection(), record_id, **page)
 
-    def forgotten_predecessors(self, record_id: str):
-        return correction_reads.forgotten_predecessors(self._connection(), record_id)
+    def forgotten_predecessors(self, record_id: str, *, component: bool = False):
+        return correction_reads.forgotten_predecessors(self._connection(), record_id, component=component)
 
     def replaced_memories(self, record_id: str) -> tuple[str, ...]:
         """The memories this one replaced, so a reader can tell what lies further back."""

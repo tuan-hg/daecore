@@ -67,10 +67,22 @@ class InspectionPager:
         return INSPECTION_BODY_LIMIT + 1 if self.include_bodies else None
 
     @property
-    def lineage_after(self) -> int | None:
+    def lineage_after(self) -> int | str | None:
         if 'lineage' not in self.active:
             return None
         value = self.page['after'].get('lineage', '0') if self.page is not None else '0'
+        if value.startswith('corr_'):
+            from daecore.evidence_identity import (
+                EvidenceIdentityError,
+                EvidenceKind,
+                require_canonical_kind,
+            )
+
+            try:
+                require_canonical_kind(value, EvidenceKind.CORRECTION, operation='correction history page')
+            except EvidenceIdentityError as exc:
+                raise PageError('invalid_cursor', 'invalid correction id; restart without a cursor') from exc
+            return value
         if not value.isascii() or not value.lstrip('-').isdecimal() or value.count('-') > 1:
             raise PageError('invalid_cursor', 'invalid relationship position; restart without a cursor')
         return int(value)

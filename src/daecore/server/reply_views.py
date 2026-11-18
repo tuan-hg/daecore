@@ -62,7 +62,7 @@ MEMORY_STATE_TIME_PATHS = (('retired_at',), ('adoption', 'at'))
 # locally too; a date known only to the day names no offset and stays as written.
 _SHOWN_TIMES = (
     *NAME_DETAILS_TIME_PATHS,
-    *CORRECTION_TIME_PATHS, ('lineage', 'events', '[]', 'at'),
+    *CORRECTION_TIME_PATHS, ('lineage', 'events', '[]', 'at'), ('lineage', 'corrections_with_forgotten_predecessors', '[]', 'at'),
     *(('retirement', *path) for path in MEMORY_STATE_TIME_PATHS), ('adoption', 'at'),
     ('created_at',), ('first_recorded_at',), ('updated_at',), ('invalid_at',), ('revision_first_seen_at',),
     ('date',), ('corpus_date',), ('recorded_at',),

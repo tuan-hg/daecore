@@ -5,6 +5,8 @@ record, renews a citation, or mistakes a past operation for the current route.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import Any, Literal, NotRequired, TypedDict
 
 from daecore.memory.correction_state import resolve_successor
@@ -207,7 +209,7 @@ class MemoryRead:
                 facts['correction'] = summary
                 facts['corrected'] = True
                 if SUMMARY_RELATIONSHIPS < rows.total <= LINEAGE_RELATIONSHIPS:
-                    expanded = {**summary, 'events': self._groups(rows.rows, forgotten),
+                    expanded = {**summary, 'events': self._groups(rows.rows, forgotten, limit=LINEAGE_RELATIONSHIPS),
                                 'relationships_shown': len(rows.rows)}
                     # These rows may show what the short summary only pointed past.
                     expanded.pop('older_history', None)
@@ -242,14 +244,14 @@ class MemoryRead:
         rows = self.reader.correction_relationships(record.id, limit=SUMMARY_RELATIONSHIPS, newest=True)
         return self._summary(record, rows, self.reader.forgotten_predecessors(record.id))
 
-    def _groups(self, selected, forgotten):
+    def _groups(self, selected, forgotten, *, limit):
         groups = group_relationships(selected)
         by_id = {group['correction_id']: group for group in groups}
         for row in forgotten:
             group = by_id.get(row['correction_id'])
             if group is not None:
                 group['replaced_forgotten'] = row['replaced_forgotten']
-            elif not row['visible_predecessors']:
+            elif not row['visible_predecessors'] and len(groups) < limit:
                 # A surviving decision supplies these facts without adding a position to the memory's timeline.
                 groups.append({key: value for key, value in row.items() if key != 'visible_predecessors'} | {'replaces': []})
         return groups
@@ -262,7 +264,7 @@ class MemoryRead:
         summary: CorrectionSummary = {
             'scope': 'direct',
             'resolution': 'unavailable' if resolution.state == 'pending' else resolution.state,
-            'events': self._groups(selected, forgotten), 'events_total': rows.corrections,
+            'events': self._groups(selected, forgotten, limit=SUMMARY_RELATIONSHIPS), 'events_total': rows.corrections,
             'relationships_shown': len(selected), 'relationships_total': rows.total,
         }
         if missing := _unattributed(selected):
@@ -287,16 +289,44 @@ class MemoryRead:
         replaced = {row['predecessor'] for row in rows if record.id in (row['replacement'], row['current_replacement'])}
         return any(set(self.reader.replaced_memories(identity)) - shown for identity in sorted(replaced - {record.id}))
 
-    def lineage(self, record, *, after: int = 0) -> dict[str, Any]:
-        page = self.reader.correction_relationships(record.id, after=after,
-                                                   limit=LINEAGE_RELATIONSHIPS + 1, component=True)
-        rows = page.rows[:LINEAGE_RELATIONSHIPS]
-        more = len(page.rows) > len(rows)
-        return {'scope': 'component', 'events': group_relationships(rows),
+    def lineage(self, record, *, after: int | str = 0) -> dict[str, Any]:
+        """Page retained relationships in timeline order, then the decisions whose earlier entries are gone.
+
+        A row position resumes the timeline. A correction id resumes the separate list of surviving decisions
+        in date order. The page token binds both populations, including each decision's visible facts.
+        """
+        positioned = isinstance(after, int)
+        page = self.reader.correction_relationships(record.id, after=after if positioned else 0,
+                                                   limit=LINEAGE_RELATIONSHIPS + 1 if positioned else 1, component=True)
+        rows = page.rows[:LINEAGE_RELATIONSHIPS] if positioned else ()
+        forgotten = self.reader.forgotten_predecessors(record.id, component=True)
+        remaining = [row for row in forgotten if not row['visible_predecessors']]
+        count = len(remaining)
+        if not positioned:
+            # If the resume point disappeared, the changed membership invalidates the caller's cursor.
+            offset = next((i + 1 for i, row in enumerate(remaining) if row['correction_id'] == after), count)
+            remaining = remaining[offset:]
+        facts = remaining[:LINEAGE_RELATIONSHIPS - len(rows)]
+        more_rows = positioned and len(page.rows) > len(rows)
+        more_facts = len(remaining) > len(facts)
+        next_after = None
+        if more_rows or (more_facts and not facts):
+            next_after = rows[-1]['position']
+        elif more_facts:
+            next_after = facts[-1]['correction_id']
+        groups = self._groups(rows, (row for row in forgotten if row['visible_predecessors']), limit=len(rows))
+        membership = page.membership
+        if forgotten:
+            membership = hashlib.sha256(json.dumps([membership, forgotten], sort_keys=True).encode()).hexdigest()
+        return {'scope': 'component', 'events': groups,
                 'relationships_total': page.total, 'relationships_shown': len(rows),
-                'events_total': page.corrections, 'complete': not more,
+                'events_total': page.corrections + count, 'complete': next_after is None,
+                **({'corrections_with_forgotten_predecessors': [
+                    {key: value for key, value in row.items() if key != 'visible_predecessors'} for row in facts
+                ]} if facts else {}),
                 **({'links_without_history': missing} if (missing := _unattributed(rows)) else {}),
-                **({'after': rows[-1]['position']} if more else {}), 'membership': page.membership}
+                **({'after': next_after} if next_after is not None else {}),
+                'membership': membership}
 
 
 __all__ = ['replacement_link', 'MemoryRead', 'MemoryDecisionFacts', 'MemoryReadFacts', 'CorrectionSummary', 'CorrectionGroup',

@@ -204,7 +204,13 @@ def render_inspection_markdown(payload: dict) -> str:
             for event in history.get('events', ()):
                 lines.append(f"- `{shown(event['correction_id'])}` {event['operation']} at `{event['at']}`: {event['reason']}")
                 lines.append(f"  replaces: {', '.join(shown(item) for item in event['replaces']) or 'unavailable'}")
-            if history.get('relationships_shown') != history.get('relationships_total'):
+            retained = history.get('corrections_with_forgotten_predecessors', ())
+            if retained:
+                lines.extend(('', '### Corrections with forgotten predecessors', ''))
+                for decision in retained:
+                    lines.append(f"- `{shown(decision['correction_id'])}` {decision['operation']} "
+                                 f"at `{decision['at']}`: {decision['reason']}")
+            if history.get('complete') is False or (not lineage and history.get('relationships_shown') != history.get('relationships_total')):
                 lines.append('- More correction relationships remain; use the inspect tool with include=["lineage"].')
             lines.append('')
         elif lane == 'mirrored_memory':

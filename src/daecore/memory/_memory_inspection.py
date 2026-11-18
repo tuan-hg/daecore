@@ -66,7 +66,7 @@ class MemoryView:
     delivered_limit: int
     include_bodies: bool = False
     show: Callable | None = None
-    lineage_after: int | None = None
+    lineage_after: int | str | None = None
     citations: Any = None
     names_factory: Callable | None = None
     sections: frozenset[str] | None = None

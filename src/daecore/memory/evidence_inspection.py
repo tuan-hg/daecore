@@ -72,7 +72,7 @@ class InspectionOptions:
     selections: Mapping | None = None
     show: Callable | None = None
     classifier_installed: bool | None = None
-    lineage_after: int | None = None
+    lineage_after: int | str | None = None
     citations: Any = None
     names_factory: Callable | None = None
     sections: frozenset[str] | None = None

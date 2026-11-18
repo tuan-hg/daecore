@@ -47,7 +47,7 @@ def inspect(
         'projected history, total and cursor); delivered_queries (recent completed response deliveries, '
         'not proof of host use, and lifecycle-credit flags); lineage (paged correction relationships across '
         'the retained component, '
-        'including merge branches, reasons and dates); '
+        'including merge branches and the dates and reasons of corrections whose predecessors were forgotten); '
         'lifecycle_details (full state and deadlines); hashes (revision and citation target bindings, and an '
         "imported memory's file and piece hashes); bodies (exact "
         'wording of every other memory in its correction history, earlier or later, up to 32 bodies per page); '

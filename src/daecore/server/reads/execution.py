@@ -768,7 +768,7 @@ def _visible_evidence(kind: EvidenceKind, index) -> dict | None:
     return None
 
 
-def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: int | None = None,
+def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: int | str | None = None,
                        sections: frozenset[str] | None = None, bodies_after: str = '',
                        bodies_limit: int | None = None) -> RetrievalExecution:
     """Resolve one exact typed reference without models, logs, or mutation.
