@@ -4,7 +4,7 @@ CUDA sessions return unused arena regions at the final batch, after every
 batch of background work, or sooner under memory pressure, so an agent's
 request finds the memory index work used. Running another model during that release can stall every
 stream; the scheduler keeps the models within the same device budget. CPU calls share this boundary.
-CUDA and Vulkan serving sessions adopt their dispatch ticket in the worker.
+Serving sessions adopt their dispatch ticket in the worker that runs them.
 """
 from __future__ import annotations
 

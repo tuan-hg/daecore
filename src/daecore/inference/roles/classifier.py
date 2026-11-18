@@ -458,8 +458,8 @@ class FacetClassifier:
         qualified accelerated realization owns its own retry (one whole-batch
         retry on a rebuilt session, then fallthrough), so the Vulkan
         worker's crash retry is disabled for it: one retry, one owner.
-        Vulkan construction and execution live in the crash-contained
-        worker; LockedSession still serializes any local unknown provider.
+        Every tier's session lives in the crash-contained worker for its
+        provider.
         The log floor stays at ERROR, scoped to this session: the previous
         DeBERTa-v3 bundle emitted ~70 benign constant-folding WARNINGs per
         build, and quieting is harmless for any bundle. The session can live

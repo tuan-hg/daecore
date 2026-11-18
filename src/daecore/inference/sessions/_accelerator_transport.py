@@ -30,8 +30,10 @@ def _worker_bootstrap(connection, reserve_mb: int, worker_main) -> None:
 class _WorkerTransport:
     """Own one child generation and its bounded socket exchanges."""
 
-    def __init__(self, worker_main, start_timeout_sec):
+    def __init__(self, worker_main, start_timeout_sec, provider):
         self._worker_main = worker_main
+        # Names this worker's domain in the failures it reports itself.
+        self.provider = provider
         self._start_timeout_sec = float(start_timeout_sec)
         self._lock = threading.RLock()
         self._process = None
@@ -216,7 +218,7 @@ class _WorkerTransport:
             timer.cancel()
         if expired:
             self._discard_locked(terminate=True, wait_seconds=.1)
-            raise AcceleratorWorkerError('The worker was retired; retry after GPU availability recovers.',
+            raise AcceleratorWorkerError('The worker was stopped.',
                                          code='gpu_execution_timeout', provider=provider, operation=operation)
         if failure is not None:
             exit_code = self._exit_code_locked()

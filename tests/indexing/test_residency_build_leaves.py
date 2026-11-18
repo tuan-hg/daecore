@@ -6,7 +6,6 @@ GPU. Native release checks use a tiny CPU identity model made by the test.
 """
 from __future__ import annotations
 
-import weakref
 from types import SimpleNamespace
 
 import pytest
@@ -111,14 +110,13 @@ class TestBuildEmbedderLease:
 
 
 @pytest.mark.parametrize('admission', [False, True])
-def test_build_release_frees_native_cpu_session_before_any_later_work(tmp_path, monkeypatch, admission):
+def test_build_release_frees_the_cpu_session_without_waiting_for_later_work(tmp_path, monkeypatch, admission):
     import onnx
-    import onnxruntime as ort
     from onnx import TensorProto, helper
 
     from daecore.inference.admission_teacher import AdmissionTeacherEmbedder
-    from daecore.inference.execution import MODEL_SCHEDULER
     from daecore.inference.sessions.accelerator_worker import create_resident_session
+    from tests._helpers.model_memory import held_sessions, wait_until_released
 
     graph = helper.make_graph([helper.make_node('Identity', ['input'], ['output'])], 'build-release',
                               [helper.make_tensor_value_info('input', TensorProto.FLOAT, [1])],
@@ -127,39 +125,28 @@ def test_build_release_frees_native_cpu_session_before_any_later_work(tmp_path, 
     model.ir_version = 9
     path = tmp_path / 'identity.onnx'
     onnx.save(model, path)
-    native_refs = []
-    constructor = ort.InferenceSession
-
-    def observed(*args, **kwargs):
-        native = constructor(*args, **kwargs)
-        native_refs.append(weakref.ref(native))
-        return native
 
     def make(**_kwargs):
         session = create_resident_session(path, providers=['CPUExecutionProvider'], intra_op_threads=1)
         return SimpleNamespace(close=session.close)
 
-    monkeypatch.setattr(ort, 'InferenceSession', observed)
     monkeypatch.setattr(embedders, 'make_embedder', make)
     monkeypatch.setattr(embedders, 'make_admission_embedder', lambda **kw: AdmissionTeacherEmbedder(
         make(**kw), tokenizer=None, max_tokens=512))
     lease = embedders.BuildEmbedderLease(model_id='build-release', providers=['CPUExecutionProvider'])
-    try:
-        if admission:
-            lease.admission_session()
-        else:
-            lease.session()
-        assert len(native_refs) == 1 and native_refs[0]() is not None
-        if admission:
-            lease.release_admission()
-        else:
-            lease.release()
-        assert not lease.live and not lease.admission_live
-        assert native_refs[0]() is None, 'Release must not wait for a future native operation'
-    finally:
-        # A failing regression must not leave its deferred native allocation alive.
-        with MODEL_SCHEDULER.hold(provider='CPUExecutionProvider'):
-            pass
+    if admission:
+        lease.admission_session()
+    else:
+        lease.session()
+    held = held_sessions()
+    assert len(held) == 1
+    if admission:
+        lease.release_admission()
+    else:
+        lease.release()
+    assert not lease.live and not lease.admission_live
+    # The worker frees the session's memory on its own, before any later model work.
+    wait_until_released(held)
 
 
 def test_build_release_keeps_failed_owners_for_retry_and_closes_the_other_session(monkeypatch):

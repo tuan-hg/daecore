@@ -1,14 +1,16 @@
-"""Crash-contained accelerator model sessions.
+"""Crash-contained model sessions, one worker process per execution domain.
 
-Accelerators use native execution providers. An access violation bypasses Python
-exception handling, so running it inside the daemon can tear down the MCP
-connection mid-call. This module keeps one spawn-based child process as the
-only owner of serving GPU sessions. Requests use a private socket connection;
-native failure closes that connection and becomes a normal Python exception in the
-daemon, where the client's shared recovery owner replaces the session or worker.
+Native execution providers can fail below Python: an access violation bypasses
+exception handling, so running a model inside the daemon can tear down the MCP
+connection mid-call. Every serving session therefore runs in a spawn-based
+child process, one for accelerator sessions and one for CPU sessions, so CPU
+work outlives a failed device context. Requests use a private socket
+connection; native failure closes that connection and becomes a normal Python
+exception in the daemon, where that worker's recovery owner replaces the
+session or the worker.
 
-CPU stays in-process. The worker is not a second daemon, owns no
-authority, persists no content, and exits with its parent.
+A worker is not a second daemon, owns no authority, persists no content, and
+exits with its parent.
 """
 from __future__ import annotations
 
@@ -35,6 +37,7 @@ from daecore.inference.execution import (
     request_scope,
 )
 from daecore.inference.failures import AcceleratorError, FailureEvidence, is_capacity_refusal
+from daecore.inference.hardware import CPU_PROVIDER
 
 from ._accelerator_client import _WorkerClient
 from ._accelerator_protocol import (
@@ -43,13 +46,11 @@ from ._accelerator_protocol import (
     _decode_worker_admission,
     _worker_failure,
 )
-from ._recovery import adequate_minimum, recoverable
+from ._recovery import WorkerRecovery, adequate_minimum, recoverable
 
 
 def needs_session_rebuild(exc: BaseException, provider: str) -> bool:
     """Worker loss invalidates proxies; Vulkan OOM also rebuilds sessions."""
-    if provider not in GPU_PROVIDERS:
-        return False
     if isinstance(exc, AcceleratorWorkerCrashed) or isinstance(exc, AcceleratorError) and exc.worker_invalid:
         return True
     preflight = isinstance(exc, AcceleratorError) and exc.preflight_refusal
@@ -137,10 +138,8 @@ def _validate_providers(raw: Any) -> list[str]:
         isinstance(value, str) and value for value in raw
     ):
         raise ValueError("Accelerator providers must be a non-empty string list")
-    providers = list(raw)
-    if providers[0] not in GPU_PROVIDERS:
-        raise ValueError("An accelerator must be the worker's lead provider")
-    return providers
+    # The parent chose this worker from the whole chain (see _worker_for).
+    return list(raw)
 
 
 def _bind_session_provider(session: Any, providers: list[str]) -> None:
@@ -192,7 +191,8 @@ def _worker_main(connection) -> None:
                 cleanup = message.get('operation') == 'release_session'
                 with inference_wait(wait_policy), \
                         execution.MODEL_SCHEDULER.execute(ticket, cleanup=cleanup, budget=admission, quiet=quiet,
-                                             background_timeout=None if cleanup else NATIVE_OPERATION_SECONDS) as native_scope, \
+                                             background_timeout=None if cleanup else NATIVE_OPERATION_SECONDS,
+                                             provider=provider) as native_scope, \
                         request_scope(admission):
                     admission_seconds = time.perf_counter() - admission_started
                     result = _handle_worker_request(message, sessions=sessions)
@@ -330,7 +330,7 @@ def _run_inputs(message, resident):
 
         ids = feeds.get('input_ids')
         if not isinstance(ids, np.ndarray) or ids.ndim != 2 or min(ids.shape) < 1:
-            raise ValueError('registered GPU geometry requires nonempty two-dimensional input_ids')
+            raise ValueError('registered geometry requires nonempty two-dimensional input_ids')
     return output_names, feeds
 
 
@@ -393,16 +393,24 @@ def _release_session(message, sessions):
     return None
 
 
-# One worker process serves every accelerator session. Each worker owns its
-# child process, its recovery and its queued releases.
-_GPU_WORKER = _WorkerClient(worker_main=_worker_main)
+# One worker process serves every accelerator session and another every CPU
+# session. Each worker owns its child process, its recovery and its queued
+# releases; both execute under the one user-wide model scheduler.
+_GPU_WORKER = _WorkerClient(worker_main=_worker_main, provider='GPU')
+_CPU_WORKER = _WorkerClient(worker_main=_worker_main, provider=CPU_PROVIDER)
 
 
-def _worker_for(provider: str) -> _WorkerClient:
-    """The worker whose process runs sessions led by ``provider``."""
-    if provider in GPU_PROVIDERS:
+def _worker_for(providers) -> _WorkerClient:
+    """The worker whose process runs a session on this provider chain.
+
+    A chain led by an accelerator runs in the GPU worker. The CPU worker runs
+    only CPU chains, so it never loads accelerator libraries.
+    """
+    if providers and providers[0] in GPU_PROVIDERS:
         return _GPU_WORKER
-    raise ValueError(f'no model worker runs {provider} sessions')
+    if providers and all(provider == CPU_PROVIDER for provider in providers):
+        return _CPU_WORKER
+    raise ValueError(f'no model worker runs a session on {list(providers)}')
 
 
 def _model_key(model_path) -> str:
@@ -412,12 +420,12 @@ def _model_key(model_path) -> str:
 
 def construction_admitted(provider: str, model_path) -> bool:
     """Whether ``provider``'s worker would admit a new session of this model now; starts nothing."""
-    return _worker_for(provider).recovery.construction_due(_model_key(model_path))
+    return _worker_for([provider]).recovery.construction_due(_model_key(model_path))
 
 
 def recovery_snapshot(provider: str, model_path=None):
     """The recovery of ``provider``'s worker and, given a model file, that model's own; starts nothing."""
-    return _worker_for(provider).recovery.snapshot(None if model_path is None else _model_key(model_path))
+    return _worker_for([provider]).recovery.snapshot(None if model_path is None else _model_key(model_path))
 
 
 def _release_remote_state(
@@ -455,7 +463,7 @@ class _SessionRetired(Exception):
 
 
 class AcceleratorSession:
-    """InferenceSession-shaped proxy backed by the isolated worker."""
+    """InferenceSession-shaped proxy backed by the worker that runs its provider chain."""
 
     isolated_accelerator = True
 
@@ -472,7 +480,7 @@ class AcceleratorSession:
     ) -> None:
         self._model_path = _model_key(model_path)
         self._requested_providers = list(providers)
-        self._worker = _worker_for(self._requested_providers[0])
+        self._worker = _worker_for(self._requested_providers)
         self._intra_op_threads = intra_op_threads
         self._log_severity_level = log_severity_level
         self._disable_cpu_fallback = bool(disable_cpu_fallback)
@@ -753,48 +761,21 @@ def create_resident_session(
     operation_timeout_sec: float = NATIVE_OPERATION_SECONDS,
     geometry=None,
 ):
-    """Isolate GPU sessions; the worker admits allocations using the registered geometry."""
+    """A serving session in the worker for its provider chain; the worker admits
+    allocations using the registered geometry."""
     if intra_op_threads is not None and (
         isinstance(intra_op_threads, bool) or not isinstance(intra_op_threads, int) or intra_op_threads < 1
     ):
         raise ValueError('thread count must be a positive integer or null')
-    if providers and providers[0] in GPU_PROVIDERS:
-        return AcceleratorSession(
-            model_path,
-            providers=providers,
-            intra_op_threads=intra_op_threads,
-            log_severity_level=log_severity_level,
-            disable_cpu_fallback=disable_cpu_fallback,
-            operation_timeout_sec=operation_timeout_sec,
-            geometry=geometry,
-        )
-
-    import onnxruntime as ort
-
-    from daecore.inference.batch_geometry import PAD_MULTIPLE, SessionGeometry
-    from daecore.inference.memory_budget import ModelMemory
-    from daecore.inference.providers import (
-        provider_entries,
-        resident_session_options,
+    return AcceleratorSession(
+        model_path,
+        providers=providers,
+        intra_op_threads=intra_op_threads,
+        log_severity_level=log_severity_level,
+        disable_cpu_fallback=disable_cpu_fallback,
+        operation_timeout_sec=operation_timeout_sec,
+        geometry=geometry,
     )
-    from daecore.inference.sessions.locked_session import LockedSession
-
-    options = resident_session_options(
-        log_severity_level=log_severity_level, intra_op_threads=intra_op_threads,
-    )
-    if disable_cpu_fallback:
-        options.add_session_config_entry("session.disable_cpu_ep_fallback", "1")
-    with execution.MODEL_SCHEDULER.hold(provider=providers[0] if providers else 'unknown', operation='session construction'):
-        memory = ModelMemory(providers[0] if providers else 'unknown', model_path)
-        plan = SessionGeometry(geometry, None) if geometry is not None else None
-        with memory.construction(workspace_bytes=geometry.batch_bytes(1, PAD_MULTIPLE) if geometry else 0):
-            session = ort.InferenceSession(
-                str(model_path),
-                sess_options=options,
-                providers=provider_entries(providers),
-            )
-            _bind_session_provider(session, providers)
-        return LockedSession(session, memory=memory, plan=plan)
 
 
 def device_capacity(provider: str, model_path: Path):
@@ -812,7 +793,7 @@ def device_capacity(provider: str, model_path: Path):
     budget = request_budget()
     if budget is not None and budget.wait_remaining <= 0:
         return None
-    result, _generation = _worker_for(provider).request(
+    result, _generation = _worker_for([provider]).request(
         'device_capacity', {'provider': provider, 'model_path': str(model_path)},
         timeout_sec=NATIVE_OPERATION_SECONDS, start=False, provider=provider,
     )
@@ -826,10 +807,14 @@ def device_capacity(provider: str, model_path: Path):
 
 
 def reset_accelerator_worker_for_tests() -> None:
-    _GPU_WORKER.shutdown()
+    """Stop both workers and forget their recovery, as a new process would."""
+    for client in (_GPU_WORKER, _CPU_WORKER):
+        client.shutdown()
+        client.recovery = WorkerRecovery(client, time.monotonic)
 
 
 atexit.register(_GPU_WORKER.shutdown)
+atexit.register(_CPU_WORKER.shutdown)
 
 __all__ = [
     "AcceleratorSession",

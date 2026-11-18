@@ -16,6 +16,7 @@ from daecore.inference.sessions import accelerator_worker as worker
 from tests.inference._worker_recovery_support import OwnedLock, faulting_worker
 
 CUDA = 'CUDAExecutionProvider'
+CPU = 'CPUExecutionProvider'
 
 
 @pytest.mark.parametrize('mode, replaced', [('fatal', True), ('provider', False)])
@@ -393,13 +394,14 @@ def test_concurrent_callers_share_one_worker_replacement(monkeypatch, tmp_path):
         client.shutdown()
 
 
-def _scripted_client(monkeypatch, *, mode='scripted', clock=None, **script):
+def _scripted_client(monkeypatch, *, mode='scripted', clock=None, provider=CUDA, **script):
+    """A scripted worker standing in for the one that runs ``provider`` sessions."""
     ctx = get_context('spawn')
     first_pid, counts = ctx.Value('i', 0), ctx.Array('i', [0, 0])
     client = worker._WorkerClient(
         worker_main=partial(faulting_worker, first_pid=first_pid, counts=counts, mode=mode, **script),
-        **({} if clock is None else {'clock': clock}))
-    monkeypatch.setattr(worker, '_GPU_WORKER', client)
+        provider=provider, **({} if clock is None else {'clock': clock}))
+    monkeypatch.setattr(worker, '_CPU_WORKER' if provider == CPU else '_GPU_WORKER', client)
     return client, counts
 
 
@@ -420,15 +422,18 @@ def _actions(client):
     return [(event['action'], event.get('code')) for event in client.recovery.snapshot()['history']]
 
 
+@pytest.mark.parametrize('provider', [CUDA, CPU])
 @pytest.mark.parametrize('served_between', [True, False])
 def test_a_models_unrecovered_fault_implicates_the_worker_only_until_it_serves(monkeypatch, tmp_path,
-                                                                                served_between):
+                                                                                served_between, provider):
     """A fault its request could not recover stands until its own model serves
     again. Only a second model failing before any success implicates the
-    shared worker; after that success it is one more model's own fault."""
-    client, _counts = _scripted_client(monkeypatch, fail_runs=(1, 4) if served_between else (1, 2))
-    first = worker.AcceleratorSession(tmp_path / 'first.onnx', providers=[CUDA])
-    second = worker.AcceleratorSession(tmp_path / 'second.onnx', providers=[CUDA])
+    shared worker; after that success it is one more model's own fault. The
+    CPU worker's models share it under the same rules."""
+    client, _counts = _scripted_client(monkeypatch, fail_runs=(1, 4) if served_between else (1, 2),
+                                       provider=provider)
+    first = worker.AcceleratorSession(tmp_path / 'first.onnx', providers=[provider])
+    second = worker.AcceleratorSession(tmp_path / 'second.onnx', providers=[provider])
     try:
         with _request() as budget:
             assert budget.recovery.claim()  # this request already replaced another owner
@@ -452,25 +457,27 @@ def test_a_models_unrecovered_fault_implicates_the_worker_only_until_it_serves(m
         client.shutdown()
 
 
-def test_one_models_failing_construction_never_retires_a_worker_serving_another(monkeypatch, tmp_path):
+@pytest.mark.parametrize('provider', [CUDA, CPU])
+def test_one_models_failing_construction_never_retires_a_worker_serving_another(monkeypatch, tmp_path, provider):
     """A model that never served in this worker failing again on a fresh
     session is that model's problem: the shared worker keeps serving the
-    other model, and only the failing model waits before trying again."""
+    other model, and only the failing model waits before trying again. On the
+    CPU worker, a failing classifier leaves the query embedder serving."""
     now = [1000.]
-    client, counts = _scripted_client(monkeypatch, clock=lambda: now[0], fail_creates=(2, 3))
-    serving = worker.AcceleratorSession(tmp_path / 'serving.onnx', providers=[CUDA])
+    client, counts = _scripted_client(monkeypatch, clock=lambda: now[0], fail_creates=(2, 3), provider=provider)
+    serving = worker.AcceleratorSession(tmp_path / 'serving.onnx', providers=[provider])
     try:
         with _request():
             serving.run(None, _one_row())
         with _request(), pytest.raises(AcceleratorError) as refused:
-            worker.AcceleratorSession(tmp_path / 'broken.onnx', providers=[CUDA])
+            worker.AcceleratorSession(tmp_path / 'broken.onnx', providers=[provider])
         assert (refused.value.code, refused.value.evidence.recovery) == ('gpu_provider_failed', 'unresolved')
         assert client.generation == 1 and serving.execution_identity is not None
         with _request():
             serving.run(None, _one_row())
         creates = counts[0]
         with _request(), pytest.raises(AcceleratorError) as waiting:
-            worker.AcceleratorSession(tmp_path / 'broken.onnx', providers=[CUDA])
+            worker.AcceleratorSession(tmp_path / 'broken.onnx', providers=[provider])
         assert waiting.value.evidence.recovery == 'waiting' and counts[0] == creates
         status = client.recovery.snapshot()
         assert (status['state'], status['failed_recoveries']) == ('ready', 0)

@@ -146,12 +146,17 @@ _CPU_TEXT = {
     'gpu_request_deadline': (
         'The request deadline left insufficient time to complete model work.',
         'Retry the request. This deadline expiry does not establish a provider fault.'),
+    'gpu_availability_timeout': (
+        'The memory check exceeded the request\'s remaining check allowance.',
+        'Retry shortly; model work is queued.'),
     'gpu_provider_failed': (
         'The CPU provider could not execute the operation.',
         'Retry the request. Check health if the failure persists.'),
     'gpu_worker_failed': ('The model worker became unavailable.', 'Retry the request. Check health if it persists.'),
     'gpu_execution_timeout': ('The model worker exceeded its execution deadline.',
                               'Retry the request. Check health if it persists.'),
+    'gpu_worker_suspect': ('The model worker repeatedly failed despite recovery or sufficient measured memory.',
+                           'Retry the request. Check health if it persists.'),
 }
 
 
@@ -278,9 +283,9 @@ class AcceleratorError(RuntimeError):
         return type(self)._from_state, (dict(self.__dict__),)
 
 
-def accelerator_message(code: str) -> str | None:
-    """Shared agent-facing cause and recovery for a known accelerator code."""
-    return AcceleratorError(code).user_message if code in _MESSAGES else None
+def accelerator_message(code: str, provider: str = 'GPU') -> str | None:
+    """Shared agent-facing cause and recovery for a known model failure code on ``provider``."""
+    return AcceleratorError(code, provider=provider).user_message if code in _MESSAGES else None
 
 
 _OUT_OF_MEMORY_MARKERS = (

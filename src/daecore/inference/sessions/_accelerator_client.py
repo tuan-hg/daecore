@@ -51,10 +51,11 @@ class _WorkerClient(_WorkerTransport):
         self,
         *,
         worker_main,
+        provider: str = 'GPU',
         start_timeout_sec: float = _START_TIMEOUT_SEC,
         clock=time.monotonic,
     ) -> None:
-        super().__init__(worker_main, start_timeout_sec)
+        super().__init__(worker_main, start_timeout_sec, provider)
         self.recovery = WorkerRecovery(self, clock)
         self._release_lock = threading.Lock()
         self._releases = deque()
@@ -76,11 +77,12 @@ class _WorkerClient(_WorkerTransport):
         timeout_sec: float | None,
         start: bool,
         generation: int | None = None,
-        provider: str = 'GPU',
+        provider: str | None = None,
         ticket=None,
         quiet=False,
         model=None,
     ) -> tuple[Any, int]:
+        provider = self.provider if provider is None else provider
         if operation == 'create_session' and ticket is None:
             self.prepare_construction(provider, model)
         with nullcontext(ticket) if ticket is not None else execution.MODEL_SCHEDULER.dispatch(
@@ -202,7 +204,8 @@ class _WorkerClient(_WorkerTransport):
                     if entry is not None:
                         call, lease = entry
                         with call.lock:
-                            call.error = AcceleratorWorkerError('The GPU dispatcher stopped.', operation=call.operation)
+                            call.error = AcceleratorWorkerError('The model worker dispatcher stopped.',
+                                                                provider=call.provider, operation=call.operation)
                             lease.release()
                             call.done.set()
 
@@ -212,10 +215,11 @@ class _WorkerClient(_WorkerTransport):
                 self._discard_locked(terminate=True)
         try:
             if not quiet:
-                _LOG.exception('GPU dispatcher recovered from an unexpected failure')
+                _LOG.exception('Model worker dispatcher recovered from an unexpected failure')
         except Exception:  # noqa: BLE001 - a broken logging handler cannot disable dispatch
             pass
-        return AcceleratorWorkerError(f'GPU dispatch failed ({exception_text.error_kind(exc)}).', operation=operation)
+        return AcceleratorWorkerError(f'Model worker dispatch failed ({exception_text.error_kind(exc)}).',
+                                      provider=self.provider, operation=operation)
 
     def _drain_calls(self):
         while (entry := self._calls.get()) is not None:
@@ -258,7 +262,7 @@ class _WorkerClient(_WorkerTransport):
     def _dispose_abandoned(self, call, result, error):
         if error is not None:
             if not call.quiet and (not isinstance(error, AcceleratorError) or not error.temporary):
-                _LOG.warning('Detached GPU %s failed: %s',
+                _LOG.warning('Detached model work %s failed: %s',
                              call.operation, exception_text.diagnostic_text(error))
         elif call.operation == 'create_session':
             # No proxy received this new allocation. Release it
@@ -274,7 +278,7 @@ class _WorkerClient(_WorkerTransport):
                              quiet=call.quiet, fault=exc)
             except Exception:  # noqa: BLE001 - a failed release is logged; dispatch continues
                 if not call.quiet:
-                    _LOG.exception('Could not release an abandoned GPU session')
+                    _LOG.exception('Could not release an abandoned model session')
 
     def release(
         self,
@@ -318,7 +322,7 @@ class _WorkerClient(_WorkerTransport):
             except RuntimeError as exc:
                 self._release_worker = None
                 raise AcceleratorWorkerError('Session cleanup could not start; its obligation remains queued.',
-                                             operation='session release') from exc
+                                             provider=self.provider, operation='session release') from exc
 
     def _drain_releases(self):
         while True:
@@ -371,7 +375,7 @@ class _WorkerClient(_WorkerTransport):
             if thread.is_alive():
                 # Keep quarantine and reject replacement work. The I/O owner
                 # still owns its locks and any process finishing startup.
-                _LOG.error('GPU dispatcher did not stop within the shutdown deadline')
+                _LOG.error('Model worker dispatcher did not stop within the shutdown deadline')
                 return
         with self._lock:
             with self._release_lock:

@@ -19,7 +19,7 @@ from daecore.inference.batch_geometry import (
     SessionGeometry,
     padded_length,
 )
-from daecore.inference.execution import GPU_PROVIDERS, inference_batch, request_lock
+from daecore.inference.execution import inference_batch, request_lock
 from daecore.inference.failures import AcceleratorError, is_capacity_refusal
 from daecore.inference.model.registry import EmbedModelSpec
 from daecore.inference.profile import ModelRole
@@ -141,7 +141,7 @@ class ManagedTextEmbedding:
     Registration and bundle verification belong to the factory. This object
     owns input roles and delegates inference/pooling to the same FastEmbed
     encoder qualified by the release. FastEmbed parallel workers are disabled;
-    GPU sessions use the shared native worker.
+    every session runs in the model worker for its provider.
     """
 
     def __init__(self, spec: EmbedModelSpec, *, providers, threads, specific_model_path,
@@ -253,10 +253,8 @@ class ManagedTextEmbedding:
                         elif is_capacity_refusal(exc):
                             if isinstance(exc, AcceleratorError):
                                 raise
-                            if self._provider in GPU_PROVIDERS:
-                                raise AcceleratorError('gpu_allocation_failed', provider=self._provider,
-                                                       operation=f'{input_role} embedding', detail=str(exc)) from exc
-                            raise RuntimeError('Embedding ran out of memory for one passage. Free memory and retry.') from exc
+                            raise AcceleratorError('gpu_allocation_failed', provider=self._provider,
+                                                   operation=f'{input_role} embedding', detail=str(exc)) from exc
                         else:
                             # Caller expiry and unrelated input errors do not
                             # invalidate a healthy shared native session.

@@ -679,6 +679,22 @@ def test_one_model_failure_is_disclosed_once_however_many_steps_it_stopped(monke
     assert _codes(response).count('gpu_queue_timeout') == 1
 
 
+def test_a_cpu_model_failure_is_worded_for_cpu_work(monkeypatch):
+    from daecore.inference.execution import record_failure
+    from daecore.server.reads.recall import RecallCorpusResults
+
+    def embedded_after_a_cpu_wait(query):
+        record_failure(AcceleratorError('gpu_queue_timeout', provider='CPUExecutionProvider'),
+                       operation='query embedding')
+        return [(query, [.1])]
+
+    read_execution = _search_context(monkeypatch, lambda *_a, **_kw: (RecallCorpusResults([]), None, {}))
+    monkeypatch.setattr(get_context(), 'embed', embedded_after_a_cpu_wait)
+    response = read_execution.execute_search(RetrievalRequest.search('query', id_prefix=['corp_'])).response
+    message = next(notice['message'] for notice in response.notices if notice['code'] == 'gpu_queue_timeout')
+    assert message.startswith('Model work could not start') and 'GPU' not in message
+
+
 def test_a_search_keeps_the_stage_timings_its_channels_measured(monkeypatch):
     from daecore.server.reads.recall import RecallCorpusResults
 

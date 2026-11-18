@@ -1,6 +1,5 @@
 """Native inference keeps role prefixes and limits isolated on one session."""
 import json
-import weakref
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
@@ -14,6 +13,7 @@ from daecore.inference.model.registry import (
     embed_model_fingerprint,
 )
 from daecore.inference.sequence_budget import QueryWindowExceeded
+from tests._helpers.model_memory import held_sessions, wait_until_released
 
 
 @pytest.fixture
@@ -60,13 +60,20 @@ def embedding(tmp_path, request):
 
 
 def test_managed_close_releases_native_memory_before_another_model_runs(embedding):
-    native = weakref.ref(embedding.model.model._session)
-    assert native() is not None
+    from daecore.inference.sessions.accelerator_worker import create_resident_session
+
+    held = held_sessions()
+    assert len(held) == 1
     embedding.close()
     embedding.close()
-    assert native() is None
     with pytest.raises(ValueError, match='closed'):
         list(embedding.embed(['x']))
+    # The worker builds another model only once this release has run there.
+    other = create_resident_session(embedding.model.model_path, providers=['CPUExecutionProvider'])
+    try:
+        assert not held & held_sessions()
+    finally:
+        other.close()
 
 
 def test_role_inputs_include_prefix_and_special_tokens_in_total_budget(embedding):
@@ -101,24 +108,18 @@ def test_concurrent_query_and_passage_calls_share_session_without_tokenizer_muta
 
 
 def test_separate_planning_views_keep_native_inputs_and_one_footprint(embedding):
-    from daecore.inference.memory_budget import MEMORY_BUDGET
     from daecore.inference.roles.embedding import ManagedTextEmbedding
 
     original_session = embedding.model.model
-    def footprints():
-        return {session for device in MEMORY_BUDGET.snapshot()['devices'].values()
-                for owner in device['owners'].values() for session in owner['models']}
-
-    before = footprints()
-    identity = original_session.execution_identity
-    assert identity in before
+    before = held_sessions()
+    assert len(before) == 1
     watcher = ManagedTextEmbedding(
         embedding.input_spec, providers=['CPUExecutionProvider'], threads=1,
         specific_model_path=str(embedding.model._model_dir), share_with=embedding,
     )
     assert watcher.model.model is original_session
     assert watcher.model.model.execution_identity == original_session.execution_identity
-    assert footprints() == before
+    assert held_sessions() == before
     assert watcher._geometry is not embedding._geometry
     texts = {'passage': ['x', 'x ' * 20, 'x ' * 2], 'query': ['x', 'x ' * 2]}
     for role in ('passage', 'query'):
@@ -130,11 +131,11 @@ def test_separate_planning_views_keep_native_inputs_and_one_footprint(embedding)
                  for view, role in [(watcher, 'passage'), (embedding, 'query')] * 10]
         assert [float(call.result(timeout=5)[0][0]) for call in calls] == [37.0, 16.0] * 10
     watcher.close()
-    assert footprints() == before
+    assert held_sessions() == before
     np.testing.assert_array_equal(list(embedding.embed(['x'])), [[12.0]])
     embedding.close()
     assert original_session.execution_identity is None
-    assert footprints() == before - {identity}
+    wait_until_released(before)
 
 def test_admission_preserves_its_window_after_adding_the_document_prefix(embedding):
     from tokenizers import Tokenizer

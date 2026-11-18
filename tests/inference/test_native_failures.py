@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from daecore.inference import execution
+from daecore.inference import execution, failures
 from daecore.inference.failures import (
     CUDA_CONTEXT_FATAL_CODES,
     AcceleratorError,
@@ -17,6 +17,15 @@ from daecore.inference.failures import (
 from daecore.inference.sessions import accelerator_worker as worker
 
 CUDA = 'CUDAExecutionProvider'
+# A CPU worker can report every model failure code except a device-context
+# loss, which only an accelerator reports, and the reranker's cooling pause,
+# which no CPU route serves yet.
+_NOT_FROM_CPU = {'gpu_context_failed', 'gpu_cooling'}
+
+
+@pytest.mark.parametrize('code', sorted(set(failures._MESSAGES) - _NOT_FROM_CPU))
+def test_every_failure_a_cpu_worker_reports_is_worded_for_cpu_work(code):
+    assert 'GPU' not in AcceleratorError(code, provider='CPUExecutionProvider').user_message
 
 
 @pytest.mark.parametrize('error, kind', [

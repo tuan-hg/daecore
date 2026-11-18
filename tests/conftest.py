@@ -453,11 +453,14 @@ def _reset_loaded_daemon_process_state():
     The reset is deliberately lazy: importing these modules from the root
     conftest would defeat parser and packaging tests that prove heavy daemon
     owners remain unloaded.  Once a test imports and arms one, both sides of
-    the test boundary use its documented reset seam.
+    the test boundary use its documented reset seam. A model worker keeps the
+    environment it was started with, including the per-test control directory
+    that holds the model queue, so each test stops the workers it started.
     """
 
     def _reset() -> None:
         for module_name, reset_name in (
+            ('daecore.inference.sessions.accelerator_worker', 'reset_accelerator_worker_for_tests'),
             ('daecore.inference.model.assets', 'reset_read_only_model_opens_for_tests'),
             ('daecore.daemon.attachments', 'reset_registry_for_tests'),
             ('daecore.daemon.drain', 'reset_controller_for_tests'),

@@ -72,13 +72,14 @@ def identity_model(tmp_path):
     return path
 
 
-def test_native_constructor_refuses_silent_provider_substitution(identity_model):
-    with pytest.warns(UserWarning, match='not in available provider names'):
-        with pytest.raises(RuntimeError, match='did not load as requested'):
-            worker.create_resident_session(
-                identity_model,
-                providers=['UnavailableTestExecutionProvider', 'CPUExecutionProvider'],
-            )
+@pytest.mark.parametrize('providers', [['UnavailableTestExecutionProvider', 'CPUExecutionProvider'],
+                                       ['CPUExecutionProvider', 'CUDAExecutionProvider']])
+def test_a_chain_no_worker_runs_is_refused_before_any_worker_starts(identity_model, providers):
+    # The CPU worker runs only CPU chains, so it never loads accelerator libraries.
+    started = (worker._GPU_WORKER.generation, worker._CPU_WORKER.generation)
+    with pytest.raises(ValueError, match='no model worker runs'):
+        worker.create_resident_session(identity_model, providers=providers)
+    assert (worker._GPU_WORKER.generation, worker._CPU_WORKER.generation) == started
 
 
 def test_native_vulkan_metadata_round_trips_through_the_worker(identity_model):
@@ -103,12 +104,20 @@ def test_native_vulkan_metadata_round_trips_through_the_worker(identity_model):
         worker.reset_accelerator_worker_for_tests()
 
 
-def test_native_execution_failure_reaches_the_recovery_owner(identity_model, monkeypatch):
+def test_a_native_failure_in_the_worker_is_typed_with_its_cause(identity_model, monkeypatch):
     import numpy as np
     from onnxruntime.capi.onnxruntime_pybind11_state import EPFail
 
-    session = worker.create_resident_session(identity_model, providers=['CPUExecutionProvider'])
-    np.testing.assert_array_equal(session.run(None, {'input': np.array([7], dtype=np.float32)})[0], [7])
+    sessions = {}
+    worker._handle_worker_request({
+        'request_id': 1, 'operation': 'create_session', 'session_id': 's',
+        'model_path': str(identity_model.resolve()), 'providers': ['CPUExecutionProvider'],
+        'options': {'disable_cpu_fallback': False, 'log_severity_level': 3, 'intra_op_threads': 1},
+        'geometry': None,
+    }, sessions=sessions)
+    run = {'request_id': 2, 'operation': 'run_session', 'session_id': 's', 'output_names': None,
+           'feeds': {'input': np.array([7], dtype=np.float32)}, 'final_batch': True}
+    np.testing.assert_array_equal(worker._handle_worker_request(run, sessions=sessions)['outputs'][0], [7])
 
     class FailedBackend:
         @staticmethod
@@ -117,11 +126,16 @@ def test_native_execution_failure_reaches_the_recovery_owner(identity_model, mon
 
     # Keep ORT's real Python run/retry boundary. If its independent fallback
     # is enabled, it reconstructs CPU and returns success instead of raising.
-    monkeypatch.setattr(session._session, '_sess', FailedBackend())
+    monkeypatch.setattr(sessions['s'].session._session, '_sess', FailedBackend())
     with pytest.raises(worker.AcceleratorError, match='injected native provider failure') as caught:
-        session.run(None, {'input': np.array([7], dtype=np.float32)})
+        worker._handle_worker_request(run, sessions=sessions)
     assert isinstance(caught.value.__cause__, EPFail)
     assert caught.value.provider == 'CPUExecutionProvider'
+
+
+@pytest.mark.parametrize('provider', ['CUDAExecutionProvider', 'WebGpuExecutionProvider', 'CPUExecutionProvider'])
+def test_losing_a_worker_invalidates_its_sessions_whatever_their_provider(provider):
+    assert worker.needs_session_rebuild(worker.AcceleratorWorkerCrashed(exit_code=1, operation='run_session'), provider)
 
 
 def test_worker_rejects_cpu_session_before_registering_it(tmp_path, monkeypatch):
@@ -294,7 +308,7 @@ def test_capacity_for_a_model_the_worker_does_not_hold_is_read_in_the_worker(mon
 
 
 @pytest.mark.parametrize('change', [
-    {'surprise': True}, {'provider': 'CPUExecutionProvider'}, {'model_path': 'model.onnx'},
+    {'surprise': True}, {'provider': ''}, {'model_path': 'model.onnx'},
 ])
 def test_capacity_probe_rejects_a_malformed_request_before_reading(monkeypatch, tmp_path, change):
     from daecore.inference.memory_budget import MEMORY_BUDGET
@@ -526,8 +540,10 @@ def test_worker_session_options_preserve_thread_and_fallback_policy(
     }
 
 
-@pytest.mark.parametrize('provider', ['WebGpuExecutionProvider', 'CUDAExecutionProvider'])
-def test_accelerator_constructor_selects_the_isolated_proxy(monkeypatch, provider) -> None:
+@pytest.mark.parametrize('providers', [['WebGpuExecutionProvider', 'CPUExecutionProvider'],
+                                       ['CUDAExecutionProvider', 'CPUExecutionProvider'],
+                                       ['CPUExecutionProvider']])
+def test_every_serving_session_is_a_worker_proxy(monkeypatch, providers) -> None:
     captured = {}
     sentinel = object()
 
@@ -540,15 +556,12 @@ def test_accelerator_constructor_selects_the_isolated_proxy(monkeypatch, provide
 
     result = worker.create_resident_session(
         "model.onnx",
-        providers=[provider, "CPUExecutionProvider"],
+        providers=list(providers),
         disable_cpu_fallback=False,
     )
 
     assert result is sentinel
-    assert captured["providers"] == [
-        provider,
-        "CPUExecutionProvider",
-    ]
+    assert captured["providers"] == providers
 
 
 @pytest.mark.parametrize('final', [False, True])
@@ -877,7 +890,7 @@ def test_detached_native_stall_still_retires_worker_and_allows_recovery(caplog, 
         result, current = client.request('recovered', {}, timeout_sec=2., start=True)
         assert result == 'recovered' and current > generation
         assert not process.is_alive() and client._process.pid != process.pid
-        assert ('Detached GPU run_session failed' in caplog.text) is not frozen
+        assert ('Detached model work run_session failed' in caplog.text) is not frozen
     finally:
         client.shutdown()
 
@@ -1171,7 +1184,7 @@ def test_dispatcher_thread_failure_answers_queued_callers_and_restarts(monkeypat
             client.request('first', {}, timeout_sec=2., start=True)
         assert client.request('next', {}, timeout_sec=2., start=True)[0] == 'next'
         assert len(attempts) == 2
-        assert ('GPU dispatcher recovered from an unexpected failure' in caplog.text) is not frozen
+        assert ('Model worker dispatcher recovered from an unexpected failure' in caplog.text) is not frozen
     finally:
         client.shutdown()
 
@@ -1246,6 +1259,6 @@ def test_unexpected_release_failure_retires_its_owner_without_stranding_replacem
         result, current = client.request('create_session', {}, timeout_sec=2., start=True)
         assert result == 'create_session' and current > generation
         assert not old.is_alive()
-        assert ('GPU dispatcher recovered from an unexpected failure' in caplog.text) is not frozen
+        assert ('Model worker dispatcher recovered from an unexpected failure' in caplog.text) is not frozen
     finally:
         client.shutdown()

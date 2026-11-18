@@ -679,7 +679,7 @@ class ModelScheduler:
 
     @contextmanager
     def execute(self, identity, *, cleanup=False, budget=None, quiet=False,
-                background_timeout=NATIVE_OPERATION_SECONDS):
+                background_timeout=NATIVE_OPERATION_SECONDS, provider='GPU'):
         """Executor-only boundary for admission, native work, and memory publication."""
         if not isinstance(identity, str) or not identity:
             raise ValueError('native execution requires a dispatch ticket')
@@ -699,7 +699,7 @@ class ModelScheduler:
                         break
                     wait.pause()
             except TimeoutError as exc:
-                raise wait.failure(provider='GPU', operation='native dispatch') from exc
+                raise wait.failure(provider=provider, operation='native dispatch') from exc
             finally:
                 spent = wait.finish()
                 if budget is not None and budget.batch_waits:
@@ -732,7 +732,8 @@ class ModelScheduler:
             scope = None
             outcome = 'error'
             try:
-                with self.execute(ticket.identity, background_timeout=background_timeout) as scope:
+                with self.execute(ticket.identity, background_timeout=background_timeout,
+                                  provider=provider) as scope:
                     yield
                 outcome = 'completed'
             finally:

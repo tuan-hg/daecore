@@ -130,8 +130,9 @@ def test_single_row_failure_propagates_and_never_emits_partial_window(planned):
     planned.model.fail_over = 0
     values = planned.embed(['1', '2'], batch_size=2)
     # The cause, then what to do: GPU and CPU word their retry differently.
-    with pytest.raises(RuntimeError, match='(?i)out of memory.*retry'):
+    with pytest.raises(embedding.AcceleratorError, match='(?i)out of memory.*retry') as caught:
         next(values)
+    assert (caught.value.code, caught.value.provider) == ('gpu_allocation_failed', planned._provider)
     assert planned.model.rebuilds == 0
 
 

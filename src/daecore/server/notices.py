@@ -90,9 +90,10 @@ def _enabled_workspace_names() -> tuple[str, ...] | None:
 
 
 def tool_notice(code: str, *, reason=None, count=None, display_name=None, limit=None,
-                at_least: bool = False, continued: bool = False) -> dict:
+                at_least: bool = False, continued: bool = False, provider: str = 'GPU') -> dict:
     """One notice. For a reached recall limit, ``at_least`` says every candidate ranked qualified, so
-    the count is a floor, and ``continued`` that the reply's cursor reads the results it counts."""
+    the count is a floor, and ``continued`` that the reply's cursor reads the results it counts. A model
+    failure is worded for the ``provider`` that reported it."""
     if code == 'corpus_workspace_unresolved':
         from daecore.workspace.scope import unresolved_notice
 
@@ -114,7 +115,7 @@ def tool_notice(code: str, *, reason=None, count=None, display_name=None, limit=
     else:
         from daecore.inference.failures import accelerator_message
 
-        message = accelerator_message(code) or _MESSAGES.get(
+        message = accelerator_message(code, provider) or _MESSAGES.get(
             code, f'The operation reported {code}; check health for details.')
     result = {'code': code, 'message': message}
     if reason is not None:

@@ -530,7 +530,8 @@ def _search_notices(run: _SearchRun, faults: SearchFaults, memory_context: dict[
                                    at_least=at_least, continued=continued))
     budget = request_budget()
     for failure in budget.failures if budget is not None else ():
-        notice = tool_notice(failure.code, reason='Available evidence is returned with reduced retrieval quality.')
+        notice = tool_notice(failure.code, reason='Available evidence is returned with reduced retrieval quality.',
+                             provider=failure.provider)
         if notice not in notices:
             notices.append(notice)
     if calibration_error:

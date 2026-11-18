@@ -2,9 +2,9 @@
 
 Configured placement says where a model should run; this process's evidence
 says what ran. A model is degraded while it fails on a configured route, its
-reranker is suspended, it is latched suspect, or the GPU worker serving it,
-or the model itself, holds a fault a fresh session or worker has not cleared;
-that recovery appears with it. Reading this runs no model, builds nothing and
+reranker is suspended, it is latched suspect, or a worker serving one of its
+routes, or the model itself there, holds a fault a fresh session or worker has
+not cleared; that recovery appears with it. Reading this runs no model, builds nothing and
 starts no recovery.
 """
 from __future__ import annotations
@@ -27,7 +27,6 @@ def _recovery(state: dict[str, Any], scope: str) -> dict[str, Any]:
 
 def model_states(*, rerank_degradation=None) -> tuple[dict[str, dict], list[dict]]:
     """Every model's health entry, and the notices naming why any is not ready."""
-    from daecore.inference.execution import GPU_PROVIDERS
     from daecore.inference.failures import accelerator_message
     from daecore.inference.profile import ModelRole, active_profile, effective_suspect
     from daecore.inference.role_health import ROLE_HEALTH
@@ -47,8 +46,8 @@ def model_states(*, rerank_degradation=None) -> tuple[dict[str, dict], list[dict
         return workers[provider]
 
     def name(code, message):
-        if code not in named:
-            named.add(code)
+        if (code, message) not in named:
+            named.add((code, message))
             notices.append({'code': str(code), 'message': str(message)})
 
     if active.provenance == 'corrupt' or suspect:
@@ -67,16 +66,19 @@ def model_states(*, rerank_degradation=None) -> tuple[dict[str, dict], list[dict
             'configured_routes': {placement.role.value: placement.provider for placement in placements},
             'serving_routes': {role: evidence[role].served_by for role in roles},
         }
-        on_worker = [placement for placement in served if placement.provider in GPU_PROVIDERS]
+        # Each route reads the worker that runs it: its configured provider's,
+        # and a fallback tier's when one served instead.
+        routes = dict.fromkeys((evidence[placement.role.value].model, provider) for placement in served
+                               for provider in (placement.provider, evidence[placement.role.value].served_by)
+                               if provider is not None)
         # A worker-wide fault holds every model that worker serves.
-        recovery = next((fault for placement in on_worker
-                         if (fault := worker_recovery(placement.provider)) is not None), None)
+        recovery, recovery_provider = next(((fault, provider) for provider in dict.fromkeys(p for _m, p in routes)
+                                            if (fault := worker_recovery(provider)) is not None), (None, None))
         if recovery is None:
             # A model's own fault, which its next fresh session retries.
-            sessions = {evidence[placement.role.value].model: placement.provider for placement in on_worker}
-            for model, provider in sessions.items():
+            for model, provider in routes:
                 if model is not None and (own := recovery_snapshot(provider, model)['model']) is not None:
-                    recovery = _recovery(own, 'model')
+                    recovery, recovery_provider = _recovery(own, 'model'), provider
                     break
         live_rerank = rerank_degradation if group == 'reranker' else None
         if not served:
@@ -95,7 +97,7 @@ def model_states(*, rerank_degradation=None) -> tuple[dict[str, dict], list[dict
             name(failure.code, failure.message)
         if recovery is not None:
             entry['recovery'] = dict(recovery)
-            name(recovery['failure_code'], accelerator_message(recovery['failure_code']))
+            name(recovery['failure_code'], accelerator_message(recovery['failure_code'], recovery_provider))
         if live_rerank is not None:
             name(live_rerank.code, live_rerank.message)
         models[group] = entry

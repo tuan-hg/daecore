@@ -205,6 +205,36 @@ def test_a_model_waiting_out_its_own_fault_reports_that_wait_alone(indexed, monk
     assert packet['models']['embedder']['state'] == 'ready' and 'recovery' not in packet['models']['embedder']
 
 
+def test_each_route_reads_the_worker_that_runs_it(indexed, monkeypatch):
+    """A route that served on CPU reads the CPU worker, whose fault is worded for
+    CPU work; a model whose routes all run on the GPU worker stays ready."""
+    from daecore.inference.failures import AcceleratorError, FailureEvidence
+    from daecore.inference.profile import ModelRole
+    from daecore.inference.role_health import ROLE_HEALTH
+    from daecore.inference.sessions import accelerator_worker
+    from daecore.inference.sessions._recovery import WorkerRecovery
+
+    def owner():
+        return WorkerRecovery(SimpleNamespace(generation=1, generation_is_live=lambda generation: generation == 1),
+                              clock=lambda: 100.)
+
+    gpu, cpu = owner(), owner()
+    monkeypatch.setattr(accelerator_worker, 'recovery_snapshot', lambda provider, model=None: (
+        cpu if provider == 'CPUExecutionProvider' else gpu).snapshot(model))
+    # The query embedder served on its CPU route, whose worker then failed.
+    ROLE_HEALTH.succeeded(ModelRole.QUERY_EMBEDDING, 'CPUExecutionProvider')
+    cpu.observe_failure(AcceleratorError(
+        'gpu_execution_timeout', provider='CPUExecutionProvider', operation='run_session',
+        evidence=FailureEvidence(scope='worker', worker_generation=1, attempt_id='attempt-1')))
+    packet, _ = surfaces()
+    embedder = packet['models']['embedder']
+    assert embedder['state'] == 'degraded'
+    assert (embedder['recovery']['scope'], embedder['recovery']['failure_code']) == ('worker', 'gpu_execution_timeout')
+    assert packet['models']['reranker']['state'] == 'ready'
+    message = next(notice['message'] for notice in packet['notices'] if notice['code'] == 'gpu_execution_timeout')
+    assert message.startswith('The model worker exceeded its execution deadline.') and 'GPU' not in message
+
+
 def test_the_operator_figures_appear_only_on_request_while_their_notices_always_do(indexed, monkeypatch):
     from daecore.observability.rolling import health_windows
     from daecore.server.tools.admin import TELEMETRY
