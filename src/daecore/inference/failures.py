@@ -149,6 +149,9 @@ _CPU_TEXT = {
     'gpu_availability_timeout': (
         'The memory check exceeded the request\'s remaining check allowance.',
         'Retry shortly; model work is queued.'),
+    'gpu_cooling': (
+        'Model work is briefly suspended after an availability failure.',
+        'Retry shortly; model work is queued.'),
     'gpu_provider_failed': (
         'The CPU provider could not execute the operation.',
         'Retry the request. Check health if the failure persists.'),
@@ -355,6 +358,9 @@ _INPUT_TYPE_NAMES = frozenset({'InvalidArgument', 'ValueError', 'TypeError', 'Ke
 _NON_RETRYABLE_TYPE_NAMES = frozenset({
     'NotImplemented', 'InvalidGraph', 'InvalidProtobuf', 'NoSuchFile', 'ModelLoadError',
     'NoModel', 'EngineError',
+    # A model file missing from its staged bundle needs repair: no worker
+    # replacement or alternative route can supply it.
+    'FileNotFoundError',
 })
 
 

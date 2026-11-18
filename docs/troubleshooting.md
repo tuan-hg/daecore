@@ -257,8 +257,9 @@ alone is normal and needs no such notice.
 An `unconfirmed_no_reranker` selection means reranking is turned off, not
 that the reranker is broken. Reranker failure or missing relevance calibration
 can also return a bounded unconfirmed selection. On the CPU profile a search
-near the 30-second limit can time out while reranking; asking again usually
-succeeds, and [operating limits](limitations.md) give the measured times. A valid rerank order is retained;
+whose reranking needs longer than the 30-second limit times out. Asking again
+helps when other work was slowing the machine; otherwise the same search takes
+as long again. [Operating limits](limitations.md) give the measured times. A valid rerank order is retained;
 otherwise results stay in fusion order. No calibration is borrowed from another
 runtime. Follow the stated retry or operator action rather than treating an
 unconfirmed result as verified confidence.

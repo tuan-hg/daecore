@@ -999,8 +999,9 @@ class FacetClassifier:
                 if geometry is not None and padded is not None:
                     if getattr(self._session, 'execution_identity', None) != identity:
                         geometry.session_started()
-                    # The final batch is not judged: nothing is left to re-plan.
-                    overflow = bool(queue) and geometry.observe_completed(len(idxs), padded, seconds)
+                    # Every completed batch earns its learning, the final one too;
+                    # only a batch with work left after it re-plans.
+                    overflow = geometry.observe_completed(len(idxs), padded, seconds) and bool(queue)
                     if overflow or geometry.batch_rows(padded) != planned_rows:
                         queue = plan(geometry, fixed_rows)
             if on_progress is not None:

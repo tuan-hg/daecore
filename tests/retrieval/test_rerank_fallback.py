@@ -211,6 +211,22 @@ def test_a_fallback_that_did_not_build_as_approved_is_closed_and_never_ranks(ser
     assert ROLE_HEALTH.evidence(ModelRole.RERANKING).failure_on(CPU).code == 'gpu_provider_failed'
 
 
+def test_a_release_asked_while_the_fallback_ranks_happens_as_that_ranking_ends(served):
+    served.gpu.fault = _worker_fault()
+    rerank = served.cpu.rerank
+
+    def gpu_ranks_meanwhile(query, passages):
+        # Another recall ranks on the recovered GPU while this one ranks on the CPU.
+        served.fallback.release_if_idle()
+        assert not served.cpu.closed
+        return rerank(query, passages)
+
+    served.cpu.rerank = gpu_ranks_meanwhile
+    result = served.search()
+    assert all(row['score_kind'] == 'rerank' for row in result)
+    assert served.cpu.closed and not served.fallback.built
+
+
 def test_the_fallback_is_released_once_the_gpu_ranks_again(served):
     served.gpu.fault = _worker_fault()
     served.search()

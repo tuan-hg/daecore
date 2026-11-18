@@ -74,6 +74,7 @@ def embed_query_or_degrade(
     embedder's: it reaches the caller, which refuses it.
     """
 
+    from daecore._exclusive_lock import ExecutionQueueLockError
     from daecore.inference.execution import inference_wait
     from daecore.inference.model.registry import ModelStagingInProgress
     from daecore.inference.sequence_budget import QueryWindowExceeded
@@ -86,7 +87,9 @@ def embed_query_or_degrade(
     except ModelStagingInProgress:
         if not staging_as_degradation:
             raise
-    except QueryWindowExceeded:
+    except (QueryWindowExceeded, ExecutionQueueLockError):
+        # A model-queue lock fault is no embedder failure: no lexical
+        # substitute, and it reaches the operator as itself.
         raise
     except Exception as exc:  # noqa: BLE001 - lexical retrieval remains available
         from daecore.inference.execution import record_failure

@@ -123,6 +123,41 @@ def test_a_pass_that_may_decline_stops_before_a_batch_it_cannot_finish(reranker,
     assert len(reranker.calls) == 1
 
 
+@pytest.mark.parametrize('stop_scope', [True, False])
+def test_a_pass_that_may_decline_stops_when_its_turn_comes_too_late(reranker, monkeypatch, stop_scope):
+    """Priced at a second of work with three left, the batch may wait two seconds for its turn; another
+    model holds the queue longer, so a pass that may decline stops then, as a caller limit, while a
+    configured route waits its turn."""
+    from daecore.inference.execution import ModelScheduler, inference_request, inference_wait
+    from daecore.inference.failures import AcceleratorError
+    from tests._helpers.model_queue import busy_model_queue
+
+    reranker._geometry = SessionGeometry(RealizationGeometry(
+        max_tokens=128, floor_rows=1, max_rows=4, bytes_per_row_token=1024, reference_ms_per_row=250,
+    ), None)
+    reranker._geometry.session_started()
+    warm_background_holds(reranker._geometry)
+    gate, run = ModelScheduler(), reranker.session.run
+
+    def queued(names, feeds):
+        with gate.hold(provider='CPUExecutionProvider'):
+            return run(names, feeds)
+
+    monkeypatch.setattr(reranker.session, 'run', queued)
+    with busy_model_queue(gate, release_after_queued=None if stop_scope else 2.5) as release, \
+            inference_request(deadline=time.perf_counter() + 0.5 + 3), inference_wait('required'):
+        started = time.perf_counter()
+        with module.stop_unless_finishing() if stop_scope else contextlib.nullcontext():
+            if stop_scope:
+                with pytest.raises(AcceleratorError) as stopped:
+                    list(reranker.rerank('query', ['128'] * 4))
+                assert stopped.value.code == 'gpu_request_deadline' and stopped.value.caller_limit
+                assert time.perf_counter() - started < 2.6 and not release.is_set()
+                assert reranker.calls == []
+            else:
+                assert list(reranker.rerank('query', ['128'] * 4)) == [128.0] * 4
+
+
 def test_a_pass_outside_that_scope_is_never_stopped_early(reranker, monkeypatch):
     """A configured route keeps the request's ordinary deadline handling: nothing stops it early."""
     assert _slow_pass(reranker, monkeypatch, stop_scope=False) == [100.0] * 8
@@ -167,6 +202,27 @@ def test_memory_pressure_bounds_the_first_batch(reranker):
     reranker.used = 7 << 30
     assert list(reranker.rerank('query', ['1', '2', '3'])) == [1., 2., 3.]
     assert reranker.calls == [(1, 3), (1, 2), (1, 1)]
+
+
+def test_a_one_row_shortage_that_clears_completes_the_original_request(reranker, monkeypatch):
+    """Measured shortage refuses even one row; memory frees a moment later, and the same request ranks
+    every pair instead of degrading."""
+    from daecore.inference.execution import inference_request
+    from daecore.inference.failures import AcceleratorError
+
+    execute = reranker.session.run
+    attempts = []
+
+    def admit(names, feeds):
+        attempts.append(len(feeds['input_ids']))
+        if len(attempts) <= 2:
+            raise AcceleratorError('gpu_memory_insufficient', provider='CPUExecutionProvider')
+        return execute(names, feeds)
+
+    monkeypatch.setattr(reranker.session, 'run', admit)
+    with inference_request(deadline=time.perf_counter() + 10):
+        assert list(reranker.rerank('query', ['5'])) == [5.]
+    assert attempts == [1, 1, 1]
 
 
 @pytest.mark.parametrize('code,expected', [('gpu_capacity_unknown', [4, 1, 1, 1, 1]),

@@ -127,6 +127,19 @@ def test_a_query_embedder_failing_now_is_not_reported_ready(indexed, monkeypatch
     assert 'gpu_worker_suspect' in {notice['code'] for notice in packet['notices']}
 
 
+def test_a_late_success_from_an_older_worker_generation_cannot_clear_a_newer_failure(indexed):
+    from daecore.inference.profile import ModelRole
+    from daecore.inference.role_health import ROLE_HEALTH
+
+    ROLE_HEALTH.failed(ModelRole.RERANKING, _worker_fault(generation=2), provider='CUDAExecutionProvider')
+    assert not ROLE_HEALTH.succeeded(ModelRole.RERANKING, 'CUDAExecutionProvider', session=('old', 1))
+    evidence = ROLE_HEALTH.evidence(ModelRole.RERANKING)
+    assert evidence.failure_on('CUDAExecutionProvider') is not None and evidence.success is None
+    # Proof from the generation that failed, or a later one, clears it.
+    assert ROLE_HEALTH.succeeded(ModelRole.RERANKING, 'CUDAExecutionProvider', session=('new', 2))
+    assert ROLE_HEALTH.evidence(ModelRole.RERANKING).failure_on('CUDAExecutionProvider') is None
+
+
 def test_only_real_inference_on_the_failed_route_clears_its_failure(indexed, monkeypatch):
     from daecore.inference.profile import ModelRole
     from daecore.inference.role_health import ROLE_HEALTH
@@ -189,9 +202,11 @@ def test_an_unresolved_worker_fault_degrades_every_model_routed_to_that_worker(i
     assert packet['outcome'] == 'degraded'
 
 
-def test_a_model_waiting_out_its_own_fault_reports_that_wait_alone(indexed, monkeypatch):
+@pytest.mark.parametrize('fallback_ranked', [False, True], ids=['alone', 'cpu-fallback-ranked'])
+def test_a_model_waiting_out_its_own_fault_reports_that_wait_alone(indexed, monkeypatch, fallback_ranked):
     """A model whose fresh session failed waits on its own; the worker and the
-    models it still serves stay ready."""
+    models it still serves stay ready. A CPU fallback that ranks meanwhile, from
+    its own model file, does not hide that wait."""
     from daecore.inference.failures import AcceleratorError, FailureEvidence
     from daecore.inference.profile import ModelRole
     from daecore.inference.role_health import ROLE_HEALTH
@@ -212,6 +227,9 @@ def test_a_model_waiting_out_its_own_fault_reports_that_wait_alone(indexed, monk
     with pytest.raises(AcceleratorError):
         recovery.attempt(fault, replacement_fails, model=model)
     ROLE_HEALTH.failed(ModelRole.RERANKING, fault, provider='CUDAExecutionProvider', model=model)
+    if fallback_ranked:
+        ROLE_HEALTH.succeeded(ModelRole.RERANKING, 'CPUExecutionProvider', model='reranker-cpu.onnx',
+                              realization='cpu-fp32')
     packet, _ = surfaces()
     reranker = packet['models']['reranker']
     assert reranker['state'] == 'degraded'
@@ -823,10 +841,11 @@ def test_a_model_warms_until_its_recall_route_first_serves_and_warming_is_no_fau
     assert (embedder['state'], embedder['semantic_retrieval']) == ('ready', True)
 
 
-@pytest.mark.parametrize('fallback', ['refused', 'serving', 'failing'])
+@pytest.mark.parametrize('fallback', ['refused', 'serving', 'failing', 'worker-fenced'])
 def test_semantic_retrieval_is_available_only_on_a_view_that_serves_now(indexed, monkeypatch, fallback):
     """A primed GPU query model that then fails leaves semantic retrieval
-    unavailable unless an approved fallback serves without a failure of its own."""
+    unavailable unless an approved fallback serves without a failure of its own
+    or an open fault on its worker."""
     from daecore.inference.failures import AcceleratorError
     from daecore.inference.profile import ModelRole
     from daecore.inference.role_health import ROLE_HEALTH
@@ -835,14 +854,29 @@ def test_semantic_retrieval_is_available_only_on_a_view_that_serves_now(indexed,
     if fallback != 'refused':
         monkeypatch.setattr(get_context()._model_residency, 'query_serving',
                             lambda: (True, ('fp32-cpu', 'CPUExecutionProvider')))
+        ROLE_HEALTH.succeeded(ModelRole.QUERY_EMBEDDING, 'CPUExecutionProvider', realization='fp32-cpu')
     if fallback == 'failing':
         ROLE_HEALTH.failed(ModelRole.QUERY_EMBEDDING, AcceleratorError(
             'gpu_provider_failed', provider='CPUExecutionProvider', operation='run_session'),
             provider='CPUExecutionProvider')
+    if fallback == 'worker-fenced':
+        _fenced_cpu_worker(monkeypatch)
     embedder = surfaces()[0]['models']['embedder']
     assert embedder['semantic_retrieval'] is (fallback == 'serving')
     # The configured route's failure stays visible either way.
     assert embedder['state'] == 'degraded' and embedder['failure']['provider'] == 'CUDAExecutionProvider'
+
+
+def test_a_primed_query_view_whose_worker_another_model_fenced_cannot_embed_now(indexed, monkeypatch):
+    from daecore.inference.profile import ModelRole
+    from daecore.inference.role_health import ROLE_HEALTH
+
+    recovery = _recovery_owner(monkeypatch, clock=lambda: 100.)
+    ROLE_HEALTH.succeeded(ModelRole.QUERY_EMBEDDING, 'CUDAExecutionProvider', realization='fp32-cuda')
+    # The reranker's fault fenced the GPU worker the primed query view runs in.
+    recovery.observe_failure(_worker_fault('gpu_context_failed'))
+    embedder = surfaces()[0]['models']['embedder']
+    assert (embedder['state'], embedder['semantic_retrieval']) == ('degraded', False)
 
 
 def test_each_route_names_its_realizations_and_latest_outcomes_with_their_sessions(indexed, monkeypatch):
@@ -875,7 +909,26 @@ def test_each_route_names_its_realizations_and_latest_outcomes_with_their_sessio
     }
 
 
-@pytest.mark.parametrize('case', ['warming', 'served', 'degraded', 'fallback', 'fallback-failed'])
+def _fenced_cpu_worker(monkeypatch):
+    """Another role's fault fences the CPU worker; the GPU worker stays clear."""
+    from daecore.inference.failures import AcceleratorError, FailureEvidence
+    from daecore.inference.sessions import model_worker
+    from daecore.inference.sessions._recovery import WorkerRecovery
+
+    def owner():
+        return WorkerRecovery(SimpleNamespace(generation=1, generation_is_live=lambda generation: generation == 1),
+                              clock=lambda: 100.)
+
+    gpu, cpu = owner(), owner()
+    monkeypatch.setattr(model_worker, 'recovery_snapshot', lambda provider, model=None: (
+        cpu if provider == 'CPUExecutionProvider' else gpu).snapshot(model))
+    cpu.observe_failure(AcceleratorError(
+        'gpu_execution_timeout', provider='CPUExecutionProvider', operation='run_session',
+        evidence=FailureEvidence(scope='worker', worker_generation=1, attempt_id='attempt-1')))
+
+
+@pytest.mark.parametrize('case', ['warming', 'served', 'degraded', 'fallback', 'fallback-failed',
+                                  'fallback-worker-fenced'])
 def test_calibrated_reranking_is_available_only_after_the_configured_reranker_serves(indexed, monkeypatch, case):
     from daecore.inference.failures import AcceleratorError
     from daecore.inference.profile import ModelRole
@@ -896,7 +949,11 @@ def test_calibrated_reranking_is_available_only_after_the_configured_reranker_se
     if case == 'fallback-failed':
         ROLE_HEALTH.failed(ModelRole.RERANKING, AcceleratorError('gpu_worker_failed', provider='CPUExecutionProvider'),
                            provider='CPUExecutionProvider')
+    if case == 'fallback-worker-fenced':
+        # The fallback ranked, then another model's fault fenced the CPU worker it runs in.
+        _fenced_cpu_worker(monkeypatch)
     model = surfaces()[0]['models']['reranker']
     assert (model['state'], model['calibrated_reranking']) == {
         'warming': ('warming', None), 'served': ('ready', True), 'degraded': ('degraded', False),
-        'fallback': ('degraded', True), 'fallback-failed': ('degraded', False)}[case]
+        'fallback': ('degraded', True), 'fallback-failed': ('degraded', False),
+        'fallback-worker-fenced': ('degraded', False)}[case]

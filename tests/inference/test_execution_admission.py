@@ -175,6 +175,23 @@ def test_a_wait_policy_bounds_the_wait_for_a_busy_queue(policy, request_seconds,
         assert budget.wait_remaining == pytest.approx(remaining, abs=.05)
 
 
+def test_a_turn_later_than_the_priced_work_allows_declines_as_the_callers_own_limit():
+    from daecore.inference.execution import start_within
+
+    gate = ModelScheduler()
+    with busy_model_queue(gate) as release, inference_request(deadline=time.perf_counter() + 5), \
+            inference_wait('required'):
+        started = time.perf_counter()
+        with start_within(.3), pytest.raises(AcceleratorError) as declined, \
+                gate.hold(provider='CPUExecutionProvider'):
+            pass
+        waited = time.perf_counter() - started
+        assert not release.is_set()
+    # Required work would otherwise wait out the request; this pass stops at its bound.
+    assert declined.value.code == 'gpu_request_deadline' and declined.value.caller_limit
+    assert .25 <= waited < 2
+
+
 class _ClosedStream:
     def write(self, _text):
         raise BrokenPipeError('stderr reader disappeared')

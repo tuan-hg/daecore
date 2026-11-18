@@ -21,7 +21,7 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from daecore.inference.execution import request_budget
+from daecore.inference.execution import request_budget, wait_for_memory
 from daecore.inference.failures import is_capacity_refusal
 from daecore.inference.memory_budget import Capacity
 
@@ -114,6 +114,9 @@ class SessionGeometry:
             raise ValueError('unknown-capacity rows must fit the realization')
         self._lock = threading.Lock()
         self._capacity_bytes: int | None = None
+        # Whether the latest reading measured capacity: planning keeps the last
+        # known figure, but only a fresh measurement may open an upward trial.
+        self._capacity_measured = False
         self._resident_bytes = 0
         self._sources: tuple[str, ...] = ()
         self._last_observation: int | None = None
@@ -159,6 +162,7 @@ class SessionGeometry:
             self._last_observation = reading.observed_at_ns
             self._resident_bytes = reading.resident_bytes
             capacity = reading.available_bytes
+            self._capacity_measured = capacity is not None
             if capacity is None:
                 return False
             previous = self._capacity_bytes
@@ -175,6 +179,7 @@ class SessionGeometry:
             # Keep learned safe ceilings; the rebuilt session has cold shapes,
             # proves nothing yet and has its own allocation cap.
             self._capacity_bytes = None
+            self._capacity_measured = False
             self._last_observation = None
             self._planned_rows.clear()
             self._seen_shapes.clear()
@@ -307,7 +312,11 @@ class SessionGeometry:
             self._hold_growth(rows, padded_tokens)
             if exc.code == 'gpu_capacity_unknown':
                 return 1 if rows > 1 else None
-            return max(1, rows // 2) if rows > 1 else None
+            if rows > 1:
+                return max(1, rows // 2)
+            # Measured shortage at one row may be transient: wait a bounded
+            # step, then admission measures again.
+            return 1 if wait_for_memory() else None
         return self.note_overflow(rows, padded_tokens) if is_capacity_refusal(exc) else None
 
     def _hold_growth(self, rows: int, padded_tokens: int) -> None:
@@ -354,7 +363,8 @@ class SessionGeometry:
             self._trial_after[tokens] = now + REGROWTH_INTERVAL_SECONDS
             return
         self._proven[tokens] = proven = self._proven.get(tokens, 0) + 1
-        if proven < REGROWTH_SUCCESSES or now < self._trial_after.get(tokens, 0.0) or self._capacity_bytes is None:
+        if (proven < REGROWTH_SUCCESSES or now < self._trial_after.get(tokens, 0.0) or self._capacity_bytes is None
+                or not self._capacity_measured):
             return
         room = self._capacity_bytes // self.geometry.batch_bytes(1, tokens)
         trial = min(2 * ceiling, self.geometry.max_rows, room)

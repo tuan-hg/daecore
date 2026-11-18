@@ -49,18 +49,20 @@ class RerankDegradation:
     it to a stderr line. ``route_unavailable`` says the configured route
     cannot serve now after its own bounded recovery, so an approved fallback
     may rank in its place; an input, configuration or caller-time failure
-    leaves it false.
+    leaves it false. ``provider`` is where the failure happened, so its cause
+    is worded for that device.
     """
 
     code: str  # generic reranker state or a specific accelerator cause
     reason: str
     route_unavailable: bool = False
+    provider: str = 'GPU'
 
     @property
     def message(self) -> str:
         from daecore.inference.failures import accelerator_message
 
-        cause = accelerator_message(self.code)
+        cause = accelerator_message(self.code, self.provider)
         if cause is not None:
             return f'{cause} Results keep hybrid fusion order.'
         return (
@@ -75,7 +77,20 @@ def _failure_degradation(error: BaseException, reason: str) -> RerankDegradation
 
     fault = accelerator_failure(error)
     return RerankDegradation(code=fault.code if fault else 'rerank-failed', reason=reason,
-                             route_unavailable=primary_unavailable(error))
+                             route_unavailable=primary_unavailable(error),
+                             provider=fault.provider if fault else 'GPU')
+
+
+def _callers_own(error: BaseException) -> bool:
+    """Whether ``error`` is only its caller's limit: that caller's time ran out and nothing failed for others.
+
+    Such a failure, of a build or of a call, degrades that caller alone: it
+    never retires the session, cools the role or publishes a degradation.
+    """
+    from daecore.inference.failures import accelerator_failure
+
+    fault = accelerator_failure(error)
+    return fault is not None and fault.caller_limit
 
 
 def _breaker_degradation(previous: RerankDegradation | None) -> RerankDegradation:
@@ -90,6 +105,7 @@ def _breaker_degradation(previous: RerankDegradation | None) -> RerankDegradatio
         code='gpu_cooling' if snapshot.temporary else 'rerank-suspended',
         reason=snapshot.last_failure_reason or snapshot.state,
         route_unavailable=previous is not None and previous.route_unavailable,
+        provider=previous.provider if previous is not None else 'GPU',
     )
 
 
@@ -204,7 +220,12 @@ class RerankerLifetime:
             return 'off'
         return 'cold'
 
-    def prepare(self, *, cache_wait: bool = False) -> None:
+    def prepare(self, *, cache_wait: bool = False) -> RerankDegradation | None:
+        """Build the session when due.
+
+        Returns the degradation of a build that failed only for this caller,
+        which no other caller sees, or None.
+        """
         from daecore.inference.execution import request_lock
 
         with request_lock(self._lock, provider='GPU', availability_wait=False):
@@ -213,8 +234,8 @@ class RerankerLifetime:
             # Retired sessions remain resident until their last in-flight call
             # returns. Loading a replacement sooner can double device memory.
             if self._session is None and self._active:
-                return
-            self._init_locked(cache_wait=cache_wait)
+                return None
+            return self._init_locked(cache_wait=cache_wait)
 
     def close(self) -> None:
         """Retire this owner without releasing an active call's model.
@@ -228,12 +249,12 @@ class RerankerLifetime:
             self._session = None
             self._warmed = False
 
-    def _init_locked(self, *, cache_wait: bool) -> None:
+    def _init_locked(self, *, cache_wait: bool) -> RerankDegradation | None:
         # Retry pacing and suspect latching live in the shared breaker.
         from daecore.inference.profile import ModelRole, note_failure, placement, should_attempt
 
         if self._attempted and (self._session is not None or not should_attempt(ModelRole.RERANKING)):
-            return
+            return None
         self._attempted = True
         rerank_placement = placement(ModelRole.RERANKING)
         if not should_attempt(ModelRole.RERANKING):
@@ -241,7 +262,7 @@ class RerankerLifetime:
             self._warmed = False
             self._failed = True
             self._degradation = _breaker_degradation(self._degradation)
-            return
+            return None
         try:
             # Use fully-qualified `daecore.*` imports. Bare `from indexer
             # import ...` works in editable / source-tree mode (cwd is on
@@ -263,29 +284,34 @@ class RerankerLifetime:
 
             if isinstance(e, ExecutionQueueLockError):
                 raise
+            reason = exception_text.reason(e)
+            if _callers_own(e):
+                # This caller's time ran out during the build; the next caller builds again.
+                return _failure_degradation(e, reason)
             # Log once instead of swallowing silently. Without the log,
             # a failed reranker init is invisible — fusion-only recall
             # measurably degrades but the failure mode is subtle.
-            reason = exception_text.reason(e)
             snapshot = note_failure(ModelRole.RERANKING, e)
             ROLE_HEALTH.failed(ModelRole.RERANKING, e, provider=rerank_placement.provider)
             if getattr(e, 'degradation_code', None) == (
                 'reranker-provider-unavailable'
             ):
+                # Bounded: every note here is written under the lifetime lock.
                 stderr_note(
                     f"daecore: reranker skipped ({e}); serving fusion-only "
-                    f"retrieval (breaker {snapshot.state})",
+                    f"retrieval (breaker {snapshot.state})", bounded=True,
                 )
             else:
                 stderr_note(
                     f"daecore: reranker init failed ({reason}); "
                     f"falling back to fusion-only retrieval "
-                    f"(breaker {snapshot.state})",
+                    f"(breaker {snapshot.state})", bounded=True,
                 )
             self._session = None
             self._warmed = False
             self._failed = True
             self._degradation = _failure_degradation(e, reason)
+        return None
 
     @contextmanager
     def session(self) -> Iterator[tuple[Any, RerankDegradation | None]]:
@@ -297,13 +323,12 @@ class RerankerLifetime:
         session = None
         try:
             with request_lock(self._lock, provider='GPU', availability_wait=False):
-                if not read_posture.active():
-                    self.prepare()
+                callers_own = self.prepare() if not read_posture.active() else None
                 session = self._session
                 if session is not None and not should_attempt(ModelRole.RERANKING):
                     session = None
                     self._degradation = _breaker_degradation(self._degradation)
-                degradation = self._degradation if session is None else None
+                degradation = (callers_own or self._degradation) if session is None else None
                 if session is not None:
                     self._active += 1
         except AcceleratorError as exc:
@@ -392,7 +417,7 @@ class RerankerLifetime:
         if context:
             detail = f'{context}: {detail}'
         degradation = _failure_degradation(error, detail)
-        if fault is not None and fault.caller_limit:
+        if _callers_own(error):
             # This call alone ran out of time: the session, its warmth and
             # every other caller's ranking are unaffected.
             return degradation
@@ -411,7 +436,7 @@ class RerankerLifetime:
                     self._session = None
                 self._failed = True
                 self._degradation = degradation
-                stderr_note(f'daecore: reranker failed ({detail}); returning fusion-order candidates')
+                stderr_note(f'daecore: reranker failed ({detail}); returning fusion-order candidates', bounded=True)
         return degradation
 
     def succeeded(self, session) -> bool:
@@ -422,12 +447,13 @@ class RerankerLifetime:
                                   realization=session.realization, session=session_identity(session))
             return True
         with self._lock:
-            # A late success cannot resurrect a session retired by another call.
-            if self._session is not session:
+            # A late success cannot resurrect a session retired by another call,
+            # nor, from an older worker generation, clear a newer failure.
+            if self._session is not session or not ROLE_HEALTH.succeeded(
+                    ModelRole.RERANKING, session.provider, model=session.weights_path,
+                    realization=session.realization, session=session_identity(session)):
                 return False
             note_success(ModelRole.RERANKING)
-            ROLE_HEALTH.succeeded(ModelRole.RERANKING, session.provider, model=session.weights_path,
-                                  realization=session.realization, session=session_identity(session))
             self._warmed = True
             self._failed = False
             self._degradation = None

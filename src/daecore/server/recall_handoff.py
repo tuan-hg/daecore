@@ -8,7 +8,7 @@ that file instead of being searched as words; browse resolves the path when
 the call runs, and refuses one that matches several files by listing them.
 Its reason reports a limit of this one result. The call keeps the request's workspaces and date bounds,
 reads no session state and never follows a confident result, nor results
-from a profile without a reranker, whose unconfirmed ranking is its normal
+ranked with reranking turned off, whose unconfirmed ranking is their normal
 state.
 """
 from __future__ import annotations

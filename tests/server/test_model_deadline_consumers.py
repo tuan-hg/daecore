@@ -34,3 +34,21 @@ def test_required_model_stage_expires_without_serving_a_fallback(monkeypatch, ro
         else:
             with lifetime.session():
                 pytest.fail('expired lifetime yielded a degraded session')
+
+
+def test_a_model_queue_lock_fault_during_query_embedding_ends_the_recall_as_itself(monkeypatch):
+    """No lexical substitute stands in for a coordination fault: it reaches the operator.
+    The ranking stage's case runs through the retrieval route."""
+    import errno
+
+    from daecore._exclusive_lock import ExecutionQueueLockError
+
+    fault = ExecutionQueueLockError('native', errno.EACCES, 5)
+
+    def fail(*_args, **_kwargs):
+        raise fault
+
+    monkeypatch.setattr(degradation, 'get_context', lambda: SimpleNamespace(embed=fail))
+    with pytest.raises(ExecutionQueueLockError) as raised:
+        degradation.embed_query_or_degrade('question')
+    assert raised.value is fault

@@ -586,6 +586,44 @@ def test_measured_pressure_withdraws_a_trial_without_counting_it_failed():
     assert _open_trial(plan, now, 12) == {768: 12}
 
 
+@pytest.mark.parametrize('allowance', [.6, 0., None], ids=['allowance-left', 'allowance-spent', 'no-request'])
+def test_a_one_row_shortage_waits_a_bounded_step_of_the_requests_allowance(allowance):
+    """A transient shortage at the smallest batch may clear within the request; the wait spends the
+    request's availability allowance, and work outside a request keeps its own pacing."""
+    from daecore.inference.execution import MEMORY_RETRY_SECONDS, inference_request
+
+    plan, _now = _clocked()
+    shortage = AcceleratorError('gpu_memory_insufficient', provider='CPUExecutionProvider', operation='admission')
+    if allowance is None:
+        assert plan.retry_rows(shortage, 1, 768) is None
+        return
+    with inference_request(deadline=time.perf_counter() + 10) as budget:
+        budget.wait_remaining = allowance
+        started = time.perf_counter()
+        retry = plan.retry_rows(shortage, 1, 768)
+        waited = time.perf_counter() - started
+    if allowance:
+        assert retry == 1 and waited >= MEMORY_RETRY_SECONDS * .9
+        assert budget.wait_remaining == pytest.approx(allowance - MEMORY_RETRY_SECONDS, abs=.05)
+    else:
+        assert retry is None and waited < .05
+
+
+def test_a_trial_opens_only_on_freshly_measured_capacity():
+    """A newer reading that could not measure capacity keeps planning on the last figure, but no
+    upward trial opens until a reading measures it again."""
+    plan, now = _clocked()
+    plan.note_overflow(24, 768)
+    plan.observe_budget(capacity(None))
+    _complete(plan, 12, REGROWTH_SUCCESSES)
+    now[0] += REGROWTH_INTERVAL_SECONDS
+    assert not plan.observe_completed(12, 768, .01)
+    assert plan.snapshot()['ceiling_trials'] == {} and plan.rows_for(768) == 12
+    plan.observe_budget(capacity())
+    assert not plan.observe_completed(12, 768, .01)
+    assert plan.snapshot()['ceiling_trials'] == {768: 12}
+
+
 def test_repeated_failed_trials_wait_no_longer_than_the_cap():
     plan, now = _clocked()
     plan.note_overflow(24, 768)

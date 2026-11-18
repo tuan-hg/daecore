@@ -19,7 +19,7 @@ import hashlib as _hashlib
 import json as _json
 import threading as _threading
 import time as _time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -33,7 +33,12 @@ from daecore.inference.batch_geometry import (
     SessionGeometry,
     padded_length,
 )
-from daecore.inference.execution import inference_batch, operation_seconds, request_lock
+from daecore.inference.execution import (
+    inference_batch,
+    operation_seconds,
+    request_lock,
+    start_within,
+)
 from daecore.inference.failures import AcceleratorError
 from daecore.inference.hardware import (
     CUDA_RUNTIME_REQUIREMENT,
@@ -449,13 +454,16 @@ class LoraOnnxReranker:
                         tokens = padded_length(self._padded_token_count(max(lengths[index] for index in indices)))
                         indices = indices[:min(plan.batch_rows(tokens), lowered.get(tokens, batch_size))]
                 tokens = padded_length(self._padded_token_count(max(lengths[index] for index in indices)))
-                if plan is not None and _STOP_UNLESS_FINISHING.get():
-                    self._stop_unless_finishing(plan, lengths, pending, started, reference_done, batch_size)
+                # A pass that may decline also bounds the wait for this batch's
+                # turn by the slack its pricing left.
+                turn = (start_within(self._stop_unless_finishing(plan, lengths, pending, started, reference_done,
+                                                                 batch_size))
+                        if plan is not None and _STOP_UNLESS_FINISHING.get() else nullcontext())
                 tick = _time.perf_counter()
                 identity = self.session.execution_identity
                 try:
-                    with inference_batch(final=len(indices) == len(pending), plan=plan,
-                                         rows=len(indices), tokens=tokens):
+                    with turn, inference_batch(final=len(indices) == len(pending), plan=plan,
+                                               rows=len(indices), tokens=tokens):
                         scores = self._score_encodings(self._pad_encodings([encodings[index] for index in indices]))
                 except Exception as exc:
                     if plan is None:
@@ -484,8 +492,11 @@ class LoraOnnxReranker:
         # Nothing is published if a later batch failed.
         yield from restored
 
-    def _stop_unless_finishing(self, plan, lengths, pending, started, reference_done, batch_size) -> None:
-        """Raise before the next batch when the pending rows cannot finish in the request's remaining time."""
+    def _stop_unless_finishing(self, plan, lengths, pending, started, reference_done, batch_size) -> float:
+        """Raise before the next batch when the pending rows cannot finish in the request's remaining time.
+
+        Returns the seconds this batch may still wait for its turn.
+        """
         pace = (_time.perf_counter() - started) / reference_done if reference_done > 0 else 1.0
         reference = 0.0
         position = 0
@@ -496,13 +507,15 @@ class LoraOnnxReranker:
             position += rows
         needed, remaining = reference * pace, operation_seconds(float('inf'))
         if needed > remaining:
+            # Bounded: this runs under the batch lock other borrowers wait on.
             stderr_note(f'daecore: reranking stopped before a batch it could not finish: about '
-                        f'{needed:.1f}s of work remain and {remaining:.1f}s are left')
+                        f'{needed:.1f}s of work remain and {remaining:.1f}s are left', bounded=True)
             # Not through the request's deadline result: the pass declines, and the
             # caller keeps the order it already has.
             raise AcceleratorError('gpu_request_deadline', provider=self._provider, operation='reranking',
                                    detail=f'about {needed:.1f}s of ranking remain at this pass\'s pace, '
                                           f'with {remaining:.1f}s left')
+        return remaining - needed
 
 
 def _gpu_dispatch_available(providers) -> bool:

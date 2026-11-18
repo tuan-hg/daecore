@@ -18,16 +18,19 @@ are English-focused; semantic quality on unrelated languages and documents is
 not established by their development panels. Component scores and provider checks
 have the limits described on [the evaluation page](evaluation.md).
 
-The CPU profile reranks with the same model on the CPU, with a relevance
-mapping measured on the CPU's own scores. CPU ranking is slow: on the 12-core
-Windows machine where it was qualified,
-using four threads, a warm search took 18.8 seconds at the median and 28.6
-seconds at the 95th percentile; 3 of 80 searches took longer than the
-30-second limit and would time out, and two overlapping searches wait for
-each other. Slower or busier machines take longer, faster ones less: this is
-a measurement on that machine, not a guarantee. A GPU profile ranks the same
-results in about two seconds; while its GPU reranker cannot serve, it ranks on
-the CPU at the CPU's speed, or keeps fusion order when too little time remains.
+A CPU-only installation searches much more slowly than a profile with a GPU
+accelerator, and a search can sometimes time out at the default 30-second tool
+limit. The CPU profile reranks with the same model on the CPU, with a
+relevance mapping measured on the CPU's own scores. On the 12-core Windows
+machine where it was qualified, using four threads while other work also ran,
+a warm search took 18.8 seconds at the median and 28.6 seconds at the 95th
+percentile; 4 of 80 searches needed more than the 29.5 seconds the 30-second
+limit leaves for ranking, so they would time out, and two overlapping searches
+wait for each other. Slower or busier machines take longer, faster ones less:
+this is a measurement on that machine, not a guarantee. A GPU profile ranks
+the same results in about two seconds; while its GPU reranker cannot serve, it
+ranks on the CPU at the CPU's speed, or keeps fusion order when too little
+time remains.
 
 `unconfirmed_no_reranker` means the operator turned reranking off. Reranker
 failure or missing relevance calibration instead produces an `unconfirmed`

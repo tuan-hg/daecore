@@ -310,6 +310,7 @@ def _requested_dates(run: _SearchRun) -> DateSelection | None:
 
 def _ranked_channels(run: _SearchRun, query_pairs, *, selection, corpus_attempted: bool,
                      dates: DateSelection | None) -> _RankedChannels:
+    from daecore._exclusive_lock import ExecutionQueueLockError
     from daecore.inference.failures import AcceleratorError
     from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
@@ -333,9 +334,11 @@ def _ranked_channels(run: _SearchRun, query_pairs, *, selection, corpus_attempte
             memory_prefixes=request.memory_prefixes,
             period=period,
         ))
-    except ServingWarming:
+    except (ServingWarming, ExecutionQueueLockError):
         # The request adapter publishes the same retryable refusal as startup
-        # admission. Cold resources do not mean a search found no evidence.
+        # admission. Cold resources do not mean a search found no evidence. A
+        # model-queue lock fault reaches the operator as itself: no index or
+        # model failed.
         raise
     except QueryWindowExceeded as exc:
         # The reranker's window can end before the embedder's, as code and

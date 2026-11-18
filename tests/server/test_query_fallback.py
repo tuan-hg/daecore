@@ -188,7 +188,7 @@ def test_a_service_starting_with_its_configured_route_dead_serves_and_reads_warm
     assert cpu.units == 2
 
 
-def test_the_fallback_is_released_once_the_configured_route_serves_unless_still_held(served):
+def test_the_fallback_is_released_once_the_configured_route_serves_or_its_last_holder_leaves(served):
     residency, models, _contract = served
     models.gpu_fault = _worker_fault()
     residency.run_query(_unit(residency), wait=True)
@@ -198,7 +198,7 @@ def test_the_fallback_is_released_once_the_configured_route_serves_unless_still_
         assert held is cpu
         assert residency.run_query(_unit(residency)) == CUDA
         assert not cpu.closed, 'a frozen read still holds the fallback'
-    assert residency.run_query(_unit(residency)) == CUDA
+    # The read that held it releases it as it ends; no later query is needed.
     assert cpu.closed and residency.serving_view() == (models.of(CUDA)[0], True)
 
 

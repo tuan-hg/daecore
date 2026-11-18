@@ -558,7 +558,7 @@ def test_http_worker_errors_are_not_relabelled_as_the_tool_deadline(
     assert runtime_probe.events == [] and runtime_probe.scopes == []
 
 
-@pytest.mark.parametrize('kind', ['admission', 'model-execution'])
+@pytest.mark.parametrize('kind', ['admission', 'model-execution', 'model-execution-while-ranking'])
 def test_a_failed_coordination_lock_is_the_daemons_fault_not_unavailability(monkeypatch, registry, runtime_probe,
                                                                              kind):
     import errno
@@ -570,12 +570,18 @@ def test_a_failed_coordination_lock_is_the_daemons_fault_not_unavailability(monk
         'admission': (OperationAdmissionLockError.from_fault('operation admission lock', OSError(errno.EACCES, 'denied')),
                       'operation_lock_failed'),
         'model-execution': (ExecutionQueueLockError('native', errno.EACCES, 5), 'execution_queue_lock_failed'),
+        'model-execution-while-ranking': (ExecutionQueueLockError('native', errno.EACCES, 5),
+                                          'execution_queue_lock_failed'),
     }[kind]
 
-    def execute(_parsed):
+    def execute(*_args, **_kwargs):
         raise error
 
-    monkeypatch.setattr(read_execution, 'execute_retrieval', execute)
+    if kind == 'model-execution-while-ranking':
+        # Deep inside a real retrieval: no index fault or degraded channel stands in for it.
+        monkeypatch.setattr(read_execution, 'search_channels', execute)
+    else:
+        monkeypatch.setattr(read_execution, 'execute_retrieval', execute)
     status, payload = _drive(_build_app(monkeypatch), RetrievalRequest.search('query').to_payload())
     assert status == 500
     # The fault's own text, which names the repair.

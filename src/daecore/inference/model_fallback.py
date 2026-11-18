@@ -41,6 +41,9 @@ class ModelFallback:
         self._users = 0
         self._building: threading.Event | None = None
         self._error: BaseException | None = None
+        # The configured route served while a unit used the view or it was
+        # still being built: the last unit to leave releases it.
+        self._release_wanted = False
 
     def serving(self):
         """The built view, when it has completed an inference, else None."""
@@ -85,8 +88,7 @@ class ModelFallback:
         try:
             yield view
         finally:
-            with self._lock:
-                self._users -= 1
+            self._leave()
 
     @contextmanager
     def held(self):
@@ -99,20 +101,32 @@ class ModelFallback:
             yield view
         finally:
             if view is not None:
-                with self._lock:
-                    self._users -= 1
+                self._leave()
+
+    def _leave(self) -> None:
+        """End one unit's use; the last to leave performs a release the configured route asked for."""
+        with self._lock:
+            self._users -= 1
+            view = self._take_released_locked() if self._release_wanted else None
+        if view is not None:
+            try:
+                self._close(view)
+            except Exception:  # noqa: BLE001 - kept for shutdown; the unit's own result stands
+                pass
 
     def _acquire(self, *, build: bool):
         from daecore import read_posture
 
+        if build:
+            # Only a unit whose configured route just failed may build, so the
+            # view is needed again: an earlier release request no longer holds.
+            with self._lock:
+                self._release_wanted = False
         # Judged for every unit: what approved the built view may have changed.
         route = self._route()
         with self._lock:
             if self._view is not None:
-                if route is None or route[0] != self._realization:
-                    raise NoFallback(f'the built {self._name} fallback is no longer approved')
-                self._users += 1
-                return self._view
+                return self._lend_locked(route)
         if not build or read_posture.active():
             raise NoFallback(f'no approved {self._name} fallback is built')
         if route is None:
@@ -125,17 +139,36 @@ class ModelFallback:
         if not done.wait(None if remaining == float('inf') else max(0., remaining)):
             raise request_failure(AcceleratorError('gpu_request_deadline', provider=route[1][0],
                                                    operation=f'{self._name} fallback'))
+        # Approval may have been withdrawn while the view was built.
+        route = self._route()
         with self._lock:
             if self._view is None:
                 error = self._error
                 if error is None:
                     raise NoFallback(f'the {self._name} fallback was not built')
                 raise error
-            self._users += 1
-            return self._view
+            return self._lend_locked(route)
+
+    def _lend_locked(self, route):
+        if route is None or route[0] != self._realization:
+            raise NoFallback(f'the built {self._name} fallback is no longer approved')
+        self._users += 1
+        return self._view
+
+    def _take_released_locked(self):
+        """Detach the view when no unit uses it and no build runs; the caller closes it."""
+        if self._view is None or self._users or self._building is not None:
+            return None
+        view, self._view, self._primed, self._release_wanted = self._view, None, False, False
+        return view
 
     def _start_build(self, route) -> threading.Event:
         with self._lock:
+            if self._view is not None:
+                # Built between this unit's first look and its claim: join that view.
+                done = threading.Event()
+                done.set()
+                return done
             if self._building is not None:
                 return self._building
             done = self._building = threading.Event()
@@ -167,17 +200,23 @@ class ModelFallback:
         return done
 
     def release_if_idle(self) -> None:
-        """Release the view after the configured route served, unless a unit or frozen read uses it."""
+        """Release the view after the configured route served.
+
+        While a unit or frozen read uses it, or a build runs, the last unit to
+        leave releases it instead, unless a later unit's configured route fails
+        again first.
+        """
         with self._lock:
-            if self._view is None or self._users or self._building is not None:
-                return
-            view, self._view, self._primed = self._view, None, False
-        self._close(view)
+            view = self._take_released_locked()
+            if view is None and (self._view is not None or self._building is not None):
+                self._release_wanted = True
+        if view is not None:
+            self._close(view)
 
     def retire(self):
         """Detach the view for shutdown, once no build lane runs; the caller closes what this returns."""
         with self._lock:
-            view, self._view, self._primed = self._view, None, False
+            view, self._view, self._primed, self._release_wanted = self._view, None, False, False
         return view
 
     def _close(self, view):

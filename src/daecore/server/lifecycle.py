@@ -864,18 +864,17 @@ class ServingContext:
         Components:
           - ``'recall-path'``: the embedder/searcher are not published, or the
             embedder has not completed its first inference.
-          - ``'reranker'``: rerank is enabled, the active profile serves a
-            rerank realization, and the session is neither primed nor in the
-            failed/backoff state. This covers BOTH the construct-inline hazard
+          - ``'reranker'``: rerank is enabled and the session is neither
+            primed nor in the failed/backoff state. This covers BOTH the construct-inline hazard
             (no init attempt yet) and the first-inference hazard: a
             constructed-but-unprimed session is invoked by recall, and on
             accelerator providers the first inference pays the deferred
             graph/kernel work — the same multi-second cost as construction.
             A FAILED reranker (status ``fallback``) admits recall: the
             search path serves fusion-only (its designed fallback) and the
-            reranker lifetime's own backoff governs the retry. A profile that
-            registers no rerank realization (status ``off``) is warm:
-            fusion order is what it serves, and there is no session to prime.
+            reranker lifetime's own backoff governs the retry. Reranking the
+            operator turned off (status ``off``) is warm: fusion order is what
+            it serves, and there is no session to prime.
 
         Never loads anything itself (None checks + attribute reads only), and any
         introspection surprise reads as warm — this feeds an availability gate,

@@ -221,8 +221,8 @@ def select_prefix(
     """Select without sorting, mutating inputs or trusting partial rerank scores.
 
     A reader may request a lower delivery ceiling within the qualified policy;
-    this changes neither the score mapping nor the relevance threshold. A
-    profile without a reranker serves fusion order by design, which is named
+    this changes neither the score mapping nor the relevance threshold. With
+    reranking turned off, fusion order is served by design, which is named
     apart from a reranker that should have served and did not. An unconfirmed
     selection of candidates that keyword matching alone found (``lexical_only``)
     returns only the fallback size.

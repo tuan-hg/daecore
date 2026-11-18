@@ -21,6 +21,9 @@ from daecore.relay_support.diagnostics import stderr_note
 from daecore.request_deadline import RequestDeadlineExceeded, current_deadline, read_budget
 
 AVAILABILITY_WAIT_SECONDS = 2.0
+# One step of waiting for a one-row memory shortage to clear before admission
+# measures again; the request's availability allowance bounds the steps.
+MEMORY_RETRY_SECONDS = 0.25
 NATIVE_OPERATION_SECONDS = 30.0
 RESPONSE_RESERVE_SECONDS = 0.5
 QUEUE_FAULT_RETRY_SECONDS = 1.0
@@ -297,6 +300,25 @@ def _wait_failure(*, provider: str, operation: str, deadline_limited=False) -> B
     return request_failure(AcceleratorError(code, provider=provider, operation=operation))
 
 
+_LATEST_START: ContextVar[float | None] = ContextVar('inference_latest_start', default=None)
+
+
+@contextmanager
+def start_within(seconds: float):
+    """Within this scope native work waits at most ``seconds`` for its turn, then declines.
+
+    A pass that may decline, such as a fallback's, prices its remaining work
+    against the request's time before each batch. A turn that comes later
+    than that leaves too little to finish, so the pass stops as its caller's
+    own limit instead of waiting into the request's deadline.
+    """
+    token = _LATEST_START.set(time.perf_counter() + max(0., seconds))
+    try:
+        yield
+    finally:
+        _LATEST_START.reset(token)
+
+
 class _AdmissionWait:
     """One blocked interval, capped by the caller's fixed execution deadline."""
 
@@ -305,6 +327,7 @@ class _AdmissionWait:
         self.operation_deadline = None if budget is None or budget.deadline is None else budget.deadline - RESPONSE_RESERVE_SECONDS
         self.seconds = _allowance_seconds(budget) if budget is not None else background_timeout
         self.until = _required_until(budget) if budget is not None else None
+        self.latest_start = _LATEST_START.get()
         self.started = None
         self.ran_out = False
 
@@ -319,6 +342,8 @@ class _AdmissionWait:
             end = self.until if end is None else max(end, self.until)
         if self.operation_deadline is not None:
             end = self.operation_deadline if end is None else min(end, self.operation_deadline)
+        if self.latest_start is not None:
+            end = self.latest_start if end is None else min(end, self.latest_start)
         return end
 
     def control_deadline(self):
@@ -342,6 +367,11 @@ class _AdmissionWait:
     def failure(self, *, provider, operation):
         expired = (self.operation_deadline is not None and
                    (self.deadline() == self.operation_deadline or time.perf_counter() >= self.operation_deadline))
+        if not expired and self.latest_start is not None and time.perf_counter() >= self.latest_start:
+            # Not through the request's deadline result: the pass declines, and
+            # its caller keeps the order it already has.
+            return AcceleratorError('gpu_request_deadline', provider=provider, operation=operation,
+                                    detail='its turn came too late to finish in the time left')
         self.ran_out = not expired
         return request_failure(AcceleratorError('gpu_request_deadline' if expired else 'gpu_queue_timeout',
                                                provider=provider, operation=operation))
@@ -373,6 +403,30 @@ def wait_for_availability(wait, *, provider: str, operation: str) -> None:
         raise request_failure(AcceleratorError('gpu_request_deadline', provider=provider, operation=operation))
     if not ready:
         raise _wait_failure(provider=provider, operation=operation, deadline_limited=deadline_limited)
+
+
+def wait_for_memory() -> bool:
+    """Wait one short step for a measured one-row memory shortage to clear.
+
+    The step spends the request's availability allowance, never its whole
+    execution budget: the plan permits a bounded wait at the smallest batch,
+    not an open-ended one. False, without waiting, when the request has no
+    allowance or time left, and for work outside a request, which keeps its
+    own pacing; the caller then keeps its refusal.
+    """
+    budget = _REQUEST.get()
+    if budget is None:
+        return False
+    step = min(MEMORY_RETRY_SECONDS, _allowance_seconds(budget), budget.operation_seconds(float('inf')))
+    if step <= 0:
+        return False
+    started = time.perf_counter()
+    try:
+        with stage('memory_wait'):
+            time.sleep(step)
+    finally:
+        _spend_wait(started)
+    return budget.operation_seconds(float('inf')) > 0
 
 
 @contextmanager

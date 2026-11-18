@@ -102,6 +102,51 @@ def test_provider_failure_warns_and_keeps_fusion_order(profile, monkeypatch):
     assert lifetime.degradation.code == 'rerank-failed'
 
 
+@pytest.mark.parametrize('code', sorted(CALLER_LIMIT_CODES))
+def test_a_build_that_ran_out_of_its_callers_time_degrades_only_that_caller(monkeypatch, code):
+    built = mock.Mock(provider='CUDAExecutionProvider', weights_path=None)
+    factory = mock.Mock(side_effect=[AcceleratorError(code, provider='CUDAExecutionProvider'), built])
+    monkeypatch.setattr('daecore.inference.profile.placement', CUDA_PROFILE.placement)
+    monkeypatch.setattr('daecore.inference.roles.lora_reranker.make_reranker', factory)
+    lifetime = RerankerLifetime(MODEL_ID)
+    before = execution_profile.breaker_snapshot(ModelRole.RERANKING)
+    with lifetime.session() as (session, degradation):
+        assert session is None and degradation.code == code
+    # Nothing failed for anyone else: no published degradation, cooling or failed state.
+    assert lifetime.degradation is None and lifetime.status == 'cold'
+    assert execution_profile.breaker_snapshot(ModelRole.RERANKING) == before
+    with lifetime.session() as (session, degradation):
+        assert session is built and degradation is None
+
+
+def test_a_late_success_from_an_older_generation_neither_warms_nor_clears_the_reranker(monkeypatch):
+    from daecore.inference.failures import FailureEvidence
+    from daecore.inference.role_health import ROLE_HEALTH
+
+    session = RerankerSession()
+    session.provider = 'CUDAExecutionProvider'
+    session.execution_identity = ('first', 1)
+    lifetime = serving_reranker(monkeypatch, session, MODEL_ID)
+    ROLE_HEALTH.failed(ModelRole.RERANKING, AcceleratorError(
+        'gpu_worker_failed', provider='CUDAExecutionProvider', operation='run_session',
+        evidence=FailureEvidence(scope='worker', worker_generation=2, attempt_id='a-2')),
+        provider='CUDAExecutionProvider')
+    assert not lifetime.succeeded(session)
+    assert lifetime.status == 'cold'
+    assert ROLE_HEALTH.evidence(ModelRole.RERANKING).failure_on('CUDAExecutionProvider') is not None
+    session.execution_identity = ('replacement', 2)
+    assert lifetime.succeeded(session) and lifetime.status == 'warm'
+
+
+def test_a_cpu_reranker_failure_and_its_cooling_are_worded_for_cpu_work(monkeypatch):
+    session = RerankerSession()
+    lifetime = serving_reranker(monkeypatch, session, MODEL_ID)
+    refusal = AcceleratorError('gpu_memory_insufficient', provider='CPUExecutionProvider', operation='batch admission')
+    assert 'GPU' not in lifetime.failed(session, refusal).message
+    with lifetime.session() as (retained, cooling):
+        assert retained is None and cooling.code == 'gpu_cooling' and 'GPU' not in cooling.message
+
+
 def test_the_cpu_profile_builds_its_cpu_reranker(monkeypatch):
     factory = mock.Mock(return_value=mock.Mock(provider='CPUExecutionProvider', weights_path=None))
     monkeypatch.setattr('daecore.inference.profile.placement', CPU_PROFILE.placement)

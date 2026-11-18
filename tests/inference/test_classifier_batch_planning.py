@@ -659,3 +659,21 @@ def test_a_lowered_ceiling_trials_its_growth_in_a_later_call(monkeypatch, pressu
     else:
         assert sizes(None)[:2] == [rows, rows]
         assert classifier._geometry.snapshot()['ceiling_trials'] == {}, 'the grown size was proven'
+
+
+def test_calls_that_each_fit_one_batch_still_earn_growth(monkeypatch):
+    """Learning comes from every completed batch, the final one included, so a workload of
+    single-batch calls can still prove its lowered ceiling and trial growth."""
+    from daecore.inference import batch_geometry
+
+    monkeypatch.setattr(batch_geometry, 'REGROWTH_SUCCESSES', 1)
+    monkeypatch.setattr(batch_geometry, 'REGROWTH_INTERVAL_SECONDS', 0.)
+    classifier = _planned_classifier(monkeypatch, budget_mib=7256)
+    rows = classifier._geometry.rows_for(768)
+    lowered = classifier._geometry.note_overflow(rows, 768)
+    texts = ['x' * 768] * lowered
+    for _ in range(3):
+        calls: list = []
+        classifier._classify_planned(texts, _probs_recorder(calls, refuse=None), [{} for _ in texts], None)
+        assert [len(batch) for batch in calls] == [lowered]
+    assert list(classifier._geometry.snapshot()['ceiling_trials'].values()) == [lowered]

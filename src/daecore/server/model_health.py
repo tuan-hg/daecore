@@ -118,9 +118,14 @@ def model_states(serving: ModelServing) -> tuple[dict[str, dict], list[dict]]:
         }
         # Each route reads the worker that runs it: its configured provider's,
         # and a fallback tier's when one served instead.
-        routes = dict.fromkeys((evidence[placement.role.value].model, provider) for placement in placements
+        routes = dict.fromkeys((evidence[placement.role.value].model_on(provider), provider)
+                               for placement in placements
                                for provider in (placement.provider, serving_by[placement.role.value])
                                if provider is not None)
+        # A route whose worker, or whose model on it, holds an open fault cannot serve now.
+        held = {provider for model, provider in routes
+                if worker_recovery(provider) is not None
+                or (model is not None and recovery_snapshot(provider, model)['model'] is not None)}
         # A worker-wide fault holds every model that worker serves.
         recovery, recovery_provider = next(((fault, provider) for provider in dict.fromkeys(p for _m, p in routes)
                                             if (fault := worker_recovery(provider)) is not None), (None, None))
@@ -144,10 +149,10 @@ def model_states(serving: ModelServing) -> tuple[dict[str, dict], list[dict]]:
         entry['state'] = state
         if group == 'embedder':
             entry['semantic_retrieval'] = _semantic_retrieval(serving, evidence['query_embedding'],
-                                                              placements[1].provider)
+                                                              placements[1].provider, held)
         elif group == 'reranker':
             entry['calibrated_reranking'] = _calibrated_reranking(serving, evidence['reranking'],
-                                                                  placements[0].provider, state)
+                                                                  placements[0].provider, state, held)
         if failures:
             route, failure = max(failures, key=lambda pair: pair[1].at)
             entry['failure'] = {'route': route, 'code': failure.code, 'provider': failure.provider}
@@ -161,33 +166,37 @@ def model_states(serving: ModelServing) -> tuple[dict[str, dict], list[dict]]:
     return models, notices
 
 
-def _calibrated_reranking(serving: ModelServing, evidence, configured: str, state: str) -> bool | None:
+def _calibrated_reranking(serving: ModelServing, evidence, configured: str, state: str,
+                          held: set[str]) -> bool | None:
     """Whether a recall now ranks completely on a realization read by its own relevance mapping.
 
     True while an approved fallback that has served ranks in the configured
-    route's place with no failure of its own since. Otherwise false while
-    the reranker is recovering or degraded, true once the configured route
-    has served, and None before it has.
+    route's place with no failure of its own since and no open fault on its
+    worker (``held`` names the providers with one). Otherwise false while the
+    reranker is recovering or degraded, true once the configured route has
+    served, and None before it has.
     """
     fallback = serving.rerank_fallback
-    if fallback is not None and evidence.failure_on(fallback[1]) is None:
+    if fallback is not None and evidence.failure_on(fallback[1]) is None and fallback[1] not in held:
         return True
     if state in {'recovering', 'degraded'}:
         return False
     return True if evidence.success is not None and evidence.success.provider == configured else None
 
 
-def _semantic_retrieval(serving: ModelServing, evidence, configured: str) -> bool | None:
+def _semantic_retrieval(serving: ModelServing, evidence, configured: str, held: set[str]) -> bool | None:
     """Whether a recall now embeds its query on an approved view that is serving.
 
-    False while the configured query route holds a failure and no approved
-    fallback serves in its place: approved by the served index, primed, and
-    with no failure of its own since. None before any query view has served.
+    False while the configured query route holds a failure or an open fault
+    on its worker (``held`` names the providers with one) and no approved
+    fallback serves in its place: approved by the served index, primed, with
+    no failure of its own since and its own worker free of an open fault.
+    None before any query view has served.
     """
     fallback = serving.query_fallback
-    if fallback is not None and evidence.failure_on(fallback[1]) is None:
+    if fallback is not None and evidence.failure_on(fallback[1]) is None and fallback[1] not in held:
         return True
-    if evidence.failure_on(configured) is not None:
+    if evidence.failure_on(configured) is not None or configured in held:
         return False
     return True if serving.query_primed else None
 

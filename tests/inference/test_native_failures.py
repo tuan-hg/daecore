@@ -20,7 +20,7 @@ CUDA = 'CUDAExecutionProvider'
 # A CPU worker can report every model failure code except a device-context
 # loss, which only an accelerator reports, and the reranker's cooling pause,
 # which no CPU route serves yet.
-_NOT_FROM_CPU = {'gpu_context_failed', 'gpu_cooling'}
+_NOT_FROM_CPU = {'gpu_context_failed'}
 
 
 # Faults a fresh route can help with: the primary failed its own bounded recovery.
@@ -66,6 +66,15 @@ def test_every_failure_a_cpu_worker_reports_is_worded_for_cpu_work(code):
 ])
 def test_causal_classification_precedes_allocation_words(error, kind):
     assert classify_fault(error) == kind
+
+
+def test_a_missing_model_file_is_repaired_not_recovered_or_routed_around():
+    from daecore.inference.failures import primary_unavailable
+
+    fault = native_failure(FileNotFoundError('Model is missing: C:/models/model.onnx'),
+                           provider='CUDAExecutionProvider', operation='create_session')
+    assert fault.fault_kind == 'non_retryable'
+    assert not fault.recoverable and not primary_unavailable(fault)
 
 
 def test_vulkan_signed_native_status_survives_transport():
