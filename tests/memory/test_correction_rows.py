@@ -10,10 +10,10 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from daecore.memory.canonical.correction_erasure import erase
 from daecore.memory.canonical.correction_rows import (
     Position,
     RouteEvidence,
-    erase_instances,
     read_history,
     read_operation,
     write_cancellation,
@@ -339,7 +339,7 @@ def test_forgetting_a_target_keeps_the_decision_and_the_target_s_place(store, fo
     conn = tables()
     write_operation(conn, operation, description='kept', position=Position(1))
     # The first target's timeline held the entry describing the merge; the rows keep the description either way.
-    erase_instances(conn, {targets[forgotten].id: targets[forgotten].incarnation_id})
+    erase(conn, {targets[forgotten].id}, {(targets[forgotten].id, targets[forgotten].incarnation_id)})
     stored = read_operation(conn, operation.public_id).assessment
     kept = stored.operation
     assert (kept.reason, kept.at, kept.attribution, stored.description) == (
@@ -483,7 +483,7 @@ def test_an_erased_description_keeps_the_decision_without_its_unestablished_fact
     stored = read_operation(conn, erased.public_id).assessment
     assert stored.operation == erased and stored.description is Absent.ERASED and not stored.complete
     # Forgetting a target keeps its place, and how many were forgotten in all stays unknown, in a copy too.
-    erase_instances(conn, {targets[0].id: targets[0].incarnation_id})
+    erase(conn, {targets[0].id}, {(targets[0].id, targets[0].incarnation_id)})
     forgotten = read_operation(conn, erased.public_id).assessment.operation
     assert forgotten.participants[0].memory_id is Absent.ERASED and forgotten.forgotten_targets is None
     copy = tables()
@@ -669,7 +669,7 @@ def test_a_decision_holding_a_missing_or_unreadable_fact_is_a_fault_beside_a_sou
     write_operation(conn, replace(unanchored.operation, ownership=replace(
         unanchored.operation.ownership, anchor_event_id=f'evt_{"8" * 64}')), description='kept', position=Position(15))
     write_operation(conn, forgotten.operation, description='kept', position=Position(16))
-    erase_instances(conn, {forgotten_targets[0].id: forgotten_targets[0].incarnation_id})
+    erase(conn, {forgotten_targets[0].id}, {(forgotten_targets[0].id, forgotten_targets[0].incarnation_id)})
     # Undos decided before, and after, the time of the retirement entry each rewrote as canceled.
     for prepared, decided in ((early, NOW - timedelta(days=1)), (timely, NOW + timedelta(days=1))):
         key = write_operation(conn, prepared.operation, description='kept', position=Position(13))

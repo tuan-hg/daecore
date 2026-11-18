@@ -5,7 +5,7 @@ from collections import Counter
 
 from daecore.memory.canonical import correction_table_reads
 from daecore.memory.canonical.correction_references import named_by, reference_rows
-from daecore.memory.canonical.correction_rows import read_rows
+from daecore.memory.canonical.correction_row_data import read_rows
 from daecore.memory.canonical.reference_cleanup import (
     indexed_reference_rows,
     structural_reference_signatures,

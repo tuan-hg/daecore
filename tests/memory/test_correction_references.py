@@ -10,13 +10,10 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from daecore.memory.canonical.correction_erasure import erase
 from daecore.memory.canonical.correction_references import index_names, named_by, reference_rows
-from daecore.memory.canonical.correction_rows import (
-    OperationRows,
-    RouteEvidence,
-    erase_instances,
-    read_rows,
-)
+from daecore.memory.canonical.correction_row_data import OperationRows, read_rows
+from daecore.memory.canonical.correction_rows import RouteEvidence
 from daecore.memory.correction import merge_records, revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.contracts import MemoryEventType
@@ -85,7 +82,7 @@ def test_names_no_kept_entry_carries_are_held_by_the_rows_alone(store):
     whole = reference_rows(read_rows(conn, merged, entries=True))
     # The memory whose entry describes the decision leaves; the rows keep the description, as they will.
     gone = next(target for target in targets if target.id == described_on)
-    erase_instances(conn, {gone.id: gone.incarnation_id})
+    erase(conn, {gone.id}, {(gone.id, gone.incarnation_id)})
     conn.execute('DELETE FROM events WHERE record_id = ?', (gone.id,))
     rows = read_rows(conn, merged, entries=True)
     holders = named_by(rows)

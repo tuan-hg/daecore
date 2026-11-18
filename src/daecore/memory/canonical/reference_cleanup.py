@@ -199,6 +199,17 @@ def _protected_captured_state(value: Any) -> Any:
     return result
 
 
+def scrub_captured_references(value: Any, erased: set[str]) -> Any:
+    """Remove structural references from a participant's saved state, keeping authorship and provenance intact."""
+    return _restore_exact_bodies(scrub_reference_value(_protected_captured_state(value), erased))
+
+
+def scrub_reference_value(value: Any, erased: set[str]) -> Any:
+    """Redact a structural field, clearing the field if its entire value is a forgotten ID."""
+    rewritten, _changed = scrub_owned_references(value, erased)
+    return None if rewritten is DROP_REFERENCE_VALUE else rewritten
+
+
 def map_record_metadata_references(
     metadata: Any,
     transform: Callable[[Any], Any],
@@ -410,9 +421,9 @@ def scrub_event_fields(event: Any, erased: set[str], *, excluded_instances: Coll
     """
 
     changed = False
-    reason, reason_changed = scrub_owned_references(event.reason, erased)
-    if reason_changed:
-        event.reason = None if reason is DROP_REFERENCE_VALUE else reason
+    reason = scrub_reference_value(event.reason, erased)
+    if reason != event.reason:
+        event.reason = reason
         changed = True
     metadata_changed = False
 
@@ -754,6 +765,8 @@ __all__ = [
     'owned_event_references',
     'owned_references',
     'scrub_citation_entries',
+    'scrub_captured_references',
+    'scrub_reference_value',
     'map_event_metadata_references',
     'map_record_metadata_references',
     'scrub_event_fields',

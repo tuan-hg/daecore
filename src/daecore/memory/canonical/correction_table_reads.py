@@ -13,11 +13,10 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
+from daecore.memory.canonical.correction_row_data import OperationRows, read_rows
 from daecore.memory.canonical.correction_rows import (
-    OperationRows,
     prove,
     prove_timeline,
-    read_rows,
     stored_time,
 )
 from daecore.memory.policy import canonical_selection_sql

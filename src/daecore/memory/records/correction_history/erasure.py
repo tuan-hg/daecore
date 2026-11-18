@@ -128,9 +128,8 @@ def _redact_route(
     value = original.get(field)
     endpoint = SuccessionEndpoint.from_dict(value) if value is not None else None
     if endpoint is not None:
-        excluded = endpoint.target_id in erased or (endpoint.target_id, endpoint.target_incarnation_id) in excluded_instances
-        rewritten[field] = (UNAVAILABLE_SUCCESSION if excluded else endpoint).to_dict()
-        return excluded
+        rewritten[field], lost = redact_stored_route(value, endpoint.to_dict(), erased, excluded_instances)
+        return lost
     return False
 
 
@@ -153,7 +152,11 @@ def _erased_adoption_metadata(original: dict, scrubbed: dict, erased: set[str], 
 
 def _redact_state_route(before: dict, after: dict, erased: set[str], *, excluded_instances) -> bool:
     lost = _redact_route(before, after, erased, field=SUCCESSION_KEY, excluded_instances=excluded_instances)
-    if lost or before.get('superseded_by') in erased:
+    return _clear_successor(after, lost or before.get('superseded_by') in erased)
+
+
+def _clear_successor(after, lost) -> bool:
+    if lost:
         after['superseded_by'] = None
         return True
     return False
@@ -163,7 +166,37 @@ def redact_captured_state(before: Any, after: Any, erased: set[str], *, excluded
     """Mark a captured state whose original successor was lost, after scrubbing its references."""
     if isinstance(before, dict) and isinstance(after, dict) and _redact_state_route(
             before, after, erased, excluded_instances=excluded_instances):
-        after['erased_references'] = sorted(set(after.get('erased_references', [])) | {'superseded_by'})
+        _mark_lost_successor(after)
+    return after
+
+
+def _mark_lost_successor(after):
+    after['erased_references'] = sorted(set(after.get('erased_references', [])) | {'superseded_by'})
+
+
+def redact_stored_route(before: Any, after: Any, erased, excluded_instances):
+    """Redact a route from raw storage without requiring the entire saved route to be valid."""
+    if not isinstance(before, dict):
+        return after, False
+    identity = before.get('target_id')
+    removed = isinstance(identity, str) and (
+        identity in erased or not succession_instances({SUCCESSION_KEY: before}).isdisjoint(excluded_instances))
+    return (UNAVAILABLE_SUCCESSION.to_dict(), True) if removed else (after, False)
+
+
+def redact_stored_state(before: Any, after: Any, erased, excluded_instances, *, captured: bool) -> Any:
+    """Keep typed absence on the scrubbed state, including when other fields are damaged."""
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return after
+    previous = before.get(SUCCESSION_KEY)
+    route, lost = redact_stored_route(previous, after.get(SUCCESSION_KEY), erased, excluded_instances)
+    if lost:
+        after[SUCCESSION_KEY] = route
+    successor = before.get('superseded_by')
+    if _clear_successor(after, lost or (isinstance(successor, str) and successor in erased)) and captured:
+        missing = after.get('erased_references', [])
+        if isinstance(missing, list) and all(isinstance(name, str) for name in missing):
+            _mark_lost_successor(after)
     return after
 
 
@@ -213,4 +246,5 @@ def _erased_occurrence_metadata(
 
 
 __all__ = ['ERASURE_SUCCESSION_KEY', 'annotate_erasure_succession', 'entry_succession_instances', 'erasure_succession',
-           'map_captured_states', 'redact_captured_state', 'redact_erased_entry', 'without_unavailable_route']
+           'map_captured_states', 'redact_captured_state', 'redact_erased_entry', 'redact_stored_route',
+           'redact_stored_state', 'without_unavailable_route']

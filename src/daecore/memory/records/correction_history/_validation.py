@@ -155,14 +155,16 @@ def validate_adoption_event(metadata: dict, *, subject: str) -> None:
 
 
 
-def _validate_first_recorded(dates) -> None:
+def validate_first_recorded(dates) -> None:
     if not isinstance(dates, dict) or set(dates) != {'created_at', 'carried'} or not isinstance(dates['carried'], dict):
         raise CorrectionHistoryError('the prior first-recorded basis is invalid')
     for correction, instant in dates['carried'].items():
         require_canonical_kind(correction, EvidenceKind.CORRECTION, operation='carried date basis')
-        if not isinstance(instant, str) or format_time(parse_time(instant)) != instant:
+        parsed = parse_time(instant)
+        if parsed is None or format_time(parsed) != instant:
             raise CorrectionHistoryError('the carried date is not canonical')
-    if not isinstance(dates['created_at'], str) or format_time(parse_time(dates['created_at'])) != dates['created_at']:
+    created = parse_time(dates['created_at'])
+    if created is None or format_time(created) != dates['created_at']:
         raise CorrectionHistoryError('the original creation date is not canonical')
 
 
@@ -177,7 +179,7 @@ def validate_snapshot(value: object, *, winner: bool = False) -> None:
     if not isinstance(value['authors'], list) or any(not isinstance(entry, dict) for entry in value['authors']):
         raise CorrectionHistoryError('the prior authorship must be a list of recorded entries')
     dates = value['first_recorded']
-    _validate_first_recorded(dates)
+    validate_first_recorded(dates)
     erased = value.get('erased_references', [])
     if not isinstance(erased, list) or any(key not in required for key in erased) or len(set(erased)) != len(erased):
         raise CorrectionHistoryError('the prior state has an invalid erasure fact')

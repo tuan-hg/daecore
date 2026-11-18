@@ -45,6 +45,10 @@ from daecore.memory.records.succession import (
 )
 from daecore.time_utils import format_time, parse_time
 
+from .correction_erasure import erase
+from .correction_references import index_names
+from .correction_row_data import OperationRows, read_rows, read_rows_by_key
+
 _SUCCESSION_KEY = 'succession'
 
 
@@ -169,6 +173,7 @@ def write_operation(conn, operation: Operation, *, description: Literal['kept', 
     conn.executemany('INSERT INTO correction_effects(effect_id, operation_key, ordinal) VALUES (?,?,?)',
                      [(effect, key, ordinal) for ordinal, effect in enumerate(held)])
     _stored(conn, key)
+    index_names(conn, key)
     return key
 
 
@@ -234,37 +239,11 @@ def write_undo(conn, decision, appended, removals: Mapping[str, str] | None = No
                              attribution=dict(zip(ATTRIBUTION_FIELDS, decision.actor, strict=True)),
                              position=position, undo_entries=undo, compensating_ids=tuple(compensating))
     conn.execute('UPDATE correction_operations SET reason = NULL WHERE operation_key = ?', (stored.key,))
-    erase_instances(conn, removals or {})
+    index_names(conn, stored.key)
+    if removals:
+        erase(conn, removals.keys(), removals.items())
     read_operation(conn, decision.correction_id)
     return key
-
-
-def erase_instances(conn, instances: Mapping[str, str]) -> None:
-    """Turn every slot of these exact instances (memory id to instance) into an erased slot: its place and role stay,
-    and nothing that identifies the memory or describes it. The effects on such an instance, owned by an operation
-    it replaced for or written by an undo of one, go with their entries. An operation left with no memory it
-    involved goes entirely, with its undo and effects: a decision lives while any of its memories is kept."""
-    pairs = list(instances.items())
-    touched = {key for pair in pairs for (key,) in conn.execute(
-        'SELECT operation_key FROM correction_participants WHERE memory_id = ? AND incarnation_id = ?', pair)}
-    replacing = ("SELECT operation_key FROM correction_participants WHERE role = 'winner' AND memory_id = ?"
-                 ' AND incarnation_id = ?')
-    conn.executemany(f'DELETE FROM correction_effects WHERE operation_key IN ({replacing})'
-                     ' OR cancellation_key IN (SELECT cancellation_key FROM correction_cancellations'
-                     f' WHERE operation_key IN ({replacing}))', [pair * 2 for pair in pairs])
-    conn.executemany(
-        "UPDATE correction_participants SET identity_state = 'erased', memory_id = NULL, instance_state = 'erased',"
-        ' incarnation_id = NULL, preimage = NULL, entry_id = NULL, undo_entry_id = NULL, route_evidence = NULL'
-        ' WHERE memory_id = ? AND incarnation_id = ?', pairs)
-    gone = [(key,) for key in sorted(touched) if conn.execute(
-        "SELECT 1 FROM correction_participants WHERE operation_key = ? AND identity_state != 'erased' LIMIT 1",
-        (key,)).fetchone() is None]
-    for statement in ('DELETE FROM correction_effects WHERE operation_key = ?1 OR cancellation_key IN'
-                      ' (SELECT cancellation_key FROM correction_cancellations WHERE operation_key = ?1)',
-                      'DELETE FROM correction_cancellations WHERE operation_key = ?',
-                      'DELETE FROM correction_participants WHERE operation_key = ?',
-                      'DELETE FROM correction_operations WHERE operation_key = ?'):
-        conn.executemany(statement, gone)
 
 
 def _after_last_allocated(conn) -> Position:
@@ -307,98 +286,6 @@ class StoredOperation:
     effects: tuple[str, ...]
 
 
-def _complete(described: bool, participants: list, forgotten: int, evidence: Mapping[int, RouteEvidence]) -> bool:
-    """What an undo would need is still held: the entry describing the decision, every target, the replacement, no
-    route forgetting recorded, and no captured state with an erased reference or a route lost to forgetting."""
-    if not described or forgotten or any(row['identity_state'] == 'erased' for row in participants):
-        return False
-    if any(item.basis == 'forgotten' for item in evidence.values()):
-        return False
-    for row in participants:
-        captured = json.loads(row['preimage']) if row['preimage'] is not None else None
-        if row['role'] in ('target', 'winner') and isinstance(captured, dict) and (
-                captured.get('erased_references') or captured.get(_SUCCESSION_KEY) == {'state': 'unavailable'}):
-            return False
-    return True
-
-
-@dataclass(frozen=True, slots=True)
-class OperationRows:
-    """Everything the rows hold about one operation, as one read saw it.
-
-    Its row, its slots in slot order, its undo, and the effect entries the operation and its undo own, in owned
-    order. When asked for, ``entries`` gives each entry it holds that is on the timeline, by id: its place
-    (``rowid``), kind (``event_type``), memory (``record_id``) and recorded time (``created_at``).
-    """
-
-    operation: Mapping[str, Any]
-    slots: tuple[Mapping[str, Any], ...]
-    cancellation: Mapping[str, Any] | None
-    effects: tuple[str, ...]
-    compensating: tuple[str, ...]
-    entries: Mapping[str, Mapping[str, Any]]
-
-
-def _object(alias: str, *columns: str) -> str:
-    return 'json_object(' + ','.join(f"'{column}',{alias}.{column}" for column in columns) + ')'
-
-
-_ROWS_SQL = f"""WITH op AS (SELECT * FROM correction_operations WHERE {{where}})
-SELECT 'operation', {_object('op', 'operation_key', 'public_id', 'kind', 'description', 'inventory', 'decision_at',
-                             'reason', 'attribution', 'disposition', 'anchor_event_id', 'incoming_before', 'assertion',
-                             'carried_date', 'anchor_rowid', 'anchor_step')} FROM op
-UNION ALL SELECT 'slot', {_object('slot', 'slot_key', 'role', 'ordinal', 'identity_state', 'memory_id',
-                                  'instance_state', 'incarnation_id', 'preimage', 'entry_id', 'undo_entry_id',
-                                  'route_evidence')}
-    FROM op JOIN correction_participants slot ON slot.operation_key=op.operation_key
-UNION ALL SELECT 'cancellation', {_object('undone', 'cancellation_key', 'commitment', 'decided_at', 'attribution',
-                                          'anchor_rowid', 'anchor_step')}
-    FROM op JOIN correction_cancellations undone ON undone.operation_key=op.operation_key
-UNION ALL SELECT 'effect', {_object('effect', 'effect_id', 'ordinal')}
-    FROM op JOIN correction_effects effect ON effect.operation_key=op.operation_key
-UNION ALL SELECT 'compensation', {_object('effect', 'effect_id', 'ordinal')}
-    FROM op JOIN correction_cancellations undone ON undone.operation_key=op.operation_key
-    JOIN correction_effects effect ON effect.cancellation_key=undone.cancellation_key"""
-_ENTRIES_SQL = f"""
-UNION ALL SELECT 'entry', {_object('entry', 'event_id', 'rowid', 'event_type', 'record_id', 'created_at')}
-    FROM events entry WHERE entry.event_id IN (
-        SELECT slot.entry_id FROM op JOIN correction_participants slot ON slot.operation_key=op.operation_key
-        UNION SELECT slot.undo_entry_id FROM op JOIN correction_participants slot ON slot.operation_key=op.operation_key
-        UNION SELECT effect.effect_id FROM op JOIN correction_effects effect ON effect.operation_key=op.operation_key
-        UNION SELECT effect.effect_id FROM op JOIN correction_cancellations undone
-            ON undone.operation_key=op.operation_key JOIN correction_effects effect
-            ON effect.cancellation_key=undone.cancellation_key
-        UNION SELECT op.public_id FROM op WHERE op.kind='readopt'
-        UNION SELECT op.anchor_event_id FROM op WHERE op.anchor_event_id IS NOT NULL)"""
-
-
-def read_rows(conn, public_id: str, *, entries: bool = False) -> OperationRows | None:
-    """Everything the rows hold about the operation with this public id, read in one statement; None when no row
-    holds it. With ``entries``, the same statement also reads where the timeline holds each of its entries."""
-    return _rows(conn, 'public_id = ?', public_id, entries=entries)
-
-
-def read_rows_by_key(conn, operation_key: int, *, entries: bool = False) -> OperationRows | None:
-    """Everything the rows hold about the operation with this internal key, which every operation has, as
-    ``read_rows`` gives it; None when no row holds it."""
-    return _rows(conn, 'operation_key = ?', operation_key, entries=entries)
-
-
-def _rows(conn, where: str, value: Any, *, entries: bool = False) -> OperationRows | None:
-    found = {'operation': [], 'slot': [], 'cancellation': [], 'effect': [], 'compensation': [], 'entry': []}
-    for part, document in conn.execute(_ROWS_SQL.format(where=where) + (_ENTRIES_SQL if entries else ''), (value,)):
-        found[part].append(json.loads(document))
-    if not found['operation']:
-        return None
-
-    def owned(part: str) -> tuple[str, ...]:
-        return tuple(item['effect_id'] for item in sorted(found[part], key=lambda item: item['ordinal']))
-
-    return OperationRows(found['operation'][0], tuple(sorted(found['slot'], key=lambda slot: slot['slot_key'])),
-                         found['cancellation'][0] if found['cancellation'] else None, owned('effect'),
-                         owned('compensation'), {item['event_id']: item for item in found['entry']})
-
-
 def read_operation(conn, public_id: str) -> StoredOperation | None:
     """The stored operation with this public id, proved, or None when no row holds it."""
     rows = read_rows(conn, public_id)
@@ -406,7 +293,7 @@ def read_operation(conn, public_id: str) -> StoredOperation | None:
 
 
 def _stored(conn, key: int) -> StoredOperation:
-    return prove(_rows(conn, 'operation_key = ?', key))
+    return prove(read_rows_by_key(conn, key))
 
 
 def prove(rows: OperationRows) -> StoredOperation:
@@ -464,7 +351,7 @@ def _proved(rows: OperationRows) -> StoredOperation:
         forgotten_targets=forgotten if row['inventory'] == 'known' else None,
         incoming_before=json.loads(row['incoming_before']) if row['incoming_before'] is not None else None,
     )
-    complete = _complete(kept, placed, forgotten, evidence)
+    complete = rows.retains_all_evidence()
     cancellation = _cancellation(rows, placed)
     _require_proved(operation, description=description, complete=complete, cancellation=cancellation)
     assessment = CorrectionAssessment(operation, complete=complete, canceled=cancellation is not None,
@@ -799,7 +686,6 @@ def read_history(conn):
     return History(corrections, tuple(step for _rowid, step in steps), observations, frozenset(faults))
 
 
-__all__ = ['OperationRows', 'Position', 'RouteEvidence', 'StoredCancellation', 'StoredOperation', 'Timeline',
-           'erase_instances', 'prove', 'prove_timeline', 'read_history', 'read_operation', 'read_rows',
-           'read_rows_by_key',
+__all__ = ['Position', 'RouteEvidence', 'StoredCancellation', 'StoredOperation', 'Timeline',
+           'prove', 'prove_timeline', 'read_history', 'read_operation',
            'stored_time', 'write_cancellation', 'write_operation', 'write_undo']

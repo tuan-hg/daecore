@@ -23,6 +23,7 @@ from ._contracts import (
     WinnerDisposition,
     correction_mode,
 )
+from ._validation import validate_first_recorded
 from .effects import CorrectionHistoryError
 from .occurrences import (
     canceled_operation_effects,
@@ -99,6 +100,12 @@ class DateBasis:
     created_at: str
     carried: Mapping[str, str]
 
+    @classmethod
+    def from_capture(cls, captured) -> DateBasis:
+        basis = captured['first_recorded']
+        validate_first_recorded(basis)
+        return cls(basis['created_at'], basis['carried'])
+
 
 @dataclass(frozen=True, slots=True)
 class Participant:
@@ -130,8 +137,7 @@ class Participant:
 
     def date_basis(self) -> DateBasis:
         """The first-recorded basis in the captured state; a state without one raises as a malformed history."""
-        basis = self.preimage['first_recorded']
-        return DateBasis(basis['created_at'], basis['carried'])
+        return DateBasis.from_capture(self.preimage)
 
 
 @dataclass(frozen=True, slots=True)

@@ -14,11 +14,10 @@ import pytest
 
 from daecore.memory.canonical import correction_reads as by_entries
 from daecore.memory.canonical import correction_table_reads as by_rows
-from daecore.memory.canonical.correction_references import index_names, reference_rows
+from daecore.memory.canonical.correction_references import reference_rows
+from daecore.memory.canonical.correction_row_data import read_rows, read_rows_by_key
 from daecore.memory.canonical.correction_rows import (
     Position,
-    read_rows,
-    read_rows_by_key,
     write_operation,
     write_undo,
 )
@@ -75,8 +74,7 @@ class _Tables:
             result = commit_operation(records, recording, **options)
             first = self.conn.execute('SELECT rowid FROM events WHERE event_id = ?',
                                       (recording.entries[0].event_id,)).fetchone()[0]
-            key = write_operation(self.conn, recording.operation, description='kept', position=Position(first))
-            index_names(self.conn, key)
+            write_operation(self.conn, recording.operation, description='kept', position=Position(first))
             self.conn.commit()
             return result
 
@@ -90,9 +88,6 @@ class _Tables:
             result = commit_cancellation(capture, admit, complete)
             decision, _records, appended, removals, _result = captured[-1]
             write_undo(self.conn, decision, appended, removals)
-            # An undo can also blank a removed memory's slots in other decisions, or end a decision.
-            for key in self._keys() | {int(row[1]) for row in self._indexed()}:
-                index_names(self.conn, key)
             self.conn.commit()
             self.decisions.append(decision)
             return result

@@ -16,7 +16,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from daecore.memory.canonical.correction_rows import OperationRows, read_rows_by_key
 from daecore.memory.canonical.reference_cleanup import (
     indexed_reference_rows,
     structural_reference_signatures,
@@ -34,6 +33,8 @@ from daecore.memory.records.correction_history.naming import (
     unexplained_names,
 )
 from daecore.memory.records.correction_history.occurrences import WinnerDisposition
+
+from .correction_row_data import OperationRows, read_rows_by_key
 
 
 @dataclass(frozen=True)
