@@ -9,9 +9,9 @@ from contextlib import contextmanager
 from daecore import exception_text
 from daecore.config import Config
 from daecore.inference.failures import primary_unavailable
+from daecore.inference.model_fallback import ModelFallback, NoFallback
 from daecore.inference.providers import query_path_providers
 from daecore.retrieval.embedders import make_embedder
-from daecore.server.query_fallback import NoQueryFallback, QueryFallback
 
 
 class ModelResidency:
@@ -42,9 +42,52 @@ class ModelResidency:
         self._model_primed = False
         self._delta_embedder = None
         self._delta_embedder_key: tuple | None = None
-        self._fallback = QueryFallback(config=config, served_contract=served_contract,
-                                       run_background=run_background, build_lock=model_build_lock,
+        self._served_contract = served_contract
+        self._fallback = ModelFallback(name='query', route=self._query_fallback_route,
+                                       construct=self._construct_query_fallback, run_background=run_background,
                                        keep_failed_close=keep_failed_close)
+
+    def _query_fallback_route(self):
+        """The fallback realization and provider chain the served index approves, or None.
+
+        The active profile lists what may serve; the compatibility contract
+        stamped on the generation now served must approve that realization for
+        queries, so its vectors are comparable with the stored corpus vectors.
+        """
+        from daecore.inference.profile import (
+            ModelRole,
+            get_compatibility_contract,
+            placement,
+            realization_chain,
+        )
+
+        stored = self._served_contract()
+        contract = get_compatibility_contract(stored) if stored else None
+        if contract is None:
+            return None
+        for realization in placement(ModelRole.QUERY_EMBEDDING).fallback_realizations:
+            chain = realization_chain(ModelRole.QUERY_EMBEDDING, realization)
+            if chain and realization in contract.approved_query_realizations:
+                return realization, chain, contract
+        return None
+
+    def _construct_query_fallback(self, route):
+        from daecore.inference.profile import ModelRole
+
+        realization, chain, contract = route
+        with self._model_build_lock:
+            view = make_embedder(providers=list(chain), model_id=self.config().embedder_model,
+                                 role=ModelRole.QUERY_EMBEDDING)
+        # Judge the session that was built, not the placement that asked for it.
+        if view.input_spec.model_id != contract.model_id or view.realized_provider != chain[0]:
+            view.close()
+            # Typed on the fallback's own provider, so the configured route keeps its cause.
+            from daecore.inference.failures import NON_RETRYABLE, AcceleratorError
+
+            raise AcceleratorError('gpu_provider_failed', provider=chain[0], operation='query fallback construction',
+                                   detail=f'the {realization} query fallback did not build as approved',
+                                   fault_kind=NON_RETRYABLE)
+        return view
 
     def serving_view(self):
         """The query view that serves now, or None, and whether it has completed an inference.
@@ -124,7 +167,7 @@ class ModelResidency:
         try:
             with self._fallback.borrowed(build=build) as view:
                 return unit(view)
-        except NoQueryFallback:
+        except NoFallback:
             raise failure from None
         except BaseException:
             # The request reports both: the configured route's failure and the fallback's.

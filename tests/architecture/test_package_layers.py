@@ -167,7 +167,7 @@ LAYERS = {
             'daecore.inference.sequence_budget',
         ),
         'providers': ('daecore.inference.accelerator', 'daecore.inference.providers'),
-        'model': ('daecore.inference.model', 'daecore.inference.residency'),
+        'model': ('daecore.inference.model', 'daecore.inference.model_fallback', 'daecore.inference.residency'),
         'sessions': ('daecore.inference.sessions',),
         'roles': ('daecore.inference.roles',),
         'flows': (

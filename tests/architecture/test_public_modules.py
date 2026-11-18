@@ -187,6 +187,7 @@ PUBLIC_MODULES = {
         'daecore.inference.model.assets',
         'daecore.inference.model.cache',
         'daecore.inference.model.registry',
+        'daecore.inference.model_fallback',
         'daecore.inference.model_preparation',
         'daecore.inference.model_progress',
         'daecore.inference.model_status',
