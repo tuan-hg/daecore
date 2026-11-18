@@ -257,6 +257,13 @@ def realization_chain(role: ModelRole, realization: str) -> tuple[str, ...] | No
                  if entry.role == role and entry.realization == realization), None)
 
 
+def realization_on(role: ModelRole, provider: str) -> str | None:
+    """The one realization registered profiles build ``role`` as when ``provider`` leads, or None."""
+    found = {entry.realization for spec in PROFILES.values() for entry in spec.placements
+             if entry.role == role and entry.served and entry.provider == provider}
+    return found.pop() if len(found) == 1 else None
+
+
 def embed_compat_mismatch(conn) -> str | None:
     """Why live chunk inserts may not embed into this index, or ``None``.
 

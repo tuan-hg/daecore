@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from daecore import envconf, exception_text, read_posture
-from daecore.inference.role_health import ROLE_HEALTH
+from daecore.inference.role_health import ROLE_HEALTH, session_identity
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.storage.index import model_policy
 
@@ -365,7 +365,8 @@ class RerankerLifetime:
             # A late success cannot resurrect a session retired by another call.
             if self._session is session:
                 note_success(ModelRole.RERANKING)
-                ROLE_HEALTH.succeeded(ModelRole.RERANKING, session.provider, model=session.weights_path)
+                ROLE_HEALTH.succeeded(ModelRole.RERANKING, session.provider, model=session.weights_path,
+                                      realization=session.realization, session=session_identity(session))
                 self._warmed = True
                 self._failed = False
                 self._degradation = None

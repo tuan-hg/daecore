@@ -212,6 +212,7 @@ def test_a_service_starting_with_its_gpu_query_route_dead_warms_on_cpu_and_recal
     serving.readiness.begin()
     assert serving.readiness.wait(10).ready
     assert serving.cold_component() is None, 'the CPU query model serving counts as warm'
+    assert serving.model_serving().query_fallback == ('fp32-cpu', 'CPUExecutionProvider')
     body = text_of(recall_tools.recall('rollback runbook', ctx=None))
     assert 'corpus_embedder_unavailable' not in body and 'lexical relevance only' not in body
     assert len(built) == 1 and any('rollback runbook' in text for text in built[0].seen), 'the CPU view embedded it'

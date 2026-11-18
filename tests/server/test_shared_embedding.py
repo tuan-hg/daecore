@@ -25,8 +25,12 @@ def serving(tmp_path, monkeypatch):
     class Encoder:
         def __init__(self, spec, **kwargs):
             self.model = self
+            self.providers = list(kwargs['providers'])
             self.closed = 0
             encoders.append(self)
+
+        def get_providers(self):
+            return self.providers
 
         def tokenize(self, texts, **kwargs):
             return [SimpleNamespace(attention_mask=[1] * len(text)) for text in texts]

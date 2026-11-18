@@ -19,22 +19,42 @@ from daecore.inference.profile import ModelRole
 
 @dataclass(frozen=True, slots=True)
 class RoleFailure:
+    """A failure that reached the role's caller.
+
+    ``at`` orders outcomes on this process's monotonic clock; ``wall`` is the
+    same moment in epoch seconds, for people. ``session`` is the worker
+    session it ran in, as (session id, worker generation), when the fault
+    carried it.
+    """
+
     code: str
     provider: str
     message: str
     at: float
+    wall: float
+    session: tuple[str, int] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RoleSuccess:
+    """Native inference that completed, with the realization its session was built as, when known."""
+
+    provider: str
+    realization: str | None
+    at: float
+    wall: float
+    session: tuple[str, int] | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class RoleEvidence:
-    """One role's latest real outcomes; times are on this process's monotonic clock.
+    """One role's latest real outcomes.
 
     ``model`` is the file its latest reported outcome ran, kept to look up that
     model's own recovery and never published.
     """
 
-    served_by: str | None
-    served_at: float | None
+    success: RoleSuccess | None
     failures: tuple[RoleFailure, ...]
     model: str | None = None
 
@@ -42,18 +62,32 @@ class RoleEvidence:
         return next((failure for failure in self.failures if failure.provider == provider), None)
 
 
+def session_identity(session) -> tuple[str, int] | None:
+    """A worker session's (session id, worker generation), or None for any other session."""
+    identity = getattr(session, 'execution_identity', None)
+    if (isinstance(identity, tuple) and len(identity) == 2 and isinstance(identity[0], str)
+            and isinstance(identity[1], int) and not isinstance(identity[1], bool)):
+        return identity
+    return None
+
+
 class RoleHealth:
-    def __init__(self, clock=time.monotonic):
-        self.clock = clock
+    def __init__(self, clock=time.monotonic, wall=time.time):
+        self.clock, self.wall = clock, wall
         self._lock = threading.Lock()
-        self._served: dict[ModelRole, tuple[str, float]] = {}
+        self._served: dict[ModelRole, RoleSuccess] = {}
         self._failures: dict[tuple[ModelRole, str], RoleFailure] = {}
         self._models: dict[ModelRole, str] = {}
 
-    def succeeded(self, role: ModelRole, provider: str, *, model=None) -> None:
-        """Native inference for ``role`` completed on ``provider``, running ``model`` when known."""
+    def succeeded(self, role: ModelRole, provider: str, *, model=None, realization: str | None = None,
+                  session: tuple[str, int] | None = None) -> None:
+        """Native inference for ``role`` completed on ``provider``, running ``model`` when known.
+
+        ``realization`` is what the session was built as, None when unknown;
+        ``session`` is its worker session identity.
+        """
         with self._lock:
-            self._served[role] = (provider, self.clock())
+            self._served[role] = RoleSuccess(provider, realization, self.clock(), self.wall(), session)
             self._failures.pop((role, provider), None)
             if model is not None:
                 self._models[role] = str(model)
@@ -65,18 +99,20 @@ class RoleHealth:
             return False
         if fault.provider != 'GPU':
             provider = fault.provider
+        evidence = fault.evidence
+        session = ((evidence.session_id, evidence.worker_generation)
+                   if evidence.session_id is not None and evidence.worker_generation is not None else None)
         with self._lock:
-            self._failures[(role, provider)] = RoleFailure(fault.code, provider, fault.user_message, self.clock())
+            self._failures[(role, provider)] = RoleFailure(fault.code, provider, fault.user_message, self.clock(),
+                                                           self.wall(), session)
             if model is not None:
                 self._models[role] = str(model)
         return True
 
     def evidence(self, role: ModelRole) -> RoleEvidence:
         with self._lock:
-            served = self._served.get(role)
             failures = tuple(failure for (owner, _), failure in self._failures.items() if owner == role)
-            return RoleEvidence(served[0] if served else None, served[1] if served else None, failures,
-                                self._models.get(role))
+            return RoleEvidence(self._served.get(role), failures, self._models.get(role))
 
     def reset_for_tests(self) -> None:
         with self._lock:
@@ -87,4 +123,4 @@ class RoleHealth:
 
 ROLE_HEALTH = RoleHealth()
 
-__all__ = ['ROLE_HEALTH', 'RoleEvidence', 'RoleFailure', 'RoleHealth']
+__all__ = ['ROLE_HEALTH', 'RoleEvidence', 'RoleFailure', 'RoleHealth', 'RoleSuccess', 'session_identity']

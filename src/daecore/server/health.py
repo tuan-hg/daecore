@@ -376,7 +376,7 @@ def _model_states() -> dict | None:
     try:
         from daecore.server.model_health import model_states
 
-        return model_states(rerank_degradation=get_context().rerank_degradation())[0]
+        return model_states(get_context().model_serving())[0]
     except Exception:  # noqa: BLE001 - /health stays serializable when one subsystem is broken
         return None
 

@@ -9,6 +9,7 @@ class RerankerSession:
     """A test reranker session's identity, as the serving lifetime reads it besides its scores."""
 
     provider = 'CPUExecutionProvider'
+    realization = None  # built by no registered factory
     weights_path = None  # no worker session, so no model recovery to report
 
 

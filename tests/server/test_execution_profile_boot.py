@@ -254,10 +254,10 @@ def test_authenticated_health_carries_each_models_live_state(profile_home, monke
     from daecore.server import model_health
 
     monkeypatch.setattr(model_health, 'model_states',
-                        lambda **_kw: ({'reranker': {'state': 'degraded'}}, [{'code': 'x', 'message': 'y'}]))
+                        lambda _serving: ({'reranker': {'state': 'degraded'}}, [{'code': 'x', 'message': 'y'}]))
     assert server_health.build_health_snapshot()['models'] == {'reranker': {'state': 'degraded'}}
     assert 'models' not in server_health.build_health_snapshot(include_private=False)
-    monkeypatch.setattr(model_health, 'model_states', lambda **_kw: (_ for _ in ()).throw(RuntimeError('boom')))
+    monkeypatch.setattr(model_health, 'model_states', lambda _serving: (_ for _ in ()).throw(RuntimeError('boom')))
     assert server_health.build_health_snapshot()['models'] is None
 
 

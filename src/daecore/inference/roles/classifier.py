@@ -68,7 +68,7 @@ from daecore.inference.failures import (
 )
 from daecore.inference.hardware import CPU_PROVIDER
 from daecore.inference.profile import ModelRole
-from daecore.inference.role_health import ROLE_HEALTH
+from daecore.inference.role_health import ROLE_HEALTH, session_identity
 from daecore.inference.roles import classifier_artifacts as artifacts
 from daecore.inference.sessions.locked_session import LockedSession
 from daecore.inference.sessions.model_worker import (
@@ -840,7 +840,10 @@ class FacetClassifier:
                 if not self._fall_through(reason):
                     raise
                 raise _SessionReplaced from exc
-            ROLE_HEALTH.succeeded(self._role, lead, model=self.model_dir / 'model.onnx')
+            realization = self._realization_for(lead)
+            ROLE_HEALTH.succeeded(self._role, lead, model=self.model_dir / 'model.onnx',
+                                  realization=realization.key if realization is not None else None,
+                                  session=session_identity(self._session))
             elapsed = getattr(self._session, 'last_run_seconds', None)
             seconds = elapsed if isinstance(elapsed, float) else time.perf_counter() - started
             from daecore._exclusive_lock import LockHeldError

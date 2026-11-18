@@ -360,7 +360,9 @@ class ModelFailure(TypedDict):
 
 
 class ModelRecovery(TypedDict):
-    # Whether the GPU worker serving this model is recovering, or the model alone.
+    # The worker process that runs the model: the GPU worker or the CPU worker.
+    worker: Literal['gpu', 'cpu']
+    # Whether that worker is recovering, or the model alone.
     scope: Literal['worker', 'model']
     phase: Literal['recovering', 'waiting', 'next_use']
     failure_code: str
@@ -368,15 +370,54 @@ class ModelRecovery(TypedDict):
     retry_after_seconds: float
 
 
+class ModelSession(TypedDict):
+    # The worker session the inference ran in, and the worker process generation that held it.
+    id: str
+    worker_generation: int
+
+
+class RouteSuccess(TypedDict):
+    provider: str
+    # The realization the session was built as; null when unknown.
+    realization: str | None
+    at: str | None
+    # Null for a session no model worker holds.
+    session: ModelSession | None
+
+
+class RouteFailure(TypedDict):
+    provider: str
+    code: str
+    at: str | None
+    # Null when the failure named no worker session.
+    session: ModelSession | None
+
+
+class RouteOutcomes(TypedDict):
+    # The latest real inference that completed; null before any in this process.
+    success: RouteSuccess | None
+    # The latest failure on any provider that no later inference there has cleared.
+    failure: RouteFailure | None
+
+
 class ModelHealth(TypedDict):
     model: str | None
-    state: Literal['ready', 'recovering', 'degraded', 'recent_degradation', 'disabled']
+    # Warming until the model's recall route serves its first inference.
+    state: Literal['ready', 'warming', 'recovering', 'degraded', 'recent_degradation', 'disabled']
     configured_routes: dict[str, str | None]
     # The provider each route last served real inference on in this process; null before any.
     serving_routes: dict[str, str | None]
+    configured_realizations: dict[str, str | None]
+    # The realization each route last served real inference as; null before any, or when unknown.
+    serving_realizations: dict[str, str | None]
+    outcomes: dict[str, RouteOutcomes]
+    # The embedder's: whether a recall can embed its query on an approved model now; null before any has served.
+    semantic_retrieval: NotRequired[bool | None]
+    # The reranker's: whether recall can rerank with the configured, calibrated model now; null before it has served.
+    calibrated_reranking: NotRequired[bool | None]
     # The latest failure on a configured route that no later inference there has cleared.
     failure: NotRequired[ModelFailure]
-    # The open recovery of the GPU worker serving this model, or of the model alone.
+    # The open recovery of the worker serving this model, or of the model alone.
     recovery: NotRequired[ModelRecovery]
 
 

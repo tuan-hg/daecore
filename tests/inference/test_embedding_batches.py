@@ -27,6 +27,9 @@ def planned(monkeypatch, request):
         def __init__(self, *_args, **_kwargs):
             self.model = self
 
+        def get_providers(self):
+            return [request.param]
+
         def device_memory(self, **_kwargs):
             self.reads += 1
             return capacity((7 << 30) - self.memory_used, provider=request.param)
@@ -284,7 +287,27 @@ def test_a_view_credits_its_work_to_the_role_it_serves(planned):
                                               specific_model_path='fixture', share_with=planned, role=role)
 
     assert list(view(None).embed(['1'], input_role='passage')) == [1]
-    assert ROLE_HEALTH.evidence(ModelRole.CORPUS_EMBEDDING).served_by is None
+    assert ROLE_HEALTH.evidence(ModelRole.CORPUS_EMBEDDING).success is None
     assert list(view(ModelRole.QUERY_EMBEDDING).embed(['2'], input_role='passage')) == [2]
-    assert ROLE_HEALTH.evidence(ModelRole.QUERY_EMBEDDING).served_by == 'CPUExecutionProvider'
-    assert ROLE_HEALTH.evidence(ModelRole.CORPUS_EMBEDDING).served_by is None
+    success = ROLE_HEALTH.evidence(ModelRole.QUERY_EMBEDDING).success
+    assert success.provider == 'CPUExecutionProvider'
+    assert success.realization == 'fp32-cpu'
+    assert ROLE_HEALTH.evidence(ModelRole.CORPUS_EMBEDDING).success is None
+
+
+@pytest.mark.parametrize('planned', ['CUDAExecutionProvider'], indirect=True)
+def test_a_session_running_off_its_requested_lead_names_no_realization(planned, monkeypatch):
+    """A CUDA view whose session reports another lead ran no build registered
+    under the CUDA name, so health names none rather than the one it asked for."""
+    from daecore.inference.profile import ModelRole
+    from daecore.inference.role_health import ROLE_HEALTH
+
+    view = embedding.ManagedTextEmbedding(planned.input_spec, providers=['CUDAExecutionProvider'], threads=1,
+                                          specific_model_path='fixture', share_with=planned,
+                                          role=ModelRole.QUERY_EMBEDDING)
+    assert list(view.embed(['2'], input_role='passage')) == [2]
+    assert ROLE_HEALTH.evidence(ModelRole.QUERY_EMBEDDING).success.realization == 'fp32-cuda'
+    monkeypatch.setattr(planned.model, 'get_providers', lambda: ['CPUExecutionProvider'])
+    assert list(view.embed(['3'], input_role='passage')) == [3]
+    success = ROLE_HEALTH.evidence(ModelRole.QUERY_EMBEDDING).success
+    assert (success.provider, success.realization) == ('CUDAExecutionProvider', None)

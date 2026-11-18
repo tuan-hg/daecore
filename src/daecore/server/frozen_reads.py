@@ -195,6 +195,9 @@ class FrozenReads:
     def rerank_degradation(self):
         return self._serving.rerank_degradation()
 
+    def model_serving(self):
+        return self._serving.model_serving()
+
     def index_build_in_progress(self):
         return False
 

@@ -179,6 +179,16 @@ class ServingContext:
         reranker = self._reranker
         return reranker.degradation if reranker is not None else None
 
+    def model_serving(self):
+        """What serves recall now, for model health; observed without building, loading or waiting."""
+        from daecore.server.model_health import ModelServing
+
+        primed, fallback = self._model_residency.query_serving()
+        reranker = self._reranker
+        return ModelServing(query_primed=primed, query_fallback=fallback,
+                            reranker_cold=None if reranker is None else reranker.status == 'cold',
+                            rerank_degradation=self.rerank_degradation())
+
     def index_fault(self) -> str | None:
         """Why an unusable published index makes every content call refuse, or None."""
         return self._readiness.index_fault()

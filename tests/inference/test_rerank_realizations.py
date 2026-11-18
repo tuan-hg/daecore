@@ -88,6 +88,7 @@ def test_provider_change_reuses_one_download_and_ownership_bundle(shared_bundle,
     assert results[0].serving_realization_sha256 != results[1].serving_realization_sha256
     for result, realization in zip(results, spec.realizations, strict=True):
         assert result.serving_realization_sha256 == spec.serving_identity(realization)["sha256"]
+        assert result.realization == realization.realization
 
     monkeypatch.setattr("daecore.inference.providers.rerank_providers", lambda: ["WebGpuExecutionProvider", "CPUExecutionProvider"])
     config = SimpleNamespace(reranker_model=spec.bundle_id)

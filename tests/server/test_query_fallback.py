@@ -133,6 +133,7 @@ def test_a_unit_the_configured_route_cannot_serve_runs_whole_on_the_approved_cpu
     assert budget.failures == []
     (cpu,) = models.of(CPU)
     assert cpu.providers == [CPU] and cpu.role == ModelRole.QUERY_EMBEDDING and cpu.units == 1
+    assert residency.query_serving() == (True, ('fp32-cpu', CPU))
     assert gpu.role == ModelRole.QUERY_EMBEDDING
     # Health keeps the configured route's failure; serving elsewhere does not heal it.
     assert ROLE_HEALTH.evidence(ModelRole.QUERY_EMBEDDING).failure_on(CUDA).code == 'gpu_worker_suspect'
@@ -167,10 +168,11 @@ def test_no_fallback_serves_unless_the_served_index_approves_it(served, stamped,
         monkeypatch.setitem(COMPATIBILITY_CONTRACTS, stamped, replace(
             CUDA_CONTRACT, contract_id=stamped, approved_query_realizations=('fp32-cuda',)))
     contract[0] = stamped
-    # A generation served now that does not approve it is never queried with it.
+    # A generation served now that does not approve it is never queried with it, nor reported serving.
     with pytest.raises(AcceleratorError) as caught:
         residency.run_query(_unit(residency))
     assert caught.value is fault and len(models.of(CPU)) == int(built)
+    assert residency.query_serving() == (True, None)
     assert all(view.units == int(built) for view in models.of(CPU))
 
 

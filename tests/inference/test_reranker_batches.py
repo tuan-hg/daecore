@@ -22,6 +22,7 @@ def reranker(monkeypatch):
     model.batch_size = 16
     model._batch_lock = threading.Lock()
     model._provider = 'CUDAExecutionProvider'
+    model.realization = None
     model.weights_path = None
     model._budget_observed_at = float('-inf')
     model.input_names = {'input_ids', 'attention_mask'}
@@ -302,7 +303,9 @@ def test_one_row_refusals_with_ample_memory_recover_within_the_recall(reranker, 
         assert client.generation == 2 and client.recovery.snapshot()['state'] == 'ready'
         # A recall that recovered within its deadline is a success to health, with no failure left behind.
         evidence = ROLE_HEALTH.evidence(ModelRole.RERANKING)
-        assert evidence.served_by == reranker.provider and evidence.failure_on(reranker.provider) is None
+        assert evidence.success.provider == reranker.provider and evidence.failure_on(reranker.provider) is None
+        # Named by the replacement worker session that served it.
+        assert evidence.success.session == reranker.session.execution_identity and evidence.success.session[1] == 2
     finally:
         reranker.session.close()
         client.shutdown()
@@ -344,7 +347,7 @@ def test_a_recall_after_a_failed_recovery_retries_once_the_worker_wait_ends(rera
         assert lifetime.status == 'warm' and client.generation == 3
         assert execution_profile.breaker_snapshot(ModelRole.RERANKING).state == 'closed'
         evidence = ROLE_HEALTH.evidence(ModelRole.RERANKING)
-        assert evidence.served_by == reranker.provider and evidence.failure_on(reranker.provider) is None
+        assert evidence.success.provider == reranker.provider and evidence.failure_on(reranker.provider) is None
     finally:
         reranker.session.close()
         client.shutdown()

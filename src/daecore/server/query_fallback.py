@@ -45,6 +45,15 @@ class QueryFallback:
         """The built view, when it has completed an inference, else None."""
         return self._view if self._primed else None
 
+    def serving_route(self) -> tuple[str, str] | None:
+        """The realization and lead provider of a primed view the served index approves now, else None."""
+        with self._lock:
+            realization = self._realization if self._view is not None and self._primed else None
+        if realization is None:
+            return None
+        route = self.route()
+        return (realization, route[1][0]) if route is not None and route[0] == realization else None
+
     @property
     def built(self) -> bool:
         return self._view is not None

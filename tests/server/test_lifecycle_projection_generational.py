@@ -210,8 +210,12 @@ def test_queued_projection_cannot_hide_an_uncached_query_from_interactive_admiss
     class Encoder:
         def __init__(self, spec, **_kwargs):
             self.model = self
+            self.providers = list(_kwargs['providers'])
             self.closed = 0
             encoders.append(self)
+
+        def get_providers(self):
+            return self.providers
 
         def tokenize(self, texts, **_kwargs):
             return [SimpleNamespace(attention_mask=[1] * len(text)) for text in texts]

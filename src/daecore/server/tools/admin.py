@@ -193,12 +193,16 @@ def health(
     `readiness` says whether memory and the index can serve; `content`
     counts current memories and the passages recall can return;
     `memory_search` shows search updates still pending or failed; `models`
-    names each model, its configured routes and the provider each route
-    last served on in this process, and is not a fresh inference test. A
-    `degraded` model names its `failure`, which only a later real
+    names each model, its configured routes and realizations, what each
+    route last served on in this process, and each route's latest success
+    and standing failure with their times and worker sessions; it is not a
+    fresh inference test. A model is `warming` until its recall route first
+    serves. A `degraded` model names its `failure`, which only a later real
     inference on that route clears; `recovery` gives the phase of the GPU
-    worker's recovery, or of the model's own, its failed attempts and the
-    seconds until the next use retries it.
+    or CPU worker's recovery, or of the model's own, its failed attempts and
+    the seconds until the next use retries it. The embedder's
+    `semantic_retrieval` and the reranker's `calibrated_reranking` say
+    whether recall gets that complete result now, null before it has served.
     `citations` counts current memory citations needing rechecking (`gone`,
     `changed` or probably `moved`; `pending` is not yet judged), and
     `recheck` gives the first five memories holding them, owned first, worst
@@ -386,7 +390,7 @@ def _models(packet: dict, notices: list) -> None:
     from daecore.retrieval.prefix_selection import calibration_status
     from daecore.server.model_health import model_states
 
-    models, model_notices = model_states(rerank_degradation=get_context().rerank_degradation())
+    models, model_notices = model_states(get_context().model_serving())
     packet['models'].update(models)
     notices.extend(model_notices)
     calibration = calibration_status()

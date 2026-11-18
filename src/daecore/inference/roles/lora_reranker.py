@@ -161,6 +161,8 @@ class LoraOnnxReranker:
             self.batch_size = min(self.batch_size, geometry.max_rows)
             self.length_sort = True
         self.required_provider = required_provider
+        # The registered realization key, stamped by the factory that chose it.
+        self.realization: str | None = None
         self.include_cpu_control_provider = bool(include_cpu_control_provider)
         if expected_content_tokenizer_sha256 is not None:
             observed = content_tokenizer_fingerprint(tokenizer_json)
@@ -210,6 +212,11 @@ class LoraOnnxReranker:
     def provider(self) -> str:
         """The execution provider this reranker's session runs on."""
         return self._provider
+
+    @property
+    def execution_identity(self):
+        """The resident session's identity, which a replacement session changes."""
+        return self.session.execution_identity
 
     def _load_session(self) -> None:
         """Construct the registered session and retire its previous arena estimates."""
@@ -961,6 +968,7 @@ def _construct_registered(
             f"{required} was requested but the ONNX session fell back to "
             f"{realized}; the registered reranker will be skipped"
         )
+    result.realization = realization.realization
     result.ranking_contract_sha256 = str(ranking_contract["sha256"])
     result.serving_realization_sha256 = str(serving_realization["sha256"])
     result.model_manifest_sha256 = spec.managed_bundle().manifest_sha256

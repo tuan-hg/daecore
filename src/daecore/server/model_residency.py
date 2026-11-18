@@ -60,6 +60,14 @@ class ModelResidency:
             return fallback, True
         return self._model, False
 
+    def query_serving(self) -> tuple[bool, tuple[str, str] | None]:
+        """Whether the configured query view has served, and the approved fallback serving now, if any.
+
+        The fallback is its (realization, lead provider). Observed without
+        constructing anything or waiting for a build.
+        """
+        return self._model_primed, self._fallback.serving_route()
+
     @contextmanager
     def held_serving_view(self):
         """The served query view a frozen read may borrow, kept from release until it ends, or None."""

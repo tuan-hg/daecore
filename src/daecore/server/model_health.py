@@ -4,11 +4,13 @@ Configured placement says where a model should run; this process's evidence
 says what ran. A model is degraded while it fails on a configured route, its
 reranker is suspended, it is latched suspect, or a worker serving one of its
 routes, or the model itself there, holds a fault a fresh session or worker has
-not cleared; that recovery appears with it. Reading this runs no model, builds nothing and
-starts no recovery.
+not cleared; that recovery appears with it. A model whose recall route has not
+served its first inference yet is warming. Reading this runs no model, builds
+nothing and starts no recovery.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 _GROUPS = {'embedder': ('corpus_embedding', 'query_embedding'),
@@ -16,25 +18,66 @@ _GROUPS = {'embedder': ('corpus_embedding', 'query_embedding'),
            'classifier': ('bulk_classification',)}
 
 
-def _recovery(state: dict[str, Any], scope: str) -> dict[str, Any]:
+@dataclass(frozen=True, slots=True)
+class ModelServing:
+    """What serves recall now, as the serving context observes it without building or waiting.
+
+    ``query_primed`` is whether the configured query view has served;
+    ``query_fallback`` is the (realization, provider) of an approved fallback
+    serving in its place, or None; ``reranker_cold`` is whether the reranker
+    has yet to serve, None with no index open.
+    """
+
+    query_primed: bool
+    query_fallback: tuple[str, str] | None
+    reranker_cold: bool | None
+    rerank_degradation: Any
+
+
+def _recovery(state: dict[str, Any], scope: str, provider: str) -> dict[str, Any]:
+    from daecore.inference.hardware import CPU_PROVIDER
+
     wait = state['retry_after_seconds']
-    return {'scope': scope,
+    return {'worker': 'cpu' if provider == CPU_PROVIDER else 'gpu',
+            'scope': scope,
             'phase': 'recovering' if state['owner_active'] else 'waiting' if wait > 0 else 'next_use',
             'failure_code': state['failure']['code'],
             'failed_recoveries': state['failed_recoveries'],
             'retry_after_seconds': round(wait, 3)}
 
 
-def model_states(*, rerank_degradation=None) -> tuple[dict[str, dict], list[dict]]:
+def _session(identity) -> dict[str, Any] | None:
+    return None if identity is None else {'id': identity[0], 'worker_generation': identity[1]}
+
+
+def _outcomes(evidence, calendar) -> dict[str, Any]:
+    """A role's latest success and its latest standing failure on any provider, as people read them."""
+    from daecore.time_utils import shown_epoch
+
+    success = evidence.success
+    failure = max(evidence.failures, key=lambda item: item.at, default=None)
+    return {
+        'success': None if success is None else {
+            'provider': success.provider, 'realization': success.realization,
+            'at': shown_epoch(success.wall, calendar), 'session': _session(success.session)},
+        'failure': None if failure is None else {
+            'provider': failure.provider, 'code': failure.code,
+            'at': shown_epoch(failure.wall, calendar), 'session': _session(failure.session)},
+    }
+
+
+def model_states(serving: ModelServing) -> tuple[dict[str, dict], list[dict]]:
     """Every model's health entry, and the notices naming why any is not ready."""
     from daecore.inference.failures import accelerator_message
     from daecore.inference.profile import ModelRole, active_profile, effective_suspect
     from daecore.inference.role_health import ROLE_HEALTH
     from daecore.inference.sessions.model_worker import recovery_snapshot
     from daecore.model_ids import CLASSIFIER_MODEL_ID
+    from daecore.time_utils import calendar as process_calendar
 
     active = active_profile()
     suspect = effective_suspect(active) or {}
+    calendar = process_calendar()
     workers = {}
     models, notices, named = {}, [], set()
 
@@ -42,7 +85,7 @@ def model_states(*, rerank_degradation=None) -> tuple[dict[str, dict], list[dict
         """The open fault of the worker serving ``provider``, read once per reply."""
         if provider not in workers:
             state = recovery_snapshot(provider)
-            workers[provider] = None if state['failure'] is None else _recovery(state, 'worker')
+            workers[provider] = None if state['failure'] is None else _recovery(state, 'worker', provider)
         return workers[provider]
 
     def name(code, message):
@@ -60,16 +103,21 @@ def model_states(*, rerank_degradation=None) -> tuple[dict[str, dict], list[dict
         evidence = {placement.role.value: ROLE_HEALTH.evidence(placement.role) for placement in placements}
         failures = [(placement.role.value, failure) for placement in served
                     if (failure := evidence[placement.role.value].failure_on(placement.provider)) is not None]
+        serving_by = {role: evidence[role].success.provider if evidence[role].success else None for role in roles}
         entry = {
             # Named as status names it; the profile keys the classifier by its bundle.
             'model': CLASSIFIER_MODEL_ID if group == 'classifier' else placements[0].model_id,
             'configured_routes': {placement.role.value: placement.provider for placement in placements},
-            'serving_routes': {role: evidence[role].served_by for role in roles},
+            'serving_routes': serving_by,
+            'configured_realizations': {placement.role.value: placement.realization for placement in placements},
+            'serving_realizations': {role: evidence[role].success.realization if evidence[role].success else None
+                                     for role in roles},
+            'outcomes': {role: _outcomes(evidence[role], calendar) for role in roles},
         }
         # Each route reads the worker that runs it: its configured provider's,
         # and a fallback tier's when one served instead.
         routes = dict.fromkeys((evidence[placement.role.value].model, provider) for placement in served
-                               for provider in (placement.provider, evidence[placement.role.value].served_by)
+                               for provider in (placement.provider, serving_by[placement.role.value])
                                if provider is not None)
         # A worker-wide fault holds every model that worker serves.
         recovery, recovery_provider = next(((fault, provider) for provider in dict.fromkeys(p for _m, p in routes)
@@ -78,9 +126,9 @@ def model_states(*, rerank_degradation=None) -> tuple[dict[str, dict], list[dict
             # A model's own fault, which its next fresh session retries.
             for model, provider in routes:
                 if model is not None and (own := recovery_snapshot(provider, model)['model']) is not None:
-                    recovery, recovery_provider = _recovery(own, 'model'), provider
+                    recovery, recovery_provider = _recovery(own, 'model', provider), provider
                     break
-        live_rerank = rerank_degradation if group == 'reranker' else None
+        live_rerank = serving.rerank_degradation if group == 'reranker' else None
         if not served:
             state = 'disabled'
         elif recovery is not None and recovery['phase'] == 'recovering':
@@ -88,9 +136,20 @@ def model_states(*, rerank_degradation=None) -> tuple[dict[str, dict], list[dict
         elif (any(role in suspect for role in roles) or failures or recovery is not None
               or live_rerank is not None):
             state = 'degraded'
+        elif ((group == 'embedder' and not serving.query_primed and serving.query_fallback is None)
+              or (group == 'reranker' and serving.reranker_cold)):
+            state = 'warming'
         else:
             state = 'ready'
         entry['state'] = state
+        if group == 'embedder':
+            entry['semantic_retrieval'] = _semantic_retrieval(serving, evidence['query_embedding'],
+                                                              placements[1].provider)
+        elif group == 'reranker':
+            entry['calibrated_reranking'] = (
+                False if state in {'disabled', 'recovering', 'degraded'}
+                else True if evidence['reranking'].success is not None
+                and evidence['reranking'].success.provider == placements[0].provider else None)
         if failures:
             route, failure = max(failures, key=lambda pair: pair[1].at)
             entry['failure'] = {'route': route, 'code': failure.code, 'provider': failure.provider}
@@ -104,4 +163,19 @@ def model_states(*, rerank_degradation=None) -> tuple[dict[str, dict], list[dict
     return models, notices
 
 
-__all__ = ['model_states']
+def _semantic_retrieval(serving: ModelServing, evidence, configured: str) -> bool | None:
+    """Whether a recall now embeds its query on an approved view that is serving.
+
+    False while the configured query route holds a failure and no approved
+    fallback serves in its place: approved by the served index, primed, and
+    with no failure of its own since. None before any query view has served.
+    """
+    fallback = serving.query_fallback
+    if fallback is not None and evidence.failure_on(fallback[1]) is None:
+        return True
+    if evidence.failure_on(configured) is not None:
+        return False
+    return True if serving.query_primed else None
+
+
+__all__ = ['ModelServing', 'model_states']

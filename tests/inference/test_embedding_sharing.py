@@ -17,12 +17,16 @@ def factory(monkeypatch, tmp_path):
     class Encoder:
         def __init__(self, spec, **kwargs):
             self.model = self
+            self.providers = list(kwargs['providers'])
             self.calls = []
             self.closed = self.rebuilds = 0
             self.native_generation = 0
             self.failure = None
             self.spec = spec
             encoders.append(self)
+
+        def get_providers(self):
+            return self.providers
 
         @property
         def execution_identity(self):

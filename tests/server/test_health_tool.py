@@ -43,9 +43,11 @@ def configured(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def indexed(configured):
-    # A current generation, as a build publishes it under the configured profile.
+def indexed(configured, monkeypatch):
+    # A current generation, as a build publishes it under the configured profile,
+    # served by a query model that has completed its first inference.
     create_index(configured.index_path)
+    monkeypatch.setattr(get_context()._model_residency, 'query_serving', lambda: (True, None))
     return configured
 
 
@@ -170,8 +172,9 @@ def test_an_unresolved_worker_fault_degrades_every_model_routed_to_that_worker(i
     for name in ('embedder', 'reranker'):
         model = packet['models'][name]
         assert model['state'] == 'degraded'
-        assert model['recovery'] == {'scope': 'worker', 'phase': 'next_use', 'failure_code': 'gpu_context_failed',
-                                     'failed_recoveries': 0, 'retry_after_seconds': 0.}
+        assert model['recovery'] == {'worker': 'gpu', 'scope': 'worker', 'phase': 'next_use',
+                                     'failure_code': 'gpu_context_failed', 'failed_recoveries': 0,
+                                     'retry_after_seconds': 0.}
     assert packet['outcome'] == 'degraded'
 
 
@@ -203,8 +206,9 @@ def test_a_model_waiting_out_its_own_fault_reports_that_wait_alone(indexed, monk
     assert reranker['state'] == 'degraded'
     assert reranker['failure'] == {'route': 'reranking', 'code': 'gpu_provider_failed',
                                    'provider': 'CUDAExecutionProvider'}
-    assert reranker['recovery'] == {'scope': 'model', 'phase': 'waiting', 'failure_code': 'gpu_provider_failed',
-                                    'failed_recoveries': 1, 'retry_after_seconds': 2.}
+    assert reranker['recovery'] == {'worker': 'gpu', 'scope': 'model', 'phase': 'waiting',
+                                    'failure_code': 'gpu_provider_failed', 'failed_recoveries': 1,
+                                    'retry_after_seconds': 2.}
     assert packet['models']['embedder']['state'] == 'ready' and 'recovery' not in packet['models']['embedder']
 
 
@@ -232,7 +236,8 @@ def test_each_route_reads_the_worker_that_runs_it(indexed, monkeypatch):
     packet, _ = surfaces()
     embedder = packet['models']['embedder']
     assert embedder['state'] == 'degraded'
-    assert (embedder['recovery']['scope'], embedder['recovery']['failure_code']) == ('worker', 'gpu_execution_timeout')
+    assert (embedder['recovery']['worker'], embedder['recovery']['scope'], embedder['recovery']['failure_code']) == (
+        'cpu', 'worker', 'gpu_execution_timeout')
     assert packet['models']['reranker']['state'] == 'ready'
     message = next(notice['message'] for notice in packet['notices'] if notice['code'] == 'gpu_execution_timeout')
     assert message.startswith('The model worker exceeded its execution deadline.') and 'GPU' not in message
@@ -788,3 +793,93 @@ def test_a_passive_citation_count_does_not_recreate_a_missing_index(indexed, mon
     assert 'citations' not in packet
     assert 'citation_queue_unavailable' in {notice['code'] for notice in packet['notices']}
     assert not indexed.index_path.exists()
+
+
+def test_a_model_warms_until_its_recall_route_first_serves_and_warming_is_no_fault(configured, monkeypatch):
+    from daecore.daemon.status import not_serving_models
+    from daecore.inference.profile import ModelRole
+    from daecore.inference.role_health import ROLE_HEALTH
+
+    create_index(configured.index_path)
+    packet, _ = surfaces()
+    embedder = packet['models']['embedder']
+    assert (embedder['state'], embedder['semantic_retrieval']) == ('warming', None)
+    # Doctor and status name a model only while it fails or recovers.
+    assert not_serving_models(packet['models']) == ()
+    monkeypatch.setattr(get_context()._model_residency, 'query_serving', lambda: (True, None))
+    ROLE_HEALTH.succeeded(ModelRole.QUERY_EMBEDDING, 'CUDAExecutionProvider', realization='fp32-cuda')
+    embedder = surfaces()[0]['models']['embedder']
+    assert (embedder['state'], embedder['semantic_retrieval']) == ('ready', True)
+
+
+@pytest.mark.parametrize('fallback', ['refused', 'serving', 'failing'])
+def test_semantic_retrieval_is_available_only_on_a_view_that_serves_now(indexed, monkeypatch, fallback):
+    """A primed GPU query model that then fails leaves semantic retrieval
+    unavailable unless an approved fallback serves without a failure of its own."""
+    from daecore.inference.failures import AcceleratorError
+    from daecore.inference.profile import ModelRole
+    from daecore.inference.role_health import ROLE_HEALTH
+
+    ROLE_HEALTH.failed(ModelRole.QUERY_EMBEDDING, _worker_fault(), provider='CUDAExecutionProvider')
+    if fallback != 'refused':
+        monkeypatch.setattr(get_context()._model_residency, 'query_serving',
+                            lambda: (True, ('fp32-cpu', 'CPUExecutionProvider')))
+    if fallback == 'failing':
+        ROLE_HEALTH.failed(ModelRole.QUERY_EMBEDDING, AcceleratorError(
+            'gpu_provider_failed', provider='CPUExecutionProvider', operation='run_session'),
+            provider='CPUExecutionProvider')
+    embedder = surfaces()[0]['models']['embedder']
+    assert embedder['semantic_retrieval'] is (fallback == 'serving')
+    # The configured route's failure stays visible either way.
+    assert embedder['state'] == 'degraded' and embedder['failure']['provider'] == 'CUDAExecutionProvider'
+
+
+def test_each_route_names_its_realizations_and_latest_outcomes_with_their_sessions(indexed, monkeypatch):
+    from datetime import UTC
+
+    from daecore import time_utils
+    from daecore.inference.failures import AcceleratorError, FailureEvidence
+    from daecore.inference.profile import ModelRole
+    from daecore.inference.role_health import ROLE_HEALTH
+    from daecore.local_zone import tzinfo_zone
+
+    monkeypatch.setattr(time_utils, 'calendar', lambda: time_utils.LocalCalendar(tzinfo_zone(UTC)))
+    monkeypatch.setattr(ROLE_HEALTH, 'wall', lambda: 1700000000.0)
+    ROLE_HEALTH.succeeded(ModelRole.QUERY_EMBEDDING, 'CPUExecutionProvider', realization='fp32-cpu',
+                          session=('cpu-session', 3))
+    ROLE_HEALTH.failed(ModelRole.QUERY_EMBEDDING, AcceleratorError(
+        'gpu_worker_failed', provider='CUDAExecutionProvider', operation='run_session',
+        evidence=FailureEvidence(scope='worker', worker_generation=2, session_id='gpu-session')),
+        provider='CUDAExecutionProvider')
+    embedder = surfaces()[0]['models']['embedder']
+    assert embedder['configured_realizations'] == {'corpus_embedding': 'fp32-cuda', 'query_embedding': 'fp32-cuda'}
+    assert embedder['serving_realizations'] == {'corpus_embedding': None, 'query_embedding': 'fp32-cpu'}
+    assert embedder['outcomes'] == {
+        'corpus_embedding': {'success': None, 'failure': None},
+        'query_embedding': {
+            'success': {'provider': 'CPUExecutionProvider', 'realization': 'fp32-cpu', 'at': '2023-11-14T22:13:20+00:00',
+                        'session': {'id': 'cpu-session', 'worker_generation': 3}},
+            'failure': {'provider': 'CUDAExecutionProvider', 'code': 'gpu_worker_failed',
+                        'at': '2023-11-14T22:13:20+00:00', 'session': {'id': 'gpu-session', 'worker_generation': 2}}},
+    }
+
+
+@pytest.mark.parametrize('case', ['disabled', 'warming', 'served', 'degraded'])
+def test_calibrated_reranking_is_available_only_after_the_configured_reranker_serves(indexed, monkeypatch, case):
+    from daecore.inference.profile import ModelRole
+    from daecore.inference.role_health import ROLE_HEALTH
+
+    serving = get_context()
+    reranker = SimpleNamespace(status='cold', degradation=None)
+    monkeypatch.setattr(serving, '_reranker', reranker)
+    if case == 'disabled':
+        monkeypatch.setattr(profile, 'active_profile', lambda: ActiveProfile(FLOOR_PROFILE, 'record', None, None))
+    if case in {'served', 'degraded'}:
+        reranker.status = 'warm'
+        ROLE_HEALTH.succeeded(ModelRole.RERANKING, 'CUDAExecutionProvider', realization='cuda-fp16')
+    if case == 'degraded':
+        reranker.degradation = SimpleNamespace(code='rerank_circuit_open', message='Reranking temporarily unavailable')
+    model = surfaces()[0]['models']['reranker']
+    assert (model['state'], model['calibrated_reranking']) == {
+        'disabled': ('disabled', False), 'warming': ('warming', None),
+        'served': ('ready', True), 'degraded': ('degraded', False)}[case]

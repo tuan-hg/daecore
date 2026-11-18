@@ -261,16 +261,16 @@ def _mapping(value: Any) -> dict[str, Any] | None:
 def not_serving_models(models: Any) -> tuple[str, ...]:
     """Each model a running daemon's health reports not serving, with the fault it waits on.
 
-    Every reported state but ready or disabled is one, such as degraded or
-    recovering, named like ``reranker degraded (gpu_provider_failed)``. A
-    malformed block, or an entry without a state, reports none.
+    Every reported state but ready, warming or disabled is one, such as
+    degraded or recovering, named like ``reranker degraded (gpu_provider_failed)``.
+    A malformed block, or an entry without a state, reports none.
     """
     if not isinstance(models, dict):
         return ()
     rows = []
     for name, entry in models.items():
         if not isinstance(entry, dict) or not isinstance(entry.get('state'), str) or entry['state'] in {
-                'ready', 'disabled'}:
+                'ready', 'warming', 'disabled'}:
             continue
         failure, recovery = entry.get('failure'), entry.get('recovery')
         code = ((failure.get('code') if isinstance(failure, dict) else None)

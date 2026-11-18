@@ -64,7 +64,7 @@ def test_reranker_executes_after_embedder_execution_finishes(warm_context, monke
     def construct(**_kwargs):
         assert embed_started.wait(5)
         reranker_opened.set()
-        return SimpleNamespace(provider='CPUExecutionProvider', weights_path=None,
+        return SimpleNamespace(provider='CPUExecutionProvider', realization=None, weights_path=None,
                                rerank=lambda _q, passages, **_kw: (
             prime_observations.append(embed_finished.is_set()) or [0.5] * len(passages)
         ))
@@ -172,7 +172,7 @@ def test_reranker_cache_contention_respects_its_caller(warm_context, monkeypatch
             (), runtime_path=tmp_path / 'runtime',
             lock_timeout=(0.2 if mode == 'startup_timeout' else 5.0) if cache_wait else 0.0,
         )
-        return SimpleNamespace(provider='CPUExecutionProvider', weights_path=None,
+        return SimpleNamespace(provider='CPUExecutionProvider', realization=None, weights_path=None,
                                rerank=lambda _q, passages, **_kw: (
             executed.set() or [0.5] * len(passages)
         ))

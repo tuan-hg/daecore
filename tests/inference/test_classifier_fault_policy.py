@@ -51,6 +51,8 @@ def _classifier(
     classifier._tiers = list(tiers)
     classifier._tier_index = 0
     classifier._lead_provider = tiers[0]
+    # An explicit chain with no registered realizations, as a bare instance serves.
+    classifier._realizations = ()
     classifier._session = object()
     classifier._geometry = None
     classifier._tier_lock = threading.RLock()
@@ -604,3 +606,14 @@ def test_load_default_passes_the_role(monkeypatch, tmp_path, configuration_autho
     # The production instance serves the pinned bundle's realizations; an
     # evaluation instance over another directory passes none.
     assert captured['realizations'] is classifier_artifacts.CLASSIFIER_BUNDLE.realizations
+
+
+def test_a_completed_batch_names_the_realization_its_tier_runs(monkeypatch, circuits):
+    from daecore.inference.role_health import ROLE_HEALTH
+
+    classifier = _classifier(monkeypatch, [CUDA, CPU], rebuilds=[])
+    classifier._realizations = classifier_artifacts.CLASSIFIER_BUNDLE.realizations
+    classifier._run_direct(_faulting([]), ['a'])
+    success = ROLE_HEALTH.evidence(ROLE).success
+    assert (success.provider, success.realization) == (
+        CUDA, next(item.key for item in classifier._realizations if item.provider == CUDA))

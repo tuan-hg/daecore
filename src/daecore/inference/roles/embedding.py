@@ -23,7 +23,7 @@ from daecore.inference.execution import inference_batch, request_lock
 from daecore.inference.failures import AcceleratorError, is_capacity_refusal
 from daecore.inference.model.registry import EmbedModelSpec
 from daecore.inference.profile import ModelRole
-from daecore.inference.role_health import ROLE_HEALTH
+from daecore.inference.role_health import ROLE_HEALTH, session_identity
 from daecore.inference.sequence_budget import QueryWindowExceeded
 from daecore.inference.sessions.locked_session import LockedSession
 
@@ -192,6 +192,13 @@ class ManagedTextEmbedding:
         """The lead provider the built session actually runs on."""
         return self._native.encoder.model.get_providers()[0]
 
+    def _realization_of(self, session) -> str | None:
+        """The registered realization ``session`` runs as; None when it runs off this view's requested lead."""
+        from daecore.inference.profile import realization_on
+
+        lead = session.get_providers()[0]
+        return realization_on(self._role, lead) if lead == self._provider else None
+
     @property
     def execution_identity(self):
         native = self._native
@@ -280,7 +287,9 @@ class ManagedTextEmbedding:
                     if len(values) != len(group):
                         raise RuntimeError("embedding batch returned the wrong number of vectors")
                     if self._role is not None:
-                        ROLE_HEALTH.succeeded(self._role, self._provider, model=getattr(encoder, 'model_path', None))
+                        ROLE_HEALTH.succeeded(self._role, self._provider, model=getattr(encoder, 'model_path', None),
+                                              realization=self._realization_of(encoder.model),
+                                              session=session_identity(encoder.model))
                     if plan.ran_like_overflow(len(group), tokens, seconds):
                         plan.note_overflow(len(group), tokens)
                     for index, value in zip(group, values, strict=True):
