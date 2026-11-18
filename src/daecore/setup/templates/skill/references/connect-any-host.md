@@ -3,7 +3,36 @@ metadata:
   _daecore_owned: shared.skill.daecore-management@1
 ---
 
-# Connect an MCP host
+# Install Daecore or connect an MCP host
+
+## Install or switch launchers
+
+If the `daecore` command is missing, confirm the release is available, then
+use one persistent installer: `uv tool install daecore` or `pipx install daecore`.
+The launcher needs Python 3.12 or newer. If the default is older, add
+`--python 3.14`. With pipx 1.12 or later, also add `--fetch-python=missing`.
+Setup fetches Daecore's own Python without changing the system default.
+Ephemeral `uvx` launches are unsupported.
+
+Keep the current package manager unless the user requests a switch. For a
+switch, remove the old launcher package with its own manager first. Both
+managers can use the same command directory. Keep the Daecore home, run
+`daecore setup` through the new launcher, and verify the affected host.
+`daecore uninstall` removes host connections and the runtime, so it is
+unsuitable for this handover.
+
+## Select hosts and memory sources
+
+Setup applies to this user account. Workspace registration is separate.
+Run the wizard in an interactive terminal. For an unattended run, select
+the intended hosts with `--host NAME`, `--host detected` or `--plan FILE`,
+and pass `--yes` for already-approved changes. `--confirm-detected` imports
+every newly detected agent-memory source. Use it only when the user has
+authorized that full scope. For one source, use the
+[individual connection steps](maintain.md). `--yes` alone grants no new
+source consent.
+
+## Connect a client
 
 Daecore's connection below requires a client that can launch a local stdio
 MCP server. Check the client's current documentation for that capability,
@@ -32,7 +61,9 @@ or an update.
 
 Use the following stdio server entry, rendered for this installation. Place
 it under the host's documented server mapping; the wrapper varies by host.
-Keep the command and argument list separate, without shell interpolation.
+Copy the command, argument list and environment values. The environment
+identifies the launcher and port for starting Daecore when it is offline.
+Pass the arguments as a list without shell interpolation.
 
 ```json
 {{mcp_entry_json}}
@@ -48,6 +79,6 @@ unavailable; MCP access can still work.
 
 {{continuity_constitution}}
 
-Start a new host session if required. Verify that the host can initialize
-Daecore and call `health`. Configuration written, service ready and host
-connected are separate claims; report only the evidence observed.
+Read setup's readiness summary and report any unfinished checks. Start a
+new host session if required. Verify that the host can initialize Daecore
+and call `health`. If you can only verify the local service, say so.

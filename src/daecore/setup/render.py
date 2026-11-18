@@ -25,6 +25,10 @@ from daecore.paths import relay_script_path
 from daecore.relay_support.spawn_broker import find_executable
 
 
+class RelayConfigurationError(RuntimeError):
+    """Setup cannot produce a usable host connection for this installation."""
+
+
 @dataclass(frozen=True)
 class RenderParams:
     """Render-time parameter set.
@@ -53,17 +57,21 @@ class RenderParams:
         def _fwd(p: str) -> str:
             return p.replace('\\', '/')
 
+        command = _fwd(self.mcp_command)
+        args = json.loads(self.mcp_json_args)
+        daemon_port = str(self.daemon_port)
+        cli = _fwd(self.daecore_command)
+        entry = {'command': command, 'args': args,
+                 'env': {'DAECORE_CLI': cli, 'DAECORE_DAEMON_PORT': daemon_port}}
         return {
             'daecore_version': self.daecore_version,
-            'daemon_port': str(self.daemon_port),
+            'daemon_port': daemon_port,
             'codex_approval_mode': self.codex_approval_mode,
-            'mcp_command': _fwd(self.mcp_command),
+            'mcp_command': command,
             'mcp_json_args': self.mcp_json_args,
-            'mcp_json_command': json.dumps([_fwd(self.mcp_command), *json.loads(self.mcp_json_args)], ensure_ascii=False),
-            'mcp_entry_json': json.dumps({'command': _fwd(self.mcp_command),
-                                          'args': json.loads(self.mcp_json_args)},
-                                         ensure_ascii=False, indent=2),
-            'daecore_command': _fwd(self.daecore_command),
+            'mcp_json_command': json.dumps([command, *args], ensure_ascii=False),
+            'mcp_entry_json': json.dumps(entry, ensure_ascii=False, indent=2),
+            'daecore_command': cli,
             'continuity_constitution': render_constitution(),
             'constitution_json': json.dumps(
                 render_constitution(), ensure_ascii=False,
@@ -125,12 +133,12 @@ def _mcp_python_executable(executable: str) -> str:
     if path.parent.name.lower() == 'scripts' or (path.parent.parent / 'pyvenv.cfg').exists():
         base = venv_base_python(path.parent.parent)
         if base is None:
-            raise RuntimeError('Cannot configure the MCP relay: repair the venv base interpreter in pyvenv.cfg.')
+            raise RelayConfigurationError('Cannot configure the MCP relay: repair the venv base interpreter in pyvenv.cfg.')
         path = base
     pythonw = path.with_name('pythonw.exe')
     if pythonw.is_file():
         return str(pythonw.resolve())
-    raise RuntimeError('Cannot configure the MCP relay: the base pythonw.exe is unavailable; repair the Python installation.')
+    raise RelayConfigurationError('Cannot configure the MCP relay: the base pythonw.exe is unavailable; repair the Python installation.')
 
 
 def _base_python_executable() -> str | None:
@@ -197,7 +205,7 @@ def _mcp_invocation(python_executable: str) -> tuple[str, list[str]]:
     base_python = _base_python_executable()
     if sys.platform == 'win32':
         if relay is None:
-            raise RuntimeError('Cannot configure a windowless MCP relay: repair the missing relay script.')
+            raise RelayConfigurationError('Cannot configure a windowless MCP relay: repair the missing relay script.')
         return _mcp_python_executable(base_python or python_executable), [str(relay_script_path())]
     if relay is not None and base_python is not None:
         return base_python, [str(relay_script_path())]

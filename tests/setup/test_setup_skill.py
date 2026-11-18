@@ -1,6 +1,7 @@
 """The printed guide and real user-level skill copies share ownership and bytes."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,6 +10,7 @@ import pytest
 from daecore.setup import cli
 from daecore.setup.hosts import HOST_KEYS, SKILL_DOCUMENTS
 from tests._helpers.setup import run_host_setup
+from tests.setup._rendering import interpreter_layout
 
 
 @pytest.fixture
@@ -43,13 +45,53 @@ def test_guide_is_read_only_and_matches_both_installed_copies(no_detected_hosts,
     assert '\n'.join(path.read_text(encoding='utf-8') for path in paths[:count]) == guide
     for left, right in zip(paths[:count], paths[count:], strict=True):
         assert left.read_bytes() == right.read_bytes()
-        assert read_frontmatter(left.read_text()).ownership is not None
+        assert read_frontmatter(left.read_text(encoding='utf-8')).ownership is not None
         assert not left.is_symlink()
-    main = paths[0].read_text()
+    main = paths[0].read_text(encoding='utf-8')
     assert 'forget' not in main and '14 tools' not in main
     assert 'Continuity constitution' not in main
     assert not no_detected_hosts.claude_mcp.exists()
     assert run_host_setup(['--check']) == 0
+
+
+def test_guide_shows_diagnosis_without_a_broken_windows_connection(
+    no_detected_hosts, tmp_path, monkeypatch, capsys,
+):
+    layout = interpreter_layout(monkeypatch, tmp_path, platform='win32')
+    (Path(layout.base_prefix) / 'pythonw.exe').unlink()
+
+    assert cli.run(cli.parse_args(['--guide'])) == 1
+    output = capsys.readouterr()
+    assert 'pythonw.exe is unavailable' in output.err
+    assert '# Diagnose Daecore' in output.out and 'daecore doctor' in output.out
+    assert '```json' not in output.out and '{{' not in output.out
+    assert not any(path.exists() for path in skill_files())
+
+
+def test_manual_entry_reaches_the_same_port_as_a_managed_host_on_cold_start(
+    no_detected_hosts, tmp_path, monkeypatch, capsys,
+):
+    from daecore.paths import home
+    from daecore.relay_support.identity import resolve_daemon_url
+
+    home().mkdir(parents=True, exist_ok=True)
+    (home() / 'daecore.toml').write_text('schema_version = 2\n[setup.daemon]\nport = 8123\n', encoding='utf-8')
+    assert cli.run(cli.parse_args(['--guide'])) == 0
+    snippet = capsys.readouterr().out.split('```json\n', 1)[1].split('```', 1)[0]
+    manual = json.loads(snippet)
+    assert run_host_setup(['--host', 'claude', '--yes']) == 0
+    managed = json.loads(no_detected_hosts.claude_mcp.read_text(encoding='utf-8'))['mcpServers']['daecore']
+
+    monkeypatch.delenv('DAECORE_DAEMON_URL', raising=False)
+    monkeypatch.delenv('DAECORE_DAEMON_PORT', raising=False)
+    for entry in (managed, manual):
+        with monkeypatch.context() as client:
+            for key, value in entry.get('env', {}).items():
+                client.setenv(key, value)
+            assert resolve_daemon_url(tmp_path / 'no-pid-file')[2] == 8123
+    assert manual['command'] == managed['command']
+    assert manual['args'] == managed['args']
+    assert manual['env']['DAECORE_CLI'] == managed['env']['DAECORE_CLI']
 
 
 def test_custom_client_plan_installs_shared_files_without_changing_detected_hosts(

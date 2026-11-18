@@ -66,7 +66,10 @@ def _parse_plan_text(text: str) -> ParsedPlan:
         if not isinstance(host_cfg, dict):
             raise ValueError(f'`hosts.{host}` must be a mapping.')
         _reject_unknown_keys(host_cfg, KNOWN_HOST_KEYS, where=f'hosts.{host}')
-        plan.enabled_hosts[host] = bool(host_cfg.get('enabled', True))
+        enabled = host_cfg.get('enabled', True)
+        if not isinstance(enabled, bool):
+            raise ValueError(f'`hosts.{host}.enabled` must be a YAML boolean: use true or false without quotes.')
+        plan.enabled_hosts[host] = enabled
 
     return plan
 

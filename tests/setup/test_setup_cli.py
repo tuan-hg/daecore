@@ -660,11 +660,23 @@ def test_valid_plan_maps_every_named_host(tmp_path):
         tmp_path,
         'version: 1\nhosts:\n'
         '  claude:\n    enabled: true\n'
-        '  cursor:\n    enabled: false\n',
+        '  cursor:\n    enabled: false\n'
+        '  codex: {}\n',
     )
 
     assert parsed.version == 1
-    assert parsed.enabled_hosts == {'claude': True, 'cursor': False}
+    assert parsed.enabled_hosts == {'claude': True, 'cursor': False, 'codex': True}
+
+
+@pytest.mark.parametrize('value', ['"false"', '1', 'null', '[]'])
+def test_invalid_host_selection_refuses_plan_before_writing(wired, tmp_path, capsys, value):
+    plan = tmp_path / 'plan.yaml'
+    plan.write_text(f'hosts:\n  cursor: {{}}\n  codex:\n    enabled: {value}\n', encoding='utf-8')
+
+    assert run_host_setup(['--plan', str(plan), '--yes']) == 2
+    assert 'hosts.codex.enabled' in capsys.readouterr().err
+    assert not wired.cursor_mcp.exists()
+    assert not wired.codex_config.exists()
 
 
 @pytest.mark.parametrize('document', [

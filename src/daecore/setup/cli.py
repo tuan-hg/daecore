@@ -121,10 +121,9 @@ def _focused_setup_title(options) -> str:
 def run(args) -> int:
     """Run a focused setup mode; the command layer owns full bootstrap routing."""
     if args.guide:
-        from daecore.setup.guide import rendered_guide
+        from daecore.setup.guide import print_guide
 
-        term.emit_line(rendered_guide())
-        return 0
+        return print_guide()
     if args.accelerator:
         from daecore.config import load_authority, resolve_setting
         from daecore.daemon.profile_setup import configure_accelerator

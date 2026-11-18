@@ -152,10 +152,10 @@ daecore setup --guide
 ```
 
 The guide prints the skill and references, including a connection entry rendered
-for your installation. Use the host's supported user-level configuration, keeping
-the command and arguments separate. If the host has no persistent user-level
-instruction file, MCP tools can still work; automatic loading of the shared
-instructions is not assured.
+for your installation. Copy its command, arguments and environment into the
+host's supported user-level configuration. Keep the arguments as a list.
+A host without a persistent user-level instruction file can still use MCP
+tools. Check whether it can load the shared instructions separately.
 
 ## Managed files
 

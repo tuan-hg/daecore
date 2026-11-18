@@ -59,7 +59,9 @@ daecore setup --plan setup.yaml --yes
 ```
 
 The supported top-level keys are `version` and `hosts`; each named host accepts
-only `enabled`. Use YAML booleans for `enabled`. Host names are the ones `--host`
+only `enabled`. Use an unquoted YAML boolean such as `false`. If you write
+`"false"`, setup rejects the plan before configuring any host. A named host
+with an empty mapping (`{}`) is enabled. Host names are the ones `--host`
 accepts, which `daecore setup --help` lists. Host names and unknown keys are
 checked, and unsupported plan versions are refused. Omitted hosts are not
 selected. `--plan -` reads the plan from standard input. `--plan` and `--host`
@@ -75,6 +77,8 @@ that selection, not later edits to the plan or host files.
 `--check` reports current managed files with exit `0`, or drift with exit `1`.
 It and `--refresh-templates` can derive their targets from files Daecore already
 manages without a host selector. `--guide` prints setup guidance for any MCP host.
+If the Windows installation cannot supply its connection command, the guide
+prints the cause and troubleshooting instructions and exits with code `1`.
 
 Full setup verifies the service, MCP initialization, the tool inventory and
 `health`, along with its required setup checks. Its final states distinguish:
@@ -96,9 +100,9 @@ until readiness is verified; failed finalization remains visible as a failure.
 
 Daecore maintains everything inside its markers: setup and update put its
 content back wherever it was edited there, so keep your own instructions and
-settings outside the markers. Content without a Daecore marker is never
-replaced unasked. When it collides with one of Daecore's entries, ordinary
-setup keeps it and reports that host as unfinished.
+settings outside the markers. When unmarked content collides with one of
+Daecore's entries, ordinary setup keeps the customization and reports that
+host as unfinished.
 
 Interactive `daecore setup --refresh-templates` shows each difference and offers
 accept, decline, accept the rest, or quit. Unattended refresh with `--yes` has
