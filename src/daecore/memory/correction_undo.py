@@ -16,7 +16,6 @@ from daecore.memory.correction_blockers import (
     retired_by,
     retirement_route,
 )
-from daecore.memory.correction_dates import _refresh_carried_dates, _take_back_first_recorded
 from daecore.memory.correction_dependencies import (
     CorrectionIsolationError,
     dependency_scope,
@@ -338,9 +337,12 @@ class _InverseRestoration:
             winner_events, citations_removed = self.restore_winner(winner.record, winner.history, effects, binding)
             events.extend(winner_events)
             changed.append(winner.record)
-        changed.extend(_refresh_carried_dates(
-            self.store, get_record, canceled={self.decision.correction_id, *(item.correction_id for item in applied_cancellations)},
-        ))
+        canceled = {self.decision.correction_id, *(item.correction_id for item in applied_cancellations)}
+        for identity in self.store.database.dates_changed_by_undo(canceled):
+            record = get_record(identity)
+            if record is None:
+                raise CorrectionDependencyError('A carried-date participant is unavailable; repair it before undo.')
+            changed.append(record)
         if winner.removable:
             changed = [record for record in changed if record.id != winner.record.id]
         record_inverse_effects(events)
@@ -361,8 +363,6 @@ class _InverseRestoration:
         events_out.extend(citation_events)
         before = self.decision.snapshot(winner_part, exclusions=self.exclusions)
         _restore_winner_provenance(self.store, winner, before, history, assertions, exclusions=self.exclusions, undone=undone)
-        added_links = {self.refs[part.commitment].record_id for part in self.decision.targets} - set(before['linked_memory_ids'])
-        winner.linked_memory_ids = [identity for identity in winner.linked_memory_ids if identity not in added_links]
         if self.decision.winner_disposition is WinnerDisposition.REOPENED_RETIRED:
             retirement.restore(winner, before, now=self.now)
             winner.metadata[AUTHORS_KEY] = deepcopy(before['authors'])
@@ -382,7 +382,6 @@ class _InverseRestoration:
                                    tuple(event.event_id for event in citation_effects),
                                    tuple(event.event_id for event in citation_events))
         materialize_lifecycle(winner, events=[*history, canceled], undone=undone.with_undo(pending), now=horizon)
-        _take_back_first_recorded(winner, self.decision.correction_id)
         winner.updated_at = max(winner.updated_at, self.now)
         return events_out, citations_removed
 

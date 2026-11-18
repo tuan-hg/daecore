@@ -479,11 +479,15 @@ def test_a_replacement_carries_the_earliest_date_its_claims_were_first_recorded(
     winner = store.get(merged.id)
     assert first_recorded_at(winner) == NOW - timedelta(days=90)
 
-    # The date survives even after the evidence that established it has been forgotten.
+    # Forgetting removes the live links and invalidates the winner's edit token, while its date stays established.
+    observed = store.observe(winner.id)
+    assert set(observed.record.linked_memory_ids) == {moved.id, admin.id}
     store.database.commit_erasure({record.id: record.incarnation_id for record in (moved, admin)})
     (retained,) = store.database.forgotten_predecessors(winner.id)
     assert retained['replaced_forgotten'] == 2
-    winner = store.get(winner.id)
+    updated = store.observe(winner.id)
+    assert updated.memory_revision != observed.memory_revision and updated.record.linked_memory_ids == []
+    winner = updated.record
     assert first_recorded_at(winner) == NOW - timedelta(days=90)
 
 
@@ -564,9 +568,13 @@ def test_reverting_an_earlier_correction_corrects_the_date_a_later_one_carried_o
     )
     assert first_recorded_at(store.get(newer.id)) == NOW - timedelta(days=60)
 
+    before = store.database.observe_record(newer.id)
+    assert '_sac_first_recorded' not in before.record.metadata
     revert_correction(store, first["correction_id"], now=NOW + timedelta(minutes=2))
     assert store.get(old.id).is_current
-    assert first_recorded_at(store.get(newer.id)) == NOW - timedelta(days=10)
+    after = store.database.observe_record(newer.id)
+    assert first_recorded_at(after.record) == NOW - timedelta(days=10)
+    assert before.memory_revision != after.memory_revision
 
 
 @pytest.mark.parametrize(("admin_age", "forget"), [(30, False), (90, True)])
@@ -620,8 +628,11 @@ def test_unrelated_undo_keeps_the_last_established_date_after_an_intermediate_me
     with store._locked():
         store.database.commit_erasure({middle.id: middle.incarnation_id})
     assert first_recorded_at(store.get(last.id)) == middle.created_at
+    before = store.database.observe_record(last.id)
     revert_correction(store, unrelated, now=NOW + timedelta(minutes=6))
-    assert first_recorded_at(store.get(last.id)) == middle.created_at
+    after = store.database.observe_record(last.id)
+    assert first_recorded_at(after.record) == middle.created_at
+    assert after.memory_revision == before.memory_revision
 
 
 def test_merge_is_all_or_nothing_and_revert_restores_every_target(store) -> None:
@@ -670,6 +681,9 @@ def test_merge_event_references_grow_linearly_and_whole_group_remains_reversible
     assert len(events) == len(targets)
     assert references <= 8 * len(targets), 'merge history replicated the full group in every target'
     assert store.get(winner.id).linked_memory_ids == sorted(target_ids)
+    assert 'linked_memory_ids' not in store.get(winner.id).to_dict()
+    from daecore.memory.evidence_inspection import inspect_evidence
+    assert inspect_evidence(winner.id, store=store)['record']['linked_memory_ids'] == sorted(target_ids)
     assert store.database.replaced_memories(winner.id) == tuple(sorted(target_ids))
 
     reverted = revert_correction(store, result['correction_id'], now=NOW + timedelta(minutes=1))
@@ -704,6 +718,7 @@ def test_revert_does_not_partially_restore_a_merge_with_a_held_target(store, hel
                 failure=PayloadFailure('payload_schema_invalid', held.schema_version),
                 current_runtime_identity='correction-revert-test')
     conn.commit()
+    assert store.get(winner.id).linked_memory_ids == [targets[1 - held_index].id]
     # The visible participant still names this operation. Undo must retain
     # all of its targets and refuse rather than restoring only that participant.
     assert resolve_correction_reference(store, correction_id[:21], operation='revert') == correction_id

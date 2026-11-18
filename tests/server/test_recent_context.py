@@ -744,22 +744,15 @@ def test_a_representative_dropped_after_hydration_never_leaves_the_feed_silent(r
     is read, so a row dropped at hydration takes its position with it. The
     omission is correct; a response that does not say so is not.
     """
-    import json
-
     searcher, database, _, snapshot = recent
     _source(searcher, 'healthy.md', 'healthy source', BASE)
     retired = _record('canonical row moved ahead of its projection', BASE)
     commit_test_records(database, [retired])
     writer = database._connection()
-    payload = json.loads(writer.execute(
-        'SELECT payload FROM records WHERE id=?', (retired.id,),
-    ).fetchone()[0])
-    payload['invalid_at'] = (BASE + timedelta(hours=1)).isoformat().replace('+00:00', 'Z')
-    payload['succession'] = TERMINAL_SUCCESSION.to_dict()
-    # Updating the payload alone leaves `record_queries` stale on purpose:
-    # `records_query_state_update` fires only for the state columns, so the
-    # eligibility predicate still admits a row hydration then rejects.
-    writer.execute('UPDATE records SET payload=? WHERE id=?', (json.dumps(payload), retired.id))
+    at = (BASE + timedelta(hours=1)).isoformat().replace('+00:00', 'Z')
+    writer.execute("UPDATE records SET invalid_at=?,route_state='terminal' WHERE id=?", (at, retired.id))
+    # Plant the stale eligibility row after the canonical state trigger has run.
+    writer.execute('UPDATE record_queries SET invalid_at=NULL WHERE id=?', (retired.id,))
     writer.commit()
 
     result = snapshot()

@@ -43,9 +43,9 @@ def test_disconnect_removes_bounded_batches_in_one_transaction(tmp_path, monkeyp
         # Population construction uses actual canonical identities and payloads.
         for record_id in (record_ids[0], record_ids[-1]):
             MemoryRecord.from_dict(json.loads(connection.execute(
-                'SELECT payload FROM records WHERE id=?', (record_id,),
+                'SELECT document FROM records WHERE id=?', (record_id,),
             ).fetchone()[0]))
-        survivor = store.remember('An owned survivor.', linked_memory_ids=[target.id]).record
+        survivor = store.remember('An owned survivor.', evidence={'related': [target.id]}).record
         other = make_record('An unrelated imported source.', origin='imported',
                             origin_subtype='claude-code',
                             metadata={'_daecore_source_consent_key': 'imported:claude-code:-other',
@@ -79,13 +79,13 @@ def test_disconnect_removes_bounded_batches_in_one_transaction(tmp_path, monkeyp
             assert not outcome.reconciled and outcome.lifecycle == 'disconnecting'
             assert 'injected mirror removal failure' in outcome.detail
             assert native_mirror_record_ids(config, 'imported:codex') == record_ids
-            assert store.get(survivor.id).linked_memory_ids == [target.id]
+            assert store.get(survivor.id).evidence['related'] == [target.id]
             assert store.delivered_query('mirror-query') is not None
             assert connection.execute("SELECT COUNT(*) FROM projection_outbox WHERE op='delete'").fetchone()[0] == 0
         else:
             assert outcome.reconciled and outcome.lifecycle == 'disconnected', outcome.detail
             assert native_mirror_record_ids(config, 'imported:codex') == ()
-            assert store.get(survivor.id).linked_memory_ids == []
+            assert store.get(survivor.id).evidence['related'] == []
             assert store.delivered_query('mirror-query') is None
             assert connection.execute('SELECT COUNT(*) FROM records').fetchone()[0] == 2
             for table in ('events', 'mirror_reconcile_state', 'record_holds', 'stamp_ledger'):

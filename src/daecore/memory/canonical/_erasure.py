@@ -80,6 +80,11 @@ def scrub_references(
     memories made to the leaving identities, and saved results that name
     them, stay as written.
     """
+    from daecore.memory.canonical import correction_winners
+
+    owners = correction_winners.replacements_of(conn, erased)
+    # Erasure freezes established dates and must also work on damaged date evidence.
+    previous_winners = correction_winners.capture(conn, owners, include_dates=False)
     if not keep_citations:
         redact_invocation_results(conn, erased)
     # Text naming a leaving memory is never rewritten, so its written rows find no survivor to scrub.
@@ -218,6 +223,7 @@ def scrub_references(
                     closing_routes[event_id] = SuccessionNode.from_record(record)
 
     correction_erasure.erase(conn, erased, excluded, closing_routes=correction_rows.surviving_routes(conn, route_changes))
+    correction_winners.publish(conn, previous_winners, include_dates=False)
     for event_id in sorted(affected_events):
         row = conn.execute(
             'SELECT rowid, record_id, payload FROM events WHERE event_id = ?',

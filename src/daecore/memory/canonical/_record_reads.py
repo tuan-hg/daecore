@@ -1,7 +1,6 @@
 """Every read of stored records, their revisions and what is derived from them."""
 from __future__ import annotations
 
-import json
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -16,6 +15,7 @@ from daecore.memory.canonical import (
     _returns,
     _rows,
     _transfer,
+    correction_winners,
 )
 from daecore.memory.canonical._facet_labels import StoredLabel
 from daecore.memory.canonical._revisions import require_write_time
@@ -43,7 +43,6 @@ _OBSERVED_RECORDS_SQL = (
 )
 
 
-
 # A check that only reads, and decides again under the writer lock, must not write: there a damaged
 # record raises instead of being held, and the writer's own read holds it.
 _READS_WITHOUT_HOLDS: ContextVar[bool] = ContextVar('canonical_reads_without_holds', default=False)
@@ -57,6 +56,7 @@ def reads_without_holds() -> Iterator[None]:
         yield
     finally:
         _READS_WITHOUT_HOLDS.reset(token)
+
 
 class RecordReads:
     """The canonical database's record queries.
@@ -73,22 +73,39 @@ class RecordReads:
         return decode_or_hold(row, connection=self._connection,
                               read_only=self._mode == 'recovery-ro' or _READS_WITHOUT_HOLDS.get())
 
+    def _documents(self, sql, parameters=()):
+        """Read bodies, edit tokens and correction facts together. Release an owned read before isolating bad bytes."""
+        conn = self._connection()
+        own_snapshot = not conn.in_transaction
+        if own_snapshot:
+            conn.execute('BEGIN')
+        try:
+            rows = conn.execute(sql, parameters).fetchall()
+            facts = correction_winners.winner_facts(conn, (row['id'] for row in rows))
+        finally:
+            if own_snapshot:
+                conn.rollback()
+        return [(row, facts[row['id']]) for row in rows]
+
+    def _document(self, row, facts, *, observed=False):
+        from daecore.memory.canonical._revisions import observe
+
+        record = self._decode_or_hold(row)
+        if record is None:
+            return None
+        record.correction_dates, record.linked_memory_ids = facts
+        return observe(record, row) if observed else record
+
     def require_write_time(self, record_ids: Iterable[str], at: datetime) -> None:
         """Refuse a local change earlier than its records, current notes or retained events."""
         require_write_time(self._connection(), record_ids, at)
 
     def read_records(self) -> dict[str, MemoryRecord]:
         """Return ``{id: MemoryRecord}`` for every stored record."""
-        conn = self._connection()
-        out: dict[str, MemoryRecord] = {}
-        for row in conn.execute(
+        documents = self._documents(
             'SELECT id, document AS payload, payload AS raw_payload FROM records '
-            'WHERE id NOT IN (SELECT record_id FROM record_holds)'
-        ).fetchall():
-            record = self._decode_or_hold(row)
-            if record is not None:
-                out[record.id] = record
-        return out
+            'WHERE id NOT IN (SELECT record_id FROM record_holds)')
+        return {record.id: record for row, facts in documents if (record := self._document(row, facts)) is not None}
 
     def has_records(self) -> bool:
         """Whether the canonical store contains any memory identity."""
@@ -170,14 +187,14 @@ class RecordReads:
         while True:
             seek = '' if last_id is None else ' AND r.id>?'
             values = [*parameters, *(() if last_id is None else (last_id,)), batch_size]
-            rows = self._connection().execute(
+            documents = self._documents(
                 f'SELECT r.id,{stored}.document AS payload,{stored}.payload AS raw_payload FROM {relation} WHERE {predicate}{seek} ORDER BY r.id LIMIT ?',
                 values,
-            ).fetchall()
-            if not rows:
+            )
+            if not documents:
                 break
-            last_id = str(rows[-1]["id"])
-            decoded = [self._decode_or_hold(row) for row in rows]
+            last_id = str(documents[-1][0]["id"])
+            decoded = [self._document(row, facts) for row, facts in documents]
             yield [record for record in decoded if record is not None]
 
     def record_erasure_target_rows(self) -> list[tuple[str, str]]:
@@ -216,32 +233,19 @@ class RecordReads:
             })
         return out
 
-    def _record_row(self, record_id: str):
+    def _one_document(self, record_id, *, observed):
         from daecore.memory.canonical._revisions import PUBLICATION_EPOCH_KEY
 
-        return self._connection().execute(
-            _OBSERVED_RECORDS_SQL + ' AND id=?',
-            (PUBLICATION_EPOCH_KEY, record_id),
-        ).fetchone()
+        documents = self._documents(_OBSERVED_RECORDS_SQL + ' AND id=?', (PUBLICATION_EPOCH_KEY, record_id))
+        return self._document(*documents[0], observed=observed) if documents else None
 
     def get_record(self, record_id: str) -> MemoryRecord | None:
-        """O(1) single-record read by primary key — NOT a full-store scan.
-
-        ``read_records`` deserializes every row (O(store)); this reads exactly
-        one via the ``id`` PK index. Because supersession is lossless (tombstones
-        accumulate while the recallable set stays bounded), reading a specific
-        record — e.g. a reaped supersession tombstone — must stay constant-time
-        as the store grows. Returns terminal/superseded records too: state
-        gating is a recall-layer concern, not a get-by-id concern.
-        """
-        row = self._record_row(record_id)
-        if row is None:
-            return None
-        return self._decode_or_hold(row)
+        """Read a current or retired body by primary key. Only its own corrections and their date dependencies are read."""
+        return self._one_document(record_id, observed=False)
 
     def observe_record(self, record_id: str) -> ObservedMemory | None:
-        """Read a body and its edit token in one SQL snapshot, or withhold both."""
-        return self._observe_row(self._record_row(record_id))
+        """Read the body, correction facts and edit token from one snapshot, or withhold them together."""
+        return self._one_document(record_id, observed=True)
 
     def require_revisions(self, expected: dict[str, str]) -> None:
         """Refuse with ``memory_changed`` unless each memory reads with its reviewed token in this snapshot,
@@ -254,16 +258,8 @@ class RecordReads:
         """Read the full population and its tokens without decoding each body twice."""
         from daecore.memory.canonical._revisions import PUBLICATION_EPOCH_KEY
 
-        rows = self._connection().execute(_OBSERVED_RECORDS_SQL, (PUBLICATION_EPOCH_KEY,)).fetchall()
-        return [observed for row in rows if (observed := self._observe_row(row)) is not None]
-
-    def _observe_row(self, row) -> ObservedMemory | None:
-        from daecore.memory.canonical._revisions import observe
-
-        if row is None:
-            return None
-        record = self._decode_or_hold(row)
-        return observe(record, row) if record is not None else None
+        documents = self._documents(_OBSERVED_RECORDS_SQL, (PUBLICATION_EPOCH_KEY,))
+        return [value for row, facts in documents if (value := self._document(row, facts, observed=True)) is not None]
 
     def record_exists(self, record_id: str) -> bool:
         """Identity-level presence check — held rows included.
@@ -505,15 +501,8 @@ class RecordReads:
                 out.append(observation)
         return out
 
-    def carried_correction_dates(self) -> list[tuple[str, dict]]:
-        """Only correction-date metadata, without decoding unrelated memory bodies."""
-        from daecore.memory.records.contracts import SAC_FIRST_RECORDED_KEY
-
-        path = '$.metadata.' + SAC_FIRST_RECORDED_KEY
-        return [(str(row[0]), json.loads(row[1])) for row in self._connection().execute(
-            "SELECT id,json_extract(payload,?) FROM records WHERE json_type(payload,?)='object' ORDER BY id",
-            (path, path),
-        )]
+    def dates_changed_by_undo(self, canceled):
+        return correction_winners.dates_changed_by_undo(self._connection(), canceled)
 
     def has_held_records(self) -> bool:
         """Whether unreadable retained rows prevent a complete reference proof."""

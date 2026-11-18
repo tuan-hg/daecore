@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any
 from daecore.evidence_identity import EvidenceKind, mint
 from daecore.memory.citation_resolution import cite_record
 from daecore.memory.correction_citations import CarriedCitations, carried_citations
-from daecore.memory.correction_dates import _first_recorded_dates, first_recorded_at
+from daecore.memory.correction_dates import first_recorded_at
 from daecore.memory.correction_dependencies import (
     canonical_dependencies,
     dependency_scope,
@@ -53,7 +53,6 @@ from daecore.memory.records.authorship import (
 from daecore.memory.records.citation_changes import apply_citation_delta
 from daecore.memory.records.citations import refuse_held_retired_targets
 from daecore.memory.records.contracts import (
-    SAC_FIRST_RECORDED_KEY,
     MemoryEventType,
     normalize_correction_reason,
 )
@@ -78,7 +77,6 @@ from daecore.memory.records.remember import (
 from daecore.memory.records.schema import (
     MemoryEvent,
     MemoryRecord,
-    format_time,
     utc_now,
 )
 
@@ -377,11 +375,8 @@ class _CorrectionWrite:
             retirement.close(target, at=now, correction_id=self.correction_id, winner=change.winner)
         if change.winner is None:
             return []
-        change.winner.linked_memory_ids = sorted(
-            set(change.winner.linked_memory_ids).union(target.id for target in change.targets))
         change.winner.updated_at = now
         self._open_pending_winner(change.winner, now)
-        self._carry_first_recorded(change)
         return self._reaffirmed(change, now)
 
     def _open_pending_winner(self, winner: MemoryRecord, now) -> None:
@@ -389,15 +384,6 @@ class _CorrectionWrite:
         # targets. An already-current reused winner is never birth-marked.
         if self.replacement.activate and not winner.is_current and winner.pending_winner_for in self.targets:
             retirement.activate(winner, at=now)
-
-    def _carry_first_recorded(self, change) -> None:
-        """Record the date the replacement inherits from this correction."""
-        wmeta = dict(change.winner.metadata or {})
-        wmeta[SAC_FIRST_RECORDED_KEY] = {
-            **_first_recorded_dates(wmeta),
-            self.correction_id: format_time(min(first_recorded_at(target) for target in change.targets)),
-        }
-        change.winner.metadata = wmeta
 
     def _reaffirmed(self, change, now) -> list[MemoryEvent]:
         """An existing winner the correction adopts is asserted again, as a new decision."""

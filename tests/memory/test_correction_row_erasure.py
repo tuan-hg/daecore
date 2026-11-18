@@ -12,7 +12,6 @@ from daecore.memory.canonical.correction_rows import read_operation
 from daecore.memory.canonical.reference_cleanup import ERASED_REFERENCE_TEXT
 from daecore.memory.correction import revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
-from daecore.memory.records.contracts import SAC_FIRST_RECORDED_KEY
 from daecore.memory.records.succession import SuccessionEndpoint
 from daecore.time_utils import format_time
 from tests._helpers.correction_conversion import converted, tables
@@ -186,7 +185,7 @@ def test_losing_a_target_freezes_the_date_the_replacement_currently_carries(stor
         revert_correction(store, first, now=NOW + timedelta(minutes=3))
     _events, conn = converted(store)
     expected = format_time(middle.created_at if undo_first else old.created_at)
-    assert store.get(current.id).metadata[SAC_FIRST_RECORDED_KEY][second] == expected
+    assert store.get(current.id).correction_dates[second] == expected
     assert read_operation(conn, second).carried_date is None
     erase(conn, {middle.id}, {(middle.id, middle.incarnation_id)})
     assert read_operation(conn, second).carried_date == expected

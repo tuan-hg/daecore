@@ -35,8 +35,7 @@ def test_disconnect_scrubs_imported_links_in_current_and_rebuilt_indexes(tmp_pat
     try:
         unrelated = store.remember('An unrelated owned reference.').record
         body = f'The literal identity {target.id} is part of this body.'
-        survivor = store.remember(body, linked_memory_ids=[target.id, unrelated.id],
-                                  evidence={'native_id': target.id}).record
+        survivor = store.remember(body, evidence={'related': [target.id, unrelated.id], 'native_id': target.id}).record
         assert owned_record_references(survivor.to_dict()) == {unrelated.id}
         connection = store.database._connection()
         if held:
@@ -61,8 +60,7 @@ def test_disconnect_scrubs_imported_links_in_current_and_rebuilt_indexes(tmp_pat
     try:
         connection = store.database._connection()
         payload = json.loads(connection.execute('SELECT payload FROM records WHERE id=?', (survivor.id,)).fetchone()[0])
-        assert payload['linked_memory_ids'] == [unrelated.id]
-        assert payload['evidence'] == {}
+        assert payload['evidence'] == {'related': [unrelated.id]}
         assert payload['content'] == body
         assert connection.execute('SELECT COUNT(*) FROM record_holds WHERE record_id=?',
                                   (survivor.id,)).fetchone()[0] == int(held)

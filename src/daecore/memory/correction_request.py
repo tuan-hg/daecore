@@ -328,7 +328,7 @@ def _prepare_replacement(store, content, prospective_winner, targets, *, author:
     if prospective_winner is not None:
         return prospective_winner, False
     remembered = store.remember(
-        content, author=author, linked_memory_ids=[target.id for target in targets],
+        content, author=author,
         metadata={AUTHORS_KEY: [*author_chain(targets[0]), build_author_entry(
             author, action='authored', now=now,
         )][-AUTHORS_CAP:]},

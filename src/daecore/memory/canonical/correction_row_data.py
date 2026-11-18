@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from daecore.memory.correction_dates import DateHistory, date_evaluator
+from daecore.memory.records.correction_history.occurrences import CorrectionHistoryError
 from daecore.memory.records.correction_history.operations import DateBasis
 from daecore.memory.records.succession import SUCCESSION_KEY, SuccessionEndpoint
 
@@ -134,9 +135,9 @@ def _rows(conn, where: str, value: Any, *, entries: bool = False) -> OperationRo
                          owned('compensation'), {item['event_id']: item for item in found['entry']})
 
 
-def carried_dates(conn):
+def carried_dates(conn, *, canceled=()):
     """Read dates from the correction rows in this snapshot, sharing work between dependent claims."""
-    return date_evaluator(lambda identity: _date_history(conn, identity))
+    return date_evaluator(lambda identity: _date_history(conn, identity), canceled=canceled)
 
 
 def _date_history(conn, identity: str) -> DateHistory | None:
@@ -152,7 +153,11 @@ def _date_history(conn, identity: str) -> DateHistory | None:
     targets = [slot for slot in rows.slots if slot['role'] == 'target']
     if not targets:
         return None
-    return DateHistory(tuple(DateBasis.from_capture(json.loads(slot['preimage'])) for slot in targets))
+    try:
+        bases = tuple(DateBasis.from_capture(json.loads(slot['preimage'])) for slot in targets)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise CorrectionHistoryError(f'Correction {identity} has unreadable first-recorded date evidence.') from exc
+    return DateHistory(bases)
 
 
 __all__ = ['OperationRows', 'RouteEvidence', 'carried_dates', 'read_rows', 'read_rows_by_key']

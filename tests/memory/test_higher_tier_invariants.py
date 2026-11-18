@@ -49,7 +49,6 @@ def _minimal_record_dict(
         'tier_mode': tier_mode,
         'origin': 'authored',
         'origin_subtype': 'agent',
-        'linked_memory_ids': [],
         'evidence': {},
         'superseded_by': None,
         'succession': None,

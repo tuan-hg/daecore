@@ -176,7 +176,7 @@ def test_a_mirrored_memory_citation_travels_whole_but_an_unconverted_link_refuse
                 now=datetime(2026, 9, 1, tzinfo=UTC),
             )]
         if linked:
-            record.linked_memory_ids = [imported]
+            record.evidence = {'related': [imported]}
         return record.to_dict()
 
     MemberValidator().observe('record', _payload(cited=False))
@@ -438,7 +438,7 @@ def test_references_to_native_memory_are_rewritten_and_bodies_are_not(homes) -> 
     target = memory_id(DECIMAL_NOTE)
     records = _destination_records(homes)
     linker = records[memory_id(quoting)]
-    assert linker.linked_memory_ids == [target]
+    assert linker.evidence['related'] == [target]
     # The body is exact user evidence and keeps the identity the user typed.
     assert native_id in linker.content
     assert target not in linker.content
@@ -888,7 +888,7 @@ def test_a_native_mirror_of_forgotten_memory_is_withheld_not_re_owned(homes) -> 
     assert sent['counts'] == outcome.counts
     destination = homes.read_store(homes.destination, DESTINATION_USER)
     assert target not in destination['records']
-    assert destination['records'][linker].linked_memory_ids == []
+    assert destination['records'][linker].evidence['related'] == []
     assert destination['records'][citing].citations == []
     blob = json.dumps([
         [record.to_dict() for record in destination['records'].values()],
@@ -1275,14 +1275,12 @@ def test_a_full_owned_note_set_refuses_one_more_native_note_but_takes_a_wording(
         'created_at': created_at,
         'content': body,
         'metadata': {ANNOTATIONS_KEY: [incoming_note]},
-        'linked_memory_ids': [],
     }
     phrasing_contributor = {
         'id': imp_ref('one more native wording'),
         'created_at': created_at,
         'content': incoming_phrasing,
         'metadata': {},
-        'linked_memory_ids': [],
     }
     when = datetime(2026, 9, 1, tzinfo=UTC)
     target = NativeTarget(

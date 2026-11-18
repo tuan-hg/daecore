@@ -12,7 +12,7 @@ import pytest
 
 from daecore.memory.correction import supersede_record
 from daecore.memory.correction_request import CorrectionRequest
-from daecore.memory.records.contracts import SAC_FIRST_RECORDED_KEY, memory_id
+from daecore.memory.records.contracts import memory_id
 from daecore.memory.store import MemoryStore
 from daecore.server.packets import NEIGHBOR_EXCERPT_BYTES, memory_neighbors
 from daecore.server.reads import write_reply
@@ -250,8 +250,8 @@ def test_a_read_waiting_inside_the_lookup_ends_with_its_allowance(store, tmp_pat
 
 def test_each_listed_memory_shows_its_dates_opening_length_and_notes():
     long_text = 'The retry budget was set to three after the incident review. ' * 10
-    replacement = make_record(long_text, created_at=datetime(2026, 11, 1, tzinfo=UTC),
-                              metadata={SAC_FIRST_RECORDED_KEY: {'corr_1': '2026-07-01T00:00:00+00:00'}})
+    replacement = make_record(long_text, created_at=datetime(2026, 11, 1, tzinfo=UTC))
+    replacement.correction_dates = {'corr_1': '2026-07-01T00:00:00+00:00'}
 
     (item,) = memory_neighbors([(observation_fixture(replacement), 0.95)], near_duplicate_at=0.94,
                                calendar=UTC_CALENDAR)

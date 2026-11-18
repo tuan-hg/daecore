@@ -184,9 +184,9 @@ def test_correction_revision_identity_must_be_sha256_hex() -> None:
         validate_record(rec)
 
 
-def test_every_direct_record_reference_is_full_width_and_correctly_typed() -> None:
+def test_closing_correction_requires_its_full_identity() -> None:
     rec = _base()
-    rec.linked_memory_ids = [abbreviate(mem_ref('linked'))]
+    rec.closed_by = abbreviate('corr_' + 'a' * 64)
     with pytest.raises(RecordValidationError, match='abbreviation'):
         validate_record(rec)
 

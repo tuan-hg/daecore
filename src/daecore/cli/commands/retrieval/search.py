@@ -36,7 +36,6 @@ INSPECTION_TIMES = (
     ('occurrence', 'created_at'), ('occurrence', 'updated_at'),
     ('occurrence', 'date'), ('occurrence', 'corpus_date'),
     # Stored metadata: the times Daecore wrote into it, and the date its parser read from the source.
-    ('record', 'metadata', '_sac_first_recorded', '*'),
     ('record', 'metadata', 'authors', '[]', 'at'), ('record', 'metadata', '_daecore_imported_at'),
     ('record', 'metadata', '_daecore_source_written_at'), ('record', 'metadata', '_daecore_parser_date'),
     ('record', 'metadata', 'continuity_provenance', 'first_seen_at'),

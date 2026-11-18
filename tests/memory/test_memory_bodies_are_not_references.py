@@ -50,7 +50,7 @@ def _payload() -> dict:
         'incarnation_id': 'd4' * 32,
         'content': f'The body quotes {QUOTED} as plain text.',
         'citations': [_citation()],
-        'linked_memory_ids': [LINKED],
+        'evidence': {'related': [LINKED]},
         'metadata': {
             ALTERNATE_PHRASINGS_KEY: [f'A reworded body quoting {QUOTED} too.'],
             'annotations': [_note()],
@@ -88,7 +88,7 @@ def test_reference_owners_survive_rebuild_and_independent_citation_edits(tmp_pat
 
     with closing(MemoryStore(store_config(tmp_path), encryption_key=b'o' * 32)) as store:
         target = store.remember('Reference evidence.').record
-        source = store.remember('Reference owner.', linked_memory_ids=[target.id],
+        source = store.remember('Reference owner.', evidence={'related': [target.id]},
                                 citations=(CitationInput(target.id),)).record
         # A note naming the target is text: it keeps a written row, never a body or structural reference.
         annotate_record(store, source.id, content=f'A separate note naming {target.id}.',
@@ -135,7 +135,7 @@ def test_written_rows_need_no_parse_and_survive_a_damaged_payload(monkeypatch) -
 
     monkeypatch.setattr(links, 'written_links', refuse)
     # A held record can lack the fields an identity needs: its links and spelled ids are kept all the same.
-    payload = {'id': 'mem_' + 'c3' * 32, 'linked_memory_ids': [LINKED],
+    payload = {'id': 'mem_' + 'c3' * 32, 'evidence': {'related': [LINKED]},
                'content': f'Follows `{QUOTED[:20]}`, [x](mem%5F{QUOTED[4:30]}) and mem_a1a1a1a.'}
     assert indexed_reference_rows(payload) == {
         ('structure', LINKED, ''), ('written', QUOTED[:20], ''), ('written', 'mem_' + QUOTED[4:30], '')}
@@ -210,7 +210,7 @@ def test_erasure_scrubbing_preserves_every_body_verbatim() -> None:
         payload['metadata']['annotations'][0]['content']
     )
     # Structural references are still redacted and dropped.
-    assert scrubbed['linked_memory_ids'] == []
+    assert scrubbed['evidence']['related'] == []
     assert scrubbed['citations'] == []
     assert ERASED_REFERENCE_TEXT in scrubbed['metadata']['note']
 
@@ -249,7 +249,6 @@ def test_a_live_record_is_scrubbed_by_the_same_rule_as_its_payload() -> None:
     record = make_record(
         f'The body quotes {QUOTED} as plain text.',
         citations=[_citation()],
-        linked_memory_ids=[LINKED],
         evidence={'cites': LINKED},
         metadata={
             ALTERNATE_PHRASINGS_KEY: [f'A reworded body quoting {QUOTED} too.'],
@@ -267,7 +266,6 @@ def test_a_live_record_is_scrubbed_by_the_same_rule_as_its_payload() -> None:
         f'An additive note quoting {QUOTED} verbatim.'
     )
     assert record.citations == []
-    assert record.linked_memory_ids == []
     assert record.evidence == {}
     assert ERASED_REFERENCE_TEXT in record.metadata['note']
     assert scrub_record_fields(record, {LINKED, QUOTED, CITED}) is False
@@ -313,7 +311,7 @@ def test_an_older_reference_projection_converges_to_the_body_policy(
     memory_dir.mkdir()
     key = b'r' * 32
     target = make_record('the record a link names')
-    record = make_record('reference projection convergence', linked_memory_ids=[target.id])
+    record = make_record('reference projection convergence', evidence={'related': [target.id]})
     record.metadata = {'annotations': [_note()]}
     created = datetime(2026, 9, 1, tzinfo=UTC)
     event = MemoryEvent(record_id=record.id, event_type='created', created_at=created, metadata={})

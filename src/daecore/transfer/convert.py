@@ -276,31 +276,6 @@ def _combined_phrasings(
     return [*phrasings, *incoming][-ALTERNATE_PHRASINGS_CAP:]
 
 
-def _combined_links(payloads: list[dict[str, Any]]) -> list[str]:
-    links: list[str] = []
-    for payload in payloads:
-        for link in payload.get('linked_memory_ids') or []:
-            if link not in links:
-                links.append(str(link))
-    return links
-
-
-def normalize_links(links: Any, *, owner_id: str) -> list[str]:
-    """Collapse links that identity conversion made duplicate or self-referential.
-
-    Two links to different native records become one link when those records
-    share a body, and a link to a native record that folded onto this identity
-    becomes a link to itself. Both are meaningless, so both are removed after
-    the graph is re-keyed rather than published as a broken shape.
-    """
-    out: list[str] = []
-    for link in links or []:
-        value = str(link)
-        if value != owner_id and value not in out:
-            out.append(value)
-    return out
-
-
 def _require_representable(payload: dict[str, Any], subject_id: str) -> None:
     from daecore.transfer.members import MEMBER_RECORD, member_line
 
@@ -373,7 +348,6 @@ def build_converted_record(
         origin_subtype=CONTINUITY_TRANSFER_SUBTYPE,
         created_at=target.first_seen,
         updated_at=max(target.last_seen, target.first_seen),
-        linked_memory_ids=_combined_links(contributors),
         evidence={},
         metadata=metadata,
         workspace_id=None,
@@ -458,7 +432,6 @@ def merge_native_into_owned(
             metadata.pop(key, None)
     merged = dict(owned)
     merged['metadata'] = metadata
-    merged['linked_memory_ids'] = _combined_links([owned, *contributors])
     try:
         record = MemoryRecord.from_dict(merged)
         validate_record(record)
@@ -543,7 +516,6 @@ __all__ = [
     'merge_native_into_owned',
     'native_target_id',
     'owned_event_metadata',
-    'normalize_links',
     'sort_key',
 ]
 

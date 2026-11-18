@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING, Any
 from daecore.evidence_identity import EvidenceKind, require_canonical_kind
 from daecore.memory.records.authorship import author_chain
 from daecore.memory.records.contracts import (
-    SAC_FIRST_RECORDED_KEY,
     MemoryEventType,
 )
 from daecore.memory.records.succession import SUCCESSION_KEY
@@ -63,13 +62,13 @@ def retirement_snapshot(record: MemoryRecord) -> dict[str, Any]:
         **retirement_state(record),
         'authors': deepcopy(author_chain(record)),
         'first_recorded': {'created_at': format_time(record.created_at),
-                           'carried': deepcopy(record.metadata.get(SAC_FIRST_RECORDED_KEY, {}))},
+                           'carried': dict(record.correction_dates)},
     }
 
 
 
 def winner_snapshot(record: MemoryRecord) -> dict[str, Any]:
-    """The retained state a correction can affect, without copying its body."""
+    """Capture the replacement's prior validity, linked predecessors and provenance for its inverse."""
     return {
         **retirement_snapshot(record),
         'linked_memory_ids': list(record.linked_memory_ids),

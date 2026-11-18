@@ -43,7 +43,6 @@ from daecore.transfer.convert import (
     lifecycle_input_event_types,
     merge_native_into_owned,
     native_target_id,
-    normalize_links,
     owned_event_metadata,
     sort_key,
 )
@@ -935,9 +934,6 @@ def _published_members(
         published = rewrite_record_references(published, mapping)
         if erased:
             published, _changed = scrub_record_references(published, erased)
-        published['linked_memory_ids'] = normalize_links(
-            published.get('linked_memory_ids'), owner_id=str(published['id']),
-        )
         published = _restamp_lifecycle(
             published, staging, request=request,
             native=natives.get(str(published['id'])),

@@ -188,7 +188,7 @@ def canonical_dependencies(store, target_id, *, omitted_events=frozenset(), omit
     found = set()
     asserted_references = {}
     records, events, decisions = store.database.reference_candidates(target_id)
-    for payload in records:
+    for payload, correction_link in records:
         require_proof_budget(deadline)
         try:
             record = MemoryRecord.from_dict(json.loads(payload))
@@ -199,6 +199,9 @@ def canonical_dependencies(store, target_id, *, omitted_events=frozenset(), omit
         if record.id == target_id or (record.id, record.incarnation_id) in omitted_records:
             continue
         payload = record.to_dict()
+        if correction_link:
+            # Keep the field name used by sealed dependency fingerprints for this same link.
+            payload['linked_memory_ids'] = [target_id]
         if record.id in restored_targets:
             clear_succession_fields(payload)  # Only the verified operation-owned relationship.
         signatures = structural_reference_signatures(payload, target_id)

@@ -82,19 +82,22 @@ class HistoryReads:
         from daecore.evidence_identity import MINIMUM_LOOKUP_LENGTH
         from daecore.memory.canonical.correction_references import named_by
         from daecore.memory.canonical.correction_row_data import read_rows_by_key
+        from daecore.memory.canonical.correction_winners import replacements_of
         from daecore.memory.records.contracts import ASSERTION_EVENT_TYPES
 
+        conn = self._connection()
+        linked = replacements_of(conn, (target_id,))
         prefix, _, body = target_id.partition('_')
         owners = ('owners AS (SELECT owner_kind, owner_id FROM durable_reference_index WHERE target_id=:target '
                   "UNION SELECT owner_kind, owner_id FROM durable_reference_index WHERE owner='written' "
-                  'AND target_id >= :shortest AND target_id < :beyond)')
+                  'AND target_id >= :shortest AND target_id < :beyond '
+                  "UNION SELECT 'record',value FROM json_each(:linked))")
         # Every spelling that starts with the shortest lookup sorts before the same text followed by 'g',
         # which follows every hexadecimal digit.
         shortest = f'{prefix}_{body[:MINIMUM_LOOKUP_LENGTH]}'
-        found = {'target': target_id, 'shortest': shortest, 'beyond': shortest + 'g'}
-        conn = self._connection()
-        records = [str(row[0]) for row in conn.execute(
-            f'WITH {owners} SELECT document FROM records '
+        found = {'target': target_id, 'shortest': shortest, 'beyond': shortest + 'g', 'linked': json.dumps(sorted(linked))}
+        records = [(str(row[0]), row[1] in linked) for row in conn.execute(
+            f'WITH {owners} SELECT document,id FROM records '
             "WHERE id IN (SELECT owner_id FROM owners WHERE owner_kind='record') ORDER BY id", found)]
         relying = ', '.join(f"'{kind}'" for kind in sorted(
             {event.value for event in ASSERTION_EVENT_TYPES} | {MemoryEventType.CITATIONS_CHANGED.value}))

@@ -172,7 +172,6 @@ class MemoryRecord:
     origin_subtype: str | None = 'agent'
     created_at: datetime = field(default_factory=utc_now)
     updated_at: datetime = field(default_factory=utc_now)
-    linked_memory_ids: list[str] = field(default_factory=list)
     evidence: dict[str, Any] = field(default_factory=dict)
     superseded_by: str | None = None
     succession: SuccessionEndpoint | None = None
@@ -213,6 +212,10 @@ class MemoryRecord:
     dormancy_basis_event_at: datetime | None = None
     lifecycle_policy_id: str | None = None
     schema_version: int = MEMORY_SCHEMA_VERSION
+
+    # Read with the body from correction history. A decision captures its participants' prior values.
+    linked_memory_ids: list[str] = field(default_factory=list, init=False, repr=False, compare=False)
+    correction_dates: dict[str, str] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         self.schema_version = _require_current_schema_value(
@@ -302,7 +305,6 @@ class MemoryRecord:
             'origin_subtype': self.origin_subtype,
             'created_at': format_time(self.created_at),
             'updated_at': format_time(self.updated_at),
-            'linked_memory_ids': list(self.linked_memory_ids),
             'evidence': dict(self.evidence),
             'superseded_by': self.superseded_by,
             'succession': self.succession.to_dict() if self.succession is not None else None,
@@ -332,6 +334,8 @@ class MemoryRecord:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> MemoryRecord:
         schema_version = _require_current_payload_schema(data, kind='record')
+        if 'linked_memory_ids' in data:
+            raise ValueError('replacement links belong to correction history')
         if 'closed_by' not in data:
             raise ValueError('memory record payload is missing closed_by')
         if 'succession' not in data:
@@ -347,7 +351,6 @@ class MemoryRecord:
             origin_subtype=data.get('origin_subtype'),
             created_at=_payload_time(data, 'created_at', kind='record'),
             updated_at=_payload_time(data, 'updated_at', kind='record'),
-            linked_memory_ids=list(data.get('linked_memory_ids') or []),
             evidence=dict(data.get('evidence') or {}),
             superseded_by=data.get('superseded_by'),
             succession=(SuccessionEndpoint.from_dict(data['succession'])

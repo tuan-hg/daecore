@@ -130,7 +130,6 @@ def test_erasure_scrubs_record_and_event_references_via_reverse_index(tmp_path):
     survivor = _remember(
         store,
         'survivor',
-        linked_memory_ids=[target.id],
         evidence={'related': target.id},
         metadata={
             'annotations': [make_annotation(f'note names {target.id}', at='2026-08-29T12:00:00Z')],
@@ -149,7 +148,6 @@ def test_erasure_scrubs_record_and_event_references_via_reverse_index(tmp_path):
     execute_due_forgets(config, now=_DUE, store=store)
 
     restored = store.get(survivor.id)
-    assert restored.linked_memory_ids == []
     assert restored.evidence == {}
     # A note naming the erased memory is the user's own text, kept verbatim.
     assert restored.metadata['annotations'][0]['content'] == f'note names {target.id}'
@@ -470,7 +468,7 @@ def test_erasure_does_not_copy_unrelated_malformed_held_state_into_columns(tmp_p
     config = _config(tmp_path)
     store = MemoryStore(config)
     target = _remember(store, 'An erased link target.')
-    survivor = _remember(store, 'A quarantined survivor.', linked_memory_ids=[target.id])
+    survivor = _remember(store, 'A quarantined survivor.', evidence={'related': [target.id]})
     _schedule(config, target)
     connection = store.database._connection()
     stored = connection.execute('SELECT payload, updated_at FROM records WHERE id=?', (survivor.id,)).fetchone()
@@ -489,7 +487,7 @@ def test_erasure_does_not_copy_unrelated_malformed_held_state_into_columns(tmp_p
     assert row['invalid_at'] is None and row['updated_at'] == stored['updated_at']
     assert row['payload_sha256'] == payload_sha256(row['payload'])
     payload = json.loads(row['payload'])
-    assert payload['linked_memory_ids'] == [] and payload['updated_at'] == 'not-a-time'
+    assert payload['evidence']['related'] == [] and payload['updated_at'] == 'not-a-time'
 
 
 def test_erasure_keeps_a_survivor_alternate_phrasing_that_quotes_the_erased_id(tmp_path):
@@ -503,7 +501,7 @@ def test_erasure_keeps_a_survivor_alternate_phrasing_that_quotes_the_erased_id(t
     survivor = _remember(
         store,
         'survivor',
-        linked_memory_ids=[target.id],
+        evidence={'related': [target.id]},
         metadata={ALTERNATE_PHRASINGS_KEY: [wording, target.id]},
     )
     _schedule(config, target)
@@ -511,7 +509,7 @@ def test_erasure_keeps_a_survivor_alternate_phrasing_that_quotes_the_erased_id(t
     execute_due_forgets(config, now=_DUE, store=store)
 
     restored = store.get(survivor.id)
-    assert restored.linked_memory_ids == []
+    assert restored.evidence['related'] == []
     assert restored.metadata[ALTERNATE_PHRASINGS_KEY] == [wording, target.id]
 
 
@@ -523,7 +521,7 @@ def test_erasure_commit_rolls_back_cleanup_and_deletion_after_sql_failure(tmp_pa
     try:
         target = _remember(store, 'A memory whose erasure must be atomic.')
         survivor = _remember(
-            store, 'A surviving memory with a reference.', linked_memory_ids=[target.id],
+            store, 'A surviving memory with a reference.', evidence={'related': [target.id]},
             citations=(CitationInput(target.id),),
             metadata={'annotations': [make_annotation('A retained note.', at='2026-08-29T12:00:00Z')]},
         )
@@ -549,7 +547,7 @@ def test_erasure_commit_rolls_back_cleanup_and_deletion_after_sql_failure(tmp_pa
         assert removed.events_deleted == sum(event.record_id == target.id for event in events)
         assert store.get(target.id) is None
         kept = store.get(survivor.id)
-        assert kept.linked_memory_ids == [] and kept.citations == []
+        assert kept.evidence['related'] == [] and kept.citations == []
         assert kept.metadata['annotations'][0]['content'] == 'A retained note.'
         assert store.database.erasure_generation_floor() == 1
     finally:

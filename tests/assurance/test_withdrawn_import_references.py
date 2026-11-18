@@ -35,7 +35,7 @@ def test_the_reference_index_stays_true_to_the_store_through_withdrawal_and_eras
         source_record=citer, source_quote=None, target_quote=None, now=utc_now(),
         target=CitationTarget(id=imported.id, content=text, document=file))])
     # A structural link, unlike a citation, may only name a record the store holds.
-    linker = make_record('A memory that links the import in its structure.', linked_memory_ids=[imported.id])
+    linker = make_record('A memory that links the import in its structure.', evidence={'related': [imported.id]})
     with closing(CanonicalDatabase(tmp_path / 'memory', b'w' * 32)) as database:
         database.read_records()
         commit_test_records(database, [imported, citer, linker])
@@ -52,7 +52,7 @@ def test_the_reference_index_stays_true_to_the_store_through_withdrawal_and_eras
         kept = database.read_records()
         assert set(kept) == {citer.id, linker.id}
         assert [entry['target_id'] for entry in kept[citer.id].citations] == [imported.id]
-        assert kept[linker.id].linked_memory_ids == [] and kept[linker.id].content == linker.content
+        assert kept[linker.id].evidence['related'] == [] and kept[linker.id].content == linker.content
         assert faults() == (0, 0, 0, 0)
         database.commit_erasure({citer.id: citer.incarnation_id})
         assert set(database.read_records()) == {linker.id}

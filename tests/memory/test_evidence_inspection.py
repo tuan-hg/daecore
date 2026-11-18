@@ -106,11 +106,7 @@ def _append_audit_events(store, record_id, count):
 
 def test_owned_memory_inspection_exposes_lineage_posteriors_and_events(tmp_path):
     store = MemoryStore(_config(tmp_path))
-    linked = _remember_typed(store, 'linked memory', ['mechanism'])
-    record = _remember_typed(
-        store, 'inspectable memory', ['decision'],
-        linked_memory_ids=[linked.id],
-    )
+    record = _remember_typed(store, 'inspectable memory', ['decision'])
     payload = inspect_evidence(record.id, store=store)
 
     assert payload['lane'] == 'owned_memory'

@@ -156,12 +156,6 @@ def validate_record(record: MemoryRecord) -> None:
             'identity and content'
         )
     try:
-        for linked in record.linked_memory_ids:
-            require_canonical_kind(
-                linked,
-                (EvidenceKind.MEMORY, EvidenceKind.IMPORTED),
-                operation='durable linked-memory storage',
-            )
         if record.superseded_by is not None:
             require_canonical_kind(
                 record.superseded_by,

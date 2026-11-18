@@ -40,9 +40,6 @@ NOTE_ID_PREFIX = 'note_'
 NOTE_ID_HEX = 16
 REVISION_TOKEN_WIDTH = 32
 
-SAC_FIRST_RECORDED_KEY = '_sac_first_recorded'
-
-
 def normalize_correction_reason(value: object) -> str:
     """Trim a required explanation without silently losing any of its text."""
     if not isinstance(value, str) or not value.strip():

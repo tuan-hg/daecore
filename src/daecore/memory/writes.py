@@ -70,7 +70,6 @@ class _RememberRequest:
     origin: str
     origin_subtype: str
     evidence: dict[str, Any] | None
-    linked_memory_ids: list[str] | None
     metadata: dict[str, Any]
     citations: tuple[Any, ...]
     corpus_resolver: Any | None
@@ -251,7 +250,6 @@ class MemoryWriter:
             evidence=dict(request.evidence or {}),
             created_at=created_at,
             updated_at=created_at,
-            linked_memory_ids=list(request.linked_memory_ids or []),
             metadata=request.metadata,
             pending_winner_for=request.pending_winner_for,
             # Stamp the origin workspace at creation from the writing
@@ -280,7 +278,6 @@ class MemoryWriter:
         author: MemoryAuthor = UNATTRIBUTED,
         evidence: dict[str, Any] | None = None,
         now=None,
-        linked_memory_ids: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
         content_byte_limit: int | None = None,
         citations: tuple[Any, ...] = (),
@@ -314,7 +311,7 @@ class MemoryWriter:
                 raise ValueError('a pending winner must name another memory')
         request = _RememberRequest(
             content=content, record_id=record_id, author=author, origin=origin, origin_subtype=origin_subtype,
-            evidence=evidence, linked_memory_ids=linked_memory_ids, metadata=dict(metadata or {}),
+            evidence=evidence, metadata=dict(metadata or {}),
             citations=citations, corpus_resolver=corpus_resolver, pending_winner_for=_pending_winner_for,
         )
         with self._remember_write_state(record_id) as existing:

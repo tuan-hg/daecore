@@ -590,9 +590,6 @@ class MemberValidator:
         if record.superseded_by and record.succession.state != 'unavailable':
             self._pending_typed_refs.append((record.id, 'record', record.superseded_by))
             self._add_facts()
-        for linked in record.linked_memory_ids:
-            self._pending_typed_refs.append((record.id, 'record', linked))
-            self._add_facts()
         if record.dormancy_basis_event_id:
             self._pending_typed_refs.append((record.id, 'event', record.dormancy_basis_event_id))
             self._add_facts()

@@ -374,11 +374,10 @@ def scrub_record_fields(
     changed = change is not None
     if change is not None:
         retirement.apply_erasure_change(record, change)
-    for field_name in ('linked_memory_ids', 'evidence'):
-        value, field_changed = scrub_owned_references(getattr(record, field_name), erased)
-        if field_changed:
-            setattr(record, field_name, value)
-            changed = True
+    evidence, evidence_changed = scrub_owned_references(record.evidence, erased)
+    if evidence_changed:
+        record.evidence = evidence
+        changed = True
     if not keep_citations:
         citations, field_changed = scrub_citation_entries(record.citations, erased)
         if field_changed:

@@ -75,7 +75,7 @@ def test_revision_five_reference_index_rebuilds_without_touching_author_history(
     linked = 'mem_' + 'f' * 64
     record = make_record('Model names are not evidence links')
     record.metadata = {'authors': [{'model': model, 'client': 'host', 'session': 's'}]}
-    record.linked_memory_ids = [linked]
+    record.evidence = {'related': [linked]}
     event = MemoryEvent(record_id=record.id, event_type=MemoryEventType.CREATED,
                         metadata={'model': model, 'client': 'host', 'session': 's'})
     root = tmp_path / 'memory'

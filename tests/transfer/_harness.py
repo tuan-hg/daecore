@@ -697,7 +697,7 @@ class TransferHomes:
         from tests._helpers.records import make_created_event, make_record
 
         with self.as_source():
-            record = make_record(content, linked_memory_ids=[target_id])
+            record = make_record(content, evidence={'related': [target_id]})
             store = MemoryStore(load_config())
             try:
                 with canonical_mutation():

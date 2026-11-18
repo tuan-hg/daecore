@@ -48,6 +48,7 @@ from daecore.memory.canonical import (
     _returns,
     _rows,
     _transfer,
+    correction_winners,
     word_index,
 )
 from daecore.memory.canonical._erasure import ErasureCommitCounts
@@ -245,6 +246,7 @@ class CanonicalDatabase(StoreConnections):
             if operation is not None:
                 participants = {part.known_id for part in operation.participants if part.known_id is not None}
                 require_consistent_history(conn, participants)
+                previous_winners = correction_winners.capture(conn, (record.id for record in records))
             for record in records:
                 _rows.upsert_record(conn, record, force_projection=enqueue_projection)
             _rows.insert_events(conn, events)
@@ -252,6 +254,7 @@ class CanonicalDatabase(StoreConnections):
                 first = conn.execute('SELECT rowid FROM events WHERE event_id=?', (events[0].event_id,)).fetchone()[0]
                 write_operation(conn, operation, description='kept', position=Position(first))
                 bind_closing_operations(conn, participants)
+                correction_winners.publish(conn, previous_winners)
             from daecore.memory.canonical._revisions import receipt_revisions
 
             revisions = receipt_revisions(conn, revision_ids)
@@ -275,6 +278,7 @@ class CanonicalDatabase(StoreConnections):
                 decision, records, events, removals, result = prepare()
                 participants = {ref.record_id for ref in decision.references if ref.record_id is not None}
                 require_consistent_history(writer.connection, participants)
+                previous_winners = correction_winners.capture(writer.connection, (record.id for record in records))
                 writer.set_changes(records, events)
                 for record in records:
                     _rows.upsert_record(writer.connection, record, force_projection=True)
@@ -289,6 +293,7 @@ class CanonicalDatabase(StoreConnections):
                 counts = _erasure.apply(writer.connection, erasure, erasure_generation=None)
                 write_undo(writer.connection, decision, events)
                 bind_closing_operations(writer.connection, participants)
+                correction_winners.publish(writer.connection, previous_winners)
                 from daecore.testing.crashpoints import crashpoint
 
                 crashpoint('correction-cancel-before-intent')
@@ -364,6 +369,7 @@ class CanonicalDatabase(StoreConnections):
                 changed, added = prepare_inverse(decision, state, tuple(processed), frozenset(all_removals.items()))
                 if writer.invocation is not None:
                     writer.invocation.attribute_events(added)
+                previous_winners = correction_winners.capture(conn, (record.id for record in changed))
                 for record in changed:
                     _rows.upsert_record(conn, record, force_projection=True)
                     records[record.id] = record
@@ -378,6 +384,7 @@ class CanonicalDatabase(StoreConnections):
                         removed.add(pair[0])
                 erase_undo_intermediates(conn, decision, removing_instances)
                 write_undo(conn, decision, added)
+                correction_winners.publish(conn, previous_winners)
                 events.extend(added)
                 processed.append(decision)
                 recovered.append((decision, added))

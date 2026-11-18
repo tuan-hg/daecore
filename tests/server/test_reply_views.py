@@ -15,7 +15,6 @@ from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.citations import CitationTarget, build_citation_entry
 from daecore.memory.records.contracts import (
     ANNOTATIONS_KEY,
-    SAC_FIRST_RECORDED_KEY,
     MemoryEventType,
 )
 from daecore.memory.records.schema import MemoryEvent
@@ -47,7 +46,7 @@ NOTE_ID = 'note_' + 'a' * 16
 def memory_packet(first_recorded=None):
     record = make_record('The stored memory, in full.', created_at=_AT, updated_at=_AT)
     if first_recorded is not None:
-        record.metadata[SAC_FIRST_RECORDED_KEY] = {'corr_prior': first_recorded}
+        record.correction_dates = {'corr_prior': first_recorded}
     support = make_record('support')
     citation = build_citation_entry(
         source_record=record, target=CitationTarget(support.id, support.content, {
@@ -187,7 +186,7 @@ def test_inspect_shows_the_times_daecore_wrote_in_the_request_calendar():
     # Stored metadata shows its times locally, the date its parser read from the source included; a
     # provider's own value, stored as the provider wrote it, stays as written.
     metadata = view['provenance']['metadata']
-    assert metadata[SAC_FIRST_RECORDED_KEY] == {'corr_prior': '2025-07-16T10:52:57-05:00'}
+    assert '_sac_first_recorded' not in metadata
     assert (metadata['authors'][0]['at'], metadata['_daecore_imported_at'],
             metadata['_daecore_source_written_at'], *metadata['continuity_provenance'].values(),
             metadata['_daecore_parser_date']) == (evening,) * 6

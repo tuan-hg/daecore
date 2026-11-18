@@ -111,7 +111,7 @@ def require_absent(conn, record_ids) -> None:
 
 
 def advance_record(conn, record_id: str) -> None:
-    """Advance a held record's state without decoding or rewriting its body."""
+    """Advance a record's edit token when its state changes outside the stored body."""
     row = conn.execute('SELECT state_revision FROM records WHERE id=?', (record_id,)).fetchone()
     if row is None:
         return  # Releasing an orphan hold does not create a missing record.
