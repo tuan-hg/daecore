@@ -1,4 +1,4 @@
-"""Indexed query metadata derived from canonical records and events.
+"""Indexed query metadata derived from canonical records, events and correction decisions.
 
 Canonical payloads and table layouts stay independent of these rebuildable
 tables. The database publishes each projection in the same transaction as
@@ -65,19 +65,6 @@ def record_query_values(values: Mapping) -> tuple:
         values['incarnation_id'], succession.get('target_incarnation_id'),
         int(succession.get('state') == 'unavailable'), noted_at,
     )
-
-
-def event_query_values(values: Mapping) -> tuple:
-    from daecore.memory.records.contracts import ACTIVITY_EVENT_TYPES
-    from daecore.memory.records.correction_history.operations import retirement_activity
-    from daecore.time_utils import sortable_time
-
-    if values['event_type'] not in {event.value for event in ACTIVITY_EVENT_TYPES}:
-        return None, None, None, values['record_id']
-    subject, kind = values['record_id'], values['event_type']
-    if kind == 'superseded':
-        subject, kind = retirement_activity(values.get('metadata'))
-    return sortable_time(values['created_at']), subject, kind, values['record_id']
 
 
 RECORDS_FTS_DDL = """CREATE VIRTUAL TABLE IF NOT EXISTS records_fts USING fts5(
@@ -250,10 +237,36 @@ def write_record_notes(conn, rowid: int, values: Mapping) -> None:
 
 
 def write_event_activity(conn, rowid: int, values: Mapping) -> None:
-    activity = event_query_values(values)
-    if activity[0] is not None:
-        # A reference scrub amends the same canonical event in place. Its
-        # derived activity subject may change without becoming a new event.
-        conn.execute('INSERT OR REPLACE INTO event_activity VALUES (?,?,?,?,?)', (rowid, *activity))
-    elif values['event_type'] == 'canceled_correction':
+    """Publish activity for this event. Retirement activity is published when its decision is saved."""
+    from daecore.memory.records.contracts import ACTIVITY_EVENT_TYPES, MemoryEventType
+    from daecore.time_utils import sortable_time
+
+    kind = values['event_type']
+    if kind == MemoryEventType.CANCELED_CORRECTION.value:
         conn.execute('DELETE FROM event_activity WHERE rowid=?', (rowid,))
+    elif kind != MemoryEventType.SUPERSEDED.value and kind in ACTIVITY_EVENT_TYPES:
+        subject = values['record_id']
+        conn.execute('INSERT OR REPLACE INTO event_activity VALUES (?,?,?,?,?)',
+                     (rowid, sortable_time(values['created_at']), subject, kind, subject))
+
+
+def refresh_retirement_activity(conn, operation_keys) -> None:
+    """Publish retained retirement entries with the subject and kind their operation establishes.
+
+    Keep each entry's rowid and time for equal-clock paging. Forgetting a replacement clears the
+    activity subject, while a target's own retirement remains available under its source record.
+    """
+    import json
+
+    keys = tuple(operation_keys)
+    if keys:
+        conn.execute(f"""
+            INSERT OR REPLACE INTO event_activity(rowid,activity_at,activity_record_id,activity_kind,source_record_id)
+            SELECT entry.rowid,{padded_time_sql('entry.created_at')},winner.memory_id,
+                   CASE op.kind WHEN 'merge' THEN 'merged' ELSE 'corrected' END,entry.record_id
+              FROM json_each(?) requested
+              CROSS JOIN correction_operations op ON op.operation_key=requested.value
+              JOIN correction_participants target ON target.operation_key=op.operation_key AND target.role='target'
+              JOIN events entry ON entry.event_id=target.entry_id AND +entry.event_type='superseded'
+              LEFT JOIN correction_participants winner ON winner.operation_key=op.operation_key AND winner.role='winner'
+        """, (json.dumps(keys),))

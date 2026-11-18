@@ -6,7 +6,7 @@ import pytest
 from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.schema import MemoryEvent
-from daecore.memory.records.succession import TERMINAL_SUCCESSION, SuccessionEndpoint
+from daecore.memory.records.succession import TERMINAL_SUCCESSION
 from daecore.retrieval import candidate_cache
 from daecore.server.reads import recent_context as activity
 from daecore.server.scoping import CorpusWorkspaceSelection
@@ -20,9 +20,20 @@ BASE = datetime(2026, 9, 1, tzinfo=UTC)
 
 
 @pytest.fixture
-def recent(native_text_searcher, tmp_path, monkeypatch):
+def activity_store(tmp_path):
+    from contextlib import closing
+
+    from daecore.memory.store import MemoryStore
+    from tests._helpers.memory_store import store_config
+
+    with closing(MemoryStore(store_config(tmp_path), encryption_key=b'a' * 32)) as store:
+        yield store
+
+
+@pytest.fixture
+def recent(native_text_searcher, activity_store, monkeypatch):
     monkeypatch.setattr(candidate_cache, "ACTIVITY_BODIES", type(candidate_cache.ACTIVITY_BODIES)(candidate_cache.ACTIVITY_BODIES.capacity))
-    database = CanonicalDatabase(tmp_path / 'activity-memory', b'a' * 32)
+    database = activity_store.database
     policy = {'consent': {}, 'workspaces': ['a']}
 
     def snapshot(selection=None, cursor=None, **arguments):
@@ -32,8 +43,7 @@ def recent(native_text_searcher, tmp_path, monkeypatch):
             policy_snapshot=lambda: dict(policy), cursor=cursor, **arguments,
         )
 
-    yield native_text_searcher, database, policy, snapshot
-    database.close()
+    return native_text_searcher, database, policy, snapshot
 
 
 def _source(searcher, path, text, at, *, workspace='a'):
@@ -127,23 +137,30 @@ def test_an_added_or_edited_note_shows_its_memory_with_that_note_and_a_withdrawa
     assert 'note' not in item and 'Confirmed again.' not in str(item)
 
 
-def test_a_memory_appears_once_at_its_newest_change_whether_note_or_event(recent):
+def _merge_into(store, head, targets, at):
+    from daecore.memory.correction import merge_records
+    from daecore.memory.correction_request import CorrectionRequest, Replacement
+    from tests._helpers.memory_revisions import reviewed_revisions
+
+    ids = [target.id for target in targets]
+    merge_records(store, ids, CorrectionRequest(reason='One current version.', now=at,
+                  expected_revisions=reviewed_revisions(store, ids, winner=head)), replacement=Replacement(head))
+
+
+def test_a_memory_appears_once_at_its_newest_change_whether_note_or_event(recent, activity_store):
     from tests._helpers.annotations import make_annotation
 
     _, database, _, snapshot = recent
     head = _record('existing current winner', BASE)
-    loser = _record('merged old', BASE)
-    commit_test_records(database, [head, loser])
+    losers = [_record(f'merged old {i}', BASE) for i in range(2)]
+    commit_test_records(database, [head, *losers])
     head.metadata['annotations'] = [make_annotation('Noted before the merge.', at='2026-09-01T01:00:00Z')]
     database.commit_correction([head], [], enqueue_projection=False)
     at = BASE + timedelta(days=2)
-    loser.superseded_by = head.id
-    loser.succession = SuccessionEndpoint('successor', head.id, head.incarnation_id)
-    loser.invalid_at = at
-    database.commit_correction([loser], [MemoryEvent(record_id=loser.id, event_type=MemoryEventType.SUPERSEDED,
-                                                    created_at=at, metadata={'winner_id': head.id, 'merge': True})])
+    _merge_into(activity_store, head, losers, at)
     (item,) = snapshot()['items']
     assert (item['reference'], item['activity_kind']) == (head.id, 'merged')
+    head = activity_store.get(head.id)
     head.metadata['annotations'] = [*head.metadata['annotations'], make_annotation('Noted after the merge.', at='2026-09-04T00:00:00Z')]
     database.commit_correction([head], [], enqueue_projection=False)
     (item,) = snapshot()['items']
@@ -212,20 +229,13 @@ def test_a_page_of_logical_entries_and_bounded_bodies_that_state_their_length(re
     assert all(not {'text', 'excerpt', 'score', 'rank'} & item.keys() for item in items)
 
 
-def test_merge_into_existing_head_uses_transition_time_once(recent):
+def test_merge_into_existing_head_uses_transition_time_once(recent, activity_store):
     _, database, _, snapshot = recent
     head = _record('existing current winner', BASE)
     losers = [_record(f'merged old {i}', BASE) for i in range(2)]
     commit_test_records(database, [head, *losers])
     at = BASE + timedelta(days=2)
-    events = []
-    for loser in losers:
-        loser.superseded_by = head.id
-        loser.succession = SuccessionEndpoint('successor', head.id, head.incarnation_id)
-        loser.invalid_at = at
-        events.append(MemoryEvent(record_id=loser.id, event_type=MemoryEventType.SUPERSEDED,
-                                  created_at=at, metadata={'winner_id': head.id, 'merge': True}))
-    database.commit_correction(losers, events)
+    _merge_into(activity_store, head, losers, at)
     result = snapshot()
     assert len(result['items']) == 1
     item = result['items'][0]

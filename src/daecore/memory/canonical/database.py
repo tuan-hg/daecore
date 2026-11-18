@@ -70,6 +70,7 @@ from daecore.memory.canonical.errors import (
     MemoryStoreLockTimeout,
     MemoryStoreWriteError,
 )
+from daecore.memory.canonical.query_projection import refresh_retirement_activity
 from daecore.memory.canonical.reference_index import (
     rebuild_reference_index,
 )
@@ -252,7 +253,8 @@ class CanonicalDatabase(StoreConnections):
             _rows.insert_events(conn, events)
             if operation is not None:
                 first = conn.execute('SELECT rowid FROM events WHERE event_id=?', (events[0].event_id,)).fetchone()[0]
-                write_operation(conn, operation, description='kept', position=Position(first))
+                key = write_operation(conn, operation, description='kept', position=Position(first))
+                refresh_retirement_activity(conn, (key,))
                 bind_closing_operations(conn, participants)
                 correction_winners.publish(conn, previous_winners)
             from daecore.memory.canonical._revisions import receipt_revisions

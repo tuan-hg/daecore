@@ -145,7 +145,7 @@ def _insert(conn, table, columns, data, **local):
 
 
 def admit_correction(conn, member: TransferredCorrection):
-    """Allocate local operation and undo keys and bind every slot, effect and position in the same transaction."""
+    """Bind all transferred slots, effects and positions in one transaction and return the local operation key."""
     data = member.data
     decision = data['operation']
     anchor, step = _local_position(conn, decision['position'])
@@ -170,6 +170,7 @@ def admit_correction(conn, member: TransferredCorrection):
     if decision['kind'] != 'abandon':
         prove_timeline(prove(rows), rows.timeline())
     index_names(conn, key)
+    return key
 
 
 @contextmanager

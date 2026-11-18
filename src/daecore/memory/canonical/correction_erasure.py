@@ -107,18 +107,21 @@ def _dates_before_erasure(conn, affected):
 
 
 def erase(conn, erased: Collection[str], excluded_instances: Collection[tuple[str, str]], *,
-          closing_routes: Mapping[tuple[int, int], SuccessionEndpoint] | None = None) -> None:
+          closing_routes: Mapping[tuple[int, int], SuccessionEndpoint] | None = None) -> set[int]:
     """Clear admitted IDs and exact instances, keeping newer instances that reuse the same ID.
 
     A slot without an established incarnation can match only a whole-ID erasure. An unknown or erased
     participant cannot keep a decision alive. A readoption leaves with its subject, including its assertion.
     Each newly established route belongs to the slot that closes the surviving memory's current period.
-    The writer identifies that slot in the same snapshot in which it resolves the route.
+    The writer identifies that slot in the same snapshot in which it resolves the route. Return every
+    affected decision key so the caller can refresh activity for the surviving entries.
     """
     ids = set(erased)
     pairs = set(excluded_instances)
     routes = closing_routes or {}
-    _erase_decisions(conn, _affected(conn, ids, pairs) | {key for key, _slot in routes}, ids, pairs, routes)
+    keys = _affected(conn, ids, pairs) | {key for key, _slot in routes}
+    _erase_decisions(conn, keys, ids, pairs, routes)
+    return keys
 
 
 def erase_undo_intermediates(conn, decision, removing):

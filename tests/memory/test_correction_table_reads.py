@@ -25,10 +25,7 @@ from daecore.memory.records.correction_history.occurrences import (
     CorrectionHistoryError,
     WinnerDisposition,
 )
-from daecore.memory.records.correction_history.operations import (
-    named_corrections,
-    retirement_activity,
-)
+from daecore.memory.records.correction_history.operations import named_corrections
 from daecore.memory.records.correction_history.undone_effects import UndoneCorrection, UndoneEffects
 from daecore.memory.records.remember import ReadoptionIntent
 from daecore.memory.records.schema import MemoryEvent
@@ -170,11 +167,15 @@ class _Tables:
                 and event.event_type is MemoryEventType.SUPERSEDED} - {None} == {
             event.metadata['correction_id'] for event in events if event.event_type is MemoryEventType.SUPERSEDED
             and isinstance(event.metadata.get('correction_id'), str)}
-        assert {event.event_id: (held[event.event_id].replacement,
-                                 'merged' if held[event.event_id].kind == 'merge' else 'corrected')
-                for event in events if event.event_type is MemoryEventType.SUPERSEDED} == {
-            event.event_id: retirement_activity(event.metadata) for event in events
+        expected_activity = {
+            event.event_id: (held[event.event_id].replacement, 'merged' if held[event.event_id].kind == 'merge' else 'corrected')
+            for event in events if event.event_type is MemoryEventType.SUPERSEDED}
+        assert expected_activity == {
+            event.event_id: by_entries.retirement_activity(event.metadata) for event in events
             if event.event_type is MemoryEventType.SUPERSEDED}
+        assert {identity: (subject, kind) for identity, subject, kind in self.conn.execute(
+            'SELECT e.event_id,a.activity_record_id,a.activity_kind FROM event_activity a '
+            "JOIN events e ON e.rowid=a.rowid WHERE e.event_type='superseded'")} == expected_activity
 
     def read(self, name, *args, **options):
         """One read's answer from the tables."""
@@ -313,6 +314,11 @@ def test_an_undo_that_left_its_retirement_entries_as_they_were_still_leaves_its_
     conn = store.database._connection()
     retyped = conn.execute("UPDATE events SET event_type = 'superseded', payload = json_set(payload, '$.event_type',"
                            " 'superseded') WHERE event_type = 'canceled_correction'").rowcount
+    # Conversion keeps the activity row that the older timeline still contained.
+    from daecore.memory.canonical.query_projection import refresh_retirement_activity
+
+    refresh_retirement_activity(conn, [conn.execute(
+        'SELECT operation_key FROM correction_operations WHERE public_id=?', (correction,)).fetchone()[0]])
     conn.commit()
     assert retyped == 1
     tables.agree()

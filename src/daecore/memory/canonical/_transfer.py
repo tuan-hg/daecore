@@ -16,6 +16,7 @@ from daecore.memory.canonical.errors import (
 )
 from daecore.memory.canonical.query_projection import (
     padded_time_sql,
+    refresh_retirement_activity,
 )
 from daecore.memory.canonical.reference_cleanup import (
     indexed_reference_rows,
@@ -148,7 +149,8 @@ def publish(conn, members, *, erasure_generation):
             _rows.insert_event(conn, item)
             counts['events'] += 1
         elif kind == 'correction':
-            admit_correction(conn, item)
+            key = admit_correction(conn, item)
+            refresh_retirement_activity(conn, (key,))
             counts['corrections'] += 1
         else:
             raise ValueError(f'unknown transfer member kind {kind!r}')

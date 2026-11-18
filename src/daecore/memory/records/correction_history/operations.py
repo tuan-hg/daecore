@@ -22,7 +22,6 @@ from ._contracts import (
     CorrectionHistoryError,
     CorrectionOccurrence,
     WinnerDisposition,
-    correction_mode,
 )
 from ._validation import validate_first_recorded
 from .occurrences import (
@@ -388,14 +387,6 @@ class CorrectionHistory:
         return CreatedReplacementState(head.metadata.get('winner_after', {}))
 
 
-def retirement_activity(metadata: Any) -> tuple[str | None, str]:
-    """What a retired-target entry shows as activity: the replacement it names, and whether it merged or corrected."""
-    metadata = metadata if isinstance(metadata, Mapping) else {}
-    winner = metadata.get('winner_id')
-    return (winner if isinstance(winner, str) else None,
-            'merged' if correction_mode(metadata) == 'merge' else 'corrected')
-
-
 def named_corrections(events: list[MemoryEvent]) -> list[str | None]:
     """The correction each history entry names, in order; None for an entry that names none."""
     return [(event.metadata or {}).get('correction_id') for event in events]
@@ -403,5 +394,5 @@ def named_corrections(events: list[MemoryEvent]) -> list[str | None]:
 
 __all__ = ['ERASED', 'STEP_KINDS', 'UNKNOWN', 'UNOBSERVED', 'Absent', 'AppliedEntry', 'CorrectionAssessment',
            'CorrectionHistory', 'CreatedReplacementState', 'DateBasis', 'Operation', 'Ownership', 'Participant',
-           'Transition', 'named_corrections', 'owns_retirement', 'retirement_activity',
+           'Transition', 'named_corrections', 'owns_retirement',
            'transition']

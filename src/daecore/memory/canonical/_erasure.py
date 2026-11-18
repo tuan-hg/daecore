@@ -17,6 +17,7 @@ from daecore.memory.canonical.erasure_ledger import ERASURE_GENERATION_FLOOR_MET
 from daecore.memory.canonical.errors import (
     MemoryStoreIntegrityError,
 )
+from daecore.memory.canonical.query_projection import refresh_retirement_activity
 from daecore.memory.canonical.reference_cleanup import (
     indexed_reference_rows,
     scrub_event_fields,
@@ -222,7 +223,9 @@ def scrub_references(
                     affected_events.add(event_id)
                     closing_routes[event_id] = SuccessionNode.from_record(record)
 
-    correction_erasure.erase(conn, erased, excluded, closing_routes=correction_rows.surviving_routes(conn, route_changes))
+    changed_decisions = correction_erasure.erase(
+        conn, erased, excluded, closing_routes=correction_rows.surviving_routes(conn, route_changes))
+    refresh_retirement_activity(conn, changed_decisions)
     correction_winners.publish(conn, previous_winners, include_dates=False)
     for event_id in sorted(affected_events):
         row = conn.execute(

@@ -65,10 +65,13 @@ def converted_entries(events):
 
 def seed_converted_history(store, records, events):
     """Store a fixture with the operation evidence its older entries established."""
+    from daecore.memory.canonical.query_projection import refresh_retirement_activity
+
     store.database.commit_record_events(records, events)
     conn = store.database._connection()
     with conn:
         _write_converted_operations(conn, events)
+        refresh_retirement_activity(conn, [row[0] for row in conn.execute('SELECT operation_key FROM correction_operations')])
 
 
 def _write_converted_operations(conn, events):

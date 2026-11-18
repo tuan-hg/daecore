@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -11,6 +12,7 @@ from daecore.memory.records.cancellation import Cancellation
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.correction_history.occurrences import (
     CorrectionHistoryError,
+    correction_mode,
     verify_winner_effects,
 )
 from daecore.memory.records.correction_history.operations import (
@@ -19,6 +21,14 @@ from daecore.memory.records.correction_history.operations import (
     transition,
 )
 from daecore.memory.records.schema import MemoryEvent
+
+
+def retirement_activity(metadata: Any) -> tuple[str | None, str]:
+    """What a retired-target entry shows as activity: the replacement it names, and whether it merged or corrected."""
+    metadata = metadata if isinstance(metadata, Mapping) else {}
+    winner = metadata.get('winner_id')
+    return (winner if isinstance(winner, str) else None,
+            'merged' if correction_mode(metadata) == 'merge' else 'corrected')
 
 
 class EventCancellation(Cancellation):
