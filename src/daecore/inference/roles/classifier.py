@@ -911,6 +911,9 @@ class FacetClassifier:
         planned_generation: int | None = None
         done = 0
         retry_limit: int | None = None
+        # A bucket this call lowered stays lowered for the rest of the call,
+        # so no ceiling grows back within the call that lowered it.
+        lowered: dict[int, int] = {}
 
         def plan(geometry: SessionGeometry | None, fixed_rows: int | None) -> list[list[int]]:
             nonlocal lengths
@@ -925,7 +928,8 @@ class FacetClassifier:
             indexes = sorted(pending)
             groups = plan_batches(
                 [lengths[index] for index in indexes],
-                rows_for=lambda tokens: min(geometry.batch_rows(tokens), retry_limit or geometry.geometry.max_rows),
+                rows_for=lambda tokens: min(geometry.batch_rows(tokens), retry_limit or geometry.geometry.max_rows,
+                                            lowered.get(tokens, geometry.geometry.max_rows)),
             )
             return [[indexes[position] for position in group] for group in groups]
 
@@ -983,6 +987,7 @@ class FacetClassifier:
                         ):
                             raise
                         continue
+                    lowered[padded] = min(lowered.get(padded, retry_rows), retry_rows)
                     if isinstance(exc, AcceleratorError) and exc.preflight_refusal:
                         retry_limit = min(retry_limit or geometry.geometry.max_rows, retry_rows)
                     queue = plan(geometry, fixed_rows)
@@ -994,9 +999,8 @@ class FacetClassifier:
                 if geometry is not None and padded is not None:
                     if getattr(self._session, 'execution_identity', None) != identity:
                         geometry.session_started()
-                    overflow = queue and geometry.ran_like_overflow(len(idxs), padded, seconds)
-                    if overflow:
-                        geometry.note_overflow(len(idxs), padded)
+                    # The final batch is not judged: nothing is left to re-plan.
+                    overflow = bool(queue) and geometry.observe_completed(len(idxs), padded, seconds)
                     if overflow or geometry.batch_rows(padded) != planned_rows:
                         queue = plan(geometry, fixed_rows)
             if on_progress is not None:

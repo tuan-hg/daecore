@@ -629,3 +629,33 @@ class TestProviderEntries:
     def test_a_non_positive_limit_is_refused(self):
         with pytest.raises(ValueError):
             provider_entries(['CUDAExecutionProvider'], cuda_memory_limit_bytes=0)
+
+
+@pytest.mark.parametrize('pressure_returns', [False, True], ids=['proven', 'refused'])
+def test_a_lowered_ceiling_trials_its_growth_in_a_later_call(monkeypatch, pressure_returns):
+    from daecore.inference import batch_geometry
+
+    monkeypatch.setattr(batch_geometry, 'REGROWTH_SUCCESSES', 1)
+    monkeypatch.setattr(batch_geometry, 'REGROWTH_INTERVAL_SECONDS', 0.)
+    classifier = _planned_classifier(monkeypatch, budget_mib=7256)
+    rows = classifier._geometry.rows_for(768)
+    texts = ['x' * 768] * (rows * 3)
+
+    def sizes(refuse):
+        calls: list = []
+        posteriors = [{} for _ in texts]
+        classifier._classify_planned(texts, _probs_recorder(calls, refuse=refuse), posteriors, None)
+        assert all(posteriors)
+        return [len(batch) for batch in calls]
+
+    lowered = sizes(rows)
+    assert lowered[0] == rows and all(size <= rows // 2 for size in lowered[1:])
+    assert list(classifier._geometry.snapshot()['ceiling_trials'].values()) == [rows // 2]
+    if pressure_returns:
+        refused = sizes(rows)
+        assert refused[0] == rows and all(size <= rows // 2 for size in refused[1:])
+        assert classifier._geometry.snapshot()['ceiling_trials'] == {}
+        assert all(size <= rows // 2 for size in sizes(None)), 'a failed trial waits before the next'
+    else:
+        assert sizes(None)[:2] == [rows, rows]
+        assert classifier._geometry.snapshot()['ceiling_trials'] == {}, 'the grown size was proven'

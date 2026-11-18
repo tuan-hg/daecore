@@ -422,9 +422,11 @@ FAULT_TEST_INTERNALS = {
         'tests/inference/test_batch_geometry.py':
             'changing VRAM and process budgets, stale readings, refused allocations and paging',
         'tests/inference/test_classifier_batch_planning.py':
-            'per-length learning, paging and session replacement while rows remain pending',
+            'per-length learning, paging, session replacement and ceiling regrowth while rows remain pending',
+        'tests/inference/test_embedding_batches.py':
+            'ceiling regrowth and failed regrowth through the embedding loop, with its waits shortened',
         'tests/inference/test_reranker_batches.py':
-            'refused allocations and session replacement while unpublished pairs remain queued',
+            'refused allocations, session replacement and ceiling regrowth while unpublished pairs remain queued',
         'tests/inference/test_worker_recovery.py':
             'one-row refusals whose admission readings must stay fresh across attempts',
     },

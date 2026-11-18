@@ -7,14 +7,17 @@ budget the device reports when the session is built, re-plans when the
 budget itself moves (another process took or released memory), learns a
 lower ceiling for a length bucket the moment the device refuses an
 allocation, and treats a batch that ran far slower than its reference as
-the silent overflow Windows produces instead of an error. Row counts are
-therefore never a swept constant: the same graph runs sixteen rows on an
-8 GB card with nothing else resident and four beside a resident reranker.
+the silent overflow Windows produces instead of an error. A lowered ceiling
+grows back by cautious trials once the pressure that lowered it is gone.
+Row counts are therefore never a swept constant: the same graph runs
+sixteen rows on an 8 GB card with nothing else resident and four beside a
+resident reranker.
 """
 from __future__ import annotations
 
 import math
 import threading
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -31,6 +34,15 @@ _SPILL_FACTOR = 6.0
 # is tens of milliseconds, paging on the batches large enough to page is
 # seconds, and a mis-read halves a bucket for the session's life.
 _SPILL_FLOOR_SECONDS = 0.25
+# Regrowth of a lowered ceiling, chosen from measured jitter on the
+# qualification machine (see the execution record of the model-recovery plan):
+# judged completions at the ceiling before a trial, the quiet time after any
+# ceiling change before one, and the wait after a failed trial, which doubles
+# for each consecutive failure up to its cap.
+REGROWTH_SUCCESSES = 3
+REGROWTH_INTERVAL_SECONDS = 60.0
+FAILED_TRIAL_BACKOFF_SECONDS = 240.0
+FAILED_TRIAL_BACKOFF_CAP_SECONDS = 1800.0
 
 @dataclass(frozen=True)
 class RealizationGeometry:
@@ -81,12 +93,22 @@ class SessionGeometry:
     lifetime; a warm batch slower than six times its reference is treated
     the same way, since Windows pages an over-budget allocation instead of
     refusing it.
+
+    A lowered ceiling grows back by trials. After enough judged completions
+    at the ceiling, with measured room and no ceiling change for an interval,
+    the ceiling is raised to at most twice itself; the trial is proven by the
+    next judged completion at that size, and a refusal or paged run restores
+    the last proven ceiling and waits longer before another trial, so a
+    bucket held down by the session's own allocation cap costs at most one
+    refused batch per wait until a new session. Measured pressure and unknown
+    capacity withdraw an open trial without counting against it.
     """
 
     def __init__(
-        self, geometry: RealizationGeometry, reading: Capacity | None,
+        self, geometry: RealizationGeometry, reading: Capacity | None, *, clock=time.monotonic,
     ) -> None:
         self.geometry = geometry
+        self._clock = clock
         self._unknown_rows = 1
         if not 1 <= self._unknown_rows <= geometry.max_rows:
             raise ValueError('unknown-capacity rows must fit the realization')
@@ -106,6 +128,13 @@ class SessionGeometry:
         self._hold_rows: dict[int, int] = {}
         self._hold_samples = 0
         self._hold_overruns = 0
+        # Regrowth, per padded length: judged completions at the ceiling since it
+        # last changed, no trial before a time, consecutive failed trials, and
+        # the proven ceiling under an open trial.
+        self._proven: dict[int, int] = {}
+        self._trial_after: dict[int, float] = {}
+        self._failed_trials: dict[int, int] = {}
+        self._safe: dict[int, int] = {}
         self.observe_budget(reading)
 
     @property
@@ -143,7 +172,8 @@ class SessionGeometry:
     def session_started(self) -> None:
         """Record construction before requesting a fresh worker/device reading."""
         with self._lock:
-            # Keep learned safe ceilings; the rebuilt session has cold shapes.
+            # Keep learned safe ceilings; the rebuilt session has cold shapes,
+            # proves nothing yet and has its own allocation cap.
             self._capacity_bytes = None
             self._last_observation = None
             self._planned_rows.clear()
@@ -151,6 +181,10 @@ class SessionGeometry:
             self._hold_costs.clear()
             self._hold_rows.clear()
             self._hold_samples = self._hold_overruns = 0
+            self._ceilings.update(self._safe)
+            self._safe.clear()
+            self._proven.clear()
+            self._failed_trials.clear()
 
     def require_capacity(self, rows: int, padded_tokens: int, reading: Capacity | None) -> None:
         """Final admission uses a current observation, not the planner's cached row choice.
@@ -207,12 +241,25 @@ class SessionGeometry:
     def note_overflow(self, rows: int, padded_tokens: int) -> int | None:
         """Halve the ceiling of ``padded_tokens`` after a refused or paged batch.
 
-        Returns the new ceiling, or ``None`` when a single row already
-        overflowed — that is not a geometry problem but a provider fault.
+        A batch above the proven ceiling was a trial: that ceiling stands and
+        the next trial waits longer. Returns the new ceiling, or ``None`` when
+        a single row already overflowed — that is not a geometry problem but
+        a provider fault.
         """
         tokens = max(PAD_MULTIPLE, int(padded_tokens))
         with self._lock:
             self._overflow_events += 1
+            self._proven[tokens] = 0
+            safe = self._safe.pop(tokens, None)
+            if safe is not None:
+                self._ceilings[tokens] = safe
+                if rows > safe:
+                    failures = self._failed_trials.get(tokens, 0) + 1
+                    self._failed_trials[tokens] = failures
+                    self._trial_after[tokens] = self._clock() + min(
+                        FAILED_TRIAL_BACKOFF_CAP_SECONDS, FAILED_TRIAL_BACKOFF_SECONDS * 2 ** (failures - 1))
+                    return safe
+            self._trial_after[tokens] = self._clock() + REGROWTH_INTERVAL_SECONDS
             if rows <= 1:
                 return None
             ceiling = max(1, rows // 2)
@@ -251,34 +298,68 @@ class SessionGeometry:
         """Bound this retry; only an actual allocation refusal changes learned ceilings.
 
         Missing telemetry and measured external pressure are current admission
-        facts, not evidence that the session's qualified geometry is wrong.
+        facts, not evidence that the session's qualified geometry is wrong;
+        they withdraw an open trial and hold growth while they last.
         """
         from daecore.inference.failures import AcceleratorError
 
-        if isinstance(exc, AcceleratorError):
+        if isinstance(exc, AcceleratorError) and exc.code in {'gpu_capacity_unknown', 'gpu_memory_insufficient'}:
+            self._hold_growth(rows, padded_tokens)
             if exc.code == 'gpu_capacity_unknown':
                 return 1 if rows > 1 else None
-            if exc.code == 'gpu_memory_insufficient':
-                return max(1, rows // 2) if rows > 1 else None
+            return max(1, rows // 2) if rows > 1 else None
         return self.note_overflow(rows, padded_tokens) if is_capacity_refusal(exc) else None
 
-    def ran_like_overflow(self, rows: int, padded_tokens: int, seconds: float) -> bool:
-        """Whether a completed batch ran like paged overflow.
+    def _hold_growth(self, rows: int, padded_tokens: int) -> None:
+        tokens = max(PAD_MULTIPLE, int(padded_tokens))
+        with self._lock:
+            self._proven[tokens] = 0
+            safe = self._safe.get(tokens)
+            if safe is not None and rows > safe:
+                self._ceilings[tokens] = self._safe.pop(tokens)
+            self._trial_after[tokens] = max(self._trial_after.get(tokens, 0.0),
+                                            self._clock() + REGROWTH_INTERVAL_SECONDS)
+
+    def observe_completed(self, rows: int, padded_tokens: int, seconds: float) -> bool:
+        """Judge a completed batch; True when it ran like paged overflow, which lowers its ceiling.
 
         The first run of an input shape is never judged: Vulkan compiles
         that shape's kernels on first use, which costs seconds and looks
         exactly like paging. Only a shape the session has already run warm
-        can be slow for memory reasons.
+        can be slow for memory reasons, and only such a judged completion
+        counts toward growing a lowered ceiling back.
         """
-        shape = (int(rows), max(PAD_MULTIPLE, int(padded_tokens)))
+        rows, tokens = int(rows), max(PAD_MULTIPLE, int(padded_tokens))
         with self._lock:
-            if shape not in self._seen_shapes:
-                self._seen_shapes.add(shape)
+            if (rows, tokens) not in self._seen_shapes:
+                self._seen_shapes.add((rows, tokens))
                 return False
-        expected = self.geometry.expected_seconds(rows, padded_tokens)
-        return rows > 1 and seconds > max(
-            expected * _SPILL_FACTOR, expected + _SPILL_FLOOR_SECONDS,
-        )
+        expected = self.geometry.expected_seconds(rows, tokens)
+        if rows > 1 and seconds > max(expected * _SPILL_FACTOR, expected + _SPILL_FLOOR_SECONDS):
+            self.note_overflow(rows, tokens)
+            return True
+        with self._lock:
+            self._credit(rows, tokens)
+        return False
+
+    def _credit(self, rows: int, tokens: int) -> None:
+        ceiling = self._ceilings.get(tokens)
+        if ceiling is None or rows < ceiling:
+            return
+        now = self._clock()
+        if self._safe.pop(tokens, None) is not None:
+            # The trial size ran warm without paging: it is the proven ceiling now.
+            self._failed_trials.pop(tokens, None)
+            self._proven[tokens] = 0
+            self._trial_after[tokens] = now + REGROWTH_INTERVAL_SECONDS
+            return
+        self._proven[tokens] = proven = self._proven.get(tokens, 0) + 1
+        if proven < REGROWTH_SUCCESSES or now < self._trial_after.get(tokens, 0.0) or self._capacity_bytes is None:
+            return
+        room = self._capacity_bytes // self.geometry.batch_bytes(1, tokens)
+        trial = min(2 * ceiling, self.geometry.max_rows, room)
+        if trial > ceiling:
+            self._safe[tokens], self._ceilings[tokens] = ceiling, trial
 
     def snapshot(self) -> dict:
         with self._lock:
@@ -287,6 +368,7 @@ class SessionGeometry:
                 'memory_limit_bytes': self._memory_limit_locked(),
                 'sources': list(self._sources),
                 'learned_ceilings': dict(self._ceilings),
+                'ceiling_trials': dict(self._safe),
                 'overflow_events': self._overflow_events,
                 'background_hold_target_ms': BACKGROUND_HOLD_TARGET_SECONDS * 1000,
                 'background_hold_samples': self._hold_samples,

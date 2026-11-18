@@ -378,3 +378,29 @@ def test_frozen_reranking_never_reloads_a_failed_worker(reranker, monkeypatch, t
     finally:
         reranker.session.close()
         client.shutdown()
+
+
+@pytest.mark.parametrize('pressure_returns', [False, True], ids=['proven', 'refused'])
+def test_a_lowered_ceiling_trials_its_growth_in_a_later_call(reranker, monkeypatch, pressure_returns):
+    from daecore.inference import batch_geometry
+
+    monkeypatch.setattr(batch_geometry, 'REGROWTH_SUCCESSES', 1)
+    monkeypatch.setattr(batch_geometry, 'REGROWTH_INTERVAL_SECONDS', 0.)
+
+    def sizes():
+        reranker.calls.clear()
+        assert list(reranker.rerank('query', ['1'] * 8)) == [1.] * 8
+        return [rows for rows, _width in reranker.calls]
+
+    reranker.ceiling = 2
+    assert sizes() == [4, 2, 2, 2, 2]
+    assert list(reranker._geometry.snapshot()['ceiling_trials'].values()) == [2]
+    reranker.ceiling = 2 if pressure_returns else 4
+    if pressure_returns:
+        assert sizes() == [4, 2, 2, 2, 2]
+        assert reranker._geometry.snapshot()['ceiling_trials'] == {}
+        reranker.ceiling = 4
+        assert sizes() == [2, 2, 2, 2], 'a failed trial waits before the next'
+    else:
+        assert sizes() == [4, 4]
+        assert reranker._geometry.snapshot()['ceiling_trials'] == {}, 'the grown size was proven'

@@ -6,6 +6,10 @@ import pytest
 
 from daecore.inference import device_memory
 from daecore.inference.batch_geometry import (
+    FAILED_TRIAL_BACKOFF_CAP_SECONDS,
+    FAILED_TRIAL_BACKOFF_SECONDS,
+    REGROWTH_INTERVAL_SECONDS,
+    REGROWTH_SUCCESSES,
     RealizationGeometry,
     SessionGeometry,
     padded_length,
@@ -54,13 +58,14 @@ def test_unknown_capacity_plans_one_row_without_forgetting_learned_limits():
 def test_rebuilt_session_forgets_readings_and_warm_shapes_but_keeps_learning():
     plan = SessionGeometry(GEOMETRY, capacity())
     plan.note_overflow(8, 768)
-    assert not plan.ran_like_overflow(4, 768, 5.)
-    assert plan.ran_like_overflow(4, 768, 5.)
+    assert not plan.observe_completed(4, 768, 5.)
+    # A warm batch that ran like paging lowers its bucket again.
+    assert plan.observe_completed(4, 768, 5.)
     plan.session_started()
     assert plan.capacity_bytes is None and plan.rows_for(768) == 1
-    assert not plan.ran_like_overflow(4, 768, 5.)
+    assert not plan.observe_completed(4, 768, 5.)
     plan.observe_budget(capacity())
-    assert plan.rows_for(768) == 4
+    assert plan.rows_for(768) == 2
 
 
 def test_duplicate_or_older_observation_never_inflates_capacity():
@@ -111,14 +116,14 @@ def test_allocation_refusal_halves_only_the_affected_length_bucket():
 
 def test_shape_warmup_and_scheduler_jitter_are_not_paging():
     plan = SessionGeometry(GEOMETRY, capacity())
-    assert not plan.ran_like_overflow(8, 768, 8 * .045 * 8)
-    assert plan.ran_like_overflow(8, 768, 8 * .045 * 8)
-    assert not plan.ran_like_overflow(8, 768, 8 * .045 * 2)
-    assert not plan.ran_like_overflow(8, 32, .3)
-    assert not plan.ran_like_overflow(8, 32, .09)
-    assert plan.ran_like_overflow(8, 32, .3)
-    assert not plan.ran_like_overflow(1, 768, 10.)
-    assert not plan.ran_like_overflow(1, 768, 10.)
+    assert not plan.observe_completed(8, 768, 8 * .045 * 8)
+    assert plan.observe_completed(8, 768, 8 * .045 * 8)
+    assert not plan.observe_completed(8, 768, 8 * .045 * 2)
+    assert not plan.observe_completed(8, 32, .3)
+    assert not plan.observe_completed(8, 32, .09)
+    assert plan.observe_completed(8, 32, .3)
+    assert not plan.observe_completed(1, 768, 10.)
+    assert not plan.observe_completed(1, 768, 10.)
 
 
 def test_token_padding_and_sorted_batches_preserve_every_input():
@@ -492,3 +497,130 @@ def test_worker_reply_delivers_its_hold_to_the_original_callers_geometry():
         assert plan.snapshot()['background_hold_samples'] == 1
     finally:
         client.shutdown()
+
+
+# A geometry whose doubled ceiling is capped below twice, so a restored ceiling
+# differs from a halved trial.
+TRIAL = RealizationGeometry(768, 4, 20, 284_000, 45.)
+
+
+def _clocked(geometry=TRIAL, reading=None):
+    now = [0.]
+    return SessionGeometry(geometry, capacity() if reading is None else reading, clock=lambda: now[0]), now
+
+
+def _complete(plan, rows, times, tokens=768):
+    """``times`` judged completions at ``rows``, after the unjudged first run of the shape."""
+    for _ in range(times + 1):
+        assert not plan.observe_completed(rows, tokens, .01)
+
+
+def _open_trial(plan, now, safe):
+    _complete(plan, safe, REGROWTH_SUCCESSES)
+    now[0] += REGROWTH_INTERVAL_SECONDS
+    assert not plan.observe_completed(safe, 768, .01)
+    return plan.snapshot()['ceiling_trials']
+
+
+def test_a_lowered_ceiling_grows_back_by_trial_only_after_quiet_judged_successes():
+    plan, now = _clocked()
+    assert plan.note_overflow(16, 768) == 8
+    _complete(plan, 8, REGROWTH_SUCCESSES)
+    assert plan.rows_for(768) == 8, 'no trial before the quiet interval'
+    now[0] += REGROWTH_INTERVAL_SECONDS
+    assert not plan.observe_completed(4, 768, .01)
+    assert plan.rows_for(768) == 8, 'a batch below the ceiling proves nothing about it'
+    assert not plan.observe_completed(8, 768, .01)
+    assert plan.rows_for(768) == 16 and plan.snapshot()['ceiling_trials'] == {768: 8}, 'at most twice'
+    # The trial size's first run is not judged, so only its second proves it.
+    assert not plan.observe_completed(16, 768, .01)
+    assert plan.snapshot()['ceiling_trials'] == {768: 8}
+    assert not plan.observe_completed(16, 768, .01)
+    assert plan.snapshot()['ceiling_trials'] == {} and plan.rows_for(768) == 16
+
+
+def test_a_trial_never_exceeds_the_registered_rows_or_the_measured_room():
+    row = TRIAL.batch_bytes(1, 768)
+    plan, now = _clocked(reading=capacity(14 * row))
+    plan.note_overflow(12, 768)
+    assert _open_trial(plan, now, 6) == {768: 6}
+    assert plan.rows_for(768) == 12, 'room for fourteen, but the plan made for this capacity is twelve'
+    roomy, now = _clocked()
+    roomy.note_overflow(24, 768)
+    assert _open_trial(roomy, now, 12) == {768: 12}
+    assert roomy.rows_for(768) == TRIAL.max_rows
+
+
+def test_a_failed_trial_restores_the_proven_ceiling_and_waits_longer_each_time():
+    plan, now = _clocked()
+    plan.note_overflow(24, 768)
+    assert _open_trial(plan, now, 12) == {768: 12}
+    assert plan.note_overflow(20, 768) == 12, 'the proven ceiling stands; halving the trial would give ten'
+    for failures in (1, 2):
+        _complete(plan, 12, REGROWTH_SUCCESSES)
+        now[0] += FAILED_TRIAL_BACKOFF_SECONDS * 2 ** (failures - 1) - 1
+        assert not plan.observe_completed(12, 768, .01)
+        assert plan.rows_for(768) == 12, 'still within the wait after a failed trial'
+        now[0] += 1
+        assert not plan.observe_completed(12, 768, .01)
+        assert plan.rows_for(768) == 20
+        assert plan.note_overflow(20, 768) == 12
+
+
+def test_an_overflow_at_or_below_the_proven_ceiling_halves_it_as_before():
+    plan, now = _clocked()
+    plan.note_overflow(24, 768)
+    _open_trial(plan, now, 12)
+    assert plan.note_overflow(12, 768) == 6
+    assert plan.snapshot()['ceiling_trials'] == {} and plan.rows_for(768) == 6
+
+
+def test_measured_pressure_withdraws_a_trial_without_counting_it_failed():
+    plan, now = _clocked()
+    plan.note_overflow(24, 768)
+    _open_trial(plan, now, 12)
+    shortage = AcceleratorError('gpu_memory_insufficient', provider='CUDAExecutionProvider', operation='admission')
+    assert plan.retry_rows(shortage, 20, 768) == 10
+    assert plan.rows_for(768) == 12 and plan.snapshot()['ceiling_trials'] == {}
+    # The ordinary quiet interval applies, not a failed trial's longer wait.
+    assert _open_trial(plan, now, 12) == {768: 12}
+
+
+def test_repeated_failed_trials_wait_no_longer_than_the_cap():
+    plan, now = _clocked()
+    plan.note_overflow(24, 768)
+    _open_trial(plan, now, 12)
+    for _ in range(12):
+        assert plan.note_overflow(20, 768) == 12
+        _complete(plan, 12, REGROWTH_SUCCESSES)
+        now[0] += FAILED_TRIAL_BACKOFF_CAP_SECONDS
+        assert not plan.observe_completed(12, 768, .01)
+        assert plan.rows_for(768) == 20, 'the wait after a failed trial never exceeds its cap'
+
+
+def test_a_new_session_forgets_an_unproven_trial_and_its_successes():
+    plan, now = _clocked()
+    plan.note_overflow(24, 768)
+    _open_trial(plan, now, 12)
+    plan.session_started()
+    plan.observe_budget(capacity())
+    assert plan.rows_for(768) == 12 and plan.snapshot()['ceiling_trials'] == {}
+    assert not plan.observe_completed(12, 768, .01)
+    assert not plan.observe_completed(12, 768, .01)
+    assert plan.rows_for(768) == 12, 'one judged success in the new session is not enough'
+
+
+def test_no_trial_starts_without_a_capacity_reading():
+    plan, now = _clocked()
+    plan.note_overflow(24, 768)
+    plan.session_started()
+    now[0] += REGROWTH_INTERVAL_SECONDS
+    _complete(plan, 12, REGROWTH_SUCCESSES + 1)
+    assert plan.snapshot()['ceiling_trials'] == {}
+
+
+def test_regrowth_constants_are_the_measured_choice():
+    """Set by the model-recovery plan's recorded rule from measured jitter on the
+    qualification machine; changing one changes agreed behavior and needs review."""
+    assert (REGROWTH_SUCCESSES, REGROWTH_INTERVAL_SECONDS) == (3, 60.)
+    assert (FAILED_TRIAL_BACKOFF_SECONDS, FAILED_TRIAL_BACKOFF_CAP_SECONDS) == (240., 1800.)

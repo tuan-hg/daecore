@@ -311,3 +311,31 @@ def test_a_session_running_off_its_requested_lead_names_no_realization(planned, 
     assert list(view.embed(['3'], input_role='passage')) == [3]
     success = ROLE_HEALTH.evidence(ModelRole.QUERY_EMBEDDING).success
     assert (success.provider, success.realization) == ('CUDAExecutionProvider', None)
+
+
+@pytest.mark.parametrize('pressure_returns', [False, True], ids=['proven', 'refused'])
+def test_a_lowered_ceiling_trials_its_growth_in_a_later_call(planned, monkeypatch, pressure_returns):
+    from daecore.inference import batch_geometry
+
+    monkeypatch.setattr(batch_geometry, 'REGROWTH_SUCCESSES', 1)
+    monkeypatch.setattr(batch_geometry, 'REGROWTH_INTERVAL_SECONDS', 0.)
+    texts = [str(number) for number in range(1, 9)]
+
+    def sizes():
+        planned.model.calls.clear()
+        assert list(planned.embed(texts)) == list(range(1, 9))
+        return [len(call) for call in planned.model.calls]
+
+    planned.model.fail_over = 2
+    assert sizes() == [4, 2, 2, 2, 2]
+    # Judged completions opened a trial, but not within the call that lowered the bucket.
+    assert list(planned._geometry.snapshot()['ceiling_trials'].values()) == [2]
+    planned.model.fail_over = 2 if pressure_returns else None
+    if pressure_returns:
+        assert sizes() == [4, 2, 2, 2, 2]
+        assert planned._geometry.snapshot()['ceiling_trials'] == {}
+        planned.model.fail_over = None
+        assert sizes() == [2, 2, 2, 2], 'a failed trial waits before the next'
+    else:
+        assert sizes() == [4, 4]
+        assert planned._geometry.snapshot()['ceiling_trials'] == {}, 'the grown size was proven'

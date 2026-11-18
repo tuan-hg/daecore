@@ -226,6 +226,9 @@ class ManagedTextEmbedding:
         iterator = iter([texts] if isinstance(texts, str) else texts)
         # Bound tokenization and saved outputs even for a streaming full build.
         window_size = min(batch_size, plan.geometry.max_rows)
+        # A bucket this call lowered stays lowered for the rest of the call,
+        # so no ceiling grows back within the call that lowered it.
+        lowered: dict[int, int] = {}
         while window := list(islice(iterator, window_size)):
             encodings = self.model.tokenize(window, input_role=input_role)
             lengths = [sum(encoding.attention_mask) for encoding in encodings]
@@ -244,7 +247,7 @@ class ManagedTextEmbedding:
                         self._seen_generation = generation
                     self._observe_budget()
                     tokens = padded_length(lengths[pending[0]])
-                    group = pending[:min(batch_size, plan.batch_rows(tokens))]
+                    group = pending[:min(batch_size, plan.batch_rows(tokens), lowered.get(tokens, batch_size))]
                     tick = time.perf_counter()
                     try:
                         # Each bounded window is an inference unit. Its last
@@ -264,6 +267,7 @@ class ManagedTextEmbedding:
                         if isinstance(exc, ExecutionQueueLockError):
                             raise
                         if (retry_rows := plan.retry_rows(exc, len(group), tokens)) is not None:
+                            lowered[tokens] = min(lowered.get(tokens, retry_rows), retry_rows)
                             if isinstance(exc, AcceleratorError) and exc.preflight_refusal:
                                 batch_size = min(batch_size, retry_rows)
                         elif is_capacity_refusal(exc):
@@ -290,8 +294,7 @@ class ManagedTextEmbedding:
                         ROLE_HEALTH.succeeded(self._role, self._provider, model=getattr(encoder, 'model_path', None),
                                               realization=self._realization_of(encoder.model),
                                               session=session_identity(encoder.model))
-                    if plan.ran_like_overflow(len(group), tokens, seconds):
-                        plan.note_overflow(len(group), tokens)
+                    plan.observe_completed(len(group), tokens, seconds)
                     for index, value in zip(group, values, strict=True):
                         results[index] = value
                     del pending[:len(group)]

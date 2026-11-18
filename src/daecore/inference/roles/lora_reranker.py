@@ -397,6 +397,9 @@ class LoraOnnxReranker:
         if self.length_sort:
             pending.sort(key=lengths.__getitem__, reverse=True)
         restored: list[float | None] = [None] * len(passages)
+        # A bucket this call lowered stays lowered for the rest of the call,
+        # so no ceiling grows back within the call that lowered it.
+        lowered: dict[int, int] = {}
         while pending:
             # Serialize one bounded GPU batch, not an entire rerank request.
             # Concurrent requests cannot each spend the same session budget.
@@ -406,13 +409,14 @@ class LoraOnnxReranker:
                     self._observe_budget()
                 if self.length_sort:
                     tokens = padded_length(self._padded_token_count(lengths[pending[0]]))
-                    rows = min(batch_size, plan.batch_rows(tokens)) if plan is not None else batch_size
+                    rows = (min(batch_size, plan.batch_rows(tokens), lowered.get(tokens, batch_size))
+                            if plan is not None else batch_size)
                     indices = pending[:rows]
                 else:
                     indices = pending[:batch_size]
                     if plan is not None:
                         tokens = padded_length(self._padded_token_count(max(lengths[index] for index in indices)))
-                        indices = indices[:plan.batch_rows(tokens)]
+                        indices = indices[:min(plan.batch_rows(tokens), lowered.get(tokens, batch_size))]
                 tokens = padded_length(self._padded_token_count(max(lengths[index] for index in indices)))
                 tick = _time.perf_counter()
                 identity = self.session.execution_identity
@@ -424,6 +428,7 @@ class LoraOnnxReranker:
                     if plan is None:
                         raise
                     if (retry_rows := plan.retry_rows(exc, len(indices), tokens)) is not None:
+                        lowered[tokens] = min(lowered.get(tokens, retry_rows), retry_rows)
                         if isinstance(exc, AcceleratorError) and exc.preflight_refusal:
                             batch_size = min(batch_size, retry_rows)
                     else:
@@ -438,8 +443,7 @@ class LoraOnnxReranker:
                         self._budget_observed_at = float('-inf')
                     elapsed = getattr(self.session, 'last_run_seconds', None)
                     seconds = elapsed if isinstance(elapsed, float) else _time.perf_counter() - tick
-                    if plan.ran_like_overflow(len(indices), tokens, seconds):
-                        plan.note_overflow(len(indices), tokens)
+                    plan.observe_completed(len(indices), tokens, seconds)
                 for index, score in zip(indices, scores, strict=True):
                     restored[index] = score
                 del pending[:len(indices)]
