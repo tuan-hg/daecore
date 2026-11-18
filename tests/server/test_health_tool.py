@@ -114,7 +114,10 @@ def test_a_query_embedder_failing_now_is_not_reported_ready(indexed, monkeypatch
         raise fault
 
     # A resident model failing, or one its worker will not build while it waits to recover.
-    monkeypatch.setattr(get_context(), 'embed' if stage == 'resident' else '_get_model', refuse)
+    if stage == 'resident':
+        monkeypatch.setattr(get_context(), 'embed', refuse)
+    else:
+        monkeypatch.setattr(get_context()._model_residency, 'query_model', refuse)
     assert embed_query_or_degrade('query')[1] == CORPUS_EMBEDDER_UNAVAILABLE
     packet, _ = surfaces()
     embedder = packet['models']['embedder']

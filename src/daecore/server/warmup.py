@@ -43,11 +43,10 @@ class Warmup:
     """
 
     def __init__(
-        self, serving: ServingContext, *, get_model: Callable[..., object],
+        self, serving: ServingContext, *,
         stopping: threading.Event, skip_stale_check: Callable[[], None],
     ) -> None:
         self._serving = serving
-        self._get_model = get_model
         self._stopping = stopping
         self._skip_stale_check = skip_stale_check
         # Set once warm-up has sized the search envelope and scheduled the
@@ -142,8 +141,7 @@ class Warmup:
             t0 = time.perf_counter()
             try:
                 # Parallel startup can briefly own the model-cache guard.
-                self._get_model(wait=True)
-                self._serving.embed("warmup")
+                self._serving.embed("warmup", wait=True)
             except BaseException as e:  # noqa: BLE001 — surface, don't crash
                 embed_err.append(e)
             finally:

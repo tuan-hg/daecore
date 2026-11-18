@@ -38,15 +38,29 @@ class ModelResidency:
         self._delta_embedder = None
         self._delta_embedder_key: tuple | None = None
 
-    @property
-    def model(self):
-        """The published query model, observed without constructing it."""
-        return self._model
+    def serving_view(self):
+        """The query view that serves now, or None, and whether it has completed an inference.
 
-    @property
-    def primed(self) -> bool:
-        """Whether the published query model has completed an inference."""
-        return self._model_primed
+        Observed without constructing anything or waiting for a lock, so
+        readiness and health stay responsive while a model is built.
+        """
+        return self._model, self._model_primed
+
+    def run_query(self, unit, *, wait: bool = False, served_only: bool = False):
+        """Run one query unit on the serving query view and return its result.
+
+        ``unit`` receives the view and does all of its inference before it
+        publishes anything. The view is built when missing, ``wait`` letting
+        warm-up wait for model staging; ``served_only`` builds nothing and
+        refuses a view that has not completed an inference yet.
+        """
+        if served_only:
+            view, served = self.serving_view()
+            if view is None or not served:
+                raise RuntimeError('the query model has not served yet')
+        else:
+            view = self.query_model(wait=wait)
+        return unit(view)
 
     def _sharing_peer(self, key):
         for model, model_key in (

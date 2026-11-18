@@ -152,7 +152,7 @@ def test_a_searcher_reopened_after_warmup_is_preloaded_again(profile_path, tmp_p
 
 
 def _preload_warmup(serving=None):
-    return Warmup(serving, get_model=None, stopping=threading.Event(), skip_stale_check=None)
+    return Warmup(serving, stopping=threading.Event(), skip_stale_check=None)
 
 
 def test_preload_yields_quietly_when_the_searcher_reloads(profile_path, capsys):

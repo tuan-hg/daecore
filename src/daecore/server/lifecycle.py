@@ -113,8 +113,7 @@ class ServingContext:
             rebuild_lock=self._rebuild_lock, retire_searcher=self._retire_searcher,
         )
         self._warmup = Warmup(
-            self, get_model=lambda **kwargs: self._get_model(**kwargs),
-            stopping=self._work.stopping, skip_stale_check=self._skip_lazy_stale_check,
+            self, stopping=self._work.stopping, skip_stale_check=self._skip_lazy_stale_check,
         )
         from daecore.server.rate_limit import MCPRateLimiter
         from daecore.server.readiness import ReadinessCoordinator
@@ -155,7 +154,7 @@ class ServingContext:
         return ServingSnapshot(
             self._started_mono, self._started_wall,
             Path(config.index_path) if config is not None else None,
-            self._model_residency.model is not None, searcher is not None,
+            self._model_residency.serving_view()[0] is not None, searcher is not None,
             reranker is not None and reranker.status == 'warm',
             labeler is not None and labeler.resident,
             self._work.stopping.is_set(),
@@ -285,7 +284,8 @@ class ServingContext:
                     raise RuntimeError('a frozen serving view is already owned')
                 self._frozen_reads = view
                 self._read_effect_epoch += 1
-                model = self._model_residency.model if self._model_residency.primed else None
+                view, served = self._model_residency.serving_view()
+                model = view if served else None
                 resources = self.config(), self._searcher, model
             try:
                 yield resources
@@ -541,7 +541,7 @@ class ServingContext:
         stopped, unstarted or terminal coordinator cannot make a cold encoder
         ready for this call; the ordinary probe then supplies its notice.
         """
-        if (self._work.stopping.is_set() or self._model_residency.primed
+        if (self._work.stopping.is_set() or self._model_residency.serving_view()[1]
                 or self._warmup.query_finished
                 or not self._readiness.begun or self._readiness.snapshot().terminal):
             return False
@@ -552,44 +552,45 @@ class ServingContext:
         first. The saved text's embedding is handed to projection, which then need not compute it again
         unless it ran first; a failure after the embedding leaves that hand-over in place."""
         with self.request():
-            if not self._model_residency.primed:
-                raise RuntimeError('similarity resources are not ready')
-            model = self._model_residency.model
-            searcher = self.searcher(allow_build=False)
-            if searcher is None or model is None:
-                raise RuntimeError('similarity resources are unavailable')
-            identity = getattr(model, 'execution_identity', None)
+            return self._model_residency.run_query(
+                lambda model: self._probe_similar(model, content, limit=limit), served_only=True)
 
-            def save_vector(vector):
-                if identity is None or getattr(model, 'execution_identity', None) != identity:
-                    return
-                from daecore.inference.model.registry import get_embed_spec
-                from daecore.memory.records.contracts import memory_id
+    def _probe_similar(self, model, content: str, *, limit: int) -> list[tuple[str, float]]:
+        searcher = self.searcher(allow_build=False)
+        if searcher is None:
+            raise RuntimeError('similarity resources are unavailable')
+        identity = getattr(model, 'execution_identity', None)
 
-                record_id = memory_id(content)
-                self._embedding_handoff.put(content, identity, vector,
-                                            dimension=get_embed_spec(self.config().embedder_model).dim,
-                                            record_id=record_id)
-                # The save committed first, so the memory may already be retired or erased, and its
-                # removal found nothing to discard. Read after the hand-over lands, the memory is current
-                # or the hand-over goes; a removal after this read discards it itself.
-                try:
-                    saved = self.memory_store(prepare=False).get(record_id)
-                except BaseException:
-                    self._embedding_handoff.discard_record(record_id)
-                    raise
-                if saved is None or not saved.is_current:
-                    self._embedding_handoff.discard_record(record_id)
+        def save_vector(vector):
+            if identity is None or getattr(model, 'execution_identity', None) != identity:
+                return
+            from daecore.inference.model.registry import get_embed_spec
+            from daecore.memory.records.contracts import memory_id
 
-            from daecore.inference.execution import inference_wait
+            record_id = memory_id(content)
+            self._embedding_handoff.put(content, identity, vector,
+                                        dimension=get_embed_spec(self.config().embedder_model).dim,
+                                        record_id=record_id)
+            # The save committed first, so the memory may already be retired or erased, and its
+            # removal found nothing to discard. Read after the hand-over lands, the memory is current
+            # or the hand-over goes; a removal after this read discards it itself.
+            try:
+                saved = self.memory_store(prepare=False).get(record_id)
+            except BaseException:
+                self._embedding_handoff.discard_record(record_id)
+                raise
+            if saved is None or not saved.is_current:
+                self._embedding_handoff.discard_record(record_id)
 
-            # The probe owns its read snapshot through inference. A concurrent
-            # reader retirement reaches the related step's handler.
-            # The check needs milliseconds of model time, so it waits its turn
-            # on a busy model queue as a query embedding does; only a model
-            # that is not ready yet skips it.
-            with inference_wait('required'):
-                return searcher.probe_memory_neighbors(content, model, limit=limit, on_embedding=save_vector)
+        from daecore.inference.execution import inference_wait
+
+        # The probe owns its read snapshot through inference. A concurrent
+        # reader retirement reaches the related step's handler.
+        # The check needs milliseconds of model time, so it waits its turn
+        # on a busy model queue as a query embedding does; only a model
+        # that is not ready yet skips it.
+        with inference_wait('required'):
+            return searcher.probe_memory_neighbors(content, model, limit=limit, on_embedding=save_vector)
 
 
     def _get_model(self, *, wait: bool = False, projection: bool = False):
@@ -794,18 +795,20 @@ class ServingContext:
                 raise ServingWarming(cold)
         return searcher
 
-    def embed(self, text: str):
+    def embed(self, text: str, *, wait: bool = False):
         from daecore.retrieval.query_cache import QUERY_EMBEDDINGS
         from daecore.retrieval.searcher import query_variant_pairs
 
-        model = self._get_model()
-        pairs = query_variant_pairs(model, text, cache=QUERY_EMBEDDINGS)
-        if pairs:
-            # This exact session has completed inference. Query-cache hits are
-            # session-bound too. Duplicate detection needs this fact, not the
-            # independent reranker's construction or whole-serving readiness.
-            self._model_residency.mark_primed(model)
-        return pairs
+        def unit(model):
+            pairs = query_variant_pairs(model, text, cache=QUERY_EMBEDDINGS)
+            if pairs:
+                # This exact session has completed inference. Query-cache hits are
+                # session-bound too. Duplicate detection needs this fact, not the
+                # independent reranker's construction or whole-serving readiness.
+                self._model_residency.mark_primed(model)
+            return pairs
+
+        return self._model_residency.run_query(unit, wait=wait)
 
 
     # ---------------------------------------------------------------------------
@@ -852,10 +855,10 @@ class ServingContext:
         return self._cold_component_for(self._searcher)
 
     def _cold_component_for(self, searcher) -> str | None:
-        model = self._model_residency.model
+        model, served = self._model_residency.serving_view()
         if self.index_build_in_progress() and searcher is None:
             return 'index'
-        if model is None or searcher is None or not self._model_residency.primed:
+        if model is None or searcher is None or not served:
             return 'recall-path'
         try:
             if searcher.reranker.status == 'cold':
