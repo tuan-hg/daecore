@@ -81,6 +81,21 @@ def test_cuda_accelerates_all_four_roles_without_a_second_runtime():
     assert CUDA_PROFILE.placement(ModelRole.BULK_CLASSIFICATION).fallback_realizations == (CLASSIFY_CPU,)
 
 
+def test_each_query_fallback_is_approved_by_its_profiles_contract_and_builds_on_a_known_chain():
+    """A query fallback must produce vectors comparable with the stored corpus,
+    so its profile's own contract approves it; only CUDA, whose query route is
+    an accelerator, declares one, on the CPU chain the CPU profile qualifies."""
+    for spec in execution_profile.PROFILES.values():
+        query = spec.placement(ModelRole.QUERY_EMBEDDING)
+        for realization in query.fallback_realizations:
+            assert realization in spec.embedding_compatibility.approved_query_realizations, (spec.profile_id, realization)
+            assert execution_profile.realization_chain(ModelRole.QUERY_EMBEDDING, realization), realization
+    assert CUDA_PROFILE.placement(ModelRole.QUERY_EMBEDDING).fallback_realizations == ('fp32-cpu',)
+    assert execution_profile.realization_chain(ModelRole.QUERY_EMBEDDING, 'fp32-cpu') == (CPU_PROVIDER,)
+    assert [spec.mode for spec in execution_profile.PROFILES.values()
+            if spec.placement(ModelRole.QUERY_EMBEDDING).fallback_realizations] == ['cuda']
+
+
 @pytest.mark.parametrize('profile', [CPU_PROFILE, VULKAN_PROFILE], ids=lambda p: p.mode)
 def test_cpu_and_vulkan_profiles_use_cpu_queries(profile):
     placement = profile.placement(ModelRole.QUERY_EMBEDDING)

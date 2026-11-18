@@ -143,3 +143,112 @@ def test_missing_bundle_refuses_direct_embedding_without_construction_or_downloa
         serving.embed('unprepared query')
     assert not serving.snapshot().embedder_resident
     assert not paths.models_home().exists()
+
+
+def _gpu_dead_cpu_served(monkeypatch, *, cpu_entered=None, cpu_gate=None, cpu_runs_on='CPUExecutionProvider'):
+    """A CUDA profile whose GPU query model cannot be built, beside fake CPU and rerank models."""
+    from daecore.inference import providers
+    from daecore.inference.failures import AcceleratorError, FailureEvidence
+    from daecore.inference.model import assets, registry
+    from daecore.inference.roles import lora_reranker
+    from daecore.model_ids import EMBEDDER_MODEL_ID
+    from tests._helpers.execution_profile import write_execution_profile
+
+    configured_server(_BASIC_TOML)
+    write_execution_profile('cuda')
+    create_index(lifecycle.get_context().config().index_path)
+    built = []
+
+    class CpuEmbedder:
+        input_spec = SimpleNamespace(model_id=EMBEDDER_MODEL_ID)
+        execution_identity = ('cpu-session', 1)
+        closed = False
+
+        def __init__(self):
+            self.seen = []
+            self.realized_provider = cpu_runs_on
+
+        def embed(self, texts, **_kwargs):
+            self.seen.extend(texts)
+            return [[0.0] * 768 for _ in texts]
+
+        def close(self):
+            self.closed = True
+
+    def construct(*, providers, **_kwargs):
+        if providers[0] != 'CPUExecutionProvider':
+            raise AcceleratorError('gpu_worker_failed', provider='CUDAExecutionProvider', operation='create_session',
+                                   evidence=FailureEvidence(scope='worker', worker_generation=1, attempt_id='a-1'))
+        if cpu_entered is not None:
+            cpu_entered.set()
+        if cpu_gate is not None:
+            assert cpu_gate.wait(10)
+        view = CpuEmbedder()
+        built.append(view)
+        return view
+
+    class Reranker(RerankerSession):
+        def rerank(self, _query, passages, **_kwargs):
+            return [0.5] * len(passages)
+
+    monkeypatch.delenv('DAECORE_AUTO_REFRESH_ON_STALE', raising=False)
+    monkeypatch.setattr(assets, 'bundle_ready', lambda _bundle: True)
+    monkeypatch.setattr(registry, 'register_embed_model', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(model_residency, 'make_embedder', construct)
+    monkeypatch.setattr('daecore.retrieval.embedders.make_embedder', construct)
+    monkeypatch.setattr(providers, 'rerank_providers', lambda: ['CUDAExecutionProvider', 'CPUExecutionProvider'])
+    monkeypatch.setattr(lora_reranker, 'make_reranker', lambda **_kwargs: Reranker())
+    return built
+
+
+def test_a_service_starting_with_its_gpu_query_route_dead_warms_on_cpu_and_recalls_whole(monkeypatch):
+    from daecore.inference.profile import ModelRole
+    from daecore.inference.role_health import ROLE_HEALTH
+    from daecore.server.tools import recall as recall_tools
+    from tests._server_test_helpers import text_of
+
+    built = _gpu_dead_cpu_served(monkeypatch)
+    serving = lifecycle.get_context()
+    serving.readiness.begin()
+    assert serving.readiness.wait(10).ready
+    assert serving.cold_component() is None, 'the CPU query model serving counts as warm'
+    body = text_of(recall_tools.recall('rollback runbook', ctx=None))
+    assert 'corpus_embedder_unavailable' not in body and 'lexical relevance only' not in body
+    assert len(built) == 1 and any('rollback runbook' in text for text in built[0].seen), 'the CPU view embedded it'
+    evidence = ROLE_HEALTH.evidence(ModelRole.QUERY_EMBEDDING)
+    assert evidence.failure_on('CUDAExecutionProvider').code == 'gpu_worker_failed'
+
+
+def test_shutdown_waits_for_a_fallback_build_and_closes_the_view_it_built(monkeypatch):
+    entered, gate = threading.Event(), threading.Event()
+    built = _gpu_dead_cpu_served(monkeypatch, cpu_entered=entered, cpu_gate=gate)
+    serving = lifecycle.get_context()
+    # A query is judged against the generation served, as recall opens it first.
+    assert serving.searcher() is not None
+    outcome = []
+
+    def query():
+        with serving.request():
+            outcome.append(serving.embed('a query'))
+
+    attempt = threading.Thread(target=query, daemon=True)
+    attempt.start()
+    assert entered.wait(10), 'the fallback build started'
+    threading.Timer(0.3, gate.set).start()
+    serving.close(timeout=10)
+    attempt.join(10)
+    assert outcome and outcome[0][0][0] == 'a query', 'the query waiting on the build was served first'
+    assert len(built) == 1 and built[0].closed, 'shutdown closes the view the build published'
+
+
+def test_a_fallback_that_fails_keeps_the_gpu_routes_own_cause_in_health(monkeypatch):
+    from daecore.inference.profile import ModelRole
+    from daecore.inference.role_health import ROLE_HEALTH
+    from daecore.server.reads.degradation import CORPUS_EMBEDDER_UNAVAILABLE, embed_query_or_degrade
+
+    _gpu_dead_cpu_served(monkeypatch, cpu_runs_on='AnotherExecutionProvider')
+    assert lifecycle.get_context().searcher() is not None
+    assert embed_query_or_degrade('rollback runbook')[1] == CORPUS_EMBEDDER_UNAVAILABLE
+    evidence = ROLE_HEALTH.evidence(ModelRole.QUERY_EMBEDDING)
+    assert evidence.failure_on('CUDAExecutionProvider').code == 'gpu_worker_failed'
+    assert evidence.failure_on('CPUExecutionProvider').code == 'gpu_provider_failed'

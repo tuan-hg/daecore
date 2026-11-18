@@ -13,10 +13,8 @@ import threading
 import time
 from dataclasses import dataclass
 
-from daecore.inference.failures import INPUT, QUEUE, native_failure
+from daecore.inference.failures import CALLER_LIMIT_CODES, INPUT, QUEUE, native_failure
 from daecore.inference.profile import ModelRole
-
-_REQUEST_LIMITS = frozenset({'gpu_request_deadline', 'gpu_queue_timeout', 'gpu_availability_timeout'})
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,7 +61,7 @@ class RoleHealth:
     def failed(self, role: ModelRole, error: BaseException, *, provider: str, model=None) -> bool:
         """Record a failure that reached ``role``'s caller; False when it is not the model's."""
         fault = native_failure(error, provider=provider, operation=role.value)
-        if fault.code in _REQUEST_LIMITS or fault.fault_kind in {INPUT, QUEUE}:
+        if fault.code in CALLER_LIMIT_CODES or fault.fault_kind in {INPUT, QUEUE}:
             return False
         if fault.provider != 'GPU':
             provider = fault.provider

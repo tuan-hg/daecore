@@ -72,6 +72,7 @@ def _placements(
     query_chain: tuple[str, ...] = (CPU_PROVIDER,),
     query_realization: str = EMBED_GEMMA_FP32_CPU,
     query_detail: str = "single query vector; qualified CPU realization",
+    query_fallbacks: tuple[str, ...] = (),
 ) -> tuple[RolePlacement, ...]:
     return (
         RolePlacement(
@@ -89,6 +90,7 @@ def _placements(
             realization=query_realization,
             model_id=EMBEDDER_MODEL_ID,
             detail=query_detail,
+            fallback_realizations=query_fallbacks,
         ),
         rerank,
         RolePlacement(
@@ -187,7 +189,9 @@ CUDA_PROFILE = ExecutionProfile(
         query_provider=CUDA_PROVIDER,
         query_chain=(CUDA_PROVIDER, CPU_PROVIDER),
         query_realization=EMBED_GEMMA_FP32_CUDA,
-        query_detail="single query vector; the fp32 CUDA realization the corpus shares",
+        query_detail="single query vector; the fp32 CUDA realization the corpus shares; "
+                     "the approved fp32 CPU realization while CUDA cannot serve",
+        query_fallbacks=(EMBED_GEMMA_FP32_CPU,),
         rerank=_RERANK_ETTIN_CUDA,
         bulk_classify_provider=CUDA_PROVIDER,
         bulk_classify_chain=(CUDA_PROVIDER, CPU_PROVIDER),

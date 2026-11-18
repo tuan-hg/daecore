@@ -251,6 +251,12 @@ def status_snapshot(
     return result
 
 
+def realization_chain(role: ModelRole, realization: str) -> tuple[str, ...] | None:
+    """The provider chain a registered profile builds ``role`` on for ``realization``, or None."""
+    return next((entry.provider_chain for spec in PROFILES.values() for entry in spec.placements
+                 if entry.role == role and entry.realization == realization), None)
+
+
 def embed_compat_mismatch(conn) -> str | None:
     """Why live chunk inserts may not embed into this index, or ``None``.
 
@@ -334,6 +340,7 @@ __all__ = [
     "distribution_for_mode",
     "effective_suspect",
     "get_compatibility_contract",
+    "realization_chain",
     "get_profile",
     "invalidate_cache",
     "load_state",

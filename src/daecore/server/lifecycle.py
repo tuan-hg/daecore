@@ -106,7 +106,8 @@ class ServingContext:
         self._model_residency = ModelResidency(
             config=lambda: self.config(), ensure_open=self._ensure_open,
             model_build_lock=self._model_build_lock, singleton_lock=self._singleton_lock,
-            keep_failed_close=self._keep_for_close,
+            keep_failed_close=self._keep_for_close, served_contract=self._served_contract,
+            run_background=lambda name, operation: self.run_background(name, operation),
         )
         self._index_rebuilds = IndexRebuilds(
             config=lambda: self.config(), work=self._work,
@@ -277,21 +278,23 @@ class ServingContext:
         No lazy construction occurs. Shutdown closes this owner before waiting
         for admitted work, so the long-lived read pin cannot deadlock draining.
         """
-        with self.request():
+        with self.request(), self._model_residency.held_serving_view() as model:
             with self._read_effect_lock, self._singleton_lock:
                 self._ensure_open()
                 if self._frozen_reads is not None:
                     raise RuntimeError('a frozen serving view is already owned')
                 self._frozen_reads = view
                 self._read_effect_epoch += 1
-                view, served = self._model_residency.serving_view()
-                model = view if served else None
                 resources = self.config(), self._searcher, model
             try:
                 yield resources
             finally:
                 with self._singleton_lock:
                     self._frozen_reads = None
+
+    def _served_contract(self) -> str | None:
+        """The embedding-compatibility contract stamped on the generation served now, or None."""
+        return getattr(self._searcher, 'embedding_contract', None)
 
     def prepare_frozen_reads(self, *, timeout: float) -> None:
         """Acquire the published reader without loading models, then settle work.

@@ -101,10 +101,14 @@ response should be read with that distinction in mind.
 Model loading also has a request boundary. While a required search component is
 still warming, the service can refuse the request with retry guidance while
 warm-up proceeds outside it. A failed reranker can instead permit search using
-the fusion fallback. Query embedding has its own degradation path: when that
-path is usable, lexical search proceeds with the original query and a notice.
-Neither fallback establishes that the surviving ranking is as strong as the
-fully available path.
+the fusion fallback. Query embedding has its own degradation path. If the
+configured query embedder fails on the GPU and the served index approves a CPU
+copy of the same model for queries, that copy loads in the background and
+semantic search continues on it; health then names the CPU route. Until it is
+ready, or without an approved copy, lexical search proceeds with the original
+query and a notice. The configured route takes over again once it serves.
+Neither fusion order nor lexical search alone establishes that the surviving
+ranking is as strong as the fully available path.
 
 ## Choose how much to return
 

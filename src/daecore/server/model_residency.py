@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
+from contextlib import contextmanager
 
 from daecore import exception_text
 from daecore.config import Config
+from daecore.inference.failures import primary_unavailable
 from daecore.inference.providers import query_path_providers
 from daecore.retrieval.embedders import make_embedder
+from daecore.server.query_fallback import NoQueryFallback, QueryFallback
 
 
 class ModelResidency:
@@ -17,13 +20,15 @@ class ModelResidency:
     The query model and the corpus view for watched-file deltas are separate
     views that share one physical encoder when their role keys match. The
     serving context owns both locks: construction takes its model build lock,
-    publication its singleton lock.
+    publication its singleton lock. While the configured query route cannot
+    serve, an approved fallback view serves query units in its place.
     """
 
     def __init__(
         self, *, config: Callable[[], Config], ensure_open: Callable[[], None],
         model_build_lock: threading.Lock, singleton_lock: threading.RLock,
-        keep_failed_close: Callable[[object], None],
+        keep_failed_close: Callable[[object], None], served_contract: Callable[[], str | None],
+        run_background: Callable[[str, Callable[[], None]], bool],
     ) -> None:
         self.config = config
         self._ensure_open = ensure_open
@@ -37,14 +42,32 @@ class ModelResidency:
         self._model_primed = False
         self._delta_embedder = None
         self._delta_embedder_key: tuple | None = None
+        self._fallback = QueryFallback(config=config, served_contract=served_contract,
+                                       run_background=run_background, build_lock=model_build_lock,
+                                       keep_failed_close=keep_failed_close)
 
     def serving_view(self):
         """The query view that serves now, or None, and whether it has completed an inference.
 
-        Observed without constructing anything or waiting for a lock, so
-        readiness and health stay responsive while a model is built.
+        That is the configured view once it has served, else an approved
+        fallback that has. Observed without constructing anything or waiting
+        for a lock, so readiness and health stay responsive while a model is built.
         """
-        return self._model, self._model_primed
+        if self._model_primed:
+            return self._model, True
+        fallback = self._fallback.serving()
+        if fallback is not None:
+            return fallback, True
+        return self._model, False
+
+    @contextmanager
+    def held_serving_view(self):
+        """The served query view a frozen read may borrow, kept from release until it ends, or None."""
+        if self._model_primed:
+            yield self._model
+            return
+        with self._fallback.held() as view:
+            yield view
 
     def run_query(self, unit, *, wait: bool = False, served_only: bool = False):
         """Run one query unit on the serving query view and return its result.
@@ -52,15 +75,53 @@ class ModelResidency:
         ``unit`` receives the view and does all of its inference before it
         publishes anything. The view is built when missing, ``wait`` letting
         warm-up wait for model staging; ``served_only`` builds nothing and
-        refuses a view that has not completed an inference yet.
+        refuses a view that has not completed an inference yet. When the
+        configured view cannot serve after its own bounded recovery, the whole
+        unit runs again on an approved fallback view.
         """
         if served_only:
             view, served = self.serving_view()
             if view is None or not served:
                 raise RuntimeError('the query model has not served yet')
-        else:
-            view = self.query_model(wait=wait)
-        return unit(view)
+            if view is not self._model:
+                with self._fallback.borrowed(build=False) as fallback:
+                    return unit(fallback)
+        try:
+            result = unit(view if served_only else self.query_model(wait=wait))
+        except Exception as exc:
+            if not primary_unavailable(exc):
+                raise
+            return self._serve_instead(unit, exc, build=not served_only)
+        if self._fallback.built and self._configured_route_cleared():
+            self._fallback.release_if_idle()
+        return result
+
+    @staticmethod
+    def _configured_route_cleared() -> bool:
+        """Whether real inference on the configured query route has cleared its last failure."""
+        from daecore.inference.profile import ModelRole, placement
+        from daecore.inference.role_health import ROLE_HEALTH
+
+        configured = placement(ModelRole.QUERY_EMBEDDING).provider
+        return ROLE_HEALTH.evidence(ModelRole.QUERY_EMBEDDING).failure_on(configured) is None
+
+    def _serve_instead(self, unit, failure, *, build: bool):
+        """Run ``unit`` on the approved fallback after the configured route failed it."""
+        from daecore.inference.execution import record_failure
+        from daecore.inference.profile import ModelRole, placement
+        from daecore.inference.role_health import ROLE_HEALTH
+
+        # Serving elsewhere does not heal the configured route; health keeps its failure.
+        ROLE_HEALTH.failed(ModelRole.QUERY_EMBEDDING, failure, provider=placement(ModelRole.QUERY_EMBEDDING).provider)
+        try:
+            with self._fallback.borrowed(build=build) as view:
+                return unit(view)
+        except NoQueryFallback:
+            raise failure from None
+        except BaseException:
+            # The request reports both: the configured route's failure and the fallback's.
+            record_failure(failure, operation='query_embedding')
+            raise
 
     def _sharing_peer(self, key):
         for model, model_key in (
@@ -206,10 +267,12 @@ class ModelResidency:
             return model
 
     def mark_primed(self, model) -> None:
-        """Record completed inference by ``model`` while it is still the published query model."""
+        """Record completed inference by ``model`` while it is still the published or fallback query view."""
         with self._singleton_lock:
             if self._model is model:
                 self._model_primed = True
+                return
+        self._fallback.mark_primed(model)
 
     def retire(self) -> tuple[object, ...]:
         """Detach background views and the query model for shutdown.
@@ -217,7 +280,7 @@ class ModelResidency:
         The caller holds the model build and singleton locks and takes over
         closing what this returns.
         """
-        views = (self._projection_model, self._delta_embedder, self._model)
+        views = (self._projection_model, self._delta_embedder, self._model, self._fallback.retire())
         self._projection_model = self._delta_embedder = self._model = None
         self._model_primed = False
         self._projection_key = self._delta_embedder_key = self._model_key = None

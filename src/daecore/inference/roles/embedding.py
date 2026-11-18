@@ -188,6 +188,11 @@ class ManagedTextEmbedding:
         return self._native.encoder
 
     @property
+    def realized_provider(self) -> str:
+        """The lead provider the built session actually runs on."""
+        return self._native.encoder.model.get_providers()[0]
+
+    @property
     def execution_identity(self):
         native = self._native
         if self._closed or native.closed:

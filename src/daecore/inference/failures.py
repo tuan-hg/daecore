@@ -283,6 +283,25 @@ class AcceleratorError(RuntimeError):
         return type(self)._from_state, (dict(self.__dict__),)
 
 
+# Limits of the caller's request, or a shared queue: an alternative route
+# waits on the same queue and budget, so none of these lets one serve instead.
+CALLER_LIMIT_CODES = frozenset({'gpu_request_deadline', 'gpu_queue_timeout', 'gpu_availability_timeout'})
+
+
+def primary_unavailable(exc: BaseException) -> bool:
+    """Whether the primary route cannot serve now, after its own bounded recovery.
+
+    True for a lost or fenced worker, a native provider fault the recovery
+    owner did not clear or is still waiting out, and a minimum-size allocation
+    refusal: a role's planner shrinks a batch before such a fault reaches it.
+    False for an input, graph, configuration or coordination fault, caller
+    expiry, a queue wait, missing memory telemetry, and any untyped error.
+    """
+    fault = accelerator_failure(exc)
+    return (fault is not None and fault.code not in CALLER_LIMIT_CODES and fault.code != 'gpu_capacity_unknown'
+            and fault.fault_kind in {CAPACITY, RETRYABLE, CONTEXT_FATAL})
+
+
 def accelerator_message(code: str, provider: str = 'GPU') -> str | None:
     """Shared agent-facing cause and recovery for a known model failure code on ``provider``."""
     return AcceleratorError(code, provider=provider).user_message if code in _MESSAGES else None

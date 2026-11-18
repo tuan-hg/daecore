@@ -41,10 +41,11 @@ class RolePlacement:
     shape/control allowance, never a silent whole-graph fallback; consumers
     that require provider-only execution enforce that themselves.
     ``fallback_realizations`` names, in order, the qualified realizations the
-    role falls through to when its lead provider faults (a whole batch is
-    retried once on a rebuilt lead session first); each is a realization key
-    of the role's registered model, and CPU is every role's terminal floor
-    whether or not it is listed.
+    role falls through to when its lead provider cannot serve after its own
+    bounded recovery; each is a realization key of the role's registered
+    model. Classification also keeps CPU as its terminal floor whether or not
+    it is listed. Query embedding falls back only to a listed realization that
+    the served index's compatibility contract approves.
     """
 
     role: ModelRole

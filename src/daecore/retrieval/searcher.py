@@ -438,6 +438,9 @@ class SemanticSearcher:
     def _load(self):
         self._closed = True
         self.index_config_hash = None
+        # The embedding-compatibility contract stamped on the generation this
+        # searcher serves, read once at open; the drift check below requires it.
+        self.embedding_contract = None
         # Resolve a logical index path to its installed generation before the
         # existence gate: the bare path may not exist under a pointer layout,
         # and bailing here would leave conn=None silently for a valid index.
@@ -461,6 +464,7 @@ class SemanticSearcher:
             fault = index_fault(self.conn, self._embedder_model, compatibility=self._compatibility)
             if fault is not None:
                 raise errors.SchemaMismatchError(fault)
+            self.embedding_contract = metadata.get_meta(self.conn, 'embed_compat_contract')
             try:
                 self.index_config_hash = metadata.get_meta(self.conn, 'config_hash')
             except DB_ERRORS:
@@ -470,7 +474,7 @@ class SemanticSearcher:
             if self.conn.payloads is not None:
                 self.conn.payloads.pause()
         except BaseException:
-            self.index_config_hash = None
+            self.index_config_hash = self.embedding_contract = None
             self._close_readers()
             raise
         self._closed = False

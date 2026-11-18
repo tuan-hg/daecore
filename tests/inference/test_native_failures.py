@@ -23,6 +23,32 @@ CUDA = 'CUDAExecutionProvider'
 _NOT_FROM_CPU = {'gpu_context_failed', 'gpu_cooling'}
 
 
+# Faults a fresh route can help with: the primary failed its own bounded recovery.
+_ROUTE_FAULTS = {'gpu_allocation_failed', 'gpu_memory_insufficient', 'gpu_cooling', 'gpu_execution_timeout',
+                 'gpu_worker_failed', 'gpu_provider_failed', 'gpu_context_failed', 'gpu_worker_suspect'}
+
+
+@pytest.mark.parametrize('code', sorted(failures._MESSAGES))
+def test_only_a_route_fault_lets_an_alternative_serve(code):
+    assert failures.primary_unavailable(AcceleratorError(code)) is (code in _ROUTE_FAULTS)
+    # A typed cause wrapped by a role adapter is judged the same way.
+    wrapped = RuntimeError('role adapter')
+    wrapped.__cause__ = AcceleratorError(code)
+    assert failures.primary_unavailable(wrapped) is (code in _ROUTE_FAULTS)
+
+
+def test_untyped_and_non_route_failures_never_let_an_alternative_serve():
+    from daecore._exclusive_lock import ExecutionQueueLockError
+    from daecore.inference.model.registry import ModelStagingInProgress
+    from daecore.inference.sequence_budget import QueryWindowExceeded
+
+    for exc in (ModelStagingInProgress('staging'), QueryWindowExceeded(model='embedder', tokens=9, limit=5),
+                ExecutionQueueLockError('control', 13, 5), RuntimeError('untyped'),
+                AcceleratorError('gpu_provider_failed', fault_kind='input'),
+                AcceleratorError('gpu_provider_failed', fault_kind='non_retryable')):
+        assert not failures.primary_unavailable(exc), exc
+
+
 @pytest.mark.parametrize('code', sorted(set(failures._MESSAGES) - _NOT_FROM_CPU))
 def test_every_failure_a_cpu_worker_reports_is_worded_for_cpu_work(code):
     assert 'GPU' not in AcceleratorError(code, provider='CPUExecutionProvider').user_message
