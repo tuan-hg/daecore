@@ -60,8 +60,13 @@ def poll_until(
     return outcome, {"attempts": attempts, "waited_ms": waited_ms}
 
 
-def published_index_chunks(outcome: runner.Outcome) -> int | None:
-    """Verify the served index count reported by `status --json`."""
+def published_index_chunks(outcome: runner.Outcome, *, predecessor: bool = False) -> int | None:
+    """Verify the served index count reported by `status --json`.
+
+    The release under test must report this release's status schema. An
+    update's predecessor reports its own, usually older schema, so its count
+    is accepted on the shape of the fields read here alone.
+    """
     if not outcome.ok:
         return None
     payload = runner.json_object(outcome)
@@ -79,7 +84,7 @@ def published_index_chunks(outcome: runner.Outcome) -> int | None:
 
     if (
         type(payload.get("schema_version")) is int
-        and payload["schema_version"] == STATUS_SCHEMA_VERSION
+        and (predecessor or payload["schema_version"] == STATUS_SCHEMA_VERSION)
         and payload.get("ok") is True
         and type(chunks) is int
         and chunks > 0

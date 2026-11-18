@@ -1,7 +1,8 @@
 """What a passing model check proves, so a later update can reuse it instead of testing again.
 
-The fingerprint covers the configured models, the code the check runs, the packages and interpreter it runs on, the
-execution profile and the GPU. Any change to those tests the models again.
+The fingerprint covers the configured models, the code the check runs, the relevance mappings it checks the reranker
+against, the packages and interpreter it runs on, the execution profile and the GPU. Any change to those tests the
+models again.
 """
 from __future__ import annotations
 
@@ -73,17 +74,26 @@ def _imported_names(source: bytes, package: tuple[str, ...]) -> Iterator[tuple[s
 
 
 def _model_code_sources() -> dict[str, bytes]:
-    """The code a model check runs, by path: the preparation and every Daecore
-    module it imports, directly or through another, with their packages.
-    Operation admission governs publication of the installed choice, not model
-    execution; its control-plane dependencies do not invalidate model proof.
-    The choice and its reader remain part of the fingerprint."""
+    """The code and data a model check reads, by path: the preparation and
+    every Daecore module it imports, directly or through another, with their
+    packages; and, for the relevance-mapping check that setup and update
+    inject into it, the packaged mapping catalog and the code that looks a
+    reranker up in it. Operation admission governs publication of the
+    installed choice, not model execution; its control-plane dependencies do
+    not invalidate model proof. The choice and its reader remain part of the
+    fingerprint."""
     import daecore
 
     root = Path(daecore.__file__).parent.parent
+    preparation = _module_file(root, ("daecore", "inference", "model_preparation"))
     # A runtime without this source names nothing, and no check is reused.
-    pending = list(filter(None, [_module_file(root, ("daecore", "inference", "model_preparation"))]))
+    if preparation is None:
+        return {}
+    pending = list(filter(None, [preparation, _module_file(root, ("daecore", "retrieval", "prefix_selection"))]))
     seen = {}
+    catalog = root / "daecore" / "data" / "rerank_calibration.json"
+    if file_probe.path_is_file(catalog):
+        seen[catalog] = catalog.read_bytes()
     while pending:
         path = pending.pop()
         if path in seen:
@@ -116,6 +126,7 @@ def model_fingerprint(config, record, gpu_detail) -> str | None:
     execution profile and the GPU. ``None`` when the preparation source is
     absent, so nothing can show that the code is unchanged."""
     from daecore.classifier.installation import installed
+    from daecore.retrieval.searcher import ranking_pipeline
 
     model_code = _model_code()
     if model_code is None:
@@ -127,6 +138,8 @@ def model_fingerprint(config, record, gpu_detail) -> str | None:
         "models": [str(config.embedder_model), str(config.reranker_model)],
         "classifier_requested": installed(),
         "model_code": model_code,
+        # The ranking policy a relevance mapping binds, as the setup check computes it.
+        "ranking_pipeline": ranking_pipeline(config.embedder_model),
         "packages": _model_packages(),
         "python": sys.version,
         "profile": [record.active_profile, record.active_runtime["distribution"], record.roles,

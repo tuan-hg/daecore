@@ -185,30 +185,38 @@ def index_fault(
     return None if report.is_ok else report.message
 
 
+def ranking_pipeline(embedder_model: str) -> dict:
+    """The ranking policy a relevance mapping is fitted under, apart from the reranker's own contract.
+
+    Computed without a model, so an update can tell whether a mapping proof
+    still applies.
+    """
+    from daecore.inference.model.registry import embed_model_fingerprint
+    from daecore.retrieval.dense import ranking_policy
+    from daecore.retrieval.lexical import ranking_policy as lexical_policy
+
+    return {
+        'embedder': embed_model_fingerprint(embedder_model),
+        'text_identity': 'exact-utf8', 'lexical': lexical_policy(),
+        'eligibility': 'current-canonical-before-limit',
+        'dense': ranking_policy(),
+        'first_stage_depth': RERANK_MAX, 'rrf_k': RRF_K_DEFAULT,
+        'query_forms': _QUERY_VARIANT_MAX,
+    }
+
+
 def calibration_binding(reranker, embedder_model: str):
     """Bind qualification to the unchanged ranking policy and the realization that produced the scores.
 
     None for a reranker without its three serving identities.
     """
-    from daecore.inference.model.registry import embed_model_fingerprint
     from daecore.retrieval.prefix_selection import CalibrationBinding
 
     model_sha = getattr(reranker, 'model_manifest_sha256', None)
     runtime_sha = getattr(reranker, 'serving_realization_sha256', None)
     contract_sha = getattr(reranker, 'ranking_contract_sha256', None)
     if model_sha and runtime_sha and contract_sha:
-        from daecore.retrieval.dense import ranking_policy
-        from daecore.retrieval.lexical import ranking_policy as lexical_policy
-
-        policy = {
-            'reranker_contract': contract_sha,
-            'embedder': embed_model_fingerprint(embedder_model),
-            'text_identity': 'exact-utf8', 'lexical': lexical_policy(),
-            'eligibility': 'current-canonical-before-limit',
-            'dense': ranking_policy(),
-            'first_stage_depth': RERANK_MAX, 'rrf_k': RRF_K_DEFAULT,
-            'query_forms': _QUERY_VARIANT_MAX,
-        }
+        policy = {'reranker_contract': contract_sha, **ranking_pipeline(embedder_model)}
         return CalibrationBinding(
             model_sha, runtime_sha,
             hashlib.sha256(json.dumps(policy, sort_keys=True, separators=(',', ':')).encode()).hexdigest(),

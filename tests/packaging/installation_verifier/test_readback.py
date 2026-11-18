@@ -61,9 +61,12 @@ def _published_status():
     return {'schema_version': snapshot.schema_version, 'ok': True, **snapshot.as_dict()}
 
 
+@pytest.mark.parametrize('predecessor', [False, True], ids=['candidate', 'predecessor'])
 @pytest.mark.parametrize('defect', [None, 'empty', 'boolean', 'missing', 'retained',
                                   'unavailable', 'error', 'generation', 'schema', 'old-schema', 'failed'])
-def test_only_a_positive_current_status_count_proves_publication(defect):
+def test_only_a_positive_current_status_count_proves_publication(defect, predecessor):
+    """The release under test must report this release's status schema; an update's predecessor
+    reports its own older one, and its count is read on the fields' shape alone."""
     payload = _published_status()
     corpus = payload['inventory']['corpus']
     if defect in ('empty', 'boolean'):
@@ -79,11 +82,12 @@ def test_only_a_positive_current_status_count_proves_publication(defect):
     elif defect == 'schema':
         payload['schema_version'] += 1
     elif defect == 'old-schema':
-        payload['schema_version'] -= 1  # a predecessor's result is not read; rehearse from a current build
+        payload['schema_version'] -= 2
     elif defect == 'failed':
         payload['ok'] = False
     outcome = runner.Outcome(('daecore', 'status', '--json'), 0, json.dumps(payload), '', 3.0)
-    assert memory_readback.published_index_chunks(outcome) == (2 if defect is None else None)
+    readable = defect is None or (predecessor and defect in ('schema', 'old-schema'))
+    assert memory_readback.published_index_chunks(outcome, predecessor=predecessor) == (2 if readable else None)
 
 
 def test_only_the_exact_update_provenance_refusal_allows_later_claims(

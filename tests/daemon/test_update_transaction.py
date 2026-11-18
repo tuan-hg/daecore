@@ -1627,14 +1627,23 @@ def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_h
     assert with_dependency != with_root
     # So does the code the check runs: the preparation itself, a module it
     # imports on load, a loader it imports when called, and the launcher
-    # deeper down that starts GPU model workers.
+    # deeper down that starts GPU model workers. So do the packaged relevance
+    # mappings the reranker is checked against, and the code that reads them.
     loading = ('inference/model_preparation.py', 'inference/model/assets.py', 'inference/roles/embedding.py',
-               'subprocesses.py', 'classifier/installation.py')
+               'subprocesses.py', 'classifier/installation.py', 'data/rerank_calibration.json',
+               'retrieval/prefix_selection.py')
     for name in loading:
         edit(name)
         assert update()['model_fingerprint'] != with_dependency, name
     monkeypatch.setattr(Path, 'read_bytes', read_bytes)
-    tested = ['GPU 0', 'GPU 0', 'GPU 1', 'GPU 1', 'GPU 1', *['GPU 1'] * len(loading)]
+    # And the ranking policy a mapping is bound to.
+    from daecore.retrieval import searcher
+
+    rrf_k = searcher.RRF_K_DEFAULT
+    monkeypatch.setattr(searcher, 'RRF_K_DEFAULT', rrf_k + 1)
+    assert update()['model_fingerprint'] != with_dependency
+    monkeypatch.setattr(searcher, 'RRF_K_DEFAULT', rrf_k)
+    tested = ['GPU 0', 'GPU 0', 'GPU 1', 'GPU 1', 'GPU 1', *['GPU 1'] * (len(loading) + 1)]
     assert prepared == tested
     # A check that passed only degraded is no evidence, even when an
     # interrupted attempt of the same update had proved every model ready.

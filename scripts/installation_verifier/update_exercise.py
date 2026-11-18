@@ -126,7 +126,7 @@ def _publish_baseline_index(drive: runner.Runner, token: str, *, repair_required
         if not repaired.ok:
             drive.retain_for_diagnosis(repaired)
     stats = drive.run('status', '--json', timeout=120)
-    chunk_count = memory_readback.published_index_chunks(stats)
+    chunk_count = memory_readback.published_index_chunks(stats, predecessor=True)
     index_ready = chunk_count is not None and (
         repaired is None or repaired.ok
     )
