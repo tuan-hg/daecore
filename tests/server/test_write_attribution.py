@@ -280,6 +280,15 @@ def test_each_mutator_persists_resolved_evidence_and_unknown_notices(tools, oper
         assert note['model'] == ('gpt-6-astra' if host_evidence else None)
         assert not [e for e in store.list_events() if e.event_id not in before]
         return
+    if operation.startswith('correct_memory') or operation == 'revert_correction':
+        from daecore.memory.canonical.correction_rows import read_operation
+
+        (correction_id,) = store.database.matching_correction_ids(packet['correction_id'], limit=2)
+        stored = read_operation(store.database._connection(), correction_id)
+        writer = (stored.cancellation.attribution if operation == 'revert_correction'
+                  else stored.assessment.operation.attribution)
+        assert writer['model'] == ('gpt-6-astra' if host_evidence else None)
+        assert writer['model_attribution']['source'] == ('host_reported' if host_evidence else 'unknown')
     events = [e for e in store.list_events() if e.event_id not in before and 'model' in e.metadata]
     assert events
     for event in events:

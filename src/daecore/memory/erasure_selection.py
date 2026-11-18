@@ -9,6 +9,7 @@ from types import MappingProxyType
 from typing import Any
 
 from daecore.classifier.labels import LABEL_FILTER_KEYS
+from daecore.memory.canonical.correction_reads import contribution_metadata_sql
 from daecore.memory.canonical.erasure_ledger import ErasureTarget
 from daecore.memory.canonical.query_projection import succession_join_sql
 from daecore.memory.filter_request import resolve_origin_workspace
@@ -304,7 +305,8 @@ def _unknown_held_attribution(connection, filters, deadline, held_ids):
         return unknown
     created = set()
     rows = connection.execute(
-        "SELECT e.* FROM events e JOIN record_holds h ON h.record_id=e.record_id "
+        f"SELECT e.*, {contribution_metadata_sql(ordinary='NULL')} AS decision_author "
+        "FROM events e JOIN record_holds h ON h.record_id=e.record_id "
         "WHERE substr(e.record_id,1,4)='mem_'")
     with closing(rows):
         for row in rows:
@@ -321,8 +323,11 @@ def _unknown_held_attribution(connection, filters, deadline, held_ids):
                 if not fields:
                     continue
                 try:
-                    payload = json.loads(row['payload'], object_pairs_hook=_unique_object)
-                    metadata = payload.get('metadata', {}) if isinstance(payload, dict) else None
+                    if row['event_type'] in ('superseded', 'correction_reverted', 'readopted'):
+                        metadata = json.loads(row['decision_author'], object_pairs_hook=_unique_object)
+                    else:
+                        payload = json.loads(row['payload'], object_pairs_hook=_unique_object)
+                        metadata = payload.get('metadata', {}) if isinstance(payload, dict) else None
                 except (ValueError, TypeError, RecursionError):
                     metadata = None
                 if not isinstance(metadata, dict) or any(

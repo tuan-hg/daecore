@@ -8,6 +8,7 @@ from contextlib import closing, nullcontext
 from typing import Any
 
 from daecore.classifier.labels import strong_facets
+from daecore.memory.canonical.correction_reads import contribution_metadata_sql
 from daecore.memory.filter_sql import (
     EVENT_TYPE_ACTION,
     NOTE_ACTION,
@@ -221,9 +222,10 @@ def _contribution_queries(chunk: list[str], filters: Filters, include_contributo
     matched = {source: (contribution_sql(filters, source) or ('0', []))
                if filters.contributed_by is not None else ('1', []) for source in ('event', 'note')}
     marks = ','.join('?' for _ in chunk)
+    metadata = contribution_metadata_sql() if include_contributors else "json_extract(e.payload,'$.metadata')"
     queries = [(
-        "SELECT record_id, event_type AS kind, json_extract(payload, '$.metadata.client') AS client, "
-        f"json_extract(payload, '$.metadata.model') AS model, ({matched['event'][0]}) AS matched FROM events e "
+        f"SELECT record_id, event_type AS kind, json_extract({metadata}, '$.client') AS client, "
+        f"json_extract({metadata}, '$.model') AS model, ({matched['event'][0]}) AS matched FROM events e "
         f"WHERE record_id IN ({marks}) AND event_type IN ({','.join('?' for _ in event_types)}) "
         'GROUP BY record_id, event_type, client, model, matched ORDER BY MIN(rowid)',
         (*matched['event'][1], *chunk, *event_types),

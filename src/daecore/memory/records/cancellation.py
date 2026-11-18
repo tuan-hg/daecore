@@ -16,6 +16,7 @@ from dataclasses import field as dataclass_field
 
 from daecore.digests import is_sha256
 from daecore.evidence_identity import EvidenceKind, derive, require_canonical_kind
+from daecore.memory.records.authorship import ATTRIBUTION_FIELDS
 from daecore.memory.records.correction_history.contracts import (
     CorrectionHistoryError,
     WinnerDisposition,
@@ -373,6 +374,10 @@ class Cancellation:
     @property
     def actor(self):
         return self.audits[0].actor
+
+    @property
+    def attribution(self):
+        return dict(zip(ATTRIBUTION_FIELDS, self.actor, strict=True))
 
     def with_dependencies(self, dependencies):
         if len(self.audits) != 1:

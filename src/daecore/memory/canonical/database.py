@@ -253,6 +253,8 @@ class CanonicalDatabase(StoreConnections):
             _rows.insert_events(conn, events)
             if operation is not None:
                 first = conn.execute('SELECT rowid FROM events WHERE event_id=?', (events[0].event_id,)).fetchone()[0]
+                if invocation := current_invocation(self):
+                    operation = replace(operation, attribution=invocation.attribute_writer(operation.attribution))
                 key = write_operation(conn, operation, description='kept', position=Position(first))
                 refresh_retirement_activity(conn, (key,))
                 bind_closing_operations(conn, participants)
@@ -293,7 +295,8 @@ class CanonicalDatabase(StoreConnections):
                 erasure = replace(erasure, admitted_successions=tuple(
                     (pair, UNAVAILABLE_SUCCESSION) for pair in erasure.targets))
                 counts = _erasure.apply(writer.connection, erasure, erasure_generation=None)
-                write_undo(writer.connection, decision, events)
+                attribution = invocation.attribute_writer(decision.attribution) if invocation else decision.attribution
+                write_undo(writer.connection, decision, events, attribution=attribution)
                 bind_closing_operations(writer.connection, participants)
                 correction_winners.publish(writer.connection, previous_winners)
                 from daecore.testing.crashpoints import crashpoint
@@ -369,8 +372,6 @@ class CanonicalDatabase(StoreConnections):
                                   for identity, incarnation in all_removals.items()}
             for decision in ordered_cancellations(tuple(state.cancellations.values())):
                 changed, added = prepare_inverse(decision, state, tuple(processed), frozenset(all_removals.items()))
-                if writer.invocation is not None:
-                    writer.invocation.attribute_events(added)
                 previous_winners = correction_winners.capture(conn, (record.id for record in changed))
                 for record in changed:
                     _rows.upsert_record(conn, record, force_projection=True)
@@ -397,7 +398,7 @@ class CanonicalDatabase(StoreConnections):
                 touched = {ref.record_id for decision in processed for ref in decision.references if ref.record_id is not None}
                 bind_closing_operations(conn, touched)
             writer.set_changes([record for identity, record in records.items() if identity not in all_removals],
-                               [event for event in events if event.record_id not in all_removals])
+                               [event for event in events if event.record_id not in all_removals], authored_here=False)
             from daecore.memory.canonical.retry_outcomes import recover_cancellation_outcome
 
             for decision, added in recovered:

@@ -94,3 +94,14 @@ def validate_event_attribution(metadata: dict) -> None:
         if 'model' not in metadata:
             raise ValueError('model attribution requires an event model field')
         validate_model_attribution(metadata[MODEL_ATTRIBUTION_KEY], model=metadata['model'])
+
+
+def validate_writer_evidence(metadata: dict) -> None:
+    """Check the writer fields retained for one decision. Older decisions may lack some or all fields."""
+    from daecore.memory.records.authorship import ATTRIBUTION_FIELDS
+
+    if not isinstance(metadata, dict) or set(metadata).difference((*ATTRIBUTION_FIELDS, MODEL_ATTRIBUTION_KEY)):
+        raise ValueError('unknown decision author fields')
+    if any(metadata.get(key) is not None and not isinstance(metadata[key], str) for key in ATTRIBUTION_FIELDS):
+        raise ValueError('a decision author field must be text or null')
+    validate_event_attribution(metadata)

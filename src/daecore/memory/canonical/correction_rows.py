@@ -11,7 +11,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from daecore.memory.records.authorship import ATTRIBUTION_FIELDS
+from daecore.memory.records.authoring import validate_writer_evidence
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.correction_history.contracts import (
     CorrectionHistoryError,
@@ -179,7 +179,7 @@ def write_cancellation(conn, operation_key: int, *, commitment: str | None, deci
     return key
 
 
-def write_undo(conn, decision, appended) -> int | None:
+def write_undo(conn, decision, appended, *, attribution=None) -> int | None:
     """Store the undo a sealed ``decision`` applied, from the entries it appended, after they were inserted, and
     after the caller has erased any removed instances; returns its key.
 
@@ -218,7 +218,7 @@ def write_undo(conn, decision, appended) -> int | None:
     conn.execute('UPDATE correction_operations SET reason = NULL WHERE operation_key = ?', (stored.key,))
     key = write_cancellation(conn, stored.key, commitment=decision.commitment,
                              decided_at=parse_time(decision.canceled_at),
-                             attribution=dict(zip(ATTRIBUTION_FIELDS, decision.actor, strict=True)),
+                             attribution=decision.attribution if attribution is None else attribution,
                              position=position, undo_entries=undo, compensating_ids=tuple(compensating))
     read_operation(conn, decision.correction_id)
     return key
@@ -422,6 +422,9 @@ def _require_proved(operation: Operation, *, description: str, complete: bool,
     participant it had to restore, each by its own entry. What the timeline must hold for it is proved where the
     timeline is read (``prove_timeline``).
     """
+    validate_writer_evidence(operation.attribution)
+    if cancellation is not None:
+        validate_writer_evidence(cancellation.attribution)
     participants = operation.participants
     _require_one_instance(participants)
     named = [part.known_id for part in participants if part.known_id is not None]

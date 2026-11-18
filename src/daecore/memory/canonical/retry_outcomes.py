@@ -116,10 +116,10 @@ class _MutationWrite:
         self.invocation = invocation
         self._changes = None
 
-    def set_changes(self, records, events):
+    def set_changes(self, records, events, *, authored_here=True):
         if self._changes is not None:
             raise RuntimeError('one mutation batch declares its changes once')
-        if self.invocation is not None:
+        if authored_here and self.invocation is not None:
             self.invocation.attribute_events(events)
         self._changes = records, events
 
@@ -482,22 +482,23 @@ class MutationInvocation:
             self.failed = True
             raise
 
-    def attribute_events(self, events):
-        """Attribute only this writer's new events, before their atomic insertion."""
+    def attribute_writer(self, metadata):
+        """Attach this invocation's model evidence to its own actor, preserving any existing evidence."""
         from daecore.memory.records.authoring import (
             MODEL_ATTRIBUTION_KEY,
             validate_model_attribution,
         )
 
-        if self.model_attribution is None:
-            return
+        if self.model_attribution is None or 'model' not in metadata or metadata.get('client') != self.authoring_client:
+            return metadata
+        evidence = validate_model_attribution(self.model_attribution, model=metadata['model'])
+        if MODEL_ATTRIBUTION_KEY in metadata and metadata[MODEL_ATTRIBUTION_KEY] != evidence:
+            raise ValueError('a mutation cannot rewrite existing model evidence')
+        return {**metadata, MODEL_ATTRIBUTION_KEY: evidence}
+
+    def attribute_events(self, events):
         for event in events:
-            metadata = event.metadata
-            if 'model' in metadata and metadata.get('client') == self.authoring_client:
-                evidence = validate_model_attribution(self.model_attribution, model=metadata['model'])
-                if MODEL_ATTRIBUTION_KEY in metadata and metadata[MODEL_ATTRIBUTION_KEY] != evidence:
-                    raise ValueError('a mutation cannot rewrite existing model evidence')
-                metadata[MODEL_ATTRIBUTION_KEY] = evidence
+            event.metadata = self.attribute_writer(event.metadata)
 
     def bind_changes(self, records, events):
         for record in records:

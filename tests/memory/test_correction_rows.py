@@ -447,9 +447,9 @@ def test_an_undo_that_leaves_out_a_retained_target_does_not_read(store):
 @pytest.mark.parametrize(('statement', 'rule'), [
     ("INSERT INTO correction_operations(public_id, kind, description, inventory, attribution, disposition)"
      " VALUES (NULL, 'retire', 'kept', 'known', '{}', 'none')", 'public_id IS NOT NULL'),
-    ("INSERT INTO correction_operations(public_id, kind, description, inventory, attribution, disposition)"
-     f""" VALUES ('{corr_ref('erased')}', 'retire', 'erased', 'known', '{{"client": "a"}}', 'none')""",
-     "description = 'kept'"),
+    # A target may retain the writer. Only the original description carried incoming dependency evidence.
+    ("INSERT INTO correction_operations(public_id, kind, description, inventory, attribution, disposition, incoming_before)"
+     f" VALUES ('{corr_ref('erased')}', 'retire', 'erased', 'known', '{{}}', 'none', '[]')", "description = 'kept'"),
     ("INSERT INTO correction_operations(public_id, kind, description, inventory, attribution, disposition,"
      f" anchor_event_id) VALUES ('{corr_ref('unknown')}', 'retire', 'kept', 'unknown', '{{}}', 'none', 'evt_{'b' * 64}')",
      "description != 'kept' OR inventory = 'known'"),

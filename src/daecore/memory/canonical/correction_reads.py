@@ -62,6 +62,19 @@ def _tables(database: str) -> str:
     return '' if database == 'main' else f'{database}.'
 
 
+def contribution_metadata_sql(*, database: str = 'main', ordinary: str = "json_extract(e.payload,'$.metadata')") -> str:
+    """Attribution for contribution entry e, from the decision that authored it or the ordinary event itself."""
+    tables = _tables(database)
+    return f"""CASE
+        WHEN e.event_type IN ('superseded','readopted') THEN (
+            SELECT op.attribution FROM {tables}correction_participants p
+            JOIN {tables}correction_operations op USING(operation_key) WHERE p.entry_id=e.event_id)
+        WHEN e.event_type='correction_reverted' THEN (
+            SELECT undo.attribution FROM {tables}correction_participants p
+            JOIN {tables}correction_cancellations undo USING(operation_key) WHERE p.undo_entry_id=e.event_id)
+        ELSE {ordinary} END"""
+
+
 def retirement_sql(*, database: str = 'main') -> str:
     """How the retired record of projection row ``r`` ended, as one SQL value.
 

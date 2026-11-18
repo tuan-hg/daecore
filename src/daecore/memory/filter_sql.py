@@ -8,7 +8,11 @@ from typing import Any
 
 from daecore import read_vocabulary as vocabulary
 from daecore.classifier.labels import label_expressions, scored_sql, strong_facet_sql
-from daecore.memory.canonical.correction_reads import RETIREMENT_KINDS, retirement_sql
+from daecore.memory.canonical.correction_reads import (
+    RETIREMENT_KINDS,
+    contribution_metadata_sql,
+    retirement_sql,
+)
 from daecore.memory.canonical.query_projection import padded_time_sql
 from daecore.memory.filtering import FilterError, Filters, requires_labels
 from daecore.memory.records.authoring import model_key, model_key_sql
@@ -331,7 +335,7 @@ def _authors(where: _Where, filters: Filters, database: str) -> None:
         where.add(*_contribution_sql(filters, database=database))
 
 
-def contribution_sql(filters: Filters, source: str) -> tuple[str, list[Any]] | None:
+def contribution_sql(filters: Filters, source: str, *, database: str = 'main') -> tuple[str, list[Any]] | None:
     """SQL that holds for one contribution ``contributed_by`` asks for, or None when ``source`` holds none.
 
     ``source`` is ``event``, a retained event ``e``, or ``note``, a current
@@ -343,7 +347,8 @@ def contribution_sql(filters: Filters, source: str) -> tuple[str, list[Any]] | N
     if source == 'event':
         if action == NOTE_ACTION:
             return None
-        clauses, params = _attribution_sql(_EVENT_FIELD, predicate)
+        field = f"json_extract({contribution_metadata_sql(database=database)}, '$.{{key}}')"
+        clauses, params = _attribution_sql(field, predicate)
         event_types = EVENT_ACTIONS[action] if action else tuple(EVENT_TYPE_ACTION)
         clauses.append('e.event_type IN (' + ','.join('?' for _ in event_types) + ')')
         params.extend(event_types)
@@ -365,7 +370,7 @@ def _contribution_sql(filters: Filters, *, database: str) -> tuple[str, list[Any
     a retained event or, for ``annotated``, a current note."""
     sources: list[str] = []
     params: list[Any] = []
-    if (event := contribution_sql(filters, 'event')) is not None:
+    if (event := contribution_sql(filters, 'event', database=database)) is not None:
         sources.append(f'EXISTS (SELECT 1 FROM {database}.events e WHERE e.record_id = rec.id AND {event[0]})')
         params.extend(event[1])
     if (note := contribution_sql(filters, 'note')) is not None:

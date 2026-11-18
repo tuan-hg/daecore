@@ -82,6 +82,36 @@ def test_filters_agree_with_browse_and_statistics_without_an_index(population, f
     assert plan.direct_match_count == len(expected_ids) and plan.historical_count == 0
 
 
+@pytest.mark.parametrize('undo', [False, True])
+def test_contributor_reads_follow_the_decision_even_without_a_writer_on_its_timeline_entry(population, undo):
+    from daecore.memory.correction import revert_correction, supersede_record
+    from daecore.memory.correction_request import CorrectionRequest
+
+    config, store = population
+    target = store.remember('The bridge opens at six.', now=_NOW).record
+    author = MemoryAuthor(client='editor', model='Editor Model', session='episode')
+    correction = supersede_record(store, target.id, CorrectionRequest(
+        reason='The opening time is unknown.', author=author, now=_NOW,
+        expected_revisions=reviewed_revisions(store, target.id)))
+    if undo:
+        revert_correction(store, correction['correction_id'], author=author, now=_NOW)
+    conn = store.database._connection()
+    with conn:
+        conn.execute("UPDATE events SET payload=json_remove(payload,'$.metadata.client','$.metadata.model',"
+                     "'$.metadata.session') WHERE record_id=? AND event_type=?", (
+                         target.id, 'correction_reverted' if undo else 'superseded'))
+    filters = {'state': 'all', 'contributed_by': {
+        'client': author.client, 'model': author.model, 'action': 'reverted' if undo else 'corrected'}}
+    request = Request(compile_filters({'id_prefix': ['mem_'], **filters}, resolve_workspace=lambda value: value))
+    deps = dict(searcher=None, memory_database=store.database, selection=CorpusWorkspaceSelection.pinned(),
+                policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}})
+    assert {match.id for match in read_exact_page(request, **deps).matches} == {target.id}
+    stats = fetch_stats(request, **deps)
+    assert stats['complete'] and stats['totals']['mem_'] == 1
+    plan = plan_forget(config, filters=filters, now=_NOW)
+    assert plan.direct_match_count == 1 and set(plan.record_ids) == {target.id}
+
+
 @pytest.mark.parametrize('filters', [{'lifecycle': 'active'}, {'tier': 'short'}])
 def test_a_lifecycle_or_tier_filter_selects_current_memories_in_any_state(population, filters):
     """A retired memory keeps deadlines it no longer follows; browse, statistics and forget read them alike."""

@@ -411,8 +411,7 @@ def prepare_cancellation_inverse(
     """
     now = parse_time(decision.canceled_at)
     if recovery:
-        client, model, session = decision.actor
-        author = MemoryAuthor(client=client, model=model, session=session)
+        author = MemoryAuthor(**decision.attribution)
     refs = decision.reference_map
     get_record = _record_reader(store, participants)
     history = store.database.correction_history(decision.correction_id)

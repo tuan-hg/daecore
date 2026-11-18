@@ -39,12 +39,10 @@ CORRECTION_TABLES = {
     # ``description`` is the state of the decision's description in these rows: ``kept``, ``erased`` when older
     # history lost it to forgetting, or ``unknown`` for history written before corrections were described. It is
     # not the state of any timeline entry: forgetting the memory whose entry once held the description leaves it
-    # kept. Without it, the decision's author and incoming evidence are not established; its time and reason are
-    # stored whenever other evidence keeps them, such as each retired target's own entry in older history.
-    # ``inventory`` says whether every target the decision had is established, each as a slot, erased or not: a
-    # description establishes it, and so can a merge's record on the replacement it created. A correction's public
-    # id is a correction id and a readoption's is its entry's id; a decision whose kind is no longer established
-    # keeps its correction id when one is known. ``carried_date`` is the first-recorded date
+    # kept. A surviving target can independently retain the writer, reason and time. Incoming evidence needs
+    # the original description. The inventory is known when surviving evidence establishes every target slot,
+    # including those since erased. Corrections keep their public correction id whenever it is known, even if
+    # their kind is unknown. A readoption uses its subject's timeline entry id. ``carried_date`` is the first-recorded date
     # the operation carried onto its replacement, stored only once the participants' captured dates no longer
     # establish it.
     'correction_operations': f"""CREATE TABLE IF NOT EXISTS correction_operations (
@@ -71,7 +69,8 @@ CORRECTION_TABLES = {
     CHECK ((kind = 'readopt') = (assertion IS NOT NULL)),
     CHECK (kind != 'readopt' OR (description = 'kept' AND anchor_event_id IS NULL AND incoming_before IS NULL)),
     CHECK (kind IN ('readopt', 'unknown') OR (description = 'kept') = (anchor_event_id IS NOT NULL)),
-    CHECK (description = 'kept' OR (attribution = '{{}}' AND incoming_before IS NULL)),
+    CHECK (description = 'kept' OR incoming_before IS NULL),
+    CHECK (kind != 'abandon' OR attribution = '{{}}'),
     CHECK (description != 'kept' OR inventory = 'known')
 )""",
     # One row per memory involved, in a slot of its own. ``ordinal`` is its place in the operation's ordered
