@@ -181,7 +181,7 @@ def _runner(
     )
 
 
-def test_complete_campaign_runs_catalog_order_and_seals_one_integrity_proof() -> None:
+def test_complete_campaign_records_every_check_in_catalog_order_and_seals_one_integrity_proof() -> None:
     runner, catalog, calls = _runner()
 
     result = runner.run()
@@ -193,7 +193,11 @@ def test_complete_campaign_runs_catalog_order_and_seals_one_integrity_proof() ->
             key=lambda item: (tuple(catalog.public_areas).index(item.area), item.health_id),
         )
     ]
-    assert [health_id for action, health_id in calls if action == "observe"] == expected
+    # Checks run at the same time, so they finish in any order; each runs once and the scan
+    # records them in catalog order.
+    observed = [health_id for action, health_id in calls if action == "observe"]
+    assert sorted(observed) == sorted(expected)
+    assert [record.health_id for record in result.scan.providers] == expected
     assert result.scan.completeness.value == "complete"
     assert runner.store.actions.count(("integrity",)) == 1
     assert not any(action[0] == "repair" for action in runner.store.actions)
@@ -357,7 +361,7 @@ def test_progress_is_created_after_all_plans_and_names_each_check_with_its_own_w
     assert progress_calls[1] == ("enter",)
     assert progress_calls[-1] == ("exit",)
     began = [call[1] for call in progress_calls if call[0] == "begin"]
-    assert began == [health.health_id for health in catalog.ordered_health_contracts]
+    assert sorted(began) == sorted(health.health_id for health in catalog.ordered_health_contracts)
     # Every check that began also ended, so its time is known.
     assert sorted(call[1] for call in progress_calls if call[0] == "end") == sorted(began)
     # Each check counts its own work units, not the campaign's running total.
@@ -539,3 +543,116 @@ def test_publication_failure_keeps_valid_observations_and_next_campaign_recovers
     monkeypatch.undo()
     recovered, _, _ = _runner(store=runner.store)
     assert recovered.run().evidence_persisted
+
+
+def _around(runner, provider_id, around, *, on_caller=False):
+    """Run ``around(observe)`` in place of one check's observation."""
+    provider = runner.providers.require(provider_id)
+    observe_campaign = provider.observe_campaign
+    provider.on_caller = on_caller
+
+    def observed(health, plan, advance):
+        return around(lambda: observe_campaign(health, plan, advance))
+
+    provider.observe_campaign = observed
+
+
+def test_independent_checks_run_at_the_same_time() -> None:
+    import threading
+
+    runner, _catalog, _calls = _runner()
+    meeting = threading.Barrier(2, timeout=10)
+
+    def meet(observe):
+        # Run one after the other, the first would wait out the barrier and fail.
+        meeting.wait()
+        return observe()
+
+    for provider_id in ("storage.encryption.provider", "storage.integrity-signals.provider"):
+        _around(runner, provider_id, meet)
+
+    result = runner.run()
+
+    assert {record.terminal.value for record in result.scan.providers} == {"observed"}
+
+
+def test_a_check_on_the_caller_runs_on_the_calling_thread_one_at_a_time() -> None:
+    import threading
+
+    runner, _catalog, _calls = _runner()
+    seen = {}
+
+    def noting(name):
+        def around(observe):
+            seen[name] = threading.get_ident()
+            return observe()
+
+        return around
+
+    _around(runner, "models.inference.provider", noting("models"), on_caller=True)
+    _around(runner, "monitoring.repair.provider", noting("caller"), on_caller=True)
+    _around(runner, "storage.encryption.provider", noting("free"))
+
+    runner.run()
+
+    # Ctrl-C reaches a check here, so a model probe's process is stopped with it.
+    assert seen["models"] == seen["caller"] == threading.get_ident() != seen["free"]
+
+
+def test_a_check_needing_scratch_runs_on_the_calling_thread() -> None:
+    import threading
+
+    runner, _catalog, _calls = _runner(scratch_bytes=1)
+    threads = set()
+    for provider_id in ("storage.encryption.provider", "recovery.checkpoints.provider"):
+        _around(runner, provider_id, lambda observe: threads.add(threading.get_ident()) or observe())
+
+    runner.run()
+
+    # Each takes its turn here, so the scratch they need is never needed at once.
+    assert threads == {threading.get_ident()}
+
+
+def test_each_check_runs_in_the_callers_context() -> None:
+    import contextvars
+
+    marker = contextvars.ContextVar("marker", default=None)
+    runner, _catalog, _calls = _runner()
+    seen = []
+    _around(runner, "storage.encryption.provider", lambda observe: seen.append(marker.get()) or observe())
+
+    token = marker.set("doctor")
+    try:
+        runner.run()
+    finally:
+        marker.reset(token)
+
+    assert seen == ["doctor"]
+
+
+def test_an_interrupt_returns_without_waiting_for_a_running_check() -> None:
+    import threading
+    import time
+
+    runner, _catalog, _calls = _runner()
+    started, release = threading.Event(), threading.Event()
+
+    def stuck(observe):
+        started.set()
+        release.wait(30)
+        return observe()
+
+    def interrupt(_observe):
+        assert started.wait(10)
+        raise KeyboardInterrupt
+
+    _around(runner, "storage.encryption.provider", stuck)
+    _around(runner, "monitoring.repair.provider", interrupt, on_caller=True)
+    began = time.monotonic()
+    try:
+        result = runner.run()
+    finally:
+        release.set()
+
+    assert time.monotonic() - began < 10
+    assert result.scan.completeness.value == "interrupted"

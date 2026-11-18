@@ -200,12 +200,14 @@ def build_assurance_provider_set(
     adapters = []
     unavailable = {}
 
-    def add(provider, *, estimate, observe=None):
+    def add(provider, *, estimate, observe=None, on_caller=False):
         providers.append(provider)
-        adapters.append(CampaignProviderAdapter(provider, estimate=estimate, observe=observe))
+        adapters.append(CampaignProviderAdapter(
+            provider, estimate=estimate, observe=observe, on_caller=on_caller))
 
-    def add_campaign(provider):
-        add(provider, estimate=provider.campaign_estimate, observe=provider.observe_campaign)
+    def add_campaign(provider, *, on_caller=False):
+        add(provider, estimate=provider.campaign_estimate, observe=provider.observe_campaign,
+            on_caller=on_caller)
 
     from daecore.relay_support.home_location import home_pointer_path
 
@@ -220,7 +222,9 @@ def build_assurance_provider_set(
         estimate=lambda _health: _path_estimate(
             "daecore.folder-assurance-subject.v1", (home_pointer_path(),), hash_small_files=True))
     if config is not None:
-        add_campaign(ModelInferenceProvider(config))
+        # The model checks load models in probe processes that only Doctor's own thread can stop
+        # on Ctrl-C, so they run there, one at a time.
+        add_campaign(ModelInferenceProvider(config), on_caller=True)
     else:
         unavailable[ModelInferenceProvider.provider_id] = 'configuration_authority_unreadable'
     # Without settings the operator's GPU reserve is unknown: discovery still
@@ -228,6 +232,7 @@ def build_assurance_provider_set(
     add_campaign(
         AccelerationProvider() if config is not None
         else AccelerationProvider(runtime_verifier=_reserve_unknown),
+        on_caller=True,
     )
     add(StorageEncryptionProvider(resolved_home, master_supplier=(
             master_supplier if master_supplier is not None else lambda: master)),
@@ -283,7 +288,7 @@ def build_assurance_provider_set(
             tuple(sorted(file_probe.path_glob(resolved_home, "mcp_events.jsonl*")))))
     if ledger is not None and integrity_owner is not None:
         add(MonitoringRepairProvider(integrity_owner),
-            estimate=lambda _health: _ledger_estimate(ledger, catalog.digest))
+            estimate=lambda _health: _ledger_estimate(ledger, catalog.digest), on_caller=True)
     else:
         unavailable[MonitoringRepairProvider.provider_id] = authority_unavailable
     events = EventSchemaProvider(resolved_home)

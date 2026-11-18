@@ -150,6 +150,9 @@ class RecoveryCheckpointProvider:
 class RecoverySemanticProvider(RecoveryCheckpointProvider):
     """Doctor-only semantic restore of the newest eligible checkpoint."""
 
+    # It reads the caller's health records and backup engine, so Doctor runs it on its own thread.
+    on_caller = True
+
     provider_id = RecoveryCheckpointProvider.provider_id
     provider_version = RecoveryCheckpointProvider.provider_version
 

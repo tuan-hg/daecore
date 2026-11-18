@@ -1,14 +1,18 @@
 """One-pass Doctor campaign orchestration over feature-owned providers."""
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
+import queue
+import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import nullcontext
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
+from functools import partial
 from typing import Any
 
 from daecore._exclusive_lock import lock_fault
@@ -44,6 +48,81 @@ def _scan_digest(records: tuple[ProviderRecord, ...]) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+# How many checks run at the same time besides the caller's own.
+CHECK_WORKERS = 4
+
+
+@dataclass(frozen=True, slots=True)
+class _Raised:
+    error: BaseException
+
+
+def _run_checks(
+    tasks: Sequence[tuple[str, bool, Callable[[], Any]]],
+    *,
+    workers: int,
+    finished: Callable[[str, Any], None],
+) -> None:
+    """Run each ``(key, on_caller, task)`` and report ``finished(key, outcome)`` on this thread.
+
+    Tasks on the caller run here, one after another, so Ctrl-C reaches them
+    as before. The rest run at once on up to ``workers`` daemon threads, each
+    in a copy of this thread's context so its operation scope follows it; an
+    interrupt here never waits for one still running, and none starts after
+    it. With no workers, every task runs here in order.
+    """
+    if workers <= 0:
+        for key, _on_caller, task in tasks:
+            finished(key, task())
+        return
+    work: queue.SimpleQueue = queue.SimpleQueue()
+    done: queue.SimpleQueue = queue.SimpleQueue()
+    stop = threading.Event()
+
+    def worker() -> None:
+        while (item := work.get()) is not None:
+            key, context, task = item
+            if stop.is_set():
+                continue
+            try:
+                outcome = context.run(task)
+            except BaseException as exc:  # noqa: BLE001 - the caller's thread judges every failure
+                outcome = _Raised(exc)
+            done.put((key, outcome))
+
+    pending = 0
+    for key, on_caller, task in tasks:
+        if not on_caller:
+            work.put((key, contextvars.copy_context(), task))
+            pending += 1
+    threads = [threading.Thread(target=worker, name=f"daecore-doctor-check-{index}", daemon=True)
+               for index in range(min(workers, pending))]
+    for thread in threads:
+        thread.start()
+    try:
+        for key, on_caller, task in tasks:
+            if on_caller:
+                finished(key, task())
+        while pending:
+            try:
+                # Short waits keep Ctrl-C prompt on Windows, where a blocking wait ignores it.
+                key, outcome = done.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            pending -= 1
+            if isinstance(outcome, _Raised):
+                raise outcome.error
+            finished(key, outcome)
+    finally:
+        stop.set()
+        for _thread in threads:
+            work.put(None)
+
+
+def _planned_bytes(plan) -> int:
+    return plan.work_units if plan.work_unit == "bytes" else 0
+
+
 def _failed_record(health, *, terminal: ScanTerminal, reason_code: str) -> ProviderRecord:
     return ProviderRecord(
         health_id=health.health_id,
@@ -77,6 +156,7 @@ class CampaignRunner:
         scratch_capacity: Callable[[], int] | None = None,
         unavailable: dict[str, str] | None = None,
         blocker: dict[str, str | None] | None = None,
+        workers: int = CHECK_WORKERS,
     ) -> None:
         self.catalog = catalog
         self.providers = providers
@@ -89,9 +169,59 @@ class CampaignRunner:
         self.scratch_capacity = scratch_capacity
         self.unavailable = unavailable or {}
         self.blocker = blocker
+        self.workers = workers
 
     def _ordered_health(self):
         return self.catalog.ordered_health_contracts
+
+    @staticmethod
+    def _on_caller(provider, plan) -> bool:
+        """Whether this check runs on the caller's thread: it asks to, or it needs scratch space."""
+        return bool(getattr(provider, "on_caller", False) or plan.scratch_bytes)
+
+    def _run_check(self, health, provider, plan, progress) -> tuple[ProviderRecord, ProviderResult | None]:
+        """Run one check's full observation and record what it returned, or why it returned nothing."""
+        local_done = 0
+        timer = progress.begin(health, plan) if progress is not None else None
+
+        def advance(done: int) -> None:
+            nonlocal local_done
+            if isinstance(done, bool) or not isinstance(done, int):
+                raise ValueError("provider progress must use integer work units")
+            if done < local_done or done > plan.work_units:
+                raise ValueError("provider progress left its measured work bound")
+            local_done = done
+            if timer is not None:
+                # Each check reports its own work, in its own unit.
+                timer.update(done)
+
+        def unfinished(terminal: ScanTerminal, reason_code: str, details=()) -> ProviderRecord:
+            return replace(
+                _failed_record(health, terminal=terminal, reason_code=reason_code),
+                provider_version=plan.provider_version,
+                work_units=plan.work_units,
+                completed_units=local_done,
+                work_unit=plan.work_unit,
+                identity_digest=plan.identity_digest,
+                details=details,
+            )
+
+        try:
+            result = provider.observe_campaign(health, plan, advance)
+            if not isinstance(result, ProviderResult) or local_done != plan.work_units:
+                raise ValueError("provider returned incomplete or invalid evidence")
+        except ObservationUnavailable as exc:
+            return unfinished(ScanTerminal.MISSING, exc.reason_code, exc.details), None
+        except TimeoutError:
+            return unfinished(ScanTerminal.TIMED_OUT, "provider_timed_out"), None
+        except Exception as exc:  # noqa: BLE001 - a crashing provider is recorded as failed
+            fault = lock_fault(exc)
+            # A failed lock is the operator's to repair, not a defect in the check.
+            return unfinished(ScanTerminal.FAILED, fault.code if fault is not None else "provider_crashed"), None
+        finally:
+            if timer is not None:
+                timer.end()
+        return self._record_for_result(health, plan, result), result
 
     def _now(self) -> datetime:
         value = self.clock()
@@ -379,8 +509,8 @@ class CampaignRunner:
                         or available < 0
                     ):
                         raise ValueError("scratch capacity must be non-negative")
-                    # Providers run sequentially and release scratch before the
-                    # next provider, so the peak is the maximum, not the sum.
+                    # Checks that need scratch take turns on the caller's thread and
+                    # release it before the next, so the peak is the maximum, not the sum.
                     required = max((plan.scratch_bytes for plan in plans.values()), default=0)
                     if required > available:
                         scratch_failure = "insufficient_scratch_space"
@@ -413,81 +543,26 @@ class CampaignRunner:
                 else nullcontext(None)
             )
             with progress_context as progress:
-                for health in ordered:
-                    if health.health_id in records:
-                        continue
-                    provider = providers[health.health_id]
-                    plan = plans[health.health_id]
-                    local_done = 0
-                    timer = progress.begin(health, plan) if progress is not None else None
+                pending = [health for health in ordered if health.health_id not in records]
+                # The largest planned reads start first, so the longest checks overlap the rest.
+                pending.sort(key=lambda health: _planned_bytes(plans[health.health_id]), reverse=True)
 
-                    def advance(
-                        done: int,
-                        *,
-                        _work_units: int = plan.work_units,
-                        _timer: Any = timer,
-                    ) -> None:
-                        nonlocal local_done
-                        if isinstance(done, bool) or not isinstance(done, int):
-                            raise ValueError("provider progress must use integer work units")
-                        if done < local_done or done > _work_units:
-                            raise ValueError("provider progress left its measured work bound")
-                        local_done = done
-                        if _timer is not None:
-                            # Each check reports its own work, in its own unit.
-                            _timer.update(done)
+                def finished(health_id: str, outcome: tuple[ProviderRecord, ProviderResult | None]) -> None:
+                    records[health_id], result = outcome
+                    if result is not None:
+                        results[health_id] = result
 
-                    try:
-                        result = provider.observe_campaign(health, plan, advance)
-                        if not isinstance(result, ProviderResult) or local_done != plan.work_units:
-                            raise ValueError("provider returned incomplete or invalid evidence")
-                    except ObservationUnavailable as exc:
-                        records[health.health_id] = replace(
-                            _failed_record(health, terminal=ScanTerminal.MISSING,
-                                           reason_code=exc.reason_code),
-                            provider_version=plan.provider_version,
-                            work_units=plan.work_units,
-                            completed_units=local_done,
-                            work_unit=plan.work_unit,
-                            identity_digest=plan.identity_digest,
-                            details=exc.details,
-                        )
-                        continue
-                    except TimeoutError:
-                        records[health.health_id] = replace(
-                            _failed_record(
-                                health,
-                                terminal=ScanTerminal.TIMED_OUT,
-                                reason_code="provider_timed_out",
-                            ),
-                            provider_version=plan.provider_version,
-                            work_units=plan.work_units,
-                            completed_units=local_done,
-                            work_unit=plan.work_unit,
-                            identity_digest=plan.identity_digest,
-                        )
-                        continue
-                    except Exception as exc:  # noqa: BLE001 - a crashing provider is recorded as failed
-                        fault = lock_fault(exc)
-                        records[health.health_id] = replace(
-                            _failed_record(
-                                health,
-                                terminal=ScanTerminal.FAILED,
-                                # A failed lock is the operator's to repair, not a defect in the check.
-                                reason_code=fault.code if fault is not None else "provider_crashed",
-                            ),
-                            provider_version=plan.provider_version,
-                            work_units=plan.work_units,
-                            completed_units=local_done,
-                            work_unit=plan.work_unit,
-                            identity_digest=plan.identity_digest,
-                        )
-                        continue
-                    finally:
-                        if timer is not None:
-                            timer.end()
-                    records[health.health_id] = self._record_for_result(health, plan, result)
-                    results[health.health_id] = result
+                _run_checks(
+                    [
+                        (health.health_id,
+                         self._on_caller(providers[health.health_id], plans[health.health_id]),
+                         partial(self._run_check, health, providers[health.health_id],
+                                 plans[health.health_id], progress))
+                        for health in pending
+                    ],
+                    workers=self.workers,
+                    finished=finished,
+                )
 
             ended_at = self._now()
             identity_reason = "subject_identity_changed"

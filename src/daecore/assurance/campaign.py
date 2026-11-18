@@ -167,10 +167,13 @@ class CampaignProviderAdapter:
         *,
         estimate: Callable[[HealthContract], CampaignEstimate],
         observe: Callable[[HealthContract, CampaignWorkPlan], ProviderResult] | None = None,
+        on_caller: bool = False,
     ) -> None:
         self._provider = provider
         self._estimate = estimate
         self._observe = observe
+        # Whether Doctor runs this check on its own thread rather than beside the others.
+        self.on_caller = on_caller
         self.provider_id = provider.provider_id
         self.provider_version = provider.provider_version
 

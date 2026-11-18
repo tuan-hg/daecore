@@ -535,6 +535,34 @@ def test_a_new_write_leaves_model_reportings_pinned_identity_unchanged(tmp_path,
     assert check.identity_digest(health) == before
 
 
+def test_checks_that_need_doctors_own_thread_ask_for_it(tmp_path, monkeypatch) -> None:
+    """Doctor runs most checks beside each other. The model checks start probe processes that only
+    its own thread can stop on Ctrl-C, and Health records and Backups and restore use the caller's
+    shared health records and backup engine, so those four ask to run on Doctor's own thread."""
+    from types import SimpleNamespace
+
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
+    from daecore.assurance_runtime.provider_set import build_assurance_provider_set
+    from daecore.config import ResourcesConfig
+
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    providers = build_assurance_provider_set(
+        home=tmp_path, config=SimpleNamespace(index_path=tmp_path / "index.db", resources=ResourcesConfig()),
+        master=SimpleNamespace(key=b"k" * 32), ledger=SimpleNamespace(), catalog=build_builtin_catalog(),
+        checkpoint_engine=SimpleNamespace(), integrity_owner=SimpleNamespace(), workspace_count=0,
+    )
+
+    on_caller = {
+        provider_id for provider_id in providers.campaign.ids()
+        if getattr(providers.campaign.require(provider_id), "on_caller", False)
+    }
+
+    assert on_caller == {
+        "models.acceleration.provider", "models.inference.provider",
+        "monitoring.repair.provider", "recovery.checkpoints.provider",
+    }
+
+
 def test_model_evidence_reads_only_writes_from_hosts_that_send_the_model(tmp_path) -> None:
     from daecore.setup.assurance_provider import inspect_model_evidence
 
