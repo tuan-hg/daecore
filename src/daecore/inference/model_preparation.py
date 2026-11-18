@@ -352,7 +352,7 @@ def preparation_plan(config) -> PreparePlan:
 
     transfers: list[PlannedTransfer] = []
     for record in model_role_statuses(config, trust_persisted_stamp=True):
-        if record.state in ('verified', 'not-applicable'):
+        if record.state == 'verified':
             continue
         owed = (*record.missing, *record.corrupt)
         transfers.append(PlannedTransfer(

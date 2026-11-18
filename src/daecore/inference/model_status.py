@@ -42,7 +42,6 @@ class RoleStatus:
     posture: str
     ready: bool
     state: str
-    applicable: bool = True
     hf_repo: str | None = None
     revision: str | None = None
     realization: str | None = None
@@ -115,39 +114,10 @@ def embedder_status(config, *, trust_persisted_stamp: bool = False) -> RoleStatu
     )
 
 
-def reranker_applicable(model_id: str) -> bool:
-    """Whether this runtime can serve a registered reranker realization.
-
-    Applicability follows the SAME provider chain the serving path selects
-    realizations from (``rerank_providers``, the active execution profile's
-    reranking placement) — deriving it from a different provider
-    snapshot would let status report a role both "not applicable" and "still
-    required", a contradiction the assurance ledger can never repair. Fails
-    closed to ``True`` when the provider chain itself raises: an unknown
-    accelerator state must read as "the reranker is still required" rather
-    than silently excusing it.
-    """
-    from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
-
-    spec = RERANK_BUNDLE_SPECS.get(model_id)
-    if spec is None:
-        return True
-    try:
-        from daecore.inference.providers import rerank_providers
-
-        available = set(str(value) for value in rerank_providers())
-    except Exception:  # noqa: BLE001 - provider applicability must fail closed when unknown
-        return True
-    return any(item.required_provider in available for item in spec.realizations)
-
-
 def selected_reranker_realization(model_id: str):
     """The release-fixed realization the current provider chain would serve,
-    or ``None`` when no supported provider is available — or when the provider
-    chain cannot even be inspected. Callers distinguish the two through
-    :func:`reranker_applicable`, which fails closed to ``True`` on the same
-    inspection failure: (applicable, no realization) reads as "still required,
-    provider state unknown", never as the documented degradation."""
+    or ``None`` when that chain cannot be inspected or names no registered
+    realization's provider; the reranker is required either way."""
     from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
 
     spec = RERANK_BUNDLE_SPECS.get(model_id)
@@ -179,21 +149,14 @@ def reranker_status(config, *, trust_persisted_stamp: bool = False) -> RoleStatu
             role="reranker", model_id=model_id, posture=POSTURE_MANAGED,
             ready=False, state="unknown", detail="release model is not registered",
         )
-    applicable = reranker_applicable(model_id)
     realization = selected_reranker_realization(model_id)
     if realization is None:
-        if applicable:
-            return RoleStatus(
-                role="reranker", model_id=model_id, posture=POSTURE_MANAGED,
-                ready=False, state="unknown", applicable=True,
-                hf_repo=spec.hf_repo, revision=spec.revision,
-                detail="provider state could not be inspected; the reranker is still required",
-            )
         return RoleStatus(
             role="reranker", model_id=model_id, posture=POSTURE_MANAGED,
-            ready=False, state="not-applicable", applicable=False,
+            ready=False, state="unknown",
             hf_repo=spec.hf_repo, revision=spec.revision,
-            detail="no supported accelerator; search serves fusion order",
+            detail=("the provider chain could not be inspected or names no registered "
+                    "realization; the reranker is still required"),
         )
     try:
         bundle = spec.managed_bundle()
@@ -201,7 +164,7 @@ def reranker_status(config, *, trust_persisted_stamp: bool = False) -> RoleStatu
     except ValueError as exc:
         return RoleStatus(
             role="reranker", model_id=model_id, posture=POSTURE_MANAGED,
-            ready=False, state="unknown", applicable=applicable,
+            ready=False, state="unknown",
             hf_repo=spec.hf_repo, revision=spec.revision,
             realization=realization.realization,
             detail=f"registered realization is unusable: {exc}",
@@ -212,7 +175,6 @@ def reranker_status(config, *, trust_persisted_stamp: bool = False) -> RoleStatu
             bundle, trust_persisted_stamp=trust_persisted_stamp,
         ),
     )
-    fields["applicable"] = applicable
     fields["realization"] = realization.realization
     return RoleStatus(role="reranker", model_id=model_id, **fields)
 
@@ -260,7 +222,7 @@ class RoleServingState:
     """One role's bounded quick state for the serving summary.
 
     ``state`` is ``ready`` | ``staging`` | ``unverified`` | ``missing`` |
-    ``not-applicable`` | ``unknown``. Quick states are stamp-trusted, never
+    ``unknown``. Quick states are stamp-trusted, never
     hash-proven: ``unverified`` and ``unknown`` mean the cheap probe cannot
     vouch, and Doctor owns the exact evidence.
     """
@@ -277,7 +239,7 @@ class ServingSummary:
     ``unavailable`` means the required embedder has nothing servable
     published; ``degraded`` means serving continues in a reduced shape
     (fusion-only reranking, labeling paused) or a role's
-    state cannot be read at all; ``ready`` means every applicable role has
+    state cannot be read at all; ``ready`` means every role has
     published verified bytes — stamp-trusted, or sentinel-published without
     a fresh cheap re-proof (``unverified``, still named in ``detail``).
     ``detail`` names every non-ready role state, or is empty when all roles
@@ -381,7 +343,7 @@ def serving_summary(config=None) -> ServingSummary:
         classifier = _quick_role_state("classifier", _classifier_bundle)
         roles = (*roles, replace(classifier, model_id=CLASSIFIER_MODEL_ID))
 
-    servable = ("ready", "unverified", "not-applicable")
+    servable = ("ready", "unverified")
     if embedder.state in ("missing", "staging", "unknown"):
         posture = "unavailable"
     elif all(state.state in servable for state in roles):
@@ -391,7 +353,7 @@ def serving_summary(config=None) -> ServingSummary:
     detail = ", ".join(
         f"{state.role} {state.state}"
         for state in roles
-        if state.state not in ("ready", "not-applicable")
+        if state.state != "ready"
     )
     return ServingSummary(posture=posture, roles=roles, detail=detail)
 
@@ -439,7 +401,6 @@ __all__ = [
     "embedder_status",
     "model_role_statuses",
     "models_staging_in_progress",
-    "reranker_applicable",
     "reranker_status",
     "selected_reranker_realization",
     "serving_summary",

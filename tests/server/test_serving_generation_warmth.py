@@ -73,7 +73,7 @@ def test_generation_replacement_keeps_the_serving_reranker_warm(monkeypatch, tmp
     monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kwargs: Embedder())
     monkeypatch.setattr(model_residency, 'query_path_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(profile, 'placement', lambda _role: SimpleNamespace(
-        served=True, detail='test profile', realization='fixture', fallback_realizations=()))
+        detail='test profile', realization='fixture', fallback_realizations=()))
     monkeypatch.setattr(providers, 'rerank_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(lora_reranker, 'make_reranker', construct)
     publish()

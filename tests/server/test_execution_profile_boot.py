@@ -267,7 +267,7 @@ def test_health_snapshot_renders_and_never_raises(profile_home, monkeypatch):
     snapshot = server_health.build_health_snapshot()['execution_profile']
 
     assert snapshot["active_profile"] == "vulkan.r1"
-    assert snapshot["roles"]["reranking"]["served"] is True
+    assert snapshot["roles"]["reranking"] == {"provider": "WebGpuExecutionProvider", "realization": "vulkan-fp32"}
 
     monkeypatch.setattr(
         "daecore.inference.profile.status_snapshot",

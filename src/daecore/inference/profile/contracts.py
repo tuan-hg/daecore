@@ -33,8 +33,7 @@ class ModelRole(str, Enum):
 class RolePlacement:
     """Where one role executes under one profile.
 
-    ``provider`` is the required lead provider, or ``None`` when the profile
-    does not serve the role. ``provider_chain`` is the exact chain sessions
+    ``provider`` is the required lead provider. ``provider_chain`` is the exact chain sessions
     are constructed with — a trailing CPU entry is the realization's declared
     shape/control allowance, never a silent whole-graph fallback; consumers
     that require provider-only execution enforce that themselves.
@@ -49,16 +48,12 @@ class RolePlacement:
     """
 
     role: ModelRole
-    provider: str | None
+    provider: str
     provider_chain: tuple[str, ...]
-    realization: str | None
+    realization: str
     model_id: str | None
     detail: str
     fallback_realizations: tuple[str, ...] = ()
-
-    @property
-    def served(self) -> bool:
-        return self.provider is not None
 
 
 @dataclass(frozen=True)

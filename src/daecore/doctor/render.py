@@ -256,10 +256,6 @@ _REASON_MESSAGES = {
     "recovery_not_yet_applicable": "There is no canonical state to checkpoint yet.",
     "repair_execution_active": "A repair is already changing the diagnostic subject.",
     "required_model_missing": "A required model is missing or incomplete.",
-    "reranker_provider_unavailable": (
-        "The reranker cannot run with the installed ONNX provider; "
-        "search ranks results without it."
-    ),
     "required_capability_disabled": "A required Daecore feature is disabled.",
     "retrieval_generation_inconsistent": "The active retrieval generation is internally inconsistent.",
     "retrieval_generation_missing": "No active retrieval generation is available.",

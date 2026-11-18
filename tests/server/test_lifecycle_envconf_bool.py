@@ -71,7 +71,7 @@ def test_reranker_executes_after_embedder_execution_finishes(warm_context, monke
 
     monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: SimpleNamespace(embed=embed))
     monkeypatch.setattr(profile, 'placement', lambda _role: SimpleNamespace(
-        served=True, detail='test profile', realization='fixture', provider='CPUExecutionProvider'))
+        detail='test profile', realization='fixture', provider='CPUExecutionProvider'))
     monkeypatch.setattr(providers, 'rerank_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(lora_reranker, 'make_reranker', construct)
     warm_context.warm()
@@ -181,7 +181,7 @@ def test_reranker_cache_contention_respects_its_caller(warm_context, monkeypatch
         embed=lambda texts, **_kw: [[0.0] * 768 for _ in texts],
     ))
     monkeypatch.setattr(profile, 'placement', lambda _role: SimpleNamespace(
-        served=True, detail='test profile', realization='fixture', provider='CPUExecutionProvider'))
+        detail='test profile', realization='fixture', provider='CPUExecutionProvider'))
     monkeypatch.setattr(providers, 'rerank_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(lora_reranker, 'make_reranker', construct)
     searcher = warm_context.searcher(allow_build=False)

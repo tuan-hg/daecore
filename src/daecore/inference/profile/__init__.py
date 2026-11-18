@@ -171,7 +171,7 @@ def effective_suspect(
         degradation = entry.get('degradation')
         if placement.provider != CPU_PROVIDER:
             degradation = snapshot.get('ledger', {}).get('degradation') or degradation
-        if placement.served and degradation is not None:
+        if degradation is not None:
             markers[role.value] = dict(degradation)
     return markers or None
 
@@ -223,7 +223,6 @@ def status_snapshot(
             entry.role.value: {
                 "provider": entry.provider,
                 "realization": entry.realization,
-                "served": entry.served,
             }
             for entry in active.profile.placements
         },
@@ -260,7 +259,7 @@ def realization_chain(role: ModelRole, realization: str) -> tuple[str, ...] | No
 def realization_on(role: ModelRole, provider: str) -> str | None:
     """The one realization registered profiles build ``role`` as when ``provider`` leads, or None."""
     found = {entry.realization for spec in PROFILES.values() for entry in spec.placements
-             if entry.role == role and entry.served and entry.provider == provider}
+             if entry.role == role and entry.provider == provider}
     return found.pop() if len(found) == 1 else None
 
 

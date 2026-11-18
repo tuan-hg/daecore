@@ -31,7 +31,6 @@ class ModelInventory:
     valid_policy: bool
     identity_digest: str
     work_bytes: int
-    reranker_applicable: bool = True
     classifier_installed: bool = False
 
 
@@ -130,12 +129,7 @@ def _model_graphs(
         embedder_graph,
         filter_embed_providers(embedder, query_path_providers()),
     )
-    if inventory.reranker_applicable:
-        add(
-            "reranker",
-            _resolve_onnx_graph(reranker_anchor),
-            tuple(rerank_providers()) or ("CPUExecutionProvider",),
-        )
+    add("reranker", _resolve_onnx_graph(reranker_anchor), tuple(rerank_providers()))
     if inventory.classifier_ready:
         add(
             "bulk-classifier",
@@ -255,8 +249,7 @@ def inspect_model_inventory(config: Any) -> ModelInventory:
     classifier_installed = installed()
     classifier_record = classifier_status() if classifier_installed else None
     embedder_ready = valid_policy and embedder_record.ready
-    reranker_applicable = reranker_record.applicable
-    reranker_ready = valid_policy and reranker_applicable and reranker_record.ready
+    reranker_ready = valid_policy and reranker_record.ready
     classifier_ready = classifier_record is not None and classifier_record.ready
 
     classifier_dir = resolve_model_dir() if classifier_installed else None
@@ -294,7 +287,6 @@ def inspect_model_inventory(config: Any) -> ModelInventory:
         },
         "reranker": {
             "id": reranker,
-            "applicable": reranker_applicable,
             "ready": reranker_ready,
             "anchor": anchor_identities["reranker"],
         },
@@ -307,7 +299,7 @@ def inspect_model_inventory(config: Any) -> ModelInventory:
         "valid_policy": valid_policy,
         "classifier_installed": classifier_installed,
     }
-    required = 1 + int(reranker_applicable)
+    required = 2
     ready = int(embedder_ready) + int(reranker_ready)
     return ModelInventory(
         configured_models=2 + int(classifier_installed),
@@ -317,7 +309,6 @@ def inspect_model_inventory(config: Any) -> ModelInventory:
         artifact_ready_models=ready + int(classifier_ready),
         classifier_ready=classifier_ready,
         classifier_installed=classifier_installed,
-        reranker_applicable=reranker_applicable,
         valid_policy=valid_policy,
         identity_digest=digest_identity(material),
         work_bytes=max(1, work_bytes),
@@ -363,7 +354,6 @@ class ModelInferenceProvider:
             "failed_model_probes": execution.failed_models,
             "probed_models": execution.probed_models,
             "required_ready_models": inventory.required_ready_models,
-            "reranker_applicable": int(inventory.reranker_applicable),
             "ready_models": inventory.ready_models,
         }
         if execution.failed_models:
@@ -380,12 +370,6 @@ class ModelInferenceProvider:
                 "classifier_model_unavailable",
                 counts,
             )
-        if not inventory.reranker_applicable:
-            return self._result(
-                ObservationVerdict.WARN,
-                "reranker_provider_unavailable",
-                counts,
-            )
         return self._result(
             ObservationVerdict.PASS,
             "model_inference_verified",
@@ -397,7 +381,6 @@ class ModelInferenceProvider:
             "artifact_ready_models": inventory.artifact_ready_models,
             "configured_models": inventory.configured_models,
             "required_ready_models": inventory.required_ready_models,
-            "reranker_applicable": int(inventory.reranker_applicable),
             "ready_models": inventory.ready_models,
         }
         if not inventory.valid_policy:
@@ -406,12 +389,6 @@ class ModelInferenceProvider:
             return self._result(ObservationVerdict.FAIL, "required_model_missing", counts)
         if inventory.classifier_installed and not inventory.classifier_ready:
             return self._result(ObservationVerdict.WARN, "classifier_model_unavailable", counts)
-        if not inventory.reranker_applicable:
-            return self._result(
-                ObservationVerdict.WARN,
-                "reranker_provider_unavailable",
-                counts,
-            )
         return self._result(ObservationVerdict.PASS, "model_inventory_verified", counts)
 
     def campaign_estimate(self, health: HealthContract) -> CampaignEstimate:

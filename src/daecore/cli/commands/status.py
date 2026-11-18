@@ -316,12 +316,11 @@ def _compute_label(snapshot, dot) -> str:
     models = snapshot.models
     if models is None:
         return f'{compute} {dot} model status unavailable{live}'
-    applicable = [role for role in models.roles if role['state'] != 'not-applicable']
     # Unverified bytes still serve, as the serving posture counts them.
-    ready = sum(role['state'] in {'ready', 'unverified'} for role in applicable)
-    if ready == len(applicable):
+    ready = sum(role['state'] in {'ready', 'unverified'} for role in models.roles)
+    if ready == len(models.roles):
         return f"{compute} {dot} {term.count(ready, 'model')} ready{live}"
-    return (f"{compute} {dot} {ready:,} of {term.count(len(applicable), 'model')} ready"
+    return (f"{compute} {dot} {ready:,} of {term.count(len(models.roles), 'model')} ready"
             + (f' {dot} {models.detail}' if models.detail else '') + live)
 
 
@@ -540,7 +539,7 @@ def render_status(snapshot, *, verbose=False, stream=None):
         labels = {'embedder': 'Embedding', 'reranker': 'Reranking', 'classifier': 'Classification'}
         rows = []
         for model in snapshot.models.roles:
-            state = 'disabled for this profile' if model['state'] == 'not-applicable' else model['state']
+            state = model['state']
             jobs = [(job, ((profile.get('roles') or {}).get(job) or {}).get('provider'))
                     for job in _MODEL_JOBS[model['role']]]
             rows.append((labels[model['role']],

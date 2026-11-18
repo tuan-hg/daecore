@@ -84,10 +84,9 @@ def query_path_providers() -> list[str]:
 def rerank_providers() -> list[str]:
     """Providers for query-time cross-encoder reranking (batched inference).
 
-    The active profile's reranking placement chain. Empty when the profile
-    serves no reranking realization (the CPU profile) — callers consult
-    ``placement(ModelRole.RERANKING).served`` before constructing, and the
-    registered reranker never accepts a silent CPU fallback.
+    The active profile's reranking placement chain. A trailing CPU entry is
+    an accelerated realization's shape/control allowance; the registered
+    reranker never accepts a silent whole-graph CPU fallback.
     """
     return _role_chain(ModelRole.RERANKING)
 

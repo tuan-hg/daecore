@@ -104,7 +104,6 @@ _REASON_ACTIONS = {
     "recovery_checkpoint_restore_failed": _RECOVERY_ACTION,
     "repair_execution_active": "Retry `daecore doctor` after the active operation finishes.",
     "required_model_missing": _MODEL_REPAIR_ACTION,
-    "reranker_provider_unavailable": _ACCELERATOR_ACTION,
     "retrieval_generation_inconsistent": "Run `daecore refresh --all`.",
     "retrieval_generation_missing": "Run `daecore refresh --all`.",
     "retrieval_index_unusable": "Run `daecore refresh --all`.",

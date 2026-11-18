@@ -14,7 +14,6 @@ _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 _UPDATE_ALLOWED_ATTENTION = {
     "models.acceleration.health": {"acceleration_not_active"},
-    "models.inference.health": {"reranker_provider_unavailable"},
 }
 
 

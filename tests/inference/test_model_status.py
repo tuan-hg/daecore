@@ -13,7 +13,6 @@ from daecore.inference.model_status import (
     classifier_status,
     embedder_status,
     model_role_statuses,
-    reranker_applicable,
     reranker_status,
 )
 
@@ -126,51 +125,16 @@ def test_a_cpu_chain_requires_the_cpu_reranker(model_home, config, monkeypatch) 
     _providers(monkeypatch, ('CPUExecutionProvider',))
     record = reranker_status(config)
     assert record.posture == POSTURE_MANAGED
-    assert record.applicable and record.realization == 'cpu-fp32'
+    assert record.realization == 'cpu-fp32'
     assert record.state == 'missing' and not record.ready
 
 
 def test_reranker_reports_the_selected_realization(model_home, config, monkeypatch) -> None:
     _providers(monkeypatch, ('CUDAExecutionProvider', 'CPUExecutionProvider'))
     record = reranker_status(config)
-    assert record.applicable
     assert record.realization == 'cuda-fp16'
     assert record.state == 'missing' and not record.ready
     assert record.expected_download_bytes == 307_333_355
-
-
-def test_reranker_applicability_fails_closed_when_the_chain_breaks(
-    model_home, monkeypatch,
-) -> None:
-    monkeypatch.setattr(
-        'daecore.inference.providers.rerank_providers',
-        lambda: (_ for _ in ()).throw(RuntimeError('probe broke')),
-    )
-    assert reranker_applicable(_DEFAULT_RERANKER) is True
-
-
-def test_reranker_applicability_matches_serving_realizations(monkeypatch) -> None:
-    # Applicability follows the serving chain (`rerank_providers`, honoring
-    # operator provider intent), so it can never disagree with the
-    # realization selection the searcher actually serves from.
-    def _with(*providers: str) -> bool:
-        monkeypatch.setattr(
-            'daecore.inference.providers.rerank_providers',
-            lambda: list(providers),
-        )
-        return reranker_applicable(_DEFAULT_RERANKER)
-
-    assert not _with('DmlExecutionProvider')
-    assert _with('CPUExecutionProvider')
-    assert _with('WebGpuExecutionProvider', 'CPUExecutionProvider')
-    assert _with('CUDAExecutionProvider', 'CPUExecutionProvider')
-    # Unregistered ids stay applicable: applicability can never excuse a
-    # bundle the registry does not describe.
-    monkeypatch.setattr(
-        'daecore.inference.providers.rerank_providers',
-        lambda: ['CPUExecutionProvider'],
-    )
-    assert reranker_applicable('custom/cpu-reranker')
 
 
 def test_an_uninspectable_provider_chain_reports_unknown_not_excused(
@@ -185,7 +149,7 @@ def test_an_uninspectable_provider_chain_reports_unknown_not_excused(
     )
     record = reranker_status(config)
     assert record.state == 'unknown'
-    assert record.applicable and not record.ready
+    assert not record.ready
     assert 'still required' in record.detail
 
 
@@ -261,7 +225,7 @@ def test_reranker_applicability_follows_the_serving_chain(
         lambda: ['CPUExecutionProvider'],
     )
     record = reranker_status(config)
-    assert record.applicable and record.realization == 'cpu-fp32'
+    assert record.realization == 'cpu-fp32'
 
 
 def test_classifier_defaults_to_the_managed_bundle(model_home) -> None:

@@ -66,7 +66,7 @@ def test_resource_content_survives_narrow_and_plain_terminals(monkeypatch, width
         daemon=replace(snapshot.daemon, execution_profile={'mode': 'cpu'}, uptime_sec=3600, process_memory=_memory()),
         models=replace(snapshot.models, roles=(
             {'role': 'embedder', 'model_id': 'EmbeddingGemma', 'state': 'ready'},
-            {'role': 'reranker', 'model_id': 'Ettin', 'state': 'not-applicable'},
+            {'role': 'reranker', 'model_id': 'Ettin', 'state': 'staging'},
             {'role': 'classifier', 'model_id': 'GLiClass', 'state': 'missing'},
         )),
         resources={'disk': {'state': 'unavailable', 'detail': 'Not yet measured by Daecore.'}},
@@ -79,7 +79,7 @@ def test_resource_content_survives_narrow_and_plain_terminals(monkeypatch, width
     for name in ('EmbeddingGemma', 'Ettin', 'GLiClass'):
         assert name in text
     flattened = ' '.join(text.split())
-    assert 'disabled for this profile' in flattened
+    assert 'staging' in flattened
     assert 'not yet measured' in flattened and 'not yet recorded' in flattened
     assert 'running for 1 h ' in flattened
     # Workers run outside the service process, and agent apps start the connections.
@@ -122,7 +122,7 @@ def test_ram_counts_agent_connections_apart_from_the_service(memory, shown):
 
 @pytest.mark.parametrize(('states', 'shown'), [
     (('ready', 'unverified', 'ready'), 'compute CUDA · 3 models ready'),
-    (('ready', 'not-applicable', 'missing'), 'compute CUDA · 1 of 2 models ready · classifier missing'),
+    (('ready', 'staging', 'missing'), 'compute CUDA · 1 of 3 models ready · classifier missing'),
 ])
 def test_compute_counts_the_ready_models_and_only_verbose_names_them(states, shown):
     snapshot = status_snapshot()

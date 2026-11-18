@@ -52,7 +52,7 @@ def test_preparation_probes_existing_model_ancestor_and_preserves_unknown(tmp_pa
     def statuses(config, **kwargs):
         status_calls.append((config, kwargs))
         return [
-            SimpleNamespace(state='verified'), SimpleNamespace(state='not-applicable'),
+            SimpleNamespace(state='verified'),
             SimpleNamespace(state='missing', role='embedder', model_id='model', realization='cpu',
                             missing=('missing-file',), corrupt=('corrupt-file',),
                             missing_download_bytes=10, missing_installed_bytes=20),

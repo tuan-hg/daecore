@@ -169,7 +169,7 @@ def test_doctor_inspection_selects_the_serving_graph_from_a_shared_bundle(
     monkeypatch.setattr('daecore.inference.roles.classifier_artifacts.resolve_model_dir', lambda: None)
     config = SimpleNamespace(embedder_model='daecore/embeddinggemma-300m-memory-ft-v2',
                              reranker_model=RERANKER_MODEL_ID)
-    inventory = SimpleNamespace(reranker_applicable=True, classifier_installed=True, classifier_ready=False)
+    inventory = SimpleNamespace(classifier_installed=True, classifier_ready=False)
 
     probed = []
     monkeypatch.setattr(placement, 'placement_failure',
@@ -394,7 +394,7 @@ def test_doctor_inspection_carries_each_failing_role_with_its_reason(
     monkeypatch.setattr('daecore.inference.roles.classifier_artifacts.resolve_model_dir', lambda: None)
     config = SimpleNamespace(embedder_model='daecore/embeddinggemma-300m-memory-ft-v2',
                              reranker_model=RERANKER_MODEL_ID)
-    inventory = SimpleNamespace(reranker_applicable=True, classifier_installed=True, classifier_ready=True)
+    inventory = SimpleNamespace(classifier_installed=True, classifier_ready=True)
     from daecore.assurance.providers import ObservationUnavailable
     from daecore.inference.failures import AcceleratorError
 

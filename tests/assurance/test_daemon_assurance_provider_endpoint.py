@@ -113,7 +113,7 @@ def _probe(home, *, responses, credential):
 @pytest.mark.parametrize('pid,models,expected', [
     (4242, {'embedder': {'state': 'degraded', 'failure': {'route': 'query_embedding', 'code': 'gpu_provider_failed'}},
             'reranker': {'state': 'recovering', 'recovery': {'failure_code': 'gpu_worker_suspect'}},
-            'classifier': {'state': 'disabled'}},
+            'classifier': {'state': 'warming'}},
      ('embedder degraded (gpu_provider_failed)', 'reranker recovering (gpu_worker_suspect)')),
     # Ready, stateless and malformed entries are not models that stopped serving.
     (4242, {'embedder': {'state': 'ready'}, 'reranker': {}, 'classifier': 'degraded'}, ()),

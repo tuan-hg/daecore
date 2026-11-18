@@ -403,7 +403,7 @@ class RouteOutcomes(TypedDict):
 class ModelHealth(TypedDict):
     model: str | None
     # Warming until the model's recall route serves its first inference.
-    state: Literal['ready', 'warming', 'recovering', 'degraded', 'recent_degradation', 'disabled']
+    state: Literal['ready', 'warming', 'recovering', 'degraded', 'recent_degradation']
     configured_routes: dict[str, str | None]
     # The provider each route last served real inference on in this process; null before any.
     serving_routes: dict[str, str | None]

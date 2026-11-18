@@ -102,9 +102,8 @@ def model_states(serving: ModelServing) -> tuple[dict[str, dict], list[dict]]:
                         'action': 'Run daecore doctor for the affected provider and repair.'})
     for group, roles in _GROUPS.items():
         placements = [active.profile.placement(ModelRole(role)) for role in roles]
-        served = [placement for placement in placements if placement.served]
         evidence = {placement.role.value: ROLE_HEALTH.evidence(placement.role) for placement in placements}
-        failures = [(placement.role.value, failure) for placement in served
+        failures = [(placement.role.value, failure) for placement in placements
                     if (failure := evidence[placement.role.value].failure_on(placement.provider)) is not None]
         serving_by = {role: evidence[role].success.provider if evidence[role].success else None for role in roles}
         entry = {
@@ -119,7 +118,7 @@ def model_states(serving: ModelServing) -> tuple[dict[str, dict], list[dict]]:
         }
         # Each route reads the worker that runs it: its configured provider's,
         # and a fallback tier's when one served instead.
-        routes = dict.fromkeys((evidence[placement.role.value].model, provider) for placement in served
+        routes = dict.fromkeys((evidence[placement.role.value].model, provider) for placement in placements
                                for provider in (placement.provider, serving_by[placement.role.value])
                                if provider is not None)
         # A worker-wide fault holds every model that worker serves.
@@ -132,9 +131,7 @@ def model_states(serving: ModelServing) -> tuple[dict[str, dict], list[dict]]:
                     recovery, recovery_provider = _recovery(own, 'model', provider), provider
                     break
         live_rerank = serving.rerank_degradation if group == 'reranker' else None
-        if not served:
-            state = 'disabled'
-        elif recovery is not None and recovery['phase'] == 'recovering':
+        if recovery is not None and recovery['phase'] == 'recovering':
             state = 'recovering'
         elif (any(role in suspect for role in roles) or failures or recovery is not None
               or live_rerank is not None):
@@ -169,13 +166,13 @@ def _calibrated_reranking(serving: ModelServing, evidence, configured: str, stat
 
     True while an approved fallback that has served ranks in the configured
     route's place with no failure of its own since. Otherwise false while
-    the reranker is disabled, recovering or degraded, true once the
-    configured route has served, and None before it has.
+    the reranker is recovering or degraded, true once the configured route
+    has served, and None before it has.
     """
     fallback = serving.rerank_fallback
     if fallback is not None and evidence.failure_on(fallback[1]) is None:
         return True
-    if state in {'disabled', 'recovering', 'degraded'}:
+    if state in {'recovering', 'degraded'}:
         return False
     return True if evidence.success is not None and evidence.success.provider == configured else None
 

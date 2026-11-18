@@ -53,9 +53,7 @@ def _summary(embedder_state, reranker_state, classifier_state):
         ),
         patch.object(
             profile, 'active_profile',
-            return_value=SimpleNamespace(profile=profile.profile_for_mode(
-                'cpu' if reranker_state == 'not-applicable' else 'cuda',
-            )),
+            return_value=SimpleNamespace(profile=profile.profile_for_mode('cuda')),
         ),
         patch(
             'daecore.inference.roles.classifier_artifacts.CLASSIFIER_BUNDLE',
@@ -114,12 +112,6 @@ def test_an_uninstalled_classifier_is_neither_listed_nor_a_degradation():
     summary = _summary('ready', 'ready', 'missing')
     assert summary.posture == 'ready'
     assert [role.role for role in summary.roles] == ['embedder', 'reranker']
-
-
-def test_inapplicable_reranker_does_not_degrade_the_posture():
-    summary = _summary('ready', 'not-applicable', 'ready')
-    assert summary.posture == 'ready'
-    assert RoleServingState('reranker', 'not-applicable', RERANKER_MODEL_ID) in summary.roles
 
 
 def test_uninspectable_role_reads_unknown_and_degrades():
