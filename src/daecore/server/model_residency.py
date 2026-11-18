@@ -117,6 +117,7 @@ class ModelResidency:
             model = make_embedder(
                 providers=providers,
                 model_id=cfg.embedder_model,
+                role=ModelRole.QUERY_EMBEDDING,
                 **({'share_with': peer} if peer is not None else {}),
             )
             with self._singleton_lock:

@@ -141,11 +141,14 @@ class ManagedTextEmbedding:
     Registration and bundle verification belong to the factory. This object
     owns input roles and delegates inference/pooling to the same FastEmbed
     encoder qualified by the release. FastEmbed parallel workers are disabled;
-    every session runs in the model worker for its provider.
+    every session runs in the model worker for its provider. ``role`` is the
+    placement role this view serves, which its successful batches prove, whatever
+    the input role of the text; a view that serves none, such as admission,
+    proves nothing.
     """
 
     def __init__(self, spec: EmbedModelSpec, *, providers, threads, specific_model_path,
-                 batch_limit=None, share_with=None):
+                 batch_limit=None, share_with=None, role=ModelRole.CORPUS_EMBEDDING):
         if not providers:
             raise ValueError('managed embedding requires an explicit provider chain')
         geometry = dict(spec.batch_geometry).get(providers[0])
@@ -154,6 +157,7 @@ class ManagedTextEmbedding:
         if batch_limit is not None and (isinstance(batch_limit, bool) or not isinstance(batch_limit, int) or batch_limit < 1):
             raise ValueError('embedding batch limit must be positive')
         self._provider = providers[0]
+        self._role = role
         self._batch_limit = min(batch_limit or geometry.max_rows, geometry.max_rows)
         self._geometry = SessionGeometry(geometry, None)
         self._contract = _session_contract(spec, providers, threads, specific_model_path, self._batch_limit)
@@ -270,9 +274,8 @@ class ManagedTextEmbedding:
                     seconds = elapsed if isinstance(elapsed, float) else time.perf_counter() - tick
                     if len(values) != len(group):
                         raise RuntimeError("embedding batch returned the wrong number of vectors")
-                    ROLE_HEALTH.succeeded(ModelRole.QUERY_EMBEDDING if input_role == 'query'
-                                          else ModelRole.CORPUS_EMBEDDING, self._provider,
-                                          model=getattr(encoder, 'model_path', None))
+                    if self._role is not None:
+                        ROLE_HEALTH.succeeded(self._role, self._provider, model=getattr(encoder, 'model_path', None))
                     if plan.ran_like_overflow(len(group), tokens, seconds):
                         plan.note_overflow(len(group), tokens)
                     for index, value in zip(group, values, strict=True):
@@ -300,8 +303,9 @@ def create_embedder(
     specific_model_path: str,
     batch_limit: int | None = None,
     share_with=None,
+    role=ModelRole.CORPUS_EMBEDDING,
 ):
-    """Create the release embedder on its resolved, qualified provider chain."""
+    """Create the release embedder on its resolved, qualified provider chain, serving ``role``."""
     from daecore.inference.model.registry import get_embed_spec
 
     spec = get_embed_spec(model_id)
@@ -316,4 +320,5 @@ def create_embedder(
         specific_model_path=specific_model_path,
         batch_limit=batch_limit,
         share_with=share_with,
+        role=role,
     )

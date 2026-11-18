@@ -6,6 +6,7 @@ import sys
 import time
 
 from daecore import envconf, term
+from daecore.inference.profile import ModelRole
 from daecore.inference.providers import embedder_providers
 from daecore.observability import profile_io as _profile_io
 from daecore.storage.index import model_policy
@@ -94,8 +95,9 @@ def make_embedder(
     intra_op_threads: int | None = None,
     cpu_batch_cap: int | None = None,
     share_with=None,
+    role=ModelRole.CORPUS_EMBEDDING,
 ):
-    """Return the release-fixed managed embedder.
+    """Return the release-fixed managed embedder, serving ``role`` (None for no placement role).
 
     ``model_id`` remains explicit so stored-index identity and every serving
     call meet at one validator; any value other than this release's pinned
@@ -153,6 +155,7 @@ def make_embedder(
             threads=threads,
             specific_model_path=specific_path,
             batch_limit=cpu_batch_cap if providers[0] == "CPUExecutionProvider" else None,
+            role=role,
             **({'share_with': share_with} if share_with is not None else {}),
         )
 
@@ -181,6 +184,8 @@ def make_admission_embedder(*, model_id: str):
         model_id=model_id,
         intra_op_threads=admission_intra_op_threads(),
         cpu_batch_cap=ADMISSION_TEACHER_BATCH_SIZE,
+        # Admission is not a placement role; its CPU passes prove no route.
+        role=None,
     )
     engine = getattr(result, "model", None)
     tokenizer = getattr(engine, "tokenizer", None)

@@ -269,3 +269,22 @@ def test_rebuild_publishes_only_fully_configured_tokenizers(monkeypatch):
     assert len(encoder.tokenize(['word word'], input_role='query')[0].ids) == 2
     with pytest.raises(QueryWindowExceeded):
         encoder.tokenize(['word ' * 100], input_role='query')
+
+
+@pytest.mark.parametrize('planned', ['CPUExecutionProvider'], indirect=True)
+def test_a_view_credits_its_work_to_the_role_it_serves(planned):
+    """The duplicate check embeds a saved passage on the query view; that proves
+    the query route, never the corpus route. A view serving no placement role,
+    such as admission, proves nothing."""
+    from daecore.inference.profile import ModelRole
+    from daecore.inference.role_health import ROLE_HEALTH
+
+    def view(role):
+        return embedding.ManagedTextEmbedding(planned.input_spec, providers=['CPUExecutionProvider'], threads=1,
+                                              specific_model_path='fixture', share_with=planned, role=role)
+
+    assert list(view(None).embed(['1'], input_role='passage')) == [1]
+    assert ROLE_HEALTH.evidence(ModelRole.CORPUS_EMBEDDING).served_by is None
+    assert list(view(ModelRole.QUERY_EMBEDDING).embed(['2'], input_role='passage')) == [2]
+    assert ROLE_HEALTH.evidence(ModelRole.QUERY_EMBEDDING).served_by == 'CPUExecutionProvider'
+    assert ROLE_HEALTH.evidence(ModelRole.CORPUS_EMBEDDING).served_by is None
