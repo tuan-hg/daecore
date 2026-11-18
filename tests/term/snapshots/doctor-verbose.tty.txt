@@ -19,7 +19,11 @@ Checking Daecore
     ✓ Storage integrity
       checked 11 Oct 00:00
   Memory store · <t>
-    ✓ Memory store
+    ✓ Exact-word index
+      checked 11 Oct 00:00
+    ✓ Memory links
+      checked 11 Oct 00:00
+    ✓ Search updates
       checked 11 Oct 00:00
   Search index · <t>
     ✓ Index integrity
@@ -51,7 +55,7 @@ Checking Daecore
     ✓ Backups and restore
       checked 11 Oct 00:00
 
-✓ 21 passed · <t>
+✓ 23 passed · <t>
 Checking Daecore
   Installation & settings · <t>
     ✓ Daecore folder
@@ -76,7 +80,11 @@ Checking Daecore
     ✓ Storage integrity
       checked 11 Oct 00:00
   Memory store · <t>
-    ✓ Memory store
+    ✓ Exact-word index
+      checked 11 Oct 00:00
+    ✓ Memory links
+      checked 11 Oct 00:00
+    ✓ Search updates
       checked 11 Oct 00:00
   Search index · <t>
     ✓ Index integrity
@@ -108,7 +116,7 @@ Checking Daecore
     ✓ Backups and restore
       checked 11 Oct 00:00
 
-▲ 20 passed · 1 could not run · <t>
+▲ 22 passed · 1 could not run · <t>
 Checking Daecore
   Installation & settings · <t>
     ✓ Daecore folder
@@ -130,7 +138,11 @@ Checking Daecore
     ✓ Storage integrity
       checked 11 Oct 00:00
   Memory store · <t>
-    ✓ Memory store
+    ✓ Exact-word index
+      checked 11 Oct 00:00
+    ✓ Memory links
+      checked 11 Oct 00:00
+    ✓ Search updates
       checked 11 Oct 00:00
   Search index · <t>
     ✓ Index integrity
@@ -168,4 +180,4 @@ Checking Daecore
            daecore memory backup <path>.
       checked 11 Oct 00:00
 
-✗ 20 passed · 1 failed · <t>
+✗ 22 passed · 1 failed · <t>

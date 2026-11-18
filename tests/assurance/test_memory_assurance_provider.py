@@ -184,15 +184,14 @@ def _connection_with_record(
 
 
 def test_memory_campaign_identity_ignores_empty_sqlite_wal_creation(tmp_path) -> None:
-    from daecore.assurance_runtime.builtin import build_builtin_catalog
-    from daecore.memory.assurance_provider import MemoryLifecycleProvider
+    from daecore.memory.assurance_provider import MemoryLifecycleProvider, MemoryReading
 
     home = tmp_path / "home"
     store = home / "projects" / "default" / "store.enc"
     store.parent.mkdir(parents=True)
     store.write_bytes(b"encrypted-store")
-    provider = MemoryLifecycleProvider(home, b"k" * 32)
-    health = build_builtin_catalog().health_contracts["memory.lifecycle.health"]
+    provider = MemoryLifecycleProvider(MemoryReading(home, b"k" * 32))
+    health = _memory_health("memory.lifecycle.health")
     before = provider.campaign_estimate(health).identity_digest
 
     store.with_name("store.enc-wal").touch()
@@ -431,30 +430,24 @@ def test_a_held_record_keeps_the_references_its_text_still_gives() -> None:
     connection.close()
 
 
-def _memory_health():
-    from daecore.memory.assurance import assurance_declarations
+def _memory_health(health_id="memory.lifecycle.health"):
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
 
-    return assurance_declarations().health_contracts[0]
+    return build_builtin_catalog().health_contracts[health_id]
 
 
 def test_memory_provider_reports_verified_lifecycle_as_pass() -> None:
     from daecore.memory.assurance_provider import (
         MemoryInspection,
         MemoryLifecycleProvider,
+        MemoryReading,
     )
 
-    provider = MemoryLifecycleProvider(
-        ".",
-        b"m" * 32,
-        inspector=lambda: MemoryInspection(present=True, record_count=3),
-    )
+    def links(inspection):
+        return MemoryLifecycleProvider(MemoryReading(".", b"m" * 32, inspector=lambda: inspection))
 
-    result = provider.observe(_memory_health())
-    grown = MemoryLifecycleProvider(
-        ".",
-        b"m" * 32,
-        inspector=lambda: MemoryInspection(present=True, record_count=4, event_count=9),
-    ).observe(_memory_health())
+    result = links(MemoryInspection(present=True, record_count=3)).observe(_memory_health())
+    grown = links(MemoryInspection(present=True, record_count=4, event_count=9)).observe(_memory_health())
 
     assert result.verdict.value == "pass"
     assert result.reason_code == "memory_lifecycle_verified"
@@ -547,3 +540,145 @@ def test_an_obligation_naming_no_record_is_a_projection_fault(operation) -> None
     )
     assert orphaned.projection_faults == 1
     connection.close()
+
+
+_MEMORY_CHECKS = ("memory.lifecycle.health", "memory.word-index.health", "memory.search-updates.health")
+
+
+def _memory_checks(reading):
+    from daecore.memory.assurance_provider import (
+        MemoryLifecycleProvider,
+        MemorySearchUpdatesProvider,
+        MemoryWordIndexProvider,
+    )
+
+    return dict(zip(_MEMORY_CHECKS, (
+        MemoryLifecycleProvider(reading), MemoryWordIndexProvider(reading), MemorySearchUpdatesProvider(reading),
+    ), strict=True))
+
+
+def test_each_memory_check_reports_its_own_problem_from_one_inspection() -> None:
+    """A broken link, a word-index gap and changes still waiting for search each
+    show on their own row; none hides another."""
+    from daecore.assurance.providers import ObservationVerdict
+    from daecore.memory.assurance_provider import MemoryInspection, MemoryReading
+
+    calls = []
+    inspection = MemoryInspection(present=True, record_count=3, projection_outbox_count=2,
+                                  consistency_faults=1, word_index_faults=1)
+    reading = MemoryReading(".", b"m" * 32, inspector=lambda: calls.append("read") or inspection)
+
+    seen = {health_id: check.observe(_memory_health(health_id)) for health_id, check in _memory_checks(reading).items()}
+
+    assert {health_id: (result.verdict, result.reason_code) for health_id, result in seen.items()} == {
+        "memory.lifecycle.health": (ObservationVerdict.FAIL, "memory_consistency_failed"),
+        "memory.word-index.health": (ObservationVerdict.FAIL, "memory_word_index_mismatch"),
+        "memory.search-updates.health": (ObservationVerdict.WARN, "memory_projection_pending"),
+    }
+    # Each check carries only its own facts.
+    assert set(seen["memory.word-index.health"].counts) == {"word_index_faults"}
+    assert set(seen["memory.search-updates.health"].counts) == {"projection_backlog"}
+    assert {"word_index_faults", "projection_backlog"}.isdisjoint(seen["memory.lifecycle.health"].counts)
+    assert calls == ["read"]
+
+
+@pytest.mark.parametrize(("problem", "flagged"), [
+    ({"consistency_faults": 1}, "memory.lifecycle.health"),
+    ({"word_index_faults": 1}, "memory.word-index.health"),
+    ({"projection_outbox_count": 2}, "memory.search-updates.health"),
+], ids=["links", "word-index", "search-updates"])
+def test_each_memory_problem_shows_only_on_its_own_check(problem, flagged) -> None:
+    from daecore.assurance.providers import ObservationVerdict
+    from daecore.memory.assurance_provider import MemoryInspection, MemoryReading
+
+    inspection = MemoryInspection(present=True, record_count=3, **problem)
+    reading = MemoryReading(".", b"m" * 32, inspector=lambda: inspection)
+
+    passing = {
+        health_id: check.observe(_memory_health(health_id)).verdict is ObservationVerdict.PASS
+        for health_id, check in _memory_checks(reading).items()
+    }
+
+    assert passing == {health_id: health_id != flagged for health_id in _MEMORY_CHECKS}
+
+
+def test_without_the_key_every_memory_check_is_marked_unavailable(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
+    from daecore.assurance_runtime.provider_set import build_assurance_provider_set
+    from daecore.config import ResourcesConfig
+
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    providers = build_assurance_provider_set(
+        home=tmp_path, config=SimpleNamespace(index_path=tmp_path / "index.db", resources=ResourcesConfig()),
+        master=None, ledger=SimpleNamespace(), catalog=build_builtin_catalog(),
+        checkpoint_engine=SimpleNamespace(), integrity_owner=SimpleNamespace(), workspace_count=0,
+    )
+
+    assert {check.replace(".health", ".provider") for check in _MEMORY_CHECKS} <= set(providers.unavailable)
+
+
+def test_memory_checks_do_not_apply_before_the_store_exists() -> None:
+    from daecore.assurance.providers import ObservationVerdict
+    from daecore.memory.assurance_provider import MemoryInspection, MemoryReading
+
+    reading = MemoryReading(".", b"m" * 32, inspector=lambda: MemoryInspection(present=False))
+
+    for health_id, check in _memory_checks(reading).items():
+        result = check.observe(_memory_health(health_id))
+        assert (result.verdict, result.reason_code) == (ObservationVerdict.NOT_APPLICABLE, "memory_not_initialized")
+
+
+def test_one_store_inspection_serves_the_three_checks_until_the_store_changes(tmp_path) -> None:
+    from daecore.memory.assurance_provider import MemoryInspection, MemoryReading
+
+    store = tmp_path / "projects" / "default" / "store.enc"
+    store.parent.mkdir(parents=True)
+    store.write_bytes(b"encrypted-store")
+    quick, full = [], []
+    reading = MemoryReading(
+        tmp_path, b"m" * 32,
+        inspector=lambda: quick.append(1) or MemoryInspection(present=True, record_count=1),
+        full_inspector=lambda: full.append(1) or MemoryInspection(present=True, record_count=1),
+    )
+    checks = _memory_checks(reading)
+
+    for _ in range(2):
+        for health_id, check in checks.items():
+            check.observe(_memory_health(health_id))
+    # The full scan Doctor runs is its own reading: a quick one never stands in for it.
+    for health_id, check in checks.items():
+        check.observe_campaign(_memory_health(health_id), None)
+    assert (len(quick), len(full)) == (1, 1)
+
+    store.write_bytes(b"encrypted-store, one memory later")
+    for health_id, check in checks.items():
+        check.observe(_memory_health(health_id))
+    assert len(quick) == 2
+
+
+def test_a_store_read_while_it_changed_or_that_failed_is_read_again(tmp_path) -> None:
+    from daecore.memory.assurance_provider import MemoryInspection, MemoryReading
+
+    store = tmp_path / "projects" / "default" / "store.enc"
+    store.parent.mkdir(parents=True)
+    store.write_bytes(b"encrypted-store")
+    reads = []
+
+    def inspect():
+        reads.append(1)
+        if len(reads) == 1:
+            store.write_bytes(b"written while it was read")
+        if len(reads) == 2:
+            raise OSError("store busy")
+        return MemoryInspection(present=True)
+
+    reading = MemoryReading(tmp_path, b"m" * 32, inspector=inspect)
+
+    reading.quick()
+    with pytest.raises(OSError):
+        reading.quick()
+    reading.quick()
+    reading.quick()
+    assert len(reads) == 3

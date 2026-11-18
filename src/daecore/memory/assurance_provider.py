@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -310,17 +311,21 @@ def inspect_memory_connection(
     )
 
 
+def _store_path(home: Path | str) -> Path:
+    return Path(home) / "projects" / "default" / "store.enc"
+
+
 def inspect_memory_lifecycle(home: Path, master_key: bytes) -> MemoryInspection:
     """Open canonical memory read-only and validate its logical references."""
-    store_dir = Path(home) / "projects" / "default"
-    if not file_probe.path_is_file(store_dir / "store.enc"):
+    store = _store_path(home)
+    if not file_probe.path_is_file(store):
         return MemoryInspection(present=False)
 
     from daecore.memory.canonical import word_index
     from daecore.memory.canonical.store_schema import open_store_snapshot
     from daecore.security.key_material import derive_memory_key
 
-    with open_store_snapshot(store_dir / 'store.enc', derive_memory_key(bytes(master_key))) as connection:
+    with open_store_snapshot(store, derive_memory_key(bytes(master_key))) as connection:
         missing_superseders = _missing_superseders(connection)
         return MemoryInspection(
             present=True,
@@ -333,14 +338,14 @@ def inspect_memory_lifecycle(home: Path, master_key: bytes) -> MemoryInspection:
 
 def inspect_memory_lifecycle_full(home: Path, master_key: bytes) -> MemoryInspection:
     """Scan every canonical lifecycle row while holding a read-only snapshot."""
-    store_dir = Path(home) / "projects" / "default"
-    if not file_probe.path_is_file(store_dir / "store.enc"):
+    store = _store_path(home)
+    if not file_probe.path_is_file(store):
         return MemoryInspection(present=False)
 
     from daecore.memory.canonical.store_schema import open_store_snapshot
     from daecore.security.key_material import derive_memory_key
 
-    with open_store_snapshot(store_dir / 'store.enc', derive_memory_key(bytes(master_key))) as connection:
+    with open_store_snapshot(store, derive_memory_key(bytes(master_key))) as connection:
         return inspect_memory_connection(
             connection,
             record_count=int(connection.execute('SELECT COUNT(*) FROM records').fetchone()[0]),
@@ -348,10 +353,35 @@ def inspect_memory_lifecycle_full(home: Path, master_key: bytes) -> MemoryInspec
         )
 
 
-class MemoryLifecycleProvider:
-    provider_id = "memory.lifecycle.provider"
-    # 7: the word index's entries are compared with the records.
-    provider_version = "7"
+class _StoreInspection:
+    """One kind of inspection, reused while the store's files are unchanged.
+
+    Concurrent callers wait for one read. The result is kept under the
+    store's identity from before the read, so a store that changed during
+    the read is read again by the next caller; a failed read is not kept.
+    """
+
+    def __init__(self, store: Path, inspect: Callable[[], MemoryInspection]) -> None:
+        self._store = store
+        self._inspect = inspect
+        self._lock = threading.Lock()
+        self._kept: tuple[dict[str, Any], MemoryInspection] | None = None
+
+    def __call__(self) -> MemoryInspection:
+        with self._lock:
+            identity = sqlite_subject_identity(self._store)
+            if self._kept is None or self._kept[0] != identity:
+                self._kept = (identity, self._inspect())
+            return self._kept[1]
+
+
+class MemoryReading:
+    """The memory store's inspection, shared by the checks that each judge one part of it.
+
+    Doctor's full scan and the background service's quick inspection stay
+    apart, because the quick one sees less; each is read once and reused
+    until the store changes.
+    """
 
     def __init__(
         self,
@@ -360,59 +390,34 @@ class MemoryLifecycleProvider:
         *,
         inspector: Callable[[], MemoryInspection] | None = None,
         full_inspector: Callable[[], MemoryInspection] | None = None,
-        clock=utc_now,
     ) -> None:
-        self._home = Path(home)
-        self._master_key = bytes(master_key)
-        self._inspector = inspector or (
-            lambda: inspect_memory_lifecycle(self._home, self._master_key)
-        )
-        self._full_inspector = full_inspector or (
-            lambda: inspect_memory_lifecycle_full(self._home, self._master_key)
-        )
+        home, key = Path(home), bytes(master_key)
+        self.store = _store_path(home)
+        self.quick = _StoreInspection(self.store, inspector or (lambda: inspect_memory_lifecycle(home, key)))
+        self.full = _StoreInspection(self.store, full_inspector or (lambda: inspect_memory_lifecycle_full(home, key)))
+
+
+class _MemoryCheck:
+    """A check that judges one part of the shared memory store inspection."""
+
+    provider_id: str
+    provider_version: str
+
+    def __init__(self, reading: MemoryReading, *, clock=utc_now) -> None:
+        self._reading = reading
         self._clock = clock
 
     def observe(self, health: HealthContract) -> ProviderResult:
         self._require_health(health)
-        return self._result_for(self._inspector())
+        return self._judge(self._reading.quick())
 
     def observe_campaign(self, health: HealthContract, _plan: Any) -> ProviderResult:
         self._require_health(health)
-        return self._result_for(self._full_inspector())
-
-    def _result_for(
-        self,
-        inspection: MemoryInspection,
-    ) -> ProviderResult:
-        counts = {
-            "correction_faults": inspection.correction_faults,
-            "consistency_faults": inspection.consistency_faults,
-            "event_faults": inspection.event_faults,
-            "hold_faults": inspection.hold_faults,
-            "holds": inspection.hold_count,
-            "payload_faults": inspection.payload_faults,
-            "projection_faults": inspection.projection_faults,
-            "projection_backlog": inspection.projection_outbox_count,
-            "word_index_faults": inspection.word_index_faults,
-        }
-        measures = {"events": inspection.event_count, "records": inspection.record_count}
-        if inspection.consistency_faults:
-            verdict, reason = ObservationVerdict.FAIL, "memory_consistency_failed"
-        elif inspection.word_index_faults:
-            # Its own reason: the index is rebuilt from the records, which a restore would replace.
-            verdict, reason = ObservationVerdict.FAIL, "memory_word_index_mismatch"
-        elif not inspection.present:
-            verdict, reason = ObservationVerdict.NOT_APPLICABLE, "memory_not_initialized"
-        elif inspection.projection_outbox_count:
-            verdict, reason = ObservationVerdict.WARN, "memory_projection_pending"
-        else:
-            verdict, reason = ObservationVerdict.PASS, "memory_lifecycle_verified"
-        return self._result(verdict, reason, counts, measures)
+        return self._judge(self._reading.full())
 
     def campaign_estimate(self, health: HealthContract) -> CampaignEstimate:
         self._require_health(health)
-        path = self._home / "projects" / "default" / "store.enc"
-        subject = sqlite_subject_identity(path)
+        subject = sqlite_subject_identity(self._reading.store)
         work = sum(
             int(item.get("size", 0))
             for item in subject.values()
@@ -429,30 +434,100 @@ class MemoryLifecycleProvider:
             work_unit="bytes",
         )
 
-    def _require_health(self, health: HealthContract) -> None:
-        if health.provider_id != self.provider_id:
-            raise ValueError("memory provider received the wrong health contract")
-
-    def _result(
-        self,
-        verdict: ObservationVerdict,
-        reason: str,
-        counts: dict[str, int],
-        measures: dict[str, int],
-    ) -> ProviderResult:
+    def _judge(self, inspection: MemoryInspection) -> ProviderResult:
+        counts = self._counts(inspection)
+        verdict, reason = (
+            (ObservationVerdict.NOT_APPLICABLE, "memory_not_initialized")
+            if not inspection.present
+            else self._verdict(inspection)
+        )
         return ProviderResult(
             verdict,
             digest_evidence(self.provider_id, verdict, reason, counts),
             reason_code=reason,
             counts=counts,
             observed_at=self._clock(),
-            measures=measures,
+            measures=self._measures(inspection),
         )
+
+    def _counts(self, inspection: MemoryInspection) -> dict[str, int]:
+        raise NotImplementedError
+
+    def _measures(self, inspection: MemoryInspection) -> dict[str, int]:
+        return {"records": inspection.record_count}
+
+    def _verdict(self, inspection: MemoryInspection) -> tuple[ObservationVerdict, str]:
+        raise NotImplementedError
+
+    def _require_health(self, health: HealthContract) -> None:
+        if health.provider_id != self.provider_id:
+            raise ValueError("memory provider received the wrong health contract")
+
+
+class MemoryLifecycleProvider(_MemoryCheck):
+    """Memory links: each record agrees with its events, holds and corrections, and every reference resolves."""
+
+    provider_id = "memory.lifecycle.provider"
+    # 8: the word index and pending search updates are judged by their own checks.
+    provider_version = "8"
+
+    def _counts(self, inspection: MemoryInspection) -> dict[str, int]:
+        return {
+            "correction_faults": inspection.correction_faults,
+            "consistency_faults": inspection.consistency_faults,
+            "event_faults": inspection.event_faults,
+            "hold_faults": inspection.hold_faults,
+            "holds": inspection.hold_count,
+            "payload_faults": inspection.payload_faults,
+            "projection_faults": inspection.projection_faults,
+        }
+
+    def _measures(self, inspection: MemoryInspection) -> dict[str, int]:
+        return {"events": inspection.event_count, "records": inspection.record_count}
+
+    def _verdict(self, inspection: MemoryInspection) -> tuple[ObservationVerdict, str]:
+        if inspection.consistency_faults:
+            return ObservationVerdict.FAIL, "memory_consistency_failed"
+        return ObservationVerdict.PASS, "memory_lifecycle_verified"
+
+
+class MemoryWordIndexProvider(_MemoryCheck):
+    """Exact-word index: the word index lists exactly the memories the store holds."""
+
+    provider_id = "memory.word-index.provider"
+    provider_version = "1"
+
+    def _counts(self, inspection: MemoryInspection) -> dict[str, int]:
+        return {"word_index_faults": inspection.word_index_faults}
+
+    def _verdict(self, inspection: MemoryInspection) -> tuple[ObservationVerdict, str]:
+        if inspection.word_index_faults:
+            # The index is rebuilt from the records, so its fix differs from the store's.
+            return ObservationVerdict.FAIL, "memory_word_index_mismatch"
+        return ObservationVerdict.PASS, "memory_word_index_verified"
+
+
+class MemorySearchUpdatesProvider(_MemoryCheck):
+    """Search updates: memory changes still waiting to become searchable."""
+
+    provider_id = "memory.search-updates.provider"
+    provider_version = "1"
+
+    def _counts(self, inspection: MemoryInspection) -> dict[str, int]:
+        return {"projection_backlog": inspection.projection_outbox_count}
+
+    def _verdict(self, inspection: MemoryInspection) -> tuple[ObservationVerdict, str]:
+        if inspection.projection_outbox_count:
+            return ObservationVerdict.WARN, "memory_projection_pending"
+        return ObservationVerdict.PASS, "memory_search_updates_current"
 
 
 __all__ = [
     "MemoryInspection",
     "MemoryLifecycleProvider",
+    "MemoryReading",
+    "MemorySearchUpdatesProvider",
+    "MemoryWordIndexProvider",
     "inspect_memory_connection",
     "inspect_memory_lifecycle",
     "inspect_memory_lifecycle_full",

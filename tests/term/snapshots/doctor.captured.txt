@@ -11,7 +11,9 @@ Checking Daecore
     ✓ Encrypted storage
     ✓ Storage integrity
   Memory store · <t>
-    ✓ Memory store
+    ✓ Exact-word index
+    ✓ Memory links
+    ✓ Search updates
   Search index · <t>
     ✓ Index integrity
   Background services · <t>
@@ -30,7 +32,7 @@ Checking Daecore
   Backups & recovery · <t>
     ✓ Backups and restore
 
-✓ 21 passed · <t>
+✓ 23 passed · <t>
 Checking Daecore
   Installation & settings · <t>
     ✓ Daecore folder
@@ -47,7 +49,9 @@ Checking Daecore
     ✓ Encrypted storage
     ✓ Storage integrity
   Memory store · <t>
-    ✓ Memory store
+    ✓ Exact-word index
+    ✓ Memory links
+    ✓ Search updates
   Search index · <t>
     ✓ Index integrity
   Background services · <t>
@@ -66,7 +70,7 @@ Checking Daecore
   Backups & recovery · <t>
     ✓ Backups and restore
 
-▲ 20 passed · 1 could not run · <t>
+▲ 22 passed · 1 could not run · <t>
 Checking Daecore
   Installation & settings · <t>
     ✓ Daecore folder
@@ -80,7 +84,9 @@ Checking Daecore
     ✓ Encrypted storage
     ✓ Storage integrity
   Memory store · <t>
-    ✓ Memory store
+    ✓ Exact-word index
+    ✓ Memory links
+    ✓ Search updates
   Search index · <t>
     ✓ Index integrity
   Background services · <t>
@@ -105,4 +111,4 @@ Checking Daecore
            `daecore doctor`. For a separate manual copy, run
            `daecore memory backup <path>`.
 
-✗ 20 passed · 1 failed · <t>
+✗ 22 passed · 1 failed · <t>

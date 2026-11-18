@@ -240,29 +240,6 @@ def test_acceleration_campaign_provider_executes_the_selected_route() -> None:
     assert result.reason_code == "runtime_provider_execution_failed"
 
 
-def test_memory_provider_prioritizes_consistency_faults_over_projection_lag() -> None:
-    from daecore.memory.assurance_provider import (
-        MemoryInspection,
-        MemoryLifecycleProvider,
-    )
-
-    provider = MemoryLifecycleProvider(
-        ".",
-        b"m" * 32,
-        inspector=lambda: MemoryInspection(
-            present=True,
-            record_count=3,
-            projection_outbox_count=2,
-            consistency_faults=1,
-        ),
-    )
-
-    result = provider.observe(_health(provider.provider_id))
-
-    assert result.verdict.value == "fail"
-    assert result.reason_code == "memory_consistency_failed"
-
-
 def test_retrieval_provider_requires_generation_when_workspaces_exist() -> None:
     from daecore.retrieval.assurance_provider import (
         RetrievalInspection,

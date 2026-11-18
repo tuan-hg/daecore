@@ -974,7 +974,7 @@ class TransferHomes:
             return bytes(bootstrap_master(config=load_config(), home=self.destination).key)
 
     def destination_memory_faults(self) -> dict[str, int]:
-        """The fault counts Doctor's memory check reports for the destination's store.
+        """The fault counts Doctor's Memory links check reports for the destination's store.
 
         ``consistency_faults`` totals every fault, the reference-index ones included.
         """

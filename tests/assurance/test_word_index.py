@@ -113,7 +113,8 @@ def test_each_disagreement_is_found_and_a_rebuild_ends_it(store, tmp_path, plant
     from daecore.assurance.providers import ObservationVerdict
     from daecore.memory.assurance import assurance_declarations
     from daecore.memory.assurance_provider import (
-        MemoryLifecycleProvider,
+        MemoryReading,
+        MemoryWordIndexProvider,
         inspect_memory_lifecycle,
         inspect_memory_lifecycle_full,
     )
@@ -126,8 +127,8 @@ def test_each_disagreement_is_found_and_a_rebuild_ends_it(store, tmp_path, plant
 
     quick, full = inspect_memory_lifecycle(tmp_path, MASTER), inspect_memory_lifecycle_full(tmp_path, MASTER)
     assert (quick.word_index_faults, full.word_index_faults) == (doctor_sees, doctor_sees)
-    (health,) = assurance_declarations().health_contracts
-    result = MemoryLifecycleProvider(tmp_path, MASTER).observe(health)
+    health = {item.health_id: item for item in assurance_declarations().health_contracts}["memory.word-index.health"]
+    result = MemoryWordIndexProvider(MemoryReading(tmp_path, MASTER)).observe(health)
     if doctor_sees:
         assert (result.verdict, result.reason_code) == (ObservationVerdict.FAIL, 'memory_word_index_mismatch')
         assert result.counts['word_index_faults'] == doctor_sees

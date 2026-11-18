@@ -18,6 +18,13 @@ from daecore.assurance.declarations import FeatureDeclarations
 
 _CAPABILITY_ID = "memory.lifecycle"
 _PROVIDER_ID = "memory.lifecycle.provider"
+# Each check that judges one part of the memory store, by public name; Memory
+# links keeps the capability's own id.
+_CHECKS = (
+    ("memory.lifecycle", "Memory links"),
+    ("memory.word-index", "Exact-word index"),
+    ("memory.search-updates", "Search updates"),
+)
 
 
 def assurance_declarations() -> FeatureDeclarations:
@@ -81,25 +88,28 @@ def assurance_declarations() -> FeatureDeclarations:
             "authority:store:records_fts_idx",
         ),
     )
-    health = HealthContract(
-        health_id="memory.lifecycle.health",
-        capability_id=_CAPABILITY_ID,
-        owner=capability.owner,
-        public_name="Memory store",
-        area=AssuranceArea.MEMORY_LIFECYCLE,
-        provider_id=_PROVIDER_ID,
-        standard_evidence=StandardEvidencePolicy.PERSISTED,
-        doctor_requirement=DoctorRequirement.REQUIRED,
-        monitor_policy=MonitorPolicy(300.0, ("memory.changed",), durable_catch_up=True),
-        freshness=FreshnessPolicy.for_cadence(300.0),
-        finding_policy=FindingPolicy("memory.lifecycle"),
-        repair_recipe_ids=(),
-        privacy_class=EvidencePrivacyClass.CONTENT_FREE,
+    checks = tuple(
+        HealthContract(
+            health_id=f"{stem}.health",
+            capability_id=_CAPABILITY_ID,
+            owner=capability.owner,
+            public_name=public_name,
+            area=AssuranceArea.MEMORY_LIFECYCLE,
+            provider_id=f"{stem}.provider",
+            standard_evidence=StandardEvidencePolicy.PERSISTED,
+            doctor_requirement=DoctorRequirement.REQUIRED,
+            monitor_policy=MonitorPolicy(300.0, ("memory.changed",), durable_catch_up=True),
+            freshness=FreshnessPolicy.for_cadence(300.0),
+            finding_policy=FindingPolicy(stem),
+            repair_recipe_ids=(),
+            privacy_class=EvidencePrivacyClass.CONTENT_FREE,
+        )
+        for stem, public_name in _CHECKS
     )
     return FeatureDeclarations(
         capabilities=(capability,),
-        health_contracts=(health,),
-        provider_ids=(_PROVIDER_ID,),
+        health_contracts=checks,
+        provider_ids=tuple(health.provider_id for health in checks),
         agent_capabilities=(
             AgentCapabilityDeclaration(
                 family_id="memory.stewardship",

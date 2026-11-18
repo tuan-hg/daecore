@@ -173,7 +173,12 @@ def build_assurance_provider_set(
         AccelerationProvider,
         ModelInferenceProvider,
     )
-    from daecore.memory.assurance_provider import MemoryLifecycleProvider
+    from daecore.memory.assurance_provider import (
+        MemoryLifecycleProvider,
+        MemoryReading,
+        MemorySearchUpdatesProvider,
+        MemoryWordIndexProvider,
+    )
     from daecore.observability.assurance_provider import (
         EventSchemaCampaignProvider,
         EventSchemaProvider,
@@ -243,10 +248,19 @@ def build_assurance_provider_set(
             "daecore.storage-assurance-subject.v4",
             _storage_paths(resolved_home), normalize_empty_sqlite_wals=True),
         action="Checking encrypted stores . . .", observe=storage.observe_campaign)
+    memory_checks = (
+        (MemoryLifecycleProvider, "Checking memory links . . ."),
+        (MemoryWordIndexProvider, "Checking the exact-word index . . ."),
+        (MemorySearchUpdatesProvider, "Checking search updates . . ."),
+    )
     if master_key is not None:
-        add_campaign(MemoryLifecycleProvider(resolved_home, master_key), "Checking memory lifecycle . . .")
+        # One inspection of the memory store serves the three checks that judge its parts.
+        memory = MemoryReading(resolved_home, master_key)
+        for check, action in memory_checks:
+            add_campaign(check(memory), action)
     else:
-        unavailable[MemoryLifecycleProvider.provider_id] = authority_unavailable
+        for check, _action in memory_checks:
+            unavailable[check.provider_id] = authority_unavailable
     if master_key is not None and config is not None:
         add_campaign(RetrievalProvider(config, master_key, workspace_count=workspace_count),
                      "Checking retrieval generation . . .")

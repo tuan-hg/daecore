@@ -206,8 +206,8 @@ _REASON_MESSAGES = {
     "invalid_intent": "The saved record of which features this installation uses is invalid.",
     "lifecycle_lock_failed": "Daecore could not acquire its lifecycle lock.",
     "memory_consistency_failed": "Stored memory links reference data that no longer exists.",
-    "memory_not_initialized": "The generated-memory store has not been created yet.",
-    "memory_projection_pending": "Generated-memory changes are still waiting to reach retrieval.",
+    "memory_not_initialized": "The memory store has not been created yet.",
+    "memory_projection_pending": "Some memory changes are not searchable yet.",
     "memory_word_index_mismatch": (
         "The word index that exact-word search reads lists different memories than the store holds."
     ),
