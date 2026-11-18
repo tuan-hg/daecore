@@ -44,6 +44,21 @@
       "policy": "relevance-threshold",
       "policy_sha256": "77187fe8695066a690caf307b242634f926c24b0b02669799056febcf7df3c1d",
       "schema": 3
+    },
+    {
+      "binding": {
+        "model_sha256": "aa00304adf03c8bf8b49df659306dc7668024099b328924bc764d4c0de730864",
+        "pipeline_sha256": "f2567eee049ea9413fd4c663a063c3f01a0c8760eceda85d31cbbf1a4c178bd4",
+        "runtime_sha256": "d7fda0ed6f701f3e8c5d90d583790206ceb43ac23fac6db67e187caa8446a6a4"
+      },
+      "coefficients": [
+        0.6329078228969622,
+        -5.43533590157086
+      ],
+      "data_sha256": "da1eca2214f981ae40d7fc27e85a150dded136e23eef600cee2bfc3e868fb003",
+      "policy": "relevance-threshold",
+      "policy_sha256": "77187fe8695066a690caf307b242634f926c24b0b02669799056febcf7df3c1d",
+      "schema": 3
     }
   ],
   "schema": 1

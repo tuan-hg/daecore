@@ -27,7 +27,7 @@ def _search(native_text_searcher, selection=None):
     return native_text_searcher.hybrid_search('anchor', [1.0, 0.0, 0.0], selection=selection)
 
 
-RELEASE_REALIZATIONS = ('cuda-fp16', 'vulkan-fp32', 'metal-fp32')
+RELEASE_REALIZATIONS = ('cuda-fp16', 'vulkan-fp32', 'metal-fp32', 'cpu-fp32')
 
 
 def _release_identity(realization_name):

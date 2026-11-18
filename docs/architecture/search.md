@@ -92,8 +92,9 @@ produce usable scores, search retains the fusion order and reports the
 degradation instead of discarding otherwise usable candidates.
 
 CPU and GPU profiles determine which inference tasks run on which devices. The
-CPU profile reranks on the CPU too; it is much slower, as
-[operating limits](../limitations.md) describe. A profile
+CPU profile reranks on the CPU too, with a relevance mapping measured on the
+CPU's own scores; it is much slower, as [operating limits](../limitations.md)
+describe. A profile
 with GPU support can place corpus embedding, query embedding and reranking
 differently; selecting a GPU profile does not mean every task runs on the GPU. Configuration also permits reranking to be disabled. These are
 different conditions from an enabled reranker failing during a request, and the

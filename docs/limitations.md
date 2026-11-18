@@ -18,7 +18,9 @@ are English-focused; semantic quality on unrelated languages and documents is
 not established by their development panels. Component scores and provider checks
 have the limits described on [the evaluation page](evaluation.md).
 
-The CPU profile reranks on the CPU with the same model, which is slow. On the 12-core Windows machine where it was qualified,
+The CPU profile reranks with the same model on the CPU, with a relevance
+mapping measured on the CPU's own scores. CPU ranking is slow: on the 12-core
+Windows machine where it was qualified,
 using four threads, a warm search took 18.8 seconds at the median and 28.6
 seconds at the 95th percentile; 3 of 80 searches took longer than the
 30-second limit and would time out, and two overlapping searches wait for
