@@ -200,33 +200,27 @@ def build_assurance_provider_set(
     adapters = []
     unavailable = {}
 
-    def add(provider, *, estimate, action, observe=None):
+    def add(provider, *, estimate, observe=None):
         providers.append(provider)
-        adapters.append(CampaignProviderAdapter(
-            provider, estimate=estimate, action=action, observe=observe,
-        ))
+        adapters.append(CampaignProviderAdapter(provider, estimate=estimate, observe=observe))
 
-    def add_campaign(provider, action):
-        add(provider, estimate=provider.campaign_estimate, action=action,
-            observe=provider.observe_campaign)
+    def add_campaign(provider):
+        add(provider, estimate=provider.campaign_estimate, observe=provider.observe_campaign)
 
     from daecore.relay_support.home_location import home_pointer_path
 
     add(RuntimeConfigurationProvider(resolved_home),
         estimate=lambda _health: _path_estimate(
             "daecore.runtime-assurance-subject.v2", (resolved_home / "runtime" / "current",),
-            hash_small_files=True),
-        action="Checking the installed program . . .")
+            hash_small_files=True))
     add(SettingsFileProvider(resolved_home),
         estimate=lambda _health: _path_estimate(
-            "daecore.settings-assurance-subject.v1", (resolved_home / "daecore.toml",), hash_small_files=True),
-        action="Checking the settings file . . .")
+            "daecore.settings-assurance-subject.v1", (resolved_home / "daecore.toml",), hash_small_files=True))
     add(HomeFolderProvider(resolved_home),
         estimate=lambda _health: _path_estimate(
-            "daecore.folder-assurance-subject.v1", (home_pointer_path(),), hash_small_files=True),
-        action="Checking the Daecore folder . . .")
+            "daecore.folder-assurance-subject.v1", (home_pointer_path(),), hash_small_files=True))
     if config is not None:
-        add_campaign(ModelInferenceProvider(config), "Checking model artifacts . . .")
+        add_campaign(ModelInferenceProvider(config))
     else:
         unavailable[ModelInferenceProvider.provider_id] = 'configuration_authority_unreadable'
     # Without settings the operator's GPU reserve is unknown: discovery still
@@ -234,86 +228,73 @@ def build_assurance_provider_set(
     add_campaign(
         AccelerationProvider() if config is not None
         else AccelerationProvider(runtime_verifier=_reserve_unknown),
-        "Checking acceleration providers . . .",
     )
     add(StorageEncryptionProvider(resolved_home, master_supplier=(
             master_supplier if master_supplier is not None else lambda: master)),
         estimate=lambda _health: _path_estimate(
             "daecore.encryption-assurance-subject.v2",
             (resolved_home / "meta.enc", resolved_home / "meta.enc-wal"),
-            normalize_empty_sqlite_wals=True),
-        action="Checking encryption authority . . .")
+            normalize_empty_sqlite_wals=True))
     storage = StorageIntegrityProvider(resolved_home, config=config)
     add(storage, estimate=lambda _health: _path_estimate(
             "daecore.storage-assurance-subject.v4",
             _storage_paths(resolved_home), normalize_empty_sqlite_wals=True),
-        action="Checking encrypted stores . . .", observe=storage.observe_campaign)
-    memory_checks = (
-        (MemoryLifecycleProvider, "Checking memory links . . ."),
-        (MemoryWordIndexProvider, "Checking the exact-word index . . ."),
-        (MemorySearchUpdatesProvider, "Checking search updates . . ."),
-    )
+        observe=storage.observe_campaign)
+    memory_checks = (MemoryLifecycleProvider, MemoryWordIndexProvider, MemorySearchUpdatesProvider)
     if master_key is not None:
         # One inspection of the memory store serves the three checks that judge its parts.
         memory = MemoryReading(resolved_home, master_key)
-        for check, action in memory_checks:
-            add_campaign(check(memory), action)
+        for check in memory_checks:
+            add_campaign(check(memory))
     else:
-        for check, _action in memory_checks:
+        for check in memory_checks:
             unavailable[check.provider_id] = authority_unavailable
     if master_key is not None and config is not None:
-        add_campaign(RetrievalProvider(config, master_key, workspace_count=workspace_count),
-                     "Checking retrieval generation . . .")
+        add_campaign(RetrievalProvider(config, master_key, workspace_count=workspace_count))
     else:
         unavailable[RetrievalProvider.provider_id] = (
             authority_unavailable if master_key is None else 'configuration_authority_unreadable')
     # One reading of the running service serves every check that judges a part of it.
     service = ServiceReading(resolved_home)
     service_files = (resolved_home / "daemon.pid", resolved_home / "runtime" / "current")
-    for provider, schema, extra, action in (
-        (BackgroundServicesProvider(resolved_home, reading=service), "daecore.service-assurance-subject.v2", (),
-         "Checking the background service . . ."),
-        (RunningModelsProvider(resolved_home, reading=service), "daecore.running-models-assurance-subject.v1", (),
-         "Checking running models . . ."),
+    for provider, schema, extra in (
+        (BackgroundServicesProvider(resolved_home, reading=service), "daecore.service-assurance-subject.v2", ()),
+        (RunningModelsProvider(resolved_home, reading=service), "daecore.running-models-assurance-subject.v1", ()),
         (FolderPrivacyProvider(resolved_home, reading=service,
                                inspect=lambda: _private_files(resolved_home, config)),
-         "daecore.privacy-assurance-subject.v1", (resolved_home / "daecore.toml",), "Checking folder privacy . . ."),
+         "daecore.privacy-assurance-subject.v1", (resolved_home / "daecore.toml",)),
         (LiveUpdatesProvider(resolved_home, reading=service), "daecore.live-updates-assurance-subject.v1",
-         (resolved_home / "watcher-state.json",), "Checking live updates . . ."),
+         (resolved_home / "watcher-state.json",)),
         (LabelingProvider(resolved_home, reading=service), "daecore.labeling-assurance-subject.v1",
-         (resolved_home / "classifier-installation.json",), "Checking labeling . . ."),
-        (MemoryImportsProvider(resolved_home, reading=service), "daecore.memory-imports-assurance-subject.v1", (),
-         "Checking agent memory imports . . ."),
+         (resolved_home / "classifier-installation.json",)),
+        (MemoryImportsProvider(resolved_home, reading=service), "daecore.memory-imports-assurance-subject.v1", ()),
     ):
         paths = (*service_files, *extra)
         add(provider, estimate=lambda _health, schema=schema, paths=paths: _path_estimate(
                 schema, paths, hash_small_files=True),
-            action=action, observe=provider.observe_campaign)
+            observe=provider.observe_campaign)
     tasks = BackgroundTasksProvider(resolved_home)
     add(tasks, estimate=lambda _health: _path_estimate(
             "daecore.tasks-assurance-subject.v1", (resolved_home / "scheduler_state.json",),
             hash_small_files=True),
-        action="Checking background tasks . . .", observe=tasks.observe_campaign)
+        observe=tasks.observe_campaign)
     add(McpContinuityProvider(resolved_home), estimate=lambda _health: _path_estimate(
             "daecore.transport-assurance-subject.v1",
-            tuple(sorted(file_probe.path_glob(resolved_home, "mcp_events.jsonl*")))),
-        action="Checking transport continuity . . .")
+            tuple(sorted(file_probe.path_glob(resolved_home, "mcp_events.jsonl*")))))
     if ledger is not None and integrity_owner is not None:
         add(MonitoringRepairProvider(integrity_owner),
-            estimate=lambda _health: _ledger_estimate(ledger, catalog.digest),
-            action="Checking assurance integrity . . .")
+            estimate=lambda _health: _ledger_estimate(ledger, catalog.digest))
     else:
         unavailable[MonitoringRepairProvider.provider_id] = authority_unavailable
     events = EventSchemaProvider(resolved_home)
     providers.append(events)
     adapters.append(EventSchemaCampaignProvider(events, resolved_home))
     host = HostIntegrationsProvider()
-    add(host, estimate=host.campaign_estimate, action="Checking host integrations . . .")
+    add(host, estimate=host.campaign_estimate)
     # The recent writes move with every call, so the check pins no files and a
     # new write leaves the identity Doctor pins for it unchanged.
     add(ModelReportingProvider(),
-        estimate=lambda _health: _path_estimate("daecore.model-reporting-assurance-subject.v1", ()),
-        action="Checking model reporting . . .")
+        estimate=lambda _health: _path_estimate("daecore.model-reporting-assurance-subject.v1", ()))
     if ledger is not None and checkpoint_engine is not None and master_key is not None:
         providers.append(RecoveryCheckpointProvider(ledger, checkpoint_engine))
         adapters.append(RecoverySemanticProvider(

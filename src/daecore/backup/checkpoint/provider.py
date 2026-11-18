@@ -245,7 +245,6 @@ class RecoverySemanticProvider(RecoveryCheckpointProvider):
             work_unit=estimate.work_unit,
             scratch_bytes=estimate.scratch_bytes,
             identity_digest=estimate.identity_digest,
-            action="Verifying recovery checkpoint . . .",
         )
 
     def identity_digest(self, health) -> str:

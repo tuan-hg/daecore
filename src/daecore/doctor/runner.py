@@ -424,7 +424,6 @@ class CampaignRunner:
 
                     def advance(
                         done: int,
-                        action: str | None = None,
                         *,
                         _work_units: int = plan.work_units,
                     ) -> None:
@@ -435,8 +434,6 @@ class CampaignRunner:
                             raise ValueError("provider progress left its measured work bound")
                         local_done = done
                         if progress is not None:
-                            if action is not None:
-                                progress.set_note(action)
                             # Each check reports its own work, in its own unit.
                             progress.update(done)
 

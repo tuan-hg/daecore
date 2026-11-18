@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 import pytest
 
 
-def test_work_plan_requires_measured_work_and_safe_action_copy() -> None:
+def test_work_plan_requires_measured_work() -> None:
     from daecore.assurance.campaign import CampaignWorkPlan
 
     plan = CampaignWorkPlan(
@@ -15,7 +15,6 @@ def test_work_plan_requires_measured_work_and_safe_action_copy() -> None:
         work_unit="bytes",
         scratch_bytes=0,
         identity_digest="a" * 64,
-        action="Checking runtime configuration . . .",
     )
 
     assert plan.work_units == 42
@@ -27,27 +26,6 @@ def test_work_plan_requires_measured_work_and_safe_action_copy() -> None:
             work_unit=plan.work_unit,
             scratch_bytes=0,
             identity_digest=plan.identity_digest,
-            action=plan.action,
-        )
-    with pytest.raises(ValueError, match="spaced dots"):
-        CampaignWorkPlan(
-            provider_id=plan.provider_id,
-            provider_version=plan.provider_version,
-            work_units=1,
-            work_unit=plan.work_unit,
-            scratch_bytes=0,
-            identity_digest=plan.identity_digest,
-            action="Checking runtime configuration…",
-        )
-    with pytest.raises(ValueError, match="spaced dots"):
-        CampaignWorkPlan(
-            provider_id=plan.provider_id,
-            provider_version=plan.provider_version,
-            work_units=1,
-            work_unit=plan.work_unit,
-            scratch_bytes=0,
-            identity_digest=plan.identity_digest,
-            action="Checking runtime configuration...",
         )
 
 

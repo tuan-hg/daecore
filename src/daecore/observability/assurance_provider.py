@@ -294,7 +294,6 @@ class EventSchemaCampaignProvider:
             work_unit="bytes",
             scratch_bytes=0,
             identity_digest=snapshot.identity_digest,
-            action="Checking event records . . .",
         )
 
     def observe_campaign(

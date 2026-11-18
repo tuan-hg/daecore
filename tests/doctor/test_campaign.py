@@ -41,7 +41,6 @@ class _Provider:
             work_unit="artifacts",
             scratch_bytes=self.scratch_bytes,
             identity_digest=_digest(f"identity:{self.provider_id}"),
-            action=f"Checking {health.public_name.lower()} . . .",
         )
 
     def observe_campaign(self, health, plan, advance):
@@ -54,7 +53,7 @@ class _Provider:
         self.calls.append(("observe", health.health_id))
         if self.error is not None:
             raise self.error
-        advance(plan.work_units, plan.action)
+        advance(plan.work_units)
         verdict = ObservationVerdict(self.outcome)
         reason = "verified" if verdict is ObservationVerdict.PASS else "proof_failed"
         return ProviderResult(
@@ -338,9 +337,6 @@ def test_progress_is_created_after_all_plans_and_names_each_check_with_its_own_w
 
         def begin(self, health, plan):
             progress_calls.append(("begin", health.health_id))
-
-        def set_note(self, note):
-            progress_calls.append(("note", note))
 
         def update(self, done):
             progress_calls.append(("update", done))

@@ -504,9 +504,6 @@ class CheckProgress:
         self._end_check()
         self._current, self._plan, self._started = health.health_id, plan, time.monotonic()
 
-    def set_note(self, note: str) -> None:
-        """The bar shows how far Doctor is, not which check runs, so it shows no note."""
-
     def update(self, done: int) -> None:
         if self._current is not None:
             self._bar.update(self._ended * self._SHARE + done * self._SHARE // self._plan.work_units)

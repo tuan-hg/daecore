@@ -44,12 +44,9 @@ def test_analyzing_fills_one_bar_with_an_equal_share_for_each_check() -> None:
     with term.observe_progress(lambda label, done, total, note: seen.append((label, done, total, note))):
         progress.phase(ANALYZING)
         with progress(2) as live:
-            live.begin(stores, SimpleNamespace(action="Checking encrypted stores . . .", work_unit="bytes",
-                                               work_units=3 << 29))
-            live.set_note("Checking encrypted stores . . .")
+            live.begin(stores, SimpleNamespace(work_unit="bytes", work_units=3 << 29))
             live.update(1 << 29)
-            live.begin(hosts, SimpleNamespace(action="Checking host integrations . . .", work_unit="targets",
-                                              work_units=3))
+            live.begin(hosts, SimpleNamespace(work_unit="targets", work_units=3))
             live.update(3)
         # Sealing runs inside the runner after its last check; the command then clears the loader.
         live.update(3 << 29)

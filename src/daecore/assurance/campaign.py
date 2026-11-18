@@ -18,9 +18,6 @@ from daecore.digests import is_sha256
 from daecore.file_hash import sha256_file
 
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$")
-_PRIVATE_PATH = re.compile(
-    r"(?:^|\s)(?:[A-Za-z]:[\\/]|\\\\|/(?:home|Users|var|tmp)(?:[\\/]|$)|~[\\/])"
-)
 
 
 def digest_identity(value: object) -> str:
@@ -144,7 +141,6 @@ class CampaignWorkPlan:
     work_unit: str
     scratch_bytes: int
     identity_digest: str
-    action: str
 
     def __post_init__(self) -> None:
         for value, field in (
@@ -160,17 +156,6 @@ class CampaignWorkPlan:
             work_unit=self.work_unit,
             scratch_bytes=self.scratch_bytes,
         )
-        if (
-            not isinstance(self.action, str)
-            or not self.action.strip()
-            or self.action != self.action.strip()
-            or "\n" in self.action
-            or "…" in self.action
-            or not self.action.endswith(" . . .")
-        ):
-            raise ValueError("Doctor actions must be one line ending in spaced dots")
-        if _PRIVATE_PATH.search(self.action):
-            raise ValueError("Doctor actions cannot expose private absolute paths")
 
 
 class CampaignProviderAdapter:
@@ -181,12 +166,10 @@ class CampaignProviderAdapter:
         provider: Any,
         *,
         estimate: Callable[[HealthContract], CampaignEstimate],
-        action: str,
         observe: Callable[[HealthContract, CampaignWorkPlan], ProviderResult] | None = None,
     ) -> None:
         self._provider = provider
         self._estimate = estimate
-        self._action = action
         self._observe = observe
         self.provider_id = provider.provider_id
         self.provider_version = provider.provider_version
@@ -201,7 +184,6 @@ class CampaignProviderAdapter:
             work_unit=estimate.work_unit,
             scratch_bytes=estimate.scratch_bytes,
             identity_digest=estimate.identity_digest,
-            action=self._action,
         )
 
     def identity_digest(self, health: HealthContract) -> str:
@@ -212,7 +194,7 @@ class CampaignProviderAdapter:
         self,
         health: HealthContract,
         plan: CampaignWorkPlan,
-        advance: Callable[[int, str | None], None],
+        advance: Callable[[int], None],
     ) -> ProviderResult:
         self._require_health(health)
         if plan.provider_id != self.provider_id:
