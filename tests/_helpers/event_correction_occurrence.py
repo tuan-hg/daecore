@@ -8,18 +8,20 @@ from typing import Any
 from daecore.evidence_identity import EvidenceKind, require_canonical_kind
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.correction_history.contracts import (
-    CORRECTION_OCCURRENCE_SCHEMA_VERSION,
     CorrectionHistoryError,
     WinnerDisposition,
-    correction_mode,
 )
 from daecore.memory.records.correction_history.erasure import ERASURE_SUCCESSION_KEY
-from daecore.memory.records.correction_history.validation import (
+from daecore.memory.records.schema import MemoryEvent
+from daecore.memory.records.succession import SUCCESSION_KEY
+from tests._helpers.earlier_correction_contracts import (
+    CORRECTION_OCCURRENCE_SCHEMA_VERSION,
+    correction_mode,
+)
+from tests._helpers.earlier_correction_validation import (
     reopening_instance,
     validate_occurrence_event,
 )
-from daecore.memory.records.schema import MemoryEvent
-from daecore.memory.records.succession import SUCCESSION_KEY
 
 CORRECTION_HISTORY_TYPES = frozenset({MemoryEventType.SUPERSEDED, MemoryEventType.CANCELED_CORRECTION})
 

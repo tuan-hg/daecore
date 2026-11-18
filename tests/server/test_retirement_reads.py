@@ -97,10 +97,10 @@ def test_an_undone_correction_no_longer_names_how_a_memory_ended(served):
     assert _buckets(served, {'id_prefix': ['mem_'], 'state': 'all'}, 'retired_how') == {'inapplicable': 1}
 
 
-def test_a_closing_event_that_names_no_decision_leaves_the_retirement_unknown(exact_population):
-    """The oldest events record neither a winner nor that there was none, so they cannot say replaced."""
+def test_an_old_notice_distinguishes_an_absent_winner_from_an_explicit_retirement(exact_population):
+    """An explicit empty winner records an outright retirement. An absent field leaves the reason unknown."""
     from daecore.memory.records.contracts import MemoryEventType
-    from daecore.memory.records.schema import MemoryEvent
+    from tests._helpers.historical_memory_event import HistoricalEvent as MemoryEvent
 
     _, database, deps = exact_population
     silent, outright = [make_record(f'Owned history {index}.', invalid_at=NOW) for index in range(2)]
@@ -123,12 +123,13 @@ def test_a_closing_event_that_names_no_decision_leaves_the_retirement_unknown(ex
 def test_a_memory_whose_retirement_is_unknown_still_lists_with_its_history(served):
     """Lineage reads the silent event as before, so the listing renders; only the retirement name differs."""
     from daecore.memory.records.contracts import MemoryEventType
-    from daecore.memory.records.schema import MemoryEvent
+    from tests._helpers.evidence_ids import corr_ref
+    from tests._helpers.historical_memory_event import HistoricalEvent as MemoryEvent
 
     silent = make_record('Owned history from an early cleanup.', invalid_at=NOW)
     commit_test_records(served.store.database, [silent], [MemoryEvent(
         record_id=silent.id, event_type=MemoryEventType.SUPERSEDED, created_at=NOW,
-        reason='Retired in an early cleanup.', metadata={'correction_id': 'corr_0123456789abcdef'})])
+        reason='Retired in an early cleanup.', metadata={'correction_id': corr_ref('old notice')})])
     retired = {'id_prefix': ['mem_'], 'state': 'retired'}
     assert _buckets(served, retired, 'retired_how') == {'unknown': 1}
     assert _listed(served, {**retired, 'retired_how': ['unknown']}) == {shown(silent.id)}

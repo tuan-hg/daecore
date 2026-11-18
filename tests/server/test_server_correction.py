@@ -98,11 +98,9 @@ class _CorrectionToolCase:
         self._stores.clear()
 
     def _correction_id(self) -> str:
-        from daecore.memory.records.contracts import MemoryEventType
-        for event in self._fresh_store().list_events():
-            if event.event_type == MemoryEventType.SUPERSEDED and (event.metadata or {}).get('correction_id'):
-                return event.metadata['correction_id']
-        raise AssertionError('no supersession event with a correction_id found')
+        (correction_id,) = self._fresh_store().database.matching_correction_ids('corr_', limit=2)
+        return correction_id
+
 
 
 class CorrectionReasonTests(_CorrectionToolCase):
@@ -142,7 +140,10 @@ class CorrectionReasonTests(_CorrectionToolCase):
             closures = [event for event in store.list_events()
                         if event.event_type is MemoryEventType.SUPERSEDED]
             assert len(closures) == len(targets)
-            assert all(event.reason == reason for event in closures)
+            [decision] = store.database.matching_correction_ids(result['correction_id'], limit=2)
+            operation = store.database.correction_history(decision).operation()
+            assert operation.reason == reason
+            assert {part.event_id for part in operation.targets} == {entry.event_id for entry in closures}
 
 
 class SupersedeValidationTests(_CorrectionToolCase):
@@ -522,15 +523,11 @@ class SupersedeEndToEndTests(_CorrectionToolCase):
         store = self._fresh_store()
         after = store.get(rec.id)
         winner = store.get(after.superseded_by)
-        event = next(
-            item
-            for item in store.list_events()
-            if (item.metadata or {}).get('target_id') == rec.id
-            and (item.metadata or {}).get('correction_id')
-        )
+        operation = store.database.correction_history(after.closed_by).operation()
+        event, = store.database.correction_events(after.closed_by)
         # The reason is trimmed; the new text, like a saved memory's, is kept exactly.
         assert winner.content == '  The web portal runs on port 3000.  '
-        assert event.reason == 'corrected from deployment evidence'
+        assert operation.reason == 'corrected from deployment evidence' and event.reason is None
         assert not {'evidence_refs', 'reason_citations'} & event.metadata.keys()
 
     def test_source_anchored_refused_with_redirect(self):
@@ -1190,17 +1187,13 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
             **correction_arguments(target.id, 'Port is 3000.'),
         ))
 
-        events = [
-            e for e in self._fresh_store().list_events()
-            if e.event_type.value == 'superseded'
-            and (e.metadata or {}).get('target_id') == target.id
-        ]
-        assert len(events) == 1
-        operation = events[0].metadata['operation']
-        assert operation['winner_disposition'] == 'created'
-        replacement = self._fresh_store().get(events[0].metadata['winner_id'])
-        assert replacement.is_current
-        assert operation['winner_incarnation_id'] == replacement.incarnation_id
+        store = self._fresh_store()
+        operation = store.database.correction_history(store.get(target.id).closed_by).operation()
+        assert [slot.memory_id for slot in operation.targets] == [target.id]
+        assert operation.disposition.value == 'created'
+        replacement = store.get(operation.winner_id)
+        assert replacement.is_current and operation.winner_incarnation == replacement.incarnation_id
+
 
 
 class MergeToolTests(_CorrectionToolCase):

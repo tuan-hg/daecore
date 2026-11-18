@@ -93,9 +93,10 @@ def test_destination_cancellations_restore_old_targets_and_remove_only_canceled_
         key: (row.incarnation_id, row.is_current) for key, row in expected.items()}
     assert records[a.id].is_current
     assert all(item.id not in records for item in removed)
-    canceled = [event for event in published['event_list']
-                if event.metadata.get('correction_id') in exclusions.cancellations
-                and event.event_type in {MemoryEventType.SUPERSEDED, MemoryEventType.CANCELED_CORRECTION}]
+    with homes.as_destination(), closing(MemoryStore(load_config())) as store:
+        canceled = [event for correction_id in exclusions.cancellations
+                    for event in store.database.correction_events(correction_id)
+                    if event.event_type in {MemoryEventType.SUPERSEDED, MemoryEventType.CANCELED_CORRECTION}]
     assert canceled and all(event.event_type is MemoryEventType.CANCELED_CORRECTION for event in canceled)
     assert all(event.reason is None for event in canceled)
     assert outcome.erasure_withheld == len(removed)

@@ -531,12 +531,7 @@ INDEX_DDL = (
     "CREATE INDEX IF NOT EXISTS idx_records_origin ON records(origin, origin_subtype)",
     "CREATE INDEX IF NOT EXISTS idx_records_superseded_by ON records(superseded_by, id)",
     "CREATE INDEX IF NOT EXISTS idx_records_classifier_input ON records(classifier_input_digest)",
-    "CREATE INDEX IF NOT EXISTS idx_events_record_id ON events("
-    "record_id, event_type, json_extract(payload, '$.metadata.correction_id'))",
-    "CREATE INDEX IF NOT EXISTS idx_events_winner ON events("
-    "event_type, json_extract(payload, '$.metadata.winner_id'), record_id)",
-    "CREATE INDEX IF NOT EXISTS idx_events_correction ON events("
-    "json_extract(payload, '$.metadata.correction_id'), event_type, record_id)",
+    "CREATE INDEX IF NOT EXISTS idx_events_record_id ON events(record_id, event_type)",
     "CREATE INDEX IF NOT EXISTS idx_events_created_at ON events(created_at)",
     f"CREATE INDEX IF NOT EXISTS idx_events_record_time ON events(record_id, {padded_time_sql('created_at')} DESC)",
     "CREATE INDEX IF NOT EXISTS idx_projection_outbox_enqueued ON projection_outbox(enqueued_at, seq)",

@@ -14,7 +14,7 @@ from daecore.memory.correction import revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.succession import SuccessionEndpoint
 from daecore.time_utils import format_time
-from tests._helpers.correction_conversion import converted, tables
+from tests._helpers.correction_conversion import copied_history, tables
 from tests._helpers.evidence_ids import corr_ref, evt_ref, mem_ref
 from tests._helpers.memory_revisions import reviewed_revisions
 
@@ -183,7 +183,7 @@ def test_losing_a_target_freezes_the_date_the_replacement_currently_carries(stor
     third = _replace(store, store.get(current.id), last, NOW + timedelta(minutes=2))
     if undo_first:
         revert_correction(store, first, now=NOW + timedelta(minutes=3))
-    _events, conn = converted(store)
+    _events, conn = copied_history(store)
     expected = format_time(middle.created_at if undo_first else old.created_at)
     assert store.get(current.id).correction_dates[second] == expected
     assert read_operation(conn, second).carried_date is None

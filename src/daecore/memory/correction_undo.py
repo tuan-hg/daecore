@@ -45,12 +45,7 @@ from daecore.memory.records.contracts import (
     MemoryEventType,
 )
 from daecore.memory.records.correction_history.contracts import WinnerDisposition
-from daecore.memory.records.correction_history.recording import (
-    UndoBinding,
-    record_inverse_effects,
-    replacement_undo_entry,
-    target_undo_entry,
-)
+from daecore.memory.records.correction_history.recording import undo_entry
 from daecore.memory.records.correction_history.undone_effects import UndoneCorrection
 from daecore.memory.records.lifecycle import materialize_lifecycle
 from daecore.memory.records.schema import (
@@ -303,16 +298,8 @@ class _InverseRestoration:
     exclusions: Any
     now: datetime
     author: MemoryAuthor
-    refs: dict
 
-    def binding(self):
-        return UndoBinding(
-            correction_id=self.decision.correction_id, anchor_event_id=self.decision.header_id,
-            recorded_on=self.refs[self.decision.targets[0].commitment].record_id, mode=self.decision.mode,
-            commitment=self.decision.commitment, attribution=self.author.attribution, at=self.now,
-        )
-
-    def restore_targets(self, targets, winner_ref, removal, binding):
+    def restore_targets(self, targets):
         changed, events_out = [], []
         for part, target in targets:
             if part.before is None:
@@ -323,19 +310,15 @@ class _InverseRestoration:
             append_author(target, build_author_entry(self.author, action='reverted', now=self.now,
                                                      correction_id=self.decision.correction_id))
             changed.append(target)
-            events_out.append(target_undo_entry(
-                binding, target, event_id=self.decision.inverse_event_id(part),
-                replacement_id=winner_ref.record_id if winner_ref and not removal else None,
-            ))
+            events_out.append(undo_entry(memory_id=target.id, event_id=self.decision.inverse_event_id(part), at=self.now))
         return changed, events_out
 
     def restore(self, targets, winner: _InverseWinner, effects, *, get_record, applied_cancellations):
         """Apply the inverse: every record changed, every event it writes and the citations it removed."""
-        binding = self.binding()
-        changed, events = self.restore_targets(targets, winner.reference, winner.removal, binding)
+        changed, events = self.restore_targets(targets)
         citations_removed = []
         if winner.record is not None and not winner.removal:
-            winner_events, citations_removed = self.restore_winner(winner.record, winner.history, effects, binding)
+            winner_events, citations_removed = self.restore_winner(winner.record, winner.history, effects)
             events.extend(winner_events)
             changed.append(winner.record)
         canceled = {self.decision.correction_id, *(item.correction_id for item in applied_cancellations)}
@@ -346,10 +329,9 @@ class _InverseRestoration:
             changed.append(record)
         if winner.removable:
             changed = [record for record in changed if record.id != winner.record.id]
-        record_inverse_effects(events)
         return list({record.id: record for record in changed}.values()), events, citations_removed
 
-    def restore_winner(self, winner, history, effects, binding):
+    def restore_winner(self, winner, history, effects):
         winner_part = self.decision.winner
         events_out = []
         citation_effects = [event for event in effects if event.event_type is MemoryEventType.CITATIONS_CHANGED]
@@ -367,12 +349,7 @@ class _InverseRestoration:
         if self.decision.winner_disposition is WinnerDisposition.REOPENED_RETIRED:
             retirement.restore(winner, before, now=self.now)
             winner.metadata[AUTHORS_KEY] = deepcopy(before['authors'])
-        canceled = replacement_undo_entry(
-            binding, winner, event_id=self.decision.inverse_event_id(winner_part),
-            disposition=self.decision.winner_disposition,
-            canceled_assertions=[event.event_id for event in assertions],
-            canceled_citations=[event.event_id for event in citation_effects],
-        )
+        canceled = undo_entry(memory_id=winner.id, event_id=self.decision.inverse_event_id(winner_part), at=self.now)
         events_out.append(canceled)
         # A received cancellation can predate independent later work on a
         # surviving winner. Retain that work's clock and lifecycle credit;
@@ -413,7 +390,6 @@ def prepare_cancellation_inverse(
     now = parse_time(decision.canceled_at)
     if recovery:
         author = MemoryAuthor(**decision.attribution)
-    refs = decision.reference_map
     get_record = _record_reader(store, participants)
     history = store.database.correction_history(decision.correction_id)
     targets, missing_target = _cancellation_targets(history, decision, participants, evidence.exclusions, recovery=recovery)
@@ -438,7 +414,7 @@ def prepare_cancellation_inverse(
     effects = decision.winner_effects(history, winner.history, winner=winner.record) if winner.record is not None else []
     dependencies = (_prove_winner_isolated(store, decision, winner, targets, evidence)
                     if closing_winner and winner.record is not None else set())
-    records, events, citations_removed = _InverseRestoration(store, decision, evidence.exclusions, now, author, refs).restore(
+    records, events, citations_removed = _InverseRestoration(store, decision, evidence.exclusions, now, author).restore(
         targets, winner, effects, get_record=get_record, applied_cancellations=evidence.applied_cancellations,
     )
     return records, events, _inverse_result(decision, winner, targets, citations_removed, now=now), dependencies

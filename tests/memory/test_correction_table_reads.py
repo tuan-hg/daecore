@@ -32,10 +32,12 @@ from daecore.time_utils import format_time
 from tests._helpers import event_correction_reads as by_entries
 from tests._helpers.correction_conversion import (
     UNDONE_SHAPES,
-    converted,
+    copied_history,
+    forgotten_history,
     undone_then_described_memory_forgotten,
 )
 from tests._helpers.correction_names import names_agree
+from tests._helpers.earlier_correction_writes import EarlierWrites
 from tests._helpers.event_correction_operation import named_corrections
 from tests._helpers.evidence_ids import corr_ref, evt_ref
 from tests._helpers.memory_revisions import reviewed_revisions
@@ -50,6 +52,8 @@ class _Tables:
     def __init__(self, store, conn, monkeypatch) -> None:
         self.store, self.conn = store, conn
         self.decisions: list = []
+        self.earlier = EarlierWrites()
+        self.earlier.observe(store.database, monkeypatch)
         database = store.database
         commit_cancellation = database.commit_cancellation
 
@@ -146,6 +150,8 @@ class _Tables:
             " ON op.operation_key = slot.operation_key WHERE op.public_id = ? AND slot.role = 'winner'",
             (correction,)).fetchone()
         winner_history = self.store.subject_events_for_record(winner[0]) if winner and winner[0] else []
+        if reads is by_entries:
+            winner_history = self.earlier.timeline(winner_history)
         found[('owned effects', correction)] = _outcome(
             lambda: [event.event_id for event in history.owned_effects(winner_history)])
         found[('canceled effects', correction)] = _outcome(lambda: history.canceled_effects(winner_history))
@@ -160,10 +166,12 @@ class _Tables:
         """Every read answers the same from the tables as from the history entries, and every entry the tables
         hold names the correction its own metadata names and, by its decision's rows, the memories it names,
         which are what the index holds for that decision."""
-        expected, actual = self.answers(by_entries), self.answers(by_rows)
+        events = self.earlier.timeline(self.store.list_events())
+        with self.earlier.documents(self.conn, events):
+            expected = self.answers(by_entries)
+        actual = self.answers(by_rows)
         differing = {key: (expected[key], actual[key]) for key in expected if expected[key] != actual[key]}
         assert not differing, dict(list(differing.items())[:3])
-        events = self.store.list_events()
         names_agree(self.conn, events)
         assert self._indexed() == {
             ('operation', str(key), *named) for key in self._keys()
@@ -340,30 +348,18 @@ def test_an_undo_that_left_its_retirement_entries_as_they_were_still_leaves_its_
 
 @pytest.mark.parametrize('shape', UNDONE_SHAPES)
 def test_an_undone_correction_whose_description_was_forgotten_answers_its_undo_as_its_history_does(
-        store, monkeypatch, shape):
-    decisions = []
-    commit_cancellation = store.database.commit_cancellation
-
-    def capture(prepare, admit, complete):
-        def prepared():
-            sealed = prepare()
-            decisions.append(sealed[0])
-            return sealed
-        return commit_cancellation(prepared, admit, complete)
-
-    monkeypatch.setattr(store.database, 'commit_cancellation', capture)
-    correction, winner = undone_then_described_memory_forgotten(store, shape, now=NOW)
-    _events, conn = converted(store)
-    winner_history = store.subject_events_for_record(winner.id)
+        shape):
+    decision, events, conn = forgotten_history(shape)
+    correction = decision.correction_id
+    winner_id = decision.reference_map[decision.winner.commitment].record_id
+    winner_history = [event for event in events if event.record_id == winner_id]
     answers = {}
     for reads in (by_entries, by_rows):
         history = reads.correction_history(conn, correction)
-        decision = decisions[-1]
-        if reads is by_entries:
-            decision = by_entries.EventCancellation.from_dict(decision.to_dict())
+        sealed = by_entries.EventCancellation.from_dict(decision.to_dict()) if reads is by_entries else decision
         answers[reads] = (history.event_ids, history.undone, history.transitions(), history.applied(),
                           _outcome(history.assessment)[0],
-                          _outcome(partial(decision.canceled_effects, history, winner_history)))
+                          _outcome(partial(sealed.canceled_effects, history, winner_history)))
     assert answers[by_rows] == answers[by_entries]
     # The undo and the citation change it wrote on the replacement are taken back together.
     assert answers[by_rows][-1][0] == 'answer' and len(answers[by_rows][-1][1]) > 2
@@ -587,7 +583,7 @@ def test_an_undo_keeps_the_citation_change_it_wrote_after_the_memory_that_listed
     later = _correct(store, target, store.get(winner.id), citations=(CitationInput(evidence.id),),
                      at=NOW + timedelta(seconds=11))['correction_id']
     revert_correction(store, later, now=NOW + timedelta(seconds=12))
-    _events, conn = converted(store)
+    _events, conn = copied_history(store)
     history = store.subject_events_for_record(winner.id)
     assertions = [event.event_id for event in _entries(store, winner, MemoryEventType.REAFFIRMED)]
     first_cited, first_cleanup, second_cited, second_cleanup = (
@@ -710,9 +706,11 @@ def test_the_fragments_read_the_tables_of_a_canonical_store_attached_beside_anot
     tables = attach()
     _correct(store, target, winner)
     _correct(store, retired, at=NOW + timedelta(seconds=1))
-    copy = _attached_copy(tables.conn)
+    native = _attached_copy(tables.conn)
+    with tables.earlier.documents(tables.conn, tables.earlier.timeline(store.list_events())):
+        historical = _attached_copy(tables.conn)
     answers = {}
-    for reads in (by_entries, by_rows):
+    for reads, copy in ((by_entries, historical), (by_rows, native)):
         fragments = (reads.retirement_sql(database='canonical_memory'),
                      reads.named_as_winner_sql(database='canonical_memory', record='r'))
         answers[reads] = {row[0]: row[1:] for row in copy.execute(
@@ -869,3 +867,36 @@ def test_a_read_of_one_memory_s_history_costs_the_same_however_much_other_histor
                  if abs(two - one) > 8]
         assert not grown, f'{kind} reads that cost more beside more history (read, steps, then steps): {grown}'
     assert set(decoded) <= {*memories, *ids}
+
+
+def test_transfer_proves_an_outright_retirement_without_a_public_correction_id():
+    from daecore.memory.canonical.correction_row_data import RouteEvidence
+    from daecore.memory.canonical.correction_rows import Position, read_history, write_operation
+    from daecore.memory.canonical.correction_transfer import (
+        admit_correction,
+        correction_members,
+        verify_corrections,
+    )
+    from daecore.memory.records.correction_history.derivation import derive
+    from daecore.memory.records.correction_history.operations import Absent, Operation, Participant
+    from tests._helpers.correction_conversion import tables, timeline
+    from tests._helpers.records import make_record
+
+    at = datetime(2026, 11, 9, tzinfo=UTC)
+    record = make_record('An old retired limit.', invalid_at=at)
+    entry = MemoryEvent(record_id=record.id, event_type=MemoryEventType.SUPERSEDED, created_at=at)
+    notice = Operation(public_id=None, kind='retire', at=at, reason='The limit expired.', attribution={},
+                       recorded_on=record.id, assertion=None,
+                       participants=(Participant('target', record.id, Absent.UNKNOWN, None, entry.event_id),),
+                       disposition=WinnerDisposition.NONE, ownership=None, forgotten_targets=0, incoming_before=None)
+    source = timeline(tables(), [entry])
+    receiver = timeline(tables(), [entry])
+    write_operation(source, notice, description='unknown', position=Position(1),
+                    route_evidence={0: RouteEvidence('recorded', record.succession)})
+    member, = correction_members(source, [(1, entry.event_id)])
+    local_key = admit_correction(receiver, member)
+    verify_corrections(receiver, {}, {record.id: record})
+    history = derive(read_history(receiver, [record.id]))
+    assert not history.faults
+    assert history.expected[record.id].state.period == (local_key, format_time(at))
+    assert history.expected[record.id].state.succession == record.succession

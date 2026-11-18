@@ -147,7 +147,14 @@ def test_a_merge_names_every_memory_it_retired(served):
     assert view['replacement']['disposition'] == 'created'
 
 
-def test_an_undone_correction_keeps_its_dates_and_restored_memories_only(served):
+def test_an_undone_correction_keeps_its_dates_and_restored_memories_only(served, monkeypatch):
+    from datetime import timezone
+
+    from daecore.local_zone import tzinfo_zone
+    from daecore.time_utils import LocalCalendar
+
+    local = LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    monkeypatch.setattr('daecore.time_utils.calendar', lambda: local)
     tools, _base, store = served
     old = store.remember('Use port 3001.').record
     done = _correct(tools, 'replace', old.id, 'A reason that the undo removes.', new_content='Use port 3002.')
@@ -156,6 +163,7 @@ def test_an_undone_correction_keeps_its_dates_and_restored_memories_only(served)
     view = _view(tools, done['correction_id'])
 
     assert view['undone'] is True and view['undone_at'] >= view['at']
+    assert view['at'].endswith('-05:00') and view['undone_at'].endswith('-05:00')
     assert view['retired'] == [{'id': shown(old.id), 'state': 'current'}]
     # The reason and the removed replacement are gone, and nothing is left to undo.
     assert not {'reason', 'created_by', 'replacement', 'undo', 'citations_added'} & view.keys()

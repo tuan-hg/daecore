@@ -21,7 +21,6 @@ from daecore.memory.records.correction_history.contracts import (
     CorrectionHistoryError,
     WinnerDisposition,
 )
-from daecore.memory.records.correction_history.recording import minimize_target_entry
 from daecore.memory.records.correction_history.validation import validate_snapshot
 from daecore.memory.records.exclusion_identity import instance_commitment
 from daecore.memory.records.succession import (
@@ -498,13 +497,6 @@ class Cancellation:
 
     def inverse_event_id(self, participant, *, effect='state'):
         return derive(EvidenceKind.EVENT, f'correction-inverse-v1:{self.correction_id}:{participant.commitment}:{effect}')
-
-    def minimize_event(self, event, *, canonical_undo_at=None):
-        """Replace only this decision's target event with a body-free audit fact."""
-        times = self._audit_facts.times
-        if canonical_undo_at is not None:
-            times = times | {canonical_undo_at}
-        return minimize_target_entry(self, event, accepted_times=times)
 
     def minimize(self, exclusions):
         refs = tuple(item.minimize(exclusions) for item in self.references)

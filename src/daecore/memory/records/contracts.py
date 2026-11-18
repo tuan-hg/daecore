@@ -59,9 +59,6 @@ MAX_MEMORY_CONTENT_BYTES = 200 * 1024
 # document the memory cites. Memories stored before this limit stay readable and correctable up to the ceiling.
 NEW_MEMORY_TEXT_BYTES = 16 * 1024
 
-# Event-level instants share one presentation contract. Citation and snapshot
-# times remain owned by those nested values; canonical serialization stays UTC.
-EVENT_HEADER_TIME_PATHS = (('created_at',), ('metadata', 'canceled_at'))
 
 
 class MemoryEventType(str, Enum):
@@ -92,7 +89,7 @@ class MemoryEventType(str, Enum):
     # A replacement or reviewed path member took part in a decision. Its slot binds this entry
     # to the operation and exact instance. The entry grants no assertion or lifecycle credit.
     CORRECTION_PARTICIPANT = 'correction_participant'
-    # A canceled decision retains structural proof but no reason or reason quotes.
+    # The original target's timeline position after undo. Its participant slot identifies the canceled decision.
     CANCELED_CORRECTION = 'canceled_correction'
     # Emitted when a record's routing facets are re-derived from its
     # existing content (classifier re-stamp); declared types are preserved

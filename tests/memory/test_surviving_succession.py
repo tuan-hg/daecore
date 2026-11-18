@@ -7,11 +7,13 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.memory.canonical.correction_row_data import RouteEvidence
+from daecore.memory.canonical.correction_rows import read_operation
 from daecore.memory.correction import CurrentReplacementRequiredError, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.correction_state import resolve_successor
 from daecore.memory.forget import FORGET_DELAY, execute_due_forgets, plan_forget, schedule_forget
-from daecore.memory.records.correction_history.erasure import ERASURE_SUCCESSION_KEY
+from daecore.memory.records.correction_history.operations import Absent
 from daecore.memory.records.succession import (
     TERMINAL_SUCCESSION,
     UNAVAILABLE_SUCCESSION,
@@ -19,8 +21,8 @@ from daecore.memory.records.succession import (
     prepare_surviving_successors,
 )
 from daecore.memory.store import MemoryStore
-from tests._helpers.event_correction_replay import correction_state_conflicts
 from tests._helpers.memory_revisions import reviewed_revisions
+from tests._helpers.memory_state import assert_retirements_match_decisions
 from tests._helpers.records import make_record
 
 pytestmark = pytest.mark.usefixtures('frozen_forget_clock', 'forget_executor_authority')
@@ -58,21 +60,19 @@ def test_scheduled_erasure_preserves_a_later_predecessors_current_successor(tmp_
         assert after.memory_revision != before.memory_revision
         assert after.record.succession == SuccessionEndpoint('successor', c.id, c.incarnation_id)
         assert resolve_successor(after.record, store.get).last_available.id == c.id
-        history = store.database.correction_events(original['correction_id'])
-        assert history[0].metadata['winner_erased'] is True and history[0].metadata['winner_id'] is None
-        assert history[0].metadata[ERASURE_SUCCESSION_KEY] == after.record.succession.to_dict()
-        assert history[0].reason == 'The configuration changed.'
-        assert correction_state_conflicts(
-            {record.id: record for record in store.list_records(include_inactive=True)}, store.list_events(),
-        ) == set()
+        decision = read_operation(store.database._connection(), original['correction_id'])
+        operation = decision.assessment.operation
+        assert operation.winner.memory_id is Absent.ERASED
+        target = next(place for place, slot in enumerate(operation.participants) if slot.known_id == a.id)
+        assert decision.route_evidence[target] == RouteEvidence('forgotten', after.record.succession)
+        assert operation.reason == 'The configuration changed.'
+        assert_retirements_match_decisions(store)
         with pytest.raises(CurrentReplacementRequiredError):
             _replace(store, unrelated, after.record, 1500)
         _replace(store, c, after.record, 1501)
         assert store.get(a.id).is_current and store.get(a.id).succession is None
         assert not store.get(c.id).is_current
-        assert correction_state_conflicts(
-            {record.id: record for record in store.list_records(include_inactive=True)}, store.list_events(),
-        ) == set()
+        assert_retirements_match_decisions(store)
     finally:
         store.close()
 
@@ -170,9 +170,7 @@ def test_erasure_keeps_later_reopenings_when_a_prior_correction_subject_is_remov
         _replace(store, b, c, 4)
         execute_due_forgets(config, now=_NOW + FORGET_DELAY + timedelta(seconds=1), store=store)
         assert store.get(b.id) is None and store.get(a.id).superseded_by == c.id
-        assert correction_state_conflicts(
-            {record.id: record for record in store.list_records(include_inactive=True)}, store.list_events(),
-        ) == set()
+        assert_retirements_match_decisions(store)
 
 
 def test_later_erasure_composes_existing_authority_without_retaining_the_removed_intermediate(tmp_path):
@@ -197,9 +195,7 @@ def test_later_erasure_composes_existing_authority_without_retaining_the_removed
             assert authority.successions_for([ErasureTarget(b.id, b.incarnation_id), ErasureTarget(c.id, c.incarnation_id)]) == {
                 b.id: endpoint, c.id: endpoint,
             }
-        assert correction_state_conflicts(
-            {record.id: record for record in store.list_records(include_inactive=True)}, store.list_events(),
-        ) == set()
+        assert_retirements_match_decisions(store)
 
 
 def test_interrupted_erasure_keeps_routing_for_restart_convergence(tmp_path, monkeypatch, frozen_forget_clock):

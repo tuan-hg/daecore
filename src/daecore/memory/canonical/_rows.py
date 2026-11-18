@@ -59,15 +59,8 @@ def replace_reference_index(
 
 
 def insert_event(conn: Any, event: MemoryEvent) -> None:
-    from daecore.memory.records.correction_history.validation import reopening_instance
-
-    reopening_instance(event)
     if event.event_type in ASSERTION_EVENT_TYPES:
         assertion_credit(event.metadata)
-    if event.event_type is MemoryEventType.SUPERSEDED:
-        from daecore.memory.records.correction_history.validation import validate_occurrence_event
-
-        validate_occurrence_event(event.metadata, subject=event.record_id, event_id=event.event_id)
     payload = event.to_dict()
     rowid = conn.execute(_EVENT_INSERT_SQL, event_row(event, payload=payload)).fetchone()[0]
     write_event_projections(conn, event, rowid, payload)

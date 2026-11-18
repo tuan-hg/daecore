@@ -15,8 +15,8 @@ from daecore.memory.store import MemoryStore
 from daecore.operations.contract import Initiator
 from daecore.operations.runtime import operation_scope
 from daecore.security.key_material import bootstrap_master, derive_memory_key
-from tests._helpers.event_correction_replay import correction_state_conflicts
 from tests._helpers.memory_revisions import reviewed_revisions
+from tests._helpers.memory_state import assert_retirements_match_decisions
 from tests.backup.checkpoint._restore_fixtures import (  # noqa: F401
     _config,
     _offline_restore_host,
@@ -90,8 +90,7 @@ def test_restore_preserves_surviving_succession_without_recreating_a_missing_bod
             assert resolve_successor(a_now, restored.get).state == 'unavailable'
             assert restored.database.replaced_memories(recreated.id) == ()
             assert plan_forget(config, reference=recreated.id).record_ids == (recreated.id,)
-        records = {record.id: record for record in restored.list_records(include_inactive=True)}
-        assert correction_state_conflicts(records, restored.list_events()) == set()
+        assert_retirements_match_decisions(restored)
     from tests._helpers.assurance import memory_faults
 
     assert memory_faults(home, master)['consistency_faults'] == 0

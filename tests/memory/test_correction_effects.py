@@ -264,19 +264,23 @@ def test_undo_of_a_citation_refresh_restores_its_prior_locator_unless_reasserted
     _healthy(store)
 
 
-def test_assurance_rejects_an_effect_id_borrowed_from_independent_work(store):
+def test_earlier_history_rejects_an_effect_id_borrowed_from_independent_work(store, monkeypatch):
     from copy import deepcopy
 
     from daecore.memory.records.contracts import MemoryEventType
+    from tests._helpers.earlier_correction_writes import EarlierWrites
     from tests._helpers.event_correction_replay import correction_state_conflicts
 
+    earlier = EarlierWrites()
+    earlier.observe(store.database, monkeypatch)
     winner = store.remember('The valid shared policy.', now=NOW).record
     target = store.remember('A mistaken policy.', now=NOW).record
     correction = _replace(store, target, winner)
     # An independent later assertion of the same policy.
     store.remember('The valid shared policy.', now=NOW)
-    events = deepcopy(store.list_events())
-    later = next(event for event in events if event.event_type is MemoryEventType.REAFFIRMED)
+    events = deepcopy(earlier.timeline(store.list_events()))
+    later, = (event for event in events if event.event_type is MemoryEventType.REAFFIRMED
+              and 'correction_id' not in event.metadata)
     header = next(event for event in events if event.metadata.get('operation'))
     header.metadata['operation']['owned_event_ids'].append(later.event_id)
 
@@ -308,8 +312,8 @@ def test_a_correction_without_inverse_facts_reads_as_incomplete_with_its_unknown
 def test_a_retirement_carrying_an_erased_replacement_flag_reads_as_incomplete(store):
     from daecore.memory.records.authorship import UNATTRIBUTED
     from daecore.memory.records.correction_history.contracts import WinnerDisposition
-    from daecore.memory.records.correction_history.recording import prepare_correction
     from daecore.memory.records.correction_history.snapshots import retirement_snapshot
+    from tests._helpers.earlier_correction_entries import earlier_correction as prepare_correction
     from tests._helpers.event_correction_operation import CorrectionHistory
     from tests._helpers.evidence_ids import corr_ref
 
@@ -345,9 +349,9 @@ def test_a_malformed_older_replacement_reference_is_kept_as_recorded_not_read_as
 def test_an_undo_entry_naming_another_correction_does_not_prove_this_decision_applied(label):
     from daecore.memory.records.contracts import MemoryEventType
     from daecore.memory.records.correction_history.contracts import CorrectionHistoryError
-    from daecore.memory.records.schema import MemoryEvent
     from tests._helpers.event_correction_operation import CorrectionHistory
     from tests._helpers.evidence_ids import corr_ref, evt_ref, mem_ref
+    from tests._helpers.historical_memory_event import HistoricalEvent as MemoryEvent
 
     anchor, commitment = evt_ref('anchor'), 'c' * 64
     undo = MemoryEvent(record_id=mem_ref('target'), event_type=MemoryEventType.CORRECTION_REVERTED, created_at=NOW,
@@ -426,18 +430,19 @@ def test_accidental_undo_has_no_authored_reason_and_rejects_one_before_writing(s
 def test_undo_keeps_exact_instance_checks_after_reopening_a_target(store):
     from copy import deepcopy
 
-    from tests._helpers.event_correction_replay import correction_state_conflicts
+    from daecore.memory.canonical.correction_rows import read_history
+    from daecore.memory.records.correction_history.derivation import compare, derive
 
     target = store.remember('A retained original claim.', now=NOW).record
     winner = store.remember('A separately retained replacement.', now=NOW).record
     correction = _replace(store, target, winner)
     revert_correction(store, correction['correction_id'], now=NOW + timedelta(seconds=1))
     records = {record.id: deepcopy(record) for record in store.list_records(include_inactive=True)}
-    events = store.list_events()
-    assert correction_state_conflicts(records, events) == set()
+    rebuilt = derive(read_history(store.database._connection()))
+    assert compare(rebuilt, records).conflicts == set()
 
     # The public content id is unchanged, but this is no longer the saved
     # instance reviewed by the correction and restored by its inverse.
     records[target.id].incarnation_id = 'f' * 64
     assert records[target.id].incarnation_id != target.incarnation_id
-    assert correction_state_conflicts(records, events) == {target.id}
+    assert compare(rebuilt, records).conflicts == {target.id}

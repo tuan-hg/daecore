@@ -16,8 +16,8 @@ from daecore.memory.canonical.correction_schema import CORRECTION_INDEXES, CORRE
 from daecore.memory.canonical.store_schema import DURABLE_REFERENCE_INDEX_DDL, REFERENCE_INDEXES
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.correction_history.contracts import WinnerDisposition
-from daecore.memory.records.correction_history.erasure import erasure_succession
 from daecore.memory.records.correction_history.operations import Absent, Operation, Participant
+from tests._helpers.earlier_correction_erasure import erasure_succession
 from tests._helpers.event_correction_operation import CorrectionHistory
 
 _HISTORY_TYPES = ('superseded', 'canceled_correction', 'correction_reverted')
@@ -42,15 +42,34 @@ def timeline(conn, entries):
     return conn
 
 
-def converted(store):
-    """The store's timeline beside rows converted from it: each correction as its history proves it, at the place of
-    its first entry, with its undo and any route forgetting recorded for a target. One that lists no effects holds
-    those its entries show it wrote; an undone
-    reopening whose description is gone keeps, as its replacement's prior state, the state its undo restored; an
-    undo's compensating entries are the citation changes the timeline records for it, which stay when the undo
-    entry that listed them is forgotten."""
-    events = store.list_events()
-    return events, converted_entries(events)
+def copied_history(store):
+    """Copy the native decisions and timeline, including gaps in append positions, for destructive row tests."""
+    source = store.database._connection()
+    conn = timeline(tables(), ())
+    for name, columns in [('events', 'rowid,event_id,record_id,event_type,created_at,payload'),
+                          *((table, '*') for table in CORRECTION_TABLES)]:
+        rows = source.execute(f'SELECT {columns} FROM {name}').fetchall()
+        if rows:
+            conn.executemany(f"INSERT INTO {name} VALUES ({','.join('?' * len(rows[0]))})", rows)
+    return store.list_events(), conn
+
+
+def forgotten_history(shape):
+    """Earlier writer output after undo and erasure, including the sealed decision with the same identities."""
+    from pathlib import Path
+
+    from daecore.memory.records.cancellation import Cancellation
+    from tests._helpers.historical_memory_event import HistoricalEvent
+
+    name = dict(zip(UNDONE_SHAPES, ('reused', 'reopened', 'reopened-partial'), strict=True))[shape]
+    document = json.loads((Path(__file__).parents[1] / 'fixtures' / 'forgotten_corrections' / f'{name}.json').read_bytes())
+    events = [HistoricalEvent.from_dict(payload) for _position, payload in document['events']]
+    conn = timeline(tables(), ())
+    conn.executemany('INSERT INTO events VALUES (?,?,?,?,?,?)', [
+        (position, event.event_id, event.record_id, event.event_type.value, payload['created_at'], json.dumps(payload))
+        for (position, payload), event in zip(document['events'], events, strict=True)])
+    _write_converted_operations(conn, events)
+    return Cancellation.from_dict(document['decision']), events, conn
 
 
 def converted_entries(events):
@@ -61,10 +80,21 @@ def converted_entries(events):
 
 def seed_converted_history(store, records, events):
     """Store a fixture with the operation evidence its older entries established."""
-    from daecore.memory.canonical.query_projection import refresh_retirement_activity
+    seed_converted_database(store.database, records, events)
 
-    store.database.commit_record_events(records, events)
-    conn = store.database._connection()
+
+def seed_converted_database(database, records, events):
+    from daecore.memory.canonical.query_projection import refresh_retirement_activity
+    from daecore.memory.records.schema import MemoryEvent
+    from tests._helpers.historical_memory_event import HistoricalEvent
+
+    stored = [MemoryEvent(event_id=event.event_id, record_id=event.record_id, event_type=event.event_type,
+                          created_at=event.created_at) if isinstance(event, HistoricalEvent) else event
+              for event in events]
+    database.commit_record_events(records, stored)
+    if not any(event.event_type.value in _HISTORY_TYPES for event in events):
+        return
+    conn = database._connection()
     with conn:
         _write_converted_operations(conn, events)
         refresh_retirement_activity(conn, [row[0] for row in conn.execute('SELECT operation_key FROM correction_operations')])
@@ -75,15 +105,20 @@ def _write_converted_operations(conn, events):
     groups, effects, compensating = {}, {}, {}
     for event in events:
         correction = (event.metadata or {}).get('correction_id')
-        if event.event_type is MemoryEventType.SUPERSEDED and correction is None:
-            # An unidentified historical notice can name a route without proving that its memory is retired.
+        decision_fields = {'winner_id', 'merge', 'mode', 'operation'}
+        if event.event_type is MemoryEventType.SUPERSEDED and (
+                correction is None or decision_fields.isdisjoint(event.metadata)):
+            # A notice can prove an outright retirement independently of whether it kept a public identifier.
             route = erasure_succession(event.metadata)
+            outright = 'winner_id' in event.metadata and event.metadata['winner_id'] is None
             notice = Operation(
-                public_id=None, kind='unknown', at=event.created_at, reason=event.reason, attribution={},
+                public_id=correction, kind='retire' if outright else 'unknown', at=event.created_at,
+                reason=event.reason, attribution={},
                 assertion=None, recorded_on=event.record_id,
                 participants=(Participant('target', event.record_id, Absent.UNKNOWN, None, event.event_id),),
-                disposition=Absent.UNKNOWN, ownership=None, forgotten_targets=0, incoming_before=None)
-            write_operation(conn, notice, description='kept', position=Position(rowids[event.event_id]),
+                disposition=WinnerDisposition.NONE if outright else Absent.UNKNOWN, ownership=None,
+                forgotten_targets=0, incoming_before=None)
+            write_operation(conn, notice, description='unknown' if outright else 'kept', position=Position(rowids[event.event_id]),
                             route_evidence={0: RouteEvidence('historical', route)} if route is not None else {})
         elif event.event_type.value in _HISTORY_TYPES:
             groups.setdefault(correction, []).append(event)

@@ -99,12 +99,6 @@ def new_correction_id() -> str:
     return mint(EvidenceKind.CORRECTION)
 
 
-# --------------------------------------------------------------------------
-# Atomic correction commit — record mutation(s) + the correction event in ONE
-# store-lock hold. Reversibility is by construction only if the state change and
-# the event that carries its revert snapshot are durable together.
-# --------------------------------------------------------------------------
-
 def commit_under_lock(
     store: Any,
     mutate,
@@ -393,7 +387,7 @@ class _CorrectionWrite:
         assertion = MemoryEvent(
             record_id=change.winner.id, event_type=MemoryEventType.REAFFIRMED, created_at=now,
             reason='correction deliberately adopted retained memory',
-            metadata={'correction_id': self.correction_id, **self.request.author.attribution, 'assertion': provenance},
+            metadata={**self.request.author.attribution, 'assertion': provenance},
         )
         materialize_lifecycle(change.winner, events=[*self.store.subject_events_for_record(change.winner.id), assertion],
                               undone=self.store.database.undone_effects_for_record(change.winner.id),
@@ -609,8 +603,8 @@ def supersede_record(
     (:func:`~daecore.memory.correction_citations.carried_citations`).
 
     Refuses missing/already-superseded targets and source-anchored classes.
-    Emits one rich ``SUPERSEDED`` event carrying ``correction_id`` and the revert
-    snapshot.
+    Records the decision and its participants together with their timeline entries.
+    Undo reads the prior state from the stored decision.
 
     Returns ``{correction_id, target_id, winner_id, mode}`` where mode is
     ``retire`` or ``replace``; a carrying replacement adds ``citations_carried``
@@ -647,10 +641,9 @@ def merge_records(
     merge). An existing current or retired winner follows the retained-winner rules
     above.
 
-    Refuses missing / already-retired / source-anchored targets. Emits one
-    ``SUPERSEDED`` event per target (all sharing ``correction_id`` and carrying
-    ``mode='merge'`` and that target's prior state). One group header keeps the
-    winner's prior state and effect identities. Returns
+    Refuses missing, already-retired and source-anchored targets. One decision
+    links the participants' timeline entries, their prior states and the effects
+    of the merge. Returns
     ``{correction_id, target_ids, winner_id, mode='merge'}``. ``carry_citations``
     works as in :func:`supersede_record`, over every target.
     """

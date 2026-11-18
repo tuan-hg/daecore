@@ -27,14 +27,15 @@ from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.succession import SuccessionEndpoint
 from tests._helpers.correction_conversion import (
     UNDONE_SHAPES,
-    converted,
     converted_entries,
+    copied_history,
     forget,
+    forgotten_history,
     tables,
     timeline,
-    undone_then_described_memory_forgotten,
 )
 from tests._helpers.correction_names import names_agree
+from tests._helpers.earlier_correction_writes import EarlierWrites
 from tests._helpers.evidence_ids import corr_ref, evt_ref, mem_ref
 from tests._helpers.memory_revisions import reviewed_revisions
 
@@ -65,13 +66,15 @@ def test_a_reason_kept_only_on_a_surviving_replacement_still_explains_an_undo_bl
     assert store.get(new.id).is_current
 
 
-def test_an_older_undos_own_reason_survives_transfer_and_forgets_the_memory_it_names(store):
+def test_an_older_undos_own_reason_survives_transfer_and_forgets_the_memory_it_names(store, monkeypatch):
+    earlier = EarlierWrites()
+    earlier.observe(store.database, monkeypatch)
     target, winner, cited = [store.remember(text, now=NOW).record for text in ('Old rule.', 'New rule.', 'Evidence.')]
     correction = _correct(store, target, winner)
     revert_correction(store, correction, now=NOW + timedelta(days=1))
     reason = f'The original decision overlooked {cited.id}.'
     events = [replace(entry, reason=reason) if entry.event_type is MemoryEventType.CORRECTION_REVERTED else entry
-              for entry in store.list_events()]
+              for entry in earlier.timeline(store.list_events())]
     source = converted_entries(events)
     received = timeline(tables(), events)
     for member in correction_members(source, list(source.execute('SELECT rowid,event_id FROM events ORDER BY rowid'))):
@@ -103,9 +106,8 @@ def test_a_conflict_in_a_replacements_earlier_history_refuses_the_whole_new_corr
 
 
 @pytest.mark.parametrize('shape', UNDONE_SHAPES)
-def test_an_undone_correction_names_the_same_memories_after_its_describing_memory_is_forgotten(store, shape):
-    undone_then_described_memory_forgotten(store, shape, now=NOW)
-    events, conn = converted(store)
+def test_an_undone_correction_names_the_same_memories_after_its_describing_memory_is_forgotten(shape):
+    _decision, events, conn = forgotten_history(shape)
     compared = names_agree(conn, events)
     # The undo's entry on the replacement is left, and for a reopening the assertion that reopened it.
     assert compared[MemoryEventType.CORRECTION_REVERTED.value] >= 1
@@ -120,8 +122,9 @@ def test_a_route_forgetting_recorded_is_named_by_the_entry_that_still_closes_its
     # The second policy alone leaves; a forget request would take the first with it, as its earlier wording.
     middle = store.get(middle.id)
     store.database.commit_erasure({middle.id: middle.incarnation_id})
-    events, conn = converted(store)
-    assert names_agree(conn, events)[MemoryEventType.SUPERSEDED.value] == 1
+    events, conn = copied_history(store)
+    assert sum(event.event_type is MemoryEventType.SUPERSEDED for event in events) == 1
+    assert store.get(first.id).succession == SuccessionEndpoint('successor', last.id, last.incarnation_id)
     # The first policy now leads to the third: its closing entry names it, by exact instance too.
     (holder,) = named_by(read_rows(conn, earlier, entries=True))
     assert holder.entry_id is not None and holder.memory_id == first.id
@@ -137,7 +140,7 @@ def test_names_no_kept_entry_carries_are_held_by_the_rows_alone(store):
         reason=f'One port for both; see {winner.id}.', now=NOW,
         expected_revisions=reviewed_revisions(store, ids, winner=winner),
     ), replacement=Replacement(winner))['correction_id']
-    events, conn = converted(store)
+    events, conn = copied_history(store)
     described_on = next(event.record_id for event in events if event.event_type is MemoryEventType.SUPERSEDED)
     other = next(target for target in targets if target.id != described_on)
     whole = reference_rows(read_rows(conn, merged, entries=True))
@@ -172,7 +175,7 @@ def test_rows_that_would_not_prove_still_give_every_name_that_can_be_read(store)
     target = store.remember('The earlier policy.', now=NOW).record
     winner = store.remember('The current policy.', now=NOW).record
     correction = _correct(store, target, winner)
-    _events, conn = converted(store)
+    _events, conn = copied_history(store)
     # A stored route that does not read as one: a successor without its instance.
     conn.execute('UPDATE correction_participants SET route_evidence = ? WHERE memory_id = ?',
                  (json.dumps({'basis': 'recorded', 'route': {'state': 'successor', 'target_id': mem_ref('elsewhere')}}),
@@ -280,7 +283,7 @@ def test_the_index_holds_a_decision_s_names_under_its_key_and_nothing_a_decision
     target = store.remember('The earlier policy.', now=NOW).record
     winner = store.remember('The current policy.', now=NOW).record
     correction = _correct(store, target, winner)
-    _events, conn = converted(store)
+    _events, conn = copied_history(store)
     (key,) = (row[0] for row in conn.execute('SELECT operation_key FROM correction_operations'))
     index_names(conn, key)
     held = {tuple(row) for row in conn.execute(
@@ -313,7 +316,7 @@ def test_writing_one_decision_s_names_again_leaves_every_other_decision_s_as_the
     pairs = [[store.remember(f'The {age} policy on {subject}.', now=NOW).record for age in ('earlier', 'current')]
              for subject in ('ports', 'hosts')]
     changed, _other = (_correct(store, target, winner) for target, winner in pairs)
-    _events, conn = converted(store)
+    _events, conn = copied_history(store)
     # A decision without a public id that names one memory, and a readoption that names none.
     conn.execute(
         'INSERT INTO correction_operations(operation_key, kind, description, inventory, reason, attribution,'

@@ -1,9 +1,8 @@
 """The fields under which the entries of a correction, undo or readoption name memories.
 
-Each function gives, for one entry, only its naming fields, under the field names its stored entry carries them
-in, as a mapping shaped like the entry: its kind, its reason and those fields. A decision's stored facts are passed
-in; nothing here reads an entry. The mappings exist to be handed to the owner of reference rules, so the memories
-a decision names are found, and fingerprinted, exactly as its entries' names always were.
+An undo can outlive the format in which it was sealed. Preserve the field names and paths used to
+fingerprint its references when reading those names from today's decision rows. The reference owner uses
+these mappings to build the reverse index and recognize dependencies when an earlier undo is recovered.
 """
 from __future__ import annotations
 

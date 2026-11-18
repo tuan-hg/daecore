@@ -267,6 +267,8 @@ def test_repeated_reuse_cancellation_survives_forgetting_an_earlier_target(store
 
 
 def test_a_cancellation_recovered_from_a_backup_keeps_who_made_it(store, tmp_path):
+    from daecore.memory.canonical.correction_rows import read_operation
+
     a, _b, correction = _replace(store)
     backup = store.backup_to(tmp_path / 'before-cancellation.enc')
     config, location = store.authority_config, store.database.store_path
@@ -279,8 +281,11 @@ def test_a_cancellation_recovered_from_a_backup_keeps_who_made_it(store, tmp_pat
         reverted = [event for event in recovered.subject_events_for_record(a.id)
                     if event.event_type.value == 'correction_reverted']
 
-    assert [(event.metadata['client'], event.metadata['model'], event.metadata['session'])
-            for event in reverted] == [('the-client', 'the-model', 'the-session')]
+        decision = read_operation(recovered.database._connection(), correction)
+        entry, = reverted
+        assert entry.event_id in decision.cancellation.undo_entries.values()
+        author = decision.cancellation.attribution
+        assert (author['client'], author['model'], author['session']) == ('the-client', 'the-model', 'the-session')
 
 
 @pytest.mark.parametrize('forgotten_role', ['target', 'winner'])

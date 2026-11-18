@@ -16,7 +16,8 @@ class CurrentInspectionStore:
     def __init__(self, record, *, events=(), label_reader=None):
         if not record.is_current or record.closed_by is not None:
             raise ValueError('this presentation fixture requires a current record')
-        if any(event.event_type in {MemoryEventType.SUPERSEDED, MemoryEventType.CORRECTION_REVERTED,
+        if any(event.event_type in {MemoryEventType.SUPERSEDED, MemoryEventType.CORRECTION_PARTICIPANT,
+                                    MemoryEventType.CORRECTION_REVERTED, MemoryEventType.CANCELED_CORRECTION,
                                     MemoryEventType.READOPTED} for event in events):
             raise ValueError('correction history requires a real canonical store fixture')
         self._record, self._events = deepcopy(record), deepcopy(list(events))
@@ -64,6 +65,9 @@ class CurrentInspectionStore:
     def name_assertion_targets(self, _record_ids, *, assertion_ids=None):
         # No name pass has read this record yet.
         return {}
+
+    def timeline_participants(self, _events):
+        return {}  # The fixture admits only events outside correction history.
 
     def latest_transition_for_record(self, _identity, *, after=0):
         return None

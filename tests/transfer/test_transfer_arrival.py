@@ -210,16 +210,16 @@ def test_clock_admission_ignores_memory_already_refused_by_destination_erasure(h
 @pytest.mark.parametrize('ahead,refused', [(timedelta(hours=2), False), (timedelta(days=30), True)])
 def test_transfer_clock_admission_includes_a_retained_retirement_date(homes, ahead, refused):
     from daecore.config import load_config
-    from daecore.memory.records.succession import TERMINAL_SUCCESSION
+    from daecore.memory.correction import supersede_record
     from daecore.memory.store import MemoryStore
-    from tests._helpers.memory_state import set_exact_record_state
 
     seeded = homes.seed_source()
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
-        record = store.get(seeded['owned_ids'][0])
-        record.invalid_at = utc_now() + ahead
-        record.succession = TERMINAL_SUCCESSION
-        set_exact_record_state(store, [record])
+        identity = seeded['owned_ids'][0]
+        supersede_record(store, identity, CorrectionRequest(
+            reason='The guidance expired.', now=utc_now() + ahead,
+            expected_revisions=reviewed_revisions(store, identity)))
+        record = store.get(identity)
     payload = record.to_dict()
     homes.prepare_destination()
     homes.seed_destination_disconnected_consent()
@@ -232,6 +232,18 @@ def test_transfer_clock_admission_includes_a_retained_retirement_date(homes, ahe
         assert outcome.ok, outcome.to_dict()
         assert destination[record.id].invalid_at == record.invalid_at
     assert homes.read_store(homes.source, homes.source_user)['records'][record.id].to_dict() == payload
+
+
+def test_record_clock_admission_counts_retirement_independently_of_updates_and_events():
+    from daecore.transfer.members import MemberValidator
+    from tests._helpers.records import make_record
+
+    created = utc_now()
+    retired = created + timedelta(days=30)
+    record = make_record('Retired on the sending device.', created_at=created, updated_at=created, invalid_at=retired)
+    validator = MemberValidator()
+    validator.observe('record', record.to_dict())
+    assert validator.record_latest_at[record.id] == retired
 
 
 def test_a_clock_inside_the_tolerance_is_taken_at_face_value(homes):

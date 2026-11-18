@@ -20,7 +20,6 @@ from daecore.memory.records.citations import CitationInput
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.remember import ReadoptionIntent, RememberDisposition
 from daecore.memory.records.revisions import MemoryRevisionError
-from tests._helpers.event_correction_replay import correction_state_conflicts
 from tests._helpers.memory_revisions import reviewed_revisions
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -367,26 +366,40 @@ def test_readoption_activity_is_counted_separately_from_creation(store):
 
 
 def test_assurance_refuses_an_adoption_that_names_an_unrelated_retired_terminal(store):
-    from copy import deepcopy
+    import json
 
+    from daecore.memory.canonical.correction_row_data import read_rows
+    from daecore.memory.canonical.correction_rows import prove, prove_timeline
     from daecore.memory.records.correction_history.snapshots import retirement_state
+    from daecore.memory.records.succession import SuccessionEndpoint
 
     a, b, unrelated = [store.remember(body, now=NOW).record for body in ('First policy.', 'Last policy.', 'Unrelated.')]
     _retire(store, a, winner=b)
     _retire(store, b, day=2)
     _retire(store, unrelated, day=2)
     adopted = store.remember(a.content, readopt=_intent(store, a), now=NOW + timedelta(days=3))
-    records = {record.id: record for record in store.list_records(include_inactive=True)}
-    events = deepcopy(store.list_events())
-    event = next(event for event in events if event.event_id == adopted.adoption_event_id)
-    decision = store.database.readoption(event.event_id)
-    event.metadata = {'path': decision.reviewed_path(), 'assertion': decision.assertion, **decision.attribution}
-    event.metadata['path'][0]['superseded_by'] = unrelated.id
-    event.metadata['path'][-1] = {'id': unrelated.id, 'incarnation_id': unrelated.incarnation_id,
-                                **retirement_state(records[unrelated.id])}
-    records[unrelated.id].superseded_by = a.id
-    records[b.id].superseded_by = None
-    assert event.event_id in correction_state_conflicts(records, events)
+    identity = adopted.adoption_event_id
+    conn = store.database._connection()
+    assert not store.database.retirement_conflicts({a.id})
+    rows = read_rows(conn, identity, entries=True)
+    first, last = rows.slots
+    before = json.loads(first['preimage'])
+    before.update(superseded_by=unrelated.id,
+                  succession=SuccessionEndpoint('successor', unrelated.id, unrelated.incarnation_id).to_dict())
+    terminal = retirement_state(store.get(unrelated.id))
+    # Make the slots and their timeline entries agree with the forged path. Only the earlier decisions
+    # prove that the adoption actually reviewed B as its terminal.
+    key = rows.operation['operation_key']
+    with conn:
+        conn.execute('UPDATE correction_participants SET preimage=? WHERE operation_key=? AND ordinal=0',
+                     (json.dumps(before), key))
+        conn.execute('UPDATE correction_participants SET memory_id=?,incarnation_id=?,preimage=? '
+                     'WHERE operation_key=? AND ordinal=1', (unrelated.id, unrelated.incarnation_id, json.dumps(terminal), key))
+        conn.execute("UPDATE events SET record_id=?,payload=json_set(payload,'$.record_id',?) WHERE event_id=?",
+                     (unrelated.id, unrelated.id, last['entry_id']))
+    forged = read_rows(conn, identity, entries=True)
+    prove_timeline(prove(forged), forged.timeline())
+    assert identity in store.database.retirement_conflicts({a.id})
 
 
 def test_ordinary_remember_retry_survives_the_new_optional_readoption_default(store):

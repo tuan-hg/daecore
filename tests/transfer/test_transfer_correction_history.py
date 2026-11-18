@@ -16,8 +16,8 @@ from daecore.memory.store import MemoryStore
 from daecore.time_utils import utc_now
 from daecore.transfer.contracts import TransferRefusal
 from daecore.transfer.members import MEMBER_CORRECTION, MemberValidator, carried_correction
-from tests._helpers.event_correction_replay import correction_state_conflicts
 from tests._helpers.memory_revisions import reviewed_revisions
+from tests._helpers.memory_state import assert_retirements_match_decisions
 from tests.transfer._harness import DESTINATION_USER, TransferHomes
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -72,8 +72,7 @@ def test_transfer_preserves_the_owned_effects_of_a_reused_winner(homes):
             reason='The policy changed.', now=at,
             expected_revisions=reviewed_revisions(store, original.id, winner=winner),
         ), replacement=Replacement(winner))
-        source = {record.id: record for record in store.list_records(include_inactive=True)}
-        assert correction_state_conflicts(source, store.list_events()) == set()
+        assert_retirements_match_decisions(store)
         ordered_ids = [event.event_id for event in store.list_events()]
     homes.prepare_destination()
     outcome, sent = homes.receive()
@@ -81,8 +80,8 @@ def test_transfer_preserves_the_owned_effects_of_a_reused_winner(homes):
     destination = homes.read_store(homes.destination, DESTINATION_USER)
     assert [event.event_id for event in destination['event_list']
             if event.event_type is not MemoryEventType.ARRIVED] == ordered_ids
-    assert correction_state_conflicts(destination['records'], destination['event_list']) == set()
     with homes.as_destination(), closing(MemoryStore(load_config())) as store:
+        assert_retirements_match_decisions(store)
         revert_correction(store, correction['correction_id'])
         assert store.get(original.id).is_current and store.get(winner.id).is_current
 
@@ -145,9 +144,7 @@ def test_undo_preserves_an_independent_copy_absorbed_during_transfer(homes, crea
             assert restored.metadata[CONTINUITY_PROVENANCE_KEY] == continuity
             for key in ('producer_history', 'corroboration_origins'):
                 assert restored.metadata.get(key) == replacement.metadata.get(key)
-            assert correction_state_conflicts(
-                {record.id: record for record in store.list_records(include_inactive=True)}, store.list_events(),
-            ) == set()
+            assert_retirements_match_decisions(store)
 
 
 def test_assertions_keep_their_authorship_across_moves_without_crediting_local_use(homes, tmp_path):

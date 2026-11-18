@@ -412,9 +412,6 @@ class MemoryEvent:
         )
         self.event_type = MemoryEventType(self.event_type)
         self._validate_participation()
-        from daecore.memory.records.correction_history.validation import reopening_instance
-
-        reopening_instance(self)
         if self.event_type in ASSERTION_EVENT_TYPES:
             assertion_credit(self.metadata)
         require_canonical_kind(
@@ -443,21 +440,6 @@ class MemoryEvent:
             from daecore.memory.records.citations import validate_citations_event_metadata
 
             validate_citations_event_metadata(self.metadata, record_id=self.record_id)
-        elif self.event_type is MemoryEventType.SUPERSEDED:
-            from daecore.memory.records.correction_history.validation import (
-                validate_occurrence_event,
-            )
-
-            # A correction's reason is prose; a store that kept reason citations is converted before it opens.
-            if 'reason_citations' in self.metadata:
-                raise ValueError('a correction reason carries no citations')
-            validate_occurrence_event(self.metadata, subject=self.record_id, event_id=self.event_id)
-        elif self.event_type is MemoryEventType.CANCELED_CORRECTION:
-            from daecore.memory.records.correction_history.validation import (
-                validate_canceled_correction,
-            )
-
-            validate_canceled_correction(self)
         elif self.event_type is MemoryEventType.ARRIVED:
             from daecore.memory.records.contracts import ANNOTATIONS_CAP, is_revision_token
 
@@ -478,8 +460,10 @@ class MemoryEvent:
             if self.reason is not None or self.metadata.keys() - {'lifecycle_credit'}:
                 raise ValueError('readoption facts belong to its decision')
             assertion_credit(self.metadata)
-        elif self.event_type is MemoryEventType.CORRECTION_PARTICIPANT and (self.reason is not None or self.metadata):
-            raise ValueError('participation is recorded by the decision slot and carries no reason or metadata')
+        elif self.event_type in (MemoryEventType.CORRECTION_PARTICIPANT, MemoryEventType.SUPERSEDED,
+                                 MemoryEventType.CANCELED_CORRECTION, MemoryEventType.CORRECTION_REVERTED):
+            if self.reason is not None or self.metadata:
+                raise ValueError('participation is recorded by the decision slot and carries no reason or metadata')
 
     def to_dict(self) -> dict[str, Any]:
         # Writers can amend events before committing them. A participation entry must still contain only a reference.

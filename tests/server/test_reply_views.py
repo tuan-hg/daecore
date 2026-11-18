@@ -230,7 +230,7 @@ def test_inspect_shows_the_citation_times_retained_events_keep_in_the_request_ca
 
 
 @pytest.mark.parametrize('kind', ['superseded', 'canceled_correction'])
-def test_inspect_localizes_correction_prior_states_without_rewriting_the_source_packet(kind):
+def test_inspect_localizes_correction_participation_without_rewriting_the_source_packet(kind):
     from copy import deepcopy
     from datetime import timedelta, timezone
 
@@ -239,30 +239,16 @@ def test_inspect_localizes_correction_prior_states_without_rewriting_the_source_
 
     packet = memory_packet()
     instant = '2026-01-02T00:00:00Z'
-    snapshot = {'invalid_at': instant, 'authors': [{'at': instant}],
-                'first_recorded': {'created_at': instant, 'carried': {'operation': instant}},
-                'provenance': {'producer_history': [{'ts': instant}]}}
-    metadata = {'snapshot': deepcopy(snapshot), 'operation': {'winner_before': deepcopy(snapshot)},
-                'state_after': {'invalid_at': instant}}
-    if kind == 'canceled_correction':
-        metadata['canceled_at'] = instant
     packet['inspection']['events']['rows'] = [
-        {'event_id': evt_ref('reopened'), 'event_type': kind, 'created_at': instant, 'metadata': metadata},
+        {'event_id': evt_ref('retirement'), 'event_type': kind, 'created_at': instant, 'metadata': {},
+         'participant': {'role': 'target'}},
     ]
     before = deepcopy(packet)
-
     view = inspection_view(packet, include=frozenset({'events'}), extras=InspectionExtras(),
                            calendar=LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5)))))
-
-    shown = view['events']['rows'][0]['metadata']
-    expected = '2026-01-01T19:00:00-05:00'
-    if kind == 'canceled_correction':
-        assert shown['canceled_at'] == expected
-    assert shown['state_after']['invalid_at'] == expected
-    for state in (shown['snapshot'], shown['operation']['winner_before']):
-        assert state['invalid_at'] == state['authors'][0]['at'] == expected
-        assert state['first_recorded']['created_at'] == state['first_recorded']['carried']['operation'] == expected
-        assert state['provenance']['producer_history'][0]['ts'] == expected
+    row, = view['events']['rows']
+    assert row['created_at'] == '2026-01-01T19:00:00-05:00'
+    assert row['participant'] == {'role': 'target'}
     assert packet == before
 
 

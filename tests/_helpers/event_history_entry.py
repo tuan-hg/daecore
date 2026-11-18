@@ -11,13 +11,11 @@ from daecore.memory.records.correction_history.derivation import (
     DerivedState,
     observed,
 )
-from daecore.memory.records.correction_history.erasure import erasure_succession
 from daecore.memory.records.correction_history.operations import STEP_KINDS
-from daecore.memory.records.correction_history.validation import (
-    reopening_instance,
-    validate_adoption,
-)
+from daecore.memory.records.correction_history.validation import validate_adoption
 from daecore.memory.records.succession import SuccessionEndpoint
+from tests._helpers.earlier_correction_erasure import erasure_succession
+from tests._helpers.earlier_correction_validation import reopening_instance
 
 if TYPE_CHECKING:
     from datetime import datetime

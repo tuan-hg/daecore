@@ -5,7 +5,6 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.memory.canonical.reference_cleanup import scrub_event_fields
 from daecore.memory.correction import (
     CorrectionError,
     merge_records,
@@ -92,11 +91,8 @@ def _citation_events(store: MemoryStore, record_id: str) -> list[MemoryEvent]:
 
 
 def _superseded_events(store: MemoryStore, correction_id: str) -> list[MemoryEvent]:
-    return [
-        event for event in store.list_events()
-        if event.event_type is MemoryEventType.SUPERSEDED
-        and (event.metadata or {}).get('correction_id') == correction_id
-    ]
+    return [event for event in store.database.correction_events(correction_id)
+            if event.event_type is MemoryEventType.SUPERSEDED]
 
 
 def _targets(record) -> list[str]:
@@ -601,15 +597,18 @@ def test_a_merge_cites_its_winner_and_revert_spares_a_bystander(store) -> None:
 
 
 def test_erasure_scrubs_a_memory_a_correction_reason_names(store) -> None:
-    erased = mem_ref('gone')
-    event = MemoryEvent(
-        record_id=mem_ref('target'), event_type=MemoryEventType.SUPERSEDED, created_at=NOW,
-        reason=f'corrected because of {erased}',
-        metadata={'correction_id': 'c' * 32, 'target_id': mem_ref('target'), 'winner_id': None, 'snapshot': {}},
-    )
+    from tests._helpers.correction_conversion import forget
 
-    assert scrub_event_fields(event, {erased}) is True
-    assert erased not in (event.reason or '')
+    evidence = _remember(store, 'The original measurement.')
+    target = _remember(store, 'The old pool size.')
+    correction = supersede_record(store, target.id, CorrectionRequest(
+        reason=f'Corrected because of {evidence.id}.', now=NOW,
+        expected_revisions=reviewed_revisions(store, target.id)))['correction_id']
+    assert evidence.id in store.database.correction_history(correction).operation().reason
+    forget(store, evidence, NOW + timedelta(seconds=1))
+    reason = store.database.correction_history(correction).operation().reason
+    assert evidence.id not in reason and 'Corrected because of' in reason
+
 
 def test_a_correction_cannot_cite_the_record_it_retires(store) -> None:
     """Targets resolve against committed rows, which still show a target current while

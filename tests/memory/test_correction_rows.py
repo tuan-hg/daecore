@@ -53,11 +53,12 @@ from daecore.memory.records.succession import (
 from daecore.time_utils import format_time
 from tests._helpers.correction_conversion import (
     UNDONE_SHAPES,
-    converted,
+    forgotten_history,
     tables,
     timeline,
     undone_then_described_memory_forgotten,
 )
+from tests._helpers.earlier_correction_writes import EarlierWrites
 from tests._helpers.event_correction_replay import decode
 from tests._helpers.evidence_ids import corr_ref, mem_ref
 from tests._helpers.memory_revisions import reviewed_revisions
@@ -130,23 +131,13 @@ class _Rows:
         self.store = store
         self.conn = timeline(tables(), ())
         self.public_ids: list[str] = []
-        self.earlier_adoptions = {}
+        self.earlier = EarlierWrites()
         self.decisions: list = []
         database = store.database
         commit_operation, commit_cancellation = database.commit_operation, database.commit_cancellation
 
         def operation(records, recording, **options):
-            if recording.operation.kind == 'readopt':
-                # Capture the old representation from the inputs before the store writes anything.
-                from copy import copy, deepcopy
-
-                prior = copy(recording.entries[0])
-                adoption = recording.operation
-                prior.reason = adoption.reason
-                prior.metadata = {**adoption.attribution, 'assertion': deepcopy(adoption.assertion),
-                                  'path': [{'id': slot.memory_id, 'incarnation_id': slot.incarnation_id,
-                                            **deepcopy(slot.preimage)} for slot in adoption.path]}
-                self.earlier_adoptions[prior.event_id] = prior
+            self.earlier.operation(recording)
             result = commit_operation(records, recording, **options)
             self.sync()
             write_operation(self.conn, recording.operation, description='kept',
@@ -159,6 +150,7 @@ class _Rows:
 
             def capture():
                 prepared = prepare()
+                self.earlier.undo(prepared)
                 captured.append(prepared)
                 return prepared
 
@@ -202,7 +194,7 @@ class _Rows:
                      for name in ('complete', 'canceled', 'description')
                      if getattr(stored.assessment, name) != getattr(history, name)}
         events = self.store.list_events()
-        earlier = [self.earlier_adoptions.get(event.event_id, event) for event in events]
+        earlier = self.earlier.timeline(events)
         by_rows, by_history = derive(read_history(self.conn)), derive(decode(earlier))
         assert by_rows.expected == by_history.expected and not by_rows.faults
         records = {record.id: record for record in self.store.list_records(include_inactive=True)}
@@ -319,10 +311,11 @@ def test_a_reopening_opens_the_instance_its_rows_name_not_the_one_its_entry_name
     rows = _Rows(store, monkeypatch)
     _correct(store, earlier, later)
     # Correcting the replacement reopens the earlier policy, with an entry the correction owns on it.
-    _correct(store, later, earlier, at=NOW + timedelta(seconds=1))
+    reopened = _correct(store, later, earlier, at=NOW + timedelta(seconds=1))['correction_id']
+    effect, = store.database.correction_history(reopened).operation().ownership.owned_event_ids
     altered = rows.conn.execute(
         "UPDATE events SET payload = json_set(payload, '$.metadata.reopened_incarnation_id', ?)"
-        " WHERE json_extract(payload, '$.metadata.reopened_incarnation_id') IS NOT NULL", ('f' * 64,)).rowcount
+        " WHERE event_id=?", ('f' * 64, effect)).rowcount
     assert altered == 1
     # That entry only marks where the reopening happened; the instance is the one the decision's rows name.
     derived = derive(read_history(rows.conn))
@@ -608,19 +601,20 @@ def test_an_undone_correction_whose_description_was_forgotten_reads_as_its_histo
     from tests._helpers.event_correction_reads import correction_history
 
     correction, winner = undone_then_described_memory_forgotten(store, shape, now=NOW)
-    events, conn = converted(store)
-    history = correction_history(conn, correction).assessment()
+    decision, events, conn = forgotten_history(shape)
+    historical_id = decision.correction_id
+    history = correction_history(conn, historical_id).assessment()
     assert history.description is Absent.ERASED and history.canceled
     active = store.database.correction_history(correction).assessment()
     assert active.description == 'kept' and active.canceled and not active.complete
-    stored = read_operation(conn, correction).assessment
+    stored = read_operation(conn, historical_id).assessment
     # Converting keeps what the undo restored a reopened replacement to, which its description would have held.
     restored = next(event.metadata['state_after'] for event in events
-                    if event.metadata.get('correction_id') == correction and event.metadata.get('role') == 'winner')
+                    if event.metadata.get('correction_id') == historical_id and event.metadata.get('role') == 'winner')
     captured = restored if shape != 'reused' else None
     assert stored.operation.winner.preimage == captured
     # A remaining retirement notice still establishes the original decision time.
-    original_at = next((event.created_at for event in events if event.metadata.get('correction_id') == correction
+    original_at = next((event.created_at for event in events if event.metadata.get('correction_id') == historical_id
                         and event.event_type is MemoryEventType.CANCELED_CORRECTION), history.operation.at)
     expected = replace(history.operation, at=original_at, participants=tuple(
         replace(part, preimage=captured) if part.role == 'winner' else part for part in history.operation.participants))

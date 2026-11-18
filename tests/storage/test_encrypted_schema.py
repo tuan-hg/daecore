@@ -212,7 +212,7 @@ def test_existing_noncurrent_store_is_refused_without_self_migration(damage: str
     elif damage == "retired_table":
         conn.execute("CREATE TABLE coactivation_edges (edge_id TEXT PRIMARY KEY)")
     elif damage == "missing_correction_index":
-        conn.execute("DROP INDEX idx_events_correction")
+        conn.execute("DROP INDEX idx_correction_retirement_entries")
     else:
         conn.execute("ALTER TABLE records RENAME TO records_current")
         conn.execute("CREATE TABLE records (id TEXT PRIMARY KEY)")

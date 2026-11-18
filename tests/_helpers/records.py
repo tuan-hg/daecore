@@ -133,12 +133,10 @@ def make_superseded_event(
     correction_id: str,
     authored: bool,
 ) -> MemoryEvent:
-    """Build the event a supersession writes — the record of a closed interval.
+    """An old target entry recording whether the decision created its replacement."""
+    from tests._helpers.historical_memory_event import HistoricalEvent
 
-    ``authored`` says the correction minted its own winner, which is what opens
-    that winner's interval here rather than at its creation.
-    """
-    return MemoryEvent(
+    return HistoricalEvent(
         record_id=target_id,
         event_type=MemoryEventType.SUPERSEDED,
         created_at=at,
@@ -154,14 +152,10 @@ def make_superseded_event(
 
 
 def lifecycle_events_for(records: list[MemoryRecord]) -> list[MemoryEvent]:
-    """The events the product would have written for this exact record state.
+    """Earlier writer inputs for test records whose current or retired state is known.
 
-    History is read from the append-only log rather than from the record
-    columns, so a fixture seeding a closed validity interval has to seed the
-    supersession that closed it. A winner the correction MINTED is the one
-    whose creation instant IS the supersession instant — the single ``now``
-    both sides of a real correction share — which is what tells it apart from
-    a pre-existing record the new content collapsed onto.
+    A fixture has no correction request to replay. It supplies the replacement's original creation time to
+    distinguish a replacement created for the correction from one that was already present.
     """
     from daecore.memory.correction import new_correction_id
 
@@ -199,7 +193,12 @@ def commit_test_records(database, records, events=()) -> None:
         and record.succession is None else record
         for record in (records.values() if isinstance(records, dict) else records)
     ]
-    database.commit_record_events(values, [*lifecycle_events_for(values), *events])
+    from tests._helpers.correction_conversion import seed_converted_database
+
+    notices = {(event.record_id, event.created_at) for event in events if event.event_type is MemoryEventType.SUPERSEDED}
+    implied = [event for event in lifecycle_events_for(values) if event.event_type is not MemoryEventType.SUPERSEDED
+               or (event.record_id, event.created_at) not in notices]
+    seed_converted_database(database, values, [*implied, *events])
 
 
 __all__ = [

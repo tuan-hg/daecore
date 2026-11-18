@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from daecore.memory.canonical import (
     _facet_labels,
@@ -10,7 +10,6 @@ from daecore.memory.canonical import (
     _returns,
     _rows,
     correction_erasure,
-    correction_reads,
     correction_rows,
 )
 from daecore.memory.canonical.erasure_ledger import ERASURE_GENERATION_FLOOR_META_KEY
@@ -26,14 +25,15 @@ from daecore.memory.canonical.reference_cleanup import (
 )
 from daecore.memory.canonical.retry_outcome_schema import redact_invocation_results
 from daecore.memory.records import retirement
-from daecore.memory.records.correction_history.erasure import annotate_erasure_succession
+from daecore.memory.records.contracts import MemoryEventType
+from daecore.memory.records.correction_history.contracts import CorrectionHistoryError
+from daecore.memory.records.exclusion_identity import instance_commitment
 from daecore.memory.records.schema import (
     MemoryEvent,
 )
 from daecore.memory.records.succession import (
     UNAVAILABLE_SUCCESSION,
     SuccessionEndpoint,
-    SuccessionNode,
     prepare_surviving_successors,
     publishable_successions,
     reconcile_successions,
@@ -136,7 +136,6 @@ def scrub_references(
         )
     from daecore.memory.canonical.record_holds import decode_record, payload_sha256
 
-    closing_routes: dict[str, SuccessionNode] = {}
     route_changes = {}
     for survivor_id in sorted(affected_records - erased):
         row = conn.execute(
@@ -216,12 +215,6 @@ def scrub_references(
                 _abandon_staging(conn, record.id, record.incarnation_id, format_time(record.created_at))
             elif route_changed and record.invalid_at is not None:
                 route_changes[record.id] = (format_time(record.invalid_at), record.closed_by, record.succession)
-            if route_changed and record.closed_by is not None:
-                event_id = correction_reads.closing_event_id(
-                    conn, record.id, record.closed_by, format_time(record.invalid_at))
-                if event_id is not None:
-                    affected_events.add(event_id)
-                    closing_routes[event_id] = SuccessionNode.from_record(record)
 
     changed_decisions = correction_erasure.erase(
         conn, erased, excluded, closing_routes=correction_rows.surviving_routes(conn, route_changes))
@@ -241,9 +234,7 @@ def scrub_references(
                 f'reference-indexed event {event_id!r} cannot be '
                 'decoded for erasure convergence'
             ) from exc
-        changed = scrub_event_fields(event, erased, excluded_instances=excluded, keep_citations=keep_citations)
-        if event_id in closing_routes:
-            changed = annotate_erasure_succession(event, closing_routes[event_id]) or changed
+        changed = scrub_event_fields(event, erased, keep_citations=keep_citations)
         if changed:
             payload = event.to_dict()
             conn.execute('UPDATE events SET reason=?, payload=? WHERE event_id=?',
@@ -443,17 +434,27 @@ def advance_generation(conn, generation):
 
 def minimize_cancellation(conn, decision):
     """Remove canceled reasons inside the same transaction as undo or recovery."""
-    undo = conn.execute('SELECT c.decided_at FROM correction_cancellations c JOIN correction_operations o'
-                        ' USING(operation_key) WHERE o.public_id=? AND c.commitment=?',
-                        (decision.correction_id, decision.commitment)).fetchone()
     for part in decision.targets:
-        row = conn.execute('SELECT rowid,payload FROM events WHERE event_id=?', (part.event_id,)).fetchone()
+        row = conn.execute(
+            "SELECT e.rowid,e.payload,p.memory_id,p.incarnation_id,p.role,o.public_id,o.anchor_event_id,"
+            "o.decision_at,c.commitment FROM events e LEFT JOIN correction_participants p ON p.entry_id=e.event_id "
+            "LEFT JOIN correction_operations o USING(operation_key) LEFT JOIN correction_cancellations c "
+            "ON c.operation_key=o.operation_key WHERE e.event_id=?", (part.event_id,)).fetchone()
         if row is None:
-            continue  # A permanently erased participant has no event to retain.
-        original = MemoryEvent.from_dict(json.loads(row['payload']))
-        event = decision.minimize_event(original, canonical_undo_at=undo[0] if undo else None)
-        if event == original:
+            continue  # An erased target has no timeline entry to minimize.
+        event = MemoryEvent.from_dict(json.loads(row['payload']))
+        if (row['role'] != 'target' or event.record_id != row['memory_id'] or not row['incarnation_id']
+                or row['public_id'] != decision.correction_id or row['anchor_event_id'] != decision.header_id
+                or row['decision_at'] != decision.original_at or format_time(event.created_at) != decision.original_at
+                or instance_commitment(event.record_id, row['incarnation_id']) != part.commitment):
+            raise CorrectionHistoryError('a cancellation cannot minimize another decision or saved instance')
+        if event.event_type is MemoryEventType.CANCELED_CORRECTION:
+            if row['commitment'] != decision.commitment:
+                raise CorrectionHistoryError('the canceled fact disagrees with its authenticated decision')
             continue
+        if event.event_type is not MemoryEventType.SUPERSEDED or row['commitment'] is not None:
+            raise CorrectionHistoryError('only an applied target entry can be canceled')
+        event = replace(event, event_type=MemoryEventType.CANCELED_CORRECTION)
         payload = event.to_dict()
         conn.execute('UPDATE events SET event_type=?,reason=?,payload=? WHERE event_id=?',
                      (event.event_type.value, event.reason, json.dumps(payload, sort_keys=True), event.event_id))

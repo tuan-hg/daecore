@@ -1,12 +1,10 @@
 """One package names the fields of the history a correction keeps.
 
-A correction records its description, the state it captured from each participant, its undo and readoption, and
-the routes erasure leaves behind, as fields of stored history entries. Those fields are named only inside
-``memory/records/correction_history/``, and read in SQL only by ``memory/canonical/correction_reads.py``. Code
-elsewhere asks those modules and never names the fields: a second reader or writer is how stored copies of one
-correction start to disagree, and how a change to the stored layout misses a site.
+Correction and undo entries locate their participants in the decision tables. The historical field names still
+used in the decision package describe captured states and dependency signatures. A production consumer must
+never recover a retirement by decoding the old event metadata.
 
-The census reads every source file outside the owners and counts:
+The census reads every source file outside the correction history package and counts:
 - a string literal equal to a field only correction history uses;
 - such a field passed as a keyword to ``update`` or ``dict``, or to a name bound to either;
 - a JSON path into entry metadata, quoted or not, that names any correction field;
@@ -14,12 +12,9 @@ The census reads every source file outside the owners and counts:
   ``correction_id``, through ``.metadata`` or a variable named ``metadata``;
 - any use of the package's key constants.
 
-Each allowance names its module, its field and the exact expression it appears in, so another use of the same
-field in that module still counts.
-
-Out of scope, by owner: generic event metadata such as attribution, session handles and lifecycle credit; and the
-correction id that the effects a correction owns (an assertion, a citation edit) carry, written by their own
-producers and part of the citation revision chain. The description that binds those effects is named only here.
+Generic attribution, session handles and lifecycle credit are ordinary event data. A citation change also
+retains the correction ID used to calculate its citation revision. Assertions and citation edits are bound
+to the decision that owns them by rows in the effects table.
 A path whose field name is filled in at run time is beyond a static census; today's templates fill in record
 metadata and event attribution fields.
 """
@@ -27,13 +22,11 @@ from __future__ import annotations
 
 import ast
 import re
-from collections import Counter
 from pathlib import Path
 
 from tests.architecture import _census
 
 OWNER_PACKAGE = 'memory/records/correction_history/'
-SQL_OWNER = 'memory/canonical/correction_reads.py'
 # Fields that only correction history uses.
 HISTORY_FIELDS = frozenset({
     'operation_head', 'operation_head_target', 'operation_head_erased', 'winner_incarnation_id', 'winner_erased',
@@ -50,22 +43,6 @@ ENTRY_FIELDS = HISTORY_FIELDS | SHARED_FIELDS
 KEY_CONSTANTS = frozenset({'ERASURE_SUCCESSION_KEY', 'REOPENED_INCARNATION_KEY'})
 _KEYWORD_WRITERS = frozenset({'update', 'dict'})
 _METADATA_PATH = re.compile(r'\$\.(?:metadata|"metadata")\.(?:(\w+)|"(\w+)")')
-ALLOWED = {
-    ('memory/canonical/store_schema.py', 'correction_id',
-     "CREATE INDEX IF NOT EXISTS idx_events_record_id ON events("
-     "record_id, event_type, json_extract(payload, '$.metadata.correction_id'))"):
-        'an event index the correction reads rely on',
-    ('memory/canonical/store_schema.py', 'winner_id',
-     "CREATE INDEX IF NOT EXISTS idx_events_winner ON events("
-     "event_type, json_extract(payload, '$.metadata.winner_id'), record_id)"):
-        'an event index the correction reads rely on',
-    ('memory/canonical/store_schema.py', 'correction_id',
-     "CREATE INDEX IF NOT EXISTS idx_events_correction ON events("
-     "json_extract(payload, '$.metadata.correction_id'), event_type, record_id)"):
-        'an event index the correction reads rely on',
-    ('memory/records/contracts.py', 'canceled_at', "(('created_at',), ('metadata', 'canceled_at'))"):
-        "an event's header time, shown like its creation time",
-}
 
 
 def _callee(node: ast.Call) -> str | None:
@@ -114,7 +91,7 @@ def _metadata_key(node: ast.AST) -> str | None:
 def _names(path: Path) -> list[tuple[str, int, str, str]]:
     """Each place a field is named: module, line, field, and the expression it appears in."""
     relative = path.relative_to(_census.SRC).as_posix()
-    if relative.startswith(OWNER_PACKAGE) or relative == SQL_OWNER:
+    if relative.startswith(OWNER_PACKAGE):
         return []
     tree = ast.parse(path.read_text(encoding='utf-8'))
     parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
@@ -145,24 +122,17 @@ def _names(path: Path) -> list[tuple[str, int, str, str]]:
     return sorted(found, key=lambda entry: (entry[1], entry[2]))
 
 
-def _unallowed(found: list[tuple[str, int, str, str]]) -> list[tuple[str, int, str, str]]:
-    counts = Counter((relative, name, where) for relative, _line, name, where in found)
-    stale = [(relative, 0, name, f'allowed once, found {counts[relative, name, where]} times: {where}')
-             for relative, name, where in ALLOWED if counts[relative, name, where] != 1]
-    return [entry for entry in found if (entry[0], entry[2], entry[3]) not in ALLOWED] + stale
-
-
 def test_only_the_correction_history_owners_name_its_fields() -> None:
     found = [entry for path in _census.source_python_files() for entry in _names(path)]
-    assert _unallowed(found) == []
+    assert found == []
 
 
 def test_the_census_sees_each_way_of_naming_a_field(tmp_path, monkeypatch) -> None:
     planted = tmp_path / 'daecore' / 'memory' / 'planted.py'
     owner = tmp_path / 'daecore' / 'memory' / 'records' / 'correction_history' / 'planted.py'
-    near_owner = tmp_path / 'daecore' / 'memory' / 'canonical' / 'correction_reads_extra.py'
+    sql_reader = tmp_path / 'daecore' / 'memory' / 'canonical' / 'correction_reads.py'
     owner.parent.mkdir(parents=True)
-    near_owner.parent.mkdir(parents=True)
+    sql_reader.parent.mkdir(parents=True)
     planted.write_text(
         "event.metadata.get('winner_after')\n"
         "SQL = \"SELECT json_extract(payload, '$.metadata.snapshot.incarnation_id') FROM events\"\n"
@@ -185,19 +155,11 @@ def test_the_census_sees_each_way_of_naming_a_field(tmp_path, monkeypatch) -> No
         encoding='utf-8',
     )
     owner.write_text("event.metadata.get('winner_after')\n", encoding='utf-8')
-    near_owner.write_text("event.metadata.get('winner_after')\n", encoding='utf-8')
+    sql_reader.write_text("event.metadata.get('winner_after')\n", encoding='utf-8')
     monkeypatch.setattr(_census, 'SRC', tmp_path / 'daecore')
     assert [(line, name) for _path, line, name, _where in _names(planted)] == [
         (1, 'winner_after'), (2, 'snapshot'), (3, 'ERASURE_SUCCESSION_KEY'), (4, 'REOPENED_INCARNATION_KEY'),
         (5, 'snapshot'), (7, 'canceled_at'), (8, 'winner_erased'), (9, 'operation_head'), (11, 'incoming_before'),
         (11, 'operation'), (15, 'winner_after'), (17, 'state_after'), (18, 'winner_disposition')]
     assert _names(owner) == []
-    assert [name for _path, _line, name, _where in _names(near_owner)] == ['winner_after']
-
-
-def test_an_allowance_holds_only_for_its_own_expression() -> None:
-    schema, (_module, _field, index) = 'memory/canonical/store_schema.py', next(iter(ALLOWED))
-    moved = [(schema, 1, 'correction_id', index.replace('idx_events_record_id', 'idx_events_moved'))]
-    assert [(name, where) for _module, _line, name, where in _unallowed(moved)][0] == moved[0][2:]
-    assert all(entry[3].startswith('allowed once, found 0 times') for entry in _unallowed(moved)[1:])
-    assert len(_unallowed(moved)) == 1 + len(ALLOWED)
+    assert [name for _path, _line, name, _where in _names(sql_reader)] == ['winner_after']

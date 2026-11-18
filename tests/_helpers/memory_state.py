@@ -152,3 +152,9 @@ def raw_event_values(event: MemoryEvent) -> tuple:
     payload = event.to_dict()
     return (*[payload.get(key) for key in ('event_id', 'record_id', 'event_type', 'created_at', 'reason', 'schema_version')],
             json.dumps(payload, sort_keys=True))
+
+
+def assert_retirements_match_decisions(store):
+    """Every retained record agrees with the decisions in this fixture's canonical store."""
+    identities = {record.id for record in store.list_records(include_inactive=True)}
+    assert not store.database.retirement_conflicts(identities)

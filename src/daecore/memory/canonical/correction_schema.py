@@ -62,7 +62,8 @@ CORRECTION_TABLES = {
     {_position(established=False)},
     CHECK (public_id IS NULL OR CASE WHEN kind = 'readopt' THEN ({sql_reference_check('public_id', _EVENT)})
                                      ELSE ({sql_reference_check('public_id', EvidenceKind.CORRECTION)}) END),
-    CHECK (kind IN ('unknown', 'abandon') OR public_id IS NOT NULL),
+    CHECK (public_id IS NOT NULL OR kind IN ('unknown', 'abandon')
+           OR (kind = 'retire' AND description = 'unknown' AND disposition = 'none')),
     CHECK ((kind = 'abandon') = (description = 'none') AND (kind = 'abandon') = (inventory = 'none')),
     CHECK (kind != 'abandon' OR (public_id IS NULL AND decision_at IS NULL AND reason IS NULL
            AND disposition = 'none' AND carried_date IS NULL AND anchor_rowid IS NOT NULL AND anchor_step > 0)),

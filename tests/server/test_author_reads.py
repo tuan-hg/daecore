@@ -17,6 +17,7 @@ from daecore.server.reads.exact import (
     read_exact_page,
 )
 from tests._helpers.annotations import make_annotation
+from tests._helpers.correction_conversion import seed_converted_database
 from tests._helpers.records import lifecycle_events_for, make_record, source_id_fixture
 from tests.server.test_exact_search import add_passage
 from tests.server.test_exact_search import exact_population as exact_population
@@ -55,7 +56,7 @@ def authored(exact_population):
     events = [replace(event, metadata={**event.metadata, **authors.get(event.record_id, {})})
               if event.event_type is MemoryEventType.CREATED else event
               for event in lifecycle_events_for(list(records.values()))]
-    database.commit_record_events(list(records.values()), events)
+    seed_converted_database(database, list(records.values()), events)
     deps['policy_snapshot']()['consent'] = {
         key: {'enabled': True, 'source_id': source_id_fixture(key)} for key in ('imported:claude-code', 'imported:codex')}
     passages = [add_passage(searcher, f'{index}.md', f'passage {index}', '2026-11-09') for index in range(4)]
@@ -146,7 +147,7 @@ def test_a_bare_client_name_beside_a_longer_one_lists_its_own_bucket_exactly(exa
     events = [replace(event, metadata={**event.metadata, 'client': by_id[event.record_id]})
               if event.event_type is MemoryEventType.CREATED else event
               for event in lifecycle_events_for(list(records.values()))]
-    database.commit_record_events(list(records.values()), events)
+    seed_converted_database(database, list(records.values()), events)
     names = {record.id: name for name, record in records.items()}
     bare, long = {name for name in clients if name.startswith('bare')}, {name for name in clients if name.startswith('long')}
     counted = _buckets(deps, {'group': ['creator_client']}, 'creator_client')
@@ -166,7 +167,7 @@ def test_a_client_name_matches_whole_words_of_stored_text_only(exact_population)
     events = [replace(event, metadata={**event.metadata, 'client': by_id[event.record_id]})
               if event.event_type is MemoryEventType.CREATED else event
               for event in lifecycle_events_for(list(records.values()))]
-    database.commit_record_events(list(records.values()), events)
+    seed_converted_database(database, list(records.values()), events)
     # A client stored as a number or a flag, as damage or an old writer could leave it.
     for name, value in (('number', '1.2'), ('flag', 'true')):
         database._connection().execute(

@@ -53,7 +53,7 @@ def test_failed_event_batch_does_not_advance_activity(database):
     with pytest.raises(TypeError, match='JSON serializable'):
         database.commit_correction([], [
             MemoryEvent(record_id=record.id, event_type=MemoryEventType.CORRECTION_REVERTED),
-            MemoryEvent(record_id=record.id, event_type=MemoryEventType.CORRECTION_REVERTED,
+            MemoryEvent(record_id=record.id, event_type=MemoryEventType.CREATED,
                         metadata={'invalid': object()}),
         ], enqueue_projection=False)
     assert database.activity_revision() == before

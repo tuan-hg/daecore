@@ -15,24 +15,27 @@ from daecore.memory.records.correction_history.contracts import (
     WinnerDisposition,
 )
 from daecore.memory.records.correction_history.recording import (
-    UndoBinding,
-    canceled_target_entry,
     correction_entries,
     prepare_correction,
     prepare_readoption,
     readoption_entries,
-    record_inverse_effects,
-    replacement_undo_entry,
-    target_undo_entry,
 )
 from daecore.memory.records.correction_history.snapshots import (
     retirement_snapshot,
     retirement_state,
     winner_snapshot,
 )
-from daecore.memory.records.correction_history.validation import validate_canceled_correction
 from daecore.memory.records.remember import ReadoptionIntent
 from daecore.memory.records.schema import MemoryEvent
+from tests._helpers.earlier_correction_entries import (
+    UndoBinding,
+    canceled_target_entry,
+    earlier_correction,
+    record_inverse_effects,
+    replacement_undo_entry,
+    target_undo_entry,
+)
+from tests._helpers.earlier_correction_validation import validate_canceled_correction
 from tests._helpers.event_correction_operation import CorrectionHistory
 from tests._helpers.event_correction_replay import correction_state_conflicts
 from tests._helpers.evidence_ids import corr_ref, evt_ref, mem_ref
@@ -45,7 +48,7 @@ NOW = datetime(2026, 11, 15, tzinfo=UTC)
 def _merge(store):
     targets = [store.remember(f'A retained claim, version {number}.', now=NOW).record for number in (1, 2)]
     winner = store.remember('The merged claim.', now=NOW).record
-    entries = prepare_correction(
+    entries = earlier_correction(
         correction_id=corr_ref('merge'), mode='merge', reason='Two claims say one thing.', at=NOW,
         attribution=UNATTRIBUTED.attribution, target_ids=[target.id for target in targets],
         snapshots={target.id: retirement_snapshot(target) for target in targets}, winner_id=winner.id,
@@ -84,7 +87,7 @@ def test_a_correction_never_has_two_replacements(store):
 def test_a_recorded_undo_reads_back_as_the_undo_of_that_decision(store):
     target = store.remember('A claim retired by accident.', now=NOW).record
     correction = corr_ref('retire')
-    entries = prepare_correction(
+    entries = earlier_correction(
         correction_id=correction, mode='retire', reason='Retired by accident.', at=NOW,
         attribution=UNATTRIBUTED.attribution, target_ids=[target.id],
         snapshots={target.id: retirement_snapshot(target)}, winner_id=None, winner_incarnation=None,
@@ -108,7 +111,7 @@ def test_an_undo_that_leaves_out_its_replacement_reads_back_as_nothing_not_even_
     target = store.remember('An earlier policy.', now=NOW).record
     winner = store.remember('The current policy.', now=NOW).record
     correction = corr_ref('replace')
-    entries = prepare_correction(
+    entries = earlier_correction(
         correction_id=correction, mode='replace', reason='Policy changed.', at=NOW,
         attribution=UNATTRIBUTED.attribution, target_ids=[target.id],
         snapshots={target.id: retirement_snapshot(target)}, winner_id=winner.id,
@@ -136,7 +139,7 @@ def test_an_undo_that_leaves_out_its_replacement_reads_back_as_nothing_not_even_
 def test_an_undos_record_of_its_created_replacement_is_read_only_when_asked_for(store):
     target = store.remember('A claim retired by accident.', now=NOW).record
     correction = corr_ref('retire')
-    entries = prepare_correction(
+    entries = earlier_correction(
         correction_id=correction, mode='retire', reason='Retired by accident.', at=NOW,
         attribution=UNATTRIBUTED.attribution, target_ids=[target.id],
         snapshots={target.id: retirement_snapshot(target)}, winner_id=None, winner_incarnation=None,
@@ -236,9 +239,10 @@ def test_a_prepared_correction_shares_no_state_with_what_it_was_made_from_or_its
         winner_incarnation=winner.incarnation_id, disposition=WinnerDisposition.REOPENED_RETIRED,
         winner_before=before, incoming_before=incoming, assertions=[assertion], citation_effects=[],
     )
-    # The assertion is bound to the correction's description as a copy; the one passed in is unchanged.
+    # The decision owns this assertion by its id. Its individual provenance stays on the assertion.
     bound = recording.entries[-1]
-    assert (bound.event_id, bound.metadata['operation_head']) == (assertion.event_id, recording.entries[0].event_id)
+    assert (bound.event_id,) == recording.operation.ownership.owned_event_ids == (assertion.event_id,)
+    assert bound.metadata == unbound
     assert assertion.metadata == unbound
     # The same facts always render the same entries, and only with the effects they own.
     again = correction_entries(recording.operation, assertions=[assertion], citation_effects=[])
@@ -249,10 +253,8 @@ def test_a_prepared_correction_shares_no_state_with_what_it_was_made_from_or_its
     facts = deepcopy(recording.operation)
     snapshots[target.id]['authors'].append({'changed': True})
     before['linked_memory_ids'].append(mem_ref('changed'))
-    recording.entries[0].metadata['snapshot']['invalid_at'] = 'changed'
-    recording.entries[0].metadata['operation']['winner_before']['provenance'] = {}
+    assert recording.entries[0].metadata == {} and recording.entries[0].reason is None
     incoming[0]['identity'] = 'changed'
-    recording.entries[0].metadata['operation']['incoming_before'].append({'changed': True})
     assert recording.operation == facts
     # The bound copy shares nothing nested with the assertion passed in.
     bound.metadata['assertion']['origin'] = 'changed'

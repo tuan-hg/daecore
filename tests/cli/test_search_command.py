@@ -294,8 +294,8 @@ def test_inspection_shows_its_times_in_local_time(tmp_path, canonical_store_auth
     assert cmd_search(_args(query=None, inspect=record.id, json=True)) == 0
     shown = json.loads(capsys.readouterr().out)['inspection']
     assert shown['record']['recorded_at'] == shown['record']['created_at'] == shown['events']['rows'][0]['created_at'] == evening
-    canceled = next(row for row in shown['events']['rows'] if row['event_type'] == 'canceled_correction')
-    assert canceled['metadata']['canceled_at'] == '2026-10-21T21:52:01-05:00'
+    undone = next(row for row in shown['events']['rows'] if row['event_type'] == 'correction_reverted')
+    assert undone['created_at'] == '2026-10-21T21:52:01-05:00'
     assert 'first seen 2026-10-01T07:00:00-05:00, last seen 2026-10-02T07:00:00-05:00' in (
         shown['record']['continuity']['summary'])
     metadata = shown['record']['metadata']

@@ -17,10 +17,10 @@ from daecore.memory.records.correction_history.derivation import (
     derive,
 )
 from daecore.memory.records.correction_history.operations import UNKNOWN
-from daecore.memory.records.correction_history.recording import prepare_correction
 from daecore.memory.records.correction_history.snapshots import retirement_snapshot
 from daecore.memory.records.succession import UNAVAILABLE_SUCCESSION, SuccessionEndpoint
 from daecore.time_utils import format_time
+from tests._helpers.earlier_correction_entries import earlier_correction
 from tests._helpers.event_correction_replay import decode
 from tests._helpers.evidence_ids import corr_ref, mem_ref
 
@@ -49,7 +49,7 @@ def _replaced(store):
     """A replacement of one memory, decoded as the derivation's history."""
     target = store.remember('An earlier policy.', now=NOW).record
     winner = store.remember('The current policy.', now=NOW).record
-    history = decode(prepare_correction(
+    history = decode(earlier_correction(
         correction_id=corr_ref('replace'), mode='replace', reason='Policy changed.', at=NOW,
         attribution=UNATTRIBUTED.attribution, target_ids=[target.id],
         snapshots={target.id: retirement_snapshot(target)}, winner_id=winner.id,
@@ -90,7 +90,7 @@ def test_a_saved_route_rebuilds_only_its_own_instance_and_period(earlier, other_
 
 def test_an_undo_of_history_written_before_descriptions_keeps_the_replacement_it_created():
     from daecore.memory.records.contracts import MemoryEventType
-    from daecore.memory.records.schema import MemoryEvent
+    from tests._helpers.historical_memory_event import HistoricalEvent as MemoryEvent
 
     target, winner, correction = mem_ref('target'), mem_ref('winner'), corr_ref('older')
     captured = {'incarnation_id': 'a' * 64, 'superseded_by': None, 'invalid_at': None, 'closed_by': None,

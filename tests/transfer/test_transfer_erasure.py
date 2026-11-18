@@ -83,16 +83,17 @@ def test_withholding_an_intermediate_keeps_the_surviving_chain_and_only_reads_th
     from datetime import timedelta
 
     from daecore.config import load_config
+    from daecore.memory.canonical.correction_row_data import RouteEvidence
+    from daecore.memory.canonical.correction_rows import read_operation
     from daecore.memory.canonical.erasure_ledger import ErasureAuthority, ErasureTarget
     from daecore.memory.correction import supersede_record
-    from daecore.memory.records.correction_history.erasure import ERASURE_SUCCESSION_KEY
+    from daecore.memory.records.correction_history.operations import Absent
     from daecore.memory.records.succession import (
         TERMINAL_SUCCESSION,
         SuccessionEndpoint,
     )
     from daecore.memory.store import MemoryStore
     from daecore.time_utils import utc_now
-    from tests._helpers.event_correction_replay import correction_state_conflicts
     from tests._helpers.memory_revisions import reviewed_revisions
 
     homes.seed_source()
@@ -121,11 +122,13 @@ def test_withholding_an_intermediate_keeps_the_surviving_chain_and_only_reads_th
     assert after.invalid_at == at + timedelta(minutes=1)
     endpoint = SuccessionEndpoint('successor', c.id, c.incarnation_id)
     assert after.succession == endpoint
-    event = next(event for event in received['event_list']
-                 if event.metadata.get('correction_id') == first['correction_id'])
-    assert event.reason == 'First change.' and event.metadata['winner_erased'] is True
-    assert event.metadata[ERASURE_SUCCESSION_KEY] == endpoint.to_dict()
-    assert correction_state_conflicts(received['records'], received['event_list']) == set()
+    with homes.as_destination(), closing(MemoryStore(load_config())) as store:
+        decision = read_operation(store.database._connection(), first['correction_id'])
+        operation = decision.assessment.operation
+        assert operation.reason == 'First change.' and operation.winner.memory_id is Absent.ERASED
+        target_slot = next(i for i, slot in enumerate(operation.participants) if slot.known_id == a.id)
+        assert decision.route_evidence[target_slot] == RouteEvidence('forgotten', endpoint)
+        assert not store.database.retirement_conflicts(received['records'])
     # The published copy routes A to C, but the ledger is only read: it keeps
     # its own record that B had no successor.
     assert _ledger_state(homes) == ledger_before
@@ -147,7 +150,6 @@ def test_receiver_exclusions_clean_absent_hints_without_withholding_a_new_same_c
     from daecore.memory.correction import supersede_record
     from daecore.memory.records.contracts import MemoryEventType
     from daecore.memory.records.correction_history.erasure import ERASURE_SUCCESSION_KEY
-    from daecore.memory.records.schema import MemoryEvent
     from daecore.memory.records.succession import (
         TERMINAL_SUCCESSION,
         UNAVAILABLE_SUCCESSION,
@@ -155,6 +157,7 @@ def test_receiver_exclusions_clean_absent_hints_without_withholding_a_new_same_c
     )
     from daecore.memory.store import MemoryStore
     from daecore.time_utils import utc_now
+    from tests._helpers.historical_memory_event import HistoricalEvent
     from tests._helpers.memory_revisions import reviewed_revisions
     from tests._helpers.records import make_record
 
@@ -168,7 +171,7 @@ def test_receiver_exclusions_clean_absent_hints_without_withholding_a_new_same_c
         if historical_only:
             # Generic retained retirement events predate operation snapshots;
             # their historical hints do not establish current-state authority.
-            event = MemoryEvent(record_id=a.id, event_type=MemoryEventType.SUPERSEDED, created_at=at,
+            event = HistoricalEvent(record_id=a.id, event_type=MemoryEventType.SUPERSEDED, created_at=at,
                                 metadata={ERASURE_SUCCESSION_KEY: hint.to_dict()})
             from tests._helpers.correction_conversion import seed_converted_history
 
@@ -192,7 +195,7 @@ def test_receiver_exclusions_clean_absent_hints_without_withholding_a_new_same_c
     received = homes.read_store(homes.destination, DESTINATION_USER)
     if historical_only:
         after = next(item for item in received['event_list'] if item.event_id == event.event_id)
-        assert after.metadata[ERASURE_SUCCESSION_KEY] == UNAVAILABLE_SUCCESSION.to_dict()
+        assert after.metadata == {} and after.event_type is MemoryEventType.SUPERSEDED
         assert received['records'][a.id].is_current
         with homes.as_destination(), closing(MemoryStore(load_config())) as store:
             from daecore.memory.canonical.correction_row_data import RouteEvidence

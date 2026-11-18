@@ -40,7 +40,6 @@ from daecore.memory.records.contracts import (
 from daecore.memory.records.correction_history.erasure import (
     entry_succession_instances,
     map_captured_states,
-    redact_erased_entry,
 )
 from daecore.memory.records.succession import (
     SUCCESSION_KEY,
@@ -390,8 +389,7 @@ def scrub_record_fields(
     return changed
 
 
-def scrub_event_fields(event: Any, erased: set[str], *, excluded_instances: Collection[tuple[str, str]] = (),
-                       keep_citations: bool = False) -> bool:
+def scrub_event_fields(event: Any, erased: set[str], *, keep_citations: bool = False) -> bool:
     """Scrub one decoded event in place: its reason text and its metadata.
 
     Erasure convergence in the store, admission on a transfer destination, and
@@ -429,8 +427,6 @@ def scrub_event_fields(event: Any, erased: set[str], *, excluded_instances: Coll
         event.metadata,
         _scrub_metadata,
     )
-    kind = str(getattr(event.event_type, 'value', event.event_type))
-    metadata = redact_erased_entry(kind, event.metadata, metadata, erased, excluded_instances=excluded_instances)
     metadata_changed = metadata_changed or metadata != event.metadata
     if metadata_changed:
         event.metadata = metadata

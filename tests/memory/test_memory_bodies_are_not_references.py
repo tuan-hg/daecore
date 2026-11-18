@@ -108,8 +108,9 @@ def test_reference_owners_survive_rebuild_and_independent_citation_edits(tmp_pat
         events = {event.event_id: event.event_type.value
                   for record_id in (source.id, retired.id) for event in store.subject_events_for_record(record_id)}
         assert {(events[row[1]], row[2]) for row in written if row[0] == 'event' and row[3] == target.id} == {
-            ('citations_changed', 'body'), ('superseded', 'structure'), ('superseded', 'written'),
+            ('citations_changed', 'body'),
         }
+        assert {row[2] for row in written if row[0] == 'operation' and row[3] == target.id} == {'structure', 'written'}
         with store._locked():
             conn.execute('DELETE FROM durable_reference_index')
             conn.execute("DELETE FROM runtime_state WHERE key='durable_reference_index_revision'")

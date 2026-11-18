@@ -410,7 +410,6 @@ def _required_references(kind, data):
         owned_event_references,
         owned_record_references,
     )
-    from daecore.memory.records.correction_history.erasure import without_unavailable_route
     from daecore.memory.records.succession import SUCCESSION_KEY
 
     if kind == MEMBER_RECORD:
@@ -418,7 +417,7 @@ def _required_references(kind, data):
         if isinstance(route, dict) and route.get('state') == 'unavailable':
             data = {key: value for key, value in data.items() if key not in {SUCCESSION_KEY, 'superseded_by'}}
         return owned_record_references(data)
-    return owned_event_references(without_unavailable_route(data))
+    return owned_event_references(data)
 
 
 class MemberValidator:

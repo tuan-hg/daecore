@@ -1,13 +1,8 @@
-"""The memories a stored decision names, and where each name is held.
+"""Index memory references held in correction, undo and readoption rows.
 
-A correction, undo or readoption names memories: the ones it involved, those its captured states and recorded
-routes lead to, those its incoming evidence came from, and any its reason spells. Erasure must find and redact
-every such name, and a proof that nothing relies on a memory must see them. Each name is held in one place: where
-the timeline keeps an entry for it, under that entry and the field the entry has always carried it in, so the
-evidence of what relies on a memory reads as it always has; otherwise by the decision's rows alone.
-
-What counts as a name is not decided here, nor which field carries it: each holder is a mapping of an entry's
-naming fields, built by the owner of those fields and handed to the owner of reference rules.
+Forgetting uses the reverse index to find every decision that names a memory, even when its timeline entry
+is gone. Undo also needs to know which entry earlier work depended on. Reconstruct that entry's reference
+fields from the decision rows so its dependency fingerprint still matches a previously sealed undo.
 """
 from __future__ import annotations
 
@@ -40,11 +35,10 @@ from .correction_row_data import OperationRows, read_rows_by_key
 
 @dataclass(frozen=True)
 class Holder:
-    """One place a decision names memories from.
+    """A decision's references attributed to one timeline entry, or to the decision alone.
 
-    ``entry_id`` is the timeline entry that holds these names and ``memory_id`` the memory it is on; both are None
-    for names only the decision's rows hold. ``naming`` gives the names as that entry carries them: its kind, its
-    reason and each naming field under the entry's own field name.
+    When an entry survives, its ID and memory ID identify it. The naming map uses the field paths that
+    dependency fingerprints recognize. References without a surviving entry have neither ID.
     """
 
     operation_key: int
@@ -79,15 +73,12 @@ def _recorded_route(slot) -> tuple[Any, str | None]:
 
 
 def named_by(rows: OperationRows) -> tuple[Holder, ...]:
-    """Every place the decision these rows hold names memories from; ``rows`` must be read with its entries.
+    """Reconstruct the reference fields attributed to each surviving entry.
 
-    A retired target's entry names the target, the replacement and the memory holding the description, with the
-    target's captured state and any route forgetting recorded for it; the describing entry also carries the
-    description. An undo's entry names its memory, the replacement and the state it restored. An owned assertion
-    names the memory holding the description. A readoption's entry names its reviewed path. What no kept entry
-    carries is held by the rows alone: a route recorded without one, the description once its entry is gone, and
-    the captured state of a target whose entry the timeline no longer holds. For erasure, `reference_rows`
-    reads every structural field directly, including slots that cannot be interpreted as entries.
+    A retirement entry identifies the target and replacement. The description and the replacement's
+    assertion can also name participants. Undo entries identify the restored state and readoption
+    entries identify the reviewed path. When an entry is gone, its remaining references
+    belong to the decision alone. Erasure indexes the underlying facts directly in reference_rows().
     """
     row, slots, kept = rows.operation, rows.slots, rows.entries
     holders = []

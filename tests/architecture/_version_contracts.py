@@ -48,13 +48,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
-        kind='persisted-schema', compatibility='exact-with-explicit-legacy-facts', disposition='current',
-        test_owner='tests/memory/test_correction_effects.py', rows={
-            'src/daecore/memory/records/correction_history/contracts.py:CORRECTION_OCCURRENCE_SCHEMA_VERSION':
-                'memory.correction-occurrence',
-        },
-    ),
-    **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/daemon/test_runtime_use.py', rows={
             'src/daecore/runtime_use.py:RUNTIME_USE_PROTOCOL': 'runtime.process-use',

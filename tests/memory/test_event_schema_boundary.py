@@ -48,7 +48,7 @@ def test_unknown_event_type_is_refused() -> None:
 @pytest.mark.parametrize('citations', [[], [{'target_id': mem_ref('evidence')}]])
 def test_a_correction_event_refuses_reason_citations_even_none(citations) -> None:
     """A correction's reason is prose: an event still carrying the field, even empty, is refused."""
-    with pytest.raises(ValueError, match='a correction reason carries no citations'):
+    with pytest.raises(ValueError, match='carries no reason or metadata'):
         MemoryEvent(record_id=mem_ref('target'), event_type=MemoryEventType.SUPERSEDED,
                     metadata={'reason_citations': citations})
 

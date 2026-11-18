@@ -108,6 +108,18 @@ def test_an_invalid_model_declaration_refuses_before_any_write(tools, bad) -> No
     assert store.get(second.id).is_current
 
 
+def _decision_writer(store, entry):
+    from daecore.memory.canonical.correction_rows import read_operation
+
+    participant = store.database.timeline_participants([entry])[entry.event_id]
+    decision = read_operation(store.database._connection(), participant['operation_id'])
+    if entry.event_type.value == 'correction_reverted':
+        assert entry.event_id in decision.cancellation.undo_entries.values()
+        return decision.cancellation.attribution
+    assert entry.event_id in {slot.event_id for slot in decision.assessment.operation.targets}
+    return decision.assessment.operation.attribution
+
+
 def test_writes_record_the_observed_client_and_the_declared_model(tools) -> None:
     store = serving_context().memory_store()
     ctx = _codex_ctx()
@@ -146,7 +158,7 @@ def test_writes_record_the_observed_client_and_the_declared_model(tools) -> None
         new_content='the pool size is ten', model='claude-test', ctx=ctx,
     ))
     assert replaced['ok']
-    superseded = _events(store, record_id, 'superseded')[-1].metadata
+    superseded = _decision_writer(store, _events(store, record_id, 'superseded')[-1])
     assert superseded['client'] == 'codex' and superseded['model'] == 'claude-test'
     winner = store.get(stored(store, replaced['id']))
     assert _events(store, winner.id, 'created')[-1].metadata['model'] == 'claude-test'
@@ -160,7 +172,7 @@ def test_writes_record_the_observed_client_and_the_declared_model(tools) -> None
         correction_id=replaced['correction_id'], model='claude-test', ctx=None,
     ))
     assert reverted['ok']
-    undo = _events(store, record_id, 'correction_reverted')[-1].metadata
+    undo = _decision_writer(store, _events(store, record_id, 'correction_reverted')[-1])
     assert undo['client'] is None and undo['model'] == 'claude-test'
     assert store.get(stored(store, record_id)).metadata['authors'][-1]['client'] is None
 
@@ -206,7 +218,8 @@ def test_merge_and_revert_keep_their_own_attribution_on_every_target(tools) -> N
     assert _events(store, merged['id'], 'created')[-1].metadata['model'] == 'merger'
     for record_id in ids:
         event = _events(store, record_id, 'superseded')[-1]
-        assert event.metadata['client'] == 'codex' and event.metadata['model'] == 'merger'
+        writer = _decision_writer(store, event)
+        assert writer['client'] == 'codex' and writer['model'] == 'merger'
         assert _events(store, record_id, 'created')[-1].metadata['model'] == 'creator'
 
     reverted = _packet(tools['revert_correction'].fn(
@@ -216,7 +229,8 @@ def test_merge_and_revert_keep_their_own_attribution_on_every_target(tools) -> N
     assert reverted['ok'], reverted
     for record_id in ids:
         event = _events(store, record_id, 'correction_reverted')[-1]
-        assert event.metadata['client'] is None and event.metadata['model'] == 'reviewer'
+        writer = _decision_writer(store, event)
+        assert writer['client'] is None and writer['model'] == 'reviewer'
         assert store.get(stored(store, record_id)).metadata['authors'][-1]['model'] == 'reviewer'
     # The replacement the merge created is removed; only its targets carry the undo's author.
     with pytest.raises(UnknownEvidenceReference):
@@ -289,19 +303,22 @@ def test_each_mutator_persists_resolved_evidence_and_unknown_notices(tools, oper
                   else stored.assessment.operation.attribution)
         assert writer['model'] == ('gpt-6-astra' if host_evidence else None)
         assert writer['model_attribution']['source'] == ('host_reported' if host_evidence else 'unknown')
-    events = [e for e in store.list_events() if e.event_id not in before and 'model' in e.metadata]
+    events = [event for event in store.list_events() if event.event_id not in before and (
+        'model' in event.metadata or event.event_type.value in ('superseded', 'correction_reverted'))]
     assert events
     for event in events:
-        evidence = event.metadata['model_attribution']
+        writer = (_decision_writer(store, event) if event.event_type.value in ('superseded', 'correction_reverted')
+                  else event.metadata)
+        evidence = writer['model_attribution']
         assert evidence['source'] == ('host_reported' if host_evidence else 'unknown')
         assert evidence['declared_model'] is None
-        assert event.metadata['model'] == ('gpt-6-astra' if host_evidence else None)
+        assert writer['model'] == ('gpt-6-astra' if host_evidence else None)
         assert MemoryEvent.from_dict(event.to_dict()).to_dict() == event.to_dict()
         if host_evidence:
             assert evidence['host_report'] == {
                 'host': 'codex', 'basis': 'execution_step', 'model': 'gpt-6-astra', 'session_id': 'host-thread',
                 'turn_id': 'turn-1', 'agent_id': None, 'tool_call_id': 'call-turn-1'}
-            assert event.metadata['session'] == EPISODE
+            assert writer['session'] == EPISODE
 
 
 def test_switch_does_not_relabel_a_retried_write_but_next_write_uses_new_model(tools):

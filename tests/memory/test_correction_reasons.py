@@ -62,5 +62,6 @@ def test_preflight_and_direct_writer_share_reason_contract(store, merge, reason,
         closures = [event for event in store.database.correction_events(result['correction_id'])
                     if event.event_type is MemoryEventType.SUPERSEDED]
         assert len(closures) == len(target_ids)
-        assert all(event.reason == expected for event in closures)
+        assert store.database.correction_history(result['correction_id']).assessment().operation.reason == expected
+        assert all(event.reason is None for event in closures), 'the decision owns the reason'
         assert all(not store.get(target_id).is_current for target_id in target_ids)

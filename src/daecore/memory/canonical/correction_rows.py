@@ -394,7 +394,7 @@ def _proved(rows: OperationRows) -> StoredOperation:
         raise CorrectionHistoryError('only a retained replacement set aside by its undo can carry its state digest')
     for place in evidence:
         participant = operation.participants[place]
-        if evidence[place].basis == 'historical' and (operation.kind != 'unknown' or participant.role != 'target'):
+        if evidence[place].basis == 'historical' and (operation.public_id is not None and operation.kind != 'unknown' or participant.role != 'target'):
             raise CorrectionHistoryError('a historical route hint must belong to an unidentified retirement notice')
         if participant.role == 'winner' and (operation.disposition is not WinnerDisposition.CREATED or not cancellation):
             raise CorrectionHistoryError('a replacement owns a closed period only when its undo kept it closed')
@@ -678,13 +678,14 @@ def _operation_steps(stored: StoredOperation, timeline: Timeline):
             # A notice can retain a route hint after the memory has become current again.
             # Only evidence for the recorded retirement establishes a closing step.
             evidence = stored.route_evidence.get(place)
-            if operation.kind == 'unknown' and (evidence is None or evidence.basis == 'historical'):
+            notice = operation.public_id is None or operation.kind == 'unknown'
+            if notice and (evidence is None or evidence.basis == 'historical'):
                 continue
-            kind = 'unknown_retirement' if operation.kind == 'unknown' else 'close'
+            kind = 'unknown_retirement' if notice else 'close'
             step = _RowStep(stored, place, kind, part.event_id, at)
             closing.append((rowid, step))
             if evidence is not None and evidence.basis == 'forgotten':
-                owner = stored.key if operation.kind == 'unknown' else operation.public_id
+                owner = stored.key if notice else operation.public_id
                 observations.append(RouteObservation(part.known_id, owner, format_time(at), evidence.route,
                                                      step.captured_instance()))
     steps.extend(closing)
@@ -780,7 +781,7 @@ def read_history(conn, memory_ids=None):
         steps.extend((Position(rowid), step) for rowid, step in mine)
         observations.extend(routes)
         operation = stored.assessment.operation
-        if operation.kind in ('readopt', 'unknown'):
+        if operation.public_id is None or operation.kind in ('readopt', 'unknown'):
             continue
         winner = operation.winner
         # A created replacement its undo kept, closed, still has a slot with an identity; one the undo removed has

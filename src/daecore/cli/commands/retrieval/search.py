@@ -10,7 +10,6 @@ from daecore.cli import data
 from daecore.evidence_dates import date_label
 from daecore.memory.name_support import NAME_DETAILS_TIME_PATHS
 from daecore.memory.read_facts import CORRECTION_TIME_PATHS
-from daecore.memory.records.contracts import EVENT_HEADER_TIME_PATHS
 
 # ``search --json`` shows the daemon's retrieval response with local times.
 # The times an inspection shows locally, a passage's dates included; a date known only to the day names no
@@ -27,7 +26,7 @@ INSPECTION_TIMES = (
     ('record', 'continuity', 'first_seen_at'), ('record', 'continuity', 'last_seen_at'),
     ('annotations', 'active', '[]', 'at'), ('annotations', 'active', '[]', 'citations', '[]', 'at'),
     ('annotations', 'stale', '[]', 'at'), ('annotations', 'stale', '[]', 'citations', '[]', 'at'),
-    *(('events', 'rows', '[]', *path) for path in EVENT_HEADER_TIME_PATHS),
+    ('events', 'rows', '[]', 'created_at'),
     ('events', 'rows', '[]', 'metadata', 'added', '[]', 'at'),
     ('events', 'rows', '[]', 'metadata', 'citations', '[]', 'at'),
     ('delivered_queries', 'rows', '[]', 'created_at'),

@@ -136,21 +136,19 @@ def test_retrieval_visible_correction_still_enqueues_projection(store) -> None:
     ] == [(target.id, 'upsert')]
 
 
-def test_supersede_event_carries_only_current_revert_fields(store) -> None:
+def test_the_retirement_decision_keeps_only_the_state_needed_for_undo(store) -> None:
     target = _remember(store, "Use two decimal places.")
 
     result = supersede_record(store, target.id, CorrectionRequest(
         reason="Use four places.", now=NOW, expected_revisions=reviewed_revisions(store, target.id),
     ),
     )
-    event = next(
-        event
-        for event in store.list_events()
-        if event.event_type is MemoryEventType.SUPERSEDED
-        and event.metadata.get("correction_id") == result["correction_id"]
-    )
-
-    assert event.metadata["snapshot"] == {
+    operation = store.database.correction_history(result['correction_id']).operation()
+    (slot,) = operation.targets
+    (entry,) = store.database.correction_events(operation.public_id)
+    assert (entry.event_id, entry.record_id, entry.event_type, entry.metadata, entry.reason) == (
+        slot.event_id, target.id, MemoryEventType.SUPERSEDED, {}, None)
+    assert slot.preimage == {
         "superseded_by": None,
         "succession": None,
         "invalid_at": None,

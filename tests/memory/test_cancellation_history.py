@@ -7,13 +7,15 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.memory.action_preflight import MemoryActionIntent, prepare_memory_action
+from daecore.memory.canonical.correction_row_data import read_rows
+from daecore.memory.canonical.correction_rows import prove, prove_timeline
 from daecore.memory.correction import CorrectionError, revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence
 from daecore.memory.records.contracts import MemoryEventType
+from daecore.memory.records.correction_history.contracts import CorrectionHistoryError
 from daecore.memory.records.schema import MemoryEvent
 from daecore.memory.store import MemoryStore
-from tests._helpers.event_correction_replay import correction_state_conflicts
 from tests._helpers.memory_revisions import reviewed_revisions
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -53,22 +55,25 @@ def test_a_canceled_reason_leaves_only_bound_history(store, tmp_path, mode, rest
         canceled = next(event for event in history if event.event_id == prior.event_id)
         assert canceled.event_type is MemoryEventType.CANCELED_CORRECTION
         assert canceled.created_at == prior.created_at
-        assert canceled.metadata['canceled_at'] == undo_at.isoformat().replace('+00:00', 'Z')
+        rows = read_rows(current.database._connection(), correction, entries=True)
+        decision = prove(rows)
+        assert decision.cancellation.decided_at == undo_at
+        assert decision.assessment.operation.reason is None
+        assert canceled.metadata == {}
         assert canceled.reason is None
         assert current.database.correction_history(correction).assessment().canceled
         assert correction in current.database.matching_correction_ids(correction[:16], limit=5)
         refusal = prepare_memory_action(MemoryActionIntent.REVERT, store=current, correction_id=correction[:16])
         assert refusal.code == 'correction_inactive'
-        records ={record.id: record for record in current.list_records(include_inactive=True)}
-        assert correction_state_conflicts(records, current.list_events()) == set()
+        assert not current.database.retirement_conflicts({a.id})
         with pytest.raises(CorrectionError, match='already been reverted'):
             revert_correction(current, correction, now=undo_at)
         corrupt = canceled.to_dict()
         corrupt['reason'] = _REMOVED
-        with pytest.raises(ValueError, match='text-bearing'):
+        with pytest.raises(ValueError, match='carries no reason or metadata'):
             MemoryEvent.from_dict(corrupt)
-        corrupt = canceled.to_dict()
-        for field in ('operation_head', 'operation_head_target', 'operation', 'mode'):
-            corrupt['metadata'].pop(field, None)
-        with pytest.raises(ValueError, match='operation binding'):
-            MemoryEvent.from_dict(corrupt)
+        timeline = rows.timeline()
+        prove_timeline(decision, timeline)
+        del timeline[canceled.event_id]
+        with pytest.raises(CorrectionHistoryError, match='timeline does not hold'):
+            prove_timeline(decision, timeline)
