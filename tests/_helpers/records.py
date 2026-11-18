@@ -82,6 +82,16 @@ def make_record(
     )
 
 
+def make_arrival_event(record: MemoryRecord, *, at: datetime | None = None) -> MemoryEvent:
+    """An arrival with the memory's received state, as a destination records it."""
+    from daecore.memory.records.annotations import active_annotations
+
+    return MemoryEvent(record_id=record.id, event_type=MemoryEventType.ARRIVED, created_at=at or record.created_at,
+                       metadata={'current': record.is_current, 'lifecycle_credit': record.is_current,
+                                 'tier_mode': record.tier_mode.value,
+                                 'carried_notes': sorted(note['revision'] for note in active_annotations(record))})
+
+
 def make_created_event(
     record_id: str,
     *,
@@ -183,7 +193,7 @@ def lifecycle_events_for(records: list[MemoryRecord]) -> list[MemoryEvent]:
 
 
 def commit_test_records(database, records, events=()) -> None:
-    """Persist test records, with the history they imply, in one transaction."""
+    """Seed a historical snapshot. Use the public edit for tests of withdrawal or queued projection work."""
     from dataclasses import replace
 
     values = [
@@ -204,6 +214,7 @@ def commit_test_records(database, records, events=()) -> None:
 __all__ = [
     "commit_test_records",
     "lifecycle_events_for",
+    "make_arrival_event",
     "make_created_event",
     "make_record",
     "make_superseded_event",

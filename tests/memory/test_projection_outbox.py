@@ -310,44 +310,57 @@ def test_retrieval_changes_cannot_bypass_projection_obligations(tmp_path, writer
     assert database.pending_projection() == []
     assert database.query_revision() == revision
 
-    # These same admitted APIs must not leave a retired record searchable.
+    # Neither delivery nor annotation has a correction decision to authorize retirement.
+    from daecore.memory.records.correction_history.contracts import CorrectionHistoryError
     from daecore.memory.records.succession import TERMINAL_SUCCESSION
 
     record.invalid_at = record.updated_at
     record.succession = TERMINAL_SUCCESSION
-    commit('withdrawn')
-    pending = database.pending_projection()
-    assert [(item.record_id, item.op) for item in pending] == [(record.id, 'upsert')]
-    assert pending[0].seq > original.seq
-    assert database.query_revision() == revision + 1
-    assert not database.get_record(record.id).is_current
-
-    # A later neutral write preserves the worker's acknowledgement token.
-    commit('unchanged')
-    assert database.pending_projection() == pending
+    error, message = ((CorrectionHistoryError, 'correction history') if writer == 'annotation'
+                      else (ValueError, 'return credit'))
+    with pytest.raises(error, match=message):
+        commit('withdrawn')
+    assert database.get_record(record.id).is_current
+    assert database.pending_projection() == []
+    assert database.query_revision() == revision
+    assert database._connection().execute(
+        "SELECT 1 FROM response_writes WHERE response_id='withdrawn'"
+    ).fetchone() is None
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
-def test_successor_instance_changes_invalidate_query_and_link_views(tmp_path):
-    from daecore.memory.records.succession import SuccessionEndpoint
-    from tests._helpers.records import commit_test_records
+def test_successor_instance_changes_invalidate_query_and_link_views(store):
+    from daecore.memory.correction import supersede_record
+    from daecore.memory.correction_request import CorrectionRequest, Replacement
+    from daecore.memory.records.revisions import RepairedMemoryReview
+    from tests._helpers.memory_revisions import reviewed_revisions
 
-    database = _database(tmp_path)
-    prior, winner = _record('Previous wording.'), _record('Chosen wording.')
-    prior.invalid_at = prior.created_at
-    prior.superseded_by = winner.id
-    prior.succession = SuccessionEndpoint('unavailable', winner.id, '0' * 64)
-    commit_test_records(database, [prior, winner])
+    prior = store.remember('Previous wording.').record
+    winner = store.remember('Chosen wording.').record
+    supersede_record(store, prior.id, CorrectionRequest(
+        reason='Keep the new wording.', expected_revisions=reviewed_revisions(store, prior.id, winner=winner),
+    ), replacement=Replacement(winner))
+    database = store.database
+    conn = database._connection()
+    with conn:
+        conn.execute("UPDATE records SET route_state='unavailable',route_incarnation_id=? WHERE id=?",
+                     ('0' * 64, prior.id))
+    for item in database.pending_projection():
+        database.complete_projection(item.seq)
     query_revision, links_revision = database.query_revision(), database.links_revision(())
-    assert database.replaced_memories(winner.id) == ()
+    assert store.get(prior.id).succession.state == 'unavailable'
 
-    # The content ID is unchanged, but this bound relation reaches a different
-    # saved instance. Readers must restart even if a writer suppresses projection.
-    prior.succession = SuccessionEndpoint('successor', winner.id, winner.incarnation_id)
-    database.commit_correction([prior], [], enqueue_projection=False)
+    # The next edit restores the decision's exact successor. A reader of the old binding must restart.
+    with pytest.raises(RepairedMemoryReview):
+        database.commit_correction([store.get(prior.id)], [], enqueue_projection=False)
+    assert store.get(prior.id).succession.target_incarnation_id == winner.incarnation_id
     assert database.replaced_memories(winner.id) == (prior.id,)
     assert database.query_revision() == query_revision + 1
-    assert database.links_revision(()) == links_revision + 1
+    assert database.links_revision(()) > links_revision
+    pending = database.pending_projection()
+    assert [(item.record_id, item.op) for item in pending] == [(prior.id, 'upsert')]
+    database.commit_correction([store.get(prior.id)], [], enqueue_projection=False)
+    assert database.pending_projection() == pending, 'a neutral write must preserve the worker acknowledgement token'
 
 
 def test_acknowledged_remember_survives_abrupt_process_exit(tmp_path) -> None:

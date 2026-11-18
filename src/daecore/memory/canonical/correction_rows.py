@@ -15,6 +15,7 @@ from daecore.memory.records.authoring import validate_writer_evidence
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.correction_history.contracts import (
     CorrectionHistoryError,
+    CorrectionVerificationLimit,
     WinnerDisposition,
 )
 from daecore.memory.records.correction_history.derivation import (
@@ -711,7 +712,27 @@ def _operation_steps(stored: StoredOperation, timeline: Timeline):
     return steps, closing, observations
 
 
-def _history_rows(conn, memory_ids):
+@dataclass
+class WriteHistoryBudget:
+    """Remaining facts a single check may read while the writer lock is held."""
+    operations: int = 128
+    edges: int = 512
+    historical: int = 128
+
+    def consume(self, kind, fact):
+        if kind == 'operation':
+            self.operations -= 1
+        elif kind in ('slot', 'effect', 'compensation'):
+            self.edges -= 1
+            if kind == 'slot' and fact['identity_state'] == 'erased':
+                self.historical -= 1
+        elif kind == 'cancellation':
+            self.historical -= 1
+        if min(self.operations, self.edges, self.historical) < 0:
+            raise CorrectionVerificationLimit('The connected correction history exceeds the write verification budget.')
+
+
+def _history_rows(conn, memory_ids, budget):
     if memory_ids is None:
         for (key,) in conn.execute('SELECT operation_key FROM correction_operations ORDER BY operation_key'):
             yield read_rows_by_key(conn, key, entries=True)
@@ -722,32 +743,45 @@ def _history_rows(conn, memory_ids):
         identities = sorted(pending)
         seen_memories.update(pending)
         pending.clear()
-        keys = conn.execute('SELECT DISTINCT slot.operation_key FROM json_each(?) seed'
+        keys = conn.execute('SELECT slot.operation_key FROM json_each(?) seed'
                             ' CROSS JOIN correction_participants slot INDEXED BY idx_correction_participant_memory'
-                            ' ON slot.memory_id=seed.value ORDER BY slot.operation_key', (json.dumps(identities),))
+                            ' ON slot.memory_id=seed.value', (json.dumps(identities),))
         for (key,) in keys:
             if key in seen_operations:
                 continue
             seen_operations.add(key)
-            rows = read_rows_by_key(conn, key, entries=True)
+            rows = read_rows_by_key(conn, key, entries=True, budget=budget)
             pending.update(slot['memory_id'] for slot in rows.slots
                            if slot['memory_id'] is not None and slot['memory_id'] not in seen_memories)
             yield rows
 
 
-def require_consistent_history(conn, memory_ids):
-    """Refuse a decision when its connected history contradicts itself."""
-    result = derive(read_history(conn, memory_ids))
-    if result.faults:
-        faults = ', '.join(sorted(map(str, result.faults)))
-        raise CorrectionHistoryError(f'The retained correction history conflicts at {faults}.')
-    return result
+def unowned_entry_memories(conn, memory_ids=None):
+    """Yield memories whose participation entries have no matching decision slot in this snapshot."""
+    where = '' if memory_ids is None else ' AND e.record_id IN (SELECT value FROM json_each(?))'
+    args = () if memory_ids is None else (json.dumps(sorted(memory_ids)),)
+    yield from (row[0] for row in conn.execute(
+        "SELECT e.record_id FROM events e WHERE e.event_type IN "
+        "('superseded','canceled_correction','correction_reverted','readopted','correction_participant')" + where +
+        ' AND NOT EXISTS (SELECT 1 FROM correction_participants p WHERE p.entry_id=e.event_id AND p.memory_id=e.record_id)'
+        ' AND NOT EXISTS (SELECT 1 FROM correction_participants p WHERE p.undo_entry_id=e.event_id AND p.memory_id=e.record_id)'
+        " AND NOT EXISTS (SELECT 1 FROM correction_operations o JOIN correction_participants p USING(operation_key)"
+        " WHERE o.kind='readopt' AND o.public_id=e.event_id AND p.ordinal=0 AND p.memory_id=e.record_id)", args))
 
 
 def bind_closing_operations(conn, memory_ids):
-    """Check the affected histories and bind each retirement to the operation that closed its current period."""
-    history = require_consistent_history(conn, memory_ids)
+    """Bind the restored records, or every record during whole-store conversion, from their complete history."""
+    bind_derived_closings(conn, derive(read_history(conn, memory_ids)), memory_ids=memory_ids)
+
+
+def bind_derived_closings(conn, history, *, memory_ids=None):
+    """Publish the closing keys from a single replay, rejecting any contradictory decision."""
+    if history.faults:
+        faults = ', '.join(sorted(map(str, history.faults)))
+        raise CorrectionHistoryError(f'The retained correction history conflicts at {faults}.')
     for identity, expected in history.expected.items():
+        if memory_ids is not None and identity not in memory_ids:
+            continue
         closing, _at = expected.state.period
         if isinstance(closing, str):
             row = conn.execute('SELECT operation_key FROM correction_operations WHERE public_id=?', (closing,)).fetchone()
@@ -758,14 +792,20 @@ def bind_closing_operations(conn, memory_ids):
                      (closing, identity, closing))
 
 
-def read_history(conn, memory_ids=None):
+def read_history(conn, memory_ids=None, *, budget=None, retained_instances=None):
     """The ordered decisions connected to the selected memories, or every decision for a full inspection.
 
     Timeline rows establish placement and event kind. All retirement facts, including reopenings, come from
     the decisions themselves. An ordinary assertion or citation cannot open a new validity period.
     """
     steps, corrections, observations, faults = [], {}, [], set()
-    for rows in _history_rows(conn, memory_ids):
+    for rows in _history_rows(conn, memory_ids, budget):
+        if retained_instances is not None:
+            for slot in rows.slots:
+                if slot['memory_id'] is not None:
+                    instances = retained_instances.setdefault(slot['memory_id'], set())
+                    if slot['incarnation_id'] is not None:
+                        instances.add(slot['incarnation_id'])
         row = rows.operation
         try:
             if row['kind'] == 'abandon':
@@ -824,6 +864,6 @@ def surviving_routes(conn, changes):
     return routes
 
 
-__all__ = ['Position', 'StoredCancellation', 'StoredOperation', 'Timeline',
-           'bind_closing_operations', 'prove', 'prove_timeline', 'read_history', 'read_operation', 'require_consistent_history',
-           'stored_time', 'surviving_routes', 'write_abandonment', 'write_cancellation', 'write_operation', 'write_undo']
+__all__ = ['Position', 'StoredCancellation', 'StoredOperation', 'Timeline', 'WriteHistoryBudget',
+           'bind_closing_operations', 'bind_derived_closings', 'prove', 'prove_timeline', 'read_history', 'read_operation',
+           'stored_time', 'surviving_routes', 'unowned_entry_memories', 'write_abandonment', 'write_cancellation', 'write_operation', 'write_undo']

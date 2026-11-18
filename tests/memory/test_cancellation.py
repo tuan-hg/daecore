@@ -215,8 +215,10 @@ def test_recovery_preserves_a_surviving_winners_later_independent_save(store, tm
         assert winner.citations == []
 
 
-@pytest.mark.parametrize('restore', [False, True])
-def test_repeated_reuse_cancellation_survives_forgetting_an_earlier_target(store, tmp_path, restore):
+@pytest.mark.parametrize(('restore', 'later_undo_first'), [(False, False), (True, False), (True, True)])
+def test_repeated_reuse_cancellation_survives_forgetting_an_earlier_target(
+    store, tmp_path, monkeypatch, restore, later_undo_first,
+):
     from daecore.memory.forget import (
         FORGET_DELAY,
         execute_due_forgets,
@@ -224,6 +226,10 @@ def test_repeated_reuse_cancellation_survives_forgetting_an_earlier_target(store
         schedule_forget,
     )
 
+    # Independent sealed undos replay in correction-ID order. Exercise both legal orders on the same history.
+    digits = ('f', 'a') if later_undo_first else ('a', 'f')
+    identities = iter('corr_' + digit * 64 for digit in digits)
+    monkeypatch.setattr('daecore.memory.correction.new_correction_id', lambda: next(identities))
     a = store.remember('The first former policy.', now=_AT).record
     b = store.remember('The independent policy.', author=MemoryAuthor(workspace_id='ws-original'), now=_AT).record
     c = store.remember('The second former policy.', now=_AT).record

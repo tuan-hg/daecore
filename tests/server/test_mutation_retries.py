@@ -564,3 +564,86 @@ def test_erasure_cleans_saved_identifiers_and_recreation_cannot_revive_them(harn
     assert replay['retry']['result_availability'] == 'unavailable'
     assert shown(record.id) not in json.dumps(replay) and 'id' not in replay
     assert counts(store) == before
+
+
+@pytest.mark.parametrize('damaged', [True, False], ids=['disputed-history', 'over-budget'])
+def test_a_checked_edit_refuses_an_unverifiable_component_and_allows_an_independent_one(harness, monkeypatch, damaged):
+    from daecore.memory.canonical import correction_rows
+    from daecore.memory.records.contracts import memory_id
+
+    manager, store = harness
+    old, independent = [store.remember(text).record for text in ('An old rule.', 'A separate rule.')]
+    answer = call(manager, 'correct_memory', operation='replace', targets=reviewed_targets(store, [old.id]),
+                  correction_reason='A revised rule.', new_content='A new rule.', model=None)
+    assert answer['ok'], answer
+    new = store.get(memory_id('A new rule.'))
+    conn = store.database._connection()
+    revision = store.observe(new.id).memory_revision
+    if damaged:
+        with conn:
+            conn.execute("UPDATE correction_participants SET preimage=json_set(preimage,'$.invalid_at',?) "
+                         "WHERE role='target' AND memory_id=?", ('2026-01-01T00:00:00Z', old.id))
+    else:
+        budget = correction_rows.WriteHistoryBudget
+        monkeypatch.setattr(correction_rows, 'WriteHistoryBudget', lambda: budget(operations=0))
+    before = counts(store)
+    refused = call(manager, 'annotate_memory', id=new.id, memory_revision=revision, content='An annotation.', model=None)
+    assert refused['code'] == ('correction_history_conflict' if damaged else 'correction_history_limit')
+    assert not refused['ok'] and refused['outcome'] == 'refused'
+    assert counts(store) == before and store.observe(new.id).memory_revision == revision
+    allowed = call(manager, 'annotate_memory', id=independent.id, memory_revision=store.observe(independent.id).memory_revision,
+                   content='An independent annotation.', model=None)
+    assert allowed['ok'], allowed
+
+
+def test_a_reviewed_repair_discards_the_replacement_and_requires_fresh_review(harness):
+    manager, store = harness
+    target = store.remember('The documented limit is five.').record
+    retired = call(manager, 'correct_memory', operation='retire', targets=reviewed_targets(store, [target.id]),
+                   correction_reason='Check this limit.', model=None)
+    assert retired['ok'], retired
+    undone = call(manager, 'revert_correction', correction_id=retired['correction_id'], model=None)
+    assert undone['ok'], undone
+    conn = store.database._connection()
+    with conn:
+        conn.execute('UPDATE records SET closing_operation_key=(SELECT operation_key FROM correction_operations) WHERE id=?',
+                     (target.id,))
+    reviewed = reviewed_targets(store, [target.id])
+    arguments = dict(operation='replace', correction_reason='Adopt the confirmed limit.',
+                     new_content='The documented limit is eight.', model=None)
+    before = counts(store)
+    receipts = conn.execute('SELECT count(*) FROM mutation_invocations WHERE outcome IS NOT NULL').fetchone()[0]
+    refused = call(manager, 'correct_memory', targets=reviewed, **arguments)
+    assert not refused['ok'] and refused['code'] == 'memory_changed', refused
+    assert 'repaired' in refused['error'].lower()
+    assert conn.execute('SELECT closing_operation_key FROM records WHERE id=?', (target.id,)).fetchone()[0] is None
+    assert conn.execute('SELECT count(*) FROM mutation_invocations WHERE outcome IS NOT NULL').fetchone()[0] == receipts
+    assert counts(store) == before
+    refreshed = reviewed_targets(store, [target.id])
+    assert refreshed != reviewed
+    applied = call(manager, 'correct_memory', targets=refreshed, **arguments)
+    assert applied['ok'] and applied['outcome'] == 'replaced', applied
+
+
+def test_an_edit_reports_repair_of_a_connected_memory(harness):
+    from daecore.memory.records.contracts import memory_id
+
+    manager, store = harness
+    old = store.remember('The old time limit.').record
+    new_text = 'The revised time limit.'
+    answer = call(manager, 'correct_memory', operation='replace', targets=reviewed_targets(store, [old.id]),
+                  correction_reason='The limit changed.', new_content=new_text, model=None)
+    assert answer['ok'], answer
+    conn = store.database._connection()
+    with conn:
+        conn.execute('UPDATE records SET closing_operation_key=NULL WHERE id=?', (old.id,))
+    current = store.observe(memory_id(new_text))
+    args = dict(id=current.record.id, memory_revision=current.memory_revision, content='Applies to retries.', model=None)
+    annotated = call(manager, 'annotate_memory', **args)
+    assert annotated['ok'], annotated
+    assert 'retirement_state_repaired' in {notice['code'] for notice in annotated['notices']}
+    replay = call(manager, 'annotate_memory', **args)
+    assert replay['retry']['replayed']
+    assert 'retirement_state_repaired' in {notice['code'] for notice in replay['notices']}
+    assert not store.database.retirement_conflicts({old.id})
+    assert conn.execute("SELECT value FROM runtime_state WHERE key='retirement_repairs'").fetchone()[0] == '1'

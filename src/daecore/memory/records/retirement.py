@@ -3,7 +3,7 @@
 A memory's retirement state is four fields: when it stopped being current
 (``invalid_at``), the correction that closed it (``closed_by``), the memory that
 replaced it (``superseded_by``) and where its surviving route leads
-(``succession``). Corrections, undo, readoption and erasure change them only
+(``succession``). Corrections, undo, readoption, erasure and repair change them only
 through the transitions here, so each rule has one home.
 
 Stored preimages inside correction history are that history's own evidence and
@@ -60,7 +60,7 @@ def route_to(record: Any, successor: Any) -> None:
 
 
 def restore(record: Any, snapshot: Mapping[str, Any], *, now: datetime) -> None:
-    """Put back the retirement state a correction's preimage recorded for ``record``."""
+    """Restore the retirement state established by a correction or its history for ``record``."""
     record.superseded_by = snapshot.get('superseded_by')
     record.succession = (SuccessionEndpoint.from_dict(snapshot[SUCCESSION_KEY])
                          if snapshot[SUCCESSION_KEY] is not None else None)

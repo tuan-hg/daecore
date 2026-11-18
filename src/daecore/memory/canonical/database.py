@@ -54,10 +54,10 @@ from daecore.memory.canonical import (
 from daecore.memory.canonical._erasure import ErasureCommitCounts
 from daecore.memory.canonical._facet_labels import StoredLabel
 from daecore.memory.canonical.connections import StoreConnections
+from daecore.memory.canonical.correction_integrity import verified_retirement_write
 from daecore.memory.canonical.correction_rows import (
     Position,
     bind_closing_operations,
-    require_consistent_history,
     write_operation,
     write_undo,
 )
@@ -243,10 +243,11 @@ class CanonicalDatabase(StoreConnections):
                                     operation=recording.operation)
 
     def _commit_changes(self, records, events, *, enqueue_projection, expected_revisions, revision_ids, operation=None):
-        with mutation_transaction(self, records, events, expected_revisions=expected_revisions) as conn:
+        participants = None if operation is None else {
+            part.known_id for part in operation.participants if part.known_id is not None}
+        with mutation_transaction(self, records, events, expected_revisions=expected_revisions,
+                                  decision_participants=participants) as conn:
             if operation is not None:
-                participants = {part.known_id for part in operation.participants if part.known_id is not None}
-                require_consistent_history(conn, participants)
                 previous_winners = correction_winners.capture(conn, (record.id for record in records))
             for record in records:
                 _rows.upsert_record(conn, record, force_projection=enqueue_projection)
@@ -261,7 +262,6 @@ class CanonicalDatabase(StoreConnections):
                         "SELECT target_id FROM durable_reference_index WHERE owner_kind='operation' AND owner_id=? "
                         "AND owner='structure'", (str(key),)))
                 refresh_retirement_activity(conn, (key,))
-                bind_closing_operations(conn, participants)
                 correction_winners.publish(conn, previous_winners)
             from daecore.memory.canonical._revisions import receipt_revisions
 
@@ -285,24 +285,23 @@ class CanonicalDatabase(StoreConnections):
             with mutation_writer(self) as writer:
                 decision, records, events, removals, result = prepare()
                 participants = {ref.record_id for ref in decision.references if ref.record_id is not None}
-                require_consistent_history(writer.connection, participants)
-                previous_winners = correction_winners.capture(writer.connection, (record.id for record in records))
-                writer.set_changes(records, events)
-                for record in records:
-                    _rows.upsert_record(writer.connection, record, force_projection=True)
-                _rows.insert_events(writer.connection, events)
-                _erasure.minimize_cancellation(writer.connection, decision)
-                rebuild_reference_index(writer.connection)
-                erasure = _erasure.prepare(writer.connection, removals)
-                from daecore.memory.records.succession import UNAVAILABLE_SUCCESSION
+                with verified_retirement_write(writer.connection, participants, invocation=invocation, rebind=True):
+                    previous_winners = correction_winners.capture(writer.connection, (record.id for record in records))
+                    writer.set_changes(records, events)
+                    for record in records:
+                        _rows.upsert_record(writer.connection, record, force_projection=True)
+                    _rows.insert_events(writer.connection, events)
+                    _erasure.minimize_cancellation(writer.connection, decision)
+                    rebuild_reference_index(writer.connection)
+                    erasure = _erasure.prepare(writer.connection, removals)
+                    from daecore.memory.records.succession import UNAVAILABLE_SUCCESSION
 
-                erasure = replace(erasure, admitted_successions=tuple(
-                    (pair, UNAVAILABLE_SUCCESSION) for pair in erasure.targets))
-                counts = _erasure.apply(writer.connection, erasure, erasure_generation=None)
-                attribution = invocation.attribute_writer(decision.attribution) if invocation else decision.attribution
-                write_undo(writer.connection, decision, events, attribution=attribution)
-                bind_closing_operations(writer.connection, participants)
-                correction_winners.publish(writer.connection, previous_winners)
+                    erasure = replace(erasure, admitted_successions=tuple(
+                        (pair, UNAVAILABLE_SUCCESSION) for pair in erasure.targets))
+                    counts = _erasure.apply(writer.connection, erasure, erasure_generation=None)
+                    attribution = invocation.attribute_writer(decision.attribution) if invocation else decision.attribution
+                    write_undo(writer.connection, decision, events, attribution=attribution)
+                    correction_winners.publish(writer.connection, previous_winners)
                 from daecore.testing.crashpoints import crashpoint
 
                 crashpoint('correction-cancel-before-intent')
@@ -391,6 +390,10 @@ class CanonicalDatabase(StoreConnections):
                         removed.add(pair[0])
                 erase_undo_intermediates(conn, decision, removing_instances)
                 write_undo(conn, decision, added)
+                if changed:
+                    # The next sealed undo can verify a shared replacement and its entire history.
+                    # Give it the closing keys for the records this inverse just restored.
+                    bind_closing_operations(conn, {record.id for record in changed})
                 correction_winners.publish(conn, previous_winners)
                 events.extend(added)
                 processed.append(decision)
@@ -398,9 +401,6 @@ class CanonicalDatabase(StoreConnections):
             remaining = remove({identity: incarnation for identity, incarnation in all_removals.items() if identity not in removed})
             counts.records_deleted += remaining.records_deleted
             counts.events_deleted += remaining.events_deleted
-            if processed:
-                touched = {ref.record_id for decision in processed for ref in decision.references if ref.record_id is not None}
-                bind_closing_operations(conn, touched)
             writer.set_changes([record for identity, record in records.items() if identity not in all_removals],
                                [event for event in events if event.record_id not in all_removals], authored_here=False)
             from daecore.memory.canonical.retry_outcomes import recover_cancellation_outcome

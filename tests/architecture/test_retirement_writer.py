@@ -40,7 +40,7 @@ OTHER_TYPES = {
     ('memory/records/exclusions.py', 'left'): "an erasure ledger proof",
 }
 _SQL_WRITE = re.compile(r'\b(?:UPDATE|INSERT\s+(?:OR\s+\w+\s+)?INTO|REPLACE\s+INTO)\s+records\b', re.IGNORECASE)
-_SQL_FIELD = re.compile(r'\b(?:invalid_at|closed_by|superseded_by)\b')
+_SQL_FIELD = re.compile(r'\b(?:invalid_at|closed_by|superseded_by|route_state|route_incarnation_id)\b')
 UNRESOLVED = '<unresolved>'
 
 
@@ -254,7 +254,9 @@ def test_the_census_sees_each_kind_of_write(tmp_path, monkeypatch) -> None:
         'def changed_mapping(record):\n'
         '    changes = {}\n'
         "    changes['invalid_at'] = now\n"
-        '    return replace(record, **changes)\n',
+        '    return replace(record, **changes)\n'
+        "ROUTE = 'UPDATE records SET route_state = ? WHERE id = ?'\n"
+        "INSTANCE = 'UPDATE records SET route_incarnation_id = ? WHERE id = ?'\n",
         encoding='utf-8',
     )
     monkeypatch.setattr(_census, 'SRC', tmp_path / 'daecore')
@@ -262,7 +264,8 @@ def test_the_census_sees_each_kind_of_write(tmp_path, monkeypatch) -> None:
         (3, 'invalid_at'), (4, 'closed_by'), (5, 'superseded_by'), (6, 'succession'), (7, 'closed_by'),
         (8, 'invalid_at'), (9, 'closed_by'), (10, 'succession'), (11, 'superseded_by'), (12, 'invalid_at'),
         (13, 'closed_by'), (14, 'superseded_by'), (16, 'succession'), (17, UNRESOLVED), (18, UNRESOLVED),
-        (20, 'superseded_by'), (23, 'closed_by'), (29, 'invalid_at'), (33, UNRESOLVED), (19, 'sql')]
+        (20, 'superseded_by'), (23, 'closed_by'), (29, 'invalid_at'), (33, UNRESOLVED), (19, 'sql'),
+        (34, 'sql'), (35, 'sql')]
 
 
 def test_other_types_are_allowed_only_for_the_object_they_rebuild(tmp_path, monkeypatch) -> None:

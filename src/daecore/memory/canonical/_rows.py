@@ -104,7 +104,7 @@ def insert_events(conn: Any, events: list[MemoryEvent]) -> None:
 
 
 def upsert_record(
-    conn: Any, record: MemoryRecord, *, force_projection: bool = False,
+    conn: Any, record: MemoryRecord, *, force_projection: bool = False, lifecycle_only: bool = False,
 ) -> None:
     from daecore.memory.records.validation import validate_record
 
@@ -129,6 +129,14 @@ def upsert_record(
     except (ValueError, TypeError, AttributeError):
         query_changed = links_moved = state_changed = True
         withdrawn = previous is not None
+    if lifecycle_only:
+        from daecore.memory.records.lifecycle import LIFECYCLE_RECORD_FIELDS
+
+        allowed = {*LIFECYCLE_RECORD_FIELDS, 'updated_at'}
+        if (not record.is_owned or not record.is_current or not isinstance(old_payload, dict)
+                or {k: v for k, v in old_payload.items() if k not in allowed}
+                != {k: v for k, v in payload.items() if k not in allowed}):
+            raise ValueError('return credit can only update the lifecycle of an existing current owned memory')
     state_revision = next_revision(previous[1] if previous is not None else None, changed=state_changed)
     if query_changed or links_moved:
         advance_links_revision(conn, (record.id,))

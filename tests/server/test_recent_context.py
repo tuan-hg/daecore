@@ -4,15 +4,22 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.memory.canonical.database import CanonicalDatabase
+from daecore.memory.correction import supersede_record
+from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.schema import MemoryEvent
-from daecore.memory.records.succession import TERMINAL_SUCCESSION
 from daecore.retrieval import candidate_cache
 from daecore.server.reads import recent_context as activity
 from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.time_utils import sortable_time
 from tests._helpers.chunks import make_chunk, project_chunks
-from tests._helpers.records import commit_test_records, make_record, source_id_fixture
+from tests._helpers.memory_revisions import reviewed_revisions
+from tests._helpers.records import (
+    commit_test_records,
+    make_arrival_event,
+    make_record,
+    source_id_fixture,
+)
 from tests.server.test_recall_support import served as served
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -346,7 +353,7 @@ def test_ineligible_imports_do_not_starve_the_bounded_read(recent, disconnected)
     assert len(enabled['items']) == activity.ACTIVITY_LIMIT
 
 
-def test_imported_file_is_one_activity_and_disabled_or_retired_records_disappear(recent):
+def test_imported_file_is_one_activity_and_disabled_or_retired_records_disappear(recent, activity_store):
     searcher, database, policy, snapshot = recent
     rowid = _source(searcher, 'removed.md', 'removed source', BASE)
     imported = [_record(f'imported section {i}', BASE, origin='imported', origin_subtype='codex',
@@ -358,15 +365,18 @@ def test_imported_file_is_one_activity_and_disabled_or_retired_records_disappear
     assert len(result['items']) == 3
     assert len([item for item in result['items'] if item.get('source_path') == 'notes/MEMORY.md']) == 1
     assert len([item for item in result['items'] if item['reference'] == owned.id]) == 1
-    owned.invalid_at = BASE + timedelta(days=1)
-    owned.succession = TERMINAL_SUCCESSION
-    database.commit_correction([owned], [])
+    supersede_record(activity_store, owned.id, CorrectionRequest(
+        reason='No longer current.', now=BASE + timedelta(days=1),
+        expected_revisions=reviewed_revisions(activity_store, owned.id),
+    ))
     policy['consent'] = {'imported:codex': {'enabled': False}}
     searcher.conn.execute('DELETE FROM chunks WHERE rowid=?', (rowid,))
     searcher.conn.commit()
     after = snapshot()
     assert after['items'] == []
-    assert set(after) == {'items', 'cursor', 'degradations'}, 'no internal snapshot id leaves the read'
+    assert set(after) == {'items', 'cursor', 'degradations', 'span'}, 'no internal snapshot id leaves the read'
+    assert set(after['span']) == {'from', 'to'}
+    assert after['span']['to'] == sortable_time('2026-09-02T00:00:00Z')
 
 
 def test_activity_order_uses_indexes_and_hydrates_one_imported_file_once(recent, monkeypatch):
@@ -460,9 +470,10 @@ def test_concurrent_activity_changes_are_refused_but_maintenance_is_ignored(rece
                 'imported_count': 7,
             }}
         else:
-            event_type = MemoryEventType.CORRECTION_REVERTED if change == 'content_event' else MemoryEventType.RESTAMPED
-            database.commit_correction([], [MemoryEvent(record_id=record.id, event_type=event_type,
-                                                       created_at=BASE + timedelta(days=1))], enqueue_projection=False)
+            at = BASE + timedelta(days=1)
+            event = (make_arrival_event(record, at=at) if change == 'content_event' else
+                     MemoryEvent(record_id=record.id, event_type=MemoryEventType.RESTAMPED, created_at=at))
+            database.commit_correction([], [event], enqueue_projection=False)
         return result
 
     monkeypatch.setattr(CanonicalDatabase, 'observe_record', mutate)

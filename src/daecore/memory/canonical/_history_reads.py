@@ -70,13 +70,10 @@ class HistoryReads:
 
     def retirement_conflicts(self, memory_ids):
         """Compare the retained correction component with the memories it governs in this snapshot."""
-        from daecore.memory.canonical.correction_rows import read_history
-        from daecore.memory.records.correction_history.derivation import compare, derive
+        from daecore.memory.canonical.correction_integrity import check_retirements
 
-        rebuilt = derive(read_history(self._connection(), memory_ids))
-        records = {identity: record for identity in set(memory_ids) | rebuilt.expected.keys()
-                   if (record := self.get_record(identity)) is not None}
-        return compare(rebuilt, records).conflicts
+        check = check_retirements(self._connection(), memory_ids)
+        return check.conflicts | check.drift.keys()
 
     def correction_dependents(self, correction_id: str, winner_id: str) -> list[str]:
         """Active later corrections that retire or reuse this correction's winner, by id."""

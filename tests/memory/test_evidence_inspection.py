@@ -656,7 +656,11 @@ def test_a_successor_this_read_may_not_show_is_neither_named_nor_read(tmp_path, 
         set_exact_record_state(store, [replace(store.get(winner.id), pending_winner_for=original.id)])
     elif hide == 'another_saved_instance':
         # The same words saved again: one id, but not the copy the correction named.
-        set_exact_record_state(store, [replace(store.get(winner.id), incarnation_id='f' * 64)])
+        # Stage the mismatched snapshot directly to exercise the reader's instance check.
+        conn = store.database._connection()
+        with conn:
+            conn.execute("UPDATE records SET incarnation_id=?, payload=json_set(payload,'$.incarnation_id',?) WHERE id=?",
+                         ('f' * 64, 'f' * 64, winner.id))
     else:
         monkeypatch.setattr('daecore.memory.policy.record_is_consented', lambda record, _consent: record.id != winner.id)
 

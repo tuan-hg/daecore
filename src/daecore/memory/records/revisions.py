@@ -46,6 +46,15 @@ class MemoryRevisionError(ValueError):
         self.field = field
 
 
+class RepairedMemoryReview(MemoryRevisionError):
+    """The repair committed independently and the proposed edit was discarded."""
+
+    def __init__(self, count):
+        noun = 'memory' if count == 1 else 'memories'
+        super().__init__('memory_changed', f'Daecore repaired retirement information for {count} {noun}. '
+                        'The requested edit was discarded. Inspect the affected memory again before retrying.')
+
+
 def require_revision_token(value: Any, *, field: str = 'memory_revision') -> str:
     """Validate an opaque token without normalizing, refreshing or shortening it."""
     if not isinstance(value, str) or _TOKEN.fullmatch(value) is None:

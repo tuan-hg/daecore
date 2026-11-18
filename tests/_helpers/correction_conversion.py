@@ -91,13 +91,43 @@ def seed_converted_database(database, records, events):
     stored = [MemoryEvent(event_id=event.event_id, record_id=event.record_id, event_type=event.event_type,
                           created_at=event.created_at) if isinstance(event, HistoricalEvent) else event
               for event in events]
-    database.commit_record_events(records, stored)
-    if not any(event.event_type.value in _HISTORY_TYPES for event in events):
+    if all(record.is_current for record in records) and not any(event.event_type.value in _HISTORY_TYPES for event in events):
+        database.commit_record_events(records, stored)
         return
     conn = database._connection()
     with conn:
+        write_historical_rows(conn, records, stored)
         _write_converted_operations(conn, events)
+        # These read fixtures include deliberately incomplete history. Only bind a closing the
+        # supplied record itself identifies. The offline converter proves its inputs independently.
+        conn.executemany('UPDATE records SET closing_operation_key=(SELECT operation_key FROM correction_operations '
+                         'WHERE public_id=records.closed_by AND decision_at=records.invalid_at) WHERE id=?',
+                         [(record.id,) for record in records if record.closed_by is not None])
         refresh_retirement_activity(conn, [row[0] for row in conn.execute('SELECT operation_key FROM correction_operations')])
+
+
+def write_historical_rows(conn, records, entries):
+    """Stage old-format fixture state and timeline projections in the caller's transaction."""
+    from daecore.memory.canonical.query_projection import write_event_activity, write_record_query
+    from daecore.memory.canonical.store_schema import RECORD_COLUMNS
+    from tests._helpers.memory_state import (
+        RAW_EVENT_INSERT_SQL,
+        raw_event_values,
+        raw_record_values,
+    )
+
+    # A historical fixture supplies both the original timeline and its converted decisions.
+    # Preserve earlier events when adding a notice to an already populated fixture.
+    columns = ','.join(RECORD_COLUMNS)
+    updates = ','.join(f'{name}=excluded.{name}' for name in RECORD_COLUMNS if name != 'id')
+    insert = (f'INSERT INTO records ({columns}) VALUES ({",".join("?" for _ in RECORD_COLUMNS)}) '
+              f'ON CONFLICT(id) DO UPDATE SET {updates} RETURNING rowid')
+    for record in records:
+        rowid, = conn.execute(insert, raw_record_values(record)).fetchone()
+        write_record_query(conn, rowid, record.id, record.to_dict())
+    for entry in entries:
+        rowid, = conn.execute(RAW_EVENT_INSERT_SQL, raw_event_values(entry)).fetchone()
+        write_event_activity(conn, rowid, entry.to_dict())
 
 
 def _write_converted_operations(conn, events):

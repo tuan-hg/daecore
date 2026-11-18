@@ -1,7 +1,6 @@
 """Read cues bind reasons to decisions and page the whole retained component."""
 from __future__ import annotations
 
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -14,7 +13,6 @@ from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.remember import ReadoptionIntent
 from tests._helpers.correction_conversion import seed_converted_history
 from tests._helpers.memory_revisions import reviewed_revisions
-from tests._helpers.memory_state import set_exact_record_state
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 NOW = datetime(2026, 10, 23, tzinfo=UTC)
@@ -301,7 +299,7 @@ def test_legacy_link_survives_without_an_invented_correction_reason(store):
 
     current = make_record('Current legacy wording.')
     prior = make_record('Old legacy wording.', successor=current)
-    store.database.commit_record_events([prior, current], [make_created_event(record.id, at=record.created_at)
+    seed_converted_history(store, [prior, current], [make_created_event(record.id, at=record.created_at)
                                                         for record in (prior, current)])
     with store.database.query_snapshot() as reader:
         read = MemoryRead(reader)
@@ -339,7 +337,7 @@ def test_a_chain_of_stored_links_reads_whole_from_either_end(store):
     middle = make_record('Middle legacy wording.', successor=newest)
     oldest = make_record('Oldest legacy wording.', successor=middle)
     records = [oldest, middle, newest]
-    store.database.commit_record_events(records, [make_created_event(record.id, at=record.created_at) for record in records])
+    seed_converted_history(store, records, [make_created_event(record.id, at=record.created_at) for record in records])
     with store.database.query_snapshot() as reader:
         assert set(reader.correction_chain(oldest.id)) == {middle.id, newest.id}
         assert set(reader.correction_chain(newest.id)) == {oldest.id, middle.id}
@@ -350,7 +348,7 @@ def test_a_link_with_no_correction_still_counts_as_older_history(store):
 
     middle = make_record('Middle legacy wording.', created_at=NOW, updated_at=NOW)
     oldest = make_record('Oldest legacy wording.', created_at=NOW, updated_at=NOW, successor=middle)
-    store.database.commit_record_events([oldest, middle], [make_created_event(record.id, at=record.created_at)
+    seed_converted_history(store, [oldest, middle], [make_created_event(record.id, at=record.created_at)
                                                            for record in (oldest, middle)])
     newest = _save(store, 'Newest wording.')
     _replace(store, middle, newest, 'A later decision.')
@@ -362,7 +360,13 @@ def test_a_stored_link_its_correction_no_longer_matches_is_still_shown(store):
     a, b = [_save(store, text) for text in ('Port one.', 'Port two.')]
     _replace(store, a, b, 'A decision.')
     retired = store.get(a.id)
-    set_exact_record_state(store, [replace(retired, invalid_at=retired.invalid_at + timedelta(seconds=1))])
+    from daecore.time_utils import format_time
+
+    # Simulate a surviving record whose retirement fields were changed behind its decision.
+    conn = store.database._connection()
+    with conn:
+        conn.execute('UPDATE records SET invalid_at=? WHERE id=?',
+                     (format_time(retired.invalid_at + timedelta(seconds=1)), retired.id))
     with store.database.query_snapshot() as reader:
         lineage = MemoryRead(reader).lineage(reader.get_record(b.id))
         assert lineage['relationships_total'] == 2

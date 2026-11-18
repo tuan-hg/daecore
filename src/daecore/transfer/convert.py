@@ -152,10 +152,9 @@ class NativeTarget:
 
     def observe(self, *, record: Any, kind: str) -> None:
         if not record.is_current:
-            # A source that withdraws a mirror deletes it, so every mirror is current.
             raise TransferRefusal(
                 'source_state_inconsistent',
-                f'native record {record.id} is not current; mirrored memory is deleted when its source withdraws it',
+                f'native record {record.id} is not current; only a current mirror can become owned memory on the receiving device',
                 repair='daecore doctor -v',
             )
         self.count += 1

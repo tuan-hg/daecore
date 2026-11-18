@@ -125,7 +125,8 @@ def read_installed_memory(record_id: str) -> MemoryRecord | None:
 
 def append_historical_events(store, events: Sequence[MemoryEvent]) -> None:
     """Add historical evidence while constructing an exact fixture."""
-    seed_exact_state(store, store.list_records(include_inactive=True), events=[*store.list_events(), *events])
+    with _store_replacement_authority(), store._locked():
+        store.database.commit_correction([], list(events))
 
 
 def raw_record_values(record: MemoryRecord) -> tuple:

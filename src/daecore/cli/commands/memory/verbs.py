@@ -229,7 +229,8 @@ def cmd_memory_correct(args):
     from daecore.memory.records.authorship import MemoryAuthor
     from daecore.memory.records.citations import CitationError
     from daecore.memory.records.contracts import memory_id
-    from daecore.memory.records.revisions import MemoryRevisionError
+    from daecore.memory.records.correction_history.contracts import CorrectionHistoryError
+    from daecore.memory.records.revisions import MemoryRevisionError, RepairedMemoryReview
     from daecore.memory.reference import resolve_record_reference
     from daecore.term.prompts import confirm
     from daecore.workspace.registry import current_process_scope
@@ -358,6 +359,8 @@ def cmd_memory_correct(args):
                         )
                         receipt, records = _correction_receipt(applied)
                         started.complete(receipt, records)
+                        if started.retirement_repairs:
+                            receipt = {**receipt, 'retirement_repairs': started.retirement_repairs}
                         return False, receipt
 
                 with term.loading('Applying the correction', flow=flow):
@@ -369,13 +372,16 @@ def cmd_memory_correct(args):
             else:
                 flow.finish('interrupted', detail=note)
             return exit_codes.INTERRUPTED
+        except CorrectionHistoryError as exc:
+            return refused(str(exc), exc.code, fix='review the connected correction history', guarded=True)
         except CorrectionRefused as exc:
             fix = ('rerun it with a different --reason to apply it again'
                    if exc.code == 'correction_no_longer_applies' else 'daecore memory correct --help')
             return refused(str(exc), exc.code, fix=fix, guarded=True)
         except MemoryRevisionError as exc:
             # The tool's own wording names its arguments; a rerun reviews the current text.
-            return refused('A memory changed after the review; nothing was applied.', exc.code,
+            message = str(exc) if isinstance(exc, RepairedMemoryReview) else 'A memory changed after the review; nothing was applied.'
+            return refused(message, exc.code,
                            fix='run the command again to review the current text', guarded=True)
         except (CitationError, MemoryWriteTimeError, CorrectionTargetChangedError, CorrectionIsolationError,
                 MutationRetryError) as exc:
@@ -437,6 +443,9 @@ def _show_corrected(result: dict, replayed: bool) -> None:
         if result.get('result_availability') != 'unchanged':
             term.step('warn', 'These memories changed since', detail='the result below is as first applied',
                       fix='daecore search to read their current state', persistent=True, stream=sys.stdout)
+    if count := result.get('retirement_repairs'):
+        term.step('info', 'Repaired retirement information', detail=f'{count} connected ' + ('memory' if count == 1 else 'memories'),
+                  persistent=True, stream=sys.stdout)
     verdict = {'replaced': 'Replaced', 'retired': 'Retired', 'merged': 'Merged'}.get(result.get('outcome'),
                                                                                   'Corrected')
     term.step('info', verdict, detail=', '.join(result.get('retired', ())), persistent=True,

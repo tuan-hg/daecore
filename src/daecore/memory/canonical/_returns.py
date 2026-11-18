@@ -4,9 +4,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from daecore.memory.canonical import (
-    _rows,
-)
+from daecore.memory.canonical import _rows
+from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.lifecycle import OUTCOME_COMMITTED, OUTCOME_DUPLICATE
 
 # Everything an occurrence may store. Its payload is saved whole, so a field
@@ -119,12 +118,10 @@ def record(conn, *, response_id, committed_at, occurrence, links, records, event
             ],
         )
     for record in records:
-        _rows.upsert_record(conn, record)
-    if events:
-        _rows.insert_events(conn, events)
-    # Return credit changes only lifecycle fields and updated_at.
-    # The shared writer avoids that redundant projection while still
-    # enforcing an obligation if text or eligibility changes.
+        _rows.upsert_record(conn, record, lifecycle_only=True)
+    if any(event.event_type is not MemoryEventType.RETURNED for event in events):
+        raise ValueError('return credit can only record delivery events')
+    _rows.insert_events(conn, events)
     return OUTCOME_COMMITTED
 
 

@@ -114,16 +114,19 @@ def read_rows(conn, public_id: str, *, entries: bool = False) -> OperationRows |
     return _rows(conn, 'public_id = ?', public_id, entries=entries)
 
 
-def read_rows_by_key(conn, operation_key: int, *, entries: bool = False) -> OperationRows | None:
+def read_rows_by_key(conn, operation_key: int, *, entries: bool = False, budget=None) -> OperationRows | None:
     """Everything the rows hold about the operation with this internal key, which every operation has, as
     ``read_rows`` gives it; None when no row holds it."""
-    return _rows(conn, 'operation_key = ?', operation_key, entries=entries)
+    return _rows(conn, 'operation_key = ?', operation_key, entries=entries, budget=budget)
 
 
-def _rows(conn, where: str, value: Any, *, entries: bool = False) -> OperationRows | None:
+def _rows(conn, where: str, value: Any, *, entries: bool = False, budget=None) -> OperationRows | None:
     found = {'operation': [], 'slot': [], 'cancellation': [], 'effect': [], 'compensation': [], 'entry': []}
     for part, document in conn.execute(_ROWS_SQL.format(where=where) + (_ENTRIES_SQL if entries else ''), (value,)):
-        found[part].append(json.loads(document))
+        fact = json.loads(document)
+        if budget is not None:
+            budget.consume(part, fact)
+        found[part].append(fact)
     if not found['operation']:
         return None
 

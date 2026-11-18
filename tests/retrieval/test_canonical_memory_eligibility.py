@@ -4,6 +4,7 @@ from datetime import timedelta
 import pytest
 
 from daecore.memory.canonical.database import CanonicalDatabase
+from daecore.memory.correction import supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.index_projection import record_to_chunk
 from daecore.memory.records.succession import TERMINAL_SUCCESSION, SuccessionEndpoint
@@ -24,6 +25,24 @@ def database(tmp_path):
     value = CanonicalDatabase(tmp_path / 'memory', b'm' * 32)
     yield value
     value.close()
+
+
+@pytest.fixture
+def correction_store(tmp_path):
+    from contextlib import closing
+
+    from daecore.memory.store import MemoryStore
+
+    with closing(MemoryStore(store_config(tmp_path), encryption_key=b'm' * 32)) as store:
+        yield store
+
+
+def _review_retirement(store, record):
+    from functools import partial
+
+    return partial(supersede_record, store, record.id, CorrectionRequest(
+        reason='Withdraw this result.', expected_revisions=reviewed_revisions(store, record.id),
+    ))
 
 
 def _project(native_text_searcher, record, vector=(1.0, 0.0, 0.0)):
@@ -151,9 +170,10 @@ def test_query_snapshot_reopens_after_database_resources_are_released(database):
         assert second.get_record(record.id).content == record.content
 
 
-def test_memory_change_during_scoring_invalidates_the_whole_candidate_order(native_text_searcher, database, monkeypatch):
-    record = make_record('anchor deleted while scoring')
-    commit_test_records(database, [record])
+def test_memory_change_during_scoring_invalidates_the_whole_candidate_order(native_text_searcher, correction_store, monkeypatch):
+    database = correction_store.database
+    record = correction_store.remember('anchor deleted while scoring').record
+    retire = _review_retirement(correction_store, record)
     _project(native_text_searcher, record)
     _put(native_text_searcher, 'a.md', 'anchor corpus survives')
     calls = []
@@ -162,9 +182,7 @@ def test_memory_change_during_scoring_invalidates_the_whole_candidate_order(nati
         def rerank(self, _query, passages):
             calls.append(list(passages))
             if len(calls) == 1:
-                record.invalid_at = utc_now() + timedelta(seconds=1)
-                record.succession = TERMINAL_SUCCESSION
-                commit_test_records(database, [record])
+                retire()
             return [1.0] * len(passages)
 
     native_text_searcher.reranker = serving_reranker(monkeypatch, Reranker())
@@ -176,7 +194,6 @@ def test_memory_change_during_scoring_invalidates_the_whole_candidate_order(nati
 def test_a_correction_during_scoring_retries_without_returning_the_retired_body(native_text_searcher, tmp_path, monkeypatch):
     from contextlib import closing
 
-    from daecore.memory.correction import supersede_record
     from daecore.memory.store import MemoryStore
 
     with closing(MemoryStore(store_config(tmp_path), encryption_key=b'm' * 32)) as store:
@@ -287,23 +304,24 @@ def test_unreadable_memory_keeps_its_healthy_shared_corpus_occurrence(native_tex
 
 @pytest.mark.parametrize('withdraw_during_rerank', [False, True])
 def test_repeated_queries_reuse_independent_validated_read_handles(
-    native_text_searcher, database, monkeypatch, withdraw_during_rerank,
+    native_text_searcher, correction_store, monkeypatch, withdraw_during_rerank,
 ):
-    record = make_record('anchor reusable reader')
-    commit_test_records(database, [record])
+    database = correction_store.database
+    record = correction_store.remember('anchor reusable reader').record
+    retire = _review_retirement(correction_store, record)
     _project(native_text_searcher, record)
     if withdraw_during_rerank:
         _put(native_text_searcher, 'a.md', 'anchor healthy corpus')
 
         class Reranker(RerankerSession):
             def rerank(self, _query, passages):
-                if record.invalid_at is None:
-                    record.invalid_at = utc_now()
-                    record.succession = TERMINAL_SUCCESSION
-                    commit_test_records(database, [record])
+                if correction_store.get(record.id).is_current:
+                    retire()
                 return [1.] * len(passages)
 
         native_text_searcher.reranker = serving_reranker(monkeypatch, Reranker())
+    # Discard the reader used to review the correction so the first search starts with a cold pool.
+    database.close()
     index_opens, memory_opens = [], []
     open_index = connections.open_db_readonly
     from daecore.memory.canonical import connections as memory_connections
@@ -359,9 +377,10 @@ def test_native_eligibility_decodes_only_the_bounded_result_set(native_text_sear
     assert result.memory_degradation is None
 
 
-def test_canonical_change_before_attachment_retries_before_reranking(native_text_searcher, database, monkeypatch):
-    record = make_record('anchor withdrawn between canonical snapshots')
-    commit_test_records(database, [record])
+def test_canonical_change_before_attachment_retries_before_reranking(native_text_searcher, correction_store, monkeypatch):
+    database = correction_store.database
+    record = correction_store.remember('anchor withdrawn between canonical snapshots').record
+    retire = _review_retirement(correction_store, record)
     _project(native_text_searcher, record)
     _put(native_text_searcher, 'a.md', 'anchor corpus survives')
     attach = CanonicalDatabase.attach_query_snapshot
@@ -370,9 +389,7 @@ def test_canonical_change_before_attachment_retries_before_reranking(native_text
     def raced_attach(owner, connection):
         attachments.append(connection)
         if len(attachments) == 1:
-            record.invalid_at = utc_now()
-            record.succession = TERMINAL_SUCCESSION
-            commit_test_records(database, [record])
+            retire()
         return attach(owner, connection)
 
     class Reranker(RerankerSession):

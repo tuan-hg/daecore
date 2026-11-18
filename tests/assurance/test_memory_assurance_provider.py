@@ -69,39 +69,30 @@ def test_full_inspection_keeps_records_and_events_in_one_snapshot(tmp_path, monk
 
 @pytest.mark.usefixtures('canonical_store_authority')
 def test_retirement_publication_passes_inspection_and_removes_the_index_row(tmp_path):
-    from dataclasses import replace
+    from contextlib import closing
     from datetime import timedelta
 
     from daecore.memory.assurance_provider import inspect_memory_connection
-    from daecore.memory.canonical.database import CanonicalDatabase
+    from daecore.memory.correction import supersede_record
     from daecore.memory.index_projection import project_record, remove_record
     from daecore.memory.projection_outbox import OutboxDrainer
-    from daecore.memory.records.contracts import MemoryEventType
-    from daecore.memory.records.schema import (
-        MemoryEvent,
-        MemoryRecord,
-    )
+    from daecore.memory.store import MemoryStore
     from daecore.storage.index import chunk_projection, connections
+    from tests._helpers.memory_store import store_config
 
     now = datetime(2026, 9, 26, tzinfo=UTC)
     content = 'A retired memory must leave the searchable population.'
-    record = MemoryRecord(id=memory_id(content), content=content, created_at=now, updated_at=now)
-    database = CanonicalDatabase(tmp_path / 'memory', b'r' * 32)
-    index = connections.open_db(tmp_path / 'index.db')
-    try:
+    with closing(MemoryStore(store_config(tmp_path))) as store, closing(connections.open_db(tmp_path / 'index.db')) as index:
+        record = store.remember(content, now=now).record
+        database = store.database
         chunk_projection.init_schema(index, embed_dim=3)
-        database.commit_remember(record, MemoryEvent(record_id=record.id,
-                                event_type=MemoryEventType.CREATED, created_at=now))
         project_record(index, record, [1.0, 0.0, 0.0])
         index.commit()
         assert index.execute('SELECT COUNT(*) FROM chunks WHERE memory_id=?', (record.id,)).fetchone()[0] == 1
 
-        from daecore.memory.records.succession import TERMINAL_SUCCESSION
-
-        retired = replace(record, invalid_at=now + timedelta(seconds=1), updated_at=now + timedelta(seconds=1),
-                          succession=TERMINAL_SUCCESSION)
-        database.commit_correction([retired], [MemoryEvent(record_id=record.id,
-                                  event_type=MemoryEventType.SUPERSEDED, created_at=retired.updated_at)])
+        supersede_record(store, record.id, CorrectionRequest(
+            reason='This guidance expired.', now=now + timedelta(seconds=1),
+            expected_revisions=reviewed_revisions(store, record.id)))
         pending, = database.pending_projection()
         assert pending.op == 'upsert'
         inspection = inspect_memory_connection(database._connection(), record_count=1, projection_outbox_count=1)
@@ -119,9 +110,6 @@ def test_retirement_publication_passes_inspection_and_removes_the_index_row(tmp_
         assert drainer.drain_once() == 1
         assert database.pending_projection() == []
         assert index.execute('SELECT COUNT(*) FROM chunks WHERE memory_id=?', (record.id,)).fetchone()[0] == 0
-    finally:
-        index.close()
-        database.close()
 
 
 def _connection_with_record(
@@ -438,14 +426,14 @@ def test_memory_provider_reports_verified_lifecycle_as_pass() -> None:
         return MemoryLifecycleProvider(MemoryReading(".", b"m" * 32, inspector=lambda: inspection))
 
     result = links(MemoryInspection(present=True, record_count=3)).observe(_memory_health())
-    grown = links(MemoryInspection(present=True, record_count=4, event_count=9)).observe(_memory_health())
+    grown = links(MemoryInspection(present=True, record_count=4, event_count=9, retirement_repairs=2)).observe(_memory_health())
 
     assert result.verdict.value == "pass"
     assert result.reason_code == "memory_lifecycle_verified"
     assert result.measures["records"] == 3
     # Totals that only grow are measures: the health facts and their digest
     # stay equal, so a busier store does not read as changed health.
-    assert dict(grown.measures) == {"events": 9, "records": 4}
+    assert dict(grown.measures) == {"events": 9, "records": 4, "retirement_repairs": 2}
     assert (grown.counts, grown.evidence_digest) == (result.counts, result.evidence_digest)
 
 @pytest.mark.parametrize('drift', ['missing_token', 'changed_binding'])
@@ -673,3 +661,34 @@ def test_a_store_read_while_it_changed_or_that_failed_is_read_again(tmp_path) ->
     reading.quick()
     reading.quick()
     assert len(reads) == 3
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_health_observes_retirement_drift_and_counts_repairs_without_writing(tmp_path):
+    from contextlib import closing
+
+    from daecore.memory.annotation_writes import annotate_record
+    from daecore.memory.assurance_provider import inspect_memory_connection
+    from daecore.memory.correction import supersede_record
+    from daecore.memory.store import MemoryStore
+    from tests._helpers.memory_store import store_config
+
+    with closing(MemoryStore(store_config(tmp_path))) as store:
+        old, new = [store.remember(text).record for text in ('Use the old rule.', 'Use the new rule.')]
+        supersede_record(store, old.id, CorrectionRequest(
+            reason='The rule changed.', expected_revisions=reviewed_revisions(store, old.id, winner=new)),
+            replacement=Replacement(new))
+        conn = store.database._connection()
+        with conn:
+            conn.execute('UPDATE records SET closing_operation_key=NULL WHERE id=?', (old.id,))
+
+        def observe():
+            before = conn.total_changes
+            inspection = inspect_memory_connection(conn, record_count=2, projection_outbox_count=2)
+            assert conn.total_changes == before
+            return inspection.correction_faults, inspection.retirement_drift, inspection.retirement_repairs
+
+        assert observe() == (1, 1, 0)
+        annotate_record(store, new.id, content='The new rule applies here.',
+                        expected_revisions=reviewed_revisions(store, new.id))
+        assert observe() == (0, 0, 1)

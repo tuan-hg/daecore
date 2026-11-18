@@ -36,6 +36,8 @@ class MemoryInspection:
     projection_faults: int = 0
     hold_faults: int = 0
     correction_faults: int = 0
+    retirement_drift: int = 0
+    retirement_repairs: int = 0
     reference_index_faults: int = 0
     # Records the word index does not list, and entries whose record is gone.
     # Words changed behind the index are not seen here: that comparison needs a
@@ -169,10 +171,10 @@ def inspect_memory_connection(
     for _rowid, event in parsed_events:
         if event.event_type is MemoryEventType.CITATIONS_CHANGED:
             citation_events.setdefault(event.record_id, []).append(event)
-    from daecore.memory.canonical.correction_rows import read_history
-    from daecore.memory.records.correction_history.derivation import compare, derive
+    from daecore.memory.canonical.correction_integrity import check_retirements, repair_count
 
-    correction_faults += len(compare(derive(read_history(connection)), records).conflicts)
+    retirement = check_retirements(connection, records=records)
+    correction_faults += len(retirement.conflicts | retirement.drift.keys())
     from daecore.memory.records.citations import (
         citations_match,
         citations_revision_for,
@@ -291,6 +293,8 @@ def inspect_memory_connection(
         projection_faults=projection_faults,
         hold_faults=hold_faults,
         correction_faults=correction_faults,
+        retirement_drift=len(retirement.drift),
+        retirement_repairs=repair_count(connection),
         reference_index_faults=reference_index_faults,
         word_index_faults=word_index.entry_faults(connection) + word_index.note_faults(connection),
     )
@@ -307,6 +311,7 @@ def inspect_memory_lifecycle(home: Path, master_key: bytes) -> MemoryInspection:
         return MemoryInspection(present=False)
 
     from daecore.memory.canonical import word_index
+    from daecore.memory.canonical.correction_integrity import repair_count
     from daecore.memory.canonical.store_schema import open_store_snapshot
     from daecore.security.key_material import derive_memory_key
 
@@ -317,6 +322,7 @@ def inspect_memory_lifecycle(home: Path, master_key: bytes) -> MemoryInspection:
             record_count=int(connection.execute('SELECT COUNT(*) FROM records').fetchone()[0]),
             projection_outbox_count=int(connection.execute('SELECT COUNT(*) FROM projection_outbox').fetchone()[0]),
             consistency_faults=missing_superseders,
+            retirement_repairs=repair_count(connection),
             word_index_faults=word_index.entry_faults(connection),
         )
 
@@ -453,12 +459,13 @@ class MemoryLifecycleProvider(_MemoryCheck):
     """Memory links: each record agrees with its events, holds and corrections, and every reference resolves."""
 
     provider_id = "memory.lifecycle.provider"
-    # 8: the word index and pending search updates are judged by their own checks.
-    provider_version = "8"
+    # Check each retirement and its closing key against the decisions retained by the store.
+    provider_version = "9"
 
     def _counts(self, inspection: MemoryInspection) -> dict[str, int]:
         return {
             "correction_faults": inspection.correction_faults,
+            "retirement_drift": inspection.retirement_drift,
             "consistency_faults": inspection.consistency_faults,
             "event_faults": inspection.event_faults,
             "hold_faults": inspection.hold_faults,
@@ -468,7 +475,8 @@ class MemoryLifecycleProvider(_MemoryCheck):
         }
 
     def _measures(self, inspection: MemoryInspection) -> dict[str, int]:
-        return {"events": inspection.event_count, "records": inspection.record_count}
+        return {"events": inspection.event_count, "records": inspection.record_count,
+                "retirement_repairs": inspection.retirement_repairs}
 
     def _verdict(self, inspection: MemoryInspection) -> tuple[ObservationVerdict, str]:
         if inspection.consistency_faults:

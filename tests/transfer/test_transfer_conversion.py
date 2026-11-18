@@ -1228,7 +1228,7 @@ def test_conversion_refuses_missing_ordering_facts_without_fabricating_dates(fie
 
 
 def test_conversion_refuses_a_mirror_that_is_not_current() -> None:
-    """A withdrawn mirror is deleted, so one still held as retired is a store the move cannot read honestly."""
+    """A retained, inactive mirror cannot seed a current owned memory on the receiving device."""
     from daecore.transfer.contracts import TransferRefusal
     from daecore.transfer.convert import NativeTarget
     from tests._helpers.records import make_record

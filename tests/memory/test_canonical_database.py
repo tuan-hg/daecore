@@ -106,7 +106,10 @@ class CanonicalDatabaseTests:
             create_hold(conn, record_id=active.id, raw_payload='{',
                         failure=PayloadFailure('payload_json_invalid', None), current_runtime_identity='test')
             conn.commit()
+            # Set the three distinct obligations the health count must see, including the held deletion.
             database.enqueue_projection(active.id, 'delete')
+            database.enqueue_projection(dormant.id)
+            database.enqueue_projection(retired.id)
             conn.execute("UPDATE projection_outbox SET attempts = ?, enqueued_at = '2026-01-01T00:00:00Z' WHERE record_id = ?",
                          (MAX_PROJECTION_ATTEMPTS, active.id))
             conn.commit()

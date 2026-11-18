@@ -4,7 +4,7 @@ import pytest
 from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.schema import MemoryEvent
-from tests._helpers.records import commit_test_records, make_record
+from tests._helpers.records import commit_test_records, make_arrival_event, make_record
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
@@ -39,7 +39,7 @@ def test_maintenance_history_does_not_increase_activity_polling_work(database):
         conn.set_progress_handler(None, 0)
     assert steps < 500
     database.commit_correction([], [
-        MemoryEvent(record_id=record.id, event_type=MemoryEventType.CORRECTION_REVERTED),
+        make_arrival_event(record),
     ], enqueue_projection=False)
     after = database.activity_revision()
     assert after[0] == before[0] and after[1] == before[1] + 1
@@ -52,7 +52,7 @@ def test_failed_event_batch_does_not_advance_activity(database):
     events_before = database._connection().execute('SELECT count(*) FROM events').fetchone()[0]
     with pytest.raises(TypeError, match='JSON serializable'):
         database.commit_correction([], [
-            MemoryEvent(record_id=record.id, event_type=MemoryEventType.CORRECTION_REVERTED),
+            make_arrival_event(record),
             MemoryEvent(record_id=record.id, event_type=MemoryEventType.CREATED,
                         metadata={'invalid': object()}),
         ], enqueue_projection=False)
@@ -70,7 +70,7 @@ def test_existing_store_without_a_counter_is_read_without_mutation(database):
         assert reader.activity_revision() == (database.query_revision(), 0)
     assert conn.execute("SELECT 1 FROM runtime_state WHERE key='activity_event_revision'").fetchone() is None
     database.commit_correction([], [
-        MemoryEvent(record_id=record.id, event_type=MemoryEventType.CORRECTION_REVERTED),
+        make_arrival_event(record),
     ], enqueue_projection=False)
     assert database.activity_revision()[1] == 1
 
@@ -89,7 +89,7 @@ def test_invalid_activity_revision_is_not_silently_repaired_by_a_write(database,
         database.activity_revision()
     with pytest.raises(MemoryStoreIntegrityError, match='cannot advance'):
         database.commit_correction([], [
-            MemoryEvent(record_id=record.id, event_type=MemoryEventType.CORRECTION_REVERTED),
+            make_arrival_event(record),
         ], enqueue_projection=False)
     assert conn.execute('SELECT count(*) FROM events').fetchone()[0] == before
     assert conn.execute("SELECT value FROM runtime_state WHERE key='activity_event_revision'").fetchone()[0] == invalid

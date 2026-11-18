@@ -129,6 +129,16 @@ def test_inventory_keeps_retained_and_classifiable_held_rows(mirror):
                            metadata={key: value for key, value in record.metadata.items()
                                      if key != IMPORTED_SOURCE_UID_KEY})
     store.database.commit_correction([retained], [], enqueue_projection=False)
+    assert store.get(retained.id).invalid_at == retained.invalid_at
+    assert not store.database.retirement_conflicts({retained.id})
+
+    from daecore.memory.canonical.correction_transfer import correction_proof, verify_corrections
+    from daecore.memory.records.succession import SuccessionNode
+
+    nodes = {retained.id: SuccessionNode.from_record(retained)}
+    verify_corrections(None, {}, nodes)
+    with correction_proof(store.database.store_path.parent, {}) as receiver:
+        verify_corrections(receiver, {}, nodes)
     _hold(store, record.id, {**record.to_dict(), 'schema_version': -1})
     owned = store.remember('Unrelated owned memory.').record
     _hold(store, owned.id, [])

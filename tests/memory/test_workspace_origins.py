@@ -19,10 +19,7 @@ from daecore.memory.records.schema import (
 from daecore.memory.search import MemorySearchHit
 from daecore.memory.store import MemoryStore
 from daecore.retrieval.context_composer import prepare_memory_context
-from tests._helpers.memory_state import (
-    append_historical_events,
-    set_exact_record_state,
-)
+from tests._helpers.correction_conversion import seed_converted_history
 from tests._helpers.read_facts import observed_facts
 from tests._helpers.records import lifecycle_events_for, make_record
 
@@ -66,10 +63,7 @@ def _store(tmp_path, records):
     )
     store = MemoryStore(config)
     _OPEN_STORES.append(store)
-    set_exact_record_state(store, records)
-    # History is read from the event log, so a seeded chain carries the
-    # creation and supersession events that exact state implies.
-    append_historical_events(store, lifecycle_events_for(records))
+    seed_converted_history(store, records, lifecycle_events_for(records))
     return store
 
 

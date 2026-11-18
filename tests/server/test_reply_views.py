@@ -298,21 +298,33 @@ def test_bodies_are_disclosed_without_loading_them_and_empty_sections_stay_empty
 @pytest.mark.usefixtures('canonical_store_authority')
 def test_body_availability_uses_the_producers_resolved_lineage(expanded, successor_exists, tmp_path):
     from contextlib import closing
+    from datetime import timedelta
 
-    from daecore.memory.records.succession import SuccessionEndpoint
+    from daecore.memory.correction import supersede_record
+    from daecore.memory.correction_request import CorrectionRequest, Replacement
+    from daecore.memory.forget import (
+        FORGET_DELAY,
+        execute_due_forgets,
+        plan_forget,
+        schedule_forget,
+    )
     from daecore.memory.store import MemoryStore
-    from tests._helpers.memory_state import set_exact_record_state
+    from tests._helpers.memory_revisions import reviewed_revisions
     from tests._helpers.memory_store import store_config
-    from tests._helpers.records import commit_test_records
 
-    successor = make_record('successor exact text', created_at=_AT, updated_at=_AT)
-    with closing(MemoryStore(store_config(tmp_path))) as store:
+    config = store_config(tmp_path)
+    with closing(MemoryStore(config)) as store:
         record = store.remember('retired exact text', now=_AT).record
-        if successor_exists:
-            commit_test_records(store.database, [successor])
-        record.invalid_at, record.superseded_by = _AT, successor.id
-        record.succession = SuccessionEndpoint('successor', successor.id, successor.incarnation_id)
-        set_exact_record_state(store, [record])
+        successor = store.remember('successor exact text', now=_AT).record
+        if not successor_exists:
+            # Freeze the one-memory request before the predecessor joins its history.
+            schedule_forget(config, plan_forget(config, reference=successor.id, now=_AT), now=_AT)
+        supersede_record(store, record.id, CorrectionRequest(
+            reason='Updated wording.', now=_AT, expected_revisions=reviewed_revisions(store, record.id, winner=successor),
+        ), replacement=Replacement(successor))
+        if not successor_exists:
+            assert execute_due_forgets(config, now=_AT + FORGET_DELAY + timedelta(seconds=1), store=store)
+            assert store.get(successor.id) is None
         payload = inspect_evidence(record.id, store=store, options=InspectionOptions(include_bodies=expanded, now=_AT, classifier_installed=False))
     packet = inspection_result(outcome='served', duration_ms=0, inspection=payload).packet
     hidden = inspection_view(packet, include=frozenset(), extras=InspectionExtras())

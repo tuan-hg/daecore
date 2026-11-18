@@ -160,11 +160,19 @@ def mutation_writer(database, *, expected_revisions=None):
 
 
 @contextmanager
-def mutation_transaction(database, records, events, *, expected_revisions=None):
+def mutation_transaction(database, records, events, *, expected_revisions=None, decision_participants=None):
     """Ordinary mutations retain the same transaction and attribution boundary."""
     with mutation_writer(database, expected_revisions=expected_revisions) as writer:
-        writer.set_changes(records, events)
-        yield writer.connection
+        from daecore.memory.canonical.correction_integrity import verified_retirement_write
+
+        identities = {record.id for record in records}
+        identities.update(event.record_id for event in events if event.record_id is not None)
+        identities.update(expected_revisions or ())
+        identities.update(decision_participants or ())
+        with verified_retirement_write(writer.connection, identities, invocation=writer.invocation,
+                                       rebind=decision_participants is not None):
+            writer.set_changes(records, events)
+            yield writer.connection
 
 
 def _recover_cancellation_audit(database, connection, decision, audit, *, events=()):
@@ -278,6 +286,7 @@ class MutationInvocation:
         self._pending_cancellation = None
         self._complete_cancellation = None
         self.cancellation_completion_pending = False
+        self.retirement_repairs = 0
         self._resources = ExitStack()
 
     def __enter__(self):
@@ -403,6 +412,11 @@ class MutationInvocation:
         self.availability = 'unavailable'
         return {'tool': self.tool, 'outcome': row['outcome'], 'ok': True, 'duration_ms': 0.0}
 
+    @property
+    def reviewed_memory_ids(self):
+        """All memories whose state the caller used to authorize this edit, across its write batches."""
+        return self._expected_revisions.keys() | self._checked_revisions.keys()
+
     def expect_revisions(self, revisions: dict[str, str], *, absent=()) -> None:
         """Bind reviewed preimages before a compound correction stages any write.
 
@@ -518,6 +532,8 @@ class MutationInvocation:
 
         if not packet['ok'] or packet['tool'] != self.tool:
             raise ValueError('only this invocation\'s successful outcome may commit')
+        if self.retirement_repairs:
+            packet = {**packet, 'retirement_repairs': self.retirement_repairs}
         self.begin_write()  # successful no-ops still get a durable outcome
         required = set(record_ids)
         self.references.update(required)

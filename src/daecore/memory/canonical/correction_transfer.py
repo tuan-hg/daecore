@@ -10,11 +10,15 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from daecore.memory.records.correction_history.contracts import CorrectionHistoryError
-from daecore.memory.records.correction_history.derivation import compare, derive
+from daecore.memory.records.correction_history.derivation import (
+    compare,
+    derive,
+    needs_closing_witness,
+)
 
 from .correction_references import index_names
 from .correction_row_data import read_rows_by_key
-from .correction_rows import prove, prove_timeline, read_history
+from .correction_rows import prove, prove_timeline, read_history, unowned_entry_memories
 from .correction_schema import CORRECTION_INDEXES, CORRECTION_TABLES
 from .store_schema import DURABLE_REFERENCE_INDEX_DDL, REFERENCE_INDEXES
 
@@ -193,8 +197,10 @@ def correction_proof(directory, timeline):
 
 def verify_corrections(conn, timeline, records):
     """Prove each connected history and the retirement state of all transferred memories."""
+    needs_witness = {record.id for record in records.values() if needs_closing_witness(
+        owned=record.is_owned, retired_at=record.invalid_at, closed_by=record.closed_by)}
     if conn is None:
-        if any(record.invalid_at is not None or record.closed_by is not None for record in records.values()):
+        if needs_witness:
             raise CorrectionHistoryError('a transferred retirement has no correction history')
         if any(kind in ('superseded', 'canceled_correction', 'correction_reverted', 'readopted', 'correction_participant')
                for _, _, kind, _ in timeline.values()):
@@ -209,14 +215,9 @@ def verify_corrections(conn, timeline, records):
         if compare(result, {key: records[key] for key in subjects if key in records}).conflicts:
             raise CorrectionHistoryError('the transferred retirement state disagrees with its correction history')
         checked.update(result.expected)
-    if any(record.invalid_at is not None and record.id not in checked for record in records.values()):
+    if needs_witness - checked:
         raise CorrectionHistoryError('a transferred retirement has no correction history')
-    stray = conn.execute("SELECT event_id FROM events WHERE event_type IN"
-                         " ('superseded','canceled_correction','correction_reverted','readopted','correction_participant')"
-                         ' EXCEPT SELECT entry_id FROM correction_participants'
-                         ' EXCEPT SELECT undo_entry_id FROM correction_participants'
-                         " EXCEPT SELECT public_id FROM correction_operations WHERE kind='readopt' LIMIT 1").fetchone()
-    if stray:
+    if next(unowned_entry_memories(conn), None) is not None:
         raise CorrectionHistoryError('a correction entry has no transferred decision')
 
 

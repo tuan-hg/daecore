@@ -6,28 +6,38 @@ from dataclasses import replace
 
 import pytest
 
-from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreIntegrityError
 from daecore.memory.canonical.record_holds import PayloadFailure, create_hold, runtime_identity
-from daecore.memory.records.schema import utc_now
+from daecore.memory.correction import supersede_record
+from daecore.memory.correction_request import CorrectionRequest
+from daecore.memory.store import MemoryStore
+from tests._helpers.memory_revisions import reviewed_revisions
+from tests._helpers.memory_store import store_config
 from tests._helpers.records import commit_test_records, make_record
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
 @pytest.fixture
-def database(tmp_path):
-    with closing(CanonicalDatabase(tmp_path / 'memory', b'w' * 32)) as writer:
-        writer.read_records()
-        yield writer
+def store(tmp_path):
+    with closing(MemoryStore(store_config(tmp_path), encryption_key=b'w' * 32)) as memory:
+        yield memory
+
+
+@pytest.fixture
+def database(store):
+    return store.database
 
 
 @pytest.mark.parametrize('change', ['add', 'metadata', 'retire', 'hold', 'erase', 'import_remove',
                                   'import_withdraw', 'import_rewrite'])
-def test_the_change_decides_whether_a_count_snapshot_is_retired(database, change):
+def test_the_change_decides_whether_a_count_snapshot_is_retired(database, store, change):
     imported = change.startswith('import_')
     record = make_record('Evidence before the count.', origin='imported' if imported else 'authored')
     commit_test_records(database, [record])
+    if change == 'retire':
+        request = CorrectionRequest(reason='Withdraw the counted evidence.',
+                                    expected_revisions=reviewed_revisions(store, record.id))
     before = database.withdrawal_revision()
     withdrawn = change not in ('add', 'metadata')
     with pytest.raises(MemoryQueryChanged) if withdrawn else nullcontext():
@@ -38,7 +48,7 @@ def test_the_change_decides_whether_a_count_snapshot_is_retired(database, change
             elif change == 'metadata':
                 database.commit_correction([replace(record, evidence={'annotation': 'metadata only'})], [])
             elif change == 'retire':
-                commit_test_records(database, [replace(record, invalid_at=utc_now())])
+                supersede_record(store, record.id, request)
             elif change == 'import_withdraw':
                 database.commit_mirror_reconciliation(withdrawn={record.id}, states={})
             elif change == 'hold':

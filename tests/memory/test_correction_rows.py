@@ -85,10 +85,13 @@ def test_an_undo_that_kept_a_created_replacement_requires_its_exact_unchanged_re
     undo = [MemoryEvent(record_id=record.id, event_type=MemoryEventType.CORRECTION_REVERTED, created_at=at)
             for record in (target, winner)]
     conn = store.database._connection()
-    store.database.commit_record_events([target, winner], undo)
+    from tests._helpers.correction_conversion import write_historical_rows
+
     original = read_operation(conn, correction)
-    start = conn.execute('SELECT rowid FROM events WHERE event_id=?', (undo[0].event_id,)).fetchone()[0]
+    # Only the old store kept this retired winner. Recreate its converted rows and decision together.
     with conn:
+        write_historical_rows(conn, (target, winner), undo)
+        start = conn.execute('SELECT rowid FROM events WHERE event_id=?', (undo[0].event_id,)).fetchone()[0]
         write_cancellation(conn, original.key, commitment=None, decided_at=at, attribution={}, position=Position(start),
                            undo_entries={i: event.event_id for i, event in enumerate(undo)},
                            retained_winner_digest=sha256(semantic_state(winner.to_dict()).encode()).hexdigest())

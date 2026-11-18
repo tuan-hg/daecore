@@ -18,8 +18,13 @@ from daecore.memory.canonical.retry_outcomes import (
     current_invocation,
 )
 from daecore.memory.records.authorship import MemoryAuthor
+from daecore.memory.records.correction_history.contracts import (
+    CorrectionHistoryError,
+    CorrectionVerificationLimit,
+)
 from daecore.memory.records.revisions import (
     MemoryRevisionError,
+    RepairedMemoryReview,
 )
 from daecore.server.attribution import (
     InvalidModelDeclaration,
@@ -34,10 +39,8 @@ from daecore.server.packets import PendingToolResult, envelope, exception_outcom
 from daecore.server.rendering import ReplyView
 from daecore.server.scoping import resolve_request_workspace
 
-# Only compact committed facts enter the durable replay ledger. Body text and
-# general diagnostics do not. Bounded authoring notice codes are retained
-# separately so replay cannot describe a different writer. A new result field
-# requires an explicit disclosure decision.
+# Public result fields that a retry may disclose. The receipt also retains authoring notice codes
+# and the number of connected retirement repairs so the retry can report the original write.
 _OUTCOME_FIELDS = frozenset({
     'removed_count',
     'tool', 'ok', 'outcome', 'id', 'added', 'removed', 'reasserted', 'edited',
@@ -138,12 +141,16 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
 
         complete_write_reply(result.packet, store=store, context=get_context(), cwd=request_cwd(ctx),
                              calendar=calendar)
-        # A notification is advisory and follows the authoritative commit. It
-        # cannot change a successful write into an error or authorize replay.
-        if not replayed and _projection_wakeup_deferred():
-            from daecore.server.notices import tool_notices
+        from daecore.server.notices import tool_notices
 
-            result.packet.setdefault('notices', []).extend(tool_notices(['projection_wakeup_deferred']))
+        notices = []
+        repaired = invocation.replay.get('retirement_repairs') if replayed else invocation.retirement_repairs
+        if repaired and invocation.availability != 'unavailable':
+            notices.append('retirement_state_repaired')
+        if not replayed and _projection_wakeup_deferred():
+            notices.append('projection_wakeup_deferred')
+        if notices:
+            result.packet.setdefault('notices', []).extend(tool_notices(notices))
         return audited(result)
     except _FAILURES as exc:
         return audited(PendingToolResult(_failure_packet(tool_name, exc, calendar)))
@@ -212,8 +219,17 @@ def _revision_conflict(tool_name: str, exc, _calendar) -> dict:
     # Only this boundary, after invocation rollback, can describe the
     # attempt's effects. An earlier identical action may have succeeded.
     return envelope(tool_name, outcome='refused', ok=False, code=exc.code,
-                    error=f'{exc} This attempt changed no memory.', field=getattr(exc, 'field', None),
+                    error=str(exc) if isinstance(exc, RepairedMemoryReview) else f'{exc} This attempt changed no memory.',
+                    field=getattr(exc, 'field', None),
                     duration_ms=0.0)
+
+
+def _history_refused(tool_name: str, exc, _calendar) -> dict:
+    # The checked history may include memories the caller did not name.
+    message = ('Verifying this change would exceed the correction history limit.'
+               if isinstance(exc, CorrectionVerificationLimit) else
+               'The stored correction history could not verify this change.')
+    return envelope(tool_name, outcome='refused', ok=False, code=exc.code, error=message, duration_ms=0.0)
 
 
 def _retry_refused(tool_name: str, exc, _calendar) -> dict:
@@ -262,6 +278,7 @@ _FAILURE_REPLIES = (
     ((CancellationRecoveryPending,), _cancellation_pending),
     ((MemoryRevisionError,), _revision_conflict),
     ((MutationRetryError,), _retry_refused),
+    ((CorrectionHistoryError,), _history_refused),
     ((MemoryStoreLockError,), _store_lock_failed),
     (tuple(MEMORY_STORE_ACQUISITION_ERRORS), _store_busy),
     ((MemoryRecoveryRequired,), _recovery_required),

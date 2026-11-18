@@ -269,6 +269,11 @@ class Comparison:
     compared: frozenset[str]
 
 
+def needs_closing_witness(*, owned: bool, retired_at, closed_by) -> bool:
+    """A mirror's source can end its validity. A named correction always needs its decision."""
+    return closed_by is not None or (owned and retired_at is not None)
+
+
 def compare(derivation: Derivation, records: Mapping[str, MemoryRecord]) -> Comparison:
     """Compare every expected state with its stored record, and every recorded closing owner with its witness."""
     conflicts = set(derivation.faults)

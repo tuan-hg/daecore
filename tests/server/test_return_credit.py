@@ -89,6 +89,32 @@ def test_written_top_ten_return_moves_lifecycle_once_and_records_atomic_history(
     )
 
 
+def test_return_credit_does_not_check_or_repair_connected_retirements(store, monkeypatch, canonical_store_authority):
+    from daecore.memory.canonical import correction_rows
+    from daecore.memory.correction import supersede_record
+    from daecore.memory.correction_request import CorrectionRequest, Replacement
+    from tests._helpers.memory_revisions import reviewed_revisions
+
+    before = NOW - timedelta(days=1)
+    old = store.remember('Old conclusion', now=before).record
+    winner = store.remember('Current conclusion', now=before).record
+    supersede_record(store, old.id, CorrectionRequest(
+        reason='Evidence changed', now=before, expected_revisions=reviewed_revisions(store, old.id, winner=winner),
+    ), replacement=Replacement(winner))
+    conn = store.database._connection()
+    with conn:
+        conn.execute('UPDATE records SET closing_operation_key=NULL WHERE id=?', (old.id,))
+    budget = correction_rows.WriteHistoryBudget
+    monkeypatch.setattr(correction_rows, 'WriteHistoryBudget', lambda: budget(operations=0))
+
+    result = store.record_return(response_id='resp_evidence', occurrence=_occurrence(),
+                                 links=_links(store.get(winner.id)), now=NOW)
+    assert result['credited'] == [winner.id]
+    assert store.database.query_occurrence_count_for_record(winner.id) == 1
+    assert store.get(winner.id).dormancy_basis_event_type == 'returned'
+    assert conn.execute('SELECT closing_operation_key FROM records WHERE id=?', (old.id,)).fetchone()[0] is None
+
+
 def test_delivery_history_refuses_query_text_and_stores_none(store):
     record = store.remember("history says when, not what was asked", now=NOW - timedelta(days=1)).record
     with pytest.raises(ValueError, match="query"):
