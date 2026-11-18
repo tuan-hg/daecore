@@ -49,6 +49,12 @@ class HistoryReads:
         """One correction's retained history, for typed questions about it."""
         return correction_reads.correction_history(self._connection(), correction_id)
 
+    def corrections_named_by(self, events):
+        """The corrections the supplied entries belong to, in encounter order."""
+        ids = [event.event_id for event in events]
+        held = correction_reads.held_entries(self._connection(), ids)
+        return [held[identity].correction_id for identity in ids if identity in held]
+
     def retirement_conflicts(self, memory_ids):
         """Compare the retained correction component with the memories it governs in this snapshot."""
         from daecore.memory.canonical.correction_rows import read_history

@@ -87,7 +87,7 @@ UNION ALL SELECT 'slot', {_object('slot', 'slot_key', 'role', 'ordinal', 'identi
                                   'instance_state', 'incarnation_id', 'preimage', 'entry_id', 'undo_entry_id',
                                   'route_evidence')}
     FROM op JOIN correction_participants slot ON slot.operation_key=op.operation_key
-UNION ALL SELECT 'cancellation', {_object('undone', 'cancellation_key', 'commitment', 'decided_at', 'reason', 'attribution',
+UNION ALL SELECT 'cancellation', {_object('undone', 'cancellation_key', 'commitment', 'decided_at', 'retained_winner_digest', 'reason', 'attribution',
                                           'anchor_rowid', 'anchor_step')}
     FROM op JOIN correction_cancellations undone ON undone.operation_key=op.operation_key
 UNION ALL SELECT 'effect', {_object('effect', 'effect_id', 'ordinal')}

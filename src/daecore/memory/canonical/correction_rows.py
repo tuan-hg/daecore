@@ -153,14 +153,16 @@ def write_operation(conn, operation: Operation, *, description: Literal['kept', 
 
 def write_cancellation(conn, operation_key: int, *, commitment: str | None, decided_at,
                        attribution: Mapping[str, Any], position: Position, undo_entries: Mapping[int, str],
-                       compensating_ids: tuple[str, ...] = (), reason: str | None = None) -> int:
+                       compensating_ids: tuple[str, ...] = (), reason: str | None = None,
+                       retained_winner_digest: str | None = None) -> int:
     """Store one applied undo of ``operation_key``: the entry it wrote for each participant, by the participant's
-    place, and the compensating entries. Preserve the undo's own reason when older history records one.
+    place, and the compensating entries. An undo that kept a retired replacement can carry proof of its
+    state at that instant. Preserve the undo's own reason when it recorded one.
     An undo written before decisions were sealed has no commitment. Return the stored undo's key."""
     cursor = conn.execute(
-        'INSERT INTO correction_cancellations(operation_key, commitment, decided_at, reason, attribution, anchor_rowid,'
-        ' anchor_step) VALUES (?,?,?,?,?,?,?)',
-        (operation_key, commitment, format_time(decided_at), reason, json.dumps(dict(attribution), sort_keys=True),
+        'INSERT INTO correction_cancellations(operation_key, commitment, decided_at, retained_winner_digest, reason, attribution,'
+        ' anchor_rowid, anchor_step) VALUES (?,?,?,?,?,?,?,?)',
+        (operation_key, commitment, format_time(decided_at), retained_winner_digest, reason, json.dumps(dict(attribution), sort_keys=True),
          position.rowid, position.step),
     )
     key = cursor.lastrowid
@@ -385,6 +387,10 @@ def _proved(rows: OperationRows) -> StoredOperation:
     )
     complete = rows.retains_all_evidence()
     cancellation = _cancellation(rows, placed)
+    if rows.cancellation is not None and rows.cancellation['retained_winner_digest'] is not None and (
+            operation.disposition is not WinnerDisposition.CREATED or not operation.winner_id or
+            not operation.winner.known_incarnation or row['description'] != 'kept' or rows.cancellation['commitment'] is not None):
+        raise CorrectionHistoryError('only a retained replacement set aside by its undo can carry its state digest')
     for place in evidence:
         participant = operation.participants[place]
         if evidence[place].basis == 'historical' and (operation.kind != 'unknown' or participant.role != 'target'):

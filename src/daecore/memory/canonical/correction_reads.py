@@ -517,6 +517,17 @@ class CorrectionRecord:
             raise CorrectionHistoryError('the correction cannot account for all of its winner effects')
         return [by_id[identity] for identity in owned]
 
+    def retained_winner_matches(self, record) -> bool:
+        """Whether the undo left this exact replacement retired and its reviewed state still matches."""
+        from daecore.memory.records.revisions import semantic_state
+
+        operation = self.operation()
+        undo = self._rows.cancellation
+        if (undo is None or undo['retained_winner_digest'] is None or record.is_current or
+                (record.id, record.incarnation_id) != (operation.winner_id, operation.winner_incarnation)):
+            return False
+        return hashlib.sha256(semantic_state(record.to_dict()).encode('utf-8')).hexdigest() == undo['retained_winner_digest']
+
     def canceled_effects(self, winner_history: list[MemoryEvent]) -> set[str]:
         """Every entry a fully undone correction and its undo wrote, so later proofs can pass over them."""
         assessment = self.assessment()

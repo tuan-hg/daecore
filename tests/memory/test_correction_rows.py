@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.memory.canonical.correction_erasure import erase
-from daecore.memory.canonical.correction_row_data import RouteEvidence
+from daecore.memory.canonical.correction_row_data import RouteEvidence, read_rows
 from daecore.memory.canonical.correction_rows import (
     Position,
     read_history,
@@ -63,6 +63,39 @@ from tests._helpers.memory_revisions import reviewed_revisions
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 NOW = datetime(2026, 11, 15, tzinfo=UTC)
 _CORRECTION_ENTRIES = ('superseded', 'canceled_correction', 'correction_reverted', 'readopted')
+
+
+def test_an_undo_that_kept_a_created_replacement_requires_its_exact_unchanged_retired_state(store):
+    from hashlib import sha256
+
+    from daecore.memory.canonical.correction_reads import correction_history
+    from daecore.memory.records.revisions import semantic_state
+
+    target = store.remember('Earlier wording.', now=NOW).record
+    winner = store.remember('Replacement wording.', _pending_winner_for=target.id, now=NOW).record
+    correction = supersede_record(store, target.id, CorrectionRequest(
+        reason='Updated.', now=NOW, expected_revisions=reviewed_revisions(store, target.id, winner=winner, winner_created=True)),
+        replacement=Replacement(winner, created=True, activate=True))['correction_id']
+    winner = store.get(winner.id)
+    at = NOW + timedelta(days=1)
+    winner = replace(winner, invalid_at=at, updated_at=at, succession=TERMINAL_SUCCESSION)
+    undo = [MemoryEvent(record_id=record.id, event_type=MemoryEventType.CORRECTION_REVERTED, created_at=at)
+            for record in (target, winner)]
+    conn = store.database._connection()
+    store.database.commit_record_events([target, winner], undo)
+    original = read_operation(conn, correction)
+    start = conn.execute('SELECT rowid FROM events WHERE event_id=?', (undo[0].event_id,)).fetchone()[0]
+    with conn:
+        write_cancellation(conn, original.key, commitment=None, decided_at=at, attribution={}, position=Position(start),
+                           undo_entries={i: event.event_id for i, event in enumerate(undo)},
+                           retained_winner_digest=sha256(semantic_state(winner.to_dict()).encode()).hexdigest())
+    history = correction_history(conn, correction)
+    assert history.retained_winner_matches(winner)
+    assert not history.retained_winner_matches(replace(winner, incarnation_id='d' * 64))
+    assert not history.retained_winner_matches(replace(winner, metadata={'new_review': True}))
+    with conn:
+        erase(conn, {winner.id}, set())
+    assert read_rows(conn, correction).cancellation['retained_winner_digest'] is None
 
 
 def test_retirement_columns_supply_the_memory_document_and_bind_the_exact_closing_operation(store):
