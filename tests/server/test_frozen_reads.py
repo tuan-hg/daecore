@@ -895,6 +895,14 @@ def test_inspection_link_facts_use_the_captured_instant(frozen_world, monkeypatc
         assert read_instant().startswith('2026-10-09T10:00:00')
 
 
+def test_an_owned_memory_stays_inspectable_in_a_frozen_read_without_a_registry(frozen_world, monkeypatch):
+    # A frozen read captures no registry when none could be read; its access check compares the live one.
+    monkeypatch.setattr(frozen_world.view, 'registry', None)
+    monkeypatch.setattr(frozen_reads, 'load_registry_or_none', lambda: None)
+    packet = internal_packet(frozen_world.view.call('inspect', id=frozen_world.record.id))
+    assert packet['ok'] and packet['inspection']['record']['content'] == frozen_world.record.content, packet
+
+
 def test_a_failed_frozen_browse_does_not_write_a_log(frozen_world, monkeypatch):
     import logging
 

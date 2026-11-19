@@ -414,11 +414,15 @@ def load_registry_cached() -> Registry:
     path and file identity changes — writers publish atomically through
     `save_registry_unlocked`, so a flipped identity is exactly a new
     registry. A missing or unstattable file bypasses the memo entirely so
-    absence and corruption keep `load_registry`'s exact semantics.
+    absence and corruption keep `load_registry`'s exact semantics. A frozen
+    read answers with the registry it captured, and one that began while the
+    registry could not be read keeps it unreadable for the whole read.
     """
     path = registry_path()
     view = read_posture.current()
     if view is not None:
+        if view.registry is None:
+            raise ValueError('the workspace registry could not be read when this read began')
         return view.registry
     try:
         st = path.stat()
