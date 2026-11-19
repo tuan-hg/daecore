@@ -85,3 +85,20 @@ def test_a_machine_runs_only_its_phases_and_shard(monkeypatch, tmp_path) -> None
     assert Path(command[-1][1:]).read_text(encoding='utf-8').split() == runner.main_phase_files(2, 4)
     assert runner.main(['--basetemp', str(tmp_path), '--phases', 'perf']) == 0
     assert [command[command.index('--basetemp') + 1] for command in commands[1:]] == [str(tmp_path / 'perf')]
+
+
+def test_hosted_phases_keep_separate_reports_and_do_not_restart_a_crashed_worker(monkeypatch, tmp_path):
+    runner = _load_runner()
+    commands = []
+
+    def run(command, **_kwargs):
+        commands.append(command)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(runner.subprocess, 'run', run)
+    reports = tmp_path / 'reports'
+    assert runner.main(['--basetemp', str(tmp_path), '--report-dir', str(reports)]) == 0
+    main, perf = commands
+    assert main[1:3] == [str(ROOT / 'scripts/ci_pytest.py'), str(reports / 'main')]
+    assert perf[1:3] == [str(ROOT / 'scripts/ci_pytest.py'), str(reports / 'perf')]
+    assert '--max-worker-restart=0' in main and '--max-worker-restart=0' not in perf

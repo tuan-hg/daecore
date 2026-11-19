@@ -168,8 +168,8 @@ runtime = [
 
 # Dev / test tools.
 dev = [
-    # Some tests use the subtests fixture built into pytest 9.
-    "pytest>=9",
+    # Hosted runs use pytest's built-in per-test fault handler with exit on timeout.
+    "pytest>=9.2",
     # Full-suite runs spread tests across worker processes.
     "pytest-xdist>=3.8",
     # Package-selection tests exercise the actual release build backend.

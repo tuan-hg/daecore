@@ -82,11 +82,11 @@ jobs:
           python-version: '3.12'
           cache: pip
       - name: Install preflight tooling
-        # Tool ranges come from the project; the full runtime is not installed.
+        # Select the preflight subset from the project at the same pins as the test jobs.
         run: |
-          python -m pip install --upgrade pip
+          python -m pip install --require-hashes -r src/daecore/_release/tools.lock
           python scripts/ci_policy.py tooling > "$RUNNER_TEMP/preflight.txt"
-          python -m pip install -r "$RUNNER_TEMP/preflight.txt" actionlint-py
+          uv pip install --system -r "$RUNNER_TEMP/preflight.txt" -c .github/ci-dev.lock -c src/daecore/_release/tools.lock actionlint-py
       - name: Select required verification
         id: policy
         run: python scripts/ci_policy.py plan
@@ -103,7 +103,7 @@ jobs:
         # Limit collection to these metadata checks; the root conftest and
         # runtime suites require the compiled core and the full dependency set.
         run: |
-          python -m pytest --confcutdir=tests/packaging -q \
+          python scripts/ci_pytest.py "$RUNNER_TEMP/pytest-reports/preflight" --confcutdir=tests/packaging \
             tests/packaging/test_ci_policy.py \
             tests/packaging/test_model_transfer_dependencies.py \
             tests/packaging/test_pyproject_dependencies.py::test_mcp_qualifies_one_exact_runtime_release \
@@ -122,9 +122,18 @@ jobs:
           python scripts/ci_policy.py requirements > "$RUNNER_TEMP/dependencies.in"
           for python in 3.12 3.13 3.14; do
             uv pip compile "$RUNNER_TEMP/dependencies.in" --only-binary :all: \
+              --constraint .github/ci-dev.lock \
               --python-version "$python" --python-platform x86_64-unknown-linux-gnu \
               --output-file "$RUNNER_TEMP/resolved-$python.txt"
           done
+      - name: Keep pytest failure evidence
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: pytest-preflight
+          path: ${{ runner.temp }}/pytest-reports/
+          retention-days: 1
+          if-no-files-found: ignore
 
   contracts:
     needs: [lint, core]
@@ -152,7 +161,7 @@ jobs:
         # compiled core as one. uv's managed build includes them.
         if: runner.os == 'macOS'
         run: |
-          python -m pip install uv
+          python -m pip install --require-hashes -r src/daecore/_release/tools.lock
           uv venv --seed --managed-python --python "${{ matrix.python }}" "$RUNNER_TEMP/python"
           echo "$RUNNER_TEMP/python/bin" >> "$GITHUB_PATH"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
@@ -166,33 +175,34 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ${{ runner.temp }}/uv-cache
-          key: uv-${{ runner.os }}-py${{ matrix.python }}-${{ hashFiles('pyproject.toml') }}
+          key: uv-${{ runner.os }}-py${{ matrix.python }}-${{ hashFiles('pyproject.toml', '.github/ci-dev.lock', 'src/daecore/_release/runtime.lock') }}
           restore-keys: uv-${{ runner.os }}-py${{ matrix.python }}-
       - name: Install the compiled core and the collection dependencies
         id: dependencies
         env:
           UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
-        # Marker filtering happens after collection, so this job imports every
-        # test module it collects. The core keeps
-        # its version when only its Rust dependencies change, and uv reuses a
-        # cached wheel of the same name, so --no-cache installs this run's build.
-        # uv's --system would skip the macOS virtual environment, so the
-        # interpreter is named.
+        # Marker filtering imports every test module before selecting contracts.
         run: |
-          python -m pip install --upgrade pip uv
-          python=$(python -c 'import sys; print(sys.executable)')
-          uv pip install --python "$python" --no-cache --no-index --find-links core-wheels daecore-core
-          uv pip install --python "$python" -e . --group runtime --group dev
+          python -m pip install --require-hashes -r src/daecore/_release/tools.lock
+          python scripts/install_ci_tests.py
       - name: Architecture, packaging, contract and database regressions
         # Selected by the `ci` marker rather than by path, so a test keeps its
         # place here when a layout change moves it; tests/architecture and
         # tests/packaging carry the marker by directory. The database
         # regressions reuse the compiled core already installed in this job
         # and need neither model files nor a real user's keystore.
-        run: python -m pytest tests -m ci -q
+        run: python scripts/ci_pytest.py "$RUNNER_TEMP/pytest-reports/contracts" tests -m ci
       - name: Operational smoke gate
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
-        run: python -m pytest tests/ -m smoke -q
+        run: python scripts/ci_pytest.py "$RUNNER_TEMP/pytest-reports/smoke" tests/ -m smoke
+      - name: Keep pytest failure evidence
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: pytest-contracts-${{ matrix.os }}-py${{ matrix.python }}
+          path: ${{ runner.temp }}/pytest-reports/
+          retention-days: 1
+          if-no-files-found: ignore
 
   suite:
     needs: [lint, core]
@@ -247,19 +257,23 @@ jobs:
         # Tests treat the running interpreter as a virtual environment, as an
         # installed Daecore runtime is one; a system install is not.
         run: |
-          python -m pip install --upgrade pip uv
+          python -m pip install --require-hashes -r src/daecore/_release/tools.lock
           uv venv --seed --python "$(python -c 'import sys; print(sys.executable)')" "$RUNNER_TEMP/venv"
           echo "$RUNNER_TEMP/venv/Scripts" >> "$GITHUB_PATH"
           echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
       - name: Install the compiled core and the test dependencies
-        # The core keeps its version when only its Rust dependencies change,
-        # so --no-cache installs this run's build.
-        run: |
-          uv pip install --no-cache --no-index --find-links core-wheels daecore-core
-          uv pip install -e . --group runtime --group dev
+        run: python scripts/install_ci_tests.py
       - name: Run this part of the suite
         # A hosted Windows runner has four processors.
-        run: python scripts/run_full_suite.py --basetemp "$RUNNER_TEMP/suite" --workers 4 ${{ matrix.arguments }}
+        run: python scripts/run_full_suite.py --basetemp "$RUNNER_TEMP/suite" --report-dir "$RUNNER_TEMP/pytest-reports" --workers 4 ${{ matrix.arguments }}
+      - name: Keep pytest failure evidence
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: pytest-suite-${{ matrix.part }}
+          path: ${{ runner.temp }}/pytest-reports/
+          retention-days: 1
+          if-no-files-found: ignore
 
   package:
     name: release artifact custody

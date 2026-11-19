@@ -59,6 +59,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--phases', default=','.join(PHASES),
                         help='comma-separated phases to run, in this order (default both)')
     parser.add_argument('--shard', help='K/N: run only shard K of N of the main phase, split by test file')
+    parser.add_argument('--report-dir', type=Path, help='run each phase with the hosted time limit and reports')
     args = parser.parse_args(argv)
     selected = args.phases.split(',')
     if not set(selected) <= set(PHASES):
@@ -85,8 +86,14 @@ def main(argv: list[str] | None = None) -> int:
             listing.write_text('\n'.join(main_phase_files(*shard)) + '\n', encoding='utf-8')
             arguments = [*arguments[:-1], f'@{listing}']
         started = time.monotonic()
+        if args.report_dir is None:
+            command = [sys.executable, '-m', 'pytest', '-q']
+        else:
+            command = [sys.executable, str(ROOT / 'scripts/ci_pytest.py'), str(args.report_dir.resolve() / name)]
+            if name == 'main':
+                arguments = ['--max-worker-restart=0', *arguments]
         code = subprocess.run(
-            [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', '-rfE',
+            [*command, '-p', 'no:cacheprovider', '-rfE',
              '--basetemp', str(args.basetemp / name), *arguments],
             cwd=ROOT, env=env, check=False,
         ).returncode

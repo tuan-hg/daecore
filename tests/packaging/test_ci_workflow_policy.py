@@ -18,11 +18,13 @@ from __future__ import annotations
 
 import ast
 import re
+import sys
 import tomllib
 from fnmatch import fnmatchcase
 from pathlib import Path
 
 import ci_policy
+import install_ci_tests
 import pytest
 import yaml
 
@@ -200,6 +202,43 @@ def test_verification_artifacts_expire_after_the_job_handoff(test_workflow, core
                                   for step in core_uploads)
 
 
+def test_pytest_jobs_upload_their_own_reports_on_failure(test_workflow):
+    for name, artifact, reports in (
+        ('lint', 'pytest-preflight', ('preflight',)),
+        ('contracts', 'pytest-contracts-${{ matrix.os }}-py${{ matrix.python }}', ('contracts', 'smoke')),
+        ('suite', 'pytest-suite-${{ matrix.part }}', ()),
+    ):
+        steps = test_workflow['jobs'][name]['steps']
+        upload = steps[-1]
+        assert upload['if'] == 'failure()' and 'actions/upload-artifact@' in upload['uses']
+        assert upload['with']['name'] == artifact
+        assert upload['with']['path'] == '${{ runner.temp }}/pytest-reports/'
+        body = _runs(test_workflow, name)
+        for report in reports:
+            assert f'ci_pytest.py "$RUNNER_TEMP/pytest-reports/{report}"' in body
+        if name == 'suite':
+            assert '--report-dir "$RUNNER_TEMP/pytest-reports"' in body
+
+
+def test_full_test_jobs_install_hash_locked_packages_and_the_current_core(test_workflow, monkeypatch):
+    for name in ('contracts', 'suite'):
+        assert 'python scripts/install_ci_tests.py' in _runs(test_workflow, name)
+    calls = []
+
+    def capture(command, *, check):
+        assert check and command[:5] == ['uv', 'pip', 'install', '--python', sys.executable]
+        calls.append(command[5:])
+
+    monkeypatch.setattr(install_ci_tests.subprocess, 'run', capture)
+    install_ci_tests.main()
+    assert calls == [
+        ['--no-cache', '--no-index', '--find-links', 'core-wheels', 'daecore-core'],
+        ['--require-hashes', '-r', 'src/daecore/_release/runtime.lock', '-r', '.github/ci-dev.lock'],
+        ['--no-deps', '--build-constraint', '.github/ci-dev.lock', '-e', '.'],
+        ['--no-cache', '--no-index', '--group', 'runtime', '--group', 'dev'],
+    ]
+
+
 def test_every_downloaded_custody_bundle_is_verified_before_use(test_workflow, publish_workflow) -> None:
     for workflow, job_name in (
         (test_workflow, 'wheel'),
@@ -356,7 +395,7 @@ def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_w
     for name in ('wheel', 'launcher'):
         assert test_workflow['jobs'][name]['if'] == '${{ ' + selected + " && needs.package.result == 'success' }}"
     steps = test_workflow['jobs']['contracts']['steps']
-    install = steps[_index(steps, run='--group dev')]
+    install = steps[_index(steps, run='scripts/install_ci_tests.py')]
     smoke = steps[_index(steps, run='-m smoke')]
     assert install['id'] == 'dependencies'
     assert smoke['if'] == "${{ !cancelled() && steps.dependencies.outcome == 'success' }}"
@@ -395,7 +434,7 @@ def test_lint_installs_the_ruff_range_the_project_declares(test_workflow) -> Non
     release after the project adopted a newer one."""
     body = _runs(test_workflow, 'lint')
     assert 'ci_policy.py tooling' in body
-    assert 'pip install -r "$RUNNER_TEMP/preflight.txt"' in body
+    assert '-r "$RUNNER_TEMP/preflight.txt" -c .github/ci-dev.lock' in body
     assert 'ruff>' not in body and 'ruff<' not in body
     # The tooling-output test compares actual requirements with pyproject.toml.
 
@@ -426,14 +465,14 @@ def test_the_contract_job_installs_only_what_collection_needs(test_workflow) -> 
     """Marker filtering happens after collection, so every test module is
     imported here, and this job installs no research packages."""
     body = _runs(test_workflow, 'contracts')
-    assert '--group runtime --group dev' in body
+    assert 'python scripts/install_ci_tests.py' in body
     for absent in ('torch', 'download.pytorch.org'):
         assert absent not in body, f'the contracts job still installs {absent}'
     # The contract selection is a marker, so a test keeps its CI coverage when
     # a layout change moves it.
-    assert re.search(r'pytest tests -m ci\b', body)
+    assert re.search(r'ci_pytest\.py "\$RUNNER_TEMP/pytest-reports/contracts" tests -m ci\b', body)
     assert 'daecore verify' not in body and 'tests/fixtures/event-home' not in body
-    assert re.search(r'pytest tests/ -m smoke', body)
+    assert re.search(r'ci_pytest\.py "\$RUNNER_TEMP/pytest-reports/smoke" tests/ -m smoke\b', body)
 
 
 # Test modules outside tests/architecture and tests/packaging that the
