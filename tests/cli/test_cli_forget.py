@@ -310,13 +310,22 @@ def test_json_with_yes_returns_the_versioned_receipt(cli, capsys):
     assert payload['request_id'] == list_requests(cli.config)[0].request_id
 
 
-def test_imported_reference_refuses_with_source_owned_remedy(cli, capsys):
-    rc = cmd_forget(_args(target=imp_ref('native'), yes=True))
+@pytest.mark.parametrize('json_mode', [False, True])
+def test_forget_explains_where_to_change_agent_memory(cli, capsys, json_mode):
+    ref = imp_ref('native')[:12]
+    rc = cmd_forget(_args(target=ref, yes=True, json=json_mode))
 
     assert rc == exit_codes.FAILED
     out = capsys.readouterr().out
-    assert 'imported source-owned memory' in out
-    assert 'source agent' in out
+    detail = json.loads(out)['error'] if json_mode else ' '.join(out.split())
+    assert (f'{ref} is agent memory from Claude Code or Codex. Change it in the agent app it came from. '
+            '`daecore forget` takes saved memories (mem_ IDs).') in detail
+
+
+def test_forget_explains_an_unmatched_abbreviation_in_its_selection_error(cli, capsys):
+    _remember(cli.store, 'a saved memory')
+    assert cmd_forget(_args(target='mem_00000000', yes=True, json=True)) == exit_codes.FAILED
+    assert 'No match for mem_00000000 among saved memories. Check the ID.' in json.loads(capsys.readouterr().out)['error']
 
 
 def test_scope_shape_usage_errors(cli, capsys):

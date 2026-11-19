@@ -1372,7 +1372,7 @@ def test_a_failed_source_lookup_is_retryable_and_never_a_missing_passage(harness
     an ambiguous reference apart from both; the shared resolver keeps that distinction."""
     from contextlib import nullcontext
 
-    from daecore.evidence_identity import AmbiguousEvidenceReference
+    from daecore.evidence_identity import resolve
 
     context = serving_context()
 
@@ -1390,16 +1390,17 @@ def test_a_failed_source_lookup_is_retryable_and_never_a_missing_passage(harness
         def read_snapshot(self, **_kwargs):
             return nullcontext()
 
-    first, second = corp_ref('one'), corp_ref('two')
+    first, second = 'corp_' + 'a' * 64, 'corp_' + 'a' * 63 + 'b'
+    citing['citations'] = [{'target_id': 'corp_aaaaaaaa'}]
 
-    def ambiguous(_ref, **_kwargs):
-        raise AmbiguousEvidenceReference('the abbreviation names two corpus rows', (first, second))
+    def ambiguous(ref, **_kwargs):
+        return resolve(ref, (first, second))
 
     monkeypatch.setattr(context, 'searcher', lambda *, allow_build: Served())
     monkeypatch.setattr('daecore.memory.reference.resolve_evidence_reference', ambiguous)
     packet = _checked(harness['remember'], harness['remember'](**citing), tool='remember')
     assert (packet['outcome'], packet['code'], packet['retryable']) == ('refused', 'ambiguous_id', False)
-    assert first in packet['error'] and second in packet['error']
+    assert packet['error'] == f'citations[0]: corp_aaaaaaaa names several sources ({first}, {second}); cite one exact id'
 
 def test_a_retired_passage_is_not_a_citable_occurrence(harness, monkeypatch):
     """A retired passage is in no read; a citation must not bind what recall never returns."""

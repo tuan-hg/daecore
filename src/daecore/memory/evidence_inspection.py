@@ -120,11 +120,12 @@ def inspect_evidence(
     if payload is not None:
         return payload
     if store is not None and reference.startswith(('mem_', 'imp_')):
-        from daecore.evidence_identity import UnknownEvidenceReference
+        from daecore.evidence_identity import UnknownEvidenceReference, parse_lookup
 
         # A store that holds no record by this id cannot tell an erased memory from a mistyped id, so it is not
         # found, as every other tool says; stale is left for an id that resolved but was gone when read.
-        raise UnknownEvidenceReference(f'no memory has the id {reference!r}; it was erased or the id is wrong')
+        raise UnknownEvidenceReference(parse_lookup(reference),
+                                       f'no memory has the id {reference!r}; it was erased or the id is wrong')
     raise StaleEvidenceReference(
         f'reference {reference!r} is not present in the current memory store '
         'or serving index. If it came from an earlier recall, the source was '

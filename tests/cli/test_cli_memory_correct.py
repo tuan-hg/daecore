@@ -8,6 +8,7 @@ import pytest
 
 from daecore import exit_codes
 from daecore.cli.commands.memory import verbs
+from tests._helpers.evidence_ids import MEMORIES_WITH_SHARED_PREFIX
 from tests._helpers.memory_store import store_config
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -212,14 +213,14 @@ def test_a_missing_target_still_reports_the_identical_commands_earlier_result(st
 
 
 def test_an_identity_refusal_naming_stored_ids_is_withheld_after_erasure(store, capsys, monkeypatch):
-    from daecore.evidence_identity import AmbiguousEvidenceReference
+    from daecore.evidence_identity import resolve
     from daecore.memory import reference
     from daecore.memory.publication import PublicationStamp
 
     matches = ('mem_' + 'a' * 64, 'mem_' + 'a' * 63 + 'b')
 
     def ambiguous(*_args, **_kwargs):
-        raise AmbiguousEvidenceReference(f'mem_aaaaaaaa matches {", ".join(matches)}', matches)
+        return resolve('mem_aaaaaaaa', matches)
 
     monkeypatch.setattr(reference, 'resolve_record_reference', ambiguous)
     monkeypatch.setattr(PublicationStamp, 'is_current', lambda _stamp: False)
@@ -228,6 +229,31 @@ def test_an_identity_refusal_naming_stored_ids_is_withheld_after_erasure(store, 
 
     assert code == exit_codes.FAILED and 'no longer available' in out
     assert not any(match in out for match in matches)
+
+
+@pytest.mark.parametrize('json_mode', [False, True])
+@pytest.mark.parametrize(('prefix', 'description'), [
+    ('imp', 'agent memory from Claude Code or Codex. Change it in the agent app it came from.'),
+    ('corp', 'a passage from a workspace file. Change it in the source file.'),
+    ('doc', 'a workspace file or one of its headings. Change it in the source file.'),
+    ('evt', 'a memory history entry.'), ('corr', 'a correction.'), ('edge', 'a link between records.'),
+])
+def test_correct_explains_which_ids_it_takes(store, capsys, prefix, description, json_mode):
+    ref = f'{prefix}_abcdef12'
+    code, out = _run(capsys, _args(ref, retire=True, json_mode=json_mode))
+    assert code == exit_codes.FAILED
+    if json_mode:
+        payload = json.loads(out)
+        assert payload['code'] == 'correct.invalid_request'
+        out = payload['error']
+    assert f'{ref} is {description} `daecore memory correct` takes saved memories (mem_ IDs).' in ' '.join(out.split())
+
+
+def test_correct_offers_exact_ids_for_an_ambiguous_prefix(store, capsys):
+    ids = sorted(store.remember(text).record.id for text in MEMORIES_WITH_SHARED_PREFIX)
+    code, out = _run(capsys, _args('mem_da682d06', retire=True))
+    assert code == exit_codes.FAILED
+    assert json.loads(out)['error'] == f'mem_da682d06 matches several IDs. Use one of these in full: {", ".join(ids)}.'
 
 
 def test_new_text_is_kept_exactly_as_written(store, capsys):

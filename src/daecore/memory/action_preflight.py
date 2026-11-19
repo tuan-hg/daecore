@@ -16,8 +16,8 @@ from daecore.evidence_identity import (
     OWNED_MEMORY_KINDS,
     EvidenceIdentityError,
     EvidenceKind,
+    EvidenceKindMismatch,
     UnknownEvidenceReference,
-    parse_lookup,
 )
 from daecore.memory.correction_blockers import effect_blockers
 from daecore.memory.records.authorship import MemoryAuthor
@@ -38,6 +38,27 @@ class MemoryActionIntent(str, Enum):
 
 
 @dataclass(frozen=True)
+class RevertMemoryHint:
+    """The latest change to a saved memory named in place of a correction."""
+
+    memory_id: str
+    correction_id: str | None = None
+    effect: str | None = None
+    readopted_id: str | None = None
+
+    def agent_message(self) -> str:
+        if self.readopted_id:
+            return (f'{self.memory_id} is a memory id. The latest change involving it deliberately readopted '
+                    f'{self.readopted_id}. Readoption is not a correction to undo; '
+                    'use correct_memory to record a new change or retirement.')
+        if self.correction_id:
+            return (f'{self.memory_id} is a memory id, not a correction id. Correction {self.correction_id} {self.effect}; '
+                    f'pass correction_id {self.correction_id} to undo that correction.')
+        return (f'{self.memory_id} is a memory id, not a correction id, and no correction in force changed it; '
+                'inspect it with include ["events"] for its history.')
+
+
+@dataclass(frozen=True)
 class MemoryActionRefusal:
     """Stable public refusal without pretending to be a commit capability.
 
@@ -51,6 +72,8 @@ class MemoryActionRefusal:
     retirement: dict | None = None
     # The request argument an invalid_request is about.
     field: str | None = None
+    reference_error: EvidenceIdentityError | None = None
+    memory_hint: RevertMemoryHint | None = None
 
     def as_text(self) -> str:
         return f"REFUSED [{self.code}]: {self.message}"
@@ -93,27 +116,21 @@ def _retired(action: MemoryActionIntent, store: Any, target: MemoryRecord) -> Me
     return MemoryActionRefusal(action=action, code='target_retired', message=message, retirement=retirement)
 
 
-def _memory_given_as_correction(store: Any, reference: str) -> str | None:
+def _memory_given_as_correction(store: Any, error: EvidenceIdentityError) -> RevertMemoryHint | None:
     """For a memory id passed where a correction id belongs, the correction to undo instead."""
+    if not isinstance(error, EvidenceKindMismatch) or error.reference.kind is not EvidenceKind.MEMORY:
+        return None
+    parsed = error.reference
     try:
-        parsed = parse_lookup(reference)
-        if parsed.kind is not EvidenceKind.MEMORY:
-            return None
         memory_id = parsed.text if parsed.is_canonical else resolve_record_reference(
             store, parsed.text, expected=EvidenceKind.MEMORY, operation='correction reversion')
-    except (EvidenceIdentityError, UnknownEvidenceReference):
+    except EvidenceIdentityError:
         return None
     latest = store.database.latest_transition_for_record(memory_id)
     if latest is not None and latest.kind == 'readopted':
-        return (f'{memory_id} is a memory id. The latest change involving it deliberately readopted '
-                f'{latest.memory_id}. Readoption is not a correction to undo; '
-                'use correct_memory to record a new change or retirement.')
+        return RevertMemoryHint(memory_id, readopted_id=latest.memory_id)
     correction_id, effect = _correction_in_force(store, memory_id)
-    if correction_id is None:
-        return (f'{memory_id} is a memory id, not a correction id, and no correction in force changed it; '
-                'inspect it with include ["events"] for its history.')
-    return (f'{memory_id} is a memory id, not a correction id. Correction {correction_id} {effect}; '
-            f'pass correction_id {correction_id} to undo that correction.')
+    return RevertMemoryHint(memory_id, correction_id, effect)
 
 
 def _correction_in_force(store: Any, memory_id: str) -> tuple[str | None, str]:
@@ -170,7 +187,7 @@ def _target_records(
         except EvidenceIdentityError as exc:
             # The refusal names the public argument, never the text sent.
             field = "id" if action is MemoryActionIntent.ANNOTATE else f"targets[{index}].id"
-            return None, None, _refuse(action, exc.code, f"{field}: {exc}")
+            return None, None, MemoryActionRefusal(action, exc.code, f"{field}: {exc}", reference_error=exc)
         if canonical in resolved_ids:
             # Two names for one memory would drop one reviewed revision unchecked.
             return None, None, _refuse(
@@ -274,13 +291,11 @@ def prepare_memory_action(
                 store, correction_id.strip(), operation='correction reversion',
             )
         except UnknownEvidenceReference as exc:
-            return _refuse(intent, exc.code, str(exc))
+            return MemoryActionRefusal(intent, exc.code, str(exc), reference_error=exc)
         except EvidenceIdentityError as exc:
-            return _refuse(
-                intent,
-                exc.code,
-                _memory_given_as_correction(store, correction_id.strip()) or f'correction_id: {exc}',
-            )
+            hint = _memory_given_as_correction(store, exc)
+            return MemoryActionRefusal(intent, exc.code, hint.agent_message() if hint else f'correction_id: {exc}',
+                                       reference_error=exc, memory_hint=hint)
         history = store.database.correction_history(normalized_correction_id)
         # What a read can already tell is refused here; the undo proves the rest under its lock.
         blockers = effect_blockers(history, normalized_correction_id, get_record=store.get)

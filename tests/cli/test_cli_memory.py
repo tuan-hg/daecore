@@ -117,7 +117,47 @@ def test_revert_names_an_unknown_correction_plainly(tmp_path, monkeypatch, capsy
 
         payload = json.loads(capsys.readouterr().out)
         assert code == exit_codes.FAILED and payload['code'] == 'revert.refused'
-        assert 'corr_' + '0' * 16 in payload['error'] and 'safe inverse' not in payload['error']
+        assert payload['error'] == f'No match for corr_{"0" * 16} among corrections. Check the ID.'
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize('json_mode', [False, True])
+@pytest.mark.parametrize('history', ['saved', 'retired', 'readopted'])
+def test_revert_explains_which_correction_to_use(tmp_path, monkeypatch, capsys, json_mode, history):
+    import json
+
+    from daecore import exit_codes
+    from daecore.cli.commands.memory import verbs
+    from daecore.memory.correction import supersede_record
+    from daecore.memory.correction_state import review_retirement
+    from daecore.memory.records.remember import ReadoptionIntent
+    from daecore.memory.store import MemoryStore
+
+    store = MemoryStore(store_config(tmp_path))
+    try:
+        memory = store.remember('The deploy runs on Friday.').record
+        if history != 'saved':
+            correction = supersede_record(store, memory.id, CorrectionRequest(
+                reason='the schedule changed', expected_revisions=reviewed_revisions(store, memory.id)))
+        if history == 'readopted':
+            review = review_retirement(store.database, memory.id)
+            store.remember(memory.content, readopt=ReadoptionIntent(review.token, 'the Friday schedule resumed'))
+        monkeypatch.setattr(verbs, '_memory_store', lambda: store)
+        code = verbs.cmd_correction_revert(types.SimpleNamespace(correction_id=memory.id[:16], json=json_mode))
+        assert code == exit_codes.FAILED
+        out = capsys.readouterr().out
+        detail = json.loads(out)['error'] if json_mode else ' '.join(out.split())
+        assert f'{memory.id} is a saved memory ID.' in detail
+        if history == 'readopted':
+            assert (f'The latest change made {memory.id} current again. '
+                    'Use `daecore memory correct` to change or retire it.') in detail
+        elif history == 'retired':
+            ref = correction['correction_id']
+            assert f'Correction {ref} retired it. To undo it, run `daecore memory revert {ref}`.' in detail
+        else:
+            assert 'No correction in force was found for it.' in detail
+            assert f'To see its history, run `daecore search --inspect {memory.id}`.' in detail
     finally:
         store.close()
 

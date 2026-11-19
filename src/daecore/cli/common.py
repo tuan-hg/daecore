@@ -2,18 +2,30 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from daecore import term
 
+if TYPE_CHECKING:
+    from daecore.memory.action_preflight import MemoryActionRefusal
 
-def shown_error(error: BaseException, *, machine: bool = False) -> str:
-    """An error's message as the command line shows it: the times a clock refusal or a busy store's
-    holder carries in local time, any other message as written. A screen shows those times as people
-    read dates; ``machine`` keeps them exact, for ``--json``.
 
-    A failure that wraps such a refusal, quoting its text and raised from it, shows that quote the
-    same way.
-    """
+def shown_error(error: BaseException | MemoryActionRefusal, *, machine: bool = False) -> str:
+    """Explain reference refusals for people and show local times (exact for JSON)."""
+    from daecore.evidence_identity import EvidenceIdentityError, MalformedEvidenceReference
+
+    if not isinstance(error, BaseException):
+        if error.reference_error is None or isinstance(error.reference_error, MalformedEvidenceReference):
+            return error.message
+        return term.reference_reason(error.reference_error, revert_hint=error.memory_hint)
+    if isinstance(error, EvidenceIdentityError):
+        return term.reference_reason(error)
+    if isinstance(error.__cause__, EvidenceIdentityError):
+        from daecore.memory.erasure_selection import ForgetError
+
+        if isinstance(error, ForgetError):
+            return term.reference_reason(error.__cause__)
+
     from daecore.memory.canonical.access_lock import shown_message
     from daecore.time_utils import calendar
 

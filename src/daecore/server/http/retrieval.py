@@ -153,10 +153,12 @@ async def retrieval(request):
         ).to_payload()
         return JSONResponse(response_payload, status_code=400)
     except EvidenceIdentityError as exc:
+        from daecore.term import reference_reason
+
         response_payload = RetrievalResponse.failure(
             parsed,
             mode=parsed.mode,
-            error=str(exc),
+            error=reference_reason(exc),
             code='invalid_reference',
         ).to_payload()
         return JSONResponse(response_payload, status_code=400)

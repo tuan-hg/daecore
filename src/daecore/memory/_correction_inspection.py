@@ -11,7 +11,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from daecore.evidence_identity import EvidenceKind, UnknownEvidenceReference, require_kind
+from daecore.evidence_identity import (
+    EvidenceKind,
+    UnknownEvidenceReference,
+    parse_lookup,
+    require_kind,
+)
 from daecore.memory.correction_blockers import UndoBlocker, dependent_blockers, read_undo_check
 from daecore.memory.correction_errors import CorrectionDependencyError, CorrectionError
 from daecore.memory.records.annotations import notes_left
@@ -95,8 +100,8 @@ def inspect_correction(store, reference: str) -> dict[str, Any]:
     """The correction ``reference`` names, or the identity error saying why it names none."""
     if store is None:
         # Nothing is saved yet, so no well-formed id names a correction.
-        require_kind(reference, EvidenceKind.CORRECTION, operation=_OPERATION)
-        raise UnknownEvidenceReference(f'no correction {reference!r} was found')
+        parsed = require_kind(reference, EvidenceKind.CORRECTION, operation=_OPERATION)
+        raise UnknownEvidenceReference(parsed, f'no correction {reference!r} was found')
     correction_id = resolve_correction_reference(store, reference, operation=_OPERATION)
     with store.database.query_snapshot() as reader:
         history = reader.correction_history(correction_id)
@@ -106,7 +111,7 @@ def inspect_correction(store, reference: str) -> dict[str, Any]:
         visible = {identity: record for identity, instance in history.participants
                    if (record := get_record(identity)) is not None and (instance is None or record.incarnation_id == instance)}
         if not visible:
-            raise UnknownEvidenceReference(f'no correction {correction_id!r} was found')
+            raise UnknownEvidenceReference(parse_lookup(correction_id), f'no correction {correction_id!r} was found')
         assessment = history.assessment()
         operation = assessment.operation
         # After an erasure an undone correction can keep its undo alone, with no target and no date of its own.

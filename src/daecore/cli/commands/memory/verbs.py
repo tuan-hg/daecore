@@ -43,7 +43,7 @@ def cmd_correction_revert(args):
                     prepared = prepare_memory_action(MemoryActionIntent.REVERT, store=store,
                                                      correction_id=args.correction_id)
                     if isinstance(prepared, MemoryActionRefusal):
-                        raise CorrectionError(prepared.message)
+                        raise CorrectionError(shown_error(prepared, machine=json_mode))
                     return revert_correction(store, prepared.correction_id, author=MemoryAuthor(client='operator'))
 
                 result, warning = complete_memory_write(store, action)
@@ -395,7 +395,7 @@ def cmd_memory_correct(args):
         # Last: the specific errors above are ValueErrors too. An identity refusal can
         # name stored ids, such as an ambiguous prefix's matches, so it is guarded.
         except EvidenceIdentityError as exc:
-            return refused(str(exc), 'invalid_request', guarded=True)
+            return refused(shown_error(exc, machine=json_mode), 'invalid_request', guarded=True)
         except ValueError as exc:
             return refused(str(exc), 'invalid_request')
 

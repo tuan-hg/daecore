@@ -21,6 +21,7 @@ from pathlib import Path
 
 from daecore import exit_codes, term
 from daecore.cli import machine
+from daecore.cli.common import shown_error
 from daecore.cli.content_output import emit_content
 from daecore.config import load_config
 from daecore.evidence_identity import (
@@ -67,16 +68,17 @@ def _usage_error(message: str, *, json_mode: bool = False) -> int:
 
 def _render_failure(label: str, exc: Exception, *, fix: str, json_mode: bool,
                     flow=None, verdict: str = '') -> int:
+    detail = shown_error(exc, machine=json_mode)
     if json_mode:
         machine.emit_error(
-            f'{label}: {exc}',
+            f'{label}: {detail}',
         )
     elif flow is not None:
         # Inside a flow the problem keeps its fix, and the verdict closes the flow.
-        term.step('fail', label, detail=str(exc), fix=fix, stream=sys.stdout)
+        term.step('fail', label, detail=detail, fix=fix, stream=sys.stdout)
         flow.finish('failed', title=verdict)
     else:
-        term.step('fail', label, detail=str(exc), stream=sys.stderr)
+        term.step('fail', label, detail=detail, stream=sys.stderr)
         term.fix_hint(fix, stream=sys.stderr)
     return exit_codes.FAILED
 

@@ -12,7 +12,7 @@ import pytest
 
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.storage.index import chunk_projection, connections, model_policy
-from tests._helpers.evidence_ids import corp_ref, corr_ref, mem_ref
+from tests._helpers.evidence_ids import MEMORIES_WITH_SHARED_PREFIX, corp_ref, corr_ref, mem_ref
 from tests._helpers.memory_revisions import ABSENT_REVISION, correction_arguments
 from tests._helpers.serving_index import generation_lease_when_free
 from tests._server_test_helpers import _BASIC_TOML, configured_server, text_of
@@ -62,6 +62,42 @@ def _id_calls(tools, reference):
             id=reference, model=None, memory_revision=ABSENT_REVISION,
             remove=['edge_' + '0' * 64]),
     }
+
+
+@pytest.mark.parametrize(('ref', 'code', 'reason'), [
+    ('imp_abcdef12', 'invalid_id', 'imp_abcdef12 is imported source-owned memory and cannot enter correct_memory; '
+     'that operation accepts mem_ references. Imported memory changes through its source agent.'),
+    ('mem_00000000', 'not_found', 'no Daecore-owned memory matches mem_00000000'),
+    ('mem_da682d06', 'ambiguous_id', 'mem_da682d06 matches more than one Daecore-owned memory reference; '
+     'name one exactly: {choices}'),
+], ids=['wrong-kind', 'unknown', 'ambiguous'])
+def test_agent_correction_keeps_the_reference_refusals_word_for_word(tools, ref, code, reason):
+    if code == 'ambiguous_id':
+        store = serving_context().memory_store()
+        ids = sorted(store.remember(text).record.id for text in MEMORIES_WITH_SHARED_PREFIX)
+        reason = reason.format(choices=', '.join(ids))
+    error = _refusal(_id_calls(tools, ref)['correct_memory']())['error']
+    assert (error['code'], error['message']) == (code, f'targets[0].id: {reason}')
+
+
+@pytest.mark.parametrize(('tool', 'field'), [
+    ('inspect', ''), ('explore_link', ''), ('annotate_memory', 'id: '), ('update_citations', 'id: '),
+])
+def test_agent_tools_keep_the_exact_choices_for_an_ambiguous_memory(tools, tool, field):
+    store = serving_context().memory_store()
+    ids = sorted(store.remember(text).record.id for text in MEMORIES_WITH_SHARED_PREFIX)
+    ref = 'mem_da682d06'
+    error = _refusal(_id_calls(tools, ref)[tool]())['error']
+    assert error['code'] == 'ambiguous_id'
+    assert error['message'] == (f'{field}{ref} matches more than one Daecore-owned memory reference; '
+                                f'name one exactly: {", ".join(ids)}')
+
+
+def test_agent_revert_keeps_the_source_agent_redirect(tools):
+    error = _refusal(tools['revert_correction'](correction_id='imp_abcdef12', model=None))['error']
+    assert (error['code'], error['message']) == (
+        'invalid_id', 'correction_id: imp_abcdef12 is imported source-owned memory and cannot enter correction reversion; '
+        'that operation accepts corr_ references. Imported memory changes through its source agent.')
 
 
 @pytest.mark.parametrize(('reference', 'code'), [

@@ -536,7 +536,7 @@ def test_a_quoted_passage_reindexed_under_a_new_id_renews_in_the_text_that_holds
 
 @pytest.mark.usefixtures('generation_publication_authority')
 def test_an_ambiguous_id_is_refused_for_the_citation_that_names_it(correction_store, monkeypatch):
-    from daecore.evidence_identity import AmbiguousEvidenceReference
+    from daecore.evidence_identity import resolve as resolve_id
     from daecore.memory import reference
 
     serving, store, target = correction_store
@@ -546,7 +546,7 @@ def test_an_ambiguous_id_is_refused_for_the_citation_that_names_it(correction_st
 
     def several(ref, **kwargs):
         if ref == ambiguous:
-            raise AmbiguousEvidenceReference('several match', ('corp_' + 'a' * 64, 'corp_' + 'a' * 63 + 'b'))
+            return resolve_id(ref, ('corp_' + 'a' * 64, 'corp_' + 'a' * 63 + 'b'))
         return resolve(ref, **kwargs)
 
     monkeypatch.setattr(reference, 'resolve_evidence_reference', several)

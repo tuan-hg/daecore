@@ -26,6 +26,7 @@ import secrets
 from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum
+from typing import Literal
 
 CANONICAL_BODY_LENGTH = 64
 """Width of a canonical body: one full SHA-256 digest in hexadecimal."""
@@ -109,11 +110,28 @@ class MalformedEvidenceReference(EvidenceIdentityError):
 class EvidenceKindMismatch(EvidenceIdentityError):
     """A well-formed reference names a kind the operation does not accept."""
 
+    def __init__(self, reference: EvidenceReference, operation: str, accepted: frozenset[EvidenceKind]) -> None:
+        self.reference = reference
+        self.operation = operation
+        self.accepted = accepted
+        wanted = ", ".join(sorted(kind.prefix for kind in accepted))
+        super().__init__(
+            f"{reference.text} is {reference.kind.label} and cannot enter {operation}; "
+            f"that operation accepts {wanted} references. {_redirect(reference.kind)}"
+        )
+
 
 class UnknownEvidenceReference(EvidenceIdentityError):
     """No known referent matches the reference."""
 
     code = 'not_found'
+
+    def __init__(self, reference: EvidenceReference, message: str | None = None, *,
+                 reason: Literal['no_match', 'store_unavailable', 'index_unavailable',
+                                 'selection_required', 'uninspectable'] = 'no_match') -> None:
+        self.reference = reference
+        self.reason = reason
+        super().__init__(message or f"no {reference.kind.label} matches {reference.text}")
 
 
 class AmbiguousEvidenceReference(EvidenceIdentityError):
@@ -121,9 +139,15 @@ class AmbiguousEvidenceReference(EvidenceIdentityError):
 
     code = 'ambiguous_id'
 
-    def __init__(self, message: str, matches: tuple[str, ...]) -> None:
-        super().__init__(message)
+    def __init__(self, reference: EvidenceReference, matches: tuple[str, ...]) -> None:
+        self.reference = reference
         self.matches = matches
+        shown = ", ".join(matches[:5])
+        more = "" if len(matches) <= 5 else ", and more"
+        super().__init__(
+            f"{reference.text} matches more than one {reference.kind.label} reference; "
+            f"name one exactly: {shown}{more}"
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -270,11 +294,7 @@ def require_kind(
         raise ValueError("require_kind needs at least one accepted kind")
     parsed = parse_lookup(reference)
     if parsed.kind not in accepted:
-        wanted = ", ".join(sorted(kind.prefix for kind in accepted))
-        raise EvidenceKindMismatch(
-            f"{parsed.text} is {parsed.kind.label} and cannot enter {operation}; "
-            f"that operation accepts {wanted} references. {_redirect(parsed.kind)}"
-        )
+        raise EvidenceKindMismatch(parsed, operation, accepted)
     return parsed
 
 
@@ -428,15 +448,9 @@ def resolve(
         if candidate.kind is parsed.kind and candidate.body.startswith(parsed.body)
     })
     if not matches:
-        raise UnknownEvidenceReference(f"no {parsed.kind.label} matches {parsed.text}")
+        raise UnknownEvidenceReference(parsed)
     if len(matches) > 1:
-        shown = ", ".join(matches[:5])
-        more = "" if len(matches) <= 5 else ", and more"
-        raise AmbiguousEvidenceReference(
-            f"{parsed.text} matches more than one {parsed.kind.label} reference; "
-            f"name one exactly: {shown}{more}",
-            tuple(matches),
-        )
+        raise AmbiguousEvidenceReference(parsed, tuple(matches))
     return matches[0]
 
 

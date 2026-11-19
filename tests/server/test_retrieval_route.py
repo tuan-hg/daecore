@@ -249,6 +249,35 @@ def test_route_returns_a_versioned_usage_refusal(monkeypatch, registry) -> None:
     assert payload['code'] == 'invalid_request'
 
 
+@pytest.mark.parametrize('json_mode', [False, True])
+def test_search_inspect_explains_an_unsupported_id_over_http(monkeypatch, registry, capsys, json_mode):
+    from types import SimpleNamespace
+
+    from daecore import exit_codes
+    from daecore.cli.commands.retrieval.search import cmd_search
+    from daecore.daemon import retrieval_client
+
+    app = _build_app(monkeypatch)
+
+    def retrieve(request, **_):
+        status, payload = _drive(app, request.to_payload())
+        assert status == 400 and payload['code'] == 'invalid_reference'
+        return RetrievalResponse.from_payload(payload)
+
+    monkeypatch.setattr(retrieval_client, 'execute_daemon_retrieval', retrieve)
+    code = cmd_search(SimpleNamespace(inspect='evt_abcdef12', json=json_mode))
+    captured = capsys.readouterr()
+    assert code == exit_codes.USAGE
+    message = ' '.join(captured.err.split())
+    if json_mode:
+        payload = json.loads(captured.out)
+        assert payload['code'] == 'invalid_reference'
+        message = payload['error']
+    assert ('evt_abcdef12 is a memory history entry. `daecore search --inspect` takes saved memories (mem_ IDs) '
+            'or agent memories (imp_ IDs) or workspace passages (corp_ IDs) or workspace files and headings '
+            '(doc_ IDs).') in message
+
+
 @pytest.mark.parametrize(
     'exc, code, status_code',
     [

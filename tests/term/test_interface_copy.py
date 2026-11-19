@@ -34,6 +34,16 @@ def test_a_command_is_bold_on_colour_and_as_typed_without(monkeypatch, colour):
     assert term.command('daecore doctor', stream=tty) == 'daecore doctor'
 
 
+def test_a_reference_refusal_for_an_unknown_operation_names_only_the_accepted_ids():
+    from daecore.evidence_identity import EvidenceKind, EvidenceKindMismatch, require_kind
+
+    with pytest.raises(EvidenceKindMismatch) as caught:
+        require_kind('evt_abcdef12', EvidenceKind.MEMORY, operation='internal lookup')
+
+    assert term.reference_reason(caught.value) == (
+        'evt_abcdef12 is a memory history entry. This command takes saved memories (mem_ IDs).')
+
+
 def test_a_detail_is_shown_as_written_beside_or_beneath_its_label(monkeypatch):
     # A detail can be data, such as a memory's text, so no casing rule touches it.
     memory = 'The service listens on port 3002.'

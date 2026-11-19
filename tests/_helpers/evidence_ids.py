@@ -15,6 +15,9 @@ from __future__ import annotations
 
 from daecore.evidence_identity import EvidenceKind, derive
 
+# Two real saved texts whose content hashes both begin with da682d06.
+MEMORIES_WITH_SHARED_PREFIX = ('City archive shelf 10957.', 'City archive shelf 49392.')
+
 
 def _labelled(kind: EvidenceKind, label: str) -> str:
     return derive(kind, f"daecore.test-fixture/{kind.value}/{label}")
@@ -93,6 +96,7 @@ def colliding_refs(kind: EvidenceKind, shared_body: str, *suffixes: str) -> tupl
 
 
 __all__ = [
+    "MEMORIES_WITH_SHARED_PREFIX",
     "colliding_refs",
     "corp_ref",
     "corr_ref",

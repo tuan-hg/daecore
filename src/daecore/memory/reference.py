@@ -130,17 +130,20 @@ def resolve_evidence_reference(
     if parsed.kind in (EvidenceKind.MEMORY, EvidenceKind.IMPORTED):
         if store is None:
             raise UnknownEvidenceReference(
-                f"the memory store is unavailable, so {parsed.text} cannot be resolved"
+                parsed, f"the memory store is unavailable, so {parsed.text} cannot be resolved",
+                reason='store_unavailable',
             )
         conn, table = store.database._connection(), "records"
     elif parsed.kind in (EvidenceKind.CORPUS, EvidenceKind.DOCUMENT):
         if index_conn is None:
             raise UnknownEvidenceReference(
-                f"no corpus index is served, so {parsed.text} cannot be resolved"
+                parsed, f"no corpus index is served, so {parsed.text} cannot be resolved",
+                reason='index_unavailable',
             )
         if parsed.kind is EvidenceKind.DOCUMENT:
             if selection is None:
-                raise UnknownEvidenceReference('document abbreviations require a visible-file selection')
+                raise UnknownEvidenceReference(parsed, 'document abbreviations require a visible-file selection',
+                                               reason='selection_required')
             # A text document's handles are its outline entries, the first of
             # which shares the file's id; a records file has only its row.
             candidates = sorted({
@@ -152,7 +155,7 @@ def resolve_evidence_reference(
         conn, table = index_conn, "chunks"
     else:
         raise UnknownEvidenceReference(
-            f"{parsed.text} is {parsed.kind.label} and is not an inspectable reference"
+            parsed, f"{parsed.text} is {parsed.kind.label} and is not an inspectable reference", reason='uninspectable',
         )
     return resolve(
         parsed.text,
