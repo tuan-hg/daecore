@@ -352,6 +352,31 @@ def test_a_name_no_check_judged_is_stored_once_and_then_takes_no_writer_turn(sto
     assert store.database.name_observation_markers(('workspace',))['workspace'].scan_id == 'scan'
 
 
+def test_a_round_accounts_for_names_whose_memory_moved_on_while_it_ran(store, monkeypatch):
+    """A round's tally gives every name it observed a reason, those it could not write included, so a
+    memory saved again or a name the rules dropped never reads as one a round lost track of."""
+    from daecore.memory.name_state import RoundTally
+    from daecore.named_references import extract_names
+
+    store.remember('Use `kept.py`.', now=NOW)
+    store.remember('Use `dropped.py`.', now=NOW)
+    capture_and_observe(store, NOW.timestamp() + 1, True)
+    monkeypatch.setattr(name_state, 'extract_names',
+                        lambda text: tuple(item for item in extract_names(text) if item.value != 'dropped.py'))
+    saved = store.remember('Use `saved.py`.', now=NOW + timedelta(seconds=10)).record
+    capture = store.capture_name_targets()
+    # Saved again after the capture, so the round's binding for its name is out of date.
+    store.remember(saved.content, now=NOW + timedelta(seconds=300))
+    observed = NameObservation('workspace', 'scan-2', 'boot', NOW.timestamp() + 400, NOW.timestamp() + 401,
+                               'a' * 64, True)
+    tally = RoundTally()
+    tally.observed('workspace', len(capture.targets))
+    assert store.commit_name_observations(capture, {target: (observed,) for target in capture.targets},
+                                          tally=tally) is not None
+    assert tally.summary() == {'workspace': {'eligible': 3, 'judged': 1, 'changed': 1, 'retired': 1}}
+    assert tally.unaccounted() == 0
+
+
 def test_a_name_the_rules_dropped_still_leaves_without_a_second_extraction(store, monkeypatch):
     record = store.remember('Use `old.py`.', now=NOW).record
     capture_and_observe(store, NOW.timestamp() + 1, True)

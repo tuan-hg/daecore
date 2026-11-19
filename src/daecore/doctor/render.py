@@ -82,6 +82,16 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
         ("writes_without_model_evidence", "write without its model", "writes without their model", False),
         ("model_evidence_writes", "recent write", "recent writes", False),
     ),
+    "code_reference_round_unaccounted": (
+        ("unaccounted", "code reference left unaccounted for", "code references left unaccounted for", False),
+        ("rounds", "check in the last day", "checks in the last day", False),
+    ),
+    "code_reference_workspace_unjudged": (
+        ("unjudged_workspaces", "project unchecked for a day", "projects unchecked for a day", False),
+    ),
+    "code_reference_files_unstable": (
+        ("blocked_workspaces", "project blocked for a day", "projects blocked for a day", False),
+    ),
     "memory_consistency_failed": (
         ("consistency_faults", "consistency fault", "consistency faults", False),
         ("records", "record", "records", False),
@@ -175,6 +185,19 @@ _REASON_MESSAGES = {
     "labeling_not_installed": "The classifier is not installed, so nothing is labeled.",
     "live_updates_degraded": "Some file changes are not reaching search.",
     "live_updates_state_invalid": "The saved record of paused live updates is damaged.",
+    "code_reference_files_unstable": (
+        "For a whole day, a file being written during every check kept some code references from being judged."
+    ),
+    "code_reference_records_unavailable": "The records of the code reference checks could not be read.",
+    "code_reference_round_unaccounted": (
+        "A code reference check finished without accounting for every name it observed: a Daecore defect."
+    ),
+    "code_reference_rounds_unfinished": (
+        "Code reference checks have not finished for three hours while Daecore was running."
+    ),
+    "code_reference_workspace_unjudged": (
+        "A project has gone a day of running without a code reference check that could judge it."
+    ),
     "configuration_authority_invalid": "The settings file is invalid.",
     "configuration_keys_ignored": "The settings file has keys this release ignores.",
     "configuration_authority_missing": "The Daecore configuration file is missing.",

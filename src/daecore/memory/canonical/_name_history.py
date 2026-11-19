@@ -9,6 +9,9 @@ from dataclasses import fields
 from daecore.memory.canonical._revisions import next_revision
 from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 from daecore.memory.name_state import (
+    CHANGED,
+    ERASED,
+    RETIRED,
     FileObservation,
     NameHistory,
     NameObservationMarker,
@@ -334,7 +337,8 @@ def _forget_name(conn, key) -> int:
                for table in _ASSERTION_TABLES)
 
 
-def apply_batch(conn, targets, observations, *, extracted, record_reader, event_reader, read_undone) -> int:
+def apply_batch(conn, targets, observations, *, extracted, record_reader, event_reader, read_undone,
+                tally=None) -> int:
     """Commit one batch of captured evidence while its record instance/text still exists.
 
     Previously tracked assertions keep their evidence through later assertions
@@ -346,7 +350,15 @@ def apply_batch(conn, targets, observations, *, extracted, record_reader, event_
     An unchanged assertion means unchanged text, so ``extracted`` still answers
     which names it holds. Extracting them again here would only make every other
     writer wait for the same answer.
+
+    ``tally`` (a ``RoundTally``) receives, for each observation of each name, how
+    the round judged it or why it wrote nothing.
     """
+    def account(target, reason):
+        if tally is not None:
+            for observation in observations.get(target, ()):
+                tally.add(observation.workspace_id, reason)
+
     by_record = defaultdict(list)
     for target in targets:
         by_record[target.record_id].append(target)
@@ -361,17 +373,21 @@ def apply_batch(conn, targets, observations, *, extracted, record_reader, event_
     for record_id, selected in by_record.items():
         record = record_reader(record_id)
         if record is None:
+            for target in selected:
+                account(target, ERASED)
             continue
         basis = assertion_basis(record, event_reader(record_id), undone[record_id])
         for target in selected:
             key = (record_id, target.assertion_id, target.key)
             unchanged = target.assertion_id == basis.identity
             if unchanged and key not in extracted:
+                account(target, RETIRED)
                 changed += _forget_name(conn, key)
                 workspaces.update(old.get(key, {}))
                 continue
             if (target.incarnation_id != record.incarnation_id or target.content_digest != basis.content_digest
                     or target != existing.get(key, target if unchanged else None)):
+                account(target, CHANGED)
                 continue
             if key not in existing:
                 conn.execute('INSERT INTO name_targets VALUES(?,?,?,?,?,?,?,?)',
@@ -382,8 +398,11 @@ def apply_batch(conn, targets, observations, *, extracted, record_reader, event_
             if not received:
                 continue
             previous = old.get(key, {})
-            updated, _outcomes = advance_round(previous, received, asserted_at=target.asserted_at,
-                                               reference=target.reference)
+            updated, outcomes = advance_round(previous, received, asserted_at=target.asserted_at,
+                                              reference=target.reference)
+            if tally is not None:
+                for workspace_id, outcome in outcomes.items():
+                    tally.add(workspace_id, outcome)
             incoming = {observation.workspace_id: observation for observation in received}
             for workspace_id, history in updated.items():
                 file_key = (*key, workspace_id)

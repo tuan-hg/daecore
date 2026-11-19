@@ -8,7 +8,6 @@ from pathlib import Path
 from daecore import exception_text
 from daecore.retrieval.name_history import current_observation_epoch
 
-NAME_SCAN_INTERVAL = 3600.0
 NAME_SCAN_STARTUP_DELAY = 120.0
 
 
@@ -17,6 +16,7 @@ def name_observation_task(config, *, stop_event=None):
     boot_id = current_observation_epoch() or ''
 
     def run():
+        from daecore.memory.name_state import RoundTally
         from daecore.memory.store import MemoryStore, StoreNotProvisionedError
         from daecore.retrieval.name_history import reconcile_name_history
         from daecore.workspace.registry import load_registry
@@ -33,19 +33,42 @@ def name_observation_task(config, *, stop_event=None):
             registry = load_registry()
             results = observe_names(config, boot_id=boot_id, registry=registry, cancelled=cancelled)
             if results is None:
+                _record('code_references.round_unfinished', 'info', reason='index_unavailable')
                 return 300.0
-            unjudged = []
-            published = store is None or reconcile_name_history(
-                store, config, results, registry=registry, boot_id=boot_id, cancelled=cancelled, capture=capture,
-                unjudged=unjudged,
-            ) is not None
+            unjudged, tally = [], RoundTally()
+            if store is None:
+                # No memory exists to name anything: each complete scan's check has nothing to judge.
+                for scan in results:
+                    if scan.complete:
+                        tally.observed(scan.workspace_id, 0)
+                published = True
+            else:
+                published = reconcile_name_history(
+                    store, config, results, registry=registry, boot_id=boot_id, cancelled=cancelled, capture=capture,
+                    unjudged=unjudged, tally=tally,
+                ) is not None
             # Say why a workspace went unjudged even when the round must run again.
-            _record_unjudged(unjudged)
+            for workspace_id, reason, detail in unjudged:
+                _record('code_references.workspace_unjudged', 'warn', workspace_id=workspace_id, reason=reason,
+                        **({'detail': detail} if detail else {}))
             if not published:
-                return 300.0  # The registry, policy or index changed, or a newer publication won.
+                # The registry, policy or index changed, or a newer publication won.
+                _record('code_references.round_unfinished', 'info', reason='must_run_again')
+                return 300.0
             # A workspace left out stays unresolved until the ordinary hourly
             # pass; one offline workspace cannot accelerate healthy scans.
+            unaccounted = tally.unaccounted()
+            _record('code_references.round_checked', 'warn' if unaccounted else 'info',
+                    workspaces=tally.summary(), unaccounted=unaccounted)
             return None
+        except InterruptedError:
+            # An update, a stop or a manual build began: expected, not a failure, so try again soon.
+            _record('code_references.round_unfinished', 'info', reason='cancelled')
+            return 300.0
+        except Exception as exc:
+            _record('code_references.round_unfinished', 'warn', reason='failed',
+                    detail=exception_text.type_name(exc))
+            raise
         finally:
             if store is not None:
                 store.close()
@@ -53,20 +76,17 @@ def name_observation_task(config, *, stop_event=None):
     return run
 
 
-def _record_unjudged(unjudged) -> None:
-    """Say which workspaces this hour's check could not judge, and why.
-
-    The check itself completes either way, so without this record a workspace
-    whose references went unchecked looks the same as one that was checked.
-    """
+def _record(kind: str, level: str, **fields) -> None:
+    """Record how a round went: a finished one with what it did with each name, one that could not judge
+    a workspace and why, or one that ended unfinished. Doctor reads these; without them a round that
+    checked nothing looks the same as one that checked everything. A record that cannot be written must
+    not fail the check."""
     from daecore.observability.event_log import append_daemon_event
 
-    for workspace_id, reason, detail in unjudged:
-        try:
-            append_daemon_event('code_references.workspace_unjudged', 'warn', workspace_id=workspace_id,
-                                reason=reason, **({'detail': detail} if detail else {}))
-        except Exception:  # noqa: BLE001 - a record that cannot be written must not fail the check
-            return
+    try:
+        append_daemon_event(kind, level, **fields)
+    except Exception:  # noqa: BLE001 - a record that cannot be written must not fail the check
+        pass
 
 
 def _cancellation_probe(stop_event):
@@ -169,4 +189,4 @@ def observe_names(config, *, boot_id: str, stop_event=None, registry=None, cance
     return tuple(results)
 
 
-__all__ = ['NAME_SCAN_INTERVAL', 'name_observation_task', 'observe_names']
+__all__ = ['name_observation_task', 'observe_names']

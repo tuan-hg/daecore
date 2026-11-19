@@ -50,6 +50,17 @@ _REASON_ACTIONS = {
     "native_memory_items_skipped": (
         "Run `daecore sources` to see which files were skipped; each imports once it is smaller."
     ),
+    "code_reference_files_unstable": (
+        "Find the file in that project that is always being written, such as a log, and add it to the "
+        "project's ignore rules."
+    ),
+    "code_reference_records_unavailable": "Rerun `daecore doctor`; if it repeats, check that Daecore's folder is readable.",
+    "code_reference_round_unaccounted": "Report this with the output of `daecore doctor`; no memory was changed.",
+    "code_reference_rounds_unfinished": "Run `daecore restart`, then rerun `daecore doctor` after the next hourly check.",
+    "code_reference_workspace_unjudged": (
+        "Run `daecore status` to see whether the project is available, then rerun `daecore doctor` after the "
+        "next hourly check."
+    ),
     "configuration_authority_invalid": (
         "Fix `daecore.toml`; Daecore keeps its last accepted settings until the file is valid."
     ),

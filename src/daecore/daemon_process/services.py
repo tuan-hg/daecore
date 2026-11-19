@@ -120,10 +120,10 @@ def start_scheduler(
                        _admitted_task('daemon-scheduler', resource_observation_task(config, checkpoint_observer=observe_managed)))
 
     from daecore.daemon_process.name_observation import (
-        NAME_SCAN_INTERVAL,
         NAME_SCAN_STARTUP_DELAY,
         name_observation_task,
     )
+    from daecore.memory.name_state import NAME_SCAN_INTERVAL
 
     scheduler.register('name_observation', NAME_SCAN_INTERVAL,
                        _admitted_task('name-observation', name_observation_task(config, stop_event=stop_event)),

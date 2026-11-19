@@ -654,13 +654,16 @@ class MemoryStore:
             return self._database.finish_name_round(changed, unused=unused, completed=completed, **guards)
 
     @_canonical_store_mutation
-    def commit_name_observations(self, capture, observations, *, cancelled=None, completed=()) -> int | None:
+    def commit_name_observations(self, capture, observations, *, cancelled=None, completed=(),
+                                 tally=None) -> int | None:
         """Publish one round in short transactions, so other writers pass between them.
 
         Each transaction rechecks the round's erasure and history guards. ``None``
         asks for a new capture: something newer ran, or the lease stayed out of
         reach. What earlier batches wrote stands, because reads treat a record
-        this round has not reached as unresolved.
+        this round has not reached as unresolved. ``tally`` receives what each
+        batch did with each name it observed; it describes the round only once
+        the round finishes.
         """
         from daecore.memory import name_state
         from daecore.memory.canonical.access_lock import StoreAccessBusyError
@@ -674,7 +677,7 @@ class MemoryStore:
             for position, targets in enumerate(batches):
                 with self._name_turn(position, cancelled):
                     written = self._database.commit_name_observations(
-                        targets, observations, extracted=capture.extracted, **guards,
+                        targets, observations, extracted=capture.extracted, tally=tally, **guards,
                     )
                 if written is None:
                     return None

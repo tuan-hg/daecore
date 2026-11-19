@@ -301,6 +301,17 @@ _DAEMON_EVENTS = {
         'workspace_id': STR,
         'reason': STR,
     }, {'detail': STR}),
+    # An hourly check of code references finished. Content-free: for each
+    # workspace it judged, by id, the names it observed (`eligible`) and the
+    # nonzero counts of what it did with them, by closed reason; `unaccounted`
+    # counts the names no reason covers.
+    'code_references.round_checked': _schema({
+        'workspaces': DICT,
+        'unaccounted': INT,
+    }),
+    # A scheduled check of code references ended without finishing: a closed
+    # reason and, for one that failed, the name of the error.
+    'code_references.round_unfinished': _schema({'reason': STR}, {'detail': STR}),
     'operation.started': _schema({
         'operation_type': STR,
         'operation_correlation_id': STR,

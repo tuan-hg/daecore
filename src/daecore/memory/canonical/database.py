@@ -630,15 +630,17 @@ class CanonicalDatabase(StoreConnections):
 
     @_requires_store_effect(Effect.MUTATE)
     def commit_name_observations(self, targets, observations, *, extracted, erasure_generation: int,
-                                 history_revision: int) -> int | None:
-        """Write machine-local observations without changing record or query revisions."""
+                                 history_revision: int, tally=None) -> int | None:
+        """Write machine-local observations without changing record or query revisions; ``tally`` receives
+        what the batch did with each name it observed."""
         with self._worker_transaction() as conn:
             if not self._name_round_stands(conn, erasure_generation=erasure_generation,
                                            history_revision=history_revision):
                 return None
             return _name_history.apply_batch(conn, targets, observations, extracted=extracted,
                                              record_reader=self.get_record,
-                                             event_reader=self.subject_events_for_record, read_undone=self.undone_effects)
+                                             event_reader=self.subject_events_for_record, read_undone=self.undone_effects,
+                                             tally=tally)
 
     @_requires_store_effect(Effect.MUTATE)
     def finish_name_round(self, changed: int, *, unused=(), erasure_generation: int,

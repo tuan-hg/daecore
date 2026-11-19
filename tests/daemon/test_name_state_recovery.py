@@ -41,6 +41,15 @@ def prepared_workspace(installed_workspace):
     return config, home, entry
 
 
+def round_events(home, kind):
+    """The daemon's records of one kind, oldest first."""
+    import json
+
+    path = home / 'daemon_events.jsonl'
+    lines = path.read_text(encoding='utf-8').splitlines() if path.exists() else ()
+    return [event for event in map(json.loads, lines) if event['kind'] == kind]
+
+
 def git_root(root):
     (root / '.git').mkdir(exist_ok=True)
     (root / '.git/HEAD').write_text('ref: refs/heads/main\n')
@@ -201,7 +210,6 @@ def test_a_path_no_enabled_project_holds_is_set_aside_until_one_does(prepared_wo
 
 def test_a_round_that_must_run_again_still_says_which_workspaces_it_could_not_judge(
         prepared_workspace, canonical_store_authority, monkeypatch):
-    import json
 
     from daecore.daemon_process import name_observation
     from daecore.retrieval import name_history
@@ -219,9 +227,64 @@ def test_a_round_that_must_run_again_still_says_which_workspaces_it_could_not_ju
     task = name_observation.name_observation_task(config)
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
         assert task() == 300.0
-    events = [json.loads(line) for line in (home / 'daemon_events.jsonl').read_text(encoding='utf-8').splitlines()]
-    (recorded,) = [event for event in events if event['kind'] == 'code_references.workspace_unjudged']
+    (recorded,) = round_events(home, 'code_references.workspace_unjudged')
     assert (recorded['workspace_id'], recorded['reason']) == (entry.workspace_id, 'registry_changed')
+    # The round itself did not finish, and says so.
+    assert [event['reason'] for event in round_events(home, 'code_references.round_unfinished')] == ['must_run_again']
+    assert round_events(home, 'code_references.round_checked') == []
+
+
+def test_a_finished_round_records_what_it_did_with_every_name_it_observed(prepared_workspace,
+                                                                          canonical_store_authority):
+    from daecore.daemon_process import name_observation
+
+    config, home, entry = prepared_workspace
+    git_root(config.repo_root)
+    (config.repo_root / 'code.py').write_text('old_name = True\n')
+    with closing(MemoryStore(config)) as store:
+        store.remember('Use `old_name` and `gone_name`.', now=NOW)
+    task = name_observation.name_observation_task(config)
+    with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
+        assert task() is None
+    (checked,) = round_events(home, 'code_references.round_checked')
+    assert checked['workspaces'] == {entry.workspace_id: {'eligible': 2, 'judged': 2}}
+    assert (checked['unaccounted'], checked['level']) == (0, 'info')
+    assert round_events(home, 'code_references.round_unfinished') == []
+
+
+def test_a_round_that_ends_unfinished_says_why(prepared_workspace, canonical_store_authority, monkeypatch):
+    import threading
+
+    from daecore.daemon_process import name_observation
+
+    config, home, _entry = prepared_workspace
+
+    def attempt(**options):
+        task = name_observation.name_observation_task(config, **options)
+        with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'],
+                             initiator=Initiator.SCHEDULER):
+            return task()
+
+    stopped = threading.Event()
+    stopped.set()
+    # A cancelled round tries again soon, and leaves the workspace's scans as they were.
+    assert attempt(stop_event=stopped) == 300.0
+    with closing(open_db_readonly(config.index_path, allow_wal=True, metadata_only=True,
+                                  require_current_schema=True)) as index:
+        assert index.execute('SELECT COUNT(*) FROM name_scans').fetchone()[0] == 0
+    monkeypatch.setattr(name_observation, 'observe_names', lambda *_args, **_kwargs: None)
+    assert attempt() == 300.0
+
+    def broken(*_args, **_kwargs):
+        raise OSError('the index could not be read')
+
+    monkeypatch.setattr(name_observation, 'observe_names', broken)
+    with pytest.raises(OSError):
+        attempt()
+    assert [(event['reason'], event.get('detail'), event['level'])
+            for event in round_events(home, 'code_references.round_unfinished')] == [
+        ('cancelled', None, 'info'), ('index_unavailable', None, 'info'), ('failed', 'OSError', 'warn')]
+    assert round_events(home, 'code_references.round_checked') == []
 
 
 def test_one_workspace_failing_for_an_hour_keeps_every_flag(prepared_workspace, canonical_store_authority,

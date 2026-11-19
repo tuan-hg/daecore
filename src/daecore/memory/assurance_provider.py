@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +20,8 @@ from daecore.assurance.providers import (
     ProviderResult,
     digest_evidence,
 )
-from daecore.time_utils import utc_now
+from daecore.memory.name_state import ABSENCE_SECONDS, NAME_SCAN_INTERVAL
+from daecore.time_utils import parse_time, utc_now
 
 
 @dataclass(frozen=True, slots=True)
@@ -517,13 +518,171 @@ class MemorySearchUpdatesProvider(_MemoryCheck):
         return ObservationVerdict.PASS, "memory_search_updates_current"
 
 
+_ROUND_RECORDS = frozenset({
+    "code_references.round_checked", "code_references.round_unfinished", "code_references.workspace_unjudged",
+})
+
+
+@dataclass(frozen=True, slots=True)
+class RoundRecord:
+    """One record the code reference checks left in the daemon's log, reduced to what Doctor judges."""
+
+    at: float
+    kind: str
+    # A finished round: each workspace it judged, by id, with what it did with the names it observed.
+    workspaces: Mapping[str, Mapping[str, int]] = field(default_factory=dict)
+    unaccounted: int = 0
+    # A workspace a round could not judge.
+    workspace_id: str | None = None
+
+
+def read_round_records(home: Path | str) -> tuple[RoundRecord, ...]:
+    """The code reference checks' records in the daemon's log, oldest first: the current log and the one
+    before it, which together hold days of them. A line that cannot be read is skipped; the event-schema
+    check reports it."""
+    from daecore.observability.event_log import DAEMON_EVENTS_FILENAME
+    from daecore.observability.rotate import read_rotated_lines
+
+    records = []
+    for _path, _number, line in read_rotated_lines(Path(home) / DAEMON_EVENTS_FILENAME, max_rolls=1,
+                                                   errors="replace"):
+        if '"code_references.' not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("kind") not in _ROUND_RECORDS:
+            continue
+        at = parse_time(row.get("timestamp"))
+        if at is None:
+            continue
+        workspaces = row.get("workspaces")
+        records.append(RoundRecord(
+            at.timestamp(), row["kind"],
+            workspaces=workspaces if isinstance(workspaces, dict) else {},
+            unaccounted=row["unaccounted"] if isinstance(row.get("unaccounted"), int) else 0,
+            workspace_id=row.get("workspace_id") if isinstance(row.get("workspace_id"), str) else None,
+        ))
+    return tuple(sorted(records, key=lambda record: record.at))
+
+
+def _running_seconds(stamps, since: float, until: float) -> float:
+    """How long the daemon ran between ``since`` and ``until``, by the records its rounds left: a running
+    daemon checks every interval, so the time between two records counts when they are at most one and a
+    half intervals apart, and a longer gap means it was not running. Time after the last record does not
+    count, nor does any time the log no longer holds."""
+    total, previous = 0.0, None
+    for stamp in stamps:
+        if stamp > until:
+            break
+        if previous is not None and stamp - previous <= 1.5 * NAME_SCAN_INTERVAL:
+            total += max(0.0, stamp - max(previous, since))
+        previous = stamp
+    return total
+
+
+def judge_round_records(records, enabled: Mapping[str, str], now: float) -> tuple[str, dict[str, int], tuple]:
+    """Doctor's reason, counts and named workspaces for the code reference checks.
+
+    ``enabled`` maps each enabled workspace's id to the name an operator knows
+    it by. Most severe first: a finished round in the last day left a name
+    unaccounted for; three intervals of running passed without a finished
+    round; a workspace has gone a day of running since a round last judged
+    it, or since rounds first saw it; a workspace's every round of the last
+    day, the daemon running throughout, was blocked by files being written.
+    """
+    stamps = [record.at for record in records]
+    window = now - ABSENCE_SECONDS
+    finished = [record for record in records if record.kind == "code_references.round_checked"]
+    recent = [record for record in finished if record.at >= window]
+    unaccounted = sum(record.unaccounted for record in recent)
+    last_finished = finished[-1].at if finished else (stamps[0] if stamps else now)
+    stalled = _running_seconds(stamps, last_finished, now) >= 3 * NAME_SCAN_INTERVAL
+    whole_day = _running_seconds(stamps, window, now) >= ABSENCE_SECONDS - NAME_SCAN_INTERVAL
+    unjudged, blocked = [], []
+    for workspace_id, label in sorted(enabled.items(), key=lambda item: item[1]):
+        judged = [record.at for record in finished if workspace_id in record.workspaces]
+        seen = [record.at for record in records
+                if workspace_id in record.workspaces or record.workspace_id == workspace_id]
+        since = judged[-1] if judged else (seen[0] if seen else None)
+        if since is not None and _running_seconds(stamps, since, now) >= ABSENCE_SECONDS:
+            unjudged.append(label)
+        rounds = [record.workspaces[workspace_id] for record in recent if workspace_id in record.workspaces]
+        if whole_day and rounds and all(counts.get("unstable", 0) for counts in rounds):
+            blocked.append(label)
+    counts = {"rounds": len(recent), "unaccounted": unaccounted, "stalled": int(stalled),
+              "unjudged_workspaces": len(unjudged), "blocked_workspaces": len(blocked)}
+    if unaccounted:
+        return "code_reference_round_unaccounted", counts, ()
+    if stalled:
+        return "code_reference_rounds_unfinished", counts, ()
+    if unjudged:
+        return "code_reference_workspace_unjudged", counts, tuple(unjudged)
+    if blocked:
+        return "code_reference_files_unstable", counts, tuple(blocked)
+    return "code_reference_checks_current", counts, ()
+
+
+def _enabled_workspaces() -> dict[str, str]:
+    from daecore.workspace.registry import load_registry
+    from daecore.workspace.scope import display_label
+
+    registry = load_registry()
+    return {entry.workspace_id: display_label(entry, registry) for entry in registry.workspaces if not entry.disabled}
+
+
+class CodeReferenceChecksProvider:
+    """Code reference checks: each finished round accounts for every name it observed, rounds finish,
+    every enabled project is judged within a day of running, and files being written do not keep names
+    from being judged for a day. It reads the daemon's log and the registry, never the store."""
+
+    provider_id = "memory.code-references.provider"
+    provider_version = "1"
+
+    def __init__(self, home: Path | str, *, records: Callable[[], tuple[RoundRecord, ...]] | None = None,
+                 workspaces: Callable[[], Mapping[str, str]] | None = None, clock=utc_now) -> None:
+        self._home = Path(home)
+        self._records = records or (lambda: read_round_records(self._home))
+        self._workspaces = workspaces or _enabled_workspaces
+        self._clock = clock
+
+    def observe(self, health: HealthContract) -> ProviderResult:
+        if health.provider_id != self.provider_id:
+            raise ValueError("code reference provider received the wrong health contract")
+        try:
+            records, enabled = self._records(), self._workspaces()
+        except (OSError, ValueError, TimeoutError, UnicodeError):
+            return self._result(ObservationVerdict.WARN, "code_reference_records_unavailable",
+                                {"unavailable_sources": 1})
+        reason, counts, named = judge_round_records(records, enabled, self._clock().timestamp())
+        verdict = ObservationVerdict.PASS if reason == "code_reference_checks_current" else ObservationVerdict.WARN
+        return self._result(verdict, reason, counts, named)
+
+    def _result(self, verdict: ObservationVerdict, reason: str, counts: Mapping[str, int],
+                details: tuple[str, ...] = ()) -> ProviderResult:
+        return ProviderResult(
+            verdict,
+            digest_evidence(self.provider_id, verdict, reason, counts),
+            reason_code=reason,
+            counts=counts,
+            observed_at=self._clock(),
+            # Which workspaces, for the reader; the counts are the health facts.
+            details=tuple(row[:512] for row in details[:20] if row.isprintable()),
+        )
+
+
 __all__ = [
+    "CodeReferenceChecksProvider",
     "MemoryInspection",
     "MemoryLifecycleProvider",
     "MemoryReading",
     "MemorySearchUpdatesProvider",
     "MemoryWordIndexProvider",
+    "RoundRecord",
     "inspect_memory_connection",
     "inspect_memory_lifecycle",
     "inspect_memory_lifecycle_full",
+    "judge_round_records",
+    "read_round_records",
 ]

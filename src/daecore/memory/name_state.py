@@ -22,6 +22,8 @@ from daecore.named_references import NamedReference, extract_names
 from daecore.read_vocabulary import NAME_MATCHES
 
 ABSENCE_SECONDS = 24 * 60 * 60
+# How often the daemon checks every workspace for the names memories mention.
+NAME_SCAN_INTERVAL = 3600.0
 FileNameMatch = Literal[NAME_MATCHES]
 ASSERTION_BASIS_EVENT_TYPES = ASSERTION_EVENT_TYPES | {
     MemoryEventType.ARRIVED, MemoryEventType.CORRECTION_REVERTED, MemoryEventType.HOLD_RELEASED,
@@ -278,6 +280,41 @@ UNSTABLE = 'unstable'  # a file being written during the scan could hold the nam
 HELD_BACK = 'held_back'  # present before, missing now, under a scope that changed in a way that could hide it
 AWAITING = 'awaiting'  # the scan started before the memory's text was asserted
 UNJUDGED = 'unjudged'  # the observation carries no judgment, or comes from a scan older than the row
+# Why a round wrote nothing for a name it observed, the memory having moved on while it ran.
+CHANGED = 'changed'  # the memory's instance or text changed
+ERASED = 'erased'  # the memory was erased
+RETIRED = 'retired'  # the extraction rules no longer find the name
+# Every way a finished round accounts for a name it observed in a workspace it judged. A complete
+# scan always carries a judgment, so a name left unjudged is not accounted for.
+ACCOUNTED = (JUDGED, UNSTABLE, HELD_BACK, AWAITING, CHANGED, ERASED, RETIRED)
+
+
+@dataclass
+class RoundTally:
+    """What one round did with each name it observed, by workspace and reason. A workspace's names are
+    accounted for when its reasons add up to the names the round observed there."""
+
+    counts: dict[str, dict[str, int]] = field(default_factory=dict)
+
+    def observed(self, workspace_id: str, names: int) -> None:
+        self._counts(workspace_id)['eligible'] += names
+
+    def add(self, workspace_id: str, reason: str) -> None:
+        self._counts(workspace_id)[reason] += 1
+
+    def unaccounted(self) -> int:
+        """Names a round observed and neither judged nor gave a reason for, or counted twice."""
+        return sum(abs(counts['eligible'] - sum(counts[reason] for reason in ACCOUNTED))
+                   for counts in self.counts.values())
+
+    def summary(self) -> dict[str, dict[str, int]]:
+        """The tally as the round's record shows it: each workspace's observed names and nonzero reasons."""
+        return {workspace_id: {'eligible': counts['eligible'],
+                               **{reason: counts[reason] for reason in (*ACCOUNTED, UNJUDGED) if counts[reason]}}
+                for workspace_id, counts in sorted(self.counts.items())}
+
+    def _counts(self, workspace_id: str) -> dict[str, int]:
+        return self.counts.setdefault(workspace_id, dict.fromkeys(('eligible', *ACCOUNTED, UNJUDGED), 0))
 
 
 def _comparable(previous: NameHistory, observation: NameObservation, reference: NamedReference) -> bool:

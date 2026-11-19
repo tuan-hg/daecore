@@ -19,6 +19,8 @@ Checking Daecore
     ✓ Storage integrity
       checked 11 Oct 00:00 · <t>
   Memory store · <t>
+    ✓ Code reference checks
+      checked 11 Oct 00:00 · <t>
     ✓ Exact-word index
       checked 11 Oct 00:00 · <t>
     ✓ Memory links
@@ -58,7 +60,7 @@ Checking Daecore
       checked 11 Oct 00:00 · <t>
   · Time — preparing <t> · checks <t> · saving <t>
 
-✓ 24 passed · <t>
+✓ 25 passed · <t>
 Checking Daecore
   Installation & settings · <t>
     ✓ Daecore folder
@@ -83,6 +85,8 @@ Checking Daecore
     ✓ Storage integrity
       checked 11 Oct 00:00 · <t>
   Memory store · <t>
+    ✓ Code reference checks
+      checked 11 Oct 00:00 · <t>
     ✓ Exact-word index
       checked 11 Oct 00:00 · <t>
     ✓ Memory links
@@ -122,7 +126,7 @@ Checking Daecore
       checked 11 Oct 00:00 · <t>
   · Time — preparing <t> · checks <t> · saving <t>
 
-▲ 23 passed · 1 could not run · <t>
+▲ 24 passed · 1 could not run · <t>
 Checking Daecore
   Installation & settings · <t>
     ✓ Daecore folder
@@ -144,6 +148,8 @@ Checking Daecore
     ✓ Storage integrity
       checked 11 Oct 00:00 · <t>
   Memory store · <t>
+    ✓ Code reference checks
+      checked 11 Oct 00:00 · <t>
     ✓ Exact-word index
       checked 11 Oct 00:00 · <t>
     ✓ Memory links
@@ -189,4 +195,4 @@ Checking Daecore
       checked 11 Oct 00:00 · <t>
   · Time — preparing <t> · checks <t> · saving <t>
 
-✗ 23 passed · 1 failed · <t>
+✗ 24 passed · 1 failed · <t>

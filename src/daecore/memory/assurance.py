@@ -24,6 +24,7 @@ _CHECKS = (
     ("memory.lifecycle", "Memory links"),
     ("memory.word-index", "Exact-word index"),
     ("memory.search-updates", "Search updates"),
+    ("memory.code-references", "Code reference checks"),
 )
 
 

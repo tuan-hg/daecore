@@ -29,7 +29,7 @@ from daecore.storage.index.pointer import resolve_index_path
 
 
 def reconcile_name_history(store, config, scans, *, registry, boot_id: str, cancelled=None, capture=None,
-                           unjudged: list | None = None):
+                           unjudged: list | None = None, tally=None):
     """No filesystem walk or store writer lock spans the matching work.
 
     The registry captured before scanning still owns the source paths. A
@@ -37,7 +37,9 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
     vouch for is not judged at all: nothing is written for it, so its rows keep
     the scan that last judged them and its absence intervals resume later.
     ``unjudged`` receives ``(workspace_id, reason, detail)`` for each
-    registered, enabled workspace left out, for the caller to record.
+    registered, enabled workspace left out, for the caller to record, and
+    ``tally`` (a ``RoundTally``) the names observed in each judged workspace
+    and what the round did with each of them.
     """
     from daecore.workspace.filesystem import root_identity
     from daecore.workspace.registry import load_registry
@@ -126,6 +128,8 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
                     unjudged.append((workspace_id, reason, scan.error if reason == 'scan_incomplete' else None))
                 continue
             validated.append((entry, scan))
+            if tally is not None:
+                tally.observed(workspace_id, len(tracked))
             for target in tracked:
                 reference = target.reference
                 witness, moved_to = None, None
@@ -156,7 +160,8 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
         return None
     completed = tuple(FinishedNameScan(scan.workspace_id, scan.scan_id, scan.finished_at)
                       for _entry, scan in validated)
-    return store.commit_name_observations(capture, observations, cancelled=cancelled, completed=completed)
+    return store.commit_name_observations(capture, observations, cancelled=cancelled, completed=completed,
+                                          tally=tally)
 
 
 def observation_epoch(pid: int, start_token: str | None) -> str | None:
