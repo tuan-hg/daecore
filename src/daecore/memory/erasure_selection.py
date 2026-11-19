@@ -223,7 +223,7 @@ def _compile(connection, raw):
     if any(raw.get(key) == INAPPLICABLE for key in ('lifecycle', 'tier')):
         raise ForgetError('forget does not select by an inapplicable lifecycle or tier; name the memories instead')
     if 'id_prefix' in raw and raw['id_prefix'] != ['mem_']:
-        raise ForgetError('forget selects owned mem_ memory only; imported memories and file passages are source-owned')
+        raise ForgetError('forget selects owned mem_ memory only; agent memories and file passages are source-owned')
     from daecore.time_utils import calendar
 
     # Its dates are local days, as an agent's filter dates are.

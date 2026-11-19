@@ -154,7 +154,7 @@ def test_zero_counts_are_never_mentioned():
 def test_composition_reads_as_plain_counts():
     lines = _screen()
     assert '          saved  40 · 10 long-term · 30 short-term' in lines
-    assert '       imported  12 · Claude Code 12' in lines
+    assert '   agent memory  12 · Claude Code 12' in lines
     assert '         in use  25 active · 15 dormant (still searchable)' in lines
     assert '  cite a source  6 of 40 saved (15%)' in lines
 

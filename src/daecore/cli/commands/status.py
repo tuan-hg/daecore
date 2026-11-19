@@ -566,7 +566,7 @@ def render_status(snapshot, *, verbose=False, stream=None):
         term.panel('Memory', [
             ('saved', f"{saved['current']:,} {dot} {saved['long_term']:,} long-term {dot} "
                       f"{saved['short_term']:,} short-term"),
-            ('imported', f"{imported['usable']:,}{by_agent}"),
+            ('agent memory', f"{imported['usable']:,}{by_agent}"),
         ], stream=stream)
     elif not memory.get('error'):
         # With an error, the notes below name the same gap and its reason.

@@ -50,7 +50,11 @@ Name each component by its purpose:
 |---|---|
 | Document extraction | Reading text and structure from PDF, HTML, Word and PowerPoint files |
 | Compiled core | The `daecore-core` package that supplies storage and search components |
-| Agent memory imports | Memory files imported from an agent's own memory locations |
+| Agent memory | Memory Daecore connects to and syncs from Claude Code or Codex |
+
+In terminal text, use “connect” for granting access and “sync” for updating
+the local copy. Reserve “import” for adding saved memories from an export
+file with `daecore memory import`.
 
 Avoid using “native” as a general feature label. Keep exact package names,
 paths and stored identifiers, such as `_native` and `native_text`, when referring
@@ -79,7 +83,7 @@ Retrieval and model inference run on your machine. Connected agents receive the
 evidence Daecore returns and handle it under their own settings and provider
 policies. Avoid claims that no information can leave the machine.
 
-Saved and imported memories are shared across your installation; workspaces
+Saved memories and connected agent memory are shared across your installation; workspaces
 scope documents, not memory. Query logs contain individually encrypted records
 and remain until you delete them; forgetting a memory does not remove its query
 history. Describe these limits wherever a workflow depends on them.

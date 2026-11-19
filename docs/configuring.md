@@ -250,7 +250,7 @@ An invalid file is left untouched. Ordinary reads keep using the last accepted
 settings from `daecore.toml.last-valid`; they do not substitute defaults that
 could reverse a choice. Status and Doctor report the file, key and reason.
 Setup, update, `add` and document builds require a valid file and refuse until
-it is fixed. Saved-memory processing and already-approved agent memory imports
+it is fixed. Saved-memory processing and sync for connected agent memory
 continue without changing the original host files.
 
 Fixing and saving the file clears the settings pause and lets queued document

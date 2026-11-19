@@ -56,7 +56,7 @@ unsupported. See [document formats](reference/document-formats.md) and
 Only admitted files enter the index. Ignore policy, source containment, supported
 formats and parser decisions can exclude a file even when its directory is
 registered. Use `daecore sources` to inspect the stored decision. Automatic
-synchronization covers local workspace files and approved agent memory imports; it is
+synchronization covers local workspace files and connected agent memory; it is
 not hosted synchronization between machines.
 
 A workspace scan visits at most 1,000,000 files and 500,000 directories outside
@@ -75,7 +75,7 @@ what a particular machine can process.
 
 ## Workspace and memory scope
 
-Workspace selection scopes documents. Saved and imported memory is shared across
+Workspace selection scopes documents. Saved memories and connected agent memory are shared across
 the installation, even when its metadata records an originating workspace.
 Removing a workspace does not erase those memories. Disconnecting an agent memory source
 removes Daecore's mirror without deleting the original host files. Separate

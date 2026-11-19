@@ -31,7 +31,7 @@ Checking Daecore
   Background services · <t>
     ✓ Agent connections
       checked 11 Oct 00:00 · <t>
-    ✓ Agent memory imports
+    ✓ Agent memory sync
       checked 11 Oct 00:00 · <t>
     ✓ Background service
       checked 11 Oct 00:00 · <t>
@@ -95,7 +95,7 @@ Checking Daecore
   Background services · <t>
     ✓ Agent connections
       checked 11 Oct 00:00 · <t>
-    ✓ Agent memory imports
+    ✓ Agent memory sync
       checked 11 Oct 00:00 · <t>
     ✓ Background service
       checked 11 Oct 00:00 · <t>
@@ -156,7 +156,7 @@ Checking Daecore
   Background services · <t>
     ✓ Agent connections
       checked 11 Oct 00:00 · <t>
-    ✓ Agent memory imports
+    ✓ Agent memory sync
       checked 11 Oct 00:00 · <t>
     ✓ Background service
       checked 11 Oct 00:00 · <t>

@@ -28,14 +28,14 @@ Without `--host` or `--plan`, a non-interactive full setup refuses rather than
 choosing hosts. Detection checks user configuration directories; it does not
 install host applications. You can name a supported host that was not detected.
 
-Importing a new agent memory source needs separate approval. `--yes` never selects newly detected
-sources. Add `--confirm-detected` only after approving the import of **every**
+Connecting a new agent memory source needs separate approval. `--yes` never selects newly detected
+sources. Add `--confirm-detected` only after approving a connection to **every**
 newly detected source. Otherwise unattended setup shows and skips new sources
 while retaining earlier consent. To connect selected sources later, use
 [the exact actions shown by sources](#source-connections). Previous disconnections
 are respected unless you explicitly reconnect them. The one exception to separate
 approval is Claude Code memory for a registered workspace, which
-[connects by itself](../usage.md#agent-memory-imports) at the next sync unless you
+[connects by itself](../usage.md#agent-memory-sync) at the next sync unless you
 disconnected it or left it unticked in setup.
 
 ### Plan files
@@ -67,7 +67,7 @@ checked, and unsupported plan versions are refused. Omitted hosts are not
 selected. `--plan -` reads the plan from standard input. `--plan` and `--host`
 are alternative selectors.
 
-A plan file selects hosts; it does not authorize agent memory imports or change
+A plan file selects hosts; it does not authorize agent memory sync or change
 customized-file replacement rules. `--yes` approves the resolved changes from
 that selection, not later edits to the plan or host files.
 
@@ -147,7 +147,7 @@ daecore sync disconnect SOURCE --yes --json
 ```
 
 `--json` selects output format, not approval. Disconnection removes Daecore's
-mirror without changing original files. See [agent memory consent](../usage.md#agent-memory-imports).
+mirror without changing original files. See [agent memory consent](../usage.md#agent-memory-sync).
 
 ## Uninstall and purge
 

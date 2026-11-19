@@ -35,7 +35,7 @@ _SERVICE_CHECKS = (
     ("background.live-updates", "Live updates", AssuranceArea.BACKGROUND_SERVICES, 60.0),
     ("background.tasks", "Background tasks", AssuranceArea.BACKGROUND_SERVICES, 300.0),
     ("background.labeling", "Labeling", AssuranceArea.BACKGROUND_SERVICES, 300.0),
-    ("background.memory-imports", "Agent memory imports", AssuranceArea.BACKGROUND_SERVICES, 900.0),
+    ("background.memory-imports", "Agent memory sync", AssuranceArea.BACKGROUND_SERVICES, 900.0),
 )
 _MCP_CONTINUITY_PROVIDER_ID = "background.mcp-continuity.provider"
 

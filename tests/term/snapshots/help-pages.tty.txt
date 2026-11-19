@@ -168,8 +168,8 @@ Options
 
 Notes
   Daecore copies its folder once, checks the copy and records the new place;
-  every program and assistant app finds it there without a restart, and the old
-  copy is removed automatically.
+  every program and agent app finds it there without a restart, and the old copy
+  is removed automatically.
 
 Examples
   daecore relocate D:/Daecore --dry-run
@@ -501,7 +501,7 @@ Notes
   unless selected.
   Each request waits 24 hours and can be undone until it runs; after that,
   nothing in Daecore can bring the memory back.
-  Imported memories and workspace files belong to their sources and cannot be
+  Agent memories and workspace files belong to their sources and cannot be
   erased here. To fix a memory, run daecore memory correct instead. Copies
   outside Daecore are not affected.
 

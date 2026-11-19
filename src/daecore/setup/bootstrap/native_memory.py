@@ -170,7 +170,7 @@ def _resolve_native_memory_plan(
         )
     except ImportError as exc:
         return NativeMemoryPlan(
-            error=f'native import unavailable ({exc})',
+            error=f'agent memory sync unavailable ({exc})',
         )
 
     try:
@@ -188,8 +188,8 @@ def _resolve_native_memory_plan(
         )
         term.step(
             'skip',
-            'External memory',
-            detail=f'no importable native memory detected for {supported}',
+            'Agent memory',
+            detail=f'no supported agent memory detected for {supported}',
             stream=sys.stdout,
         )
         return NativeMemoryPlan()
@@ -213,8 +213,8 @@ def _resolve_native_memory_plan(
     if not selected:
         term.step(
             'skip',
-            'External memory',
-            detail='detected sources were not imported',
+            'Agent memory',
+            detail='detected sources were not connected',
             stream=sys.stdout,
         )
     return NativeMemoryPlan(
@@ -230,11 +230,11 @@ def _apply_native_memory_plan(
     *,
     config,
 ) -> PlanApplyOutcome:
-    """Persist consent and import exactly the preselected native sources."""
+    """Save the connection choices and sync the selected agent memory sources."""
     if plan.error:
         term.step(
             'warn',
-            'External-memory intake unavailable',
+            'Agent memory sync unavailable',
             detail=f'{plan.error}; continuing',
             stream=sys.stderr,
         )
@@ -268,11 +268,12 @@ def _apply_native_memory_plan(
         if not selected:
             return PlanApplyOutcome(
                 True,
-                'native sources discovered; none selected',
+                'No agent memory sources selected',
             )
         grant_install_sources(list(plan.newly_selected), names=names)
     except Exception as exc:  # noqa: BLE001 - a consent failure is reported and its sources dropped
-        consent_errors.append(str(exc))
+        message = 'Could not save agent memory connection choices'
+        consent_errors.append(str(exc) or message)
         selected = [
             source
             for source in selected
@@ -280,16 +281,13 @@ def _apply_native_memory_plan(
         ]
         term.step(
             'warn',
-            'External-memory consent was not persisted',
+            message,
             detail=str(exc),
             stream=sys.stderr,
         )
 
     if not selected:
-        return PlanApplyOutcome(
-            False,
-            '; '.join(consent_errors) or 'native-memory consent was not persisted',
-        )
+        return PlanApplyOutcome(False, '; '.join(consent_errors))
 
     try:
         report = import_native_memory_sources(
@@ -302,14 +300,14 @@ def _apply_native_memory_plan(
     except Exception as exc:  # noqa: BLE001 - an import failure is reported; install continues
         term.step(
             'warn',
-            'External-memory import failed',
+            'Agent memory sync failed',
             detail=f'{exc}; continuing',
             stream=sys.stderr,
         )
-        return PlanApplyOutcome(False, f'external-memory import was not persisted: {exc}')
+        return PlanApplyOutcome(False, f'agent memory sync did not finish: {exc}')
     term.step(
         'ok',
-        'External memory import',
+        'Agent memory sync',
         detail=(
             f'{report.records_imported} new, {report.records_updated} updated, '
             f'{report.records_withdrawn} withdrawn, '
@@ -321,18 +319,18 @@ def _apply_native_memory_plan(
     if report.errors:
         term.step(
             'warn',
-            'External memory import',
+            'Agent memory sync',
             detail=f'{term.count(len(report.errors), "file error")}; continuing',
             stream=sys.stderr,
         )
     for item in getattr(report, 'skipped', ()) or ():
-        term.step('warn', 'External memory import', detail=f'skipped {item}', stream=sys.stderr)
+        term.step('warn', 'Agent memory sync', detail=f'skipped {item}', stream=sys.stderr)
     problems = consent_errors + [str(error) for error in report.errors]
     if int(getattr(report, 'transient_unavailable_sources', 0) or 0):
         problems.append('some memory folders could not be fully read')
     return PlanApplyOutcome(
         not problems,
-        '; '.join(problems) if problems else 'selected native-memory sources imported',
+        '; '.join(problems) if problems else 'Synced the selected agent memory sources',
     )
 
 
@@ -347,7 +345,7 @@ def _print_native_memory_sources(sources) -> None:
         if counts:
             detail += f'; {counts}'
         rows.append(('info', label, detail))
-    term.step('info', 'External memory detected', stream=sys.stdout)
+    term.step('info', 'Agent memory detected', stream=sys.stdout)
     term.report(rows, stream=sys.stdout)
 
 
@@ -366,10 +364,10 @@ def _confirm_native_memory_sources(
     if opts.yes:
         term.step(
             'warn',
-            'External memory',
+            'Agent memory',
             detail=(
                 '--yes does not select among detected sources; pass '
-                '--confirm-detected to import every newly detected source'
+                '--confirm-detected to connect every newly detected source'
             ),
             stream=sys.stdout,
         )
@@ -377,10 +375,10 @@ def _confirm_native_memory_sources(
     if not sys.stdin.isatty():
         term.step(
             'warn',
-            'External memory',
+            'Agent memory',
             detail=(
-                'non-interactive terminal; pass --confirm-detected to import '
-                'newly detected native memories'
+                'non-interactive terminal; pass --confirm-detected to connect '
+                'newly detected agent memory sources'
             ),
             stream=sys.stdout,
         )
@@ -424,7 +422,7 @@ def _prompt_native_memory_sources(sources) -> tuple[list, list]:
         ]
         with term.suspend_live_output(stream=sys.stderr):
             answer = questionary.checkbox(
-                'Select native memory sources:',
+                'Select agent memory sources to connect:',
                 choices=choices,
                 instruction=CHECKLIST_INSTRUCTION,
                 style=checklist_style(),
@@ -440,7 +438,7 @@ def _prompt_native_memory_sources(sources) -> tuple[list, list]:
                      + '; '.join(str(source.path) for source in group))
             try:
                 approved = term.confirm(
-                    f'Import {label}?',
+                    f'Connect {label}?',
                     stream=sys.stderr,
                 )
             except (EOFError, RuntimeError):

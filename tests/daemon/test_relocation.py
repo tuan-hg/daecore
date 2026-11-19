@@ -679,7 +679,7 @@ def test_fenced_relocation_moves_active_home_and_clears_barrier(
     # Every program finds the moved home through the record, and nothing inherits an override.
     assert home_location.daecore_home() == target
     assert "DAECORE_HOME" not in os.environ
-    # It was not running, so an assistant app starts it at the new folder when it needs it.
+    # It was not running, so an agent app starts it at the new folder when it needs it.
     assert result.service == coordinator.SERVICE_ON_DEMAND and result.successful
     assert not source.exists()
     assert real_probe(target).status == 'safe'

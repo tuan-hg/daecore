@@ -2,19 +2,19 @@
 
 Retrieval and model inference run on your machine. Connected agents receive the evidence Daecore returns and handle it under their own settings and provider policies.
 
-Saved and imported memories are shared across your installation; workspaces scope documents, not memory.
+Saved memories and connected agent memory are shared across your installation; workspaces scope documents, not memory.
 
 ## What you connect and share
 
 Adding a workspace makes its admitted documents available to search. It also
 connects Claude Code's memory for that project at the next sync, unless you
-disconnected it or left it unticked in setup. Every other agent memory import
+disconnected it or left it unticked in setup. Every other agent memory connection
 requires separate consent, and connecting an MCP host does not grant it.
-Imported files remain owned by their source. Review source paths and the sharing
-boundary before approving import. See [agent memory consent](usage.md#agent-memory-imports).
+Agent memory files remain owned by their source. Review source paths and the sharing
+boundary before connecting a source. See [agent memory consent](usage.md#agent-memory-sync).
 
 Workspace selection limits document results, including when requests come from
-different checkouts. It is not a confidentiality boundary for saved or imported
+different checkouts. It is not a confidentiality boundary for saved memories or connected agent
 memory. Use separate installations when memory must be kept apart. Daecore is
 not a multi-user access-control service.
 
@@ -43,8 +43,8 @@ account's credentials. Do not bypass certificate or identity refusals. See
 
 Saved memory and retrieval data use encrypted local stores and payloads. Keys
 for memory, indexes, checkpoints and query telemetry are derived for their
-separate purposes. Daecore does not encrypt the original files you register or
-import. Settings, control files, model caches and some diagnostic logs remain
+separate purposes. Daecore does not encrypt your original workspace files or
+agent memory files. Settings, control files, model caches and some diagnostic logs remain
 readable as ordinary files.
 
 A fresh installation selects a supported key provider and records that choice.
@@ -112,7 +112,7 @@ record that can be admitted.
 |---|---|
 | Remove a workspace | Removes its registration and indexed documents; original files and saved memory remain. |
 | Disconnect agent memory | Revokes that source and removes Daecore's mirror; original host files remain. |
-| `forget` | Erases the approved saved-memory records and cleans up associated database history; does not remove query logs, source-owned imports, documents or external copies. |
+| `forget` | Erases the approved saved-memory records and cleans up associated database history; does not remove query logs, source-owned agent memory, documents or external copies. |
 | Ordinary uninstall | Retains an encrypted memory bundle and the key material needed for later setup. |
 | Uninstall with purge | Also removes that retained bundle and this installation's key material, subject to the reported removal result. |
 

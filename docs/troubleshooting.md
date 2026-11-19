@@ -242,7 +242,7 @@ Interrupting it keeps every label already stored.
 
 For unexpected results, inspect the result notices, the workspace scope and the
 source decision before judging ranking. Compare a named workspace with `--all`
-only when you intend the broader document scope. Saved and imported memory stays
+only when you intend the broader document scope. Saved memories and connected agent memory stay
 shared under either choice. Inspect a known reference with
 `daecore search --inspect REF` to read that exact evidence.
 

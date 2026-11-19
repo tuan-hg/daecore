@@ -192,7 +192,7 @@ def test_relocate_live_move_renders_one_success_with_its_four_parts(monkeypatch,
     rendered = capsys.readouterr().out
     assert code == 0
     for row in (f'Storage — moved to {target}', 'Service — running at the new folder',
-                'Connections — assistant apps need no change'):
+                'Connections — agent apps need no change'):
         assert row in rendered
     assert closing_verdicts(rendered) == [f'Complete — Daecore now runs from {target}']
 

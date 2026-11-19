@@ -18,7 +18,7 @@ not overwrite each other. Removing or moving a registered root also changes
 which queued events may still act on it; a notification cannot recreate an old
 registration.
 
-Workspace selection scopes document results. Saved and imported memories remain
+Workspace selection scopes document results. Saved memories and connected agent memory remain
 shared across the installation, even when they record an originating workspace.
 The document pipeline therefore does not provide separate memory access rules
 for each checkout. Source configuration and registration have different jobs:

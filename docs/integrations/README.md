@@ -40,7 +40,7 @@ wiring for you and keeps it current:
 The shared instructions are the main difference. Without them an agent can reach
 the tools, but may not be told when to use them.
 
-## Which hosts' own memory can be imported
+## Which hosts support agent memory sync
 
 Some hosts keep a memory of their own. Daecore can mirror it only when it is a
 file on your machine: it reads the file, follows its edits and deletions, and
@@ -48,7 +48,7 @@ never writes back. Daecore holds no cloud credentials, so memory kept on a
 vendor's servers stays there. Agents on those hosts can still save to Daecore
 directly.
 
-| Host | Where its memory lives | Imported |
+| Host | Where its memory lives | Can sync |
 |---|---|---|
 | Claude Code | Local files | Yes |
 | Codex | Local files, once memories are turned on | Yes |
@@ -57,10 +57,10 @@ directly.
 | Devin CLI | Devin's cloud agent only | No. There is no local copy or documented way to read it |
 | Antigravity CLI | Knowledge Items, in an undocumented local format | Not yet |
 | Hermes Agent | Local files | Not yet |
-| OpenCode | None built in | Nothing to import |
+| OpenCode | None built in | No memory files |
 
-Connecting a host never imports its memory by itself; see
-[agent memory imports](../usage.md#agent-memory-imports).
+Connecting a host alone does not sync its memory; see
+[agent memory sync](../usage.md#agent-memory-sync).
 
 ## How agents are named
 

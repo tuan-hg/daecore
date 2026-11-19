@@ -28,8 +28,8 @@ Local models
                   (CUDA)
 
 Memory
-     saved  982 · 24 long-term · 958 short-term
-  imported  266 · Claude Code 200 · Codex 66
+         saved  982 · 24 long-term · 958 short-term
+  agent memory  266 · Claude Code 200 · Codex 66
 
 Workspaces
   repo  124 files · 986 chunks · /work/repo

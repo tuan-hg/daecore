@@ -333,7 +333,7 @@ def test_a_move_through_the_command_reports_all_four_parts(tmp_path, monkeypatch
 
     payload = json.loads(capsys.readouterr().out)
     assert stopped.value.code == 0, payload
-    # The service was not running, so an assistant app starts it at the new folder when it needs it.
+    # The service was not running, so an agent app starts it at the new folder when it needs it.
     assert (payload['storage'], payload['service'], payload['connections'], payload['connections_error']) == (
         'moved', 'on_demand', [], None)
     assert (payload['old_copy']['path'], payload['old_copy']['removed']) == (str(source), True)

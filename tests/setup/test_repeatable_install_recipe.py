@@ -46,7 +46,7 @@ def test_guides_state_processing_and_sharing_boundaries(relative):
     text = ' '.join((ROOT / relative).read_text(encoding='utf-8').split())
     assert ('Retrieval and model inference run on your machine. Connected agents receive the evidence '
             'Daecore returns and handle it under their own settings and provider policies.') in text
-    assert ('Saved and imported memories are shared across your installation; '
+    assert ('Saved memories and connected agent memory are shared across your installation; '
             'workspaces scope documents, not memory.') in text
 
 

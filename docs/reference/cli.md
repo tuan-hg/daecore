@@ -118,7 +118,7 @@ Use --guide to connect any other app that supports MCP.
 | `--accelerator MODE` | Advanced. Choose how models run, or `auto` to let Daecore pick; for troubleshooting. Choices: `auto`, `cpu`, `cuda`, `vulkan`, `metal`. |
 | `--guide` | Print the agent skill and its connection, maintenance and diagnosis references |
 | `--skip STAGE` | Skip a stage and leave setup incomplete: models (prepare models), setup (configure agent apps), refresh (build workspace indexes), doctor (final checks); repeatable. Choices: `models`, `setup`, `refresh`, `doctor`. |
-| `--confirm-detected` | Import every newly detected agent-memory source |
+| `--confirm-detected` | Connect every newly detected agent memory source |
 | `--force-virtualized-fs` | Accept the cloud-folder advisory; unsafe filesystems stay blocked |
 | `--refresh-templates` | Update Daecore's instructions and settings in your agent apps where they are out of date |
 | `--check` | Check whether Daecore's instructions and settings in your agent apps are current: exit 0 if they are, 1 if not |
@@ -156,7 +156,7 @@ Exit codes: 0 success; 1 failed; 2 invalid usage; 130 cancelled
 
 Move Daecore's folder to another folder on a fixed local drive
 
-Daecore copies its folder once, checks the copy and records the new place; every program and assistant app finds it there without a restart, and the old copy is removed automatically.
+Daecore copies its folder once, checks the copy and records the new place; every program and agent app finds it there without a restart, and the old copy is removed automatically.
 
 | Argument | Meaning |
 |---|---|
@@ -358,7 +358,7 @@ Choose one memory by its mem_ reference, a workspace, a filter or --all. Earlier
 
 Each request waits 24 hours and can be undone until it runs; after that, nothing in Daecore can bring the memory back.
 
-Imported memories and workspace files belong to their sources and cannot be erased here. To fix a memory, run `daecore memory correct` instead. Copies outside Daecore are not affected.
+Agent memories and workspace files belong to their sources and cannot be erased here. To fix a memory, run `daecore memory correct` instead. Copies outside Daecore are not affected.
 
 | Argument | Meaning |
 |---|---|

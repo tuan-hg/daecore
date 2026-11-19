@@ -10,7 +10,7 @@ Needs attention
 
 Composition
           saved  982 · 24 long-term · 958 short-term
-       imported  266 · Claude Code 200 · Codex 66
+   agent memory  266 · Claude Code 200 · Codex 66
          in use  800 active · 182 dormant (still searchable)
   cite a source  64 of 982 saved (7%)
 

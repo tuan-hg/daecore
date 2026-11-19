@@ -303,12 +303,12 @@ still participates in reactive recall; retirement, consent and other eligibility
 checks are separate. A useful older decision can therefore be found without
 pretending that age alone makes it irrelevant.
 
-## Keep imported memory connected to its source
+## Keep agent memory connected to its source
 
-Agent memory imports bring memory from supported hosts' dedicated memory locations
-into Daecore after consent. This is separate from indexing your workspace
+Daecore syncs agent memory from connected sources in the supported hosts' dedicated
+memory locations. This is separate from indexing your workspace
 documents and from reading host instruction files, skills or conversation
-logs. Imported records retain their provider and source identity. They are
+logs. Mirrored records retain their provider and source identity. They are
 mirrors of source content, not owned memories with the same lifecycle rules.
 See the [integration guide](../integrations/README.md) for the supported host
 connections.

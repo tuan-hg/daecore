@@ -11,7 +11,7 @@ if the selector directly includes them, as `--all` can do.
 Copies managed outside Daecore are unaffected.
 
 **Query logs are outside erasure scope.** They are encrypted per entry and kept
-until deleted; `forget` does not remove them. Source-owned imported memories,
+until deleted; `forget` does not remove them. Source-owned agent memories,
 workspace documents, original host files and host conversation histories are also
 outside this command's scope. Disconnect an agent memory source to revoke its mirror;
 use that source's own tools to remove its original files.
@@ -48,7 +48,7 @@ Use browse to find candidates by label, review their content, then forget exact
 If supplied, `id_prefix` must be `["mem_"]`; it is not a selection predicate.
 The default revision state is `current`; choose `retired` or `all` explicitly.
 The workspace and all-memory shortcuts include retained history. Link filters and
-source-owned imported memories or file passages are excluded. JSON must be one
+source-owned agent memories or file passages are excluded. JSON must be one
 non-empty object within 64 KiB, with a memory predicate and no duplicate or unknown fields. An input file holds criteria,
 not approval.
 
@@ -94,11 +94,9 @@ pending; after execution starts, retries finish the same sealed set. Daecore's
 restore, import, replay and rebuild paths cannot revive erased incarnations.
 Deliberately remembering the same words later creates a new incarnation.
 
-Forget decisions stay on the device that made them; a device transfer never
-carries them. The sending device leaves out the memory it forgot, including
-imported notes whose wording it forgot. The receiving device applies its own
-forget decisions to everything that arrives, so a transfer cannot restore an
-instance it erased, and the transfer never changes those decisions. An
-interrupted transfer therefore rolls back. A copy taken before the sending
-device forgot something still contains it, because devices are independent
-after a transfer.
+Forget decisions stay on the device that made them. Export skips agent memory
+when converting it to a saved memory would recreate wording this device forgot.
+The device opening the export file applies its own forget decisions, so import
+cannot restore an instance it erased. Import never changes those decisions.
+An interrupted import rolls back. Forgetting a memory does not remove it from
+an export file made earlier.

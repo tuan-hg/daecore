@@ -830,7 +830,7 @@ def relocate():
 
 
 def relocate_waiting():
-    """A move whose old copy waits on a file in use, with an assistant-app entry someone edited by hand."""
+    """A move whose old copy waits on a file in use, with an agent app entry someone edited by hand."""
     _relocated('running', old={'removed': False, 'waiting': 'a file is open in another program', 'left': []},
                connections=(Path(r'C:\Users\person\.codex\config.toml'),))
 

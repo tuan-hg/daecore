@@ -219,9 +219,9 @@ def test_an_item_too_large_to_mirror_warns_without_failing_installation(
     _, result = apply_install_plan(confirm_detected=True)
     native = next(step for step in result.steps if step.name == "native-memory")
     assert result.exit_code == 0, result.readiness
-    assert native.note == "selected native-memory sources imported"
+    assert native.note == "Synced the selected agent memory sources"
     err = capsys.readouterr().err
-    assert "skipped" in err and "MEMORY.md" in err
+    assert "Agent memory sync" in err and "skipped" in err and "MEMORY.md" in err
 
 
 @pytest.mark.parametrize("cancel", [False, True])
@@ -257,7 +257,7 @@ def test_source_picker_freezes_only_the_selection_and_cancellation_stops_prepara
             finally:
                 plan.close()
     assert consent_state() == {}
-    assert captured["message"] == "Select native memory sources:"
+    assert captured["message"] == "Select agent memory sources to connect:"
     assert captured["instruction"] == "↑↓ move  ·  space toggle  ·  enter confirm"
     assert [style for style, _text in captured["choices"][0].title] == [
         "class:choice-name",

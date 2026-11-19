@@ -24,7 +24,7 @@
 </div>
 
 Daecore keeps facts, preferences, plans, decisions and lessons available across
-conversations and AI agents. Agents can search saved memories, imported notes and
+conversations and AI agents. Agents can search saved memories, agent memory and
 workspace documents together, inspect the evidence, and correct what has changed.
 
 It runs on your machine and connects through **MCP**, the protocol agents use
@@ -94,8 +94,8 @@ an existing installation can follow the [switching guide](https://github.com/tua
 </details>
 
 Setup downloads and verifies the local models, prepares the service, and
-connects the agents you select. It can also import existing Claude Code and
-Codex memories with your permission. Review the import selections separately
+connects the agents you select. It can also sync existing Claude Code and
+Codex memory with your permission. Review the memory sources separately
 from the agent connections; original files stay in place.
 
 **Check the connection:** open a new session in a selected agent and ask it to
@@ -115,7 +115,7 @@ Paste this into an agent that can run local commands:
 ```text
 Check whether the Daecore release is available before installing it.
 Use uv or pipx with an explicitly supported Python version and follow the quickstart.
-Ask which agents to connect and which agent memory sources may be imported.
+Ask which agents to connect and which agent memory sources to sync.
 Show the setup scope before applying it. Use setup --guide for another
 MCP host. Add a workspace only when requested. Verify setup and the
 agent's Daecore health tool, and report any incomplete checks.
@@ -144,7 +144,7 @@ while preserving unrelated configuration.
 The helpers configure applications already installed. Other compatible clients
 can use the same tools; persistent instructions depend on the host. Copilot's
 CLI loads the managed instructions, while its VS Code Agent Host is supported
-for MCP tools. Memory imports currently support Claude Code and Codex.
+for MCP tools. Agent memory sync supports Claude Code and Codex.
 
 ## Shared memory, scoped documents
 
@@ -153,10 +153,10 @@ for MCP tools. Memory imports currently support Claude Code and Codex.
   <source media="(max-width: 600px)" srcset="assets/terminal/scope-mobile-light.png">
   <source media="(prefers-color-scheme: dark)" srcset="assets/terminal/scope-dark.png">
   <source srcset="assets/terminal/scope-light.png">
-  <img src="https://raw.githubusercontent.com/tuan-hg/daecore/main/assets/terminal/scope-light.png" alt="Claude Code, Codex, Cursor and other MCP agents connect to one Daecore on your machine. Saved decisions and lessons and imported Claude Code and Codex memory are available in every workspace; workspace documents are scoped by the agent's workspace." width="854">
+  <img src="https://raw.githubusercontent.com/tuan-hg/daecore/main/assets/terminal/scope-light.png" alt="Claude Code, Codex, Cursor and other MCP agents connect to one Daecore on your machine. Saved decisions and lessons and connected Claude Code and Codex memory are available in every workspace; workspace documents are scoped by the agent's workspace." width="854">
 </picture>
 
-Saved and imported memories are shared across your installation; workspaces
+Saved memories and connected agent memory are shared across your installation; workspaces
 scope documents, not memory.
 
 To add documents, preview the files in a project directory before indexing:
@@ -167,7 +167,7 @@ daecore add "C:/projects/cedar"
 ```
 
 Replace the path with your own directory. Automatic sync follows changes to
-admitted documents and approved agent memory imports. Markdown, text markup
+admitted documents and connected agent memory. Markdown, text markup
 (reStructuredText, AsciiDoc and Org), PDF, Word and PowerPoint files are
 discovered automatically, within the [extraction limits](https://github.com/tuan-hg/daecore/blob/main/docs/reference/document-formats.md).
 Plain `.txt` files and logs need a [declared source](https://github.com/tuan-hg/daecore/blob/main/docs/configuring.md#workspace-sources-and-discovery).
@@ -197,8 +197,8 @@ Playback is condensed; elapsed times are omitted.*
 
 Agents can replace an outdated memory with `correct_memory` and record why it changed. The same tool
 also retires information and merges duplicates; agents can add context or undo a mistaken correction.
-Earlier versions remain available for inspection. Imported notes keep their
-source ownership, so a correction does not silently rewrite an external file.
+Earlier versions remain available for inspection. Agent memory stays owned by
+its agent app. Correcting a saved memory never rewrites that app’s file.
 `daecore memory health` lists the memories whose citations point at changed or
 removed sources, ready to hand to an agent, and shows how saved memory is made up.
 
@@ -234,7 +234,7 @@ agent memory sources. Both commands show what will be saved and ask for approval
 | Check managed host configuration | `daecore setup --check` |
 | Preview removal | `daecore uninstall --dry-run` |
 
-Status shows recent agent activity, saved and imported memory, the documents in
+Status shows recent agent activity, saved memories and agent memory, the documents in
 each workspace, and the RAM, GPU memory and disk space Daecore uses, with a
 warning when retained files need attention. Use `daecore status -v` for each
 model, a breakdown of memory and disk use, tool use and those retained files.
@@ -248,7 +248,7 @@ model, a breakdown of memory and disk use, tool use and those retained files.
   <source media="(max-width: 600px)" srcset="assets/terminal/status-mobile-light.gif">
   <source media="(prefers-color-scheme: dark)" srcset="assets/terminal/status-dark.gif">
   <source srcset="assets/terminal/status-light.gif">
-  <img src="https://raw.githubusercontent.com/tuan-hg/daecore/main/assets/terminal/status-light.gif" alt="Type daecore status to see two connected agent sessions with 145 tool calls in the last 24 hours, 1,645 saved memories, 910 imported memories, and two workspaces with 923 searchable files and 8,482 chunks in total." width="854">
+  <img src="https://raw.githubusercontent.com/tuan-hg/daecore/main/assets/terminal/status-light.gif" alt="Type daecore status to see two connected agent sessions with 145 tool calls in the last 24 hours, 1,645 saved memories, 910 agent memories, and two workspaces with 923 searchable files and 8,482 chunks in total." width="854">
 </picture>
 
 *Local installation snapshot; workspace names are anonymized. These are selected

@@ -100,9 +100,9 @@ service readiness. It does not register the current directory as a workspace.
 The first preparation includes downloads and model checks; later starts reuse
 the prepared files.
 
-The setup picker lets you choose agent connections and agent memory imports.
-Detected memory sources are preselected: deselect any source that should not
-be imported. Connection and import are separate choices. Original memory files
+The setup picker lets you choose which agents can use Daecore and which agent memory sources to sync.
+Detected memory sources are preselected. Deselect any you want to leave out.
+Connecting an agent and syncing its memory are separate choices. Original memory files
 stay in place.
 
 | Setup changes | Scope |
@@ -112,7 +112,7 @@ stay in place.
 | Existing agent notes | Consented Claude Code and Codex memory is mirrored and synchronized. |
 | Workspace documents | Added separately through `daecore add`; setup preserves existing registrations and includes needed repairs in its plan. |
 
-Saved and imported memories are shared across your installation; workspaces scope documents, not memory.
+Saved memories and connected agent memory are shared across your installation; workspaces scope documents, not memory.
 
 Read the completion result and any next action. A partial result is not full
 readiness. If setup is cancelled, completed work remains available to the next
@@ -185,7 +185,7 @@ omissions. Plain `.txt` files, logs, local HTML and structured files such as
 CSV and JSON need
 [declared sources](configuring.md#workspace-sources-and-discovery).
 
-Automatic sync follows admitted files and approved agent memory imports. Inspect
+Automatic sync follows admitted files and connected agent memory. Inspect
 admission decisions with `daecore sources` and service activity with
 `daecore status`. [Everyday use](usage.md) covers search scope, saving,
 inspection, synchronization and removal.
@@ -239,7 +239,7 @@ An agent that can run local commands can help with installation. Paste:
 Check whether the Daecore release is available before installing it.
 Follow Daecore's quickstart using uv or pipx and an explicitly supported Python
 version. Ask which agent hosts to connect and which detected agent memory
-sources may be imported, then show the scope before applying setup.
+sources to sync, then show the scope before applying setup.
 Use Daecore's help and setup --guide for current options. Add a workspace
 only when requested. Verify setup and the host's Daecore health tool.
 Report missing or partial checks instead of claiming they passed.
@@ -252,6 +252,6 @@ explicit host selection can be approved with:
 daecore setup --host detected --yes
 ```
 
-This approves setup for detected hosts. It grants no new permission to import agent memory.
+This approves setup for detected hosts. It grants no new permission to sync agent memory.
 Review the [unattended setup rules](reference/approvals.md#setup-and-unattended-runs)
 before adding flags or a plan file.

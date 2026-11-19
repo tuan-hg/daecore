@@ -279,7 +279,7 @@ To correct one yourself, `daecore memory correct ID --replace TEXT --reason WHY`
 (or `--retire`, or `--merge TEXT` with two or more IDs) shows the current text and
 asks before applying; `daecore memory revert` undoes it.
 
-Search includes saved and imported memory alongside files from the workspace
+Search includes saved memories and agent memory alongside files from the workspace
 resolved from your current directory. Outside a registered workspace, no workspace
 files are included unless you choose a scope:
 
@@ -297,7 +297,7 @@ rather than running another ranked search. CLI inspection prints whole document
 text; `--include-bodies` prints related memory bodies. Its `--cursor` continues
 events, independently of the MCP reply's text allowance.
 
-Saved and imported memories are shared across your installation; workspaces scope documents, not memory.
+Saved memories and connected agent memory are shared across your installation; workspaces scope documents, not memory.
 See [privacy and security](privacy-and-security.md) before connecting
 sensitive sources. Query logs are encrypted per entry and kept until deleted;
 `forget` does not remove them. The [settings page](configuring.md#installation-wide-tables)
@@ -353,13 +353,13 @@ file decisions.
 `daecore remove Cedar` asks you to approve the removal. Original files and saved
 memories remain. Removing a workspace does not disconnect an agent-memory source.
 
-## Agent memory imports
+## Agent memory sync
 
-Daecore can import memory files from Claude Code and Codex.
+Daecore can sync memory files from Claude Code and Codex.
 This is separate from connecting a host to MCP: a host connection does not grant
-permission to import that host's memory.
+permission to sync that host's memory.
 
-Full setup discovers these sources and asks which to import. Newly detected
+Full setup discovers these sources and asks which to connect. Newly detected
 sources are preselected in the interactive picker; review their paths and sharing
 scope before continuing. Previous disconnections are respected. In unattended
 setup, `--yes` alone does not select new sources. See
@@ -375,14 +375,14 @@ daecore sync disconnect SOURCE --dry-run
 daecore sync disconnect SOURCE
 ```
 
-Connecting grants permission for that source and imports its supported memory
+Connecting grants permission for that source and syncs its supported memory
 files. Discovery alone grants no permission, with one exception: Claude Code memory
 for a registered workspace connects by itself at the next sync, whether Claude ran
 there before or after `daecore add`, because registering the folder already said yes
 to that project. Automatic sync runs daily, and `daecore sync` runs one at any time. A source you
 disconnected, or left unticked in setup, stays out. Folders outside a workspace, or
 in one you turned off, wait for you to connect them. Disconnection revokes access and
-removes Daecore's mirror; the original files are unchanged. To change imported
+removes Daecore's mirror; the original files are unchanged. To change the
 wording while keeping the connection, edit the original memory file and sync.
 The [approval reference](reference/approvals.md#source-connections) covers scripts
 and JSON output.
@@ -395,12 +395,12 @@ the folder `autoMemoryDirectory` names in Claude's user settings. That one folde
 holds every project's memory, so it belongs to no workspace and you connect it once.
 Codex keeps `memories/`, `memories_v2/` or both under `<CODEX_HOME>`, defaulting to
 `~/.codex`, and one connection covers whichever exist.
-Claude Code imports every Markdown file except its `MEMORY.md` index. Codex imports
+For Claude Code, Daecore syncs every Markdown file except the `MEMORY.md` index. For Codex, it syncs
 `memory_summary.md` from either folder, the `MEMORY.md` handbook from `memories/` and
 the session recaps in `rollout_summaries/` from `memories_v2/`, where they are the
 only detail. When Codex prunes a recap it leaves Daecore too, because a mirror follows
 its source. Codex's `raw_memories.md`, skills and extensions are excluded; Daecore
-does not import arbitrary directories as agent memory. `daecore sources -v` shows the actual
+does not sync arbitrary directories as agent memory. `daecore sources -v` shows the actual
 paths and any unavailable sources. It also names anything in a memory folder that
 Daecore has no rule for, such as a new Codex store folder, which can mean the app
 changed where it keeps memory. Files Daecore leaves out on purpose are not listed.
@@ -409,7 +409,7 @@ After consent, changed supported files update the mirror. An unavailable source
 is reported and retained, not treated as deleted. A record missing from its source
 is deleted from Daecore only when the removal is confirmed, and then nothing of it
 is kept: its notes go with it, and the same text returning to the source is
-imported again as new. Imported agent memory is searchable as memory; it is
+synced as a new memory. Agent memory is searchable as memory; it is
 not a workspace document.
 
 A connected folder that is gone follows the workspace rule. Once Daecore confirms it
@@ -422,8 +422,8 @@ counts as missing.
 
 ## Synchronization
 
-Automatic synchronization is on by default for workspace documents and approved
-agent memory imports. These commands control it for the whole installation:
+Automatic synchronization is on by default for workspace documents and connected
+agent memory. These commands control it for the whole installation:
 
 ```bash
 daecore sync

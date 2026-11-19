@@ -154,7 +154,7 @@ def test_sources_name_each_source_plainly_and_keep_ids_for_commands(capsys):
     render_sources(payload)
     plain = ' '.join(capsys.readouterr().out.split())
     assert 'Atlas connected · 124 files · 986 chunks' in plain
-    assert 'Claude Code · Atlas connected · 424 imported' in plain and 'Codex connected · 309 imported' in plain
+    assert 'Claude Code · Atlas connected · 424 memories' in plain and 'Codex connected · 309 memories' in plain
     # A folder nobody connected is one quiet line, not a demand for approval.
     assert '1 more Claude Code memory folder found, not connected' in plain
     assert 'low confidence' not in plain and '@' not in plain

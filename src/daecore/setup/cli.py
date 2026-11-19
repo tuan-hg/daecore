@@ -67,7 +67,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help='Skip a stage and leave setup incomplete: models (prepare models), setup (configure '
                         'agent apps), refresh (build workspace indexes), doctor (final checks); repeatable')
     p.add_argument('--confirm-detected', action='store_true',
-                   help='Import every newly detected agent-memory source')
+                   help='Connect every newly detected agent memory source')
     p.add_argument('--force-virtualized-fs', action='store_true',
                    help='Accept the cloud-folder advisory; unsafe filesystems stay blocked')
     focused = p.add_mutually_exclusive_group()

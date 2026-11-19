@@ -73,7 +73,7 @@ COMMANDS: Mapping[str, CommandHelp] = MappingProxyType({
             'a corrected memory go with it; newer replacements stay unless selected.',
             'Each request waits 24 hours and can be undone until it runs; after that, nothing in Daecore '
             'can bring the memory back.',
-            'Imported memories and workspace files belong to their sources and cannot be erased here. To '
+            'Agent memories and workspace files belong to their sources and cannot be erased here. To '
             'fix a memory, run `daecore memory correct` instead. Copies outside Daecore are not affected.',
         ),
         examples=('daecore forget MEM_ID --dry-run', 'daecore forget -w Atlas --dry-run',
@@ -237,7 +237,7 @@ COMMANDS: Mapping[str, CommandHelp] = MappingProxyType({
     'relocate': CommandHelp(
         "Move Daecore's folder to another folder on a fixed local drive",
         notes=('Daecore copies its folder once, checks the copy and records the new place; every program and '
-               'assistant app finds it there without a restart, and the old copy is removed automatically.',),
+               'agent app finds it there without a restart, and the old copy is removed automatically.',),
         examples=('daecore relocate D:/Daecore --dry-run', 'daecore relocate D:/Daecore'),
         exits={_OK: None, _FAILED: None, _DISABLED: None},
     ),

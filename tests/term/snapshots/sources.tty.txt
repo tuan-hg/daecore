@@ -4,8 +4,8 @@ Workspaces
   Atlas  connected · 124 files · 986 chunks
 
 Agent memory
-  Claude Code · Atlas  connected · 200 imported
-                Codex  connected · 66 imported
+  Claude Code · Atlas  connected · 200 memories
+                Codex  connected · 66 memories
   · 1 more Claude Code memory folder found, not connected
     daecore sources -v for details
 

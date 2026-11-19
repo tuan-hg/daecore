@@ -54,8 +54,8 @@ setup labels this connection `devin`. That is the name `daecore status` and
 is recorded as the agent declares it.
 
 You can see both `devin` and `rmcp`. They are the same app reached through different
-connections: `devin` is the one this setup wrote, and `rmcp` is a connection Devin
-imported from another host, used before you ran this setup. Both screens say so when
+connections: setup labels Devin's own connection `devin`. When Devin uses a connection
+set up for another agent app, it can appear as `rmcp`. Both screens say so when
 the two names appear together. To find everything Devin saved, filter on both names.
 
 Memories keep the name they were saved under, so this setup does not rename earlier

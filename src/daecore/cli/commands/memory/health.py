@@ -162,7 +162,7 @@ def render_memory_health(report, *, verbose: bool = False, stream=None) -> None:
             ((saved['long_term'], 'long-term'), (saved['short_term'], 'short-term')), dot)
             if saved['current'] else 'none yet')]
         if composition['imported']:
-            rows.append(('imported', f' {dot} '.join(
+            rows.append(('agent memory', f' {dot} '.join(
                 (f"{composition['imported']:,}",
                  *(f"{provider['name']} {provider['count']:,}" for provider in composition['providers'])))))
         if saved['current']:

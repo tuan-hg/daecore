@@ -194,7 +194,7 @@ def test_the_run_after_the_rename_reports_the_move(tmp_path, monkeypatch, capsys
     if was_running:
         assert code == 1 and 'Service — did not start at the new folder' in out
     else:
-        assert code == 0 and 'Service — starts when an assistant app needs it' in out
+        assert code == 0 and 'Service — starts when an agent app needs it' in out
 
 
 def test_the_run_after_a_refused_rename_copies_and_says_why(tmp_path, monkeypatch, capsys):

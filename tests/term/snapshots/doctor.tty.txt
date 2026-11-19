@@ -18,7 +18,7 @@ Checking Daecore
     ✓ Index integrity
   Background services · <t>
     ✓ Agent connections
-    ✓ Agent memory imports
+    ✓ Agent memory sync
     ✓ Background service
     ✓ Background tasks
     ✓ Folder privacy
@@ -57,7 +57,7 @@ Checking Daecore
     ✓ Index integrity
   Background services · <t>
     ✓ Agent connections
-    ✓ Agent memory imports
+    ✓ Agent memory sync
     ✓ Background service
     ✓ Background tasks
     ✓ Folder privacy
@@ -93,7 +93,7 @@ Checking Daecore
     ✓ Index integrity
   Background services · <t>
     ✓ Agent connections
-    ✓ Agent memory imports
+    ✓ Agent memory sync
     ✓ Background service
     ✓ Background tasks
     ✓ Folder privacy

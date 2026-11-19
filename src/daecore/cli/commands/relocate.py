@@ -1,6 +1,6 @@
 """`daecore relocate`: the plan a person approves, the copy's progress, and the four-part result.
 
-The result says what happened to the storage, the service, the assistant apps' connections and
+The result says what happened to the storage, the service, the agent apps' connections and
 the old copy, the same in the terminal and in ``--json``. When the launcher waiting outside the
 home renames it, this command runs twice: the first run prepares the move and hands it over, and
 the run the launcher starts afterwards reports the result on the same screen.
@@ -33,7 +33,7 @@ from daecore.paths import home as daecore_home
 from daecore.relay_support.environment import RENAME_HOME_EXIT
 
 _SERVICE_TEXT = {
-    SERVICE_ON_DEMAND: ('ok', 'starts when an assistant app needs it'),
+    SERVICE_ON_DEMAND: ('ok', 'starts when an agent app needs it'),
     SERVICE_FAILED: ('fail', "did not start at the new folder; run `daecore restart`"),
 }
 
@@ -45,7 +45,7 @@ def _render_plan(plan: RelocatePlan, *, stream) -> None:
     if plan.method == 'rename':
         term.step('info', 'How', detail='the folder is renamed on its drive; nothing is copied', persistent=True,
                   stream=stream)
-        term.step('info', 'Pause', detail='Daecore stops for a moment; assistant apps reconnect by themselves',
+        term.step('info', 'Pause', detail='Daecore stops for a moment; agent apps reconnect by themselves',
                   persistent=True, stream=stream)
         return
     if plan.capacity is not None and plan.capacity.volumes:
@@ -53,14 +53,14 @@ def _render_plan(plan: RelocatePlan, *, stream) -> None:
         term.step('info', 'Space', detail=(f'needs {term.format_bytes(volume.required_bytes)} on {volume.path} '
                                            f'({term.format_bytes(volume.free_bytes)} free)'),
                   persistent=True, stream=stream)
-    term.step('info', 'Pause', detail='Daecore stops while it copies and checks the home; assistant apps '
+    term.step('info', 'Pause', detail='Daecore stops while it copies and checks the home; agent apps '
                                       'reconnect by themselves', persistent=True, stream=stream)
     term.step('info', 'Afterwards', detail='the old copy is removed automatically once nothing uses it',
               persistent=True, stream=stream)
 
 
 def _connections() -> tuple[tuple[Path, ...], str | None]:
-    """Assistant-app files someone edited to start Daecore from inside a Daecore folder, or why they were not checked.
+    """Agent app files someone edited to start Daecore from inside a Daecore folder, or why they were not checked.
 
     Entries setup wrote need no change; only the person can fix one they edited.
     """
@@ -108,7 +108,7 @@ def _render_result(result: RelocateResult, *, connections, connections_error, ol
         for path in connections:
             term.step('info', 'Edited by hand', path=str(path), stream=stream)
     else:
-        term.step('ok', 'Connections', detail='assistant apps need no change', persistent=True, stream=stream)
+        term.step('ok', 'Connections', detail='agent apps need no change', persistent=True, stream=stream)
     if renamed:
         term.step('ok', 'Old copy', detail='none: the folder itself moved', persistent=True, stream=stream)
     elif old is not None:
@@ -122,7 +122,7 @@ def cmd_relocate_home(args) -> int:
 
     The move and the record are one approved plan: every Daecore program reads
     the record again each time it looks for the home, so open terminals and
-    assistant apps follow the move without a restart.
+    agent apps follow the move without a restart.
     """
     from daecore.approval import ApprovalStatus, approve_binary
 

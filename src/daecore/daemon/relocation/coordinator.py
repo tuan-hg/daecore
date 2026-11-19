@@ -87,7 +87,7 @@ class RelocatePlan:
 
 # What runs Daecore at the new folder once the move is recorded.
 SERVICE_RUNNING = 'running'
-SERVICE_ON_DEMAND = 'on_demand'  # It was not running; an assistant app starts it when it needs it.
+SERVICE_ON_DEMAND = 'on_demand'  # It was not running; an agent app starts it when it needs it.
 SERVICE_FAILED = 'failed'
 _SERVICE_FINE = frozenset({SERVICE_RUNNING, SERVICE_ON_DEMAND})
 
@@ -163,7 +163,7 @@ class RelocateResult:
     def to_dict(self, *, connections: tuple[Path, ...] = (), connections_error: str | None = None,
                 old_copy: dict | None = None) -> dict[str, object]:
         """The four parts a move reports: storage and service from here, and from the command the
-        assistant-app files someone edited to point inside a Daecore folder and the old copy's state.
+        agent app files someone edited to point inside a Daecore folder and the old copy's state.
 
         Connections that could not be checked read as null with the reason, never as an empty list.
         """

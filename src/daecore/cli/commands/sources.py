@@ -77,7 +77,7 @@ def _source_rows(row, dot, *, verbose):
         details.append(f"{term.count(row['searchable_files'], 'file')} {dot} "
                        f"{term.count(row['indexed_count'], 'chunk')}")
     elif row['kind'] == 'native' and row['imported_count'] is not None:
-        details.append(f"{row['imported_count']:,} imported")
+        details.append(term.count(row['imported_count'], 'memory', 'memories'))
     missing = row.get('missing_folders') or ()
     if missing and row['lifecycle'] != 'missing':
         details.append(f"{term.count(len(missing), 'folder')} missing")

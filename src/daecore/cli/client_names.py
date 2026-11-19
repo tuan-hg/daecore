@@ -7,8 +7,8 @@ differently: its command line records its writes as ``operator``, and a client
 that sent no name is recorded as ``unknown``.
 
 Devin CLI's client sends only ``rmcp``, its library's name, so setup labels
-Devin's own connection ``devin``. A connection Devin imports from another host
-keeps ``rmcp``, so screens explain the pair where both appear.
+Devin's own connection ``devin``. When Devin uses a connection set up for
+another agent app, it can appear as ``rmcp``. Screens explain the pair together.
 """
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ def explain_same_app(names: Iterable[str], *, stream) -> None:
     """Say when two recorded names on screen are one app reached two ways."""
     if {'devin', 'rmcp'} <= set(names):
         term.step('info', 'Both devin and rmcp are Devin CLI',
-                  detail='its own connection, and one imported from another host', stream=stream)
+                  detail='its own connection, and one set up for another agent app', stream=stream)
 
 
 __all__ = ['client_label', 'explain_same_app']
