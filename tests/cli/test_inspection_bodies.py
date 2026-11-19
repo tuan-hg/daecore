@@ -48,3 +48,20 @@ def test_markdown_inspection_says_why_an_imported_memory_has_no_history():
         'memory_revision': observation_fixture(record).memory_revision, 'governance': 'source'}}
 
     assert f'_{OWNED_ONLY_NOTE}_' in render_inspection_markdown(payload)
+
+
+def test_missing_code_references_say_since_when_no_check_found_each_name():
+    record = make_record('Use `old_name` and `other_name`.')
+    payload = {
+        'id': record.id, 'lane': 'owned_memory',
+        'record': {**record.to_dict(), 'current': True, 'revision_identity': record.correction_revision_identity,
+                   'memory_revision': observation_fixture(record).memory_revision, 'governance': 'owned'},
+        'code_references': {'total': 2, 'items': [
+            {'reference': name, 'kinds': ['identifier'], 'since': since, 'workspaces': [
+                {'workspace': 'daecore', 'missing_since': since, 'missing_basis': 'scan'}]}
+            for name, since in (('old_name', '2026-11-01T09:00:00-05:00'), ('other_name', '2026-11-03T09:00:00-05:00'))]},
+    }
+    shown = render_inspection_markdown(payload)
+    assert '## Missing code references (2)' in shown and 'does not make the memory wrong' in shown
+    assert '- `old_name`, not found since `2026-11-01T09:00:00-05:00`' in shown
+    assert '- `other_name`, not found since `2026-11-03T09:00:00-05:00`' in shown

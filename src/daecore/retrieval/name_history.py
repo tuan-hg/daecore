@@ -212,18 +212,24 @@ def read_names_upkeep(store, index_path, *, config, boot_id, recent: list | None
     """
     from daecore.memory.support_reads import upkeep_snapshot
 
-    totals = dict.fromkeys(('flagged_memories', 'recently_missing', 'awaiting_check', 'not_judged',
-                            'not_tracked'))
     with upkeep_snapshot(store, index_path, config=config, withdrawals_only=True) as (reader, index):
-        view = read_name_support(reader, index, boot_id=boot_id)
-        if view is not None and view.readable:
-            totals = dict.fromkeys(totals, 0)
-            for batch in reader.iter_record_batches(batch_size=128):
-                check_read_budget()
-                page = view.counts((record for record in batch if record.is_current and not record.pending_winner_for),
-                                   recent=recent)
-                totals = {key: totals[key] + page[key] for key in totals}
+        totals = count_names(reader, read_name_support(reader, index, boot_id=boot_id), recent=recent)
     check_read_budget()
+    return totals
+
+
+def count_names(reader, view, *, recent: list | None = None) -> NamesHealth:
+    """``read_names_upkeep``'s counts, within a snapshot ``view`` already reads: every count None when the
+    observations could not be read."""
+    totals = dict.fromkeys(('flagged_memories', 'recently_missing', 'awaiting_check', 'not_judged', 'not_tracked'))
+    if view is None or not view.readable:
+        return totals
+    totals = dict.fromkeys(totals, 0)
+    for batch in reader.iter_record_batches(batch_size=128):
+        check_read_budget()
+        page = view.counts((record for record in batch if record.is_current and not record.pending_winner_for),
+                           recent=recent)
+        totals = {key: totals[key] + page[key] for key in totals}
     return totals
 
 
@@ -310,5 +316,5 @@ def change_name_reviews(
 
 
 __all__ = ['reconcile_name_history', 'observation_epoch', 'current_observation_epoch',
-           'read_name_support', 'current_name_support', 'read_names_upkeep',
+           'read_name_support', 'current_name_support', 'read_names_upkeep', 'count_names',
            'NameReviewError', 'change_name_reviews']

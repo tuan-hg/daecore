@@ -67,6 +67,15 @@ def round_(state, at, present, *, publish=True, provenance='scan'):
     return scans
 
 
+def judge_names(state, at, present):
+    """One round in which every scan found exactly the names in ``present``."""
+    scans = round_(state, at, True, publish=False)
+    capture = state.store.capture_name_targets()
+    state.store.commit_name_observations(capture, {target: tuple(NameObservation(
+        key, scan.scan_id, scan.boot_id, scan.started_at, scan.finished_at, scan.coverage_hash,
+        target.reference.value in present) for key, scan in scans.items()) for target in capture.targets})
+
+
 def seed(state, *, present=True):
     round_(state, NOW.timestamp() + 1, present)
     round_(state, NOW.timestamp() + 100, False)
@@ -197,18 +206,10 @@ def test_the_queue_lists_the_most_recent_disappearance_first_by_the_date_listing
     """A memory's place in the review queue is the date its count shows: when the last of its names went."""
     earlier = observed.store.remember('Use `old_a.py`.', now=NOW).record
     later = observed.store.remember('Use `old_b.py`.', now=NOW).record
-
-    def judge(at, present):
-        scans = round_(observed, at, True, publish=False)
-        capture = observed.store.capture_name_targets()
-        observed.store.commit_name_observations(capture, {target: tuple(NameObservation(
-            key, scan.scan_id, scan.boot_id, scan.started_at, scan.finished_at, scan.coverage_hash,
-            target.reference.value in present) for key, scan in scans.items()) for target in capture.targets})
-
-    judge(NOW.timestamp() + 1, {'old.py', 'OldAPI', 'old_a.py', 'old_b.py'})
-    judge(NOW.timestamp() + 100, {'old_b.py'})
-    judge(NOW.timestamp() + 200, set())
-    judge(NOW.timestamp() + 201 + ABSENCE_SECONDS, set())
+    judge_names(observed, NOW.timestamp() + 1, {'old.py', 'OldAPI', 'old_a.py', 'old_b.py'})
+    judge_names(observed, NOW.timestamp() + 100, {'old_b.py'})
+    judge_names(observed, NOW.timestamp() + 200, set())
+    judge_names(observed, NOW.timestamp() + 201 + ABSENCE_SECONDS, set())
     queue = _view(observed, lambda reader, view: view.queue())
     assert [(memory.id, memory.missing_at) for memory in queue.flagged] == [
         (later.id, NOW.timestamp() + 201),
@@ -236,6 +237,59 @@ def test_names_await_a_check_until_its_round_finishes_and_then_say_it_could_not_
     # The round finishes without judging either name, as when a file being saved could hold them.
     commit(scans, None)
     assert counts(observed) == states(not_judged=2)
+
+
+def test_a_count_is_dated_by_its_latest_disappearance_and_inspect_dates_each_name(observed):
+    record = observed.store.remember('Use `old_a.py` and `old_b.py`.', now=NOW).record
+    judge_names(observed, NOW.timestamp() + 1, {'old_a.py', 'old_b.py'})
+    judge_names(observed, NOW.timestamp() + 100, {'old_b.py'})
+    judge_names(observed, NOW.timestamp() + 200, set())
+    judge_names(observed, NOW.timestamp() + 201 + ABSENCE_SECONDS, set())
+    gone = names(observed, record.id)
+    assert names_count(gone) == {'missing': 2, 'since': '2026-10-20T00:03:21Z'}
+    assert [(item['reference'], item['since']) for item in names_details(gone)['items']] == [
+        ('old_a.py', '2026-10-20T00:01:41Z'), ('old_b.py', '2026-10-20T00:03:21Z')]
+
+
+def test_a_name_whose_first_check_a_file_being_written_blocked_is_one_that_check_could_not_judge(observed):
+    """A file being written during the memory's first check could hold its code name, so that check judged
+    neither it nor wrote any history for it. Once the round finishes, the name says the check could not judge
+    it, not that it still awaits one; the file name, which no such file could hold, was judged."""
+    from daecore.memory.name_state import FinishedNameScan
+    from tests.memory.test_name_coverage import coverage
+
+    scope = replace(coverage(), excluded=(('src/tool.py', 'unstable'),))
+    scans = {}
+    for entry in observed.registry.workspaces:
+        writer = InventoryWriter(observed.index, entry.workspace_id, started_at=NOW.timestamp() + 1, boot_id='boot',
+                                 policy_hash='policy', root_identity=entry.root_identity)
+        scans[entry.workspace_id] = writer.finish(finished_at=NOW.timestamp() + 2, coverage_hash=scope.digest,
+                                                  error=None, files_read=0, coverage=scope)
+    capture = observed.store.capture_name_targets()
+    observed.store.commit_name_observations(capture, {target: tuple(NameObservation(
+        key, scan.scan_id, scan.boot_id, scan.started_at, scan.finished_at, scan.coverage_hash, False,
+        coverage=scan.coverage) for key, scan in scans.items()) for target in capture.targets},
+        completed=tuple(FinishedNameScan(key, scan.scan_id, scan.finished_at) for key, scan in scans.items()))
+    assert not any(target.reference.value == 'OldAPI' for key in observed.store.name_histories((observed.record.id,))
+                   for target in observed.store.database.name_targets() if target.key == key[2])
+    assert counts(observed) == states(not_judged=1, not_tracked=1)
+
+
+def test_a_view_reads_the_round_markers_once(observed, monkeypatch):
+    seed(observed)
+    reads = []
+
+    def read(reader, view):
+        real = type(reader).name_observation_markers
+        monkeypatch.setattr(type(reader), 'name_observation_markers',
+                            lambda self, keys: reads.append(keys) or real(self, keys))
+        record = reader.get_record(observed.record.id)
+        view.queue_state()
+        view.counts((record,))
+        view.queue_state()
+
+    _view(observed, read)
+    assert len(reads) == 1
 
 
 def test_an_acknowledged_disappearance_survives_removing_the_workspace_that_saw_it_last(observed):

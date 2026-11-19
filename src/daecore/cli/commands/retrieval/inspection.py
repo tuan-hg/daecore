@@ -187,9 +187,10 @@ def render_inspection_markdown(payload: dict) -> str:
         names = payload.get('code_references') or {}
         if names.get('total'):
             lines += [f"## Missing code references ({names['total']})", '',
-                      'Check current code before correcting the claim.', '']
+                      'Daecore saw these names after the memory was written, and no check of your projects has found '
+                      'them since; that alone does not make the memory wrong. Verify advice that depends on them.', '']
             for name in names['items']:
-                lines.append(f"- `{name['reference']}`")
+                lines.append(f"- `{name['reference']}`, not found since `{name['since']}`")
                 for workspace in name['workspaces']:
                     move = f"; moved to `{workspace['moved_to']}`" if 'moved_to' in workspace else ''
                     lines.append(f"  {workspace['workspace']}: missing since `{workspace['missing_since']}` "

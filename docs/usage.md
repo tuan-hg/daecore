@@ -232,17 +232,18 @@ with `where: {"code_references": "flagged"}`; `fetch_stats` counts them with
 the same condition.
 
 `health` reads its two review queues only when `include` names them. With
-`code_references` it counts the flagged memories and the references missing
-everywhere for less than a day, shows the first five flagged memories, most
-recently missing first, and says `complete: false` while some
-workspace has no current full scan, as after a restart until Daecore finishes
-fresh scans. `daecore memory health` counts them too, with the references
-awaiting a check, which no finished check has reached since the memory was saved
-or Daecore started, and those the last check could not judge, because a file
-being saved could hold them or what the check can see changed in a way that
-could hide them. `daecore memory health -v` and `health` with `telemetry` also
-count those (`awaiting_check`, `not_judged`) and the references no registered
-workspace ever held (`not_tracked`), which are never a problem.
+`code_references` it counts the flagged memories, the references missing
+everywhere for less than a day, the references awaiting a check
+(`awaiting_check`), which no finished check has reached since the memory was
+saved or Daecore started, and those the last check could not judge
+(`not_judged`), because a file being saved could hold them or what the check can
+see changed in a way that could hide them. It shows the first five flagged
+memories, most recently missing first, each with its count and date, explains
+the flag once in `notices`, and says `complete: false` while some workspace has
+no current full scan, as after a restart until Daecore finishes fresh scans.
+`daecore memory health` counts them too. `daecore memory health -v` and `health`
+with `telemetry` also count the references no registered workspace ever held
+(`not_tracked`), which are never a problem.
 
 With `citations`, `health` and `daecore memory health` count visible current
 citations whose support is changed, gone or probably moved. Pending evaluation

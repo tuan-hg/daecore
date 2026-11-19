@@ -48,6 +48,8 @@ class MissingWorkspaceDetail(TypedDict):
 class MissingNameDetail(TypedDict):
     reference: str
     kinds: list[str]
+    # When its disappearance began: no check has found it since. A listing's `since` is the latest of these.
+    since: str
     workspaces: list[MissingWorkspaceDetail]
     workspace_offset: NotRequired[int]
     workspaces_total: NotRequired[int]
@@ -87,7 +89,8 @@ class NamesHealth(TypedDict):
     not_tracked: NotRequired[int | None]
 
 
-NAME_DETAILS_TIME_PATHS = (*(('code_references', 'items', '[]', 'workspaces', '[]', field)
+NAME_DETAILS_TIME_PATHS = (('code_references', 'items', '[]', 'since'),
+                           *(('code_references', 'items', '[]', 'workspaces', '[]', field)
                              for field in ('missing_since', 'first_seen', 'last_seen', 'checked_at')),
                            ('code_references', 'acknowledged', '[]', 'at'))
 
@@ -182,7 +185,7 @@ class NameSupportRead:
         self.acknowledged = {}
         self.undone = {}
         self._missing = {}
-        self._markers = None
+        self._markers = self._settled = None
         if index is None or not boot_id or not self.entries:
             return
         if not index.in_transaction:
@@ -230,11 +233,15 @@ class NameSupportRead:
             self._missing[record.id] = self.assess(record).gone
         return self._missing[record.id]
 
+    def _observation_markers(self) -> dict:
+        """Each enabled workspace's round markers, read once for this view."""
+        if self._markers is None:
+            self._markers = self.reader.name_observation_markers(tuple(sorted(self.entries)))
+        return self._markers
+
     def _finished(self, key) -> bool:
         """Whether the round over ``key``'s current scan reached its end, so it judged every name it could."""
-        if self._markers is None:
-            self._markers = self.reader.name_observation_markers(tuple(self.scans))
-        marker, scan = self._markers[key], self.scans[key]
+        marker, scan = self._observation_markers()[key], self.scans[key]
         return (marker.scan_id, marker.finished_at) == (scan.scan_id, scan.finished_at)
 
     def _settled_scans(self) -> bool:
@@ -243,7 +250,26 @@ class NameSupportRead:
         A check that stops partway through a very long new memory has stored
         only the names it reached.
         """
-        return bool(self.scans) and all(self._finished(key) for key in self.scans)
+        if self._settled is None:
+            self._settled = bool(self.scans) and all(self._finished(key) for key in self.scans)
+        return self._settled
+
+    def _could_not_judge(self, key, target, row, basis, stored: bool) -> bool:
+        """Whether ``key``'s latest finished check reached ``target`` and left it unjudged.
+
+        It judged the name since the memory was saved and could not judge it
+        again, or, the name being stored for this text, the check began after
+        the memory was saved and a file being written then could hold it, as
+        the round itself decides. A check still writing its results has
+        judged nothing yet.
+        """
+        scan = self.scans.get(key)
+        if scan is None or not self._finished(key):
+            return False
+        if row is not None and row.checked_start > basis.recheck_after:
+            return True
+        return (stored and scan.started_at > basis.recheck_after and scan.coverage is not None
+                and scan.coverage.unstable_could_hold(None if row is None else row.coverage, target.reference))
 
     def assess(self, record, *, exhaustive: bool = False, without_reviews: frozenset = frozenset()) -> NamesAssessment:
         """Each name's state against the current scans of every workspace.
@@ -253,14 +279,15 @@ class NameSupportRead:
 
         Present: some workspace's current scan holds it. Acknowledged, and in
         no count: a reader acknowledged its disappearance and nothing has seen
-        it since. Unchecked: some workspace has no current scan judging it
-        since the memory was last asserted. Not tracked: every workspace
-        judged it and none ever held it. Otherwise it is missing everywhere:
-        gone once 24 hours have passed since its latest disappearance or
-        sighting, by the earliest current scan, and recently missing before
-        that. ``exhaustive`` also counts names a stopped check never stored,
-        which only a count needs. A memory whose names are not tracked, such
-        as an imported one, has none of these states and counts nowhere.
+        it since. Awaiting a check, or not judged: some workspace's current
+        scan has not judged it since the memory was last asserted. Not
+        tracked: every workspace judged it and none ever held it. Otherwise it
+        is missing everywhere: gone once 24 hours have passed since its latest
+        disappearance or sighting, by the earliest current scan, and recently
+        missing before that. Only a count (``exhaustive``) tells awaiting from
+        not judged, and counts names a stopped check never stored. A memory
+        whose names are not tracked, such as an imported one, has none of
+        these states and counts nowhere.
         """
         from daecore.request_deadline import check_read_budget
 
@@ -276,6 +303,7 @@ class NameSupportRead:
         events = self.events[record.id]
         basis = assertion_basis(record, events, self.undone[record.id])
         targets = self._tracked(read_assertion_targets(record, basis, self.targets))
+        stored = {target.key for target in self.targets.get((record.id, basis.identity), ())}
         gone, acknowledged, recent = [], [], []
         awaiting = not_judged = untracked = 0
         for target in targets:
@@ -301,15 +329,14 @@ class NameSupportRead:
                 # however long ago, whatever workspace was added and whatever still awaits a check.
                 acknowledged.append((name, review))
             elif len(judged) < len(self.entries):
-                # A workspace that judged the name after the memory was saved, and whose latest round
-                # finished without judging it again, could not judge it this time. Otherwise no finished
-                # check since the memory was saved (or this process started) has reached it yet: a round
-                # still writing its results has judged nothing.
-                if any(key in self.scans and self._finished(key) and (row := rows.get(key)) is not None
-                       and row.checked_start > basis.recheck_after for key in self.entries if key not in judged):
-                    not_judged += 1
-                else:
-                    awaiting += 1
+                # Some workspace's latest finished check left it unjudged, or no finished check since the
+                # memory was saved (or this process started) has reached it yet. Only a count tells them apart.
+                if exhaustive:
+                    if any(self._could_not_judge(key, target, rows.get(key), basis, target.key in stored)
+                           for key in self.entries if key not in judged):
+                        not_judged += 1
+                    else:
+                        awaiting += 1
             elif not held or unobserved_loss(rows.values(), self.entries):
                 # No enabled workspace ever held it, or it was last present in a project
                 # since removed or disabled, so no running check saw it go.
@@ -389,7 +416,7 @@ class NameSupportRead:
         judged for, each workspace's observations so far, even of a round not yet finished, the serving
         process and the workspaces with their current scans."""
         reader = self.reader
-        markers = reader.name_observation_markers(tuple(sorted(self.entries)))
+        markers = self._observation_markers()
         facts = (reader.publication_epoch(), reader.query_revision(), reader.name_history_revision(),
                  reader.name_assertion_revision(),
                  sorted((key, asdict(marker)) for key, marker in markers.items()), self.boot_id,
@@ -452,7 +479,7 @@ def _workspace(item):
 def names_details(missing, acknowledged=()) -> NamesDetails:
     """Every exact spelling and workspace, with the provenance of its dates."""
     details = {'total': len(missing), 'items': [
-        {'reference': name.name, 'kinds': sorted(name.kinds), 'workspaces': [
+        {'reference': name.name, 'kinds': sorted(name.kinds), 'since': _date(name.since), 'workspaces': [
             {**_workspace(item), 'first_seen': _date(item.history.first_seen),
              'first_seen_basis': item.history.first_seen_basis, 'last_seen': _date(item.history.last_seen),
              'checked_at': _date(item.history.checked_finish)} for item in name.workspaces]}

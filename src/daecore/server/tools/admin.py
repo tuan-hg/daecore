@@ -54,21 +54,24 @@ def _citation_block(resolved_index_path) -> dict:
     return block
 
 
-def _names_block(resolved_index_path) -> dict:
+def _names_block(resolved_index_path, *, telemetry: bool = False) -> dict:
     """The owned memories a code name gone from every workspace flags, the first of them shown, most recently
-    missing first. The queue is reused while every fact it was read from is unchanged."""
+    missing first, and the references awaiting a check or the last check could not judge, all from one
+    snapshot; with ``telemetry``, also the references no workspace ever held. The queue is reused while every
+    fact it was read from is unchanged."""
     from daecore.memory.name_support import flagged_queue
     from daecore.memory.records.annotations import annotation_previews, note_preview_block
     from daecore.memory.support_reads import upkeep_snapshot
-    from daecore.retrieval.name_history import current_name_support
+    from daecore.retrieval.name_history import count_names, current_name_support
     from daecore.time_utils import calendar, shown_epoch
 
+    figures = ('awaiting_check', 'not_judged', *(('not_tracked',) if telemetry else ()))
     context = get_context()
     shown = []
     with context.inspection_store() as store:
         if store is None:
             # No memory yet writes a code name.
-            return {'flagged_memories': 0, 'recently_missing': 0, 'complete': True}
+            return {'flagged_memories': 0, 'recently_missing': 0, 'complete': True, **dict.fromkeys(figures, 0)}
         with upkeep_snapshot(store, resolved_index_path, config=context.config(), withdrawals_only=True) as (
                 reader, index):
             view = current_name_support(reader, index)
@@ -82,16 +85,18 @@ def _names_block(resolved_index_path) -> dict:
                 shown.append({'id': memory.id, 'missing': len(memory.names),
                               'since': shown_epoch(memory.missing_at, calendar()),
                               **({'annotations': notes} if notes is not None else {})})
+            counts = count_names(reader, view)
     block = {'flagged_memories': len(queue.flagged), 'recently_missing': queue.recently_missing,
-             'complete': queue.complete}
+             'complete': queue.complete, **{key: counts[key] for key in figures}}
     if shown:
         block['review'] = shown
     return block
 
 
 def _names_coverage(resolved_index_path) -> dict:
-    """The operator's names figures, from a pass over every memory: references awaiting a check, references
-    the last check of some workspace could not judge, and references no workspace ever held."""
+    """The operator's names figures without the review queue, from a pass over every memory: references
+    awaiting a check, references the last check of some workspace could not judge, and references no
+    workspace ever held."""
     from daecore.retrieval.name_history import current_observation_epoch, read_names_upkeep
 
     context = get_context()
@@ -207,12 +212,13 @@ def health(
     first, then newest, each with the repair its worst citation needs: the
     citation, its file, the repair tool and its revision tokens, as recall's
     `support` shows them. `code_references` counts `flagged_memories`, owned
-    memories whose written file, function or flag names are gone from every
-    workspace for 24 hours, and `recently_missing` names gone for less;
-    `complete` is false while some workspace has no current full scan, when
-    nothing can be flagged yet. `review` gives the first five flagged
-    memories, most recently missing first, with how many names each is
-    `missing`.
+    memories whose written code names no check has found for 24 hours,
+    `recently_missing` names gone for less, names `awaiting_check` and names
+    the last check could not judge (`not_judged`); `complete` is false while
+    some workspace has no current full scan, when nothing can be flagged
+    yet. `review` gives the first five flagged memories, most recently
+    missing first, with how many names each is `missing` and `since` when;
+    one notice then explains the flag.
     A memory listed with notes carries `annotations` counting them. A queue
     that could not be read is named in `notices`; a count that could not be
     read is null. During an integrity breach nothing is read but the breach.
@@ -403,8 +409,10 @@ def _models(packet: dict, notices: list) -> None:
 
 
 # Each review queue: its reader, and the notice naming it when it cannot be read.
-_QUEUES = (('citations', _citation_block, 'citation_queue_unavailable'),
-           ('code_references', _names_block, 'code_reference_queue_unavailable'))
+# Each block's reader takes the index and every requested block.
+_QUEUES = (('citations', lambda path, _blocks: _citation_block(path), 'citation_queue_unavailable'),
+           ('code_references', lambda path, blocks: _names_block(path, telemetry='telemetry' in blocks),
+            'code_reference_queue_unavailable'))
 
 
 def _queues(packet: dict, blocks: frozenset[str], index_path, notices: list, *, unreadable: str | None) -> None:
@@ -424,7 +432,7 @@ def _queues(packet: dict, blocks: frozenset[str], index_path, notices: list, *, 
             unread(unavailable, unreadable)
             continue
         try:
-            packet[block] = read(index_path)
+            packet[block] = read(index_path, blocks)
         except (ReadBudgetExceeded, Exception) as exc:  # noqa: BLE001 - one queue never hides the rest of health
             if not read_posture.active():
                 logger.warning('the %s queue could not be read', block, exc_info=True)
@@ -432,12 +440,13 @@ def _queues(packet: dict, blocks: frozenset[str], index_path, notices: list, *, 
             continue
         if packet[block].get('recheck') or packet[block].get('review'):
             calls.append(_queue_next(block))
-    if 'telemetry' in blocks:
+    # With its queue, the code reference block already holds the operator's figures.
+    if 'telemetry' in blocks and 'code_references' not in blocks:
         if unreadable is not None:
             unread('code_reference_queue_unavailable', unreadable)
         else:
             try:
-                packet.setdefault('code_references', {}).update(_names_coverage(index_path))
+                packet['code_references'] = _names_coverage(index_path)
             except (ReadBudgetExceeded, Exception) as exc:  # noqa: BLE001 - an operator figure never hides the rest
                 if not read_posture.active():
                     logger.warning('code reference coverage could not be read', exc_info=True)

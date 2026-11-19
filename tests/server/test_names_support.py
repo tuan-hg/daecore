@@ -25,6 +25,10 @@ from tests.server.test_recall_support import served as served
 pytestmark = pytest.mark.usefixtures('index_and_store_write_authority')
 
 
+# Health's code reference block with nothing flagged, awaiting a check or left unjudged.
+QUIET = {'flagged_memories': 0, 'recently_missing': 0, 'complete': True, 'awaiting_check': 0, 'not_judged': 0}
+
+
 def missing(count):
     """A listing's count of a memory's missing names; one test below pins the date it carries."""
     return {'missing': count, 'since': ANY}
@@ -118,8 +122,9 @@ def test_every_listing_counts_the_missing_names_and_inspect_lists_them(served, m
     assert inspected['code_references']['items'][0]['workspaces'][0]['first_seen_basis'] == 'scan'
     assert inspected['code_references']['items'][0]['workspaces'][0]['checked_at'].endswith('-05:00')
     health = rendered(tools['health'](include=['code_references']))
-    assert health['code_references'] == {'flagged_memories': 1, 'recently_missing': 0, 'complete': True,
+    assert health['code_references'] == {**QUIET, 'flagged_memories': 1,
                                          'review': [{'id': shown(record.id), 'missing': 2, 'since': latest}]}
+    assert [notice['code'] for notice in health['notices']] == ['missing_code_references']
     # One call lists every flagged memory.
     assert [(call['tool'], call['arguments']) for call in health['next']] == [
         ('browse', {'query': {'where': {'code_references': 'flagged'}}})]
@@ -174,7 +179,7 @@ def test_presence_clears_every_view_without_changing_revisions_or_recall_order(s
     assert revisions == (store.database.query_revision(), store.observe(first.id).memory_revision)
     for name, item in _views(tools, first.id):
         assert 'code_references' not in item.get('support', {}), name
-    assert rendered(tools['health'](include=['code_references']))['code_references'] == {'flagged_memories': 0, 'recently_missing': 0, 'complete': True}
+    assert rendered(tools['health'](include=['code_references']))['code_references'] == QUIET
 
 
 def test_a_round_cut_short_flags_no_stale_name_and_the_next_round_finishes_it(served, monkeypatch):
@@ -195,7 +200,7 @@ def test_a_round_cut_short_flags_no_stale_name_and_the_next_round_finishes_it(se
         for name, item in _views(tools, record.id):
             assert 'code_references' not in item.get('support', {}), name
     observe(served, present=True)
-    assert rendered(tools['health'](include=['code_references']))['code_references'] == {'flagged_memories': 0, 'recently_missing': 0, 'complete': True}
+    assert rendered(tools['health'](include=['code_references']))['code_references'] == QUIET
 
 
 @pytest.mark.parametrize('lost', ['boot', 'partial'])
@@ -206,9 +211,11 @@ def test_lost_coverage_suppresses_the_warning_and_counts_the_name_as_awaiting_a_
     observe(served, boot='previous-process' if lost == 'boot' else None, complete=lost != 'partial')
     for name, item in _views(tools, record.id):
         assert 'code_references' not in item.get('support', {}), name
-    # Nothing can be flagged until every workspace has a current full scan; the operator's figures count the name.
-    assert rendered(tools['health'](include=['code_references']))['code_references'] == {
-        'flagged_memories': 0, 'recently_missing': 0, 'complete': False}
+    # Nothing can be flagged until every workspace has a current full scan; health counts the name as
+    # awaiting a check, and says nothing to explain.
+    lost_health = rendered(tools['health'](include=['code_references']))
+    assert lost_health['code_references'] == {**QUIET, 'complete': False, 'awaiting_check': 1}
+    assert 'missing_code_references' not in [notice['code'] for notice in lost_health.get('notices', ())]
     assert rendered(tools['health'](include=['telemetry']))['code_references'] == {
         'awaiting_check': 1, 'not_judged': 0, 'not_tracked': 0}
 
@@ -477,7 +484,7 @@ def test_acknowledged_names_leave_every_view_until_withdrawn(served):
     [acknowledged] = inspected['acknowledged']
     assert (acknowledged['reference'], acknowledged['reason']) == ('OldInstaller', 'Dated report; the code moved later.')
     assert _acknowledge(tools, record, store, ['old.py'])['still_flagged'] == 0
-    assert rendered(tools['health'](include=['code_references']))['code_references'] == {'flagged_memories': 0, 'recently_missing': 0, 'complete': True}
+    assert rendered(tools['health'](include=['code_references']))['code_references'] == QUIET
     for name, item in _views(tools, record.id):
         assert 'code_references' not in item.get('support', {}), name
     reply = _acknowledge(tools, record, store, ['old.py'], operation='withdraw')
@@ -654,6 +661,25 @@ def test_a_reply_explains_missing_code_references_only_while_it_shows_a_flagged_
     assert {item['id'] for item in both['items']} == {shown(flagged.id), shown(plain.id)} and explained(both) == 1
     alone = rendered(tools['browse'](query={'where': {'contains': 'names no code'}}, workspaces='all'))
     assert [item['id'] for item in alone['items']] == [shown(plain.id)] and explained(alone) == 0
+
+
+def test_health_explains_its_review_once_and_reads_every_figure_with_its_queue(served):
+    tools, _, _ = served
+    record = remember(served, 'The installer uses `OldInstaller`.')
+    flag(served)
+
+    def explained(reply):
+        return [notice['code'] for notice in reply.get('notices', ())].count('missing_code_references')
+
+    both = rendered(tools['health'](include=['code_references', 'telemetry']))
+    assert both['code_references'] == {**QUIET, 'flagged_memories': 1, 'not_tracked': 0,
+                                       'review': [{'id': shown(record.id), 'missing': 1, 'since': ANY}]}
+    assert explained(both) == 1
+    # The explanation describes the review; it never changes how the service itself is doing.
+    assert both['outcome'] == rendered(tools['health']())['outcome']
+    figures = rendered(tools['health'](include=['telemetry']))
+    assert figures['code_references'] == {'awaiting_check': 0, 'not_judged': 0, 'not_tracked': 0}
+    assert explained(figures) == 0
 
 
 def test_the_flagged_condition_says_flags_are_unknown_while_a_workspace_lacks_a_full_scan(served):

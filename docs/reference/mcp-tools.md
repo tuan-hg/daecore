@@ -1616,12 +1616,13 @@ whether recall gets that complete result now, null before it has served.
 first, then newest, each with the repair its worst citation needs: the
 citation, its file, the repair tool and its revision tokens, as recall's
 `support` shows them. `code_references` counts `flagged_memories`, owned
-memories whose written file, function or flag names are gone from every
-workspace for 24 hours, and `recently_missing` names gone for less;
-`complete` is false while some workspace has no current full scan, when
-nothing can be flagged yet. `review` gives the first five flagged
-memories, most recently missing first, with how many names each is
-`missing`.
+memories whose written code names no check has found for 24 hours,
+`recently_missing` names gone for less, names `awaiting_check` and names
+the last check could not judge (`not_judged`); `complete` is false while
+some workspace has no current full scan, when nothing can be flagged
+yet. `review` gives the first five flagged memories, most recently
+missing first, with how many names each is `missing` and `since` when;
+one notice then explains the flag.
 A memory listed with notes carries `annotations` counting them. A queue
 that could not be read is named in `notices`; a count that could not be
 read is null. During an integrity breach nothing is read but the breach.
@@ -1689,10 +1690,10 @@ not truth. An imported memory names its `source_path` and
 A citation shows `status` unless it is current, the file it cites
 (`target_path`) and `moved_to` when that file probably moved.
 `support` names known citation problems and their repair route, or says
-the lookup was unavailable. `support.code_references` counts
-(`missing`) written file, function or flag names no check has found
-since `since`; ["code_references"] lists them with spellings,
-workspaces, dates and exact-move hints.
+the lookup was unavailable. `support.code_references.missing` counts
+written code names no check has found since `since`;
+["code_references"] lists them with spellings, workspaces, dates and
+exact-move hints.
 `watched_files`: up to 32 files the name watch tracks.
 `workspace_offset` and `workspaces_total` describe split groups; `total`
 counts distinct references. Check current code before correcting. `more`

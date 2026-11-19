@@ -300,12 +300,16 @@ def _state_omissions(body: dict, items: list[dict], *, details_left_out: bool) -
         body.pop('notices', None)
 
 
-def _explain_missing_code(body: dict, shown) -> None:
+def _flags_missing_code(items) -> bool:
+    return any((item.get('support') or {}).get('code_references') for item in items)
+
+
+def _explain_missing_code(body: dict, flagged: bool) -> None:
     """One explanation in a reply that shows a memory flagged for missing code references, and none otherwise."""
     from daecore.server.notices import tool_notice
 
     notices = [notice for notice in body.get('notices') or () if notice.get('code') != 'missing_code_references']
-    if any((item.get('support') or {}).get('code_references') for item in shown):
+    if flagged:
         notices.append(tool_notice('missing_code_references'))
     if notices:
         body['notices'] = notices
@@ -330,12 +334,16 @@ def final_disclosure(body: dict, packet: dict) -> dict:
         left_out = bool(packet.get('metadata_omitted'))
         if tool == 'recall':
             _state_omissions(body, items, details_left_out=left_out)
-        _explain_missing_code(body, items)
+        _explain_missing_code(body, _flags_missing_code(items))
         calls = items_next(items, first=packet.get('next') or (), left_out=left_out)
     elif tool == 'inspect' and str(body.get('id', '')).startswith(('mem_', 'imp_')):
         _lean(body)
-        _explain_missing_code(body, (body,))
+        _explain_missing_code(body, _flags_missing_code((body,)))
         calls = item_next(body, shown=body.keys())
+    elif tool == 'health':
+        # Its review lists flagged memories; a count alone, as the operator's figures give, explains nothing.
+        _explain_missing_code(body, bool((body.get('code_references') or {}).get('review')))
+        return body
     else:
         return body
     if calls:
