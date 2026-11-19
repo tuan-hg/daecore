@@ -364,6 +364,20 @@ def test_a_cancelled_partial_scan_reuses_only_observed_files_next_time(workspace
     assert complete.complete and complete.files_read == 3 and opened == ['a.py', 'a.py', 'b.py', 'c.py']
 
 
+def test_a_declared_folder_walk_cancelled_once_still_ends_its_round(workspace):
+    root, conn = workspace
+    write(root, 'generated/keep.py')
+    source = SourceConfig(name='explicit', path='generated', files=('/keep.py',))
+    # The walk sees the cancellation and returns a cancelled receipt; the signal clears before anything
+    # else asks, as a finished maintenance pause does. The receipt alone must end the round.
+    signals = iter([True])
+    with pytest.raises(InterruptedError):
+        observe(workspace, declared_sources=(source,), discovery_enabled=False,
+                cancelled=lambda: next(signals, False))
+    scan = read_scan(conn, 'ws-example')
+    assert not scan.complete and scan.error == 'InterruptedError'
+
+
 def test_ignore_policy_narrowing_changes_coverage_without_claiming_deletion(workspace):
     root, _ = workspace
     write(root, 'src/old.py')

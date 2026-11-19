@@ -215,8 +215,6 @@ def scan_workspace(conn, *, root: Path, workspace_id: str, policy_hash: str,
                                 containment_root=root, preserve_aliases=True, cancelled=cancelled,
                                 directory_prune_reason=prune_directory,
                                 keep_file=keep_file)
-            # A walk the round cancelled ends the round, not only this scan.
-            check_cancelled()
             unlisted = [issue for issue in result.report.issues if issue.affects_completeness]
             # A folder removed after its parent listed it could not be opened, and holds nothing now.
             if not result.report.complete and not (unlisted and all(
@@ -253,12 +251,13 @@ def scan_workspace(conn, *, root: Path, workspace_id: str, policy_hash: str,
         # not a new publication or comments in otherwise identical rules.
         coverage = NameCoverage(identity, recipe, discovery_enabled, declarations,
                                 rules.coverage_rules(), tuple(sorted(excluded)), tuple(sorted(hidden)))
-    except InterruptedError:
-        # A cancelled round stops here: this workspace's scan is recorded as unfinished, and the round
-        # ends instead of going on to judge with it.
-        writer.finish(finished_at=clock(), coverage_hash=None, error='InterruptedError', files_read=files_read)
-        raise
     except (OSError, ValueError) as exc:
+        if isinstance(exc, InterruptedError) or (isinstance(exc, TraversalIncompleteError)
+                                                and exc.report.error == 'TraversalCancelled'):
+            # A cancelled round stops here, whichever walk saw it: this workspace's scan is recorded as
+            # unfinished, and the round ends instead of going on to judge with it.
+            writer.finish(finished_at=clock(), coverage_hash=None, error='InterruptedError', files_read=files_read)
+            raise InterruptedError('name scan cancelled') from exc
         error = exception_text.type_name(exc)
     return writer.finish(finished_at=clock(), coverage_hash=None if coverage is None else coverage.digest,
                          coverage=coverage, error=error, files_read=files_read)
