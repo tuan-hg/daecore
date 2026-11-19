@@ -180,20 +180,17 @@ def test_a_received_replacement_keeps_its_first_recorded_date_whatever_the_desti
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
-@pytest.mark.parametrize('historical_only', [False, True])
 @pytest.mark.parametrize('new_incarnation_present', [False, True])
 def test_receiver_exclusions_clean_absent_hints_without_withholding_a_new_same_content_save(
-    homes, historical_only, new_incarnation_present,
+    homes, new_incarnation_present,
 ):
     from contextlib import closing
     from datetime import timedelta
 
     from daecore.config import load_config
     from daecore.memory.correction import supersede_record
-    from daecore.memory.records.contracts import MemoryEventType
     from daecore.memory.records.succession import (
         TERMINAL_SUCCESSION,
-        UNAVAILABLE_SUCCESSION,
         SuccessionEndpoint,
     )
     from daecore.memory.store import MemoryStore
@@ -208,40 +205,14 @@ def test_receiver_exclusions_clean_absent_hints_without_withholding_a_new_same_c
     hint = SuccessionEndpoint('unavailable', old.id, old.incarnation_id)
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
         a = store.remember('The surviving owner of the unavailable hint.', now=at).record
-        if historical_only:
-            # Generic retained retirement events predate operation snapshots;
-            # their historical hints do not establish current-state authority.
-            from daecore.memory.canonical.correction_row_data import RouteEvidence
-            from daecore.memory.canonical.correction_rows import Position
-            from daecore.memory.records.correction_history.operations import (
-                UNKNOWN,
-                Operation,
-                Participant,
-            )
-            from daecore.memory.records.schema import MemoryEvent
-            from tests._helpers.stored_corrections import admit_operation, write_rows
-
-            event = MemoryEvent(record_id=a.id, event_type=MemoryEventType.SUPERSEDED, created_at=at)
-            conn = store.database._connection()
-            with conn:
-                write_rows(conn, [a], [event])
-                admit_operation(conn, Operation(
-                    public_id=None, kind='unknown', at=at, reason=None, attribution={}, assertion=None,
-                    recorded_on=a.id, participants=(Participant('target', a.id, UNKNOWN, None, event.event_id),),
-                    disposition=UNKNOWN, ownership=None, forgotten_targets=0, incoming_before=None),
-                    description='kept', route_evidence={0: RouteEvidence('historical', hint)},
-                    position=Position(conn.execute('SELECT rowid FROM events WHERE event_id=?',
-                                                   (event.event_id,)).fetchone()[0]))
-            assert not store.database.retirement_conflicts([a.id])
-        else:
-            b = store.remember('Intermediate absent from the transferred source.', now=at).record
-            supersede_record(store, a.id, CorrectionRequest(
-                reason='First correction.', now=at + timedelta(minutes=1),
-                expected_revisions=reviewed_revisions(store, a.id, winner=b),
-            ), replacement=Replacement(b))
-            store.database.commit_erasure({b.id: b.incarnation_id}, erasure_generation=0,
-                                        retained_successions={b.id: hint.as_proof()})
-            assert store.get(a.id).succession == hint
+        b = store.remember('Intermediate absent from the transferred source.', now=at).record
+        supersede_record(store, a.id, CorrectionRequest(
+            reason='First correction.', now=at + timedelta(minutes=1),
+            expected_revisions=reviewed_revisions(store, a.id, winner=b),
+        ), replacement=Replacement(b))
+        store.database.commit_erasure({b.id: b.incarnation_id}, erasure_generation=0,
+                                    retained_successions={b.id: hint.as_proof()})
+        assert store.get(a.id).succession == hint
         new = store.remember(old.content, now=at + timedelta(minutes=2)).record if new_incarnation_present else None
     homes.seal_destination_erasure(old.id, old.incarnation_id, succession=TERMINAL_SUCCESSION)
 
@@ -249,21 +220,8 @@ def test_receiver_exclusions_clean_absent_hints_without_withholding_a_new_same_c
     assert outcome.ok and sent['ok'], outcome.to_dict()
     assert outcome.erasure_withheld == sent['erasure_withheld'] == 0
     received = homes.read_store(homes.destination, DESTINATION_USER)
-    if historical_only:
-        after = next(item for item in received['event_list'] if item.event_id == event.event_id)
-        assert after.metadata == {} and after.event_type is MemoryEventType.SUPERSEDED
-        assert received['records'][a.id].is_current
-        with homes.as_destination(), closing(MemoryStore(load_config())) as store:
-            from daecore.memory.canonical.correction_row_data import RouteEvidence
-
-            (raw,) = store.database._connection().execute(
-                'SELECT route_evidence FROM correction_participants WHERE entry_id=?', (event.event_id,),
-            ).fetchone()
-            assert RouteEvidence.from_json(raw) == RouteEvidence('historical', UNAVAILABLE_SUCCESSION)
-            assert not store.database.retirement_conflicts([a.id])
-    else:
-        assert received['records'][a.id].succession == TERMINAL_SUCCESSION
-        assert not received['records'][a.id].is_current
+    assert received['records'][a.id].succession == TERMINAL_SUCCESSION
+    assert not received['records'][a.id].is_current
     if new is None:
         assert old.id not in received['records']
     else:

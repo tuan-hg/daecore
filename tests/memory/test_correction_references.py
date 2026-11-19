@@ -190,7 +190,7 @@ def test_a_participant_the_decision_has_no_place_for_is_still_named():
     assert ('structure', passed, '') in reference_rows(adoption)
 
 
-@pytest.mark.parametrize('basis', ['recorded', 'historical'])
+@pytest.mark.parametrize('basis', ['recorded', 'forgotten'])
 def test_an_old_retirement_notice_names_only_the_evidence_it_carried(basis):
     memory, named, entry = mem_ref('retired'), mem_ref('named'), evt_ref('notice')
     route = SuccessionEndpoint('successor', mem_ref('elsewhere'), 'b' * 64)
@@ -207,13 +207,12 @@ def test_an_old_retirement_notice_names_only_the_evidence_it_carried(basis):
                          'created_at': '2026-06-11T00:00:00Z'}})
     holders = named_by(rows)
     (kept,) = [holder for holder in holders if holder.entry_id == entry]
-    expected = {named, route.target_id} if basis == 'historical' else {named}
-    assert {target for _owner, target, _instance in kept.reference_rows()} == expected
-    assert bool(kept.signatures(route.target_id)) == (basis == 'historical')
+    assert {target for _owner, target, _instance in kept.reference_rows()} == {named}
+    assert not kept.signatures(route.target_id)
     assert kept.signatures(named) and not kept.signatures(memory)
-    # Only a route copied from the record lacks a timeline entry that carried it.
+    # The route belongs to the stored slot independently of the notice.
     alone = {row for holder in holders if holder.entry_id is None for row in holder.reference_rows()}
-    assert (('succession', route.target_id, 'b' * 64) in alone) == (basis == 'recorded')
+    assert ('succession', route.target_id, 'b' * 64) in alone
     assert ('structure', memory, '') in alone
 
 

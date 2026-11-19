@@ -66,8 +66,7 @@ def _redact_slot(conn, operation, slot, ids, pairs, current_route):
         route, lost = redact_stored_route(evidence.get('route'), kept.get('route'), ids, pairs)
         if lost:
             kept['route'] = route
-            if evidence.get('basis') != 'historical':
-                kept['basis'] = 'forgotten'
+            kept['basis'] = 'forgotten'
     if before != state or evidence != kept:
         conn.execute('UPDATE correction_participants SET preimage=?, route_evidence=?'
                      ' WHERE operation_key=? AND slot_key=?', (

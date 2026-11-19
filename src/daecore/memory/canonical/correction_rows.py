@@ -438,8 +438,6 @@ def _proved(rows: OperationRows) -> StoredOperation:
         raise CorrectionHistoryError('only a retained replacement set aside by its undo can carry its state digest')
     for place in evidence:
         participant = operation.participants[place]
-        if evidence[place].basis == 'historical' and (operation.public_id is not None and operation.kind != 'unknown' or participant.role != 'target'):
-            raise CorrectionHistoryError('a historical route hint must belong to an unidentified retirement notice')
         if participant.role == 'winner' and (operation.disposition is not WinnerDisposition.CREATED or not cancellation):
             raise CorrectionHistoryError('a replacement owns a closed period only when its undo kept it closed')
     _require_proved(operation, description=description, complete=complete, cancellation=cancellation)
@@ -719,11 +717,10 @@ def _operation_steps(stored: StoredOperation, timeline: Timeline):
     for place, part in enumerate(operation.participants):
         if part.role == 'target' and part.event_id is not None:
             rowid, at = place_of(part.event_id, operation.at)
-            # A notice can retain a route hint after the memory has become current again.
-            # Only evidence for the recorded retirement establishes a closing step.
+            # A notice establishes a closing step only with evidence of its route.
             evidence = stored.route_evidence.get(place)
             notice = operation.public_id is None or operation.kind == 'unknown'
-            if notice and (evidence is None or evidence.basis == 'historical'):
+            if notice and evidence is None:
                 continue
             kind = 'unknown_retirement' if notice else 'close'
             step = _RowStep(stored, place, kind, part.event_id, at)

@@ -18,11 +18,10 @@ class RouteEvidence:
 
     ``forgotten``: forgetting recorded it when the replacement was erased or rerouted, so an undo could no longer
     restore everything. ``recorded``: the target's stored route named the replacement's instance, which the
-    operation itself never recorded. A ``historical`` hint belongs to an old notice that does not establish the
-    memory's current retirement.
+    operation itself never recorded.
     """
 
-    basis: Literal['forgotten', 'recorded', 'historical']
+    basis: Literal['forgotten', 'recorded']
     route: SuccessionEndpoint
 
     def to_dict(self) -> dict:
@@ -34,7 +33,7 @@ class RouteEvidence:
     @classmethod
     def from_json(cls, value: str) -> RouteEvidence:
         document = json.loads(value)
-        if set(document) != {'basis', 'route'} or document['basis'] not in ('forgotten', 'recorded', 'historical'):
+        if set(document) != {'basis', 'route'} or document['basis'] not in ('forgotten', 'recorded'):
             raise ValueError('route evidence has an unknown shape')
         return cls(document['basis'], SuccessionEndpoint.from_dict(document['route']))
 

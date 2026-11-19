@@ -111,11 +111,10 @@ def named_by(rows: OperationRows) -> tuple[Holder, ...]:
     for slot in targets:
         route, basis = _recorded_route(slot)
         entry = kept.get(slot['entry_id']) if slot['entry_id'] is not None else None
-        entry_basis = 'historical' if row['kind'] == 'unknown' else 'forgotten'
-        carried = entry is not None and route is not None and basis == entry_basis
+        carried = entry is not None and row['kind'] != 'unknown' and route is not None and basis == 'forgotten'
         if entry is not None and row['kind'] == 'unknown':
             held(slot['entry_id'], slot['memory_id'], unexplained_names(
-                entry['event_type'], row['reason'], route if carried else None))
+                entry['event_type'], row['reason']))
         elif entry is not None:
             describes = slot['entry_id'] == anchor
             described = described or describes

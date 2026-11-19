@@ -47,10 +47,9 @@ def retirement_names(kind: str, reason: str | None, *, target_id: str, replaceme
     return _named(kind, reason, fields)
 
 
-def unexplained_names(kind: str, reason: str | None, recorded_route: Any = None) -> dict[str, Any]:
-    """An old retirement notice names memories through its reason and any route the notice carried."""
-    fields = {ERASURE_SUCCESSION_KEY: recorded_route} if recorded_route is not None else {}
-    return _named(kind, reason, fields)
+def unexplained_names(kind: str, reason: str | None) -> dict[str, Any]:
+    """A retirement notice with no described operation names memories through its reason."""
+    return _named(kind, reason, {})
 
 
 def route_names(route: Any) -> dict[str, Any]:
