@@ -141,6 +141,39 @@ def test_failure_after_intent_reports_pending_and_open_recovers_forward(store, m
         assert authority.pending_cancellations() == ()
 
 
+def test_recovery_queues_only_the_target_and_replacement_of_the_outstanding_undo(store, monkeypatch):
+    corrections = []
+    for port in (3000, 4000):
+        target = store.remember(f'Use port {port}.', now=_AT).record
+        winner = store.remember(f'Use port {port + 1}.', now=_AT).record
+        result = supersede_record(store, target.id, CorrectionRequest(
+            reason='The service moved.', now=_AT,
+            expected_revisions=reviewed_revisions(store, target.id, winner=winner),
+        ), replacement=Replacement(winner))
+        corrections.append((result['correction_id'], target.id, winner.id))
+
+    # Recovery visits independent decisions in id order. Settle the first and acknowledge its projection.
+    first, (pending, target_id, winner_id) = sorted(corrections)
+    revert_correction(store, first[0], now=_AT + timedelta(seconds=1))
+    for item in store.database.pending_projection():
+        store.database.complete_projection(item.seq)
+
+    def interrupt(name):
+        if name == 'correction-cancel-intent-committed':
+            raise OSError('interrupted before the canonical commit')
+
+    with monkeypatch.context() as failure:
+        failure.setattr('daecore.testing.crashpoints.crashpoint', interrupt)
+        with pytest.raises(CancellationRecoveryPending):
+            revert_correction(store, pending, now=_AT + timedelta(seconds=2))
+    config = store.authority_config
+    store.close()
+    with closing(MemoryStore(config)) as recovered:
+        assert recovered.get(target_id).is_current
+        assert {(item.record_id, item.op) for item in recovered.database.pending_projection()} == {
+            (target_id, 'upsert'), (winner_id, 'upsert')}
+
+
 def test_reverse_order_undo_composes_from_a_backup_without_reviving_either_replacement(store, tmp_path):
     a, b, first = _replace(store)
     d = store.remember('Use port 3003.', _pending_winner_for=b.id, now=_AT + timedelta(seconds=1)).record

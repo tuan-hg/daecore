@@ -61,7 +61,9 @@ def dates_changed_by_undo(conn, canceled):
         SELECT w.memory_id FROM json_each(?) seed
         JOIN correction_operations op ON op.public_id=seed.value AND op.carried_date IS NOT NULL
         JOIN correction_participants w ON w.operation_key=op.operation_key AND w.role='winner'
-        WHERE w.memory_id IS NOT NULL""", (json.dumps(canceled),))}
+        WHERE w.memory_id IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM correction_cancellations undo WHERE undo.operation_key=op.operation_key)
+        """, (json.dumps(canceled),))}
     later = carried_onward(conn, canceled)
     for (winner, _key, stored), value in zip(later, recomputed_dates(conn, later, canceled=canceled), strict=True):
         if value != stored and winner is not None:
