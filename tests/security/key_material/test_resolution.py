@@ -108,7 +108,9 @@ def test_import_job_reader_contention_reports_unavailable_and_can_retry(isolated
     writes = len(keychain_only.writes)
     with stage_export(isolated_home, km.derive_transfer_key(master.key), unlocked_export()) as job:
         group = import_job_directory(isolated_home, job.manifest.export_id).parent
-        job.record_verified(operation_id='b' * 32, journal_id='c' * 32, result=empty_verified_result(job))
+        job.bind_publication(operation_id='b' * 32, journal_id='c' * 32)
+        job.record_verified(operation_id='b' * 32, journal_id='c' * 32, journal_sha256='d' * 64,
+                            result=empty_verified_result(job))
     with acquire_lease(group / '.lease.lock', exclusive=True, create=False):
         with pytest.raises(km.KeyMaterialUnavailableError, match='could not access retained ciphertext'):
             km.resolve_master()

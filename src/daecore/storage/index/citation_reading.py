@@ -269,14 +269,44 @@ def citation_status_keys(citations: Iterable[tuple[str, Mapping[str, Any]]], *, 
     }
 
 
-def read_citation_status_keys(conn) -> dict[str, dict]:
+def read_citation_status_keys(conn, identities=None) -> dict[str, dict]:
     """Every projected memory's cached citations, keyed as ``citation_status_keys`` keys them."""
     cached: dict[str, dict] = {}
     for memory_id, edge_id, owner, locator, quote, visibility in conn.execute(
-        'SELECT memory_id, edge_id, owner, locator, quote, visibility FROM citation_statuses',
+        'SELECT memory_id, edge_id, owner, locator, quote, visibility FROM citation_statuses'
+        + (' WHERE memory_id IN (SELECT value FROM json_each(?))' if identities is not None else ''),
+        (json.dumps(identities),) if identities is not None else (),
     ):
         cached.setdefault(str(memory_id), {})[str(edge_id)] = (str(owner), str(locator), quote, str(visibility))
     return cached
+
+
+_STATUS_COLUMNS = (
+    'edge_id, visibility, memory_id, citing_scope, owner, scope, cited_document_id, file_fingerprint, locator, '
+    'quote, status, resolved_document_id, target_revision, heading, span_start, span_end, heading_entry'
+)
+
+
+def judged_statuses(conn, memory_id, citations, *, citing_scope, roots):
+    view = IndexCitationView(conn, None, roots=roots)
+    rows = []
+    for owner, entry in citations:
+        locator = locator_from_binding(entry['target_binding'], quote=entry['target_quote'], span=None)
+        visibility = view.visibility(locator.scope)
+        reading, revision = view._judge(locator, visibility)
+        rows.append((
+            entry['edge_id'], visibility.key, memory_id, citing_scope, owner, locator.scope,
+            document_id(locator.scope, locator.path), locator.file_fingerprint,
+            _binding_text(entry['target_binding']), locator.quote,
+            *_judged(reading, revision),
+        ))
+    return rows
+
+
+def read_judged_statuses(conn, identities):
+    rows = conn.execute(f'SELECT {_STATUS_COLUMNS} FROM citation_statuses '
+                        'WHERE memory_id IN (SELECT value FROM json_each(?))', (json.dumps(identities),))
+    return {tuple(row) for row in rows}
 
 
 def write_citation_statuses(
@@ -293,7 +323,6 @@ def write_citation_statuses(
     cleared statuses and advanced their revisions in this transaction; no
     prior rows remain to read or remove.
     """
-    view = IndexCitationView(conn, None, roots=roots)
     before = {} if fresh else {
         str(row[0]): (str(row[1]), str(row[2]), row[3], row[4]) for row in conn.execute(
             'SELECT edge_id, owner, locator, quote, visibility FROM citation_statuses WHERE memory_id = ?',
@@ -305,23 +334,9 @@ def write_citation_statuses(
     if not fresh:
         delete_citation_statuses(conn, memory_id)
         links_changed(conn, links_key(citing_scope))
-    rows = []
-    for owner, entry in citations:
-        locator = locator_from_binding(entry['target_binding'], quote=entry['target_quote'], span=None)
-        visibility = view.visibility(locator.scope)
-        reading, revision = view._judge(locator, visibility)
-        rows.append((
-            entry['edge_id'], visibility.key, memory_id, citing_scope, owner, locator.scope,
-            document_id(locator.scope, locator.path), locator.file_fingerprint,
-            _binding_text(entry['target_binding']), locator.quote,
-            *_judged(reading, revision),
-        ))
     conn.executemany(
-        'INSERT INTO citation_statuses(edge_id, visibility, memory_id, citing_scope, owner, scope, cited_document_id, '
-        'file_fingerprint, locator, quote, status, resolved_document_id, target_revision, heading, '
-        'span_start, span_end, heading_entry) '
-        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        rows,
+        f'INSERT INTO citation_statuses({_STATUS_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        judged_statuses(conn, memory_id, citations, citing_scope=citing_scope, roots=roots),
     )
 
 
@@ -390,7 +405,9 @@ __all__ = [
     'citation_visibility_keys',
     'clear_citation_statuses',
     'delete_citation_statuses',
+    'judged_statuses',
     'read_citation_status_keys',
+    'read_judged_statuses',
     'refresh_citation_statuses',
     'write_citation_statuses',
 ]

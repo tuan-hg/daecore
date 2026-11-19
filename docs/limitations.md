@@ -91,10 +91,9 @@ serve restored memory beside an unfinished index. See
 [checkpoint recovery](troubleshooting.md#restoring-from-a-checkpoint).
 
 `daecore memory export [FOLDER]` saves an encrypted file. `daecore memory import FILE`
-adds its memories on a device with an enabled workspace and an empty memory
-store. Each device needs an interactive terminal. Disconnect any agent memory
-sources on this device before adding memories from the file, including Claude Code
-memory connected automatically for a workspace. You can reconnect them afterwards.
+adds new saved memories alongside the ones already on this device. It works
+without a workspace and while agent memory is connected. An exact match keeps
+its local state, even if the memory is retired. Both commands need an interactive terminal.
 Export is available while Daecore is disabled. Enable Daecore before adding
 memories on this device.
 

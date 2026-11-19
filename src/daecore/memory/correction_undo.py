@@ -132,7 +132,7 @@ def _reapply_assertion(store, winner, event) -> None:
     """Assert one surviving later event again; one that cannot be rebuilt refuses."""
     from daecore.memory.records.continuity_provenance import is_native_absorption
 
-    if is_native_absorption(event):
+    if is_native_absorption(event) or event.is_duplicate_arrival:
         return
     fields = (store.database.readoption(event.event_id).assertion if event.event_type is MemoryEventType.READOPTED
               else event.metadata.get('assertion'))

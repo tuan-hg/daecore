@@ -24,7 +24,7 @@ from daecore.transfer.export_payload import ExportManifest, read_export_payload
 from daecore.transfer.members import MemberValidator
 from daecore.transfer.receipt import publication_identity_sha256
 
-IMPORT_JOB_SCHEMA_VERSION = 1
+IMPORT_JOB_SCHEMA_VERSION = 2
 
 
 def _refuse_binding():
@@ -60,6 +60,12 @@ class VerifiedPublication:
     journal_id: str
     identity_sha256: str
     result: dict[str, Any]
+    journal_sha256: str
+
+    def evidence(self) -> dict:
+        """The same historical commitment for both normal and recovered reopen."""
+        return {'operation': self.operation_id, 'journal': self.journal_id,
+                'journal_sha256': self.journal_sha256, 'result': self.result}
 
 
 class ImportJob:
@@ -92,17 +98,12 @@ class ImportJob:
                 nonlocal staged, resumed
                 payload = import_job_directory(area.home, manifest.export_id)
                 digest = hashlib.sha256(header).hexdigest()
-                if check_space is not None:
-                    check_space(manifest.total_bytes)
                 if file_probe.path_exists(payload.parent) and area.retention(payload.parent) != 'ready':
                     from daecore.daemon.maintenance.completion import (
                         open_completed_work,
                         release_completed_work,
                     )
-                    from daecore.transfer.completion import (
-                        completion_disposition,
-                        rollback_completed,
-                    )
+                    from daecore.transfer.completion import rollback_completed
 
                     with ExitStack() as proof, ExitStack() as retained:
                         prior = retained.enter_context(cls._open(area, key, manifest.export_id, digest, read_only=False))
@@ -114,7 +115,7 @@ class ImportJob:
                             ))
                         except (OSError, WorkError, LockHeldError) as exc:
                             raise TransferRefusal('completion_missing', 'the import has no completed maintenance proof') from exc
-                        if sealed is not None and completion_disposition(prior, completion) == 'published':
+                        if sealed is not None:
                             check_result_binding(area.home, manifest.export_id, digest, sealed=True)
                             proof.close()
                             resources.enter_context(retained.pop_all())
@@ -139,6 +140,8 @@ class ImportJob:
                     prior = area.collect_released(payload.parent, reference=digest)
                     if prior.status not in {'absent', 'removed'}:
                         raise TransferRefusal('import_job_pending', 'the existing import still needs its owner')
+                if check_space is not None:
+                    check_space(manifest)
                 group = resources.enter_context(area.allocate(
                     IMPORT_WORK_KIND, work_id=manifest.export_id, reference=digest,
                     reason='unpublished export file staging',
@@ -150,7 +153,7 @@ class ImportJob:
                     db.execute(f'PRAGMA user_version={IMPORT_JOB_SCHEMA_VERSION}')
                     db.execute('CREATE TABLE job (id INTEGER PRIMARY KEY CHECK(id=1), manifest BLOB NOT NULL,'
                                ' digest TEXT NOT NULL, phase TEXT NOT NULL, operation_id TEXT, journal_id TEXT,'
-                               ' identity_sha256 TEXT, result BLOB)')
+                               ' identity_sha256 TEXT, result BLOB, journal_sha256 TEXT)')
                     db.execute('CREATE TABLE members (line BLOB NOT NULL)')
                     db.execute("INSERT INTO job(id, manifest, digest, phase) VALUES (1, ?, ?, 'validated')",
                                (header, digest))
@@ -169,25 +172,29 @@ class ImportJob:
 
     @classmethod
     @contextmanager
-    def open(cls, home: Path, key: bytes, *, export_id: str, manifest_digest: str, read_only: bool = True) -> Iterator[ImportJob]:
+    def open(cls, home: Path, key: bytes, *, export_id: str, manifest_digest: str, read_only: bool = True,
+             publication: tuple[str, str] | None = None) -> Iterator[ImportJob]:
         """Join a reader lease or acquire the exclusive owner for terminal cleanup."""
         with ExitStack() as resources:
             area = WorkArea(home) if read_only else resources.enter_context(import_owner(home))
-            with cls._open(area, key, export_id, manifest_digest, read_only=read_only) as job:
+            with cls._open(area, key, export_id, manifest_digest, read_only=read_only, publication=publication) as job:
                 yield job
 
     @classmethod
     @contextmanager
-    def _open(cls, area, key, export_id, manifest_digest, *, read_only):
+    def _open(cls, area, key, export_id, manifest_digest, *, read_only, publication=None):
         from daecore.storage.database import open_encrypted_db
 
         payload = import_job_directory(area.home, export_id)
         with ExitStack() as resources:
             group = None
+            reference = _operation_reference(*publication) if publication is not None else None
             if read_only:
-                resources.enter_context(area.read_payload(payload.parent))
+                resources.enter_context(area.read_payload(payload.parent, reference=reference))
             else:
                 group = resources.enter_context(area.open(payload.parent))
+                if reference is not None and group.reference != reference:
+                    raise _refuse_binding()
             target = import_state_path(payload)
             # Terminal cleanup changes only work retention. Even the exclusive
             # owner can inspect and release a job with a read-only database.
@@ -221,41 +228,48 @@ class ImportJob:
     def _identity(self, result):
         if (not isinstance(result, dict)
                 or set(result) != {'export_id', 'manifest_digest', 'verified', 'publication_identity',
-                                   'index_chunk_count', 'erasure_withheld'}
+                                   'index_chunk_count', 'erasure_withheld', 'already_here', 'skipped_records', 'removed_links'}
                 or result['export_id'] != self.manifest.export_id or result['manifest_digest'] != self.manifest_digest
                 or result['verified'] is not True
-                or any(type(result[k]) is not int or result[k] < 0 for k in ('index_chunk_count', 'erasure_withheld'))):
+                or any(type(result[k]) is not int or result[k] < 0 for k in (
+                    'index_chunk_count', 'erasure_withheld', 'already_here', 'skipped_records', 'removed_links'))):
             raise _refuse_binding()
         return publication_identity_sha256(result['publication_identity'])
 
     def verified_publication(self) -> VerifiedPublication | None:
-        phase, operation, journal, digest, result = self._db.execute(
-            'SELECT phase, operation_id, journal_id, identity_sha256, result FROM job WHERE id=1'
+        phase, operation, journal, digest, result, journal_digest = self._db.execute(
+            'SELECT phase, operation_id, journal_id, identity_sha256, result, journal_sha256 FROM job WHERE id=1'
         ).fetchone()
-        if phase == 'validated' and all(value is None for value in (operation, journal, digest, result)):
+        if phase == 'validated' and all(value is None for value in (operation, journal, digest, result, journal_digest)):
             return None
         _operation_reference(operation, journal)
-        if phase != 'verified':
+        if phase != 'verified' or not is_lower_hex(journal_digest, 64):
             raise _refuse_binding()
         document = json.loads(result)
         if self._identity(document) != digest:
             raise _refuse_binding()
-        return VerifiedPublication(operation, journal, digest, document)
+        return VerifiedPublication(operation, journal, digest, document, journal_digest)
 
-    def record_verified(self, *, operation_id: str, journal_id: str, result: dict[str, Any]) -> None:
+    def bind_publication(self, *, operation_id: str, journal_id: str) -> None:
+        """Keep the job readable until maintenance proves rollback or sealed completion."""
+        reference = _operation_reference(operation_id, journal_id)
+        if self._group is None or self.phase != 'validated' or self._group.reference != self.manifest_digest:
+            raise _refuse_binding()
+        self._group.retain('retained', reason='import awaits maintenance completion', reference=reference)
+
+    def record_verified(self, *, operation_id: str, journal_id: str, journal_sha256: str,
+                        result: dict[str, Any]) -> VerifiedPublication:
         """Seal fresh-verifier evidence for the exact operation before it reopens."""
         reference = _operation_reference(operation_id, journal_id)
         digest = self._identity(result)
-        if self._group is None or self.phase != 'validated' or self._group.reference != self.manifest_digest:
+        if (not is_lower_hex(journal_sha256, 64) or self._group is None or self.phase != 'validated'
+                or self._group.reference != reference):
             raise _refuse_binding()
-        # If the process dies between retention and SQL commit, the named
-        # journal still owns rollback and can release this exact dependency.
-        self._group.retain('retained', reason='verified publication awaits maintenance completion',
-                           reference=reference)
         with self._db:
             self._db.execute("UPDATE job SET phase='verified', operation_id=?, journal_id=?,"
-                             ' identity_sha256=?, result=? WHERE id=1',
-                             (operation_id, journal_id, digest, canonical_json(result)))
+                             ' identity_sha256=?, result=?, journal_sha256=? WHERE id=1',
+                             (operation_id, journal_id, digest, canonical_json(result), journal_sha256))
+        return VerifiedPublication(operation_id, journal_id, digest, result, journal_sha256)
 
     def release(self, *, operation_id: str, journal_id: str) -> None:
         """Release after the completion owner proves reopen or rollback for this pair."""

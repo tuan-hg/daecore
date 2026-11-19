@@ -601,6 +601,7 @@ def test_publication_refuses_a_passage_bound_to_another_valid_text(generation):
 
 
 def test_empty_catalog_removal_waits_for_idle_handles_and_retries(generation):
+    from daecore.storage.index.errors import SchemaMismatchError
     from daecore.storage.index.shared_generations import remove_empty_catalog
 
     path, catalog_path, _ = generation
@@ -608,7 +609,11 @@ def test_empty_catalog_removal_waits_for_idle_handles_and_retries(generation):
     with SharedObjects(catalog_path, KEY) as idle:
         _drain(idle)
         assert not remove_empty_catalog(catalog_path, KEY)
-    assert remove_empty_catalog(catalog_path, KEY)
+        identity = idle.identity
+    different = ('0' if identity[0] != '0' else '1') + identity[1:]
+    with pytest.raises(SchemaMismatchError, match='changed identity'):
+        remove_empty_catalog(catalog_path, KEY, expected_identity=different)
+    assert remove_empty_catalog(catalog_path, KEY, expected_identity=identity)
     assert not catalog_path.exists()
     assert not catalog_path.with_name(catalog_path.name + '.roots').exists()
 

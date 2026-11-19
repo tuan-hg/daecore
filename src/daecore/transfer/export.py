@@ -14,7 +14,13 @@ from typing import Any
 from daecore import disk_capacity, file_probe, term
 from daecore._exclusive_lock import LockHeldError
 from daecore.operation_files import WorkArea, WorkError
-from daecore.transfer.contracts import DISK_SAFETY_MARGIN_BYTES, ExportOutcome, TransferRefusal
+from daecore.transfer.contracts import (
+    DISK_SAFETY_MARGIN_BYTES,
+    ExportOutcome,
+    Progress,
+    TransferRefusal,
+    silent_progress,
+)
 from daecore.transfer.export_file import (
     CHUNK_BYTES,
     DEFAULT_KDF_COST,
@@ -47,7 +53,7 @@ def _require_folder_space(folder: Path, file_bytes: int) -> None:
 
 
 def export_memories(config: Any, *, folder: Path, approve: Callable[[ExportPreview], bool],
-                    show_code: Callable[[ExportCode, ExportOutcome], None], progress: Callable[[str, str], None] | None = None,
+                    show_code: Callable[[ExportCode, ExportOutcome], None], progress: Progress | None = None,
                     kdf_cost: KdfCost = DEFAULT_KDF_COST) -> ExportOutcome:
     from daecore.memory.canonical.location import resolve_memory_store_location
     from daecore.memory.publication import checked_handoff
@@ -62,7 +68,9 @@ def export_memories(config: Any, *, folder: Path, approve: Callable[[ExportPrevi
     home = resolve_memory_store_location(config).home.resolve()
     work = None
     path = None
+    report = progress or silent_progress
     try:
+        report('Preparing saved memories', None)
         folder = Path(folder).resolve()
         if folder.is_relative_to(home) or not file_probe.path_is_dir(folder) or not os.access(folder, os.W_OK):
             raise TransferRefusal('export_folder_invalid', 'choose a writable folder outside the Daecore home')
@@ -95,11 +103,16 @@ def export_memories(config: Any, *, folder: Path, approve: Callable[[ExportPrevi
                 if not approve(ExportPreview(folder, manifest, snapshot.withheld_native_records, snapshot.converted_kinds)):
                     raise TransferRefusal('declined', 'export cancelled')
                 code = ExportCode.generate()
+
+                def wrote(done):
+                    report('Writing the export file', (done, size))
+
+                wrote(0)
                 with area.atomic_file() as staged:
-                    if progress:
-                        progress('writing', 'Writing the encrypted export file')
-                    write_export_payload(ExportFileWriter(staged.handle, code, cost=kdf_cost), manifest,
+                    write_export_payload(ExportFileWriter(staged.handle, code, cost=kdf_cost,
+                                                         on_bytes=wrote if progress else None), manifest,
                                          snapshot.member_lines())
+                    report('Saving the export file', None)
                     with checked_handoff(lambda: refuse_erasure_after_snapshot(config, snapshot, master_key=key)):
                         path = staged.publish_new(chain((first,), names))
                     if path is None:
@@ -119,6 +132,7 @@ def export_memories(config: Any, *, folder: Path, approve: Callable[[ExportPrevi
                                                  refusal_code='code_display_failed', path=path)
                         return ExportOutcome(False, f'{reason} No export file was saved.',
                                              refusal_code='code_display_failed')
+                    report('Finishing the export', None)
     except TransferRefusal as exc:
         return ExportOutcome(False, exc.reason, refusal_code=exc.code, recovery_command=exc.repair)
     except (OSError, WorkError) as exc:

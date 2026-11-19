@@ -583,6 +583,24 @@ def exact_text_sha256(content: str) -> str:
     return exact_text_digest(content).hex()
 
 
+def embedded_texts(conn, texts):
+    """Select existing shared vectors by their exact input bytes, under the writer's generation lease."""
+    by_digest = {exact_text_digest(text): text for text in texts}
+    if not by_digest:
+        return set()
+    marks = ','.join('?' for _ in by_digest)
+    rows = conn.execute(
+        'SELECT a.text_sha256_bytes,v.embedding_ref,c.rowid FROM search_atoms a '
+        'LEFT JOIN vec_chunks v ON v.rowid=a.atom_id LEFT JOIN vec_codes c ON c.rowid=a.atom_id '
+        f'WHERE a.text_sha256_bytes IN ({marks})', tuple(by_digest))
+    existing = set()
+    for digest, vector, code in rows:
+        if vector is None or code is None:
+            raise ValueError('an existing search text has an incomplete vector')
+        existing.add(by_digest[digest])
+    return existing
+
+
 def bind_chunk_text(conn, *, chunk_id: str, content: str) -> int:
     """Bind a persisted chunk to its immutable text within the caller's transaction."""
     chunk = conn.execute(

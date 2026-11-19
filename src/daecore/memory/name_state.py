@@ -49,7 +49,7 @@ class AssertionBasis:
 
 
 def _authored_assertion(event) -> bool:
-    if event.event_type not in ASSERTION_EVENT_TYPES or is_native_absorption(event):
+    if event.event_type not in ASSERTION_EVENT_TYPES or is_native_absorption(event) or event.is_duplicate_arrival:
         return False
     # These retained events initialized lifecycle deadlines during conversion;
     # they did not resave or endorse the memory's text. Keep the event intact

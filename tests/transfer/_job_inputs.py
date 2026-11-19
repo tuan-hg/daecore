@@ -52,14 +52,15 @@ def empty_verified_result(job):
     identity = {
         'schema_version': PUBLICATION_RECEIPT_SCHEMA_VERSION,
         'counts': dict(records=0, converted_records=0, events=0, corrections=0),
-        'current_count': 0, 'index_memory_count': 0,
+        'current_count': 0, 'index_memory_count': 0, 'index_generation_sha256': digest,
+        'store_before': dict(records=0, events=0, added_through=0, correction_operations=0, kept=digest, kept_audited=digest, audits=digest),
         **dict.fromkeys(('record_ids_sha256', 'current_ids_sha256', 'record_payloads_sha256',
                          'event_payloads_sha256', 'correction_payloads_sha256', 'index_memory_ids_sha256'), digest),
         'exclusion_authority': Exclusions({}, ()).inventory(),
         'cancellation_recovery': {'events': 0, 'event_ids_sha256': digest},
     }
     return dict(export_id=job.manifest.export_id, manifest_digest=job.manifest_digest, verified=True,
-                publication_identity=identity, erasure_withheld=0, index_chunk_count=0)
+                publication_identity=identity, erasure_withheld=0, index_chunk_count=0, already_here=0, skipped_records=0, removed_links=0)
 
 @contextmanager
 def stage_export(home, key, reader):

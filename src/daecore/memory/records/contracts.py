@@ -120,6 +120,11 @@ class MemoryEventType(str, Enum):
 # Authored assertions affect provenance, reviewed state and dependency proof.
 # Their history is portable; lifecycle credit is a separate, local decision.
 ASSERTION_EVENT_TYPES = frozenset({MemoryEventType.REAFFIRMED, MemoryEventType.REINFORCED, MemoryEventType.READOPTED})
+DUPLICATE_ARRIVAL_OUTCOME = 'duplicate_refused'
+
+
+def duplicate_arrival_metadata(kind, metadata: dict) -> bool:
+    return kind == MemoryEventType.REINFORCED and metadata.get('outcome') == DUPLICATE_ARRIVAL_OUTCOME
 
 
 def assertion_credit(metadata: dict) -> bool:

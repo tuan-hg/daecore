@@ -19,7 +19,7 @@ import os
 import stat
 import time
 import uuid
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from pathlib import Path
 
@@ -221,41 +221,7 @@ class _PublicationFile:
 
     def withdraw_published(self) -> None:
         """Withdraw this stream after a failed handoff, preserving a replacement at its name."""
-        destination, original = self.published
-
-        def matches(info):
-            return (os.path.samestat(original, info) and original.st_size == info.st_size
-                    and original.st_mtime_ns == info.st_mtime_ns)
-
-        with control_directory(destination.parent) as parent:
-            name = destination if os.name == 'nt' else destination.name
-            try:
-                if not matches(os.stat(name, dir_fd=parent, follow_symlinks=False)):
-                    return
-            except FileNotFoundError:
-                return
-            # Move into our guarded directory before unlinking. A last-moment
-            # replacement must survive the interval between inspection and rename.
-            with self.area._publication_guard(create=True):
-                held = self.area.root / f'withdrawn-{uuid.uuid4().hex}'
-                try:
-                    os.rename(name, held, src_dir_fd=parent)
-                except FileNotFoundError:
-                    return
-                if matches(held.lstat()):
-                    held.unlink()
-                else:
-                    try:
-                        if os.name == 'nt':
-                            os.rename(held, destination)
-                        else:
-                            os.link(held, name, dst_dir_fd=parent, follow_symlinks=False)
-                            held.unlink()
-                    except OSError as exc:
-                        raise WorkError(f'the replaced entry was preserved at {held}') from exc
-                sync_parent(destination)
-                with contextlib.suppress(OSError, WorkError, LockHeldError):
-                    self.area._retire_publication_root(deadline=time.monotonic())
+        self.area.withdraw_if_unchanged(*self.published)
 
     def discard(self, *, timeout: float = 10.0) -> None:
         """Remove this unpublished file now, for bytes that must not outlive their use.
@@ -314,6 +280,56 @@ class WorkArea(_WorkRoot):
             return cls(home)
         return cls(home, root=destination.parent / cls._publication_name(home))
 
+
+    def withdraw_if_unchanged(self, destination: Path, original: os.stat_result, *, sha256: str | None = None,
+                              on_bytes: Callable[[int, int], None] | None = None) -> bool:
+        """Remove the observed file, checking its contents when a read digest is supplied."""
+        from daecore.file_read import FileChangedError
+
+        def matches(info):
+            return (os.path.samestat(original, info) and original.st_size == info.st_size
+                    and original.st_mtime_ns == info.st_mtime_ns)
+
+        with control_directory(destination.parent) as parent:
+            name = destination if os.name == 'nt' else destination.name
+            try:
+                if not matches(os.stat(name, dir_fd=parent, follow_symlinks=False)):
+                    return False
+            except FileNotFoundError:
+                return False
+            # Move into our guarded directory before unlinking. A last-moment
+            # replacement must survive the interval between inspection and rename.
+            with self._publication_guard(create=True):
+                held = self.root / f'withdrawn-{uuid.uuid4().hex}'
+                restore = False
+                try:
+                    try:
+                        os.rename(name, held, src_dir_fd=parent)
+                    except FileNotFoundError:
+                        return False
+                    restore = True
+                    if not matches(held.lstat()):
+                        return False
+                    if sha256 is not None:
+                        require_preimage(held, sha256, on_bytes=on_bytes)
+                    held.unlink()
+                    restore = False
+                    return True
+                except (PreimageChanged, FileChangedError):
+                    return False
+                finally:
+                    if restore:
+                        try:
+                            if os.name == 'nt':
+                                os.rename(held, destination)
+                            else:
+                                os.link(held, name, dst_dir_fd=parent, follow_symlinks=False)
+                                held.unlink()
+                        except OSError as exc:
+                            raise WorkError(f'the export file was preserved at {held}') from exc
+                    sync_parent(destination)
+                    with contextlib.suppress(OSError, WorkError, LockHeldError):
+                        self._retire_publication_root(deadline=time.monotonic())
 
     def publication_areas(self, *, budget=None) -> tuple[WorkArea, ...]:
         """Read only the exact external boundaries registered by publishers."""
@@ -543,6 +559,32 @@ class WorkArea(_WorkRoot):
             return heapq.nsmallest(_MAX_GROUPS, names(), key=lambda name: (name <= after, name))
 
 
+    def retained_references(self, kind: str, *, deadline: float) -> set[str]:
+        """Read every retained reference of this kind, or refuse an incomplete inventory."""
+        if kind not in WORK_KINDS:
+            raise WorkError('unknown work kind')
+        try:
+            self._check_root()
+        except FileNotFoundError:
+            return set()
+        references = set()
+        with os.scandir(self.root) as children:
+            for child in children:
+                if time.monotonic() >= deadline:
+                    raise WorkError('the retained work inventory could not finish in time')
+                match = _GROUP.fullmatch(child.name)
+                if match and match[1] == kind:
+                    path = self.root / child.name
+                    try:
+                        record = read_record(path, self.home)
+                    except FileNotFoundError:
+                        if file_probe.path_exists(path):
+                            raise WorkError('a work group has no retention record') from None
+                        continue
+                    if record['state'] != 'ready' and record['reference'] is not None:
+                        references.add(record['reference'])
+        return references
+
     def retention(self, path: Path) -> Retention:
         """Read the lifetime hint; domain journals still decide disposability."""
         path = Path(path).absolute()
@@ -644,14 +686,15 @@ class WorkArea(_WorkRoot):
         raise LockHeldError('external readers are changing; retry the operation')
 
     @contextlib.contextmanager
-    def read_payload(self, path: Path, *, timeout: float = 10.0, witness: bool = False) -> Iterator[Path]:
+    def read_payload(self, path: Path, *, timeout: float = 10.0, witness: bool = False,
+                     reference: str | None = None) -> Iterator[Path]:
         """Pin a payload. A custody witness may inspect abandoned bytes but must never collect them."""
-        with self._reader(path, timeout=timeout, witness=witness) as payload:
+        with self._reader(path, timeout=timeout, witness=witness, reference=reference) as payload:
             yield payload
 
     @contextlib.contextmanager
     def _reader(self, path: Path, *, pin: bool = False, exclusive: bool = False, witness: bool = False,
-                timeout: float = 10.0) -> Iterator[Path]:
+                timeout: float = 10.0, reference: str | None = None) -> Iterator[Path]:
         path = Path(path).absolute()
         if path.parent != self.root or not _GROUP.fullmatch(path.name):
             raise WorkError('reader is outside this work area')
@@ -660,6 +703,8 @@ class WorkArea(_WorkRoot):
             lease.__enter__()
             try:
                 record = read_record(path, self.home)
+                if reference is not None and record['reference'] != reference:
+                    raise WorkError('the retained work belongs to another operation')
                 if pin:
                     if record['state'] != 'ready' or file_probe.path_exists(path / 'payload'):
                         raise WorkError('external reader bookkeeping has an unexpected dependency')

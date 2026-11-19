@@ -21,14 +21,19 @@ from daecore.transfer.import_job import ImportJob
 from tests.transfer._harness import DESTINATION_USER
 
 
-def _published(homes, crash_at='import-reopened-pre-result'):
+def _published(homes, crash_at='import-reopened-pre-result', *, recovered=False):
     homes.seed_source()
     homes.prepare_destination()
     previews = []
     exported, code = homes.export(approve=lambda preview: previews.append(preview) or True)
     assert exported.ok
-    child = homes.import_child(exported.path, code, crash_at=crash_at)
-    assert child.returncode == CRASH_EXIT_CODE, child.stderr
+    killed = homes.import_child(exported.path, code, crash_at='transfer-sealed-pre-reopen' if recovered else crash_at)
+    assert killed.returncode == CRASH_EXIT_CODE, killed.stderr
+    if recovered:
+        from tests.transfer.test_populated_recovery import child
+        finish = child(homes, exported.path, code, crash=crash_at, mode='recover')
+        assert finish.returncode == CRASH_EXIT_CODE, (finish.stderr, finish.stdout)
+        assert finish.stderr.count('entered the fresh verifier') == 1
     path = import_job_directory(homes.destination, exported.export_id) / 'state.enc'
     key = derive_transfer_key(homes.destination_master())
     digest = hashlib.sha256(previews[0].manifest.line()).hexdigest()
@@ -84,6 +89,28 @@ def test_missing_or_changed_completion_cannot_release_a_verified_job(homes, dama
     outcome = homes.import_file(exported.path, code)
     assert outcome.refusal_code == 'completion_missing'
     assert state.read_bytes() == before and _population(homes) == population
+
+
+@pytest.mark.parametrize('damage', ['seal', 'journal'])
+@pytest.mark.parametrize('recovered', [False, True])
+def test_after_reopen_cleanup_requires_the_original_seal_and_journal(homes, damage, recovered):
+    from daecore.storage.database import open_encrypted_db
+    from daecore.transfer.journal import ROLLBACK_FAMILY
+
+    exported, _, key, _, seal, state, proof = _published(homes, recovered=recovered)
+    if damage == 'journal':
+        journal = ROLLBACK_FAMILY.rollback_dir_path(homes.destination, seal.journal_id)
+        (journal / 'additional-evidence').write_bytes(b'changed after reopening')
+    else:
+        with homes.as_destination(), closing(open_encrypted_db(state, key)) as db:
+            result = json.loads(db.execute('SELECT result FROM job WHERE id=1').fetchone()[0])
+            result['index_chunk_count'] += 1
+            db.execute('UPDATE job SET result=? WHERE id=1', (json.dumps(result),))
+            db.commit()
+    collected = _collect(homes)
+    assert not result_path(homes.destination, exported.export_id).exists()
+    assert state.exists() and proof.exists()
+    assert any(item.status == 'retained' for item in collected)
 
 
 def test_a_staging_reader_defers_release_after_the_result_is_sealed(homes):
@@ -178,7 +205,7 @@ def test_the_encrypted_seal_restores_a_changed_import_record(homes):
 
 
 def test_missing_preimage_preserves_the_exact_terminal_proof(homes):
-    from daecore.transfer.recovery import ROLLBACK_FAMILY
+    from daecore.transfer.journal import ROLLBACK_FAMILY
 
     exported, code, _, _, seal, state, proof = _published(homes)
     with homes.as_destination(), operation_scope(
@@ -272,7 +299,7 @@ def test_job_and_import_record_never_retain_export_secrets(homes):
     exported, code, key, _, _, state, _ = _published(homes)
     with closing(open_encrypted_db(state, key, mode='recovery-ro')) as db:
         assert [row[1] for row in db.execute('PRAGMA table_info(job)')] == [
-            'id', 'manifest', 'digest', 'phase', 'operation_id', 'journal_id', 'identity_sha256', 'result',
+            'id', 'manifest', 'digest', 'phase', 'operation_id', 'journal_id', 'identity_sha256', 'result', 'journal_sha256',
         ]
         row = db.execute('SELECT manifest, result FROM job').fetchone()
         assert all(code.reveal().encode() not in value for value in row)
@@ -283,4 +310,5 @@ def test_job_and_import_record_never_retain_export_secrets(homes):
     assert code.reveal() not in json.dumps(result.to_dict())
     assert set(json.loads(result.path.read_bytes())) == {
         'export_id', 'manifest_digest', 'verified', 'publication_identity', 'erasure_withheld', 'index_chunk_count',
+        'already_here', 'skipped_records', 'removed_links',
     }

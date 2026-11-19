@@ -9,7 +9,6 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from tests._helpers.evidence_ids import mem_ref
 from tests._helpers.records import commit_test_records
 
 
@@ -473,40 +472,6 @@ class CanonicalDatabaseTests:
             finally:
                 reopened.close()
 
-
-    def test_transfer_emptiness_includes_every_memory_bound_residue(self) -> None:
-        database = self._database()
-        try:
-            conn = database._connection()
-            assert database.transfer_population_is_empty()
-            record_id = mem_ref('transfer-residue')
-            conn.execute(
-                'INSERT INTO stamp_ledger(ts, record_id, payload) VALUES (?,?,?)',
-                ('2026-01-01T00:00:00Z', record_id, '{}'),
-            )
-            conn.commit()
-            assert not database.transfer_population_is_empty()
-            conn.execute('DELETE FROM stamp_ledger')
-            conn.execute(
-                'INSERT INTO mirror_reconcile_state(record_id) VALUES (?)',
-                (record_id,),
-            )
-            conn.commit()
-            assert not database.transfer_population_is_empty()
-            conn.execute('DELETE FROM mirror_reconcile_state')
-            conn.execute(
-                'INSERT INTO query_result_links('
-                'occurrence_id, memory_id, kind, final_rank, lifecycle_credit'
-                ') VALUES (?,?,?,?,?)',
-                ('occ-transfer-residue', record_id, 'owned_memory', 1, 0),
-            )
-            conn.commit()
-            assert not database.transfer_population_is_empty()
-            conn.execute('DELETE FROM query_result_links')
-            conn.commit()
-            assert database.transfer_population_is_empty()
-        finally:
-            database.close()
 
     def test_transfer_snapshot_names_a_malformed_record_without_its_contents(self) -> None:
         from daecore.memory.canonical.errors import MemoryStoreIntegrityError

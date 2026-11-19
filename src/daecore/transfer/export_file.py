@@ -27,10 +27,11 @@ key derivation, so a hostile file cannot make the importing device exhaust its m
 """
 from __future__ import annotations
 
+import hashlib
 import re
 import secrets
 import struct
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import BinaryIO
 
@@ -166,6 +167,7 @@ class ExportFileWriter:
         *,
         cost: KdfCost = DEFAULT_KDF_COST,
         chunk_bytes: int = CHUNK_BYTES,
+        on_bytes: Callable[[int], None] | None = None,
     ) -> None:
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -192,6 +194,10 @@ class ExportFileWriter:
         self._counter = 0
         self._finished = False
         stream.write(self._header)
+        self._written = len(self._header)
+        self._on_bytes = on_bytes
+        if on_bytes:
+            on_bytes(self._written)
 
     def write(self, data: bytes) -> None:
         if self._finished:
@@ -215,6 +221,9 @@ class ExportFileWriter:
         nonce = self._stream_nonce + struct.pack('>IB', self._counter, int(last))
         self._stream.write(self._aead.encrypt(nonce, plaintext, self._header))
         self._counter += 1
+        self._written += len(plaintext) + _TAG_BYTES
+        if self._on_bytes:
+            self._on_bytes(self._written)
 
 
 @dataclass(frozen=True)
@@ -264,10 +273,13 @@ def read_header(stream: BinaryIO) -> ExportFileHeader:
 class ExportFileReader:
     """Open one export file: read its header, take a code, then stream its plaintext."""
 
-    def __init__(self, stream: BinaryIO) -> None:
+    def __init__(self, stream: BinaryIO, *, on_bytes: Callable[[int], None] | None = None) -> None:
         self.header = read_header(stream)
         self._stream = stream
         self._aead = None
+        self.file_sha256: str | None = None
+        self._on_bytes = on_bytes
+        self.checked_bytes = len(self.header.raw)
 
     def unlock(self, code: ExportCode) -> None:
         """Unwrap the payload key, or refuse with ``export_code_wrong``. Each call derives once."""
@@ -291,6 +303,7 @@ class ExportFileReader:
             raise ValueError('the export file is still locked')
         header = self.header
         sealed_bytes = header.chunk_bytes + _TAG_BYTES
+        digest = hashlib.sha256(header.raw)
         current = _read_up_to(self._stream, sealed_bytes)
         counter = 0
         while True:
@@ -305,8 +318,13 @@ class ExportFileReader:
                 plaintext = self._aead.decrypt(nonce, current, header.raw)
             except InvalidTag as exc:
                 raise _damaged() from exc
+            digest.update(current)
             yield plaintext
+            self.checked_bytes += len(current)
+            if self._on_bytes:
+                self._on_bytes(self.checked_bytes)
             if last:
+                self.file_sha256 = digest.hexdigest()
                 return
             counter += 1
             current = following

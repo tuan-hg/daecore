@@ -3,19 +3,22 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from daecore import file_probe, term
+from daecore import file_probe
 from daecore.memory.records.correction_history.undone_effects import UndoneEffects
 from daecore.transfer import verification
+from daecore.transfer.classification import ImportDecisions, decide
 from daecore.transfer.contracts import (
     PUBLICATION_RECEIPT_SCHEMA_VERSION,
+    Progress,
     TransferError,
     TransferRefusal,
+    silent_progress,
 )
 from daecore.transfer.export_payload import ExportManifest
 from daecore.transfer.import_job import ImportJob
@@ -32,9 +35,7 @@ from daecore.transfer.receipt import (
     update_json_digest,
 )
 
-Progress = Callable[[str, str], None]
 REPAIR_STATUS = 'daecore status'
-REPAIR_ABSORB = 'daecore add <repository>'
 CLOCK_SKEW_TOLERANCE = timedelta(hours=24)
 
 
@@ -43,35 +44,38 @@ def _staged_members(state: ImportJob) -> Iterator[tuple[str, dict[str, Any]]]:
         yield decode_member(line)
 
 
-def _plan_admission(
-    validator: MemberValidator,
-    erasure: Any,
-) -> set[str]:
-    """Decide, from identities alone, which members the destination admits."""
-    refused: set[str] = set()
-    if erasure.marker_count:
-        for record_id, incarnation in validator.incarnations.items():
-            # Exact-incarnation markers govern every incoming record. The
-            # identity-only marker prevents forgotten words from re-entering
-            # through native conversion on this or any earlier transfer hop.
-            # Ordinary authored owned memory still moves under explicit
-            # operator approval; continuity-derived memory remains fenced.
-            if erasure.is_refused(record_id, incarnation) or (
-                record_id in validator.converted_record_ids
-                and erasure.is_identity_refused(record_id)
-            ):
-                refused.add(record_id)
-    # Validation already proved every owned reference belongs to this snapshot.
-    # Only refused identities can become unavailable; no second payload scan or
-    # competing reference set is needed before scrubbing surviving members.
-    return refused
+def _import_read_view(config, identities, master_key, state):
+    from daecore.memory.canonical.database import CanonicalDatabase
+    from daecore.memory.canonical.errors import (
+        MemoryQueryChanged,
+        MemoryStoreIntegrityError,
+        MemoryStoreReadError,
+    )
+    from daecore.memory.canonical.location import resolve_memory_store_location
+    from daecore.memory.canonical.store_schema import EncryptedSchemaMismatchError
+    from daecore.security.key_material import derive_memory_key
+    from daecore.sqlite_identity import DatabaseIntegrityError
+    from daecore.storage.database import DB_DATABASE_ERRORS
+
+    location = resolve_memory_store_location(config)
+    if not file_probe.path_exists(location.store_dir / 'store.enc'):
+        return 0, {}, False
+    try:
+        with closing(CanonicalDatabase(location.store_dir, derive_memory_key(master_key), mode='recovery-ro')) as store:
+            return store.import_read_view(identities, export_id=state.manifest.export_id,
+                                          manifest_digest=state.manifest_digest)
+    except (DatabaseIntegrityError, EncryptedSchemaMismatchError, MemoryQueryChanged, MemoryStoreIntegrityError,
+            MemoryStoreReadError, *DB_DATABASE_ERRORS) as exc:
+        raise TransferRefusal('destination_not_ready', str(exc), repair=REPAIR_DOCTOR) from exc
 
 
 @dataclass
-class _Published:
+class PublishedMemories:
     record_ids: list[str]
     current_ids: list[str]
     counts: dict[str, int]
+    replayed: bool = False
+    write: Any = None
     _record_digest: Any = field(default_factory=hashlib.sha256, repr=False)
     _event_digest: Any = field(default_factory=hashlib.sha256, repr=False)
     _correction_digest: Any = field(default_factory=hashlib.sha256, repr=False)
@@ -136,7 +140,7 @@ def _plan_arrival(validator: MemberValidator, refused: set[str], *, now: datetim
     return _Arrival(at=now, export_id=export_id)
 
 
-def _arrival_event(record: Any, arrival: _Arrival) -> Any:
+def _arrival_event(record: Any, arrival: _Arrival, detail: str | None = None) -> Any:
     from daecore.memory.records.annotations import active_annotations
     from daecore.memory.records.contracts import MemoryEventType
     from daecore.memory.records.schema import MemoryEvent
@@ -148,7 +152,7 @@ def _arrival_event(record: Any, arrival: _Arrival) -> Any:
         event_id='evt_' + hashlib.sha256(
             f'daecore.transfer.arrival.v1\0{arrival.export_id}\0{record.id}\0{record.incarnation_id}'.encode()
         ).hexdigest(),
-        reason='added from an export file',
+        reason=detail or 'added from an export file',
         metadata={
             'lifecycle_credit': record.is_current, 'current': record.is_current,
             'tier_mode': record.tier_mode.value,
@@ -188,33 +192,84 @@ def _raw_members(state):
         yield kind, factories[kind].from_dict(payload)
 
 
-def _arriving_members(store, arrival, arrival_ids):
+def _arrival_detail(original, *, replacement, citations):
+    details = [original] if original else []
+    if replacement:
+        details.append('This memory was retired on the exporting device. Its replacement link was left out on this device.')
+    if citations:
+        details.append('A citation was left out on this device.' if len(citations) == 1
+                       else 'Some citations were left out on this device.')
+    return ' '.join(details) or None
+
+
+def _arriving_members(store, plan, arrival_ids):
     """Insert local arrivals after retained events, before the decisions that reference them."""
+    from daecore.memory.canonical.reference_cleanup import OmittedSuccessions
     from daecore.transfer.convert import arrival_is_due
 
+    arrival = plan.arrival
+    accepted = plan.accepted
+    details = dict(pair for group in plan.decisions.groups for pair in group.arrival_details)
+    omitted = plan.omitted_entries
+    detached = {identity for group in plan.decisions.groups if group.status != 'carried_whole'
+                for identity in group.members}
+    routes = {}
+    citations = {}
+    for link in plan.decisions.removed_links:
+        if link.relationship == 'citation':
+            citations.setdefault(link.owner, set()).add(link.edge_id)
+        else:
+            routes[link.owner] = link.target
+    successions = OmittedSuccessions()
+
+    def retain(event):
+        return event.record_id in accepted and event.event_id not in omitted
+
     arrivals = []
-    for kind, item in store.database.iter_transfer_snapshot():
+    for kind, item in store.database.iter_transfer_snapshot(retained_event=retain):
         if kind == 'meta':
             continue
         if kind == MEMBER_RECORD:
+            if item.id not in accepted:
+                continue
+            edges = citations.get(item.id)
+            if edges:
+                item.citations = [entry for entry in item.citations if entry['edge_id'] not in edges]
+            detail = _arrival_detail(details.get(item.id), replacement=successions.detach(item, routes.get(item.id)),
+                                     citations=edges)
             _anchor_here(item, arrival)
             if arrival_is_due(item.origin):
-                event = _arrival_event(item, arrival)
+                event = _arrival_event(item, arrival, detail)
                 arrivals.append((MEMBER_EVENT, event))
                 if arrival_ids is not None:
                     arrival_ids.add(event.event_id)
-        elif kind == MEMBER_CORRECTION and arrivals:
+        elif kind == MEMBER_EVENT:
+            if not retain(item):
+                continue
+            edges = citations.get(item.record_id)
+            if edges and item.event_type.value == 'citations_changed':
+                for field in ('added', 'citations'):
+                    if field in item.metadata:
+                        item.metadata[field] = [e for e in item.metadata[field] if e['edge_id'] not in edges]
+                for field in ('removed', 'reasserted'):
+                    if field in item.metadata:
+                        item.metadata[field] = [e for e in item.metadata[field] if e not in edges]
+        elif kind == MEMBER_CORRECTION:
             yield from arrivals
             arrivals.clear()
+            slots = item.data['participants']
+            if any(s['memory_id'] in detached for s in slots):
+                continue
+            successions.scrub_decision(item.data)
         yield kind, item
     yield from arrivals
 
 
-def _candidate_members(store, published, arrival, *, arrival_ids=None):
+def _candidate_members(store, published, plan, *, arrival_ids=None):
     from daecore.memory.records.continuity_provenance import CONTINUITY_TRANSFER_SUBTYPE
 
     published.counts = {'records': 0, 'converted_records': 0, 'events': 0, 'corrections': 0}
-    for kind, item in _arriving_members(store, arrival, arrival_ids):
+    for kind, item in _arriving_members(store, plan, arrival_ids):
         published.counts[kind + 's'] += 1
         if kind == MEMBER_RECORD:
             published.record_ids.append(item.id)
@@ -237,61 +292,89 @@ class ValidatedPublicationSource:
 class PublicationPlan:
     source: ValidatedPublicationSource
     erasure: Any
-    refused: set[str]
+    decisions: ImportDecisions
     arrival: _Arrival
+
+    @property
+    def refused(self) -> set[str]:
+        return {r.identity for r in self.decisions.records if r.status == 'withheld'}
+
+    @property
+    def accepted(self) -> set[str]:
+        skipped = {m for group in self.decisions.groups for m in group.skipped}
+        return {r.identity for r in self.decisions.records if r.status == 'new'} - skipped
+
+    @property
+    def omitted_entries(self) -> set[str]:
+        return {e for group in self.decisions.groups for e in group.omitted_entries}
 
 
 @dataclass(frozen=True)
 class PreparedPublication(PublicationPlan):
     candidate: Any
-    checked_sources: Any
     recovery_events: frozenset[str]
-    expected: _Published
+    expected: PublishedMemories
 
 
-def validate_publication_source(state: ImportJob) -> ValidatedPublicationSource:
-    if state.validation is None:
+def plan_publication(config, *, home, state: ImportJob, master_key,
+                     at: datetime) -> PublicationPlan:
+    """Classify a validated job against a single local read view and the device's forget authority."""
+    from daecore.retrieval.rebuild import addition_index_target
+    from daecore.storage.index.generations import GenerationCandidateExistsError
+    from daecore.storage.index.pointer import GenerationActivationError, GenerationSchemaError
+
+    # Preserve a resumable corpus build before taking any rollback copy. The build owner
+    # checks again under its lease when it reserves a first generation.
+    try:
+        addition_index_target(Path(config.index_path))
+    except GenerationCandidateExistsError as exc:
+        raise TransferRefusal('destination_not_ready', str(exc), repair='daecore refresh --all') from exc
+    except (GenerationActivationError, GenerationSchemaError, OSError) as exc:
+        raise TransferRefusal('destination_not_ready', 'the serving search index cannot be located on this device',
+                              repair=REPAIR_DOCTOR) from exc
+    validator = state.validation
+    if validator is None:
         raise TransferError('publication requires a fully validated export file')
-    return ValidatedPublicationSource(state.manifest, state.manifest_digest, state.validation)
-
-
-def plan_publication(config, *, home, state, master_key, source: ValidatedPublicationSource,
-                     at: datetime, floor: int) -> PublicationPlan:
-    """Decide what this installation's own forgets withhold, and check source dates, before cutover."""
-    validator = source.validator
+    source = ValidatedPublicationSource(state.manifest, state.manifest_digest, validator)
     _require_finished_undos(home, master_key=master_key)
-    erasure = _destination_erasure(home, master_key=master_key, floor=floor)
-    refused = _plan_admission(validator, erasure)
-    arrival = _plan_arrival(validator, refused, now=at, export_id=state.manifest.export_id)
-    return PublicationPlan(source, erasure, refused, arrival)
+    observed_floor, matches, replay = _import_read_view(config, validator.incarnations, master_key, state)
+    erasure = _destination_erasure(home, master_key=master_key, floor=observed_floor)
+    decisions = decide(validator, matches, erasure, device=source.manifest.device_label, already_applied=replay)
+    if erasure.exclusions.cancellations and any(g.status != 'carried_whole' for g in decisions.groups):
+        from daecore.memory.correction import CorrectionDependencyError
+        from daecore.memory.correction_dependencies import CorrectionIsolationError
+
+        # Prove the complete incoming history before setting any overlapping group aside.
+        try:
+            with _converged_candidate(config, home, state, master_key, erasure, validator):
+                pass
+        except CorrectionDependencyError as exc:
+            raise TransferRefusal('sealed_undo_conflict', str(exc)) from exc
+        except CorrectionIsolationError as exc:
+            raise TransferRefusal('destination_not_ready', str(exc), repair=REPAIR_DOCTOR) from exc
+    excluded = {r.identity for r in decisions.records if r.status != 'new'}
+    excluded.update(m for group in decisions.groups for m in group.skipped)
+    arrival = _plan_arrival(validator, excluded, now=at, export_id=state.manifest.export_id)
+    return PublicationPlan(source, erasure, decisions, arrival)
 
 
 @contextmanager
-def prepare_publication(config, *, home, state, master_key, plan: PublicationPlan):
-    """Apply this installation's own forgets and undone corrections to an unpublished copy, and prove it.
-
-    Convergence only proves the copy: its result is never written to this
-    installation's ledger, so a failed publication always rolls back.
-    """
+def _converged_candidate(config, home, state, master_key, erasure, validator, *, sources=None):
+    """Prove local exclusions on an unpublished copy, without changing this device's authority."""
+    from daecore.memory.correction_dependencies import dependency_scope
     from daecore.memory.exclusion_recovery import SealedUndoConflict, converge_exclusions
     from daecore.memory.store import MemoryStore
     from daecore.operation_files import WorkArea
-    from daecore.retrieval.build.source_selection import capture_sources
+    from daecore.operations.contract import Authority, Effect
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import domain_authority_scope
     from daecore.security.key_material import derive_memory_key
-    from daecore.workspace.registry import load_registry
 
-    source, erasure, refused, arrival = plan.source, plan.erasure, plan.refused, plan.arrival
-    validator = source.validator
-    registry = load_registry()
-    if registry is None or not registry.enabled_workspaces():
-        raise TransferRefusal('workspace_required', 'adding memories requires an enabled workspace on this device',
-                              repair=REPAIR_ABSORB)
-    with (capture_sources(config, registry) as sources,
-          WorkArea(home).allocate('transfer-candidate', reason='import candidate is no longer in use',
+    key = derive_memory_key(master_key)
+    with (WorkArea(home).allocate('transfer-candidate', reason='import candidate is no longer in use',
                                   reference=state.manifest.export_id) as work,
-          closing(MemoryStore(replace(config, memory_root=work.payload / 'memory'),
-                              encryption_key=derive_memory_key(master_key))) as candidate):
-        candidate.database.publish_transfer(_raw_members(state), erasure_generation=0)
+          closing(MemoryStore(replace(config, memory_root=work.payload / 'memory'), encryption_key=key)) as candidate):
+        candidate.database.stage_import(work, _raw_members(state))
         converged = erasure.exclusions
 
         def checked(result):
@@ -299,54 +382,100 @@ def prepare_publication(config, *, home, state, master_key, plan: PublicationPla
             converged = result
             return 0  # The unpublished copy cannot claim destination authority.
 
-        with sources.dependency_view() as (references, deadline):
+        proof = nullcontext((None, None))
+        if erasure.exclusions.cancellations:
+            proof = sources.dependency_view() if sources is not None else dependency_scope(candidate)
+        with proof as (references, deadline), domain_authority_scope(
+                internal_operation_type=INTERNAL_OPERATION_TYPES['canonical-store-mutation'],
+                authority=Authority.CANONICAL_STORE, effect=Effect.MUTATE):
             try:
                 converge_exclusions(candidate, erasure.exclusions, source_references=references, deadline=deadline,
                                     admit=checked, converted_records=validator.converted_record_ids)
             except SealedUndoConflict as exc:
                 raise TransferRefusal('sealed_undo_conflict', str(exc)) from exc
+        yield candidate, work, converged
+
+
+@contextmanager
+def prepare_publication(config, *, home, state, master_key, plan: PublicationPlan):
+    """Validate the exact post-convergence stream before the store changes."""
+    from daecore.retrieval.build.source_selection import capture_sources
+    from daecore.workspace.registry import load_registry
+
+    source, erasure, arrival = plan.source, plan.erasure, plan.arrival
+    validator = source.validator
+    # Only the sealed-undo proof needs to freeze source texts. Search publication never indexes them.
+    registry = load_registry() if erasure.exclusions.cancellations else None
+    sources_view = capture_sources(config, registry) if registry and registry.enabled_workspaces() else nullcontext()
+    with (sources_view as sources,
+          _converged_candidate(config, home, state, master_key, erasure, validator,
+                               sources=sources) as (candidate, work, converged)):
         # No pre-convergence arrival may become later work or grant attention to
         # the wrong revision. Validate the exact stream that will land instead.
-        expected = _Published(record_ids=[], current_ids=[], counts={})
-        admitted = MemberValidator()
+        expected = PublishedMemories(record_ids=[], current_ids=[], counts={})
+        admitted = MemberValidator(kept_instances={r.identity: r.kept_incarnation for r in plan.decisions.records
+                                                   if r.status == 'already_here'})
         arrivals = set()
         with admitted.checking(work.payload):
-            for kind, item in _candidate_members(candidate, expected, arrival, arrival_ids=arrivals):
+            for kind, item in _candidate_members(candidate, expected, plan, arrival_ids=arrivals):
                 admitted.observe(kind, item.to_dict())
         recovered = admitted.event_ids - validator.event_ids - arrivals
         allowed = {decision.inverse_event_id(part) for decision in converged.cancellations.values()
                    for part in decision.participants}
         allowed.update(decision.inverse_event_id(decision.winner, effect='citations')
                        for decision in converged.cancellations.values() if decision.winner is not None)
-        if not recovered <= allowed or set(expected.record_ids) != validator.record_ids - refused:
+        accepted = plan.accepted
+        if not recovered <= allowed or set(expected.record_ids) != accepted:
             raise TransferError('cancellation convergence changed an unowned member of the export file')
         expected_events = {event_id for event_id, (_, owner, _, _) in validator.timeline.items()
-                           if owner not in refused}
+                           if owner in accepted} - plan.omitted_entries
         if admitted.event_ids - arrivals - recovered != expected_events:
             raise TransferError('cancellation convergence dropped retained memory history')
-        yield PreparedPublication(source, erasure, refused, arrival, candidate, sources,
+        yield PreparedPublication(source, erasure, plan.decisions, arrival, candidate,
                                    frozenset(recovered), expected)
 
 
 def complete_publication(
-    config, *, home, state, master_key, journal_id, operation_id, prepared: PreparedPublication, report,
+    config, *, home, master_key, prepared: PreparedPublication, report: Progress, undo,
 ):
-    """Publish the proven copy, rebuild the index and verify both; the ledger is only read."""
+    """Publish and project the selected additions, then check both from a fresh process."""
+    from daecore.memory.store import MemoryStore
+    from daecore.retrieval.rebuild import project_additions
+    from daecore.security.key_material import derive_index_key, derive_memory_key
     from daecore.testing.crashpoints import crashpoint
 
     manifest, manifest_digest = prepared.source.manifest, prepared.source.manifest_digest
-    erasure, refused = prepared.erasure, prepared.refused
-    published = _publish_store(config, master_key=master_key, prepared=prepared, generation=erasure.generation)
-    withheld = len(refused)
-    report(
-        'published',
-        f'{term.count(published.counts["records"], "saved memory", "saved memories")} added'
-        + (f', {withheld} withheld by this device’s forget decisions' if withheld else ''),
-    )
-    crashpoint('transfer-published-pre-index')
+    erasure, withheld = prepared.erasure, len(prepared.refused)
+    with closing(MemoryStore(config, encryption_key=derive_memory_key(master_key))) as store:
+        database = store.database
+        published = apply_publication(database, prepared=prepared)
+        report('Updating search', None)
+        crashpoint('transfer-published-pre-index')
+        obligations = published.write.obligations
+        projected = 0
 
-    index_chunk_count = _rebuild_index(config, checked_sources=prepared.checked_sources)
-    report('indexed', f'{term.count(index_chunk_count, "chunk")} in the rebuilt index')
+        def updated(done):
+            nonlocal projected
+            projected = done
+            if obligations:
+                report('Updating search', (done, len(obligations)))
+                if done == len(obligations):
+                    # Committing the index, activating it and acknowledging the work have no count.
+                    report('Updating search', None)
+
+        def embedded(done, total):
+            report('Embedding texts', (done, total))
+            if done == total:
+                updated(projected)
+
+        generation = project_additions(config, lambda: database.import_projection_records(obligations),
+                                       encryption_key=derive_index_key(master_key), undo=undo,
+                                       on_embed=embedded if report is not silent_progress else None,
+                                       on_projected=updated if report is not silent_progress else None)
+        database.acknowledge_import_projection(obligations)
+        crashpoint('import-projection-acknowledged')
+    index_chunk_count = len(published.current_ids)
+    report('Verifying saved memories', None)
     crashpoint('transfer-indexed-pre-verify')
 
     record_payloads, event_payloads, correction_payloads = published.payload_digests()
@@ -360,6 +489,8 @@ def complete_publication(
         'event_payloads_sha256': event_payloads,
         'correction_payloads_sha256': correction_payloads,
         'index_memory_count': len(published.current_ids),
+        'index_generation_sha256': identity_sha256((generation,)),
+        'store_before': published.write.proof(),
         'index_memory_ids_sha256': identity_sha256(published.current_ids),
         'exclusion_authority': _destination_erasure(home, master_key=master_key, floor=erasure.generation).exclusions.inventory(),
         'cancellation_recovery': {'events': len(prepared.recovery_events),
@@ -370,16 +501,13 @@ def complete_publication(
         expected=identity,
         payload_bytes=manifest.total_bytes,
     )
-    report('verified', 'a fresh process read the same identities back')
     crashpoint('transfer-verified-pre-seal')
 
     result = {
         'export_id': manifest.export_id, 'manifest_digest': manifest_digest,
-        'publication_identity': identity, 'erasure_withheld': withheld,
+        'publication_identity': identity, 'erasure_withheld': withheld, **prepared.decisions.adjustments(),
         'index_chunk_count': index_chunk_count, 'verified': True,
     }
-    state.record_verified(result=result, operation_id=operation_id, journal_id=journal_id)
-    crashpoint('transfer-sealed-pre-reopen')
     return result
 
 
@@ -426,42 +554,33 @@ def _destination_erasure(home: Path, *, master_key: bytes, floor: int) -> Any:
         ) from exc
 
 
-def _publish_store(config, *, master_key, prepared, generation):
-    from daecore.memory.canonical.database import CanonicalDatabase
-    from daecore.memory.canonical.location import resolve_memory_store_location
-    from daecore.security.key_material import derive_memory_key
+def apply_publication(database, *, prepared: PreparedPublication) -> PublishedMemories:
+    """Commit the checked stream and duplicate arrivals to the fenced canonical store."""
+    from daecore.memory.canonical.errors import ProjectionAlreadyPending
+    from daecore.memory.records.schema import MemoryEvent
 
-    location = resolve_memory_store_location(config)
-    with closing(CanonicalDatabase(location.store_dir, derive_memory_key(master_key), repo_root=location.repo_root)) as database:
-        published = _Published(record_ids=[], current_ids=[], counts={})
-        counts = database.publish_transfer(_candidate_members(prepared.candidate, published, prepared.arrival),
-                                           erasure_generation=generation)
-        if (counts != {key: published.counts[key] for key in ('records', 'events', 'corrections')}
-                or published.counts != prepared.expected.counts
+    published = PublishedMemories(record_ids=[], current_ids=[], counts={})
+    manifest = prepared.source.manifest
+
+    def checked():
+        yield from _candidate_members(prepared.candidate, published, prepared)
+        if (published.counts != prepared.expected.counts
                 or published.payload_digests() != prepared.expected.payload_digests()):
             raise TransferError('published payload differs from its checked candidate')
-        return published
 
-
-def _rebuild_index(config: Any, *, checked_sources) -> int:
-    from daecore.retrieval.rebuild import rebuild_index
-    from daecore.storage.index.generations import manual_build_priority
-    from daecore.workspace.registry import load_registry
-
-    registry = load_registry()
-    if registry is None or not registry.enabled_workspaces():
-        raise TransferRefusal(
-            'workspace_required',
-            'the workspaces on this device changed while memories were being added',
-            repair=REPAIR_ABSORB,
-        )
-    with manual_build_priority('memory import'):
-        # This operation owns store/index publication, never configuration.
-        # Probe and exclude unavailable roots under its offline fence without
-        # changing the destination's registry or granting catch-up completion.
-        result = rebuild_index(config, registry, cold=True, persist_workspace_availability=False,
-                               checked_sources=checked_sources)
-    incomplete = result.get('publication_incomplete')
-    if incomplete:
-        raise TransferError(f'index publication did not complete: {incomplete}')
-    return int(result.get('chunk_count', 0) or 0)
+    duplicates = ((r.kept_incarnation, MemoryEvent.duplicate_arrival(
+        r.identity, export_id=manifest.export_id, device=manifest.device_label, at=prepared.arrival.at))
+        for r in prepared.decisions.records if r.status == 'already_here')
+    try:
+        with closing(checked()) as members:
+            published.write = database.publish_transfer(
+                members, duplicates=duplicates, erasure_generation=prepared.erasure.generation,
+                export_id=manifest.export_id, manifest_digest=prepared.source.manifest_digest,
+            )
+    except ProjectionAlreadyPending as exc:
+        raise TransferRefusal('destination_not_ready', f'{exc}. Retry after search has caught up',
+                              repair=REPAIR_STATUS) from exc
+    if published.write.counts is None:
+        published.replayed = True
+        published.counts = dict.fromkeys(prepared.expected.counts, 0)
+    return published

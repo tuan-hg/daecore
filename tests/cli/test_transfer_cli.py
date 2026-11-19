@@ -240,6 +240,7 @@ def test_operator_sees_one_scope_prompt_and_code_never_enters_json(monkeypatch, 
     calls = []
     if name == 'export':
         def engine(config, *, folder, approve, show_code, progress):
+            assert progress is None
             calls.append(folder)
             assert approve(SimpleNamespace(manifest=manifest, folder=folder, withheld_native_records=0))
             outcome = ExportOutcome(True, 'Saved export file', path=folder.resolve() / 'file.dae')
@@ -249,11 +250,15 @@ def test_operator_sees_one_scope_prompt_and_code_never_enters_json(monkeypatch, 
     else:
         monkeypatch.setattr(transfer, 'read_export_code', lambda *args, **kwargs: code.reveal())
 
-        def engine(config, *, file, enter_code, approve, progress, show_time):
+        def engine(config, *, file, enter_code, approve, progress, show_time, offer_delete):
+            assert progress is None
+            assert offer_delete is None
             calls.append(file)
             assert enter_code(1, None) == code.reveal()
-            assert approve(SimpleNamespace(manifest=manifest, withheld_records=1))
-            return ImportOutcome(True, 'Saved memories added', exporting_device='Test device', counts={'records': 1}, verified=True)
+            assert approve(SimpleNamespace(manifest=manifest, new_records=1, already_here=0, skipped_records=0,
+                                           withheld_records=1, removed_links=0, space=()))
+            return ImportOutcome(True, 'Saved memories added', exporting_device='Test device', counts={'records': 1},
+                                 verified=True, file_disposition='kept')
         monkeypatch.setattr(transfer, 'import_memories', engine)
     args = build_parser().parse_args(['memory', name, 'choice', '--json'])
     with terminal():
@@ -268,6 +273,8 @@ def test_operator_sees_one_scope_prompt_and_code_never_enters_json(monkeypatch, 
         assert 'documents, settings and agent app connections' in streams.err
         assert f'\n\nCode: {code.reveal()}\n\n' in streams.err
     else:
+        assert json.loads(streams.out)['file_disposition'] == 'kept'
+        assert 'Delete the export file' not in streams.err
         assert code.reveal() not in streams.err
         assert 'Not included' in streams.err and 'documents' in streams.err
         assert 'Test device, exported' in streams.err

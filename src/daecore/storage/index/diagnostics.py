@@ -184,6 +184,14 @@ def retention_blocker(record: Diagnostic, *, now: float | None = None) -> str | 
     return _RETENTION_REASONS[_retention_state(record, now=now)]
 
 
+def replacement_controls(base: Path) -> tuple[Path, ...]:
+    """Files a verified generation may change for the currently enrolled failures."""
+    enrollment, _ = _read_enrollment(base)
+    if enrollment is None or _read_replacement(base, enrollment['epoch']) is not None:
+        return ()
+    return record_directory(base) / _ENROLLMENT_NAME, _replacement_path(base, enrollment['epoch'])
+
+
 def mark_replacement(base: Path, *, generation: int, schema_version: int):
     """Persist one verified publication for every already-enrolled diagnostic.
 
@@ -541,6 +549,6 @@ __all__ = [
     'Diagnostic', 'RETENTION_SECONDS', 'SCHEMA', 'advance_inventory', 'cleanup_cursor',
     'copied_diagnostic_changes', 'eligible_members', 'file_identity', 'finish_removal',
     'maintain', 'maintenance_page', 'mark_replacement', 'observe', 'quarantine',
-    'read_record', 'record_directory', 'record_for_primary', 'records', 'resume_source',
+    'read_record', 'replacement_controls', 'record_directory', 'record_for_primary', 'records', 'resume_source',
     'retention_blocker', 'source_blocker',
 ]

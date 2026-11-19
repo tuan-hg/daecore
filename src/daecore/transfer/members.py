@@ -10,11 +10,12 @@ from typing import Any
 from daecore.memory.canonical.reference_cleanup import (
     map_captured_references,
     map_citation_references,
-    map_event_metadata_references,
+    map_event_references,
     map_record_metadata_references,
     owned_references,
 )
 from daecore.memory.records.continuity_provenance import CONTINUITY_NATIVE_RECORDS_KEY
+from daecore.transfer.classification import CorrectionFacts
 from daecore.transfer.contracts import (
     MAX_MEMBER_BYTES,
     MAX_VALIDATION_FACTS,
@@ -186,18 +187,7 @@ def rewrite_event_references(
 
     if not mapping:
         return payload
-    structural = dict(payload)
-    has_metadata = 'metadata' in structural
-    metadata = structural.pop('metadata', None)
-    rewritten = rewrite_references(structural, mapping)
-    if has_metadata:
-        rewritten['metadata'] = map_event_metadata_references(
-            payload.get('event_type'),
-            metadata,
-            lambda value: rewrite_references(value, mapping),
-            carried=True,
-        )
-    return rewritten
+    return map_event_references(payload, lambda value: rewrite_references(value, mapping), carried=True)
 
 
 def carried_attribution(fields):
@@ -269,15 +259,13 @@ def _record_imported_residue(payload: dict[str, Any]) -> set[str]:
 
 
 def _event_imported_residue(payload: dict[str, Any]) -> set[str]:
-    structural = dict(payload)
-    metadata = structural.pop('metadata', None)
-    found = _imported_references(structural)
+    found = set()
 
     def _collect(value: Any) -> Any:
         found.update(_imported_references(value))
         return value
 
-    map_event_metadata_references(payload.get('event_type'), metadata, _collect, carried=True)
+    map_event_references(payload, _collect, carried=True)
     return found
 
 
@@ -371,12 +359,14 @@ class MemberValidator:
     date per record for publication's clock check.
     """
 
-    def __init__(self, *, export_id: str | None = None) -> None:
+    def __init__(self, *, export_id: str | None = None, kept_instances: dict[str, str] | None = None) -> None:
         self.export_id = export_id
+        self._kept_instances = kept_instances or {}
         self.record_ids: set[str] = set()
         self.incarnations: dict[str, str] = {}
         self.record_latest_at: dict[str, datetime] = {}
         self.succession_nodes: dict[str, Any] = {}
+        self.citation_edges: set[tuple[str, str, str]] = set()
         self.succession_references: set[tuple[str, str]] = set()
         self.incarnation_ids: set[str] = set()
         self.record_count = 0
@@ -389,6 +379,7 @@ class MemberValidator:
         self.event_ids: set[str] = set()
         self.event_count = 0
         self.correction_count = 0
+        self.correction_facts: list[CorrectionFacts] = []
         self.timeline = {}
         self._proof = None
         self._proof_resources = None
@@ -458,7 +449,7 @@ class MemberValidator:
                 _refuse_imported_residue(data, kind=MEMBER_CORRECTION)
                 references = _correction_references(data, owned_references, require_available=True)
                 self._add_facts(len(references))
-                if references - self.record_ids:
+                if references - self.record_ids - self._kept_instances.keys():
                     raise ValueError('a correction references memory outside this snapshot')
                 for slot in data['participants']:
                     identity, instance = slot['memory_id'], slot['incarnation_id']
@@ -470,15 +461,30 @@ class MemberValidator:
                     resources, directory = self._proof_resources
                     self._proof = resources.enter_context(correction_proof(directory, self.timeline))
                 admit_correction(self._proof, correction)
+                self.correction_facts.append(CorrectionFacts.from_member(data))
             except (KeyError, TypeError, ValueError, *DB_DATABASE_ERRORS) as exc:
                 raise TransferRefusal('source_state_inconsistent', str(exc), repair=REPAIR_DOCTOR) from exc
             self.correction_count += 1
             return correction
         instances = entry_succession_instances(data) if kind == MEMBER_EVENT else succession_instances(data)
+        if kind == MEMBER_RECORD:
+            self._observe_citations(item.id, item.citations)
+        elif item.event_type.value == 'citations_changed':
+            for field in ('added', 'citations'):
+                self._observe_citations(item.record_id, item.metadata.get(field, ()))
         references = instances - self.succession_references
         self._add_facts(len(references))
         self.succession_references.update(references)
         return item
+
+    def _observe_citations(self, owner, entries):
+        for entry in entries:
+            target = entry['target_id']
+            if target.startswith('mem_'):
+                edge = (owner, target, entry['edge_id'])
+                if edge not in self.citation_edges:
+                    self._add_facts()
+                    self.citation_edges.add(edge)
 
     def _observe_record(self, data: dict[str, Any]) -> Any:
         from daecore.evidence_identity import EvidenceIdentityError
@@ -651,14 +657,15 @@ class MemberValidator:
         for owner, node in self.succession_nodes.items():
             route = node.succession
             if (route is not None and route.state == 'successor'
-                    and self.incarnations.get(route.target_id) != route.target_incarnation_id):
+                    and self.incarnations.get(route.target_id, self._kept_instances.get(route.target_id))
+                    != route.target_incarnation_id):
                 raise TransferRefusal(
                     'source_state_inconsistent',
                     f'record {owner} has a replacement from a different saved instance',
                     repair=REPAIR_DOCTOR,
                 )
         for owner, refs in self._pending_owned_refs.items():
-            missing = refs - self.record_ids
+            missing = refs - self.record_ids - self._kept_instances.keys()
             if missing:
                 raise TransferRefusal(
                     'source_state_inconsistent',
@@ -667,14 +674,14 @@ class MemberValidator:
                 )
         for owner, kind, target in self._pending_typed_refs:
             present = self.record_ids if kind == 'record' else self.event_ids
-            if target not in present:
+            if target not in present and not (kind == 'record' and target in self._kept_instances):
                 raise TransferRefusal(
                     'source_state_inconsistent',
                     f'record {owner} points at a {kind} that is not part of the snapshot',
                     repair=REPAIR_DOCTOR,
                 )
         for owner, _kind, target in self._pending_event_refs:
-            if target not in self.record_ids:
+            if target not in self.record_ids and target not in self._kept_instances:
                 raise TransferRefusal(
                     'source_state_inconsistent',
                     f'event {owner} references memory that is not part of the snapshot',

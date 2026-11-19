@@ -466,7 +466,7 @@ Exit codes: 0 success; 1 failed; 2 invalid usage; 5 the on/off state could not b
 
 Add saved memories from an export file
 
-Enter the code in an interactive terminal. This device needs an enabled workspace, an empty memory store and no connected agent memory sources.
+Enter the code in an interactive terminal. Review which memories will be added. This device keeps its own copy of any exact match.
 
 | Argument | Meaning |
 |---|---|

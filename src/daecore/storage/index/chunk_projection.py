@@ -468,7 +468,7 @@ def upsert_memory_chunk(
     embedding,
     now_epoch: int,
 ) -> int:
-    """Insert or replace one fully projected store-owned memory row."""
+    """Write one memory occurrence. A None embedding keeps its already-projected exact text vector."""
 
     memory_id = str(chunk["memory_id"])
     cid = memory_chunk_id(memory_id)
@@ -478,7 +478,11 @@ def upsert_memory_chunk(
         chunk_id_value=cid,
         now_epoch=now_epoch,
     )
-    replace_chunk_vector(conn, rowid, pack_embedding(embedding))
+    if embedding is None:
+        if conn.execute('SELECT 1 FROM chunk_vectors WHERE rowid=?', (rowid,)).fetchone() is None:
+            raise ValueError('the selected shared text has no vector to reuse')
+    else:
+        replace_chunk_vector(conn, rowid, pack_embedding(embedding))
     return rowid
 
 

@@ -1,0 +1,5 @@
+Code:
+Add memories from another device
+
+✗ Not enough space · <t>
+  The import needs 800 MiB on C:\ (200 MiB free)

@@ -43,7 +43,8 @@ def protect_index_removal(base: Path, descriptor: Path):
         yield
 
 
-def remove_empty_catalog(path: Path, key: bytes, *, deadline: float | None = None) -> bool:
+def remove_empty_catalog(path: Path, key: bytes, *, deadline: float | None = None,
+                         expected_identity: str | None = None) -> bool:
     """Remove an empty catalog only after every open handle has drained.
 
     The lifetime control survives until database deletion finishes, including
@@ -74,6 +75,10 @@ def remove_empty_catalog(path: Path, key: bytes, *, deadline: float | None = Non
                     if tables:
                         if not {'roots', 'objects', 'root_files'} <= tables:
                             raise SchemaMismatchError('Unrecognized shared catalog cannot be collected.')
+                        if expected_identity is not None:
+                            found = conn.execute('SELECT identity FROM catalog_identity WHERE id=1').fetchone()
+                            if found is None or found[0] != expected_identity:
+                                raise SchemaMismatchError('The reserved shared catalog changed identity.')
                         if any(conn.execute(f'SELECT 1 FROM {name} LIMIT 1').fetchone()
                                for name in ('roots', 'objects', 'root_files')):
                             return False

@@ -690,8 +690,8 @@ Options
   --json      Emit a JSON result
 
 Notes
-  Enter the code in an interactive terminal. This device needs an enabled
-  workspace, an empty memory store and no connected agent memory sources.
+  Enter the code in an interactive terminal. Review which memories will be
+  added. This device keeps its own copy of any exact match.
 
 Examples
   daecore memory import memories.daecore

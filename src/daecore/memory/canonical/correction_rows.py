@@ -249,7 +249,7 @@ def write_undo(conn, decision, appended, *, attribution=None) -> int | None:
         position = Position(conn.execute('SELECT rowid FROM events WHERE event_id = ?',
                                          (appended[0].event_id,)).fetchone()[0])
     else:
-        position = _after_last_allocated(conn)
+        position = next_history_position(conn)
     conn.execute('UPDATE correction_operations SET reason = NULL WHERE operation_key = ?', (stored.key,))
     key = write_cancellation(conn, stored.key, commitment=decision.commitment,
                              decided_at=parse_time(decision.canceled_at),
@@ -262,7 +262,7 @@ def write_undo(conn, decision, appended, *, attribution=None) -> int | None:
     return key
 
 
-def _after_last_allocated(conn) -> Position:
+def next_history_position(conn) -> Position:
     """The next step after the last events rowid ever allocated, which an erased entry never frees."""
     row = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'events'").fetchone()
     anchor = row[0] if row is not None else 0
@@ -316,7 +316,7 @@ def write_abandonment(conn, identity: str, instance: str, created_at: str) -> in
         if stored.staged_at != at:
             raise CorrectionHistoryError('the saved instance was already abandoned with another creation time')
         return prior[0]
-    position = _after_last_allocated(conn)
+    position = next_history_position(conn)
     key = conn.execute('INSERT INTO correction_operations(kind, description, inventory, attribution, disposition,'
                        " anchor_rowid, anchor_step) VALUES ('abandon','none','none','{}','none',?,?)",
                        (position.rowid, position.step)).lastrowid
@@ -838,5 +838,5 @@ def surviving_routes(conn, changes):
 
 __all__ = ['Position', 'StoredCancellation', 'StoredOperation', 'Timeline', 'bind_closing_operations',
            'bind_derived_closings', 'carried_date_drift', 'carried_onward', 'prove', 'prove_timeline', 'read_history',
-           'read_operation', 'recomputed_dates', 'store_carried_dates', 'stored_time', 'surviving_routes',
+           'next_history_position', 'read_operation', 'recomputed_dates', 'store_carried_dates', 'stored_time', 'surviving_routes',
            'unowned_entry_memories', 'write_abandonment', 'write_cancellation', 'write_operation', 'write_undo']

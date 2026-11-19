@@ -64,7 +64,7 @@ def insert_event(conn: Any, event: MemoryEvent) -> None:
     payload = event.to_dict()
     rowid = conn.execute(_EVENT_INSERT_SQL, event_row(event, payload=payload)).fetchone()[0]
     write_event_projections(conn, event, rowid, payload)
-    if event.event_type in ASSERTION_EVENT_TYPES:
+    if event.event_type in ASSERTION_EVENT_TYPES and not event.is_duplicate_arrival:
         # An intentional assertion is new authored work even when the body
         # and metadata stay equal. Delivery/classifier events do not do this.
         from daecore.memory.canonical import _name_history
@@ -300,11 +300,20 @@ def enqueue_projection(conn: Any, record_id: str, op: str) -> None:
         'DELETE FROM projection_outbox WHERE record_id = ?',
         (record_id,),
     )
-    conn.execute(
+    insert_projection(conn, record_id, op)
+
+
+def insert_projection(conn, record_id, op) -> int:
+    from daecore.memory.canonical.errors import ProjectionAlreadyPending
+
+    row = conn.execute(
         'INSERT INTO projection_outbox(record_id, op, enqueued_at, attempts, last_error) '
-        'VALUES (?, ?, ?, 0, NULL)',
+        'VALUES (?, ?, ?, 0, NULL) ON CONFLICT(record_id) DO NOTHING RETURNING seq',
         (record_id, op, format_time(utc_now())),
-    )
+    ).fetchone()
+    if row is None:
+        raise ProjectionAlreadyPending(f'a search update for an earlier instance of {record_id} is still pending')
+    return row[0]
 
 
 _RECORD_INSERT_SQL = (
@@ -312,9 +321,12 @@ _RECORD_INSERT_SQL = (
     + ", ".join(RECORD_COLUMNS)
     + ") VALUES ("
     + ", ".join("?" for _ in RECORD_COLUMNS)
-    + ") ON CONFLICT(id) DO UPDATE SET "
+    + ")"
+)
+
+_RECORD_UPSERT_SQL = (
+    _RECORD_INSERT_SQL + " ON CONFLICT(id) DO UPDATE SET "
     + ", ".join(f"{column}=excluded.{column}" for column in RECORD_COLUMNS if column not in ('id', 'closing_operation_key'))
-    + " RETURNING rowid"
 )
 
 
@@ -337,11 +349,12 @@ _WITHDRAWAL_REVISION_KEY = 'withdrawal_revision'
 _ACTIVITY_REVISION_KEY = 'activity_event_revision'
 
 
-def write_record(conn, record, payload, *, state_revision: int, project_citations=True):
+def write_record(conn, record, payload, *, state_revision: int, project_citations=True, insert_only=False):
     from daecore.memory.canonical._name_history import replace_body
 
     replace_body(conn, record)
-    rowid = conn.execute(_RECORD_INSERT_SQL, record_row(record, payload=payload, state_revision=state_revision)).fetchone()[0]
+    sql = _RECORD_INSERT_SQL if insert_only else _RECORD_UPSERT_SQL
+    rowid = conn.execute(sql + ' RETURNING rowid', record_row(record, payload=payload, state_revision=state_revision)).fetchone()[0]
     write_record_query(conn, rowid, record.id, payload)
     if project_citations:
         write_record_citations(conn, payload)

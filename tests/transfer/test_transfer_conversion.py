@@ -53,8 +53,11 @@ def _sources_json(homes: TransferHomes, capsys) -> dict:
     with homes.as_destination():
         rc = cmd_sources(SimpleNamespace(json=True))
     captured = capsys.readouterr()
-    assert rc in {exit_codes.OK, exit_codes.DRIFT}, captured.err
-    return json.loads(captured.out)
+    # The registered workspace has not been indexed by a memory-only publication.
+    assert rc == exit_codes.PARTIAL, captured.err
+    status = json.loads(captured.out)
+    assert not status['sections']['file_decisions']['complete']
+    return status
 
 
 def test_an_unrepresentable_converted_record_returns_a_typed_refusal() -> None:

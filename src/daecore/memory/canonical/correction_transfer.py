@@ -93,7 +93,7 @@ class TransferredCorrection:
         return any(s['memory_id'] is not None and s['memory_id'] not in withheld for s in slots)
 
 
-def _positions(conn, retained):
+def _positions(conn, retained, after):
     """Map every established position into the gaps between the events this stream keeps.
 
     Several positions may lose their anchoring event to the same gap. Give them consecutive steps there in
@@ -104,7 +104,8 @@ def _positions(conn, retained):
     previous, step = None, 0
     for rowid, offset in conn.execute(
             'SELECT anchor_rowid, anchor_step FROM correction_operations WHERE anchor_rowid IS NOT NULL'
-            ' UNION SELECT anchor_rowid, anchor_step FROM correction_cancellations ORDER BY 1,2'):
+            ' AND operation_key>? UNION SELECT anchor_rowid, anchor_step FROM correction_cancellations'
+            ' WHERE operation_key>? ORDER BY 1,2', (after, after)):
         before = bisect_right(indices, rowid) - 1
         anchor = retained[before][1] if before >= 0 else None
         if anchor != previous:
@@ -117,13 +118,13 @@ def _positions(conn, retained):
     return result
 
 
-def correction_members(conn, retained):
-    positions = _positions(conn, retained)
+def correction_members(conn, retained, *, after=0):
+    positions = _positions(conn, retained, after)
 
     def decision(row, fields):
         return {**_columns(row, fields), 'position': positions.get((row['anchor_rowid'], row['anchor_step']))}
 
-    for (key,) in conn.execute('SELECT operation_key FROM correction_operations ORDER BY operation_key'):
+    for (key,) in conn.execute('SELECT operation_key FROM correction_operations WHERE operation_key>? ORDER BY operation_key', (after,)):
         rows = read_rows_by_key(conn, key, entries=True)
         if rows.operation['kind'] != 'abandon':
             prove_timeline(prove(rows), rows.timeline())
@@ -134,12 +135,12 @@ def correction_members(conn, retained):
         })
 
 
-def _local_position(conn, position):
+def _local_position(conn, position, prefix):
     if position is None:
         return None, None
     anchor, step = position
     if anchor is None:
-        return 0, step
+        return (prefix.rowid, prefix.step - 1 + step) if prefix else (0, step)
     entry = conn.execute('SELECT rowid FROM events WHERE event_id=?', (anchor,)).fetchone()
     if entry is None:
         raise CorrectionHistoryError('the position of a transferred decision names a missing entry')
@@ -154,11 +155,11 @@ def _insert(conn, table, columns, data, **local):
                         (*values, *local.values())).lastrowid
 
 
-def admit_correction(conn, member: TransferredCorrection):
+def admit_correction(conn, member: TransferredCorrection, *, prefix=None):
     """Bind all transferred slots, effects and positions in one transaction and return the local operation key."""
     data = member.data
     decision = data['operation']
-    anchor, step = _local_position(conn, decision['position'])
+    anchor, step = _local_position(conn, decision['position'], prefix)
     named = decision['public_id'] if decision['kind'] == 'readopt' else decision['anchor_event_id']
     if named is not None:
         entry = conn.execute('SELECT rowid FROM events WHERE event_id=?', (named,)).fetchone()
@@ -171,7 +172,7 @@ def admit_correction(conn, member: TransferredCorrection):
                      ((entry, key, order) for order, entry in enumerate(data['effects'])))
     undo = data['undo']
     if undo is not None:
-        anchor, step = _local_position(conn, undo['position'])
+        anchor, step = _local_position(conn, undo['position'], prefix)
         undone = _insert(conn, 'correction_cancellations', _UNDO, undo, operation_key=key,
                          anchor_rowid=anchor, anchor_step=step)
         conn.executemany('INSERT INTO correction_effects(effect_id, cancellation_key, ordinal) VALUES (?,?,?)',

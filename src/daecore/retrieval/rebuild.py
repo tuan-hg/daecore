@@ -12,6 +12,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from daecore import envconf, exception_text, file_probe
+from daecore.retrieval.index_state import (
+    derived_index_artifacts_exist as derived_index_artifacts_exist,
+)
+from daecore.retrieval.index_state import memory_only_index_exists as memory_only_index_exists
 
 
 @dataclass(frozen=True)
@@ -117,40 +121,6 @@ def inspect_rebuild(config) -> RebuildPreflightState:
     return RebuildPreflightState(**values)
 
 
-def memory_only_index_exists(config) -> bool:
-    """Prove an existing shared index has no corpus rows.
-
-    A memory projection can exist before the first corpus workspace is
-    absorbed.  ``refresh --all`` is the migration owner for that index too,
-    but an absent registry must never authorize deleting corpus rows whose
-    registry was lost.  Read the served generation without mutation and fail
-    closed on every unreadable or ambiguous state.
-    """
-    from daecore.storage.index import connections, pointer
-    from daecore.storage.index import generations as gens
-
-    try:
-        if not gens.index_exists(config.index_path):
-            return False
-        conn = connections.open_db_readonly(
-            pointer.resolve_index_path(config.index_path),
-            allow_wal=True,
-        )
-        try:
-            corpus_row = conn.execute(
-                "SELECT 1 FROM chunks WHERE memory_id IS NULL LIMIT 1"
-            ).fetchone()
-            if corpus_row is None:
-                corpus_row = conn.execute(
-                    'SELECT 1 FROM chunk_parents WHERE memory_id IS NULL LIMIT 1'
-                ).fetchone()
-        finally:
-            conn.close()
-    except Exception:  # noqa: BLE001 - uncertainty must preserve the refusal
-        return False
-    return corpus_row is None
-
-
 def wait_for_manual_build(run_build, *, on_wait=None):
     """Wait once for an automatic build to yield to held manual priority."""
     from daecore.storage.index.generations import GenerationLeaseHeldError
@@ -183,7 +153,7 @@ def rebuild_index(
 
     This is an execution boundary, not operation admission. The caller has
     already resolved its allowed sources and owns any outer recovery fence.
-    Fenced restore/transfer can observe roots without changing configuration; every
+    A fenced restore can observe roots without changing configuration; every
     ordinary refresh also publishes those observations to the registry.
     """
     from daecore.retrieval.build import global_build, workspace_build
@@ -214,6 +184,108 @@ def rebuild_index(
     if not persist_workspace_availability:
         options['persist_workspace_availability'] = False
     return global_build.build_global_index(config, registry, **options)
+
+
+def rebuild_restored_memories(config, registry):
+    """Publish restored memory when no workspace is enabled."""
+    from daecore.retrieval.build.global_build import build_global_index
+    from daecore.workspace.registry import Registry
+
+    return build_global_index(
+        config, registry if registry is not None else Registry(), cold=True,
+        persist_workspace_availability=False, restore_memory_only=True,
+    )
+
+
+def addition_index_target(base):
+    """Return the serving path, or prove a private first generation can be reserved."""
+    from daecore.storage.index import generations
+    from daecore.storage.index.pointer import resolve_index_path
+
+    serving = resolve_index_path(base)
+    if file_probe.path_exists(serving):
+        return serving
+    generations.refuse_next_generation_candidate(base)
+    return None
+
+
+def project_additions(config, records, *, encryption_key, undo, on_embed=None, on_projected=None):
+    """Project the selected canonical rows under one generation lease, then return the generation verified."""
+    from contextlib import closing
+    from itertools import batched
+    from pathlib import Path
+
+    from daecore.config import registry_signature
+    from daecore.memory.citation_upkeep import workspace_roots
+    from daecore.memory.index_projection import (
+        project_selected,
+        require_projection_profile,
+        verify_selected_projection,
+    )
+    from daecore.operations.context import require_operation_authority
+    from daecore.operations.contract import Authority, Effect
+    from daecore.retrieval.build import identity
+    from daecore.retrieval.embedders import BuildEmbedderLease
+    from daecore.storage.index import connections, generations, metadata, model_policy
+    from daecore.storage.index.chunk_projection import init_schema
+    from daecore.workspace.registry import Registry
+
+    require_operation_authority(Authority.INDEX_GENERATION, Effect.REPLACE)
+    from daecore.testing.crashpoints import crashpoint
+
+    base = Path(config.index_path)
+    dimensions = model_policy.infer_embed_dim(config.embedder_model)
+    roots = workspace_roots()
+    with generations.generation_lease(base):
+        serving = addition_index_target(base)
+        first = serving is None
+        target = generations.begin_generation(base) if first else serving
+        undo.select_target(target, first=first)
+        embedder = BuildEmbedderLease(model_id=config.embedder_model)
+        try:
+            with closing(connections.open_db(target, encryption_key=encryption_key)) as conn:
+                with undo.track_catalog(conn):
+                    if first:
+                        init_schema(conn, embed_dim=dimensions)
+                        contract = identity.semantic_contract_for_build(
+                            config, resolved_config_sha256=identity.resolved_config_sha256_from_configs(()),
+                            encrypted_index=True, passage_counter_sha256='0' * 64, passage_total_tokens=1,
+                            embedder_bundle_path=identity.stage_embedder_bundle(config.embedder_model),
+                        )
+                        empty_signature = registry_signature(Registry(), config.embedder_model, config.reranker_model,
+                                                             authority_geometry_hash=config.authority_geometry_hash)
+                        identity.stamp_index_identity(conn, config, embedder_model=config.embedder_model,
+                                                      embedder_dim=dimensions, watermark=metadata.IndexWatermark.now(),
+                                                      config_hash=empty_signature)
+                        for key, value in contract.serving_meta().items():
+                            metadata.set_meta(conn, key, value)
+                    require_projection_profile(conn, config, dimensions)
+                    if not first:
+                        undo.capture(conn)
+                    with closing(records()) as additions:
+                        projected = 0
+                        if on_projected:
+                            on_projected(projected)
+                        for batch in batched(additions, 64):
+                            project_selected(conn, batch, embedder=embedder, citation_roots=roots, on_embed=on_embed)
+                            if on_projected:
+                                projected += len(batch)
+                                on_projected(projected)
+                    conn.commit(before_publish=undo.seal_rows)
+                    crashpoint('import-index-descriptor-committed')
+            if first:
+                # Read the completed private generation before making it visible. Keyword and
+                # payload writes become readable when the index connection commits.
+                with (closing(connections.open_db_readonly(target, encryption_key=encryption_key)) as private,
+                      closing(records()) as additions):
+                    for batch in batched(additions, 64):
+                        verify_selected_projection(private, batch, dimensions=dimensions, citation_roots=roots)
+                crashpoint('import-private-generation-verified')
+                generations.commit_generation(base, target, encryption_key=encryption_key)
+                crashpoint('import-pointer-activated')
+        finally:
+            embedder.release()
+    return target.name
 
 
 def rebuild_while_leased(config, registry):

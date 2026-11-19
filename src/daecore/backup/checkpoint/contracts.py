@@ -217,6 +217,11 @@ def manifest_authentication(manifest: dict[str, Any], master_key: bytes | None) 
     return hmac.new(derive_checkpoint_key(master_key), body, hashlib.sha256).hexdigest()
 
 
+def checkpoint_reference(checkpoint_id: str, manifest_digest: str) -> str:
+    """The immutable recovery copy an operation depends on until its work is released."""
+    return f'checkpoint:{validate_checkpoint_id(checkpoint_id)}:{require_digest(manifest_digest, field="manifest digest")}'
+
+
 def retained_checkpoint_ids(
     entries: tuple[CheckpointInventoryEntry, ...],
     *,
@@ -285,6 +290,7 @@ __all__ = [
     "CheckpointTrigger",
     "ScratchVerification",
     "canonical_json_bytes",
+    "checkpoint_reference",
     "digest_json",
     "manifest_authentication",
     "format_timestamp",

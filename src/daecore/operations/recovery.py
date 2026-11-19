@@ -139,7 +139,10 @@ def _reinspect_exact_plan(
     plan: OperationRecoveryPlan,
 ) -> OperationRecoveryAdapter:
     adapter = _adapter_for(plan.request)
-    current = adapter.inspect(config, plan.request)
+    # A domain may reuse a fresh verification carried by this exact plan.
+    # Both mutation boundaries still read and compare the durable evidence.
+    reinspect = getattr(adapter, 'reinspect', None)
+    current = reinspect(config, plan) if reinspect is not None else adapter.inspect(config, plan.request)
     if (
         not isinstance(current, OperationRecoveryPlan)
         or current.request != plan.request

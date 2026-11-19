@@ -14,6 +14,10 @@ the record itself remains canonical in the store.
 """
 
 
+class ProjectionAlreadyPending(RuntimeError):
+    """An earlier instance of this identity still has a search update to finish."""
+
+
 class MemoryStoreWriteError(RuntimeError):
     """The canonical memory store could not confirm persistence."""
 

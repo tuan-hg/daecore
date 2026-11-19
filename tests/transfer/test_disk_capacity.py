@@ -9,26 +9,8 @@ import pytest
 
 from daecore import disk_capacity, term
 from daecore.time_utils import utc_now
-from daecore.transfer import import_flow
+from daecore.transfer import capacity as import_capacity
 from daecore.transfer.contracts import DISK_SAFETY_MARGIN_BYTES, TransferRefusal
-from daecore.transfer.recovery import import_storage_requirements
-
-
-@pytest.mark.usefixtures('offline_store_replacement_authority')
-def test_index_rollback_copy_lands_under_home(tmp_path, monkeypatch):
-    from daecore.transfer.recovery import ROLLBACK_FAMILY, snapshot_publication_targets
-
-    home, index = tmp_path / 'home', tmp_path / 'external-index' / 'index.db'
-    home.mkdir()
-    index.parent.mkdir()
-    monkeypatch.setenv('DAECORE_HOME', str(home))
-    payload = b'opaque index rollback bytes' * 200
-    index.write_bytes(payload)
-    rollback = ROLLBACK_FAMILY.rollback_dir_path(home, 'a' * 32)
-    snapshot_publication_targets(SimpleNamespace(index_path=index), home, rollback,
-                                 journal_id='a' * 32, operation_id='b' * 32, export_id='c' * 32, manifest_digest='d' * 64)
-    assert rollback.is_relative_to(home)
-    assert (rollback / 'index' / index.name).read_bytes() == payload
 
 
 @pytest.mark.parametrize('free_home,free_index,refused_volume', [
@@ -41,25 +23,42 @@ def test_import_measures_rollback_on_its_destination_volume(
     home.mkdir()
     index.parent.mkdir()
     index.write_bytes(b'index')
+    store = home / 'projects' / 'default' / 'store.enc'
+    store.parent.mkdir(parents=True)
+    store.write_bytes(b'canonical')
+    from daecore.storage.index.model_policy import DEFAULT_EMBED_MODEL
+
+    manifest = SimpleNamespace(total_bytes=1 << 20, counts={'records': 1, 'events': 1, 'corrections': 0})
+    config = SimpleNamespace(index_path=index, embedder_model=DEFAULT_EMBED_MODEL)
     stat = Path.stat
 
     def observed(path, *args, **kwargs):
         info = stat(path, *args, **kwargs)
         fields = list(info)
+        if path == store:
+            fields[6] = 243_000_000
         if path == index:
-            fields[6] = 1 << 30
-        if path in (home, index.parent):
-            fields[2] = 101 if path == home else 202
+            pytest.fail('a one-memory import measured an entire search generation')
+        fields[2] = 202 if path.is_relative_to(index.parent) else 101
         return os.stat_result(fields)
 
     monkeypatch.setattr(Path, 'stat', observed)
-    monkeypatch.setattr(disk_capacity, 'free_bytes', lambda path: free_home if path == home else free_index)
-    requirements = import_storage_requirements(SimpleNamespace(index_path=index), home, 1 << 20)
-    capacity = disk_capacity.assess_capacity(requirements)
+    monkeypatch.setattr(disk_capacity, 'free_bytes', lambda path: free_index if path == index.parent else free_home)
+    first, *rest = import_capacity.import_space_phases(config, home, manifest, bytes(32))
+    capacity = disk_capacity.assess_capacity(first, other_phases=rest, margin_bytes=DISK_SAFETY_MARGIN_BYTES)
+    home_peak = 3 * 243_000_000 + (9 << 20) + (1 << 20) + 256 + DISK_SAFETY_MARGIN_BYTES
+    assert capacity.volumes[0].required_bytes == home_peak
+    # A 1 MiB member stream with one 768-dimensional record, one lexical
+    # page, and the catalog's acquisition rows on the external index volume.
+    assert capacity.volumes[1].required_bytes == DISK_SAFETY_MARGIN_BYTES + 2_254_336
     if refused_volume is None:
         assert capacity.sufficient is True
     else:
-        assert capacity.sufficient is False and capacity.shortfall.path.name == refused_volume
+        assert capacity.sufficient is False
+        if refused_volume == 'home':
+            assert capacity.shortfall.path != index.parent
+        else:
+            assert capacity.shortfall.path == index.parent
     assert index.read_bytes() == b'index'
 
 
@@ -114,13 +113,13 @@ def test_import_combines_home_and_index_requirements_on_one_volume(homes, tmp_pa
     homes.prepare_destination()
     index_probe = tmp_path / 'external-index'
     index_probe.mkdir()
-    monkeypatch.setattr(import_flow, 'import_storage_requirements', lambda config, home, incoming: [
-        (home, incoming + 200 + DISK_SAFETY_MARGIN_BYTES),
-        (index_probe, incoming + 300 + DISK_SAFETY_MARGIN_BYTES),
-    ])
+    monkeypatch.setattr(import_capacity, 'import_space_phases', lambda config, home, manifest, master: [[
+        (home, manifest.total_bytes + 200),
+        (index_probe, 300),
+    ]])
     manifests = []
     exported, code = homes.export(approve=lambda preview: manifests.append(preview.manifest) or True)
-    requirements, probes = [2 * manifests[0].total_bytes + 500 + 2 * DISK_SAFETY_MARGIN_BYTES], []
+    requirements, probes = [manifests[0].total_bytes + 500 + DISK_SAFETY_MARGIN_BYTES], []
 
     def available(path):
         assert requirements, 'free space was checked before source approval'
@@ -128,18 +127,20 @@ def test_import_combines_home_and_index_requirements_on_one_volume(homes, tmp_pa
         return SimpleNamespace(total=1 << 40, used=0, free=requirements[0] + offset)
 
     monkeypatch.setattr(disk_capacity.shutil, 'disk_usage', available)
-    outcome = homes.import_file(exported.path, code)
+    previews = []
+    outcome = homes.import_file(exported.path, code, approve=lambda preview: previews.append(preview) or True)
     assert probes[0] == index_probe
     if offset < 0:
         assert probes == [index_probe, index_probe]
         assert outcome.refusal_code == 'insufficient_space'
         assert outcome.detail == (
-            f'{term.format_bytes(requirements[0])} is needed on the volume containing {index_probe} and '
-            f'{term.format_bytes(requirements[0] + offset)} is free'
+            f'the import needs {term.format_bytes(requirements[0])} on {index_probe} '
+            f'({term.format_bytes(requirements[0] + offset)} free)'
         )
         assert not homes.pending_imports()
     else:
         assert outcome.ok is True, outcome.to_dict()
+        assert previews[0].space == (disk_capacity.VolumeCapacity(index_probe, requirements[0], requirements[0]),)
         assert not homes.pending_imports()
 
 
@@ -148,10 +149,10 @@ def test_import_refuses_a_missing_target_without_using_its_ancestor(homes, tmp_p
     homes.prepare_destination()
     exported, code = homes.export()
     missing = tmp_path / 'missing-index'
-    monkeypatch.setattr(import_flow, 'import_storage_requirements', lambda config, home, incoming: [
-        (home, incoming + 200 + DISK_SAFETY_MARGIN_BYTES),
-        (missing, incoming + 300 + DISK_SAFETY_MARGIN_BYTES),
-    ])
+    monkeypatch.setattr(import_capacity, 'import_space_phases', lambda config, home, manifest, master: [[
+        (home, manifest.total_bytes + 200),
+        (missing, 300),
+    ]])
     probes = []
     monkeypatch.setattr(disk_capacity.shutil, 'disk_usage', lambda path: probes.append(path))
     outcome = homes.import_file(exported.path, code)
@@ -174,6 +175,14 @@ def test_import_refuses_unreadable_rollback_files_before_accepting(homes, monkey
         return stat(path, *args, **kwargs)
 
     exported, code = homes.export()
+    # The canonical inventory includes a real database family even on this otherwise empty device.
+    with homes.receiving() as config:
+        from contextlib import closing
+
+        from daecore.memory.store import MemoryStore
+
+        with closing(MemoryStore(config)):
+            pass
     monkeypatch.setattr(Path, 'stat', unreadable)
 
     outcome = homes.import_file(exported.path, code)

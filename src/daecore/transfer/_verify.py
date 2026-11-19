@@ -16,14 +16,20 @@ from typing import Any
 
 def verify(home: Path, expected: dict[str, Any]) -> dict[str, Any]:
     import hashlib
+    from contextlib import ExitStack, closing
 
-    from daecore import term
     from daecore.config import load_config
     from daecore.memory.canonical.location import resolve_memory_store_location
+    from daecore.memory.citation_upkeep import workspace_roots
+    from daecore.memory.index_projection import (
+        require_projection_profile,
+        verify_selected_projection,
+    )
     from daecore.memory.records.continuity_provenance import CONTINUITY_TRANSFER_SUBTYPE
     from daecore.memory.store import MemoryStore
-    from daecore.security.key_material import derive_index_key, resolve_master
+    from daecore.security.key_material import derive_index_key, derive_memory_key, resolve_master
     from daecore.storage.index.connections import open_db_readonly
+    from daecore.storage.index.model_policy import infer_embed_dim
     from daecore.storage.index.pointer import resolve_index_path
     from daecore.transfer.receipt import (
         identity_sha256,
@@ -38,7 +44,6 @@ def verify(home: Path, expected: dict[str, Any]) -> dict[str, Any]:
     if location.home.resolve(strict=False) != Path(home).resolve(strict=False):
         return {'ok': False, 'detail': 'the verifier resolved a different installation home'}
 
-    store = MemoryStore(config, create=False, recovery_ro=True)
     record_ids: list[str] = []
     current_ids: list[str] = []
     converted_count = 0
@@ -46,9 +51,22 @@ def verify(home: Path, expected: dict[str, Any]) -> dict[str, Any]:
     record_digest = hashlib.sha256()
     event_digest = hashlib.sha256()
     correction_digest = hashlib.sha256()
-    try:
+    batch = []
+    roots = workspace_roots()
+    dimensions = infer_embed_dim(config.embedder_model)
+    master = resolve_master(config=config, home=location.home)
+    with ExitStack() as resources:
+        store = resources.enter_context(closing(MemoryStore(
+            config, create=False, recovery_ro=True, encryption_key=derive_memory_key(bytes(master.key)))))
+        index_path = resolve_index_path(Path(config.index_path))
+        if identity_sha256((index_path.name,)) != expected['index_generation_sha256']:
+            return {'ok': False, 'detail': 'a different index generation is serving'}
+        conn = resources.enter_context(closing(open_db_readonly(
+            index_path, encryption_key=derive_index_key(bytes(master.key)), allow_wal=True)))
+        require_projection_profile(conn, config, dimensions)
         erasure_floor = store.database.erasure_generation_floor()
-        for kind, item in store.database.iter_transfer_snapshot():
+        members = resources.enter_context(closing(store.database.verified_import_members(expected['store_before'])))
+        for kind, item in members:
             if kind == 'meta':
                 meta = item
             elif kind == 'record':
@@ -58,12 +76,16 @@ def verify(home: Path, expected: dict[str, Any]) -> dict[str, Any]:
                 if item.is_current:
                     current_ids.append(item.id)
                 update_json_digest(record_digest, item.to_dict())
+                batch.append(item)
+                if len(batch) == 64:
+                    verify_selected_projection(conn, batch, dimensions=dimensions, citation_roots=roots)
+                    batch.clear()
             elif kind == 'event':
                 update_json_digest(event_digest, item.to_dict())
             elif kind == 'correction':
                 update_json_digest(correction_digest, item.to_dict())
-    finally:
-        store.close()
+        if batch:
+            verify_selected_projection(conn, batch, dimensions=dimensions, citation_roots=roots)
     counts = expected['counts']
     observed = {
         'records': len(record_ids),
@@ -86,7 +108,6 @@ def verify(home: Path, expected: dict[str, Any]) -> dict[str, Any]:
         if observed_digest != expected[expected_field]:
             return {'ok': False, 'detail': f'{label} differ from what was published'}
 
-    master = resolve_master(config=config, home=location.home)
     from daecore.memory.canonical.erasure_ledger import erasure_admission
     from daecore.memory.publication import exclusion_generation
 
@@ -98,35 +119,11 @@ def verify(home: Path, expected: dict[str, Any]) -> dict[str, Any]:
     erasure = erasure_admission(location.home, generation_floor=erasure_floor, master_key=bytes(master.key))
     if erasure.exclusions.inventory() != expected['exclusion_authority']:
         return {'ok': False, 'detail': 'the forget ledger changed during publication'}
-    index_path = resolve_index_path(Path(config.index_path))
-    conn = open_db_readonly(index_path, encryption_key=derive_index_key(bytes(master.key)), allow_wal=True)
-    try:
-        index_digest = hashlib.sha256()
-        projected_count = 0
-        for row in conn.execute(
-            'SELECT memory_id FROM chunks WHERE memory_id IS NOT NULL ORDER BY memory_id'
-        ):
-            index_digest.update(str(row[0]).encode('utf-8'))
-            index_digest.update(b'\n')
-            projected_count += 1
-    finally:
-        conn.close()
-    if (
-        projected_count != expected['index_memory_count']
-        or index_digest.hexdigest() != expected['index_memory_ids_sha256']
-    ):
-        return {
-            'ok': False,
-            'detail': (
-                f'the served index projects {term.count(projected_count, "memory row")}; '
-                f'{term.count(expected["current_count"], "current record")} published'
-            ),
-        }
     return {
         'ok': True,
         'record_count': len(record_ids),
         'current_count': len(current_ids),
-        'index_memory_count': projected_count,
+        'index_memory_count': len(current_ids),
     }
 
 

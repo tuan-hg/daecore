@@ -743,10 +743,8 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/setup/plan_file.py:reader:version=1': 1,
     }),
     **_literal_group(disposition='transfer', rows={
-        # Publication refusal evidence, and successful normal/recovery evidence.
+        # Publication refusal evidence.
         'src/daecore/transfer/publish.py:writer:schema_version=1': 1,
-        'src/daecore/transfer/completion.py:writer:schema_version=1': 2,
-        # The journal-bound rollback manifest.
     }),
     **_literal_group(disposition='external', rows={
         "src/daecore/relay_support/handshake.py:writer:version='0'": 1,

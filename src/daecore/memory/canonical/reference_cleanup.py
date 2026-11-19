@@ -36,6 +36,8 @@ from daecore.memory.records.contracts import (
     ALTERNATE_PHRASINGS_KEY,
     ANNOTATIONS_KEY,
     ASSERTION_EVENT_TYPES,
+    MemoryEventType,
+    duplicate_arrival_metadata,
 )
 from daecore.memory.records.correction_history import reference_fields as keys
 from daecore.memory.records.correction_history.erasure import (
@@ -173,6 +175,8 @@ def _protected_event_metadata(event_type: object, metadata: Any, *, carried: boo
     if not isinstance(metadata, dict):
         return metadata
     metadata = _protected_author_fields(metadata)
+    if duplicate_arrival_metadata(kind, metadata) and 'from' in metadata:
+        metadata['from'] = _ExactBody(metadata['from'])
     if kind in ASSERTION_EVENT_TYPES and 'assertion' in metadata:
         # Assertion origin is attribution, even if a workspace's opaque name
         # happens to have the spelling of a memory reference.
@@ -198,6 +202,34 @@ def _protected_captured_state(value: Any) -> Any:
 
 def map_captured_references(value, transform):
     return _restore_exact_bodies(transform(_protected_captured_state(value)))
+
+
+class OmittedSuccessions:
+    """Keep a retired record and its closing decision in agreement when a replacement link is omitted."""
+
+    def __init__(self):
+        self._closings = {}
+
+    def detach(self, record, target: str | None) -> bool:
+        from daecore.memory.records.succession import UNAVAILABLE_SUCCESSION
+        from daecore.time_utils import format_time
+
+        if target is None or record.superseded_by != target:
+            return False
+        self._closings[record.id] = (target, record.closed_by, format_time(record.invalid_at))
+        retirement.set_surviving_route(record, UNAVAILABLE_SUCCESSION)
+        return True
+
+    def scrub_decision(self, decision: dict) -> None:
+        from daecore.memory.records.succession import UNAVAILABLE_SUCCESSION
+
+        operation = decision['operation']
+        for slot in decision['participants']:
+            evidence = slot['route_evidence']
+            if slot['role'] == 'target' and evidence:
+                closing = (evidence['route'].get('target_id'), operation['public_id'], operation['decision_at'])
+                if self._closings.get(slot['memory_id']) == closing:
+                    evidence['route'] = UNAVAILABLE_SUCCESSION.to_dict()
 
 
 def scrub_captured_references(value: Any, erased: set[str]) -> Any:
@@ -253,6 +285,12 @@ def map_event_metadata_references(
     return _restore_exact_bodies(
         transform(_protected_event_metadata(event_type, metadata, carried=carried))
     )
+
+
+def map_event_references(payload: dict, transform: Callable[[Any], Any], *, carried: bool = False) -> dict:
+    """Transform event references while preserving attribution, including device names in arrival details."""
+    fields = _protected_event_fields(payload, carried=carried)
+    return _restore_exact_bodies(transform(fields))
 
 
 def owned_references(value: Any) -> set[str]:
@@ -399,7 +437,7 @@ def scrub_event_fields(event: Any, erased: set[str], *, keep_citations: bool = F
     """
 
     changed = False
-    reason = scrub_reference_value(event.reason, erased)
+    reason = (event.reason if event.event_type == MemoryEventType.ARRIVED else scrub_reference_value(event.reason, erased))
     if reason != event.reason:
         event.reason = reason
         changed = True
@@ -458,15 +496,23 @@ def owned_record_references(payload: dict[str, Any]) -> set[str]:
     return owned_references(_structural_payload(payload))
 
 
-def _structural_event_payload(payload: dict[str, Any]) -> dict[str, Any]:
+def _protected_event_fields(payload, *, carried=False):
     structural = dict(payload)
-    structural.pop('event_id', None)
-    structural.pop('record_id', None)
+    if structural.get(keys.EVENT_TYPE) == MemoryEventType.ARRIVED and 'reason' in structural:
+        structural['reason'] = _ExactBody(structural['reason'])
     if keys.METADATA in structural:
         structural[keys.METADATA] = _protected_event_metadata(
             structural.get(keys.EVENT_TYPE),
             structural[keys.METADATA],
+            carried=carried,
         )
+    return structural
+
+
+def _structural_event_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    structural = _protected_event_fields(payload)
+    structural.pop('event_id', None)
+    structural.pop('record_id', None)
     return structural
 
 
@@ -725,6 +771,7 @@ def scrub_record_references(
 
 
 __all__ = [
+    'OmittedSuccessions',
     'map_citation_references',
     'DROP_REFERENCE_VALUE',
     'ERASED_REFERENCE_TEXT',
@@ -744,6 +791,7 @@ __all__ = [
     'scrub_captured_references',
     'scrub_reference_value',
     'map_event_metadata_references',
+    'map_event_references',
     'map_record_metadata_references',
     'scrub_event_fields',
     'scrub_owned_references',

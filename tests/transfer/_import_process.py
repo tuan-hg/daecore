@@ -12,6 +12,7 @@ def main() -> int:
     from daecore.retrieval import resource_posture
     from daecore.retrieval.build import residency as build_residency
     from daecore.transfer.import_flow import import_memories
+    from tests._helpers.embedders import FakeEmbedder
     from tests._helpers.memory_capacity import roomy_build_memory
     from tests._helpers.model_stubs import model_free_release_stack
 
@@ -26,7 +27,7 @@ def main() -> int:
 
     # Admitted exactly as the CLI dispatcher admits `daecore memory import`.
     (operation_type,) = CLI_ENTRYPOINT_OPERATION_TYPES['memory import']
-    with model_free_release_stack(), operation_scope(operation_type, initiator=Initiator.CLI):
+    with model_free_release_stack(embedder=FakeEmbedder(dim=768)), operation_scope(operation_type, initiator=Initiator.CLI):
         outcome = import_memories(
             load_config(), file=Path(sys.argv[1]), enter_code=lambda *_: sys.stdin.readline().strip(),
             approve=lambda _: True,

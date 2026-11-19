@@ -182,11 +182,17 @@
   "sync/catchup.py"
  ],
  "transfer->artifact_cleanup": [
-  "transfer/import_flow.py",
+  "transfer/capacity.py",
   "transfer/snapshot.py"
  ],
+ "transfer->backup": [
+  "transfer/capacity.py",
+  "transfer/journal.py",
+  "transfer/publish.py"
+ ],
  "transfer->config": [
-  "transfer/_verify.py"
+  "transfer/_verify.py",
+  "transfer/import_flow.py"
  ],
  "transfer->daemon": [
   "transfer/_verify.py",
@@ -200,8 +206,7 @@
   "transfer/publication.py"
  ],
  "transfer->workspace": [
-  "transfer/publication.py",
-  "transfer/publish.py"
+  "transfer/publication.py"
  ],
  "workspace->config": [
   "workspace/config_transaction.py",

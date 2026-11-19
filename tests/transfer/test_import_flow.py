@@ -16,7 +16,7 @@ def test_corpus_only_history_is_admitted(homes) -> None:
     assert sorted(homes.read_store(homes.destination, DESTINATION_USER)['records']) == homes.destination_record_ids(seeded)
 
 
-def test_labels_stay_local_and_do_not_make_the_store_nonempty(homes) -> None:
+def test_document_labels_stay_local_when_adding_saved_memories(homes) -> None:
     from contextlib import closing
 
     from daecore.classifier.inputs import input_digest, memory_input
@@ -49,20 +49,34 @@ def test_labels_stay_local_and_do_not_make_the_store_nonempty(homes) -> None:
         assert store.facet_labels(sent, contract=CONTRACT) == {}
 
 
-@pytest.mark.parametrize('populated', [True, False], ids=['nonempty', 'workspace-required'])
-def test_import_checks_admission_before_approval(homes, populated):
-    homes.seed_source()
-    if populated:
-        homes.prepare_destination()
-        homes.seed_destination_record()
+def test_populated_device_keeps_its_connected_agent_memory_and_approves_exact_counts(homes):
+    from tests.transfer._harness import OWNED_CONTENTS, TransferHomes
+
+    seeded = homes.seed_source(imported=False, owned=2)
+    # Connect through the same sync path an exporting installation uses.
+    active = TransferHomes(homes.root / 'connected', source_user=DESTINATION_USER)
+    active.source, active.source_codex_root = homes.destination, homes.destination_codex_root
+    homes.prepare_destination()
+    active.seed_source(imported=True, owned=0)
+    kept = homes.seed_destination_record(OWNED_CONTENTS[0])
+    before = homes.read_store(homes.destination, DESTINATION_USER)
+    consent = homes.ledger_bytes(homes.destination)
+    assert consent is not None and any(r.startswith('imp_') for r in before['records'])
+    previews = []
     exported, code = homes.export()
-    assert exported.ok
-    added = homes.import_file(exported.path, code, enter_code=lambda *_: pytest.fail('ineligible device prompted for code'),
-                             approve=lambda _: pytest.fail('ineligible file offered for approval'))
-    assert added.refusal_code == ('destination_not_empty' if populated else 'workspace_required')
-    if not populated:
-        assert added.recovery_command == 'daecore add <repository>'
-    assert not homes.pending_imports()
+    added = homes.import_file(exported.path, code, approve=lambda p: previews.append(p) or True)
+    assert added.verified, added.to_dict()
+    preview, = previews
+    assert (preview.new_records, preview.already_here, preview.skipped_records, preview.withheld_records) == (1, 1, 0, 0)
+    import json
+    receipt = json.loads(added.path.read_bytes())
+    assert receipt['already_here'] == 1 and receipt['skipped_records'] == receipt['removed_links'] == 0
+    assert preview.space and added.counts['records'] == 1
+    after = homes.read_store(homes.destination, DESTINATION_USER)
+    assert set(after['records']) == set(before['records']) | set(seeded['owned_ids'])
+    assert all(after['records'][r].to_dict() == record.to_dict() for r, record in before['records'].items())
+    assert sum(e.is_duplicate_arrival and e.record_id == kept for e in after['event_list']) == 1
+    assert homes.ledger_bytes(homes.destination) == consent and not homes.pending_imports()
 
 
 def test_decline_releases_staging_and_a_later_import_starts_over(homes):
@@ -82,15 +96,65 @@ def test_decline_releases_staging_and_a_later_import_starts_over(homes):
     assert homes.ledger_bytes(homes.destination) == consent
 
 
+@pytest.mark.parametrize('choice', ['decline', 'delete', 'same-size-edit', 'replacement', 'unlink-failed'])
+def test_delete_offer_only_removes_the_authenticated_export(homes, choice, monkeypatch):
+    import os
+    from pathlib import Path
+
+    from daecore.operation_files import WorkArea
+
+    homes.seed_source(owned=1, imported=False)
+    homes.prepare_destination()
+    exported, code = homes.export()
+    path = exported.path
+    before = path.stat()
+    expected = path.read_bytes()
+
+    def offer(outcome, offered):
+        nonlocal expected
+        assert offered == path and outcome.verified and outcome.path.is_file()
+        if choice == 'same-size-edit':
+            expected = bytes([expected[0] ^ 1]) + expected[1:]
+            path.write_bytes(expected)
+            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        if choice == 'replacement':
+            other = path.with_suffix('.other')
+            other.write_bytes(expected)
+            os.replace(other, path)
+        if choice == 'unlink-failed':
+            unlink = Path.unlink
+            def refuse_once(file, *args, **kwargs):
+                if file.name.startswith('withdrawn-'):
+                    monkeypatch.setattr(Path, 'unlink', unlink)
+                    raise PermissionError('the file could not be removed')
+                return unlink(file, *args, **kwargs)
+            monkeypatch.setattr(Path, 'unlink', refuse_once)
+        return choice != 'decline'
+
+    added = homes.import_file(path, code, offer_delete=offer)
+    assert added.verified, added.to_dict()
+    assert added.file_disposition == {'decline': 'kept', 'delete': 'deleted', 'unlink-failed': 'unavailable'}.get(choice, 'changed')
+    if choice == 'delete':
+        assert not path.exists()
+    else:
+        assert path.read_bytes() == expected
+    assert set(path.parent.iterdir()) == (set() if choice == 'delete' else {path})
+    assert not WorkArea(homes.destination).publication_areas()
+
+
 def test_reopening_a_completed_export_never_repeats_publication(homes):
     homes.seed_source()
     homes.prepare_destination()
     exported, code = homes.export()
     assert homes.import_file(exported.path, code).verified
+    from daecore.transfer.completion import result_path
+    receipt = result_path(homes.destination, exported.export_id)
+    previous = receipt.read_bytes(), receipt.stat().st_mtime_ns
     before = homes.store_sha256(homes.destination)
     second = homes.import_file(exported.path, code)
-    assert second.refusal_code == 'destination_not_empty'
+    assert second.verified and second.counts['records'] == 0, second.to_dict()
     assert homes.store_sha256(homes.destination) == before
+    assert (receipt.read_bytes(), receipt.stat().st_mtime_ns) == previous
 
 
 @pytest.mark.parametrize('unavailable', [False, True])
@@ -165,3 +229,13 @@ def test_job_open_failures_return_a_typed_outcome(homes, monkeypatch):
     outcome = homes.import_file(exported.path, code, approve=lambda _: pytest.fail('unvalidated preview'))
     assert outcome.refusal_code == 'import_job_unavailable'
     assert not homes.pending_imports()
+
+
+def test_import_requires_setup_before_code_entry_or_key_creation(homes):
+    from daecore.security.key_material import encrypted_artifacts_present
+
+    homes.seed_source(owned=1, imported=False)
+    exported, code = homes.export()
+    outcome = homes.import_file(exported.path, code, enter_code=lambda *_: pytest.fail('prompted before setup'))
+    assert outcome.refusal_code == 'destination_not_ready' and outcome.recovery_command == 'daecore setup'
+    assert not encrypted_artifacts_present(homes.destination)

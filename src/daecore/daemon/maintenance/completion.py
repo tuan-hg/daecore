@@ -82,6 +82,23 @@ def release_completed_work(home: Path, group) -> tuple[WorkResult, ...]:
     return results
 
 
+def settle_retained_imports(home: Path) -> None:
+    """Finish sealed jobs against their own terminal proofs before restore supersedes them."""
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.paths import IMPORT_WORK_KIND
+
+    for reference in WorkArea(home).retained_references(IMPORT_WORK_KIND, deadline=time.monotonic() + 5):
+        operation, separator, journal = reference.partition('/')
+        if not separator:
+            raise WorkError('the retained import has no maintenance completion binding')
+        with open_completed_work(home, operation_id=operation, journal_id=journal) as (group, completion):
+            if completion.operation_type != INTERNAL_OPERATION_TYPES['memory-import-publication']:
+                raise WorkError('the completion proof belongs to another operation')
+            for result in release_completed_work(home, group):
+                if result.status not in {'absent', 'removed'}:
+                    raise WorkError(result.reason)
+
+
 def _require_work_root(root: Path) -> None:
     info = root.lstat()
     if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
@@ -217,4 +234,5 @@ __all__ = [
     'open_completed_work',
     'read_completed_work',
     'release_completed_work',
+    'settle_retained_imports',
 ]

@@ -14,7 +14,6 @@ from daecore.memory.canonical import (
     _projection,
     _returns,
     _rows,
-    _transfer,
     correction_winners,
 )
 from daecore.memory.canonical._facet_labels import StoredLabel
@@ -507,10 +506,6 @@ class RecordReads:
     def has_held_records(self) -> bool:
         """Whether unreadable retained rows prevent a complete reference proof."""
         return self._connection().execute('SELECT 1 FROM record_holds LIMIT 1').fetchone() is not None
-
-    def transfer_population_is_empty(self) -> bool:
-        """Whether every canonical family that a transfer publishes is empty."""
-        return _transfer.population_is_empty(self._connection())
 
 
 __all__ = ['RecordReads']

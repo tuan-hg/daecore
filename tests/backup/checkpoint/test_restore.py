@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.storage.index.pointer import resolve_index_path
+from daecore.storage.index.pointer import pointer_path, resolve_index_path
 from tests.backup.checkpoint._restore_fixtures import (  # noqa: F401
     MASTER_KEY,
     _canonical_mutation,
@@ -141,20 +141,15 @@ def test_restore_drops_the_checkpoints_labels_and_leaves_the_checkpoint_unchange
         restored.close()
 
 
-@pytest.mark.parametrize(("workspaces", "refusal"), [
-    (True, "rebuild failed"),
-    # Restored records require a projection: with nothing registered the
-    # restore refuses rather than publishing canonical state without one.
-    (False, "cannot be projected because no workspace is registered"),
-])
+@pytest.mark.parametrize("workspaces", [True, False], ids=["workspace", "memory-only"])
 def test_checkpoint_restore_rolls_back_canonical_and_index_when_rebuild_fails(
     tmp_path,
     monkeypatch,
     workspaces,
-    refusal,
 ) -> None:
     from daecore.backup.checkpoint.contracts import CheckpointError
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint.inspection import inspect_project
 
     source_home = tmp_path / "source"
     destination_home = tmp_path / "destination"
@@ -165,14 +160,21 @@ def test_checkpoint_restore_rolls_back_canonical_and_index_when_rebuild_fails(
         _share_home_identity(source_home, destination_home)
         _seed_project(destination_home, "destination-record", "keep me")
     derived_index = _publish_index_bytes(destination_home / "index.db", b"original-derived-index", 1)
+    store_file = destination_home / "projects/default/store.enc"
+    original_store = inspect_project(store_file, "default", MASTER_KEY).whole_sha256
+    original_pointer = pointer_path(derived_index).read_bytes()
+    original_generation = resolve_index_path(derived_index)
 
     def _fail_rebuild(config):
+        assert set(_read_project(destination_home)) == {seeded_reference("from checkpoint")}
+        original_generation.write_bytes(b"damaged index")
         _publish_index_bytes(config.index_path, b"partial-rebuild", 2)
+        assert resolve_index_path(derived_index).read_bytes() == b"partial-rebuild"
         raise RuntimeError("rebuild failed")
 
     _project_with(monkeypatch, tmp_path, _fail_rebuild, workspaces=workspaces)
 
-    with pytest.raises(CheckpointError, match=refusal):
+    with pytest.raises(CheckpointError, match="rebuild failed"):
         engine = CanonicalCheckpointEngine(destination_home, MASTER_KEY)
         _restore(
             engine, _config(destination_home), checkpoint,
@@ -181,7 +183,10 @@ def test_checkpoint_restore_rolls_back_canonical_and_index_when_rebuild_fails(
     records = _read_project(destination_home)
     assert set(records) == {seeded_reference("keep me")}
     assert records[seeded_reference("keep me")].content == "keep me"
-    assert resolve_index_path(derived_index).read_bytes() == b"original-derived-index"
+    assert inspect_project(store_file, "default", MASTER_KEY).whole_sha256 == original_store
+    assert pointer_path(derived_index).read_bytes() == original_pointer
+    assert resolve_index_path(derived_index) == original_generation
+    assert original_generation.read_bytes() == b"original-derived-index"
 
 
 def test_empty_checkpoint_restore_needs_no_registry_or_derived_index(tmp_path) -> None:

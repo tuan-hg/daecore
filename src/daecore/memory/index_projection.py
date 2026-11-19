@@ -235,9 +235,10 @@ def citing_scope(record: MemoryRecord) -> str | None:
 def project_record(
     conn,
     record: MemoryRecord,
-    embedding: list[float],
+    embedding: list[float] | None,
     *,
     consent: dict | None = None,
+    citation_roots=None,
 ) -> int:
     """Upsert one record's index row, its written links and the statuses of
     the documents it cites. Caller owns the transaction/commit.
@@ -263,7 +264,7 @@ def project_record(
         from daecore.memory.mirrored_documents import project_mirrored_record
 
         project_mirrored_record(conn, record)
-    _project_links(conn, record)
+    _project_links(conn, record, roots=citation_roots)
     return written
 
 
@@ -292,15 +293,16 @@ def project_links(conn, record: MemoryRecord, *, consent: dict | None = None) ->
     return True
 
 
-def _project_links(conn, record: MemoryRecord) -> None:
+def _project_links(conn, record: MemoryRecord, *, roots=None) -> None:
     """Local written links and cited document statuses beside the index row."""
+    from daecore.memory.citation_upkeep import workspace_roots
     from daecore.storage.index.citation_reading import write_citation_statuses
     from daecore.storage.index.memory_links import write_memory_links
-    from daecore.workspace.registry import load_registry_cached
 
     write_memory_links(conn, record.id, memory_link_owners(record), citing_scope=citing_scope(record))
     citations = document_citations(record)
-    roots = {entry.workspace_id: entry.root_path for entry in load_registry_cached().workspaces if entry.root_path} if citations else {}
+    if citations and roots is None:
+        roots = workspace_roots()
     write_citation_statuses(
         conn, record.id, citations, citing_scope=citing_scope(record), roots=roots,
     )
@@ -324,7 +326,7 @@ def remove_record(conn, memory_id: str) -> bool:
 
 
 def _projection_matches(
-    record: MemoryRecord, row: dict | None, links: dict[str, str], statuses: dict, *, dimensions: int, citation_roots: dict,
+    record: MemoryRecord, row: dict | None, links: dict[str, str], statuses: dict, *, dimensions: int, citation_roots: dict, require_direction=False,
 ) -> bool:
     from daecore.storage.index.citation_reading import citation_status_keys
     from daecore.storage.index.vector_encoding import encoded_vector_size
@@ -338,7 +340,8 @@ def _projection_matches(
         return False
     import numpy as np
 
-    if not np.isfinite(vector_encoding.unpack_embedding(vector)).all():
+    decoded = vector_encoding.unpack_embedding(vector)
+    if not np.isfinite(decoded).all() or (require_direction and not np.any(decoded)):
         return False
     expected = record_to_chunk(record)
     for field, value in expected.items():
@@ -353,6 +356,100 @@ def _projection_matches(
     return True
 
 
+def _read_projection_rows(conn, identities=None):
+    from daecore.storage.index.citation_reading import read_citation_status_keys
+    from daecore.storage.index.memory_links import read_memory_link_revisions
+    from daecore.storage.index.payloads import hydrate_text_rows, payloads
+
+    condition = 'IS NOT NULL' if identities is None else 'IN (SELECT value FROM json_each(?))'
+    args = () if identities is None else (json.dumps(identities),)
+    rows = hydrate_text_rows(conn, conn.execute(
+        'SELECT chunks.*, chunk_vectors.embedding_ref AS _embedding_ref FROM chunks '
+        'LEFT JOIN chunk_vectors ON chunk_vectors.rowid=chunks.rowid WHERE chunks.memory_id ' + condition, args,
+    ).fetchall())
+    present = [row for row in rows if row['_embedding_ref'] is not None]
+    vectors = payloads(conn).read(row['_embedding_ref'] for row in present)
+    for row in rows:
+        row['_embedding'] = None
+    for row, vector in zip(present, vectors, strict=True):
+        row['_embedding'] = vector
+    indexed = {row['memory_id']: row for row in rows}
+    if len(indexed) != len(rows):
+        raise RuntimeError('memory projection contains duplicate canonical identities')
+    return indexed, read_memory_link_revisions(conn, identities), read_citation_status_keys(conn, identities)
+
+
+def require_projection_profile(conn, config, dimensions):
+    from daecore.inference.model.registry import embed_model_fingerprint
+    from daecore.inference.profile import embed_compat_mismatch
+
+    profiles.verify_schema(conn, embed_dim=dimensions, embedder_model=config.embedder_model)
+    if (metadata.get_meta(conn, 'embedder_fingerprint') != embed_model_fingerprint(config.embedder_model)
+            or embed_compat_mismatch(conn) is not None):
+        raise RuntimeError('memory projection requires a compatible rebuilt index')
+
+
+def verify_selected_projection(conn, records, *, dimensions, citation_roots):
+    """Verify served payloads and links for precisely this batch, including retired absences."""
+    from daecore.documents.resolution import LinkSource, link_keys
+    from daecore.storage.index.citation_reading import judged_statuses, read_judged_statuses
+    from daecore.storage.index.memory_links import read_selected_links
+
+    ids = [record.id for record in records]
+    indexed, links, statuses = _read_projection_rows(conn, ids)
+    searchable = {row[0] for row in conn.execute(
+        'SELECT c.memory_id FROM chunks c JOIN chunk_search_atoms a ON a.chunk_id=c.id '
+        'JOIN lexical_documents l ON l.atom_id=a.atom_id JOIN vec_codes v ON v.rowid=a.atom_id '
+        'WHERE c.memory_id IN (SELECT value FROM json_each(?))', (json.dumps(ids),))}
+    if searchable != {record.id for record in records if record.is_current}:
+        raise RuntimeError('the served projection is missing a search entry or serves a retired memory')
+    written, indexed_keys = read_selected_links(conn, ids)
+    expected_keys = set()
+    projected_citations = read_judged_statuses(conn, ids)
+    expected_citations = set()
+    for record in records:
+        identity = record.id
+        if not record.is_current:
+            if identity in indexed or identity in links or identity in statuses:
+                raise RuntimeError(f'a retired memory is still projected: {identity}')
+            continue
+        if not _projection_matches(record, indexed.get(identity), links.get(identity, {}), statuses.get(identity, {}),
+                                   dimensions=dimensions, citation_roots=citation_roots, require_direction=True):
+            raise RuntimeError(f'the served projection differs for {identity}')
+        for owner, _, expected in memory_link_owners(record):
+            expected_keys.update((key, identity, owner, link.ordinal) for link in expected
+                                 for key in link_keys(link, LinkSource()))
+            if tuple(written.pop((identity, owner), ())) != expected:
+                raise RuntimeError(f'the served written links differ for {identity}')
+        expected_citations.update(judged_statuses(conn, identity, document_citations(record),
+                                                   citing_scope=citing_scope(record), roots=citation_roots))
+    if written or indexed_keys != expected_keys or projected_citations != expected_citations:
+        raise RuntimeError('the served links or citation judgements differ from the added memories')
+
+
+def project_selected(conn, records, *, embedder, citation_roots, on_embed=None):
+    """Write one batch of additions without draining any other projection work."""
+    from daecore.storage.index.search_atoms import embedded_texts
+
+    current = [record for record in records if record.is_current]
+    reused = embedded_texts(conn, (record.content for record in current))
+    missing = list(dict.fromkeys(record.content for record in current if record.content not in reused))
+    vectors = {}
+    if missing:
+        if on_embed:
+            on_embed(0, len(missing))
+        embedded = embedder.session().embed(missing, batch_size=len(missing), parallel=None)
+        for text, vector in zip(missing, embedded, strict=True):
+            vectors[text] = vector
+            if on_embed:
+                on_embed(len(vectors), len(missing))
+    for record in current:
+        project_record(conn, record, vectors.get(record.content), citation_roots=citation_roots)
+    for record in records:
+        if not record.is_current:
+            remove_record(conn, record.id)
+
+
 def converge_projection(
     config, store, *, fence, embed_fn: Callable[[list[str]], Any],
     on_progress: Callable[[int], None] | None = None,
@@ -365,8 +462,6 @@ def converge_projection(
     an empty completed-work count means success. Reuse vectors only under
     unchanged embedding identity and content.
     """
-    from daecore.inference.model.registry import embed_model_fingerprint
-    from daecore.inference.profile import embed_compat_mismatch
     from daecore.memory.consent import consent_state, imported_record_is_eligible
     from daecore.memory.projection_outbox import IndexQueryWithdrawalJournal, OutboxDrainer
     from daecore.operations.context import current_operation_context
@@ -390,42 +485,13 @@ def converge_projection(
         with generation_lease(config.index_path):
             conn = connections.open_db_readonly(config.index_path, allow_wal=True)
             try:
-                profiles.verify_schema(conn, embed_dim=dimensions, embedder_model=config.embedder_model)
                 from daecore.storage.index.lexical import require_coverage
 
+                require_projection_profile(conn, config, dimensions)
                 require_coverage(conn)
-                if (
-                    metadata.get_meta(conn, 'embedder_fingerprint') != embed_model_fingerprint(config.embedder_model)
-                    or embed_compat_mismatch(conn) is not None
-                ):
-                    raise RuntimeError('memory projection requires a compatible rebuilt index')
-                rows = conn.execute(
-                    'SELECT chunks.*, chunk_vectors.embedding_ref AS _embedding_ref FROM chunks '
-                    'LEFT JOIN chunk_vectors ON chunk_vectors.rowid = chunks.rowid WHERE chunks.memory_id IS NOT NULL'
-                ).fetchall()
-                from daecore.storage.index.payloads import hydrate_text_rows, payloads
-
-                rows = hydrate_text_rows(conn, rows)
-                present = [row for row in rows if row['_embedding_ref'] is not None]
-                vectors = payloads(conn).read(row['_embedding_ref'] for row in present)
-                for row in rows:
-                    row['_embedding'] = None
-                for row, vector in zip(present, vectors, strict=True):
-                    row['_embedding'] = vector
-                for row in rows:
-                    row.pop('_embedding_ref')
-                from daecore.storage.index.citation_reading import read_citation_status_keys
-                from daecore.storage.index.memory_links import read_memory_link_revisions
-
-                links = read_memory_link_revisions(conn)
-                statuses = read_citation_status_keys(conn)
+                return _read_projection_rows(conn)
             finally:
                 conn.close()
-        indexed = {row['memory_id']: row for row in rows}
-        if len(indexed) != len(rows):
-            raise RuntimeError('memory projection contains duplicate canonical identities')
-        return indexed, links, statuses
-
     indexed, links, statuses = read_rows()
     projected_ids = indexed.keys() | links.keys() | statuses.keys()
     if store is None:
@@ -445,9 +511,9 @@ def converge_projection(
                     raise RuntimeError('corpus query withdrawal did not converge')
                 completed += 1
         return {'memory_records': 0, 'completed_obligations': completed, 'vector_sha256': hashlib.sha256(b'').hexdigest()}
-    from daecore.workspace.registry import load_registry_cached
+    from daecore.memory.citation_upkeep import workspace_roots
 
-    citation_roots = {entry.workspace_id: entry.root_path for entry in load_registry_cached().workspaces if entry.root_path}
+    citation_roots = workspace_roots()
     for record_id, record in expected.items():
         if not _projection_matches(
             record, indexed.get(record_id), links.get(record_id, {}), statuses.get(record_id, {}),
@@ -554,7 +620,10 @@ __all__ = [
     'document_citations',
     'project_links',
     'project_record',
+    'project_selected',
+    'verify_selected_projection',
     'record_to_chunk',
+    'require_projection_profile',
     'remove_record',
     'saved_links',
 ]

@@ -222,8 +222,9 @@ including an indexed file or heading. See the
 Checkpoints recover an installation’s saved state. To move saved memories between
 devices, run `daecore memory export [FOLDER]` and keep the six-word code apart
 from the encrypted export file. On the other device, run `daecore memory import FILE`.
-That device needs an enabled workspace, an empty memory store and no connected
-agent memory sources. Both commands show what will be saved and ask for approval.
+Import adds new memories and keeps this device’s copy of any exact match.
+Before saving changes, each command shows a preview and asks for approval.
+Repeating the same import adds nothing.
 
 | Task | Command |
 |---|---|

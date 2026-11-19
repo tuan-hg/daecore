@@ -137,7 +137,7 @@ class IndexPayloads:
     """One generation connection's payload owner; no global data or cache."""
 
     def __init__(self, conn, path: Path, key: bytes, *, initialize: bool = False, readonly: bool = False,
-                 deadline: float | None = None):
+                 deadline: float | None = None, before_create=None):
         self._lifetime = ExitStack()
         self._root_lifetime = ExitStack()
         self._root = None
@@ -154,9 +154,14 @@ class IndexPayloads:
                 if not initialize or readonly:
                     raise SchemaMismatchError('Index has no shared-payload binding; rebuild the search index.')
                 catalog_path = shared_catalog_path(self.path)
-                self.catalog = self._lifetime.enter_context(SharedObjects(catalog_path, key, create=True, deadline=deadline))
+                identity, root_id = uuid.uuid4().hex, uuid.uuid4().hex
+                if before_create is not None:
+                    before_create(catalog_path, identity, root_id)
+                self.catalog = self._lifetime.enter_context(SharedObjects(
+                    catalog_path, key, create=True, deadline=deadline, new_identity=identity,
+                ))
                 self._lifetime.callback(self._root_lifetime.close)
-                self._root = self._root_lifetime.enter_context(self.catalog.create_root(self.path))
+                self._root = self._root_lifetime.enter_context(self.catalog.create_root(self.path, identity=root_id))
                 conn.execute(BINDING_DDL)
                 conn.execute('INSERT INTO shared_payloads VALUES(1,?,?,?)',
                              (path_locator(catalog_path, self.path.parent), self.catalog.identity, self.root.identity))
@@ -274,8 +279,12 @@ class IndexPayloads:
         """Allocate a staging window's stable text identities with batch commits."""
         self._check(write=True)
         iterator = iter(texts)
+        from daecore.testing.crashpoints import crashpoint
+
         while rows := list(islice(iterator, BATCH_ROWS)):
-            for atom, digest in self.root.texts(rows):
+            atoms = self.root.texts(rows)
+            crashpoint('search-text-catalog-committed')
+            for atom, digest in atoms:
                 self._remember_durable([bytes.fromhex(digest)])
                 self._atoms[digest] = atom
                 self._atoms.move_to_end(digest)

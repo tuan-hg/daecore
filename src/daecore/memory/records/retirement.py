@@ -55,8 +55,13 @@ def activate(record: Any, *, at: datetime) -> None:
 
 def route_to(record: Any, successor: Any) -> None:
     """Point a still-retired ``record`` at the exact ``successor`` instance that now stands in for it."""
-    record.superseded_by = successor.id
-    record.succession = SuccessionEndpoint('successor', successor.id, successor.incarnation_id)
+    set_surviving_route(record, SuccessionEndpoint('successor', successor.id, successor.incarnation_id))
+
+
+def set_surviving_route(record: Any, route: SuccessionEndpoint) -> None:
+    """Change where a retired memory leads while preserving what closed its validity period."""
+    record.superseded_by = route.target_id
+    record.succession = route
 
 
 def restore(record: Any, snapshot: Mapping[str, Any], *, now: datetime) -> None:
@@ -109,8 +114,7 @@ def erasure_change(
 def apply_erasure_change(record: Any, change: ErasureChange) -> None:
     """Apply ``change`` to a decoded record."""
     if change.route is not None:
-        record.superseded_by = change.route.target_id
-        record.succession = change.route
+        set_surviving_route(record, change.route)
     if change.unpublished:
         # An unpublished replacement never becomes current, whatever else it claims.
         record.pending_winner_for = None
@@ -177,4 +181,5 @@ __all__ = [
     'reopen',
     'restore',
     'route_to',
+    'set_surviving_route',
 ]

@@ -41,9 +41,8 @@ def _project_with(monkeypatch, tmp_path, rebuild=None, *, workspaces: bool = Tru
     """Give restore its projection owners: the workspace registry and the public index rebuild.
 
     ``rebuild(config)`` stands in for the build and returns its chunk count; it
-    is asked for a cold build that leaves workspace availability alone. With
-    ``workspaces=False`` nothing is registered, so a restore that requires a
-    projection must refuse.
+    is asked for a cold build that leaves workspace availability alone. Without
+    registered workspaces the restore calls the memory-only builder.
     """
     from daecore.workspace.registry import Registry, WorkspaceEntry
 
@@ -56,6 +55,14 @@ def _project_with(monkeypatch, tmp_path, rebuild=None, *, workspaces: bool = Tru
 
     write_stanzas({'ws-restore': docs_source_stanza('ws-restore')} if workspaces else {})
     monkeypatch.setattr("daecore.workspace.registry.load_registry", lambda: registry)
+
+    if not workspaces:
+        def rebuild_restored_memories(config, observed):
+            assert observed is registry
+            return {"chunk_count": rebuild(config) if rebuild is not None else 0}
+
+        monkeypatch.setattr("daecore.retrieval.rebuild.rebuild_restored_memories", rebuild_restored_memories)
+        return
 
     def rebuild_index(config, observed, *, cold, persist_workspace_availability, checked_sources):
         assert observed is registry

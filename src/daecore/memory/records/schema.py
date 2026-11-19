@@ -12,11 +12,14 @@ from daecore.evidence_identity import (
 )
 from daecore.memory.records.contracts import (
     ASSERTION_EVENT_TYPES,
+    DUPLICATE_ARRIVAL_OUTCOME,
     MAX_MEMORY_CONTENT_BYTES,
     NEW_MEMORY_TEXT_BYTES,
     MemoryEventType,
     assertion_credit,
     correction_revision_identity,
+    duplicate_arrival_metadata,
+    is_revision_token,
     memory_event_id,
     memory_id,
 )
@@ -400,6 +403,17 @@ class MemoryEvent:
     event_id: str = field(default_factory=memory_event_id)
     schema_version: int = MEMORY_SCHEMA_VERSION
 
+    @classmethod
+    def duplicate_arrival(cls, record_id: str, *, export_id: str, device: str, at: datetime) -> MemoryEvent:
+        """An export offered wording kept on this device. This history grants no assertion credit."""
+        return cls(record_id, MemoryEventType.REINFORCED, created_at=at,
+                   metadata={'outcome': DUPLICATE_ARRIVAL_OUTCOME, 'import_id': export_id, 'from': device,
+                             'lifecycle_credit': False})
+
+    @property
+    def is_duplicate_arrival(self) -> bool:
+        return duplicate_arrival_metadata(self.event_type, self.metadata)
+
     def __post_init__(self) -> None:
         if not isinstance(self.created_at, datetime):
             raise ValueError('memory event created_at must be a datetime')
@@ -412,6 +426,11 @@ class MemoryEvent:
         )
         self.event_type = MemoryEventType(self.event_type)
         self._validate_participation()
+        if self.metadata.get('outcome') == DUPLICATE_ARRIVAL_OUTCOME:
+            if (not self.is_duplicate_arrival or self.metadata.keys() != {'outcome', 'import_id', 'from', 'lifecycle_credit'}
+                    or self.metadata['lifecycle_credit'] is not False or not isinstance(self.metadata['from'], str)
+                    or not self.metadata['from'] or not is_revision_token(self.metadata['import_id'])):
+                raise ValueError('a duplicate arrival requires an export identity, a device and no lifecycle credit')
         if self.event_type in ASSERTION_EVENT_TYPES:
             assertion_credit(self.metadata)
         require_canonical_kind(
@@ -441,7 +460,7 @@ class MemoryEvent:
 
             validate_citations_event_metadata(self.metadata, record_id=self.record_id)
         elif self.event_type is MemoryEventType.ARRIVED:
-            from daecore.memory.records.contracts import ANNOTATIONS_CAP, is_revision_token
+            from daecore.memory.records.contracts import ANNOTATIONS_CAP
 
             if set(self.metadata) != {'lifecycle_credit', 'current', 'tier_mode', 'carried_notes'}:
                 raise ValueError('arrived event must contain its received state, lifecycle credit and carried notes')

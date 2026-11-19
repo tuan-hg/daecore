@@ -17,10 +17,9 @@ from daecore.transfer.contracts import (
     TransferRefusal,
 )
 from daecore.transfer.members import REPAIR_DOCTOR
-from daecore.transfer.receipt import publication_identity_sha256
 
 if TYPE_CHECKING:
-    from daecore.transfer.import_job import ImportJob
+    from daecore.transfer.import_job import ImportJob, VerifiedPublication
 
 
 def _sealed(state: ImportJob):
@@ -28,30 +27,6 @@ def _sealed(state: ImportJob):
     if sealed is None:
         raise TransferRefusal('completion_missing', 'the import has no verified publication')
     return sealed
-
-
-def publication_evidence(journal_id: str, result: dict) -> dict:
-    """The historical publication facts bound by maintenance verification."""
-    return {
-        'schema_version': 1,
-        'operation_type': PUBLICATION_OPERATION_TYPE,
-        'journal_id': journal_id,
-        'outcome': 'published',
-        'export_id': result['export_id'],
-        'manifest_digest': result['manifest_digest'],
-        'publication_identity_sha256': publication_identity_sha256(result['publication_identity']),
-        'record_count': result['publication_identity']['counts']['records'],
-    }
-
-
-def recovery_publication_evidence(journal_id: str, plan_sha256: str, identity_sha256: str) -> dict:
-    return {
-        'schema_version': 1,
-        'journal_id': journal_id,
-        'plan_sha256': plan_sha256,
-        'outcome': 'transfer-publication-sealed',
-        'identity_sha256': identity_sha256,
-    }
 
 
 def rollback_completed(completion) -> bool:
@@ -79,42 +54,28 @@ def _require_transfer_completion(completion) -> None:
         raise TransferRefusal('completion_missing', 'the recorded operation has no verified import completion')
 
 
-def completion_disposition(state: ImportJob, completion) -> str:
-    """Interpret proved history without comparing it with today's live stores."""
-    from daecore.daemon.maintenance.records import MaintenancePhase, RecoveryDisposition
+def _require_sealed_completion(home: Path, sealed: VerifiedPublication, completion) -> None:
+    """Check the historical seal against terminal proof, independently of later store writes."""
+    from daecore import file_probe
     from daecore.daemon.maintenance.verification import (
         installation_identity_sha256,
         verification_digest,
     )
     from daecore.operations.recovery_contracts import operation_evidence_sha256
+    from daecore.transfer.journal import ROLLBACK_FAMILY
 
     _require_transfer_completion(completion)
-    sealed = _sealed(state)
-    operation_id, journal_id = sealed.operation_id, sealed.journal_id
-    if completion.operation_id != operation_id or completion.operation_journal_id != journal_id:
+    if (completion.operation_id, completion.operation_journal_id) != (sealed.operation_id, sealed.journal_id):
         raise TransferRefusal('completion_missing', 'the completion proof belongs to another publication')
     selected = installation_identity_sha256(completion.selected_identity)
-    evidence = operation_evidence_sha256(publication_evidence(journal_id, sealed.result))
-    if completion.recovery_lineage:
-        adopted = completion.recovery_lineage[-1]
-        if adopted.disposition is RecoveryDisposition.ROLL_BACK:
-            if rollback_completed(completion):
-                return 'rolled_back'
-            raise TransferRefusal('completion_missing', 'the recorded rollback did not restore the entry identity')
-        if adopted.disposition is not RecoveryDisposition.ROLL_FORWARD:
-            raise TransferRefusal('completion_missing', 'the completion disposition is unsupported')
-        if adopted.resume_phase in {MaintenancePhase.VERIFYING, MaintenancePhase.REOPENING}:
-            evidence = adopted.evidence_sha256
-        elif adopted.resume_phase is MaintenancePhase.CUTOVER:
-            evidence = operation_evidence_sha256(recovery_publication_evidence(
-                journal_id, adopted.evidence_sha256, selected,
-            ))
-        else:
-            raise TransferRefusal('completion_missing', 'the completed recovery phase is unsupported')
+    evidence = operation_evidence_sha256(sealed.evidence())
     if verification_digest(selected, evidence) == completion.reopen_verification_sha256:
-        return 'published'
-    if not completion.recovery_lineage and rollback_completed(completion):
-        return 'rolled_back'
+        path = ROLLBACK_FAMILY.rollback_dir_path(home, sealed.journal_id)
+        # An authenticated retry can finish from the terminal proof if the journal
+        # is already gone. An extant journal must still match the sealed original.
+        if file_probe.path_exists(path) and ROLLBACK_FAMILY.snapshot_sha256(path) != sealed.journal_sha256:
+            raise TransferRefusal('completion_missing', 'the import journal differs from the verified publication')
+        return
     raise TransferRefusal('completion_missing', 'the completion proof does not bind the recorded publication')
 
 
@@ -169,7 +130,7 @@ def check_result_binding(home: Path, export_id: str, digest: str, *, sealed: boo
     return raw
 
 
-def finish_job(home: Path, state: ImportJob, completion) -> str:
+def finish_job(home: Path, state: ImportJob, completion) -> None:
     """Persist the verified historical result before releasing the bound encrypted job."""
     from daecore._atomic_file import publish_bytes
     from daecore.testing.crashpoints import crashpoint
@@ -179,10 +140,8 @@ def finish_job(home: Path, state: ImportJob, completion) -> str:
     if sealed is None:
         if not rollback_completed(completion):
             raise TransferRefusal('completion_missing', 'the unfinished import has no verified rollback')
-        disposition = 'rolled_back'
     else:
-        disposition = completion_disposition(state, completion)
-    if disposition == 'published':
+        _require_sealed_completion(home, sealed, completion)
         crashpoint('import-reopened-pre-result')
         path = result_path(home, state.manifest.export_id)
         raw = check_result_binding(home, state.manifest.export_id, state.manifest_digest, sealed=True)
@@ -194,4 +153,3 @@ def finish_job(home: Path, state: ImportJob, completion) -> str:
             raise TransferRefusal('result_unsealed', 'the verified import record could not be saved')
         crashpoint('transfer-reopened-pre-consume')
     state.release(operation_id=completion.operation_id, journal_id=completion.operation_journal_id)
-    return disposition

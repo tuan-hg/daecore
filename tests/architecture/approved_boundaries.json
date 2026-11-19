@@ -140,10 +140,11 @@
     },
     "transfer": {
       "owner": "transfer module interfaces",
-      "reason": "These calls run after import; export and import capacity preparation invoke the shared eligible-cleanup composition while their current transfer work remains leased.",
+      "reason": "Capacity checks invoke eligible cleanup while the current work is leased. Fenced publication calls the canonical checkpoint owner to preserve the pre-import state.",
       "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
       "targets": [
         "artifact_cleanup",
+        "backup",
         "config",
         "daemon",
         "retrieval",

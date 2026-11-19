@@ -20,8 +20,10 @@ from daecore.term.live_region import (
     _acquire_live,
     _active_lifecycle_flow,
     _release_live,
+    _resume_lifecycle_flow,
     _start_renderer,
     _stop_renderer,
+    _suspend_lifecycle_flow,
 )
 from daecore.term.loader import LABEL_COLUMN, Hold, appear_at, plain_line, working
 from daecore.term.rendering import (
@@ -364,6 +366,7 @@ class Progress:
         self._rich = None
         self._flow = None
         self._borrowed_live = False
+        self._plain_flow = None
         self._reveal = None
         self._hold = None
         self._observer = _OBSERVER.get()
@@ -495,7 +498,9 @@ class Progress:
     def _appear_at(self) -> float:
         """When the bar may first draw: once its wait has run a second, or at
         once inside a flow whose live row already shows."""
-        return self._flow._appear_at() if self._flow is not None else appear_at(self._start)
+        if self._flow is not None and self._plain_flow is None:
+            return self._flow._appear_at()
+        return appear_at(self._start)
 
     def _render_line(self, eta: str) -> str:
         """Static (plain-TTY) frame of the shared bar row, without animation."""
@@ -615,7 +620,7 @@ class Progress:
             self.label, self._done, self.total, self._note,
         ):
             return
-        if self._flow is not None and not self._flow._live:
+        if self._flow is not None and not self._flow._live and self._plain_flow is None:
             return
         if self._color_tty:
             self._ensure_rich()
@@ -690,12 +695,16 @@ class Progress:
         finally:
             if flow is not None:
                 self._flow = None
-                try:
-                    flow._end_activity()
-                finally:
-                    if self._borrowed_live:
-                        self._borrowed_live = False
-                        flow._reclaim_live_region()
+                if self._plain_flow is not None:
+                    _resume_lifecycle_flow(self._plain_flow)
+                    self._plain_flow = None
+                else:
+                    try:
+                        flow._end_activity()
+                    finally:
+                        if self._borrowed_live:
+                            self._borrowed_live = False
+                            flow._reclaim_live_region()
         if self.total <= 0:
             return
         elapsed = fmt_secs(time.monotonic() - self._start)
@@ -725,8 +734,11 @@ class Progress:
     def __enter__(self) -> Progress:
         self._flow = _active_lifecycle_flow(self.stream)
         if self._flow is not None:
-            self._flow._begin_activity(self.label.strip())
-            return self
+            if self._tty and not self._color_tty and not self._flow._suspended:
+                # The plain bar prints its own sparse frames. Hold back the flow's loader.
+                self._plain_flow = _suspend_lifecycle_flow(self.stream)
+            else:
+                self._flow._begin_activity(self.label.strip())
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:

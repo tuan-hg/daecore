@@ -1030,7 +1030,7 @@ class TransferHomes:
             MemoryStore(load_config()).close()
 
     def prepare_destination(self) -> None:
-        """Register one workspace so the destination can rebuild its index."""
+        """Register a workspace with a document that has never been indexed."""
         from daecore.workspace.registry import WorkspaceEntry, register_workspace
         from tests._authority_fixtures import docs_source_stanza, sync_authority_with_registry
 
@@ -1060,11 +1060,12 @@ class TransferHomes:
                               text=True, capture_output=True, cwd=ROOT, env=env, timeout=300)
 
     @contextlib.contextmanager
-    def receiving(self) -> Iterator[Any]:
+    def receiving(self, *, embedding_value=0.1) -> Iterator[Any]:
         """Destination environment plus the model-free index build stack."""
+        from tests._helpers.embedders import FakeEmbedder
         from tests._helpers.model_stubs import model_free_release_stack
 
-        with self.as_destination(), model_free_release_stack():
+        with self.as_destination(), model_free_release_stack(embedder=FakeEmbedder(dim=768, value=embedding_value)):
             from daecore.config import load_config
 
             yield load_config()

@@ -96,6 +96,21 @@ def matching_memory_link_owners(conn, memory_id: str, revisions: Mapping[str, st
     )}
 
 
+def read_selected_links(conn, identities):
+    """The stored link rows of exactly these memories, including any unexpected owners."""
+    rows = conn.execute(
+        'SELECT memory_id, owner, ordinal, 0, start_byte, end_byte, form, kind, written, target_kind, '
+        'target, fragment, section FROM memory_links WHERE memory_id IN (SELECT value FROM json_each(?)) '
+        'ORDER BY memory_id,owner,ordinal', (json.dumps(identities),))
+    links = {}
+    for row in rows:
+        links.setdefault((row[0], row[1]), []).append(link_from_row(row[2:]))
+    keys = {tuple(row) for row in conn.execute('SELECT key,source_id,owner,ordinal FROM link_keys '
+                                               'WHERE source_id IN (SELECT value FROM json_each(?))',
+                                               (json.dumps(identities),))}
+    return links, keys
+
+
 def read_memory_links(conn, memory_id: str, owner: str, *, after: int, limit: int) -> tuple[WrittenLink, ...]:
     """One indexed owner's link page, after its revision was checked."""
     if limit < 1:
@@ -173,11 +188,13 @@ def read_unindexed_link_owners(conn, memory_ids: Sequence[str]):
             yield str(memory_id), str(payload), frozenset(json.loads(owners))
 
 
-def read_memory_link_revisions(conn) -> dict[str, dict[str, str]]:
+def read_memory_link_revisions(conn, identities=None) -> dict[str, dict[str, str]]:
     """Every projected memory's link owners and their revisions."""
     revisions: dict[str, dict[str, str]] = {}
     for memory_id, owner, revision in conn.execute(
-        'SELECT memory_id, owner, revision FROM memory_link_owners',
+        'SELECT memory_id, owner, revision FROM memory_link_owners'
+        + (' WHERE memory_id IN (SELECT value FROM json_each(?))' if identities is not None else ''),
+        (json.dumps(identities),) if identities is not None else (),
     ):
         revisions.setdefault(str(memory_id), {})[str(owner)] = str(revision)
     return revisions
@@ -250,6 +267,7 @@ __all__ = [
     'read_memory_link_revisions',
     'read_memory_link_prefixes',
     'read_memory_links',
+    'read_selected_links',
     'read_unindexed_link_owners',
     'unindexed_owner_sql',
     'write_memory_links',

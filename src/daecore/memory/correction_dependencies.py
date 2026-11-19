@@ -231,7 +231,7 @@ def canonical_dependencies(store, target_id, *, omitted_events=frozenset(), omit
         except (ValueError, TypeError, KeyError) as exc:
             raise CorrectionIsolationError('Retained memory history could not be read completely; repair it first.',
                                            unavailable=True) from exc
-        if (event.event_id in omitted_events or event.record_id == target_id
+        if (event.is_duplicate_arrival or event.event_id in omitted_events or event.record_id == target_id
                 or any(identity == event.record_id for identity, _instance in omitted_records)):
             continue
         payload = event.to_dict()
@@ -361,7 +361,8 @@ def prove_winner_isolation(store, winner, *, correction_id, owned_events, restor
         omitted.update(item.inverse_event_id(part) for part in item.participants)
         if item.winner is not None:
             omitted.add(item.inverse_event_id(item.winner, effect='citations'))
-    if (any(event.event_id not in omitted and event.event_type not in _AUTOMATIC_EVENTS for event in later)
+    if (any(event.event_id not in omitted and event.event_type not in _AUTOMATIC_EVENTS
+            and not event.is_duplicate_arrival for event in later)
             or _noted_since(store, winner, correction_id, later)):
         raise CorrectionIsolationError(
             'Later authored work on the winner must be preserved; this accident cannot be undone cleanly.',

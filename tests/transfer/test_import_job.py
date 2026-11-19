@@ -3,7 +3,7 @@ from contextlib import ExitStack, closing
 
 import pytest
 
-from daecore.operation_files import WorkArea
+from daecore.operation_files import WorkArea, WorkError
 from daecore.paths import import_job_directory
 from daecore.storage.database import open_encrypted_db
 from daecore.transfer.contracts import TransferRefusal
@@ -107,13 +107,14 @@ def test_verified_result_requires_its_original_manifest_operation_and_journal(tm
     with stage_export(tmp_path, KEY, unlocked_export()) as job:
         binding = dict(export_id=EXPORT, manifest_digest=job.manifest_digest)
         result = empty_verified_result(job)
+        job.bind_publication(**OPERATION)
         for changed in ({'verified': False}, {'export_id': 'd' * 32}, {'manifest_digest': 'f' * 64}):
             with pytest.raises(TransferRefusal):
-                job.record_verified(**OPERATION, result=result | changed)
+                job.record_verified(**OPERATION, journal_sha256="d" * 64, result=result | changed)
             assert job.verified_publication() is None
-        job.record_verified(**OPERATION, result=result)
+        job.record_verified(**OPERATION, journal_sha256="d" * 64, result=result)
         with pytest.raises(TransferRefusal):
-            job.record_verified(**OPERATION, result=result)
+            job.record_verified(**OPERATION, journal_sha256="d" * 64, result=result)
 
     with pytest.raises(TransferRefusal):
         with stage_export(tmp_path, KEY, unlocked_export(label='different')):
@@ -128,6 +129,7 @@ def test_verified_result_requires_its_original_manifest_operation_and_journal(tm
         with ImportJob.open(tmp_path, KEY, **binding, read_only=False) as owner:
             sealed = owner.verified_publication()
             assert (sealed.operation_id, sealed.journal_id) == tuple(OPERATION.values())
+            assert sealed.journal_sha256 == "d" * 64
             assert sealed.result == result
             assert sealed.identity_sha256 == publication_identity_sha256(result['publication_identity'])
             for wrong in ({'journal_id': 'f' * 32}, {'operation_id': 'f' * 32}):
@@ -141,11 +143,12 @@ def test_verified_result_requires_its_original_manifest_operation_and_journal(tm
     assert not payload.exists()
 
 
-@pytest.mark.parametrize('version', [0, 2])
+@pytest.mark.parametrize('version', [0, 1, 3])
 def test_unknown_job_version_is_preserved_by_readers_and_owners(tmp_path, version):
     with stage_export(tmp_path, KEY, unlocked_export()) as job:
         binding = dict(export_id=EXPORT, manifest_digest=job.manifest_digest)
-        job.record_verified(**OPERATION, result=empty_verified_result(job))
+        job.bind_publication(**OPERATION)
+        job.record_verified(**OPERATION, journal_sha256="d" * 64, result=empty_verified_result(job))
     payload = import_job_directory(tmp_path, EXPORT)
     with WorkArea(tmp_path).open(payload.parent), closing(open_encrypted_db(payload / 'state.enc', KEY)) as db:
         db.execute(f'PRAGMA user_version={version}')
@@ -167,9 +170,14 @@ def test_interrupted_seal_retains_only_the_exact_rollback_dependency(tmp_path):
         with closing(open_encrypted_db(payload / 'state.enc', KEY)) as fault:
             fault.execute("CREATE TRIGGER interrupt BEFORE UPDATE ON job BEGIN SELECT RAISE(ABORT, 'seal failed'); END")
             fault.commit()
+        job.bind_publication(**OPERATION)
         with pytest.raises(DB_DATABASE_ERRORS, match='seal failed'):
-            job.record_verified(**OPERATION, result=empty_verified_result(job))
+            job.record_verified(**OPERATION, journal_sha256="d" * 64, result=empty_verified_result(job))
     assert WorkArea(tmp_path).retention(payload.parent) == 'retained'
+    with pytest.raises(WorkError, match='another operation'), ImportJob.open(
+        tmp_path, KEY, **binding, publication=(OPERATION['operation_id'], 'e' * 32),
+    ):
+        pytest.fail('another operation could use this unsealed job to authorize rollback')
     with ImportJob.open(tmp_path, KEY, **binding, read_only=False) as owner:
         assert owner.phase == 'validated'
         assert owner.verified_publication() is None

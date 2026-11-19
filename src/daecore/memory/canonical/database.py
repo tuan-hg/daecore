@@ -32,6 +32,7 @@ serialization.
 """
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import replace
@@ -748,15 +749,27 @@ class CanonicalDatabase(StoreConnections):
 
 
     # ------------------------------------------------------------------
-    # Continuity transfer: one coherent read-only snapshot, one empty-store publication.
+    # Export reads a coherent snapshot. Import classifies against a pinned view and adds records atomically.
     # ------------------------------------------------------------------
 
-    # The families a transfer publishes plus the state that only exists for
-    # them (holds, obligations, references, classifier stamps, and mirror
-    # reconciliation). Query occurrences and response writes are retrieval
-    # history that a registered corpus workspace can produce without a memory
-    # record, so they do not make the destination non-empty. Result links are
-    # allowed only when they name corpus evidence.
+    def import_read_view(self, identities: Iterable[str], *, export_id: str, manifest_digest: str):
+        """Read the forget floor and the matching saved instances from one pinned view."""
+        self._provision_snapshot_source()
+        with self.query_snapshot(frozen=True) as reader:
+            conn = reader._connection()
+            return (reader.erasure_generation_floor(), _transfer.import_matches(conn, identities),
+                    _transfer.already_applied(conn, export_id, manifest_digest))
+
+    def stage_import(self, work, members):
+        """Seed only the new store under an exclusively allocated work group's payload."""
+        from daecore.memory.canonical.location import memory_store_location_for_home
+
+        require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.MUTATE)
+        if self.memory_dir != memory_store_location_for_home(work.payload).store_dir:
+            raise ValueError('the staged store must belong to the import work group')
+        # Exclusive creation prevents this entry point from populating any existing store.
+        self.memory_dir.mkdir(parents=True, exist_ok=False)
+        self._commit_transfer(members, erasure_generation=0)
 
     def iter_transfer_snapshot(self, *, retained_event=None) -> Iterable[tuple[str, Any]]:
         """Yield one coherent snapshot of the transferable families.
@@ -772,30 +785,75 @@ class CanonicalDatabase(StoreConnections):
         with self.query_snapshot(frozen=True) as reader:
             yield from _transfer.members(reader._connection(), retained_event=retained_event)
 
+    def import_projection_records(self, obligations):
+        """Read only the newly queued identities, in bounded batches, from a single snapshot."""
+        from itertools import batched
+
+        self._provision_snapshot_source()
+        with self.query_snapshot(frozen=True) as reader:
+            conn = reader._connection()
+            for batch in batched(obligations, 128):
+                rows = conn.execute(
+                    'SELECT r.id,r.document,o.seq,o.op FROM json_each(?) wanted '
+                    'JOIN records r ON r.id=wanted.value JOIN projection_outbox o ON o.record_id=r.id '
+                    'ORDER BY wanted.key', (json.dumps([item[1] for item in batch]),))
+                for (seq, identity, op), row in zip(batch, rows, strict=True):
+                    if (row[2], row[0], row[3]) != (seq, identity, op):
+                        raise MemoryStoreIntegrityError('the selected projection obligation changed')
+                    record = MemoryRecord.from_dict(json.loads(row[1]))
+                    if record.id != identity or op != ('upsert' if record.is_current else 'delete'):
+                        raise MemoryStoreIntegrityError('the projection obligation disagrees with its memory')
+                    yield record
+
+    def verified_import_members(self, proof):
+        """Read the retained identity set and the added history from one coherent snapshot."""
+        self._provision_snapshot_source()
+        with self.query_snapshot(frozen=True) as reader:
+            conn = reader._connection()
+            _transfer.verify_kept(conn, proof)
+            yield from _transfer.members(conn, previous=proof)
+
+    @_requires_store_effect(Effect.REPLACE)
+    def acknowledge_import_projection(self, obligations):
+        with self._worker_transaction() as conn:
+            for seq, identity, op in obligations:
+                if conn.execute('DELETE FROM projection_outbox WHERE seq=? AND record_id=? AND op=?',
+                                (seq, identity, op)).rowcount != 1:
+                    raise MemoryStoreIntegrityError('the projection obligation changed during publication')
+
     @_requires_store_effect(Effect.REPLACE)
     def publish_transfer(
         self,
         members: Iterable[tuple[str, Any]],
         *,
         erasure_generation: int,
-    ) -> dict[str, int]:
-        """Publish one validated transfer into an empty store as one transaction.
+        export_id: str,
+        manifest_digest: str,
+        duplicates: Iterable[tuple[str, Any]] = (),
+    ) -> _transfer.ImportWrite:
+        """Return the committed obligations and the evidence needed for independent readback."""
+        from daecore.digests import is_sha256
+        from daecore.memory.records.contracts import is_revision_token
 
-        The store must still be empty inside the transaction: a destination
-        that gained memory since the emptiness check refuses instead of being
-        replaced. Every record receives one projection obligation so the
-        derived index can be regenerated; the erasure floor is re-armed from
-        the destination's own permanent authority.
-        """
+        if not is_revision_token(export_id) or not is_sha256(manifest_digest):
+            raise ValueError('invalid export identity or manifest digest')
+        return self._commit_transfer(members, erasure_generation=erasure_generation,
+                                     binding=(export_id, manifest_digest), duplicates=duplicates)
+
+    def _commit_transfer(self, members, *, erasure_generation, binding=None, duplicates=()):
         conn = self._connection()
         try:
             conn.execute('BEGIN IMMEDIATE')
-            counts = _transfer.publish(conn, members, erasure_generation=erasure_generation)
+            write = _transfer.start_import(conn) if binding is not None else None
+            counts = _transfer.publish(conn, members, erasure_generation=erasure_generation,
+                                       binding=binding, duplicates=duplicates, write=write)
             conn.commit()
         except BaseException:
             conn.rollback()
             raise
-        return counts
+        if write is not None:
+            write.counts = counts
+        return write
 
     # ------------------------------------------------------------------
     # Internal whole-store operations.

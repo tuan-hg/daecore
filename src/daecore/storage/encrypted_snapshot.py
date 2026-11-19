@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+from collections.abc import Callable
 from pathlib import Path
 
 from daecore import exception_text, file_probe
@@ -68,11 +69,12 @@ class EncryptedStoreSnapshot:
             finally:
                 source.close()
 
-    def backup_to(self, destination: Path, *, owner_home: Path | None = None) -> Path:
+    def backup_to(self, destination: Path, *, owner_home: Path | None = None,
+                  on_copy: Callable[[int, int], None] | None = None) -> Path:
         if self._connection is None:
             raise BackupRestoreError('encrypted snapshot is not open')
         return _copy_encrypted_store(
-            self._connection, self.path, destination, self._key, owner_home=owner_home,
+            self._connection, self.path, destination, self._key, owner_home=owner_home, on_copy=on_copy,
         )
 
 
@@ -83,6 +85,7 @@ def backup_encrypted_store(
     *,
     owner_home: Path | None = None,
     caller_verifies: bool = False,
+    on_copy: Callable[[int, int], None] | None = None,
 ) -> Path:
     """Create a consistent SQLCipher online snapshot and publish it atomically.
 
@@ -96,6 +99,7 @@ def backup_encrypted_store(
 
     A caller whose destination is private, and that proves all of this on it
     before anything relies on it, passes ``caller_verifies`` to skip both reads.
+    During the page copy, ``on_copy`` receives bytes copied and the pinned database's total bytes.
 
     Raises :class:`BackupRestoreError` if the source does not exist, the online
     snapshot/checkpoint fails, or the destination fails integrity or semantic
@@ -105,7 +109,7 @@ def backup_encrypted_store(
     if not file_probe.path_exists(source_path):
         raise BackupRestoreError(f'encrypted store not found: {source_path}')
     return _copy_encrypted_store(None, source_path, dest_path, key, owner_home=owner_home,
-                                 caller_verifies=caller_verifies)
+                                 caller_verifies=caller_verifies, on_copy=on_copy)
 
 
 def _verify_snapshot(partial_path: Path, key: bytes, source_digest: str) -> None:
@@ -135,7 +139,8 @@ def _verify_snapshot(partial_path: Path, key: bytes, source_digest: str) -> None
 
 
 def _copy_encrypted_store(source, source_path: Path, dest_path: Path, key: bytes,
-                          *, owner_home: Path | None, caller_verifies: bool = False) -> Path:
+                          *, owner_home: Path | None, caller_verifies: bool = False,
+                          on_copy: Callable[[int, int], None] | None = None) -> Path:
     from daecore.storage.database import open_encrypted_db
 
     dest_path = Path(dest_path)
@@ -175,7 +180,18 @@ def _copy_encrypted_store(source, source_path: Path, dest_path: Path, key: bytes
                     durability='full',
                 )
                 try:
-                    source.backup(destination)
+                    if on_copy is None:
+                        source.backup(destination)
+                    else:
+                        page_size = int(source.execute('PRAGMA page_size').fetchone()[0])
+                        pages = int(source.execute('PRAGMA page_count').fetchone()[0])
+                        on_copy(0, pages * page_size)
+
+                        def copied(_status, remaining, total):
+                            if total > 0:
+                                on_copy((total - remaining) * page_size, total * page_size)
+
+                        source.backup(destination, pages=256, progress=copied)
                     checkpoint = destination.execute(
                         'PRAGMA wal_checkpoint(TRUNCATE)'
                     ).fetchone()

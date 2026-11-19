@@ -8,6 +8,7 @@ import os
 import stat
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -86,17 +87,18 @@ class PreimageChanged(OSError):
         self.subject = subject
 
 
-def require_preimage(path: Path, sha256: str) -> None:
+def require_preimage(path: Path, sha256: str, *, on_bytes: Callable[[int, int], None] | None = None) -> None:
     """Raise :class:`PreimageChanged` unless ``path`` holds bytes with this SHA-256."""
     path = Path(path).absolute()
     try:
         with control_directory(path.parent) as parent:
-            _require_preimage(path, sha256, parent)
+            _require_preimage(path, sha256, parent, on_bytes=on_bytes)
     except FileNotFoundError:
         raise PreimageChanged('existence') from None
 
 
-def _require_preimage(path: Path, sha256: str, parent: int | None) -> None:
+def _require_preimage(path: Path, sha256: str, parent: int | None, *,
+                      on_bytes: Callable[[int, int], None] | None = None) -> None:
     """Compare the same parent entry that the following rename will replace."""
     from daecore.file_read import open_checked_regular
 
@@ -112,12 +114,16 @@ def _require_preimage(path: Path, sha256: str, parent: int | None) -> None:
                 raise PreimageChanged('content')
             digest = hashlib.sha256()
             remaining = before.st_size
+            if on_bytes is not None:
+                on_bytes(0, before.st_size)
             while remaining:
                 block = os.read(fd, min(remaining, 64 * 1024))
                 if not block:
                     raise PreimageChanged('content')
                 digest.update(block)
                 remaining -= len(block)
+                if on_bytes is not None:
+                    on_bytes(before.st_size - remaining, before.st_size)
             current = os.stat(path if os.name == 'nt' else path.name, dir_fd=parent, follow_symlinks=False)
             if ((current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns)
                     != (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)

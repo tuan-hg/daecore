@@ -7,11 +7,12 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 
 import pytest
 
 from daecore._exclusive_lock import LockHeldError, acquire_lease
-from daecore.storage.database import open_encrypted_db
+from daecore.storage.database import DB_DATABASE_ERRORS, open_encrypted_db
 from daecore.storage.index.errors import SchemaMismatchError
 from daecore.storage.index.shared_generations import collect_roots
 from daecore.storage.index.shared_objects import SharedObjects
@@ -33,6 +34,52 @@ def _counts(catalog):
 def _root(catalog):
     with catalog.create_root() as root:
         return root.identity
+
+
+@pytest.mark.parametrize('undo', [True, False])
+def test_publication_settles_only_the_references_it_acquired(catalog, undo):
+    operation = 'c' * 32
+    with catalog.create_root() as other, catalog.create_root() as target:
+        other_text, = other.texts(['already protected elsewhere'])
+        kept_text, = target.texts(['already protected here'])
+        # The bytes already exist, but allocating an exact-text id is new.
+        raw, = other.put([b'previously only bytes'])
+        with target.track_acquisitions(operation):
+            reused, kept, added, converted = target.texts([
+                'already protected elsewhere', 'already protected here', 'new text', 'previously only bytes',
+            ])
+            assert reused == other_text and kept == kept_text
+        unrelated, = target.put([b'later independent acquisition'])
+        for _ in range(2):
+            catalog.settle_acquisitions(operation, target.identity, undo=undo)
+        assert other.read([bytes.fromhex(other_text[1]), raw]) == [b'already protected elsewhere', b'previously only bytes']
+        assert target.read([bytes.fromhex(kept[1]), unrelated]) == [b'already protected here', b'later independent acquisition']
+        with closing(open_encrypted_db(catalog.path, KEY, mode='recovery-ro')) as db:
+            for column, table, value, present in (
+                ('digest', 'objects', added[1], not undo),
+                ('digest', 'text_atoms', converted[1], not undo),
+                ('digest', 'text_atoms', other_text[1], True),
+            ):
+                row = db.execute(f'SELECT 1 FROM {table} WHERE {column}=?', (bytes.fromhex(value),)).fetchone()
+                assert bool(row) == present
+            members = {bytes(digest).hex() for digest, in db.execute(
+                'SELECT digest FROM root_objects WHERE root=?', (target.identity,))}
+            expected = {kept[1], unrelated.hex()}
+            assert members == (expected if undo else expected | {added[1], reused[1], converted[1]})
+            assert not db.execute("SELECT 1 FROM sqlite_schema WHERE name='publication_acquisitions'").fetchone()
+
+
+def test_a_failed_acquisition_record_aborts_the_payload_and_membership(catalog):
+    operation = 'b' * 32
+    with catalog.create_root() as root, root.track_acquisitions(operation):
+        with closing(open_encrypted_db(catalog.path, KEY)) as probe:
+            probe.execute("CREATE TRIGGER refuse_membership_proof BEFORE INSERT ON publication_acquisitions "
+                          "WHEN NEW.kind='membership' BEGIN SELECT RAISE(ABORT,'proof unavailable'); END")
+            probe.commit()
+            with pytest.raises(DB_DATABASE_ERRORS, match='proof unavailable'):
+                root.put([b'committed only together'])
+            for table in ('objects', 'root_objects', 'publication_acquisitions'):
+                assert not probe.execute(f'SELECT 1 FROM {table}').fetchone()
 
 
 def test_creation_lease_protects_an_unpublished_descriptor(catalog, tmp_path):
@@ -478,3 +525,57 @@ def test_shared_read_waits_for_cleanup_under_its_request_deadline(tmp_path, boun
             assert pending.result(2) == [b'kept evidence']
     with SharedObjects(path, KEY, readonly=True) as reader, reader.root(root_id) as root:
         assert root.read(references) == [b'kept evidence']
+
+
+@pytest.mark.parametrize('serving', [False, True])
+@pytest.mark.usefixtures('canonical_store_authority', 'isolated_daemon_endpoint')
+def test_fenced_projection_uses_one_descriptor_writer_and_no_catalog_housekeeping(tmp_path, monkeypatch, serving):
+    from pathlib import Path
+
+    from daecore.retrieval import rebuild
+    from daecore.storage import database
+    from daecore.storage.index.pointer import logical_index_base
+    from daecore.storage.index.shared_objects import Root, SharedObjects
+    from daecore.transfer.contracts import PUBLICATION_OPERATION_TYPE
+    from daecore.workspace.registry import load_registry
+    from tests._helpers.operation_authority import offline_store_operation
+    from tests.transfer._harness import TransferHomes
+    from tests.transfer.test_import_projection import publish_checked
+
+    homes = TransferHomes(tmp_path)
+    homes.seed_source(owned=1, imported=False)
+    homes.prepare_destination()
+    homes.seed_destination_record()
+    with homes.receiving() as config, offline_store_operation(PUBLICATION_OPERATION_TYPE):
+        if serving:
+            rebuild.rebuild_index(config, load_registry(), cold=True, persist_workspace_availability=False)
+        base = Path(config.index_path)
+    opened = []
+    called = []
+    project = rebuild.project_additions
+    open_db = database.open_encrypted_db
+
+    def observe_open(path, *args, **kwargs):
+        if logical_index_base(Path(path)) == base and kwargs.get('mode', 'active') == 'active':
+            opened.append(Path(path))
+        return open_db(path, *args, **kwargs)
+
+    def observe_method(patch, owner, name):
+        method = getattr(owner, name)
+        def observe(self, *args, **kwargs):
+            called.append(name)
+            return method(self, *args, **kwargs)
+        patch.setattr(owner, name, observe)
+
+    def project_and_count(*args, **kwargs):
+        with monkeypatch.context() as patch:
+            patch.setattr(database, 'open_encrypted_db', observe_open)
+            for name in ('protect_file', 'settle', 'retire'):
+                observe_method(patch, Root, name)
+            observe_method(patch, SharedObjects, 'collection_candidates')
+            return project(*args, **kwargs)
+
+    monkeypatch.setattr(rebuild, 'project_additions', project_and_count)
+    publish_checked(homes)
+    assert called == []
+    assert len(opened) == 1, opened

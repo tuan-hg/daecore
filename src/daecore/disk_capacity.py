@@ -82,17 +82,21 @@ class CapacityAssessment:
         }
 
 
-def assess_capacity(requirements: Iterable[tuple[Path, int]], *, complete: bool = True) -> CapacityAssessment:
+def assess_capacity(requirements: Iterable[tuple[Path, int]], *, complete: bool = True,
+                    other_phases: Iterable[Iterable[tuple[Path, int]]] = (),
+                    margin_bytes: int = 0) -> CapacityAssessment:
     """Observe all affected volumes, retaining any partial evidence on failure."""
     volumes = []
     try:
-        volumes.extend(volume_capacities(requirements))
+        volumes.extend(volume_capacities(requirements, other_phases=other_phases, margin_bytes=margin_bytes))
     except CapacityProbeError as exc:
         return CapacityAssessment(tuple(volumes), complete=complete, error=exc)
     return CapacityAssessment(tuple(volumes), complete=complete)
 
 
-def volume_capacities(requirements: Iterable[tuple[Path, int]]) -> Iterator[VolumeCapacity]:
+def volume_capacities(requirements: Iterable[tuple[Path, int]], *,
+                      other_phases: Iterable[Iterable[tuple[Path, int]]] = (),
+                      margin_bytes: int = 0) -> Iterator[VolumeCapacity]:
     """Group requirements by volume, then observe free bytes one volume at a time.
 
     Every target must exist and identify its volume before any free-space
@@ -101,16 +105,24 @@ def volume_capacities(requirements: Iterable[tuple[Path, int]]) -> Iterator[Volu
     later volumes. No observation reserves disk space against other writers.
     """
     by_device: dict[int, tuple[Path, int]] = {}
-    for path, required_bytes in requirements:
-        try:
-            device = path.stat().st_dev
-        except OSError as exc:
-            raise CapacityProbeError(path, exc) from exc
-        prior = by_device.get(device)
-        by_device[device] = (path, required_bytes + (prior[1] if prior else 0))
+    devices = {}
+    for phase in (requirements, *other_phases):
+        totals = {}
+        for path, required_bytes in phase:
+            if path not in devices:
+                try:
+                    devices[path] = path.stat().st_dev
+                except OSError as exc:
+                    raise CapacityProbeError(path, exc) from exc
+            device = devices[path]
+            totals[device] = totals.get(device, 0) + required_bytes
+            by_device[device] = (path, by_device.get(device, (path, 0))[1])
+        for device, total in totals.items():
+            path, peak = by_device[device]
+            by_device[device] = (path, max(peak, total))
     for path, required_bytes in by_device.values():
         try:
             available_bytes = free_bytes(path)
         except OSError as exc:
             raise CapacityProbeError(path, exc) from exc
-        yield VolumeCapacity(path, required_bytes, available_bytes)
+        yield VolumeCapacity(path, required_bytes + margin_bytes, available_bytes)

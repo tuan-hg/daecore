@@ -23,6 +23,8 @@ _IDENTITY_FIELDS = frozenset({
     'event_payloads_sha256',
     'correction_payloads_sha256',
     'index_memory_count',
+    'index_generation_sha256',
+    'store_before',
     'index_memory_ids_sha256',
     'exclusion_authority',
     'cancellation_recovery',
@@ -54,6 +56,13 @@ def validate_publication_identity(value: object) -> dict[str, Any]:
             'receipt_version_unsupported',
             f'publication identity schema {value.get("schema_version")!r} is not supported',
         )
+    before = value['store_before']
+    floors = ('records', 'events', 'correction_operations', 'added_through')
+    if (not isinstance(before, dict) or set(before) != {*floors, 'kept', 'audits', 'kept_audited'}
+            or any(type(before[key]) is not int or not 0 <= before[key] < 2**63 for key in floors)
+            or before['added_through'] < before['events']
+            or not all(is_sha256(before[key]) for key in ('kept', 'audits', 'kept_audited'))):
+        raise TransferRefusal('receipt_invalid', 'the canonical publication boundary is invalid')
     counts = value.get('counts')
     if not isinstance(counts, dict) or set(counts) != set(PUBLICATION_COUNT_KEYS):
         raise TransferRefusal('receipt_invalid', 'publication counts are invalid')
@@ -72,7 +81,7 @@ def validate_publication_identity(value: object) -> dict[str, Any]:
     if value['index_memory_count'] != value['current_count']:
         raise TransferRefusal('receipt_invalid', 'served index count differs from current memory count')
     digest_fields = (
-        'record_ids_sha256', 'current_ids_sha256', 'record_payloads_sha256',
+        'index_generation_sha256', 'record_ids_sha256', 'current_ids_sha256', 'record_payloads_sha256',
         'event_payloads_sha256', 'correction_payloads_sha256',
         'index_memory_ids_sha256',
     )

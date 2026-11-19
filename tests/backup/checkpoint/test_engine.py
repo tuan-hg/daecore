@@ -911,3 +911,34 @@ def test_a_nested_reader_cannot_upgrade_to_checkpoint_removal(tmp_path):
         assert [item.status for item in results] == ['removed', 'deferred']
         assert not (engine.managed_root / 'cp-4').exists()
         assert candidate.exists()
+
+
+def test_rollback_work_pins_the_exact_checkpoint_until_its_release(tmp_path):
+    from daecore.backup.checkpoint.contracts import checkpoint_reference
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+    from daecore.operation_files import WorkArea
+
+    home = tmp_path / 'home'
+    seed_governed_state(home)
+    now = [datetime(2026, 1, 6, tzinfo=UTC)]
+    engine = CanonicalCheckpointEngine(home, MASTER_KEY, clock=lambda: now[0])
+
+    def capture():
+        now[0] += timedelta(hours=1)
+        result = engine.ensure_pre_mutation()
+        assert result is not None
+        return result
+
+    capture()  # The oldest in the week and month remains an ordinary ring anchor.
+    pinned = capture()
+    with WorkArea(home).allocate('transfer-rollback', reason='publication before cutover') as work:
+        work.retain('resumable', reason='publication may need its preimage',
+                    reference=checkpoint_reference(pinned.checkpoint_id, pinned.manifest_digest))
+        unpinned = capture()
+        capture()
+        capture()
+        assert pinned.path.is_dir()
+        assert not unpinned.path.exists()
+        work.release()
+    capture()
+    assert not pinned.path.exists()

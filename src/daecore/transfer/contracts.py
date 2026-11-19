@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-PUBLICATION_RECEIPT_SCHEMA_VERSION = 5
+PUBLICATION_RECEIPT_SCHEMA_VERSION = 6
 """Encrypted publication record and derived plaintext receipt."""
 
 PUBLICATION_JOURNAL_KIND = 'memory-import-publication-v1'
@@ -29,6 +30,11 @@ MAX_VALIDATION_FACTS = 1_000_000
 """Hard bound on identities and references retained during validation."""
 DISK_SAFETY_MARGIN_BYTES = 256 * 1024 * 1024
 
+Progress = Callable[[str, tuple[int, int] | None], None]
+
+
+def silent_progress(_label: str, _counts: tuple[int, int] | None) -> None:
+    """A transfer without a terminal observer."""
 
 
 class TransferRefusal(Exception):
@@ -263,5 +269,10 @@ class ImportOutcome(FileOutcome):
     manifest_digest: str | None = None
     counts: dict[str, int] | None = None
     verified: bool = False
+    already_here: int = 0
+    skipped_records: int = 0
+    removed_links: int = 0
     erasure_withheld: int = 0
     index_chunk_count: int = 0
+    file_disposition: str | None = None
+    file_detail: str | None = None

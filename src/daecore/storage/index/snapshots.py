@@ -10,6 +10,7 @@ from pathlib import Path
 
 from daecore import file_probe
 from daecore.storage.index.connections import open_db_readonly, snapshot_index_copy
+from daecore.storage.index.publication_undo import ProjectionUndo as ProjectionUndo
 
 
 @contextmanager

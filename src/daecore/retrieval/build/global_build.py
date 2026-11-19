@@ -102,6 +102,7 @@ def build_global_index(
     target_encryption_key: bytes | None = None,
     yield_to_manual_priority: bool = False,
     checked_sources: CapturedSources | None = None,
+    restore_memory_only: bool = False,
 ) -> dict:
     """Build and publish one global generation under the lifecycle lease.
 
@@ -126,6 +127,7 @@ def build_global_index(
             target_encryption_key=target_encryption_key,
             yield_to_manual_priority=yield_to_manual_priority,
             checked_sources=checked_sources,
+            restore_memory_only=restore_memory_only,
         )
     if 'publication_incomplete' not in result:
         duration_ms = (time.perf_counter() - started) * 1000
@@ -163,6 +165,7 @@ def build_global_index_leased(
     target_encryption_key: bytes | None = None,
     yield_to_manual_priority: bool = False,
     checked_sources: CapturedSources | None = None,
+    restore_memory_only: bool = False,
 ) -> dict:
     """Atomic global rebuild from the registry. Used by `daecore add` /
     `daecore refresh`.
@@ -203,7 +206,19 @@ def build_global_index_leased(
 
     src_path = Path(config.index_path)
     serving, _pointer_repair_required = resolve_rebuild_source(src_path)
-    allow_empty = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
+    if restore_memory_only:
+        from daecore.retrieval.index_state import (
+            derived_index_artifacts_exist,
+            memory_only_index_exists,
+        )
+
+        if registry.enabled_workspaces():
+            raise ValueError('a memory-only restore requires no enabled workspaces')
+        if derived_index_artifacts_exist(config) and not memory_only_index_exists(config):
+            raise RuntimeError('no workspace is enabled and the existing index may contain documents')
+        # Keep the registrations for authority validation. No workspace contributes sources to this build.
+        checked_sources = CapturedSources((), registry, (), {})
+    allow_empty = restore_memory_only or bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
     residency_decision, embed_lease = _plan_build_residency(
         config, serving, cold=cold,
     )

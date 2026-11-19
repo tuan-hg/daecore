@@ -152,16 +152,16 @@ def test_a_broken_source_clock_is_refused_rather_than_quietly_corrected(homes, m
     population the destination's own fresh-process read-back walks. A refusal
     preserves the original evidence for review.
     """
-    from daecore.transfer import publish
+    from daecore.transfer import journal
 
-    snapshot = publish.snapshot_publication_targets
+    snapshot = journal.snapshot_publication_targets
     snapshots = []
 
     def observed_snapshot(*args, **kwargs):
         snapshots.append(True)
         return snapshot(*args, **kwargs)
 
-    monkeypatch.setattr(publish, 'snapshot_publication_targets', observed_snapshot)
+    monkeypatch.setattr(journal, 'snapshot_publication_targets', observed_snapshot)
     homes.seed_source()
     homes.skew_source_clock_forward(ahead=timedelta(days=30))
     homes.prepare_destination()

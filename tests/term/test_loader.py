@@ -91,6 +91,21 @@ def test_a_bar_that_ends_within_a_second_shows_only_its_result(clock):
     assert 'Embedding texts...' not in strip_ansi(stream.getvalue())
 
 
+def test_a_plain_bar_borrows_the_flow_without_a_second_loader_or_result(monkeypatch):
+    monkeypatch.setenv('NO_COLOR', '1')
+    monkeypatch.setattr(loader, 'DELAY', 0)
+    stream = PlainTTY()
+    with term.lifecycle('Adding memories', stream=stream) as flow:
+        with term.Progress('Embedding texts', 3, stream=stream) as bar:
+            bar.update(1)
+            assert '1 / 3' in stream.getvalue().splitlines()[-1]
+        with term.loading('Verifying', flow=flow):
+            assert 'Verifying...' in stream.getvalue().splitlines()[-1]
+        flow.finish('complete', title='Memories added')
+    assert stream.getvalue().count('Embedding texts') == 1
+    assert stream.getvalue().count('Memories added') == 1
+
+
 def test_after_a_flows_first_second_each_new_stage_shows_at_once(clock):
     stream = ColorTTY()
     with term.lifecycle('Refreshing the index', stream=stream) as flow:

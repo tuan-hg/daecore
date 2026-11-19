@@ -266,25 +266,45 @@ def memory_export(*, converted=24, combined=0):
     outcome = ExportOutcome(True, 'Export file saved', path=folder / 'daecore-memories-2026-11-13.daecore',
                             total_bytes=3565158)
     with FileScreen(stream=sys.stdout) as screen:
+        screen.progress('Preparing saved memories', None)
         screen.approve_export(preview, input_fn=_answer_yes)
-        screen.progress('writing', 'Writing the encrypted export file')
+        screen.progress('Writing the export file', (outcome.total_bytes, outcome.total_bytes))
         screen.saved(parse_code('amber lantern copper museum velvet pebble'), outcome)
         screen.finish(outcome)
 
 
-def memory_import(*, withheld=0):
-    from daecore.cli.commands.memory.transfer import FileScreen, enter_export_code
+def memory_import(*, mixed=False, finish='kept', enough_space=True):
+    from dataclasses import replace
+
+    from daecore.cli.commands.memory.transfer import FileScreen
+    from daecore.disk_capacity import VolumeCapacity
+    from daecore.transfer.capacity import space_detail
     from daecore.transfer.contracts import ImportOutcome
     from daecore.transfer.import_flow import ImportPreview
 
     manifest = _file_preview()
+    skipped, kept, withheld, links = (6, 90, 24, 2) if mixed else (0, 0, 0, 0)
+    added = manifest.counts['records'] - kept - skipped - withheld
+    volume = VolumeCapacity(PureWindowsPath('C:/'), 800 << 20, (4096 if enough_space else 200) << 20)
     with FileScreen(stream=sys.stdout) as screen:
-        enter_export_code(1, None, stream=sys.stdout, read=lambda prompt, stream: term.emit_line(prompt, stream=stream))
-        screen.approve_import(ImportPreview(manifest, withheld), input_fn=_answer_yes)
-        for stage in ('published', 'indexed'):
-            screen.progress(stage, '')
-        screen.finish(ImportOutcome(True, 'Saved memories added', exporting_device=manifest.device_label,
-                                    counts={'records': manifest.counts['records'] - withheld}, verified=True))
+        screen.enter_code(1, None, read=lambda prompt, stream: term.emit_line(prompt, stream=stream))
+        screen.progress('Checking the export file', None)
+        if not enough_space:
+            screen.finish(ImportOutcome(False, f'the import {space_detail(volume)}',
+                                        refusal_code='insufficient_space'))
+            return
+        screen.approve_import(ImportPreview(manifest, added, kept, skipped, withheld, links, (volume,)), input_fn=_answer_yes)
+        screen.progress('Updating search', None)
+        screen.progress('Verifying saved memories', None)
+        outcome = ImportOutcome(True, 'Saved memories added', exporting_device=manifest.device_label,
+                                counts={'records': added}, verified=True)
+        def answer_delete():
+            answer = 'n' if finish == 'kept' else 'y'
+            term.emit_line(answer, stream=sys.stdout)
+            return answer
+
+        screen.offer_delete(outcome, PureWindowsPath('E:/memories.daecore'), input_fn=answer_delete)
+        screen.finish(replace(outcome, file_disposition=finish))
 
 
 def preview():
@@ -956,7 +976,10 @@ SCREENS = {'front': render_front_door,
            'doctor': doctor, 'doctor-verbose': lambda: doctor(verbose=True), 'memory-health': memory_health,
            'restore': restore, 'export': memory_export, 'export-saved': lambda: memory_export(converted=0),
            'export-duplicates': lambda: memory_export(combined=6),
-           'import': memory_import, 'import-withheld': lambda: memory_import(withheld=24),
+           'import': memory_import, 'import-mixed': lambda: memory_import(mixed=True),
+           'import-low-space': lambda: memory_import(enough_space=False),
+           'import-file-deleted': lambda: memory_import(finish='deleted'),
+           'import-file-changed': lambda: memory_import(finish='changed'),
            'preview': preview, 'forget': forget, 'sync': sync, 'errors': errors, 'prompts': prompts,
            'lifecycle': lifecycle, 'update': update, 'recovery': recovery, 'failure': failure,
            'refused': refused, 'capacity': capacity, 'progress': progress, 'setup': setup,

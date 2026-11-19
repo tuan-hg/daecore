@@ -58,6 +58,12 @@ _DDL = (
 )
 
 
+# Present only while an operation owns undo work. Each row records an insertion
+# that actually happened on the importing writer's connection.
+_ACQUISITIONS = ('CREATE TABLE publication_acquisitions (operation TEXT NOT NULL, root TEXT NOT NULL, '
+                 'kind TEXT NOT NULL, digest BLOB NOT NULL, PRIMARY KEY(operation,root,kind,digest)) WITHOUT ROWID')
+
+
 @dataclass(frozen=True)
 class CollectionStep:
     references_removed: int
@@ -127,7 +133,9 @@ class SharedObjects:
     """
 
     def __init__(self, path: Path, key: bytes, *, create: bool = False, readonly: bool = False,
-                 deadline: float | None = None):
+                 deadline: float | None = None, new_identity: str | None = None):
+        if new_identity is not None:
+            _root_id(new_identity)
         if create and readonly:
             raise ValueError('a read-only catalog cannot initialize shared storage')
         self.path = Path(path).resolve()
@@ -139,6 +147,8 @@ class SharedObjects:
         self._root_directory = self.path.with_name(self.path.name + '.roots')
         self._lifetime = ExitStack()
         existed = file_probe.path_is_file(self.path)
+        if new_identity is not None and (existed or not create):
+            raise FileExistsError('the reserved shared catalog location is already in use')
         if not create and not existed:
             raise SchemaMismatchError('Shared retrieval data is missing; rebuild the search index.')
         if create and not existed:
@@ -178,16 +188,20 @@ class SharedObjects:
                 for statement in _DDL:
                     self._conn.execute(statement)
                 self._conn.execute('INSERT INTO catalog_identity(id,identity) VALUES(1,?)',
-                                   (uuid.uuid4().hex,))
+                                   (new_identity or uuid.uuid4().hex,))
             elif not names:
                 raise SchemaMismatchError('Shared retrieval catalog is empty; rebuild the search index.')
             from daecore.sqlite_identity import sql_contract_tokens
 
             expected_names = {sql_contract_tokens(statement)[2] for statement in _DDL}
             actual_names = {r[0] for r in self._conn.execute("SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")}
+            contracts = _DDL
+            if 'publication_acquisitions' in actual_names:
+                expected_names.add('publication_acquisitions')
+                contracts = (*contracts, _ACQUISITIONS)
             if actual_names != expected_names:
                 raise SchemaMismatchError('Shared retrieval catalog layout is invalid; rebuild the search index.')
-            for statement in _DDL:
+            for statement in contracts:
                 expected = sql_contract_tokens(statement)
                 row = self._conn.execute('SELECT sql FROM sqlite_master WHERE name=?', (expected[2],)).fetchone()
                 if row is None or sql_contract_tokens(row[0]) != expected:
@@ -227,6 +241,26 @@ class SharedObjects:
                     exc.add_note(f'Shared catalog rollback also failed: {cleanup}')
                 raise
 
+    def settle_acquisitions(self, operation: str, root: str, *, undo: bool) -> None:
+        """Release only this writer's insertions. Other roots retain shared bytes."""
+        key = (_root_id(operation), _root_id(root))
+        with self._transaction() as conn:
+            if not conn.execute("SELECT 1 FROM sqlite_schema WHERE name='publication_acquisitions'").fetchone():
+                return
+            selected = 'SELECT digest FROM publication_acquisitions WHERE operation=? AND root=? AND kind=?'
+            if undo:
+                conn.execute(f'DELETE FROM root_objects WHERE root=? AND digest IN ({selected})',
+                             (root, *key, 'membership'))
+                # An atom allocated by this transaction was absent even if the bytes
+                # were already protected as a non-text payload. The offline fence
+                # excludes other descriptor writers until this operation is settled.
+                conn.execute(f'DELETE FROM text_atoms WHERE digest IN ({selected})', (*key, 'atom'))
+                conn.execute(f'DELETE FROM objects WHERE digest IN ({selected}) AND NOT EXISTS '
+                             '(SELECT 1 FROM root_objects r WHERE r.digest=objects.digest)', (*key, 'object'))
+            conn.execute('DELETE FROM publication_acquisitions WHERE operation=? AND root=?', key)
+            if not conn.execute('SELECT 1 FROM publication_acquisitions LIMIT 1').fetchone():
+                conn.execute('DROP TABLE publication_acquisitions')
+
     def root_path(self, root: str) -> Path:
         """The lease file that holds one root's lifetime."""
         return self._root_directory / (_root_id(root) + '.lock')
@@ -235,13 +269,13 @@ class SharedObjects:
         return f'{self.identity}:{root}\n'.encode('ascii')
 
     @contextmanager
-    def create_root(self, descriptor: Path | None = None) -> Iterator[Root]:
+    def create_root(self, descriptor: Path | None = None, *, identity: str | None = None) -> Iterator[Root]:
         """Publish ownership with its lease already held, before any payload write.
 
         The lease closes the creation-versus-collection race. A descriptor is
         registered in the same commit, so interrupted creation is discoverable.
         """
-        root = uuid.uuid4().hex
+        root = _root_id(identity) if identity is not None else uuid.uuid4().hex
         path = self.root_path(root)
         created = False
         committed = False
@@ -260,6 +294,8 @@ class SharedObjects:
                         conn.execute('INSERT INTO root_files VALUES(?,?)',
                                      (root, path_locator(descriptor, self.path.parent)))
                 committed = True
+                from daecore.testing.crashpoints import crashpoint
+                crashpoint('search-root-registered')
                 with self.root(root) as bound:
                     yield bound
         except BaseException as exc:
@@ -552,6 +588,27 @@ class Root:
     def _check(self) -> None:
         if not self._active:
             raise RuntimeError('retrieval root lease has ended')
+
+    @contextmanager
+    def track_acquisitions(self, operation: str) -> Iterator[None]:
+        """Bind insertions by this connection to rollback, including triggers and reuse."""
+        self._check()
+        operation, root = _root_id(operation), _root_id(self.identity)
+        entries = (('objects', 'object'), ('text_atoms', 'atom'), ('root_objects', 'membership'))
+        with self._catalog._transaction() as conn:
+            if not conn.execute("SELECT 1 FROM sqlite_schema WHERE name='publication_acquisitions'").fetchone():
+                conn.execute(_ACQUISITIONS)
+            for table, kind in entries:
+                guard = f" WHEN NEW.root='{root}'" if table == 'root_objects' else ''
+                conn.execute(f"CREATE TEMP TRIGGER track_{table} AFTER INSERT ON main.{table}{guard} BEGIN "
+                             f"INSERT INTO publication_acquisitions VALUES('{operation}','{root}','{kind}',NEW.digest); END")
+
+        try:
+            yield
+        finally:
+            with self._catalog._transaction() as conn:
+                for table, _ in entries:
+                    conn.execute(f'DROP TRIGGER temp.track_{table}')
 
     def put(self, payloads: Iterable[bytes]) -> list[bytes]:
         """Save exact bytes and protect them in one power-loss-durable commit."""

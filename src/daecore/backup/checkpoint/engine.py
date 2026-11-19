@@ -27,6 +27,7 @@ from daecore.backup.checkpoint.contracts import (
     CheckpointResult,
     CheckpointTrigger,
     canonical_json_bytes,
+    checkpoint_reference,
     digest_json,
     format_timestamp,
     manifest_authentication,
@@ -170,6 +171,12 @@ def _refuse_existing_entry(target: Path) -> None:
     )
 
 
+def _copy_space(database_bytes: int, small_file_bytes: int) -> int:
+    # The online backup can hold destination main and WAL together. The third
+    # allowance covers frames and coordination; publication renames the stage.
+    return 3 * database_bytes + small_file_bytes + MAX_MANIFEST_BYTES + 1024 * 1024
+
+
 class CanonicalCheckpointEngine:
     """The single checkpoint engine used by explicit, managed, and mutation flows."""
 
@@ -181,6 +188,7 @@ class CanonicalCheckpointEngine:
         managed_root: Path | str | None = None,
         clock: Callable[[], datetime] = utc_now,
         on_manifest_sealed: Callable[[], None] | None = None,
+        on_copy: Callable[[int, int], None] | None = None,
     ) -> None:
         self.home = Path(home)
         # The source files last fully inspected and found identical to a
@@ -197,6 +205,7 @@ class CanonicalCheckpointEngine:
         self._default_managed_root = managed_root is None
         self._clock = clock
         self._on_manifest_sealed = on_manifest_sealed
+        self._on_copy = on_copy
 
     def _now(self) -> datetime:
         return require_aware(self._clock(), field="checkpoint clock")
@@ -215,6 +224,25 @@ class CanonicalCheckpointEngine:
             return contextlib.nullcontext()
         return store_access(self.home, operation="canonical checkpoint")
 
+    def pre_mutation_space(self) -> tuple[int, int, int, Path]:
+        """Creation peak, retained image, global store undo and independent verification volume."""
+        from daecore.memory.canonical.location import GLOBAL_MEMORY_STORE_ID
+
+        from .verify import _scratch_parent
+
+        files = inspection._source_files(self.home, self.master_key)
+        sizes = {project: disk_capacity.logical_file_bytes(database_family_paths(path))
+                 for project, path in files.projects}
+        database_bytes = sum(sizes.values())
+        if files.meta is not None:
+            database_bytes += disk_capacity.logical_file_bytes(database_family_paths(files.meta))
+        small = sum(item.size_bytes for item in files.envelopes)
+        if files.identity is not None:
+            small += files.identity.size_bytes
+        scratch = _scratch_parent(None)
+        return (_copy_space(database_bytes, small), database_bytes + small + MAX_MANIFEST_BYTES,
+                sizes.get(GLOBAL_MEMORY_STORE_ID, 0), scratch if file_probe.path_is_dir(scratch) else scratch.parent)
+
     def _require_copy_capacity(self, destination: Path, databases: tuple[Path, ...],
                                files: tuple[inspection._FileIdentity, ...]) -> None:
         from daecore.artifact_cleanup import prepare_capacity
@@ -222,11 +250,7 @@ class CanonicalCheckpointEngine:
         def inspect():
             database_bytes = disk_capacity.logical_file_bytes(
                 path for database in databases for path in database_family_paths(database))
-            # Online backup can hold destination main and WAL together. Three
-            # copies cover those plus frame/coordination overhead; publication
-            # renames the completed copy rather than duplicating it again.
-            required = 3 * database_bytes + sum(item.size_bytes for item in files)
-            required += MAX_MANIFEST_BYTES + 1024 * 1024
+            required = _copy_space(database_bytes, sum(item.size_bytes for item in files))
             return disk_capacity.assess_capacity([(destination, required)])
 
         result = prepare_capacity(self.home, inspect=inspect, fits=lambda plan: plan.sufficient)
@@ -268,7 +292,7 @@ class CanonicalCheckpointEngine:
                         _copy_exact(item, snapshot / '.keystore' / item.name, description=item.name)
                     for database in pinned:
                         database.backup_to(
-                            snapshot / database.path.relative_to(self.home), owner_home=self.home,
+                            snapshot / database.path.relative_to(self.home), owner_home=self.home, on_copy=self._on_copy,
                         )
                 yield inspection.inspect_source(snapshot, self.master_key)
         except CheckpointError:
@@ -414,6 +438,7 @@ class CanonicalCheckpointEngine:
                     derive_meta_key(self.master_key),
                     owner_home=self.home,
                     caller_verifies=True,
+                    on_copy=self._on_copy,
                 )
             except BackupRestoreError as exc:
                 raise CheckpointError(str(exc)) from exc
@@ -448,6 +473,7 @@ class CanonicalCheckpointEngine:
                     derive_project_key(self.master_key, project.project_id),
                     owner_home=self.home,
                     caller_verifies=True,
+                    on_copy=self._on_copy,
                 )
             except BackupRestoreError as exc:
                 raise CheckpointError(str(exc)) from exc
@@ -711,7 +737,7 @@ class CanonicalCheckpointEngine:
 
         return BreachWatcher(self.home).current_state().active
 
-    def _prune_managed(self, *, now: datetime) -> tuple[WorkResult, ...]:
+    def _prune_managed(self, *, now: datetime, just_created: str | None = None) -> tuple[WorkResult, ...]:
         """Release eligible artifacts; interrupted deletion stays retryable work."""
         # The handoff precedes checkpoint creation and outlives recovery. Keep
         # the whole ring until its owner releases it, including unreadable or
@@ -734,9 +760,20 @@ class CanonicalCheckpointEngine:
         # already excluded entry necessary. A partial census therefore permits
         # removing its excluded entries while keeping every uncertain artifact.
         keep = retained_checkpoint_ids(inventory, now=now)
+        if just_created is not None:
+            # The caller still holds store_access while binding its work to this checkpoint.
+            # A clock adjustment can put the new copy outside the usual recent choices.
+            keep.add(just_created)
         candidates = [item for item in inventory if item.checkpoint_id not in keep]
         results = list(outcomes)
         deadline = time.monotonic() + _CLEANUP_SECONDS
+        if candidates:
+            try:
+                pinned = WorkArea(self.home).retained_references('transfer-rollback', deadline=deadline)
+            except (OSError, WorkError) as exc:
+                return (*results, WorkResult(self.managed_root, 'deferred', f'checkpoint dependencies are uncertain: {exc}'))
+            candidates = [entry for entry in candidates
+                          if checkpoint_reference(entry.checkpoint_id, entry.manifest_digest) not in pinned]
         for count, entry in enumerate(candidates):
             if count >= 128 or time.monotonic() >= deadline:
                 results.append(WorkResult(self.managed_root, 'deferred', 'checkpoint cleanup budget exhausted'))
@@ -892,6 +929,53 @@ class CanonicalCheckpointEngine:
             home=self.home,
         )
 
+    def rollback_memory_store(self, checkpoint_id: str, manifest_digest: str) -> None:
+        """Restore only the fenced writer's canonical database, including its outbox."""
+        from daecore._atomic_file import publication_area
+        from daecore.backup.checkpoint.contracts import validate_checkpoint_id
+        from daecore.file_read import open_checked_regular
+        from daecore.memory.canonical.location import (
+            GLOBAL_MEMORY_STORE_ID,
+            memory_store_location_for_home,
+        )
+        from daecore.operation_files import replace_file, sync_parent
+        from daecore.operations.context import require_operation_authority
+        from daecore.tree_copy import remove_control_file
+
+        require_operation_authority(Authority.CANONICAL_STORE, Effect.REPLACE)
+        checkpoint = self.managed_root / validate_checkpoint_id(checkpoint_id)
+        target = memory_store_location_for_home(self.home).store_dir / 'store.enc'
+        with self._home_lease(), checkpoint_access(checkpoint):
+            manifest, digest = load_manifest(checkpoint)
+            if (digest != manifest_digest or manifest['checkpoint_id'] != checkpoint_id
+                    or manifest['trigger'] != 'pre-mutation'
+                    or not hmac.compare_digest(manifest['authentication'], manifest_authentication(manifest, self.master_key))):
+                raise CheckpointError('the pinned recovery checkpoint no longer matches the publication')
+            entry = next((p for p in manifest['canonical']['projects'] if p['id'] == GLOBAL_MEMORY_STORE_ID), None)
+            if entry is None:
+                for member in reversed(database_family_paths(target)):
+                    remove_control_file(member)
+                if file_probe.path_is_dir(target.parent):
+                    sync_parent(target)
+                return
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with publication_area(target, owner_home=self.home).atomic_file() as stage:
+                observed = hashlib.sha256()
+                with open_checked_regular(checkpoint / entry['path']) as fd:
+                    while block := os.read(fd, 1 << 20):
+                        observed.update(block)
+                        stage.handle.write(block)
+                if observed.hexdigest() != entry['ciphertext_sha256']:
+                    raise CheckpointError('the pinned memory database failed its content check')
+                stage.handle.flush()
+                os.fsync(stage.handle.fileno())
+                with stage.publication() as source:
+                    for sidecar in database_family_paths(target):
+                        if sidecar != target:
+                            remove_control_file(sidecar)
+                    replace_file(source, target)
+                    sync_parent(target)
+
     def ensure_pre_mutation(
         self,
         *,
@@ -953,7 +1037,7 @@ class CanonicalCheckpointEngine:
                     checkpoint_id=checkpoint_id,
                     created_at=now,
                 )
-                cleanup = self._prune_managed(now=now)
+                cleanup = self._prune_managed(now=now, just_created=result.checkpoint_id if result else None)
                 for outcome in cleanup:
                     if outcome.status == 'failed':
                         import logging

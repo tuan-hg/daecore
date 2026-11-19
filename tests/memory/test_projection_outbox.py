@@ -908,10 +908,10 @@ def test_transfer_publication_commits_every_family_and_its_obligations_once(tmp_
             ('record', first), ('record', second),
             ('event', _event(first)), ('event', _event(second)),
         ],
-        erasure_generation=3,
+        erasure_generation=3, export_id='1' * 32, manifest_digest='a' * 64,
     )
 
-    assert counts == {'records': 2, 'events': 2, 'corrections': 0}
+    assert counts.counts == {'records': 2, 'events': 2, 'corrections': 0}
     assert database.get_record(first.id).content == first.content
     assert [event.record_id for event in database.list_events()] == [first.id, second.id]
     assert [(item.record_id, item.op) for item in database.pending_projection()] == [
@@ -922,21 +922,20 @@ def test_transfer_publication_commits_every_family_and_its_obligations_once(tmp_
 
 
 @pytest.mark.usefixtures('offline_store_replacement_authority')
-def test_transfer_publication_refuses_a_populated_store_before_writing(tmp_path) -> None:
-    from daecore.memory.canonical.errors import MemoryStoreIntegrityError
-
+def test_transfer_publication_preserves_existing_records_and_obligations(tmp_path) -> None:
     database = _database(tmp_path)
     existing = _record('already here')
     database.commit_remember(existing, _event(existing))
     incoming = _record('transferred body')
 
-    with pytest.raises(MemoryStoreIntegrityError, match='not empty'):
-        database.publish_transfer([('record', incoming), ('event', _event(incoming))], erasure_generation=0)
+    database.publish_transfer([('record', incoming), ('event', _event(incoming))], erasure_generation=0,
+                              export_id='1' * 32, manifest_digest='a' * 64)
 
-    assert database.get_record(incoming.id) is None
-    assert [event.record_id for event in database.list_events()] == [existing.id]
+    assert database.get_record(incoming.id).content == incoming.content
+    assert database.get_record(existing.id).to_dict() == existing.to_dict()
+    assert [event.record_id for event in database.list_events()] == [existing.id, incoming.id]
     assert [(item.record_id, item.op) for item in database.pending_projection()] == [
-        (existing.id, 'upsert'),
+        (existing.id, 'upsert'), (incoming.id, 'upsert'),
     ]
 
 
@@ -952,7 +951,8 @@ def test_transfer_publication_rolls_back_everything_on_fault(tmp_path, monkeypat
         error=RuntimeError('fault after the first record'))
     with pytest.raises(RuntimeError, match='fault after the first record'):
         database.publish_transfer(
-            [('record', first), ('record', second), ('event', _event(first))], erasure_generation=0)
+            [('record', first), ('record', second), ('event', _event(first))], erasure_generation=0,
+            export_id='1' * 32, manifest_digest='a' * 64)
     assert fault.matches == 1
     assert database.get_record(first.id) is None
     assert database.get_record(second.id) is None

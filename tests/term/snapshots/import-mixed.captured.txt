@@ -1,0 +1,16 @@
+Code:
+Add memories from another device
+  · From — LAPTOP-OLD, exported 13 Nov 22:52
+  · Adding — 1,084 memories to your saved memories
+  · Already here — 90 memories; this device keeps its copy
+  · Skipped — 6 memories that depend on corrections from the other device
+  · Withheld by this device’s forget decisions — 24 memories
+  · Links left out — 2 links
+  · Not included — documents
+  · Space — needs 800 MiB on C:\ (4.0 GiB free)
+Import? [y/N] y
+
+✓ Memories added · <t>
+  1,084 memories from LAPTOP-OLD · search ready · verified
+Delete the export file E:\memories.daecore? [y/N] n
+  Export file kept.

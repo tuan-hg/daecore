@@ -176,8 +176,9 @@ withdrawal deletes it, and no event records either.
 
 A content-based `remember` call is a separate assertion and needs no prior
 token. Ordinary reading and delivery leave tokens valid; authored changes,
-corrections and undo advance them. Restoring a checkpoint or transferring to
-another installation invalidates earlier tokens even if the text is identical.
+corrections and undo advance them. Restoring a checkpoint invalidates earlier
+tokens even if the text is identical. Adding a memory from another device gives
+it a fresh token. An exact match keeps its token on this device.
 A failed restore that returns the exact prior installation preserves its
 tokens. An identical retry preserves its original receipt and reports changed
 state separately. Outside the one-hour replay window, citation-history recovery
@@ -274,9 +275,10 @@ into the replacement or add it to the replacement as a new note.
 
 Owned memory has an effective `short` or `long` tier and an `active` or `dormant`
 lifecycle state. These are derived from recorded events and deadlines, rather
-than a relevance score that decays on every read. Creation, arrival through a
-continuity transfer, exact reaffirmation and qualifying returned evidence can
-reset the dormancy clock. An annotation cannot. The labels describe the
+than a relevance score that decays on every read. Creation, arrival of a new
+memory from another device, exact reaffirmation and qualifying returned evidence
+can reset the dormancy clock. An exact match in an export file leaves the clock
+unchanged, as does an annotation. The labels describe the
 record's lifecycle, not whether its claim is correct or whether it should rank
 above another passage.
 

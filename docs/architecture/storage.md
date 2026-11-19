@@ -260,8 +260,8 @@ renders the same typed result as human text or JSON.
 Derived indexes, model bundles, query telemetry archives, original source files
 and host configuration are excluded. A checkpoint consequently cannot recreate
 an arbitrary machine or make its source documents available elsewhere. Index
-reconstruction uses the destination installation's registered workspaces and
-available model assets. Preserve those external dependencies separately when
+reconstruction uses the installation's available model assets and any enabled
+workspaces. Preserve those external dependencies separately when
 planning recovery; a verified memory checkpoint proves only the inventory it
 actually contains.
 
@@ -388,22 +388,32 @@ restored state refuses publication.
 
 ## Adding and verifying saved memories
 
-`daecore memory import FILE` checks that the device has an enabled workspace
-and an empty memory store. The [file reader](../../src/daecore/transfer/import_flow.py)
+`daecore memory import FILE` works on a fresh device or one already in use.
+The [file reader](../../src/daecore/transfer/import_flow.py)
 authenticates the final chunk, validates counts and references, and stages the
 members in `work/import-<export_id>/payload/state.enc`. The approval screen shows
-the exporting device, export time and the number of saved memories to add.
+the exporting device, export time, memories to add and the space needed and free.
+It counts exact matches already here, memories skipped because their correction
+history cannot be separated, memories withheld by local forget decisions and
+links left out. An exact match keeps its local state and history, with one
+arrival audit per export file. Repeating the same import adds no further entry.
 An interrupted attempt can start over from the original file.
 
-The [publication owner](../../src/daecore/transfer/publish.py) rechecks
-eligibility under the offline maintenance fence, applies local forget and undo
-decisions to the candidate, and keeps the previous store and index for rollback.
-A fresh process verifies the published identities and rebuilt index. The job
+The [publication owner](../../src/daecore/transfer/publish.py) rechecks the
+approved decisions under the offline maintenance fence. If they changed, the
+operator sees a new preview. Before changing the store, Daecore pins a recovery
+checkpoint. It updates search only for arriving memories, building a memory-only
+generation if needed. A fresh process verifies the published identities and
+their search state. Before the result is sealed, rollback restores the store
+from the checkpoint and uses a journal to undo the affected index changes. The job
 seals the verified result against the export id, manifest digest, maintenance
 operation and journal. Publication preserves the device’s forget ledger.
 
-Restore and import check saved dependencies against a captured source snapshot
-and publish that same source view. The next normal refresh picks up later edits.
+With enabled workspaces, restore rebuilds from the same source snapshot it uses
+for dependency checks. Import can check a recorded correction undo against
+workspace sources while leaving indexed documents in place. Without an enabled
+workspace, restore can rebuild saved memory if the index is absent or contains
+only memory. It refuses when it cannot rule out indexed documents.
 After maintenance reopens, the import saves
 a content-free result at `imports/<export_id>.json` and releases its staging
 and rollback files. Historical proof allows cleanup to finish even after later

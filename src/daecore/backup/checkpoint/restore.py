@@ -639,8 +639,7 @@ def _capture_restore_sources(config):
 
     registry = load_registry()
     if registry is None or not registry.enabled_workspaces():
-        # No source population is enabled. A required projection still refuses
-        # below; an empty restore keeps its existing no-index behavior.
+        # A memory-only restore has no workspace source snapshots to retain.
         yield None
     else:
         with capture_sources(config, registry) as sources:
@@ -671,50 +670,22 @@ def _prepare_restored_memory(config: Any, master_key: bytes | None) -> None:
         store.close()
 
 
-def _derived_index_artifacts_exist(config: Any) -> bool:
-    value = getattr(config, "index_path", None)
-    if value is None:
-        return False
-    from daecore.storage.index.pointer import generation_activation_marker, pointer_path
-
-    base = Path(value)
-    fixed = (
-        base,
-        Path(str(base) + "-wal"),
-        Path(str(base) + "-shm"),
-        pointer_path(base),
-        generation_activation_marker(base),
-    )
-    if any(file_probe.path_exists(path) for path in fixed):
-        return True
-    return any(file_probe.path_is_file(path) for path in file_probe.path_glob(base.parent, base.name + ".gen-*"))
-
-
 def _rebuild_derived_index(config: Any, *, required: bool, checked_sources) -> int | None:
     """Build one clean derived generation from restored canonical state."""
-    from daecore.retrieval.rebuild import rebuild_index
+    from daecore.retrieval.rebuild import rebuild_index, rebuild_restored_memories
     from daecore.storage.index.generations import manual_build_priority
     from daecore.workspace.registry import load_registry
 
     registry = load_registry()
-    if registry is None or not registry.workspaces:
-        if not required:
-            return None
-        raise CheckpointError(
-            "restored canonical state cannot be projected because no workspace "
-            "is registered"
-        )
-    if not registry.enabled_workspaces():
-        if not required:
-            return None
-        raise CheckpointError(
-            "restored canonical state cannot be projected because every "
-            "registered workspace is disabled"
-        )
+    memory_only = registry is None or not registry.enabled_workspaces()
+    if memory_only and not required:
+        return None
     with manual_build_priority("checkpoint restore"):
-        # Restoring memory/index state must not change workspace configuration.
-        result = rebuild_index(config, registry, cold=True, persist_workspace_availability=False,
-                               checked_sources=checked_sources)
+        if memory_only:
+            result = rebuild_restored_memories(config, registry)
+        else:
+            result = rebuild_index(config, registry, cold=True, persist_workspace_availability=False,
+                                   checked_sources=checked_sources)
     incomplete = result.get("publication_incomplete")
     if incomplete:
         raise CheckpointError(
@@ -824,6 +795,10 @@ def _restore_checkpoint_owned(
         home = plan.destination_home
         checkpoint = plan.path
         master_key = plan.master_key
+        from daecore.daemon.maintenance.completion import settle_retained_imports
+        from daecore.operation_files import WorkError
+        from daecore.retrieval.rebuild import derived_index_artifacts_exist
+
         manifest = _revalidate_plan(plan)
         manifest_digest = plan.manifest_digest
         # Restore always replaces the complete checkpointed state as one unit.
@@ -856,6 +831,10 @@ def _restore_checkpoint_owned(
                     rollback_work.retain('resumable', reason='maintenance journal may require rollback', reference=journal_id)
                     _prepare_stage(checkpoint, stage, manifest, master_key, owner_home=home)
                     fence.mark_cutover()
+                    try:
+                        settle_retained_imports(home)
+                    except (OSError, WorkError) as exc:
+                        raise CheckpointError(f'the previous import still needs its completion proof: {exc}') from exc
                     fence.operation_context.require(
                         Authority.CANONICAL_STORE,
                         Effect.REPLACE,
@@ -880,7 +859,7 @@ def _restore_checkpoint_owned(
                     index_chunk_count = _rebuild_derived_index(
                         config, checked_sources=sources,
                         required=(
-                            record_count > 0 or _derived_index_artifacts_exist(config)
+                            record_count > 0 or derived_index_artifacts_exist(config)
                         ),
                     )
                     # After every verification, so a failure rolls back to the

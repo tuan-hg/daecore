@@ -9,7 +9,7 @@ from tests.transfer._harness import DESTINATION_USER
 
 
 @pytest.mark.parametrize('crash_at', [
-    'import-validated-pre-publish', 'transfer-before-snapshot', 'transfer-published-pre-index',
+    'import-validated-pre-publish', 'transfer-before-snapshot', 'import-checkpoint-pinned', 'transfer-published-pre-index',
     'transfer-indexed-pre-verify', 'transfer-verified-pre-seal', 'transfer-sealed-pre-reopen',
     'maintenance-selected-before-reopen', 'maintenance-completed-before-work-release', 'maintenance-reopened',
     'import-reopened-pre-result', 'transfer-reopened-pre-consume', 'import-released-pre-cleanup',
@@ -23,6 +23,20 @@ def test_interrupted_publication_recovers_at_every_boundary(homes, crash_at) -> 
     assert exported.ok
     child = homes.import_child(exported.path, code, crash_at=crash_at)
     assert child.returncode == CRASH_EXIT_CODE, child.stderr
+    if crash_at == 'import-checkpoint-pinned':
+        import time
+
+        from daecore.backup.checkpoint.contracts import checkpoint_reference
+        from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+        from daecore.operation_files import WorkArea
+
+        with homes.as_destination():
+            engine = CanonicalCheckpointEngine(homes.destination, homes.destination_master())
+            pins = WorkArea(homes.destination).retained_references('transfer-rollback', deadline=time.monotonic() + 5)
+            assert len(pins) == 1
+            assert any(checkpoint_reference(entry.checkpoint_id, entry.manifest_digest) in pins
+                       for entry in engine.managed_inventory())
+        assert not homes.read_store(homes.destination, DESTINATION_USER)['records']
     status = homes.maintenance_status()
     if crash_at in {
         'import-validated-pre-publish', 'maintenance-completed-before-work-release', 'maintenance-reopened',
@@ -32,10 +46,7 @@ def test_interrupted_publication_recovers_at_every_boundary(homes, crash_at) -> 
     else:
         assert status.active and status.recovery_required
     retry = homes.import_file(exported.path, code)
-    if crash_at == 'import-released-pre-cleanup':
-        assert retry.refusal_code == 'destination_not_empty'
-    else:
-        assert retry.verified, retry.to_dict()
+    assert retry.verified, retry.to_dict()
     assert not homes.maintenance_status().active
     destination = homes.read_store(homes.destination, DESTINATION_USER)
     assert sorted(destination['records']) == homes.destination_record_ids(seeded)
@@ -57,8 +68,154 @@ def test_interrupted_publication_recovers_at_every_boundary(homes, crash_at) -> 
     assert not list((homes.destination / 'work').glob('transfer-rollback-*'))
 
 
+@pytest.mark.parametrize('serving_index', [False, True])
+def test_recovery_reads_only_immutable_rollback_evidence(homes, monkeypatch, serving_index):
+    from daecore.daemon.automatic_recovery import attempt_automatic_maintenance_recovery
+    from daecore.storage import database
+    from daecore.transfer import journal
+
+    homes.seed_source(owned=1, imported=False)
+    homes.prepare_destination()
+    if serving_index:
+        from daecore.operations.contract import Initiator
+        from daecore.operations.runtime import operation_scope
+        from daecore.retrieval.rebuild import rebuild_index
+        from daecore.workspace.registry import load_registry
+
+        with homes.receiving() as config, operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
+            rebuild_index(config, load_registry(), cold=True, persist_workspace_availability=False)
+    exported, code = homes.export()
+    assert exported.ok, exported.to_dict()
+    child = homes.import_child(exported.path, code, crash_at='import-index-descriptor-committed')
+    assert child.returncode == CRASH_EXIT_CODE, child.stderr
+    group, = (homes.destination / 'work').glob('transfer-rollback-*')
+    evidence = group / 'payload'
+    opens = []
+    opening = database.open_encrypted_db
+
+    def observe_open(path, key, **options):
+        if path.is_relative_to(evidence):
+            opens.append(path)
+            assert options.get('mode') == 'snapshot-ro'
+        return opening(path, key, **options)
+
+    restore = journal.restore_publication_targets
+    before = journal.ROLLBACK_FAMILY.snapshot_sha256(evidence)
+    observed = []
+
+    def observe_restore(home, directory, *, journal_id):
+        assert directory == evidence
+        restore(home, directory, journal_id=journal_id)
+        observed.append(journal.ROLLBACK_FAMILY.snapshot_sha256(directory))
+
+    monkeypatch.setattr(database, 'open_encrypted_db', observe_open)
+    monkeypatch.setattr(journal, 'restore_publication_targets', observe_restore)
+    with homes.receiving() as config:
+        result = attempt_automatic_maintenance_recovery(config_override=config, restart_daemon=False)
+    assert result.recovered, result
+    assert opens and observed == [before]
+    assert not homes.maintenance_status().active
+
+
+@pytest.fixture
+def sealed_import(homes, monkeypatch):
+    from daecore.transfer import verification
+
+    homes.seed_source(owned=1, imported=False)
+    homes.prepare_destination()
+    exported, code = homes.export()
+    assert exported.ok
+    child = homes.import_child(exported.path, code, crash_at='transfer-sealed-pre-reopen')
+    assert child.returncode == CRASH_EXIT_CODE, child.stderr
+
+    entries = []
+    verify = verification.verify_in_fresh_process
+
+    def counted(home, **kwargs):
+        entries.append(home)
+        return verify(home, **kwargs)
+
+    monkeypatch.setattr(verification, 'verify_in_fresh_process', counted)
+    return exported, entries
+
+
+def test_sealed_recovery_verifies_once_before_reopen(homes, sealed_import):
+    from daecore.daemon.automatic_recovery import (
+        AutomaticRecoveryState,
+        attempt_automatic_maintenance_recovery,
+    )
+    from daecore.daemon.maintenance.completion import collect_completed_operation_work
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+
+    exported, entries = sealed_import
+    with homes.receiving() as config:
+        first = attempt_automatic_maintenance_recovery(config_override=config, restart_daemon=False)
+        assert first.recovered, first
+        assert entries == [homes.destination]
+        with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
+            assert all(item.status in {'absent', 'removed'} for item in collect_completed_operation_work(homes.destination))
+        result = result_path(homes.destination, exported.export_id)
+        saved = result.read_bytes(), result.stat().st_mtime_ns
+        second = attempt_automatic_maintenance_recovery(config_override=config, restart_daemon=False)
+        assert second.state is AutomaticRecoveryState.NOT_NEEDED
+        assert entries == [homes.destination]
+        assert (result.read_bytes(), result.stat().st_mtime_ns) == saved
+
+
+@pytest.mark.parametrize('change', ['unbound', 'journal', 'seal'])
+def test_sealed_recovery_verifies_again_without_an_exact_binding(homes, sealed_import, change):
+    from contextlib import closing
+    from dataclasses import fields
+
+    from daecore.daemon.recovery import recover_offline_maintenance
+    from daecore.operations.recovery import apply_operation_recovery
+    from daecore.operations.recovery_contracts import OperationRecoveryError, OperationRecoveryPlan
+    from daecore.operations.runtime import recovery_operation_scope
+    from daecore.paths import import_state_paths
+    from daecore.security.key_material import derive_transfer_key
+    from daecore.storage.database import open_encrypted_db
+    from daecore.transfer.journal import ROLLBACK_FAMILY
+    from daecore.transfer.recovery import TRANSFER_PUBLICATION_RECOVERY_ADAPTER
+
+    _, entries = sealed_import
+    with homes.receiving() as config:
+        decision = recover_offline_maintenance(config, apply=False, restart_daemon=False)
+        plan = decision.operation_plan
+        assert plan.disposition == 'roll_forward' and entries == [homes.destination]
+        if change == 'unbound':
+            unbound = OperationRecoveryPlan(**{f.name: getattr(plan, f.name) for f in fields(OperationRecoveryPlan)})
+            checked = TRANSFER_PUBLICATION_RECOVERY_ADAPTER.reinspect(config, unbound)
+            assert checked.evidence_sha256 == plan.evidence_sha256
+        else:
+            if change == 'journal':
+                journal = ROLLBACK_FAMILY.rollback_dir_path(homes.destination, plan.request.journal_id)
+                (journal / 'additional-evidence').write_bytes(b'changed after adjudication')
+            else:
+                state, = import_state_paths(homes.destination)
+                with closing(open_encrypted_db(state, derive_transfer_key(homes.destination_master()))) as db:
+                    result = json.loads(db.execute('SELECT result FROM job WHERE id=1').fetchone()[0])
+                    result['index_chunk_count'] += 1
+                    db.execute('UPDATE job SET result=? WHERE id=1', (json.dumps(result),))
+                    db.commit()
+            with recovery_operation_scope(
+                decision.operation_type, expected_correlation_id=decision.expected_correlation_id,
+            ) as operation, pytest.raises(OperationRecoveryError, match='journal differs' if change == 'journal' else 'evidence changed after adjudication'):
+                apply_operation_recovery(config, plan, operation_context=operation, recovery_fence=None)
+        assert entries == [homes.destination] * (1 if change == 'journal' else 2)
+        if change == 'journal':
+            from daecore.daemon.automatic_recovery import attempt_automatic_maintenance_recovery
+            population = homes.read_store(homes.destination, DESTINATION_USER)
+            result = attempt_automatic_maintenance_recovery(config_override=config, restart_daemon=False)
+            assert not result.recovered and 'journal differs' in result.reason
+            assert homes.maintenance_status().active and homes.pending_imports()
+            assert homes.read_store(homes.destination, DESTINATION_USER) == population
+            assert not list((homes.destination / 'imports').glob('*.json'))
+
+
 def test_a_failed_rollback_preserves_the_journal_until_repair(homes) -> None:
-    from daecore.transfer import publish as publish_module
+    from daecore.transfer import journal
 
     seeded = homes.seed_source()
     homes.prepare_destination()
@@ -69,7 +226,7 @@ def test_a_failed_rollback_preserves_the_journal_until_repair(homes) -> None:
     exported, code = homes.export()
 
     def _explode(*_args, **_kwargs):
-        raise RuntimeError('index rebuild exploded')
+        raise RuntimeError('search projection interrupted')
 
     def _explode_rollback(*_args, **_kwargs):
         raise RuntimeError('rollback exploded')
@@ -78,8 +235,8 @@ def test_a_failed_rollback_preserves_the_journal_until_repair(homes) -> None:
     # strip the suite's control-plane isolation and point the second run at
     # the operator's real maintenance state.
     with pytest.MonkeyPatch.context() as patches:
-        patches.setattr('daecore.retrieval.rebuild.rebuild_index', _explode)
-        patches.setattr(publish_module, 'restore_publication_targets', _explode_rollback)
+        patches.setattr('daecore.retrieval.rebuild.project_additions', _explode)
+        patches.setattr(journal, 'restore_publication_targets', _explode_rollback)
         outcome = homes.import_file(exported.path, code)
 
     assert outcome.refusal_code == 'recovery_required'
@@ -161,77 +318,60 @@ def test_publication_admission_failures_keep_their_shape_under_cli_dispatch(home
     assert sorted(homes.read_store(homes.destination, DESTINATION_USER)['records']) == homes.destination_record_ids(seeded)
 
 
-@pytest.mark.usefixtures('offline_store_replacement_authority')
-@pytest.mark.parametrize('linked_control', [False, True])
-def test_publication_rollback_restores_the_exact_generation_set(tmp_path, linked_control) -> None:
-    from types import SimpleNamespace
+def test_changed_decisions_require_new_approval_outside_the_fence(homes):
+    from tests.transfer._harness import OWNED_CONTENTS
 
-    from daecore.storage.index.pointer import (
-        generation_activation_marker,
-        generation_path,
-        pointer_path,
-    )
-    from daecore.transfer.recovery import (
-        ROLLBACK_FAMILY,
-        restore_publication_targets,
-        snapshot_publication_targets,
-    )
-
-    home = tmp_path / 'home'
-    home.mkdir()
-    base = tmp_path / 'external-index' / 'index.db'
-    base.parent.mkdir()
-    first = generation_path(base, 1)
-    second = generation_path(base, 2)
-    first.write_bytes(b'first-generation')
-    second.write_bytes(b'second-generation')
-    pointer_path(base).write_text('pointer-before', encoding='utf-8')
-    generation_activation_marker(base).write_text('activation-before', encoding='utf-8')
-    config = SimpleNamespace(index_path=str(base))
-    journal_id = 'a' * 32
-    rollback = ROLLBACK_FAMILY.rollback_dir_path(home, journal_id)
-    snapshot_publication_targets(
-        config,
-        home,
-        rollback,
-        journal_id=journal_id,
-        export_id='b' * 32, manifest_digest='c' * 64, operation_id='d' * 32,
-    )
-
-    first.unlink()
-    third = generation_path(base, 3)
-    third.write_bytes(b'new-generation')
-    pointer_path(base).write_text('pointer-after', encoding='utf-8')
-    generation_activation_marker(base).write_text('activation-after', encoding='utf-8')
-
-    protected = tmp_path / 'private'
-    protected.write_bytes(b'protected original')
-    if linked_control:
-        for control in (pointer_path(base), generation_activation_marker(base)):
-            control.unlink()
-            control.hardlink_to(protected)
-
-    restore_publication_targets(home, rollback, journal_id=journal_id)
-
-    assert first.read_bytes() == b'first-generation'
-    assert second.read_bytes() == b'second-generation'
-    assert not third.exists()
-    assert pointer_path(base).read_text(encoding='utf-8') == 'pointer-before'
-    assert generation_activation_marker(base).read_text(encoding='utf-8') == 'activation-before'
-    assert protected.read_bytes() == b'protected original'
-
-
-def test_a_destination_that_gains_memory_after_approval_refuses_under_the_fence(homes):
-    homes.seed_source()
+    homes.seed_source(owned=2, imported=False)
     homes.prepare_destination()
     exported, code = homes.export()
+    previews = []
     planted = []
-    def approve(_):
-        planted.append(homes.seed_destination_record())
-        return True
+
+    def approve(preview):
+        assert not homes.maintenance_status().active
+        previews.append((preview.new_records, preview.already_here))
+        if len(previews) == 1:
+            planted.append(homes.seed_destination_record(OWNED_CONTENTS[0]))
+            return True
+        return False
+
     outcome = homes.import_file(exported.path, code, approve=approve)
-    assert outcome.refusal_code == 'destination_not_empty'
+    assert previews == [(2, 0), (1, 1)]
+    assert outcome.refusal_code == 'declined'
     assert sorted(homes.read_store(homes.destination, DESTINATION_USER)['records']) == planted
+    assert not homes.pending_imports() and not homes.maintenance_status().active
+
+
+def test_interrupt_after_seal_commit_leaves_cutover_and_recovers_once(homes, monkeypatch):
+    from daecore.transfer import verification
+    from daecore.transfer.import_job import ImportJob
+
+    homes.seed_source(owned=1, imported=False)
+    homes.prepare_destination()
+    exported, code = homes.export()
+    record = ImportJob.record_verified
+
+    def interrupted(job, **kwargs):
+        record(job, **kwargs)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ImportJob, 'record_verified', interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            homes.import_file(exported.path, code)
+    assert homes.maintenance_status().active
+    entries = []
+    verify = verification.verify_in_fresh_process
+    def counted(home, **kwargs):
+        entries.append(home)
+        return verify(home, **kwargs)
+
+    monkeypatch.setattr(verification, 'verify_in_fresh_process', counted)
+    result = homes.import_file(exported.path, code, approve=lambda _: pytest.fail('sealed publication re-approved'))
+    assert result.verified and result.path.is_file(), result.to_dict()
+    assert entries == [homes.destination]
+    state = homes.read_store(homes.destination, DESTINATION_USER)
+    assert sum(event.event_type.value == 'arrived' for event in state['event_list']) == 1
     assert not homes.pending_imports() and not homes.maintenance_status().active
 
 
@@ -269,27 +409,47 @@ def test_a_reopen_failure_after_the_seal_rolls_forward_on_the_next_run(homes) ->
     assert homes.pending_imports() == []
     assert exported.path.is_file()
 
-def test_recovery_republishes_after_verification_requires_a_rollback(homes, monkeypatch):
+def test_sealed_publication_waits_for_successful_verification(homes, monkeypatch):
     from daecore.transfer import verification
 
-    seeded = homes.seed_source()
+    homes.seed_source()
     homes.prepare_destination()
     exported, code = homes.export()
     child = homes.import_child(exported.path, code, crash_at='transfer-sealed-pre-reopen')
     assert child.returncode == CRASH_EXIT_CODE, child.stderr
-    original = verification.verify_in_fresh_process
-    observations = []
-    approved = []
+    population = homes.read_store(homes.destination, DESTINATION_USER)
+    def fail(*args, **kwargs):
+        raise RuntimeError('verification interrupted')
 
-    def verify(*args, **kwargs):
-        observations.append(kwargs['expected'])
-        if not approved:
-            raise RuntimeError('verification interrupted')
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(verification, 'verify_in_fresh_process', verify)
-    result = homes.import_file(exported.path, code, approve=lambda preview: approved.append(preview) or True)
-    assert result.verified, result.to_dict()
-    assert len(approved) == 1 and len(observations) >= 2
-    assert sorted(homes.read_store(homes.destination, DESTINATION_USER)['records']) == homes.destination_record_ids(seeded)
+    with monkeypatch.context() as patch:
+        patch.setattr(verification, 'verify_in_fresh_process', fail)
+        from daecore.daemon.automatic_recovery import attempt_automatic_maintenance_recovery
+        with homes.receiving() as config:
+            result = attempt_automatic_maintenance_recovery(config_override=config, restart_daemon=False)
+        assert not result.recovered and 'verification interrupted' in result.reason
+        assert 'daecore doctor' in result.reason
+        assert homes.maintenance_status().active and homes.pending_imports()
+        assert homes.read_store(homes.destination, DESTINATION_USER) == population
+    assert homes.import_file(exported.path, code, approve=lambda _: pytest.fail('unexpected approval')).verified
     assert not homes.pending_imports()
+
+
+def test_checkpoint_space_failure_refuses_before_canonical_publication(homes, monkeypatch):
+    import errno
+
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+
+    homes.seed_source(owned=1, imported=False)
+    homes.prepare_destination()
+    exported, code = homes.export()
+    before = homes.read_store(homes.destination, DESTINATION_USER)
+
+    def full(*args, **kwargs):
+        raise OSError(errno.ENOSPC, 'no space for the recovery copy')
+
+    monkeypatch.setattr(CanonicalCheckpointEngine, 'ensure_pre_mutation', full)
+    refused = homes.import_file(exported.path, code)
+    assert refused.refusal_code == 'checkpoint_unavailable', refused.to_dict()
+    assert homes.read_store(homes.destination, DESTINATION_USER) == before
+    assert not homes.maintenance_status().active
+    assert not result_path(homes.destination, exported.export_id).exists()

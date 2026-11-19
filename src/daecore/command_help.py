@@ -107,8 +107,8 @@ COMMANDS: Mapping[str, CommandHelp] = MappingProxyType({
     ),
     'memory import': CommandHelp(
         'Add saved memories from an export file',
-        notes=('Enter the code in an interactive terminal. This device needs an enabled workspace, '
-               'an empty memory store and no connected agent memory sources.',),
+        notes=('Enter the code in an interactive terminal. Review which memories will be added. '
+               'This device keeps its own copy of any exact match.',),
         see_also='For Claude Code or Codex agent memory on this device, use `daecore sync connect`.',
         examples=('daecore memory import memories.daecore',),
         exits={_OK: None, _FAILED: None, _DISABLED: None},

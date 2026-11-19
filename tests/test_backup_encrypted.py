@@ -63,6 +63,26 @@ def _assert_decrypted_equivalent(
     assert src_rows == dst_rows, f'decrypted row sets differ: src={src_rows!r}, dst={dst_rows!r}'
 
 
+def test_snapshot_reports_bytes_copied_from_the_pinned_database(tmp_path):
+    from contextlib import closing
+
+    from daecore.storage.database import open_encrypted_db
+    from daecore.storage.encrypted_snapshot import backup_encrypted_store
+
+    source, saved = tmp_path / 'source.enc', tmp_path / 'saved.enc'
+    key = bytes(range(32))
+    with closing(open_encrypted_db(source, key)) as database, database:
+        database.execute('CREATE TABLE sample (value BLOB)')
+        database.execute('INSERT INTO sample VALUES (zeroblob(3145728))')
+    updates = []
+    backup_encrypted_store(source, saved, key, on_copy=lambda done, total: updates.append((done, total)))
+    size = saved.stat().st_size
+    assert size == source.stat().st_size
+    assert updates[0] == (0, size) and updates[-1] == (size, size)
+    assert all(total == size for _, total in updates)
+    assert updates == sorted(updates) and any(0 < done < size for done, _ in updates)
+
+
 class BackupEncryptedTests:
     def test_existing_store_master_key_resolution_is_get_only(self, tmp_path) -> None:
         """Backup/restore must never mint a replacement key for encrypted bytes."""

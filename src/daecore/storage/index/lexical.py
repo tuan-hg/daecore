@@ -364,14 +364,14 @@ def connection_factory(connection_class, cursor_class):
                 # creation. Established readers retain no Python key copy.
                 self._payload_binding = None if readonly else (path, key)
 
-        def initialize_payloads(self):
+        def initialize_payloads(self, *, before_create=None):
             if self.payloads is None:
                 from daecore.storage.index.payloads import IndexPayloads
 
                 if self._payload_binding is None:
                     raise RuntimeError('index payload initialization requires a bound writer')
                 path, key = self._payload_binding
-                self.payloads = IndexPayloads(self, path, key, initialize=True)
+                self.payloads = IndexPayloads(self, path, key, initialize=True, before_create=before_create)
                 self._payload_binding = None
             return self.payloads
 
@@ -381,12 +381,14 @@ def connection_factory(connection_class, cursor_class):
         def executescript(self, script):
             return self.cursor().executescript(script)
 
-        def commit(self):
+        def commit(self, *, before_publish=None):
             try:
                 if self.in_transaction:
                     prepare_commit(self)
                 if self.payloads is not None and not self._payload_readonly:
                     self.payloads.flush()
+                if before_publish is not None:
+                    before_publish()
                 super().commit()
             except BaseException:
                 try:

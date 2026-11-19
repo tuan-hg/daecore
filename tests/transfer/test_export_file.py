@@ -90,6 +90,30 @@ def test_golden_file_still_opens():
     assert _read(GOLDEN_FILE) == GOLDEN_PLAINTEXT
 
 
+def test_progress_counts_encrypted_bytes_after_each_chunk_is_written_and_consumed():
+    from itertools import accumulate
+
+    stream = io.BytesIO()
+    code = parse_code(CODE_TEXT)
+    written = []
+    writer = ExportFileWriter(stream, code, cost=CHEAP, chunk_bytes=SMALL_CHUNK, on_bytes=written.append)
+    body = b'x' * (2 * SMALL_CHUNK + 17)
+    writer.write(body)
+    writer.finish()
+    offsets = list(accumulate([HEADER_BYTES, *(len(chunk) for chunk in _chunks(stream.getvalue()))]))
+    assert len(offsets) == 4 and offsets == written
+
+    stream.seek(0)
+    checked = []
+    reader = ExportFileReader(stream, on_bytes=checked.append)
+    reader.unlock(code)
+    chunks = reader.plaintext()
+    assert next(chunks) == body[:SMALL_CHUNK]
+    assert not checked and reader.checked_bytes == HEADER_BYTES
+    assert b''.join(chunks) == body[SMALL_CHUNK:]
+    assert checked == offsets[1:] and reader.checked_bytes == len(stream.getvalue())
+
+
 @pytest.mark.parametrize('size', [0, 1, SMALL_CHUNK - 1, SMALL_CHUNK, SMALL_CHUNK + 1, 3 * SMALL_CHUNK, 5000])
 def test_any_length_round_trips_in_any_write_pattern(size):
     plaintext = bytes(range(256)) * (size // 256) + bytes(range(size % 256))
