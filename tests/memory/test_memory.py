@@ -295,7 +295,6 @@ def test_a_store_lock_fault_is_reported_at_once_and_saves_nothing(tmp_path, monk
     import errno
     import importlib
     import os
-    import time
 
     from daecore.memory.store import MemoryStoreLockError
 
@@ -305,24 +304,26 @@ def test_a_store_lock_fault_is_reported_at_once_and_saves_nothing(tmp_path, monk
     module, _, name = ('msvcrt.locking' if os.name == 'nt' else 'fcntl.flock').partition('.')
     primitive = importlib.import_module(module)
     real = getattr(primitive, name)
+    attempts = 0
 
     def failing(fd, *args):
+        nonlocal attempts
         # Only the store's own lock faults; the store-access lease taken first still works.
         try:
             own = os.path.samestat(os.fstat(fd), os.stat(store.lock_path))
         except FileNotFoundError:
             own = False
         if own:
+            attempts += 1
             raise OSError(errno.EIO, os.strerror(errno.EIO))
         return real(fd, *args)
 
     try:
         with monkeypatch.context() as patch:
             patch.setattr(primitive, name, failing)
-            started = time.monotonic()
             with pytest.raises(MemoryStoreLockError) as raised:
                 store.remember("a write the faulted lock refuses")
-            assert time.monotonic() - started < 1
+            assert attempts == 1
         assert raised.value.errno == errno.EIO
         assert f'the memory store lock {store.lock_path} failed' in str(raised.value)
         assert store.list_records(include_inactive=True) == []

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -55,7 +56,7 @@ def _schedule(config, record):
     )
 
 
-def test_one_history_larger_than_sql_parameter_limit_can_be_forgotten(tmp_path):
+def test_one_history_larger_than_sql_parameter_limit_can_be_forgotten(tmp_path, monkeypatch):
     config = _config(tmp_path)
     store = MemoryStore(config)
     target = _remember(store, 'target with a long history')
@@ -81,12 +82,18 @@ def test_one_history_larger_than_sql_parameter_limit_can_be_forgotten(tmp_path):
             (survivor.id, target.id),
         )
         conn.commit()
-    assert conn.execute('SELECT COUNT(*) FROM events WHERE record_id=?', (target.id,)).fetchone()[0] > variable_limit
-    # Selecting a history this size can take seconds on a busy machine; the
-    # planning time budget is not what this test checks.
-    schedule_forget(config, plan_forget(config, reference=target.id, timeout_seconds=60), now=_NOW)
+    history_size = conn.execute('SELECT COUNT(*) FROM events WHERE record_id=?', (target.id,)).fetchone()[0]
+    assert history_size > variable_limit
+    # Run the full planning proof against the populated store on a fixed clock.
+    # Selection and store admission must see the same monotonic deadline.
+    instant = time.monotonic()
+    with monkeypatch.context() as clock:
+        clock.setattr(time, 'monotonic', lambda: instant)
+        plan = plan_forget(config, reference=target.id)
+    schedule_forget(config, plan, now=_NOW)
     result = execute_due_forgets(config, now=_DUE, store=store)
     assert len(result) == 1
+    assert result[0].events_deleted == history_size
     assert conn.execute('SELECT COUNT(*) FROM events WHERE record_id=?', (target.id,)).fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM durable_reference_index WHERE owner_kind='event' AND target_id=?",
                         (survivor.id,)).fetchone()[0] == 0

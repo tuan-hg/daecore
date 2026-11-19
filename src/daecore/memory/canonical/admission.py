@@ -1,7 +1,7 @@
 """Share canonical integrity admission across one owner's connections."""
+import time
 from pathlib import Path
 from threading import Lock
-from time import monotonic
 
 from daecore.memory.canonical import store_schema
 from daecore.request_deadline import current_read_budget
@@ -30,15 +30,15 @@ class CanonicalAdmission:
         budget = current_read_budget()
         if budget is not None:
             budget.check()
-            stop = monotonic() + budget.remaining()
+            stop = time.monotonic() + budget.remaining()
             deadline = stop if deadline is None else min(deadline, stop)
-        remaining = -1 if deadline is None else max(0.0, deadline - monotonic())
+        remaining = -1 if deadline is None else max(0.0, deadline - time.monotonic())
         if not self._lock.acquire(timeout=remaining):
             if budget is not None:
                 budget.check()
             raise TimeoutError('canonical admission deadline expired')
         try:
-            if deadline is not None and monotonic() >= deadline:
+            if deadline is not None and time.monotonic() >= deadline:
                 raise TimeoutError('canonical admission deadline expired')
             with read_snapshot(connection):
                 schema = connection.execute('PRAGMA schema_version').fetchone()[0]
@@ -52,7 +52,7 @@ class CanonicalAdmission:
                 token = (identity, schema, versions)
                 if not new_schema and token != self._verified:
                     store_schema.validate_encrypted_schema(connection)
-                if deadline is not None and monotonic() >= deadline:
+                if deadline is not None and time.monotonic() >= deadline:
                     raise TimeoutError('canonical admission deadline expired')
                 self._verified = token
         finally:

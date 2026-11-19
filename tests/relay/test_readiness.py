@@ -110,11 +110,11 @@ def _stub_daemon(handler_cls):
         yield endpoint
 
 
-def _readiness_daemon(seen: list, payload: dict):
+def _readiness_daemon(seen: list, payload: dict, *, first: dict | None = None):
     class _Readiness(_StubHandler):
         def handle_post(self):
             self._record()
-            self._reply_json(200, {"readiness": payload})
+            self._reply_json(200, {"readiness": first if first is not None and len(seen) == 1 else payload})
 
     _Readiness.seen = seen
     return _Readiness
@@ -296,14 +296,18 @@ def test_attach_ready_returns_the_last_non_terminal_phase_at_budget_expiry(
     is progressing from one that never published a boundary at all.
     """
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
-    monkeypatch.setattr(relay, "time", _SleepClock())
+    clock = _SleepClock()
+    monkeypatch.setattr(relay, "time", clock)
     seen: list = []
     starting = {"phase": "starting", "posture": "unknown"}
-    with _stub_daemon(_readiness_daemon(seen, starting)) as (host, port):
+    latest = {**starting, "detail": "loading recall services"}
+    deadline = clock.monotonic() + 3.0
+    with _stub_daemon(_readiness_daemon(seen, latest, first=starting)) as (host, port):
         _write_pidfile(tmp_path, _current_document(host=host, port=port))
         readiness = relay._wait_daemon_ready(host, port, 3.0)
 
-    assert readiness == starting
+    assert readiness == latest
+    assert clock.monotonic() >= deadline
     assert len(seen) > 1, "a non-terminal phase must keep polling within the budget"
 
 
