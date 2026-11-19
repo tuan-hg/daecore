@@ -89,7 +89,8 @@ def test_written_top_ten_return_moves_lifecycle_once_and_records_atomic_history(
     )
 
 
-def test_return_credit_does_not_check_or_repair_connected_retirements(store, canonical_store_authority):
+@pytest.mark.parametrize('damage', ['connected retirement', 'credited history'])
+def test_return_credit_does_not_check_or_repair_connected_retirements(store, canonical_store_authority, damage):
     from daecore.memory.correction import supersede_record
     from daecore.memory.correction_request import CorrectionRequest, Replacement
     from tests._helpers.memory_revisions import reviewed_revisions
@@ -97,19 +98,27 @@ def test_return_credit_does_not_check_or_repair_connected_retirements(store, can
     before = NOW - timedelta(days=1)
     old = store.remember('Old conclusion', now=before).record
     winner = store.remember('Current conclusion', now=before).record
-    supersede_record(store, old.id, CorrectionRequest(
+    correction = supersede_record(store, old.id, CorrectionRequest(
         reason='Evidence changed', now=before, expected_revisions=reviewed_revisions(store, old.id, winner=winner),
-    ), replacement=Replacement(winner))
+    ), replacement=Replacement(winner))['correction_id']
     conn = store.database._connection()
     with conn:
-        conn.execute('UPDATE records SET closing_operation_key=NULL WHERE id=?', (old.id,))
+        if damage == 'connected retirement':
+            conn.execute('UPDATE records SET closing_operation_key=NULL WHERE id=?', (old.id,))
+        else:
+            # The decision naming the credited winner claims its target was already retired.
+            conn.execute("UPDATE correction_participants SET preimage=json_set(preimage,'$.invalid_at',?) "
+                         "WHERE memory_id=? AND role='target'", (format_time(before), old.id))
+    if damage == 'credited history':
+        assert store.database.retirement_conflicts({winner.id}) == {correction}
 
     result = store.record_return(response_id='resp_evidence', occurrence=_occurrence(),
                                  links=_links(store.get(winner.id)), now=NOW)
     assert result['credited'] == [winner.id]
     assert store.database.query_occurrence_count_for_record(winner.id) == 1
     assert store.get(winner.id).dormancy_basis_event_type == 'returned'
-    assert conn.execute('SELECT closing_operation_key FROM records WHERE id=?', (old.id,)).fetchone()[0] is None
+    if damage == 'connected retirement':
+        assert conn.execute('SELECT closing_operation_key FROM records WHERE id=?', (old.id,)).fetchone()[0] is None
 
 
 def test_delivery_history_refuses_query_text_and_stores_none(store):

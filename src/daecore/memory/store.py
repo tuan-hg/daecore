@@ -472,9 +472,8 @@ class MemoryStore:
     # ------------------------------------------------------------------
 
     def get(self, record_id: str) -> MemoryRecord | None:
-        # Indexed single-row read (O(1) on the production database), not a
-        # full-store scan — keeps get-by-id constant-time as lossless
-        # supersession tombstones accumulate. See database.get_record.
+        # One statement reads the record and its correction facts. Work grows with the decisions
+        # that name this memory, independently of the length of the history behind them.
         return self._database.get_record(record_id)
 
     def observe(self, record_id: str) -> ObservedMemory | None:

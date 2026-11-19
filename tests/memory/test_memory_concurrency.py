@@ -13,6 +13,8 @@ import threading
 import unittest
 from pathlib import Path
 
+import pytest
+
 from daecore.memory.store import MemoryStore
 from tests._helpers.memory_store import store_config
 
@@ -88,18 +90,34 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
                 "Duplicate record IDs found — content hash collision or lost write",
             )
 
+    @pytest.mark.usefixtures('canonical_store_authority')
     def test_reading_a_memory_does_not_cut_short_another_read_on_the_stores_connection(self):
         """Threads share the store's connection, so a read must not end a transaction on it: that would reset a
         statement another thread is still fetching, which is how one writer's read failed the other's write."""
+        from daecore.memory.correction import supersede_record
+        from daecore.memory.correction_request import CorrectionRequest, Replacement
+        from tests._helpers.memory_revisions import reviewed_revisions
+
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             store = self._make_store(Path(td))
             saved = [store.remember(f'shared-connection-{i}').record.id for i in range(3)]
-            other_read = store.database._connection().execute('SELECT id FROM records ORDER BY id')
+            winner = store.get(saved[0])
+            supersede_record(store, saved[1], CorrectionRequest(
+                reason='The policy changed.', expected_revisions=reviewed_revisions(store, saved[1], winner=winner),
+            ), replacement=Replacement(winner))
+            conn = store.database._connection()
+            other_read = conn.execute('SELECT id FROM records ORDER BY id')
             first = other_read.fetchone()[0]
 
-            self.assertIsNotNone(store.get(saved[0]))
+            statements = []
+            conn.set_trace_callback(statements.append)
+            try:
+                self.assertEqual(store.get(winner.id).linked_memory_ids, [saved[1]])
+            finally:
+                conn.set_trace_callback(None)
+            self.assertEqual(len(statements), 1, statements)
             self.assertIsNotNone(store.observe(saved[1]))
-            self.assertEqual(len(store.list_records()), 3)
+            self.assertEqual(len(store.list_records(include_inactive=True)), 3)
 
             self.assertEqual(sorted([first, *(row[0] for row in other_read.fetchall())]), sorted(saved))
 
@@ -108,7 +126,6 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
         back on the shared connection while that check is reading it."""
         from unittest import mock
 
-        from daecore.memory.canonical.access_lock import StoreAccessBusyError
         from daecore.memory.canonical.errors import MemoryStoreLockTimeout
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
@@ -120,10 +137,9 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
 
             def contend() -> None:
                 try:
-                    with store._locked(timeout_seconds=0.5):
+                    with store._locked_store(timeout_seconds=0):
                         lock_was_held.append(False)
-                except (StoreAccessBusyError, MemoryStoreLockTimeout):
-                    # The writer holds the installation's access lease and the store's writer lock.
+                except MemoryStoreLockTimeout:
                     lock_was_held.append(True)
 
             def observed(**options):
@@ -131,6 +147,7 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
                     other = threading.Thread(target=contend)
                     other.start()
                     other.join(timeout=30)
+                    self.assertFalse(other.is_alive(), 'writer-lock contender did not finish')
                 return read_floor(**options)
 
             with mock.patch.object(store.database, 'erasure_generation_floor', observed):

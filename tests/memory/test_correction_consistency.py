@@ -1,10 +1,11 @@
 """Write verification, repair and read-only observation on real correction histories."""
 from datetime import UTC, datetime
+from itertools import pairwise
 
 import pytest
 
 from daecore.memory.annotation_writes import annotate_record, withdraw_annotation
-from daecore.memory.correction import supersede_record
+from daecore.memory.correction import revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.correction_history.contracts import CorrectionHistoryError
 from daecore.memory.records.revisions import MemoryRevisionError
@@ -50,34 +51,79 @@ def test_observation_and_repair_of_a_lost_closing_key(store):
         original, decision)
 
 
-def test_an_edit_costs_the_same_however_long_the_history_behind_its_memory(store):
+def _read_and_edit_work(store, memory_id):
+    """SQLite instructions for get, the checked note transaction, and a full note edit."""
     conn = store.database._connection()
+    reviewed = reviewed_revisions(store, memory_id)
+    steps = 0
 
-    def statements_for_a_note(length):
-        head = store.remember(f'Version 0 of a history of {length}.', now=NOW).record
-        for step in range(1, length + 1):
-            new = store.remember(f'Version {step} of a history of {length}.', now=NOW).record
-            replace_memory(store, head, new)
-            head = new
-        revisions = reviewed_revisions(store, head.id)
-        seen = []
-        conn.set_trace_callback(seen.append)
-        try:
-            annotate_record(store, head.id, content='A note.', now=NOW, expected_revisions=revisions)
-        finally:
-            conn.set_trace_callback(None)
-        return len(seen)
+    def progress():
+        nonlocal steps
+        steps += 1
+        return 0
 
-    assert statements_for_a_note(40) == statements_for_a_note(3)
+    conn.set_progress_handler(progress, 1)
+    try:
+        assert store.get(memory_id).is_current
+        read = steps
+        # This is the transaction an unchanged, reviewed note takes. It verifies retirement on both sides.
+        store.database.commit_correction([], [], expected_revisions=reviewed)
+        checked = steps
+        note = annotate_record(store, memory_id, content='A note.', now=NOW, expected_revisions=reviewed)
+        edit = steps - checked
+    finally:
+        conn.set_progress_handler(None, 0)
+    withdraw_annotation(store, memory_id, note_id=note['note_id'], now=NOW,
+                        expected_revisions=reviewed_revisions(store, memory_id))
+    return read, checked - read, edit
 
 
-def test_no_history_length_refuses_a_further_correction(store):
+def test_read_and_edit_check_cost_the_same_at_the_tip_of_a_short_or_long_chain(store):
+    records = [store.remember(f'Version {i}.', now=NOW).record for i in range(41)]
+    # Keep the tip at the same end of the participant index when the older rows go away.
+    records.sort(key=lambda record: record.id)
+    for old, new in pairwise(records):
+        replace_memory(store, old, new)
+    long = _read_and_edit_work(store, records[-1].id)
+
+    # Keep the same tip and its last three predecessors, so both measurements answer the same question.
+    with store._locked():
+        store.database.commit_erasure({r.id: r.incarnation_id for r in records[:-4]})
+    assert _read_and_edit_work(store, records[-1].id) == long
+
+
+def test_read_and_edit_check_work_grows_with_decisions_that_name_the_memory(store):
+    winner = store.remember('The current wording.', now=NOW).record
+
+    def after_undos(indices):
+        for i in indices:
+            target = store.remember(f'Former wording {i}.', now=NOW).record
+            correction = replace_memory(store, target, winner)
+            revert_correction(store, correction, now=NOW)
+        # The winner returns exactly the same facts at both sizes.
+        record = store.get(winner.id)
+        assert (record.correction_dates, record.linked_memory_ids) == ({}, [])
+        return _read_and_edit_work(store, winner.id)
+
+    first_read, first_check, first_edit = after_undos(range(3))
+    later_read, later_check, later_edit = after_undos(range(3, 12))
+    assert later_read > first_read
+    assert later_check > first_check
+    assert later_edit > first_edit
+
+
+@pytest.mark.parametrize('same_replacement', [False, True], ids=['chain', 'same-replacement'])
+def test_no_history_length_refuses_a_further_correction(store, same_replacement):
     head = store.remember('Version 0.', now=NOW).record
     for step in range(1, 140):
         new = store.remember(f'Version {step}.', now=NOW).record
-        replace_memory(store, head, new)
-        head = new
-    assert store.get(head.id).is_current and not store.database.retirement_conflicts({head.id})
+        target, winner = (new, head) if same_replacement else (head, new)
+        last = replace_memory(store, target, winner)
+        head = winner
+    result = store.get(head.id)
+    assert result.is_current and last in result.correction_dates
+    assert len(result.linked_memory_ids) == (139 if same_replacement else 1)
+    assert not store.database.retirement_conflicts({head.id})
 
 
 def test_repair_restores_the_reviewed_route_and_queues_its_projection(store):

@@ -41,7 +41,7 @@ class _Tables:
     """A read connection to the store under test and the sealed decisions captured at its undo boundary."""
 
     def __init__(self, store, conn, monkeypatch) -> None:
-        self.store, self.conn = store, conn
+        self.conn = conn
         self.decisions: list = []
         database = store.database
         commit_cancellation = database.commit_cancellation

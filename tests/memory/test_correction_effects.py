@@ -319,9 +319,35 @@ def test_accidental_undo_has_no_authored_reason_and_rejects_one_before_writing(s
     assert all(event.reason is None for event in inverse)
 
 
-def test_undo_keeps_exact_instance_checks_after_reopening_a_target(store):
-    from copy import deepcopy
+def _transfer_evidence(store):
+    conn = store.database._connection()
+    timeline = {event_id: (rowid, subject, kind, at) for event_id, rowid, subject, kind, at in conn.execute(
+        'SELECT event_id,rowid,record_id,event_type,created_at FROM events')}
+    records = {r.id: r for r in store.list_records(include_inactive=True)}
+    return conn, timeline, records
 
+
+def test_transfer_refuses_a_changed_carried_date_that_the_target_still_proves(store):
+    from daecore.memory.canonical.correction_rows import carried_date_drift
+    from daecore.memory.canonical.correction_transfer import verify_corrections
+    from daecore.memory.records.correction_history.contracts import CorrectionHistoryError
+    from daecore.time_utils import format_time
+
+    target = store.remember('The earlier policy.', now=NOW - timedelta(days=2)).record
+    winner = store.remember('The current policy.', now=NOW).record
+    correction = _replace(store, target, winner)['correction_id']
+    conn, timeline, records = _transfer_evidence(store)
+    assert records[winner.id].correction_dates == {correction: format_time(target.created_at)}
+    verify_corrections(conn, timeline, records)
+    with conn:
+        conn.execute('UPDATE correction_operations SET carried_date=? WHERE public_id=?',
+                     (format_time(winner.created_at), correction))
+    assert carried_date_drift(conn) == {correction}
+    with pytest.raises(CorrectionHistoryError, match='first-recorded date disagrees'):
+        verify_corrections(conn, timeline, records)
+
+
+def test_undo_keeps_exact_instance_checks_after_reopening_a_target(store):
     from daecore.memory.canonical.correction_transfer import verify_corrections
     from daecore.memory.records.correction_history.contracts import CorrectionHistoryError
 
@@ -329,10 +355,7 @@ def test_undo_keeps_exact_instance_checks_after_reopening_a_target(store):
     winner = store.remember('A separately retained replacement.', now=NOW).record
     correction = _replace(store, target, winner)
     revert_correction(store, correction['correction_id'], now=NOW + timedelta(seconds=1))
-    records = {record.id: deepcopy(record) for record in store.list_records(include_inactive=True)}
-    conn = store.database._connection()
-    timeline = {event_id: (rowid, subject, kind, at) for event_id, rowid, subject, kind, at in conn.execute(
-        'SELECT event_id,rowid,record_id,event_type,created_at FROM events')}
+    conn, timeline, records = _transfer_evidence(store)
     verify_corrections(conn, timeline, records)
     # Only the received record changes. The original decision and every entry still name the reviewed instance.
     records[target.id].incarnation_id = 'f' * 64

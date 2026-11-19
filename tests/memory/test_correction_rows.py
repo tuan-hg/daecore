@@ -485,6 +485,37 @@ def test_without_its_description_only_a_reopening_keeps_a_state_for_its_replacem
             admit_operation(opened(), keeping(state), description='erased', position=None)
 
 
+def test_an_undone_reopening_with_an_erased_description_restores_the_prior_retirement(store):
+    winner = store.remember('Retired policy.', now=NOW).record
+    earlier = _correct(store, winner)['correction_id']
+    conn = _copied(store)
+    captured = {'invalid_at': format_time(NOW), 'closed_by': earlier, 'superseded_by': None,
+                'succession': TERMINAL_SUCCESSION.to_dict()}
+    # The describing target is gone. The winner still holds its reopening and undo entries.
+    opened = MemoryEvent(record_id=winner.id, event_type=MemoryEventType.REAFFIRMED, created_at=NOW + timedelta(days=1))
+    restored = MemoryEvent(record_id=winner.id, event_type=MemoryEventType.CORRECTION_REVERTED,
+                           created_at=NOW + timedelta(days=2))
+    timeline(conn, [opened, restored])
+    reopening = Operation(public_id=corr_ref('reopening'), kind='replace', at=None, reason=None, attribution={},
+                          assertion=None, recorded_on=None, disposition=WinnerDisposition.REOPENED_RETIRED,
+                          participants=(Participant('winner', winner.id, winner.incarnation_id, captured, None),),
+                          ownership=None, forgotten_targets=None, incoming_before=None)
+    key = admit_operation(conn, reopening, description='erased', position=None, effects=(opened.event_id,))
+    assert derive(read_history(conn)).expected[winner.id].state == OPEN
+    rowid, = conn.execute('SELECT rowid FROM events WHERE event_id=?', (restored.event_id,)).fetchone()
+    write_cancellation(conn, key, commitment=None, decided_at=restored.created_at, attribution={},
+                       position=Position(rowid), undo_entries={0: restored.event_id})
+
+    assessment = read_operation(conn, reopening.public_id).assessment
+    assert assessment.canceled and assessment.description is Absent.ERASED
+    assert assessment.operation.winner.preimage == captured
+    derived = derive(read_history(conn))
+    assert not derived.faults
+    winner_after = derived.expected[winner.id]
+    assert (winner_after.state.period, winner_after.state.succession, winner_after.instance) == (
+        (earlier, format_time(NOW)), TERMINAL_SUCCESSION, winner.incarnation_id)
+
+
 def test_undoing_a_reused_replacement_leaves_its_later_retirement(store):
     target = store.remember('The earlier policy.', now=NOW).record
     winner = store.remember('The current policy.', now=NOW).record
