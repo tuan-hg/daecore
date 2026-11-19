@@ -104,8 +104,9 @@ For an implementation change:
 2. run the architecture guards when files, ownership, or shared contracts
    move;
 3. run the smoke gate (`pytest -m smoke`);
-4. run the full suite only for a release sweep or when the blast radius cannot
-   be bounded, with `python scripts/run_full_suite.py --basetemp <dir>`;
+4. run the full suite once before every push, for a release sweep, or when the
+   blast radius cannot be bounded, with
+   `python scripts/run_full_suite.py --basetemp <dir>`;
 5. run `ruff check src tests tools scripts core` and `git diff --check`.
 
 ### Full-suite runs
@@ -120,8 +121,9 @@ state or a timing assumption: fix it rather than moving it to the serial phase.
 
 ### Continuous integration tiers
 
-Hosted runners prove what a developer machine cannot. The full suite stays the
-developer's gate above for a release, and CI runs it on every push.
+Hosted runners prove what a developer machine cannot. The full suite is the
+developer's gate above before a push, so a hosted run confirms a result
+instead of discovering it, and CI runs it again on every push.
 
 - **Every push to main, ordinary pull request, Monday and manual run**: the
   architecture and packaging contracts and the smoke gate on
