@@ -3,7 +3,7 @@
 The derivation walks a timeline of steps in append order: a correction retiring each target (the first that reaches
 it also opens the replacement), an undo restoring a target or its replacement, an assertion reopening a retired
 replacement, a readoption, a staged replacement abandoned. It resolves each final period's route from its evidence.
-It never reads stored entries. A decoder supplies the steps, including older history formats as explicit facts. Damaged
+The canonical row reader supplies the steps and their timeline positions. Damaged
 evidence is a fault reported under the identity it belongs to, at the step that needed it; it is never read as an
 unknown value. What a step leaves unknown stays explicit: a route that cannot be compared, an instance the step did
 not observe.
@@ -254,22 +254,12 @@ def derive(history: History) -> Derivation:
     return derivation
 
 
-@dataclass(frozen=True)
-class Comparison:
-    """What comparing a derivation with stored records found, and which memories it compared."""
-
-    conflicts: set[Any]
-    # Memories whose stored state was compared with an expected state. Every retired memory's closing correction
-    # is also checked for a retained witness, whether or not its state was compared.
-    compared: frozenset[str]
-
-
 def needs_closing_witness(*, owned: bool, retired_at, closed_by) -> bool:
     """A mirror's source can end its validity. A named correction always needs its decision."""
     return closed_by is not None or (owned and retired_at is not None)
 
 
-def compare(derivation: Derivation, records: Mapping[str, MemoryRecord]) -> Comparison:
+def compare(derivation: Derivation, records: Mapping[str, MemoryRecord]) -> set[str | int]:
     """Compare every expected state with its stored record, and every recorded closing owner with its witness."""
     conflicts = set(derivation.faults)
     for identity, expectation in derivation.expected.items():
@@ -282,7 +272,7 @@ def compare(derivation: Derivation, records: Mapping[str, MemoryRecord]) -> Comp
         if closings is None or not any(memory_id == record.id and owns_retirement(record, record.closed_by, at)
                                        for memory_id, at in closings):
             conflicts.add(record.id)
-    return Comparison(conflicts, frozenset(derivation.expected))
+    return conflicts
 
 
 class _Walk:
@@ -443,5 +433,5 @@ class _Walk:
             self.derivation.remember(step.memory_id, source.before())
 
 
-__all__ = ['OPEN', 'AdoptionSlot', 'Comparison', 'Correction', 'Derivation', 'DerivedState', 'History',
+__all__ = ['OPEN', 'AdoptionSlot', 'Correction', 'Derivation', 'DerivedState', 'History',
            'RouteObservation', 'Step', 'compare', 'derive', 'observed']

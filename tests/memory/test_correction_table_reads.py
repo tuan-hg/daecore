@@ -90,8 +90,6 @@ class _Tables:
             found[name] = [tuple(row) for row in conn.execute(
                 f'SELECT r.id, {fragment} FROM record_queries r ORDER BY r.id')]
         found['canceled'] = reads.canceled_correction_ids(conn)
-        for row in conn.execute('SELECT id, closed_by, invalid_at FROM record_queries WHERE closed_by IS NOT NULL'):
-            found[('closing event', row[0])] = reads.closing_event_id(conn, row[0], row[1], row[2])
         for correction in corrections:
             for length in (6, 12, len(correction)):
                 found[('matching', correction[:length])] = reads.matching_correction_ids(
@@ -680,7 +678,6 @@ def test_a_read_of_one_memory_s_history_costs_the_same_however_much_other_histor
     review = review_retirement(store.database, earlier.id)
     store.remember(earlier.content, readopt=ReadoptionIntent(review.token, 'The earlier policy applies.'),
                    now=NOW + timedelta(days=1))
-    closed_at = tables.conn.execute('SELECT invalid_at FROM record_queries WHERE id = ?', (ids[0],)).fetchone()[0]
     after = tables.read('correction_rows', later.id, limit=1, component=True).rows[0]['position']
     # One entry of each kind a decision holds: a retirement, an undo entry, an effect and a compensating effect.
     held = [tables.conn.execute(sql).fetchone()[0] for sql in (
@@ -699,7 +696,6 @@ def test_a_read_of_one_memory_s_history_costs_the_same_however_much_other_histor
           for memory in memories for component in (False, True)),
         lambda conn: by_rows.correction_rows(conn, later.id, after=after, limit=1, component=True),
         lambda conn: by_rows.closing_transition(conn, ids[0], merged),
-        lambda conn: by_rows.closing_event_id(conn, ids[0], merged, closed_at),
         lambda conn: by_rows.correction_dependents(conn, merged, winner.id),
         lambda conn: by_rows.subject_events_after_correction(conn, winner.id, merged),
         lambda conn: by_rows.subject_events_after_correction(conn, later.id, undone, applied_only=True),

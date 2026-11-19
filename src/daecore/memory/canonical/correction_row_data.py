@@ -14,7 +14,7 @@ from daecore.memory.records.succession import SUCCESSION_KEY, SuccessionEndpoint
 
 @dataclass(frozen=True, slots=True)
 class RouteEvidence:
-    """The route recorded for the period a target's operation closed, when the operation cannot establish it.
+    """The route retained for a target's closed period. A retirement notice needs this evidence to establish a closing.
 
     ``forgotten``: forgetting recorded it when the replacement was erased or rerouted, so an undo could no longer
     restore everything. ``recorded``: the target's stored route named the replacement's instance, which the

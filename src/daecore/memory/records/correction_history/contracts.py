@@ -5,7 +5,7 @@ from enum import Enum
 
 
 class CorrectionHistoryError(ValueError):
-    """Retained facts cannot establish one complete correction occurrence."""
+    """Retained facts cannot establish one complete correction decision."""
     code = 'correction_history_conflict'
 
 

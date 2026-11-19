@@ -214,7 +214,7 @@ def test_a_reopening_opens_the_instance_its_rows_name_not_the_one_its_entry_name
     # That entry only marks where the reopening happened; the instance is the one the decision's rows name.
     derived = derive(read_history(conn))
     assert derived.expected[earlier.id].instance == store.get(earlier.id).incarnation_id
-    assert compare(derived, {record.id: record for record in store.list_records(include_inactive=True)}).conflicts == set()
+    assert compare(derived, {record.id: record for record in store.list_records(include_inactive=True)}) == set()
 
 
 def _later_entries(conn, at) -> None:

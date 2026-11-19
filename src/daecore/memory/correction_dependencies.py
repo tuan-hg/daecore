@@ -330,7 +330,7 @@ def _noted_since(store, winner, correction_id, later) -> bool:
 def prove_winner_isolation(store, winner, *, correction_id, owned_events, restored_targets,
                           incoming_before, source_references, deadline, exclusions, applied_cancellations=(),
                           removing_instances=frozenset()):
-    """One dependency proof for retained occurrences and authenticated inverses."""
+    """One dependency proof for retained correction decisions and authenticated inverses."""
     require_proof_budget(deadline)
     from daecore.memory.records.exclusion_identity import instance_commitment
 

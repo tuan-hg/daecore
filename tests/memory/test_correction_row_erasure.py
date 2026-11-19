@@ -8,7 +8,6 @@ import pytest
 from daecore.memory.canonical.correction_erasure import erase
 from daecore.memory.canonical.correction_references import index_names
 from daecore.memory.canonical.correction_row_data import carried_dates, read_rows
-from daecore.memory.canonical.correction_rows import read_operation
 from daecore.memory.canonical.reference_cleanup import ERASED_REFERENCE_TEXT
 from daecore.memory.correction import revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
@@ -187,12 +186,12 @@ def test_losing_a_target_keeps_the_date_the_replacement_currently_carries(store,
     expected = format_time(middle.created_at if undo_first else old.created_at)
     assert store.get(current.id).correction_dates[second] == expected
     # A correction stores the date it carries, and an undo works out again the dates carried on from it.
-    assert read_operation(conn, second).carried_date == expected
+    assert read_rows(conn, second).operation['carried_date'] == expected
     erase(conn, {middle.id}, {(middle.id, middle.incarnation_id)})
-    assert read_operation(conn, second).carried_date == expected
+    assert read_rows(conn, second).operation['carried_date'] == expected
     erase(conn, {old.id}, {(old.id, old.incarnation_id)})
-    assert read_operation(conn, second).carried_date == expected
+    assert read_rows(conn, second).operation['carried_date'] == expected
     # The last correction kept its own evidence, including a snapshot of the older date.
     # Working its date out again reads the date the middle correction keeps.
-    assert read_operation(conn, third).carried_date == expected
+    assert read_rows(conn, third).operation['carried_date'] == expected
     assert format_time(carried_dates(conn, recompute=frozenset({third}))(third, None)) == expected

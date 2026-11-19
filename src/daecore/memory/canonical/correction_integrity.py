@@ -73,7 +73,7 @@ def _compare_stored(conn, ids, evidence, *, records=None):
             except (TypeError, ValueError, KeyError):
                 conflicts.add(identity)
     conflicts.update(instances.keys() - keys.keys())
-    differences = compare(derived, observed).conflicts
+    differences = compare(derived, observed)
     public_keys = {state.state.period[0] for state in derived.expected.values() if isinstance(state.state.period[0], str)}
     closing_keys = dict(conn.execute('SELECT public_id,operation_key FROM correction_operations'
                                      ' WHERE public_id IN (SELECT value FROM json_each(?))',

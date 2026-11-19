@@ -1,4 +1,4 @@
-"""Preserve and recompute the dates carried through correction occurrences."""
+"""Preserve and recompute the dates carried through corrections."""
 from __future__ import annotations
 
 from collections.abc import Callable, Collection

@@ -9,7 +9,7 @@ if TYPE_CHECKING:
     from daecore.memory.records.schema import MemoryRecord
 
 # The bounded display history is separate from effective retirement ownership
-# and the complete correction occurrences used to prove an inverse.
+# and the correction decisions used to prove an inverse.
 AUTHORS_KEY = 'authors'
 AUTHORS_CAP = 32
 # The fields every event of a change records about its writer.

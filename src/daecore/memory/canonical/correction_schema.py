@@ -80,8 +80,8 @@ CORRECTION_TABLES = {
     # counts only as a forgotten target. ``entry_id`` identifies this memory's entry when its timeline kept one.
     # ``undo_entry_id`` is the entry the operation's undo wrote for this
     # memory; older undos chose these ids freely, so they are stored rather than derived. ``route_evidence`` is the
-    # route recorded for the period a target's operation closed when the operation itself cannot establish it; it
-    # closes nothing and has no position.
+    # route of the target's closed period. A retirement notice contributes a closing step at its entry's
+    # position only when the target has route evidence.
     'correction_participants': f"""CREATE TABLE IF NOT EXISTS correction_participants (
     operation_key INTEGER NOT NULL REFERENCES correction_operations(operation_key),
     slot_key INTEGER NOT NULL CHECK (typeof(slot_key) = 'integer' AND slot_key >= 0),

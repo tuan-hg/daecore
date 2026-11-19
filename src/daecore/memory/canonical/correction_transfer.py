@@ -213,7 +213,7 @@ def verify_corrections(conn, timeline, records):
             raise CorrectionHistoryError('a correction entry has no transferred decision')
         return
     result = derive(read_history(conn))
-    if compare(result, {key: records[key] for key in result.expected if key in records}).conflicts:
+    if compare(result, {key: records[key] for key in result.expected if key in records}):
         raise CorrectionHistoryError('the transferred retirement state disagrees with its correction history')
     if needs_witness - result.expected.keys():
         raise CorrectionHistoryError('a transferred retirement has no correction history')

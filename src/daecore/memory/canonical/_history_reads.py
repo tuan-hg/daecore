@@ -63,7 +63,7 @@ class HistoryReads:
         """The corrections the supplied entries belong to, in encounter order."""
         ids = [event.event_id for event in events]
         held = correction_reads.held_entries(self._connection(), ids)
-        return [held[identity].correction_id for identity in ids if identity in held]
+        return [held[identity] for identity in ids if identity in held]
 
     def timeline_participants(self, events):
         return correction_reads.timeline_participants(self._connection(), events)

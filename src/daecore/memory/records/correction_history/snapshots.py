@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 
 
 def retirement_state(record: MemoryRecord) -> dict[str, Any]:
-    """The effective validity fields, separate from a retained history occurrence."""
+    """The current validity fields captured before a correction."""
     return {'superseded_by': record.superseded_by,
             'invalid_at': format_time(record.invalid_at) if record.invalid_at else None,
             'closed_by': record.closed_by,

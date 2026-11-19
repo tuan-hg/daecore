@@ -1,4 +1,4 @@
-"""Every stored read of correction history, from the correction tables of one canonical snapshot.
+"""Correction history, relationships and timeline participation in one canonical snapshot.
 
 The tables state each decision once; a memory's timeline entries only mark where each of its steps happened, so a
 read takes the decision's facts from its rows and an entry's place from the timeline. Callers get history objects,
@@ -629,17 +629,6 @@ def correction_events(conn, correction_id: str) -> list[MemoryEvent]:
     return [MemoryEvent.from_dict(json.loads(row[0])) for row in rows]
 
 
-@dataclass(frozen=True)
-class HeldEntry:
-    """The decision that holds one timeline entry, and what the entry is to it."""
-
-    # The correction's public id; None for a retirement no recorded decision explains.
-    correction_id: str | None
-    role: str  # 'retirement', 'undo', 'effect' or 'compensation'
-    kind: str
-    replacement: str | None
-
-
 def timeline_participants(conn, events) -> dict[str, dict]:
     """Resolve the participant references on one timeline page, including unidentified older retirements."""
     kinds = {MemoryEventType.SUPERSEDED, MemoryEventType.CANCELED_CORRECTION, MemoryEventType.CORRECTION_REVERTED,
@@ -665,30 +654,24 @@ def timeline_participants(conn, events) -> dict[str, dict]:
     return result
 
 
-def held_entries(conn, event_ids) -> dict[str, HeldEntry]:
-    """The correction holding each of these entries, by entry id; an entry no correction holds is left out.
-
-    This is what an entry once said about its correction in its own metadata: which correction wrote it, whether
-    it retired a target, and the replacement and kind of that correction. A readoption's entry is no correction's.
-    """
+def held_entries(conn, event_ids) -> dict[str, str | None]:
+    """Map each held entry to its correction's public ID, or None for an unidentified retirement."""
     # Each step looks up what the step before it found, in the order written, so the read never walks a table.
     rows = conn.execute(
-        "WITH wanted(id) AS (SELECT DISTINCT value FROM json_each(?)), held(id, operation_key, role) AS ("
-        "SELECT wanted.id, slot.operation_key, 'retirement' FROM wanted CROSS JOIN correction_participants slot "
+        "WITH wanted(id) AS (SELECT DISTINCT value FROM json_each(?)), held(id, operation_key) AS ("
+        "SELECT wanted.id, slot.operation_key FROM wanted CROSS JOIN correction_participants slot "
         "INDEXED BY idx_correction_retirement_entries ON slot.entry_id=wanted.id AND slot.role='target' "
-        "UNION ALL SELECT wanted.id, slot.operation_key, 'undo' FROM wanted CROSS JOIN correction_participants slot "
+        "UNION ALL SELECT wanted.id, slot.operation_key FROM wanted CROSS JOIN correction_participants slot "
         'INDEXED BY idx_correction_undo_entries ON slot.undo_entry_id=wanted.id '
-        "UNION ALL SELECT wanted.id, effect.operation_key, 'effect' FROM wanted "
+        "UNION ALL SELECT wanted.id, effect.operation_key FROM wanted "
         'CROSS JOIN correction_effects effect ON effect.effect_id=wanted.id AND effect.operation_key IS NOT NULL '
-        "UNION ALL SELECT wanted.id, undone.operation_key, 'compensation' FROM wanted "
+        "UNION ALL SELECT wanted.id, undone.operation_key FROM wanted "
         'CROSS JOIN correction_effects effect ON effect.effect_id=wanted.id '
         'CROSS JOIN correction_cancellations undone ON undone.cancellation_key=effect.cancellation_key) '
-        'SELECT held.id, op.public_id, held.role, op.kind, winner_slot.memory_id FROM held '
-        "CROSS JOIN correction_operations op ON op.operation_key=held.operation_key AND op.kind != 'readopt' "
-        'LEFT JOIN correction_participants winner_slot '
-        "ON winner_slot.operation_key=op.operation_key AND winner_slot.role='winner'",
+        'SELECT held.id, op.public_id FROM held '
+        "CROSS JOIN correction_operations op ON op.operation_key=held.operation_key AND op.kind != 'readopt'",
         (json.dumps(sorted(set(event_ids))),))
-    return {row[0]: HeldEntry(row[1], row[2], row[3], row[4]) for row in rows}
+    return dict(rows)
 
 
 def undone_effects(conn, memory_ids) -> dict[str, UndoneEffects]:
@@ -763,14 +746,6 @@ def closing_transition(conn, record_id: str, correction_id: str) -> Transition |
     return _transition({**dict(rows[0]), 'position': None}) if len(rows) == 1 else None
 
 
-def closing_event_id(conn, record_id: str, correction_id: str, at: str) -> str | None:
-    """The newest retained entry that retired this memory in this correction decided at ``at``."""
-    row = conn.execute(f'{_RETIRING} WHERE op.public_id=? AND target.memory_id=?'
-                       ' AND COALESCE(op.decision_at, entry.created_at)=? ORDER BY entry.rowid DESC LIMIT 1',
-                       (correction_id, record_id, at)).fetchone()
-    return str(row['event_id']) if row is not None else None
-
-
 def latest_transition(conn, record_id: str, *, after: int = 0) -> Transition | None:
     """Last correction, inverse or adoption touching a record, by append order, with its position.
 
@@ -829,8 +804,8 @@ def closing_entry_rowid_sql(record: str) -> str:
             'ORDER BY entry.rowid DESC LIMIT 1)')
 
 
-__all__ = ['RETIREMENT_KINDS', 'CorrectionRecord', 'CorrectionRows', 'HeldEntry', 'canceled_correction_ids',
-           'closing_entry_rowid_sql', 'closing_event_id', 'closing_transition', 'correction_chain',
+__all__ = ['RETIREMENT_KINDS', 'CorrectionRecord', 'CorrectionRows', 'canceled_correction_ids',
+           'closing_entry_rowid_sql', 'closing_transition', 'correction_chain',
            'correction_dependents', 'correction_events', 'correction_history', 'correction_rows',
            'entry_decision_reason', 'forgotten_predecessors', 'held_entries', 'latest_transition',
            'matching_correction_ids', 'named_as_winner_sql', 'replaced_memories', 'replacement_component',

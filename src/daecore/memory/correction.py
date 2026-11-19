@@ -1,6 +1,6 @@
 """Atomic correction, merge and readoption of owned memories.
 
-A correction retains its retired targets and records one decision occurrence.
+A correction retains its retired targets and records one decision.
 The replacement can be new, already current, or deliberately reopened from a
 prior retired period. Effective retirement ownership stays separate from that
 history, so returning to the same content ID does not create a pointer cycle.
@@ -359,7 +359,7 @@ class _CorrectionWrite:
     def _prepare_winner(self, change, now) -> list[MemoryEvent]:
         """Close the targets and ready the winner to take over; returns the winner's reaffirmation events."""
         # Clear a reopened ancestor's old effective edge in the same write that
-        # closes the explicit targets. Historical occurrences retain that edge.
+        # closes the explicit targets. The winner's preimage retains that edge.
         if change.disposition is WinnerDisposition.REOPENED_RETIRED:
             retirement.reopen(change.winner)
         # Lifecycle fields stay untouched: they derive from the revision's
@@ -518,7 +518,7 @@ def _retired_path(get_record: Callable[[str], Any], review: Any) -> list[MemoryR
     return participants
 
 
-def _reopen_path(participants: list[MemoryRecord], identity: str, at: datetime) -> list[MemoryRecord]:
+def _reopen_path(participants: list[MemoryRecord], at: datetime) -> list[MemoryRecord]:
     """Make the adopted ancestor current; returns the records changed, ancestor first."""
     target = participants[0]
     terminal = participants[-1] if len(participants) > 1 else None
@@ -565,7 +565,7 @@ def readopt_record(
         adoption = prepare_readoption(memory_id=identity, path=participants, at=at, reason=intent.correction_reason,
                                       attribution=author.attribution, assertion=provenance)
         adoption_id = adoption.operation.public_id
-        changed = _reopen_path(participants, identity, at)
+        changed = _reopen_path(participants, at)
         target = changed[0]
         reaffirm_provenance(target, evidence=evidence, created_at=at, **provenance)
         append_author(target, {**build_author_entry(author, action='readopted', now=at),
@@ -591,7 +591,7 @@ def supersede_record(
     """Retire ``target_id`` from ordinary recall while retaining its history.
 
     With a ``replacement``, record it and link the lineage; without, a pure
-    retire. The occurrence records the exact winner instance and whether it was
+    retire. The winner slot identifies the saved instance. The decision records whether it was
     created, reused current or reopened. A retained retired winner reopens from
     its captured preimage, and any effective current successor must be
     explicitly targeted by this correction.

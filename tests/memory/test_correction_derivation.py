@@ -78,9 +78,9 @@ def test_a_saved_route_rebuilds_only_its_own_instance_and_period(earlier, other_
     derivation.resolve_routes([recorded])
     rebuilt = origin if earlier or other_instance else pointed
     assert derivation.expected[memory].state == rebuilt
-    assert compare(derivation, {memory: _record(memory, rebuilt, 'a' * 64)}).conflicts == set()
+    assert compare(derivation, {memory: _record(memory, rebuilt, 'a' * 64)}) == set()
     wrong = pointed if rebuilt == origin else origin
-    assert compare(derivation, {memory: _record(memory, wrong, 'a' * 64)}).conflicts == {memory}
+    assert compare(derivation, {memory: _record(memory, wrong, 'a' * 64)}) == {memory}
 
 
 def test_an_abandoned_staged_replacement_is_closed_at_its_creation_and_never_current():
@@ -89,9 +89,9 @@ def test_an_abandoned_staged_replacement_is_closed_at_its_creation_and_never_cur
     derivation = derive(History({}, (abandoned,), (), frozenset()))
     expected = DerivedState(staged_at, None, None, UNAVAILABLE_SUCCESSION)
     assert derivation.expected[mem_ref('staged')].state.period == ('op-abandon', staged_at)
-    assert compare(derivation, {mem_ref('staged'): _record(mem_ref('staged'), expected, 'e' * 64)}).conflicts == set()
+    assert compare(derivation, {mem_ref('staged'): _record(mem_ref('staged'), expected, 'e' * 64)}) == set()
     reopened = _record(mem_ref('staged'), OPEN, 'e' * 64)
-    assert compare(derivation, {mem_ref('staged'): reopened}).conflicts == {mem_ref('staged')}
+    assert compare(derivation, {mem_ref('staged'): reopened}) == {mem_ref('staged')}
 
 
 def test_abandoning_a_replacement_a_correction_already_activated_is_a_fault(store):
@@ -125,7 +125,6 @@ def test_an_instance_recorded_as_unknown_is_compared_strictly_until_the_final_re
     assert derivation.expected[memory].instance == 'a' * 64
     stored = {memory: _record(memory, closed, 'b' * 64)}
     # A known instance must be the stored record's; an unknown one places no constraint on it.
-    assert compare(derivation, stored).conflicts == {memory}
+    assert compare(derivation, stored) == {memory}
     derivation.remember(memory, closed, instance=UNKNOWN)
-    comparison = compare(derivation, stored)
-    assert (comparison.conflicts, comparison.compared) == (set(), {memory})
+    assert compare(derivation, stored) == set()

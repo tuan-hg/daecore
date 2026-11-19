@@ -29,7 +29,6 @@ class Absent(Enum):
 
 
 UNKNOWN = Absent.UNKNOWN
-ERASED = Absent.ERASED
 UNOBSERVED = Absent.UNOBSERVED
 
 # The step of correction history each kind of stored entry records.
@@ -105,9 +104,6 @@ class Participant:
     def known_incarnation(self) -> Any:
         return None if isinstance(self.incarnation_id, Absent) else self.incarnation_id
 
-    def date_basis(self) -> DateBasis:
-        """The first-recorded basis in the captured state; a state without one raises as a malformed history."""
-        return DateBasis.from_capture(self.preimage)
 
 
 @dataclass(frozen=True, slots=True)

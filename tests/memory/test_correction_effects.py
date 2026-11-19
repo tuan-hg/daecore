@@ -336,10 +336,10 @@ def test_undo_keeps_exact_instance_checks_after_reopening_a_target(store):
     revert_correction(store, correction['correction_id'], now=NOW + timedelta(seconds=1))
     records = {record.id: deepcopy(record) for record in store.list_records(include_inactive=True)}
     rebuilt = derive(read_history(store.database._connection()))
-    assert compare(rebuilt, records).conflicts == set()
+    assert compare(rebuilt, records) == set()
 
     # The public content id is unchanged, but this is no longer the saved
     # instance reviewed by the correction and restored by its inverse.
     records[target.id].incarnation_id = 'f' * 64
     assert records[target.id].incarnation_id != target.incarnation_id
-    assert compare(rebuilt, records).conflicts == {target.id}
+    assert compare(rebuilt, records) == {target.id}

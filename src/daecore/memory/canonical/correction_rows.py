@@ -1,8 +1,7 @@
 """Write and read the stored record of corrections, readoptions and undos, inside the caller's transaction.
 
-Writers store the facts they are given and nothing they would have to look up: no clock, no record read, no
-commit of their own. The reader returns the same typed facts and assessments the rest of the memory package
-uses, computed from these rows alone.
+Writers bind decisions to their participants and timeline positions. Readers prove the stored facts
+and reconstruct the steps used to derive each memory's retirement state.
 """
 from __future__ import annotations
 
@@ -352,7 +351,6 @@ class StoredOperation:
     assessment: CorrectionAssessment
     position: Position | None
     route_evidence: Mapping[int, RouteEvidence]
-    carried_date: str | None
     cancellation: StoredCancellation | None
     effects: tuple[str, ...]
 
@@ -432,24 +430,15 @@ def _proved(rows: OperationRows) -> StoredOperation:
     assessment = CorrectionAssessment(operation, complete=complete, canceled=cancellation is not None,
                                       description='kept' if kept else Absent(description))
     position = Position(row['anchor_rowid'], row['anchor_step']) if row['anchor_rowid'] is not None else None
-    return StoredOperation(key, assessment, position, evidence, row['carried_date'], cancellation, owned)
+    return StoredOperation(key, assessment, position, evidence, cancellation, owned)
 
 
 def _require_proved(operation: Operation, *, description: str, complete: bool,
                     cancellation: StoredCancellation | None) -> None:
-    """What every read of an operation proves before answering, as its history's own validation did.
-
-    One instance per participant, one place per memory, no replacement for a retirement, and the entry that retired
-    each retained target. A readoption's path is the whole reviewed path its entry recorded. A correction whose
-    entries recorded their decision (a kept or erased description) names its replacement or records its erasure, and
-    keeps for each retained target a valid captured state from while it was current; while a target is retained,
-    its entry recorded a named replacement's saved instance, so that instance is kept too. A described one also
-    keeps what its description established: its target count, the captured state of a replacement it reused or
-    reopened and of no other, and the evidence only a reopening keeps. Without its description, a correction keeps a
-    captured state only for a replacement it reopened: its state before the reopening, which an undo recorded when
-    it restored that state. An undo accounts for every retained
-    participant it had to restore, each by its own entry. What the timeline must hold for it is proved where the
-    timeline is read (``prove_timeline``).
+    """Prove participant identities, target preimages, replacement disposition and undo ownership.
+    A kept description establishes the target count and the replacement's captured state. An erased
+    description can still leave a reopened replacement's prior state. Timeline entries and their order
+    are checked separately by ``prove_timeline``.
     """
     validate_writer_evidence(operation.attribution)
     if cancellation is not None:
@@ -508,7 +497,7 @@ def _require_retired(captured) -> None:
 
 
 def _require_described(operation: Operation) -> None:
-    """The facts a correction's description established, as the description's own validation required them."""
+    """Check the inventory and preimages of a correction with a retained description."""
     retained = sum(isinstance(part.memory_id, str) for part in operation.targets)
     total = retained + operation.forgotten_targets
     if (operation.kind == 'merge' and total < 2) or (operation.kind != 'merge' and total != 1):
@@ -680,7 +669,7 @@ def _operation_steps(stored: StoredOperation, timeline: Timeline):
 
     The timeline holds what the decision needs (``prove_timeline``) and every entry it and its undo wrote on its
     replacement, whether or not that entry makes a step. Only an operation whose decision time is unknown takes each
-    step's time from its own entry, as its history did.
+    step's time from its own entry.
     """
     operation = stored.assessment.operation
     undo = stored.cancellation

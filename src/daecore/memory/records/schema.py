@@ -178,7 +178,7 @@ class MemoryRecord:
     metadata: dict[str, Any] = field(default_factory=dict)
     invalid_at: datetime | None = None
     # The exact correction currently closing this record. Dates and repeated
-    # content IDs cannot distinguish successive occurrences of one change.
+    # content IDs cannot distinguish successive decisions about the same memory.
     closed_by: str | None = None
     # Set while a correction's winner is minted but not yet committed.
     # A crash leaves the row unreachable rather than indistinguishable

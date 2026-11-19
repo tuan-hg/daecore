@@ -41,7 +41,6 @@ class Holder:
     dependency fingerprints recognize. References without a surviving entry have neither ID.
     """
 
-    operation_key: int
     correction_id: str | None
     entry_id: str | None
     memory_id: str | None
@@ -84,7 +83,7 @@ def named_by(rows: OperationRows) -> tuple[Holder, ...]:
     holders = []
 
     def held(entry_id, memory_id, naming) -> None:
-        holders.append(Holder(row['operation_key'], row['public_id'], entry_id, memory_id, naming))
+        holders.append(Holder(row['public_id'], entry_id, memory_id, naming))
 
     if row['kind'] == 'readopt':
         path = [None if slot['memory_id'] is None else (slot['memory_id'], slot['incarnation_id'], _state(slot))

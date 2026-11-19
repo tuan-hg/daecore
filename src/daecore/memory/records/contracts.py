@@ -83,8 +83,7 @@ class MemoryEventType(str, Enum):
     # Retained history can name this type. Nothing writes it since manual tier
     # pins were removed (2026-10-13), and lifecycle derivation ignores it.
     TIER_MODE_CHANGED = 'tier_mode_changed'
-    # One retained target of a correction or merge. Its occurrence identifies
-    # the decision separately from the target's effective retirement state.
+    # A target's retirement entry. Its participant slot identifies the decision.
     SUPERSEDED = 'superseded'
     # A replacement or reviewed path member took part in a decision. Its slot binds this entry
     # to the operation and exact instance. The entry grants no assertion or lifecycle credit.
@@ -99,7 +98,7 @@ class MemoryEventType(str, Enum):
     # stamp after the canonical commit. Classifier-owned fields only; the
     # body's updated time, authorship, citations, and lifecycle are untouched.
     CLASSIFIED = 'classified'
-    # Cancels one correction occurrence and restores only its owned effects.
+    # Marks one participant's restoration by an undo.
     # The winner disposition and complete proof determine its restored state.
     # Repeating a completed undo is a replay/refusal, never a redo.
     CORRECTION_REVERTED = 'correction_reverted'

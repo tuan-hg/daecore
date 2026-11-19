@@ -98,8 +98,7 @@ def resolve_erasure_reference(connection: Any, reference: object) -> str:
 def resolve_correction_reference(store: Any, reference: object, *, operation: str) -> str:
     """Return the one canonical correction id ``reference`` names.
 
-    A correction id lives on its supersession events. An abbreviation
-    resolves among corrections whose owned subjects are visible to the reader.
+    An abbreviated decision ID resolves among corrections whose owned subjects are visible to the reader.
     """
     parsed = require_kind(reference, EvidenceKind.CORRECTION, operation=operation)
     if parsed.is_canonical:

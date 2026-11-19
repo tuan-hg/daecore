@@ -383,7 +383,7 @@ def prepare_cancellation_inverse(
 ):
     """Prepare one sealed inverse in the caller's canonical writer snapshot.
 
-    Recovery restores only retirement still owned by this exact occurrence.
+    Recovery restores only retirement still owned by this correction.
     Missing instances require exclusion evidence; independently saved copies
     never stand in for a participant. No body is reconstructed from a snapshot.
     """
