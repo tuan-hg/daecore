@@ -72,6 +72,9 @@ def test_transfer_preserves_the_owned_effects_of_a_reused_winner(homes):
             reason='The policy changed.', now=at,
             expected_revisions=reviewed_revisions(store, original.id, winner=winner),
         ), replacement=Replacement(winner))
+        retired = store.get(original.id)
+        assert (retired.superseded_by, retired.closed_by, retired.invalid_at) == (
+            winner.id, correction['correction_id'], at)
         assert_retirements_match_decisions(store)
         ordered_ids = [event.event_id for event in store.list_events()]
     homes.prepare_destination()
@@ -81,6 +84,10 @@ def test_transfer_preserves_the_owned_effects_of_a_reused_winner(homes):
     assert [event.event_id for event in destination['event_list']
             if event.event_type is not MemoryEventType.ARRIVED] == ordered_ids
     with homes.as_destination(), closing(MemoryStore(load_config())) as store:
+        received = store.get(original.id)
+        assert (received.superseded_by, received.closed_by, received.invalid_at) == (
+            winner.id, correction['correction_id'], at)
+        assert store.get(winner.id).is_current
         assert_retirements_match_decisions(store)
         revert_correction(store, correction['correction_id'])
         assert store.get(original.id).is_current and store.get(winner.id).is_current

@@ -33,6 +33,9 @@ def test_transfer_keeps_the_history_needed_to_explain_a_readopted_chain(homes):
         source_event = next(event for event in store.list_events() if event.event_id == adopted.adoption_event_id)
         assert is_qualifying_event(source_event)
         source = {record.id: record for record in store.list_records(include_inactive=True)}
+        # The readoption made A current again and pointed the retired B back at it.
+        assert source[a.id].is_current and (source[a.id].closed_by, source[a.id].superseded_by) == (None, None)
+        assert not source[b.id].is_current and source[b.id].superseded_by == a.id
         assert store.database.retirement_conflicts(source) == set()
         source_decision = store.database.readoption(source_event.event_id)
     homes.prepare_destination()

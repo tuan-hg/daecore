@@ -98,17 +98,15 @@ def test_an_undone_correction_no_longer_names_how_a_memory_ended(served):
 
 
 def test_an_old_notice_distinguishes_an_absent_winner_from_an_explicit_retirement(exact_population):
-    """An explicit empty winner records an outright retirement. An absent field leaves the reason unknown."""
-    from daecore.memory.records.contracts import MemoryEventType
-    from tests._helpers.historical_memory_event import HistoricalEvent as MemoryEvent
+    """A notice that recorded no replacement is an outright retirement. One that recorded nothing about a
+    replacement leaves the reason unknown."""
+    from tests._helpers.stored_corrections import OldRetirement
 
     _, database, deps = exact_population
     silent, outright = [make_record(f'Owned history {index}.', invalid_at=NOW) for index in range(2)]
     commit_test_records(database, [silent, outright], [
-        MemoryEvent(record_id=silent.id, event_type=MemoryEventType.SUPERSEDED, created_at=NOW,
-                    reason='Retired in an early cleanup.'),
-        MemoryEvent(record_id=outright.id, event_type=MemoryEventType.SUPERSEDED, created_at=NOW,
-                    reason='Retired with no replacement.', metadata={'winner_id': None}),
+        OldRetirement(silent.id, NOW, reason='Retired in an early cleanup.'),
+        OldRetirement(outright.id, NOW, winner_id=None, reason='Retired with no replacement.'),
     ])
     retired = compile_filters({'id_prefix': ['mem_'], 'state': 'retired'}, resolve_workspace=lambda name: name)
     report = fetch_stats(Request(retired, group=('retired_how',)), **deps)
@@ -122,14 +120,12 @@ def test_an_old_notice_distinguishes_an_absent_winner_from_an_explicit_retiremen
 
 def test_a_memory_whose_retirement_is_unknown_still_lists_with_its_history(served):
     """Lineage reads the silent event as before, so the listing renders; only the retirement name differs."""
-    from daecore.memory.records.contracts import MemoryEventType
     from tests._helpers.evidence_ids import corr_ref
-    from tests._helpers.historical_memory_event import HistoricalEvent as MemoryEvent
+    from tests._helpers.stored_corrections import OldRetirement
 
     silent = make_record('Owned history from an early cleanup.', invalid_at=NOW)
-    commit_test_records(served.store.database, [silent], [MemoryEvent(
-        record_id=silent.id, event_type=MemoryEventType.SUPERSEDED, created_at=NOW,
-        reason='Retired in an early cleanup.', metadata={'correction_id': corr_ref('old notice')})])
+    commit_test_records(served.store.database, [silent], [OldRetirement(
+        silent.id, NOW, correction_id=corr_ref('old notice'), reason='Retired in an early cleanup.')])
     retired = {'id_prefix': ['mem_'], 'state': 'retired'}
     assert _buckets(served, retired, 'retired_how') == {'unknown': 1}
     assert _listed(served, {**retired, 'retired_how': ['unknown']}) == {shown(silent.id)}

@@ -18,11 +18,11 @@ from daecore.memory.records.schema import MemoryEvent
 from daecore.memory.records.succession import UNAVAILABLE_SUCCESSION
 from daecore.storage.index import connections
 from daecore.storage.index.document_writers import IndexedDocument, delete_document, write_document
-from tests._helpers.correction_conversion import seed_converted_history
 from tests._helpers.evidence_ids import shown
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_state import append_historical_events
 from tests._helpers.replies import rendered
+from tests._helpers.stored_corrections import seed_history
 from tests.server.test_recall_support import served as served
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -220,14 +220,14 @@ def test_a_merge_reads_each_target_from_either_side(served):
 def _older_chain(store, *words):
     """Corrections saved before events named a replacement's exact copy, their stored links gone."""
     from tests._helpers.evidence_ids import corr_ref
-    from tests._helpers.records import make_created_event, make_record, make_superseded_event
+    from tests._helpers.records import make_created_event, make_old_retirement, make_record
 
     newest = make_record(words[-1])
     at = newest.created_at
     records = [*(make_record(text, invalid_at=at, succession=UNAVAILABLE_SUCCESSION) for text in words[:-1]), newest]
-    seed_converted_history(store, records, [
+    seed_history(store.database, records, [
         *(make_created_event(record.id, at=record.created_at) for record in records),
-        *(make_superseded_event(before.id, winner_id=after.id, at=at, correction_id=corr_ref(f'older-{index}'),
+        *(make_old_retirement(before.id, winner_id=after.id, at=at, correction_id=corr_ref(f'older-{index}'),
                                 authored=True)
           for index, (before, after) in enumerate(zip(records, records[1:], strict=False))),
     ])

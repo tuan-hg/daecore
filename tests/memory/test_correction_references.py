@@ -1,21 +1,17 @@
 """The memories a stored decision names, by its rows, are the ones its timeline entries name.
 
-The tests of every stored read compare each entry's names both ways after every write. These cover what those
-stores do not reach: entries as forgetting leaves them, names only the rows hold, and a retirement no recorded
-decision explains.
+These cover entries as forgetting leaves them, names only the rows hold, and a retirement no recorded decision
+explains.
 """
 import json
 import sqlite3
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from daecore.memory.canonical.correction_erasure import erase
-from daecore.memory.canonical.correction_reads import correction_history, latest_transition
 from daecore.memory.canonical.correction_references import index_names, named_by, reference_rows
 from daecore.memory.canonical.correction_row_data import OperationRows, RouteEvidence, read_rows
-from daecore.memory.canonical.correction_transfer import admit_correction, correction_members
 from daecore.memory.correction import (
     CorrectionDependencyError,
     merge_records,
@@ -25,19 +21,9 @@ from daecore.memory.correction import (
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.succession import SuccessionEndpoint
-from tests._helpers.correction_conversion import (
-    UNDONE_SHAPES,
-    converted_entries,
-    copied_history,
-    forget,
-    forgotten_history,
-    tables,
-    timeline,
-)
-from tests._helpers.correction_names import names_agree
-from tests._helpers.earlier_correction_writes import EarlierWrites
 from tests._helpers.evidence_ids import corr_ref, evt_ref, mem_ref
 from tests._helpers.memory_revisions import reviewed_revisions
+from tests._helpers.stored_corrections import copied_history, forget, tables
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 NOW = datetime(2026, 11, 16, tzinfo=UTC)
@@ -66,29 +52,6 @@ def test_a_reason_kept_only_on_a_surviving_replacement_still_explains_an_undo_bl
     assert store.get(new.id).is_current
 
 
-def test_an_older_undos_own_reason_survives_transfer_and_forgets_the_memory_it_names(store, monkeypatch):
-    earlier = EarlierWrites()
-    earlier.observe(store.database, monkeypatch)
-    target, winner, cited = [store.remember(text, now=NOW).record for text in ('Old rule.', 'New rule.', 'Evidence.')]
-    correction = _correct(store, target, winner)
-    revert_correction(store, correction, now=NOW + timedelta(days=1))
-    reason = f'The original decision overlooked {cited.id}.'
-    events = [replace(entry, reason=reason) if entry.event_type is MemoryEventType.CORRECTION_REVERTED else entry
-              for entry in earlier.timeline(store.list_events())]
-    source = converted_entries(events)
-    received = timeline(tables(), events)
-    for member in correction_members(source, list(source.execute('SELECT rowid,event_id FROM events ORDER BY rowid'))):
-        admit_correction(received, member)
-    for conn in (source, received):
-        assert latest_transition(conn, target.id).reason == reason
-        assert {step.reason for step in correction_history(conn, correction).transitions()
-                if step.kind == 'reverted'} == {reason}
-        assert ('structure', cited.id, '') in reference_rows(read_rows(conn, correction))
-        erase(conn, {cited.id}, {(cited.id, cited.incarnation_id)})
-        assert cited.id not in latest_transition(conn, target.id).reason
-        assert ('structure', cited.id, '') not in reference_rows(read_rows(conn, correction))
-
-
 def test_a_conflict_in_a_replacements_earlier_history_refuses_the_whole_new_correction(store):
     old, winner, fresh = [store.remember(text, now=NOW).record for text in ('A rule.', 'Replacement.', 'Other rule.')]
     first = _correct(store, old, winner)
@@ -103,15 +66,6 @@ def test_a_conflict_in_a_replacements_earlier_history_refuses_the_whole_new_corr
     supersede_record(store, unrelated.id, CorrectionRequest(
         reason='Expired.', now=NOW, expected_revisions=reviewed_revisions(store, unrelated.id)))
     assert not store.get(unrelated.id).is_current
-
-
-@pytest.mark.parametrize('shape', UNDONE_SHAPES)
-def test_an_undone_correction_names_the_same_memories_after_its_describing_memory_is_forgotten(shape):
-    _decision, events, conn = forgotten_history(shape)
-    compared = names_agree(conn, events)
-    # The undo's entry on the replacement is left, and for a reopening the assertion that reopened it.
-    assert compared[MemoryEventType.CORRECTION_REVERTED.value] >= 1
-    assert compared[MemoryEventType.REAFFIRMED.value] == 1
 
 
 def test_a_route_forgetting_recorded_is_named_by_the_entry_that_still_closes_its_memory(store):

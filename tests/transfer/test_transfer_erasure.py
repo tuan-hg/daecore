@@ -191,7 +191,6 @@ def test_receiver_exclusions_clean_absent_hints_without_withholding_a_new_same_c
     from daecore.config import load_config
     from daecore.memory.correction import supersede_record
     from daecore.memory.records.contracts import MemoryEventType
-    from daecore.memory.records.correction_history.erasure import ERASURE_SUCCESSION_KEY
     from daecore.memory.records.succession import (
         TERMINAL_SUCCESSION,
         UNAVAILABLE_SUCCESSION,
@@ -199,7 +198,6 @@ def test_receiver_exclusions_clean_absent_hints_without_withholding_a_new_same_c
     )
     from daecore.memory.store import MemoryStore
     from daecore.time_utils import utc_now
-    from tests._helpers.historical_memory_event import HistoricalEvent
     from tests._helpers.memory_revisions import reviewed_revisions
     from tests._helpers.records import make_record
 
@@ -213,11 +211,27 @@ def test_receiver_exclusions_clean_absent_hints_without_withholding_a_new_same_c
         if historical_only:
             # Generic retained retirement events predate operation snapshots;
             # their historical hints do not establish current-state authority.
-            event = HistoricalEvent(record_id=a.id, event_type=MemoryEventType.SUPERSEDED, created_at=at,
-                                metadata={ERASURE_SUCCESSION_KEY: hint.to_dict()})
-            from tests._helpers.correction_conversion import seed_converted_history
+            from daecore.memory.canonical.correction_row_data import RouteEvidence
+            from daecore.memory.canonical.correction_rows import Position
+            from daecore.memory.records.correction_history.operations import (
+                UNKNOWN,
+                Operation,
+                Participant,
+            )
+            from daecore.memory.records.schema import MemoryEvent
+            from tests._helpers.stored_corrections import admit_operation, write_rows
 
-            seed_converted_history(store, [a], [event])
+            event = MemoryEvent(record_id=a.id, event_type=MemoryEventType.SUPERSEDED, created_at=at)
+            conn = store.database._connection()
+            with conn:
+                write_rows(conn, [a], [event])
+                admit_operation(conn, Operation(
+                    public_id=None, kind='unknown', at=at, reason=None, attribution={}, assertion=None,
+                    recorded_on=a.id, participants=(Participant('target', a.id, UNKNOWN, None, event.event_id),),
+                    disposition=UNKNOWN, ownership=None, forgotten_targets=0, incoming_before=None),
+                    description='kept', route_evidence={0: RouteEvidence('historical', hint)},
+                    position=Position(conn.execute('SELECT rowid FROM events WHERE event_id=?',
+                                                   (event.event_id,)).fetchone()[0]))
             assert not store.database.retirement_conflicts([a.id])
         else:
             b = store.remember('Intermediate absent from the transferred source.', now=at).record

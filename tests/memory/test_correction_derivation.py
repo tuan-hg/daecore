@@ -5,8 +5,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory.records.authorship import UNATTRIBUTED
-from daecore.memory.records.correction_history.contracts import WinnerDisposition
+from daecore.memory.canonical.correction_rows import read_history
+from daecore.memory.correction import supersede_record
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.correction_history.derivation import (
     OPEN,
     Derivation,
@@ -17,12 +18,10 @@ from daecore.memory.records.correction_history.derivation import (
     derive,
 )
 from daecore.memory.records.correction_history.operations import UNKNOWN
-from daecore.memory.records.correction_history.snapshots import retirement_snapshot
 from daecore.memory.records.succession import UNAVAILABLE_SUCCESSION, SuccessionEndpoint
 from daecore.time_utils import format_time
-from tests._helpers.earlier_correction_entries import earlier_correction
-from tests._helpers.event_correction_replay import decode
 from tests._helpers.evidence_ids import corr_ref, mem_ref
+from tests._helpers.memory_revisions import reviewed_revisions
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 NOW = datetime(2026, 11, 16, tzinfo=UTC)
@@ -46,18 +45,14 @@ class _Abandoned:
 
 
 def _replaced(store):
-    """A replacement of one memory, decoded as the derivation's history."""
+    """A replacement of one memory by wording created for it, as the derivation reads it from the store."""
     target = store.remember('An earlier policy.', now=NOW).record
-    winner = store.remember('The current policy.', now=NOW).record
-    history = decode(earlier_correction(
-        correction_id=corr_ref('replace'), mode='replace', reason='Policy changed.', at=NOW,
-        attribution=UNATTRIBUTED.attribution, target_ids=[target.id],
-        snapshots={target.id: retirement_snapshot(target)}, winner_id=winner.id,
-        winner_incarnation=winner.incarnation_id, disposition=WinnerDisposition.CREATED, winner_before=None,
-        incoming_before=None, assertions=[], citation_effects=[],
-    ).entries)
-    return target, winner, history
-
+    winner = store.remember('The current policy.', _pending_winner_for=target.id, now=NOW).record
+    supersede_record(store, target.id, CorrectionRequest(
+        reason='Policy changed.', now=NOW,
+        expected_revisions=reviewed_revisions(store, target.id, winner=winner, winner_created=True),
+    ), replacement=Replacement(winner, created=True, activate=True))
+    return target, store.get(winner.id), read_history(store.database._connection())
 
 def _record(memory_id, state, instance):
     return SimpleNamespace(id=memory_id, incarnation_id=instance, closed_by=state.closed_by, is_current=False,
@@ -86,30 +81,6 @@ def test_a_saved_route_rebuilds_only_its_own_instance_and_period(earlier, other_
     assert compare(derivation, {memory: _record(memory, rebuilt, 'a' * 64)}).conflicts == set()
     wrong = pointed if rebuilt == origin else origin
     assert compare(derivation, {memory: _record(memory, wrong, 'a' * 64)}).conflicts == {memory}
-
-
-def test_an_undo_of_history_written_before_descriptions_keeps_the_replacement_it_created():
-    from daecore.memory.records.contracts import MemoryEventType
-    from tests._helpers.historical_memory_event import HistoricalEvent as MemoryEvent
-
-    target, winner, correction = mem_ref('target'), mem_ref('winner'), corr_ref('older')
-    captured = {'incarnation_id': 'a' * 64, 'superseded_by': None, 'invalid_at': None, 'closed_by': None,
-                'succession': None, 'authors': [], 'first_recorded': {'created_at': format_time(NOW), 'carried': {}}}
-    closed = MemoryEvent(record_id=target, event_type=MemoryEventType.SUPERSEDED, created_at=NOW, reason='older',
-                         metadata={'correction_id': correction, 'target_id': target, 'winner_id': winner,
-                                   'replacement_created': True, 'winner_activated': False, 'snapshot': captured})
-    undone_at = NOW + timedelta(seconds=1)
-    # An older undo recorded no state it left.
-    undone = MemoryEvent(record_id=target, event_type=MemoryEventType.CORRECTION_REVERTED, created_at=undone_at,
-                         metadata={'correction_id': correction, 'target_id': target})
-    history = decode([closed, undone])
-    older = history.corrections[correction]
-    assert (older.undo_records_states, older.undo_retains_created_winner) == (False, True)
-    derivation = derive(history)
-    assert derivation.faults == set()
-    assert (derivation.expected[target].state, derivation.expected[target].instance) == (OPEN, 'a' * 64)
-    # The replacement it created stays, closed by the undo and pointing back at the restored target.
-    assert derivation.expected[winner].state == DerivedState(format_time(undone_at), target, None, None, False)
 
 
 def test_an_abandoned_staged_replacement_is_closed_at_its_creation_and_never_current():

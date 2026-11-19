@@ -597,7 +597,7 @@ def test_a_merge_cites_its_winner_and_revert_spares_a_bystander(store) -> None:
 
 
 def test_erasure_scrubs_a_memory_a_correction_reason_names(store) -> None:
-    from tests._helpers.correction_conversion import forget
+    from tests._helpers.stored_corrections import forget
 
     evidence = _remember(store, 'The original measurement.')
     target = _remember(store, 'The old pool size.')

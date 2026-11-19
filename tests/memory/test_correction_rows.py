@@ -1,9 +1,5 @@
-"""The stored record of corrections, readoptions and undos answers exactly as the history it is derived from.
-
-Each test runs real writes, stores what each write boundary prepared through the row writers, and compares the
-rows' answers with the answers the same store's history gives: each operation's facts and assessment, and the
-state the derivation expects of every memory.
-"""
+"""What the stored rows of corrections, readoptions and undos hold, prove and refuse, and what the derivation
+reads from them."""
 import json
 import sqlite3
 from dataclasses import replace
@@ -12,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.memory.canonical.correction_erasure import erase
-from daecore.memory.canonical.correction_row_data import RouteEvidence, read_rows
+from daecore.memory.canonical.correction_row_data import RouteEvidence
 from daecore.memory.canonical.correction_rows import (
     Position,
     read_history,
@@ -32,7 +28,7 @@ from daecore.memory.records.correction_history.contracts import (
     CorrectionHistoryError,
     WinnerDisposition,
 )
-from daecore.memory.records.correction_history.derivation import compare, derive
+from daecore.memory.records.correction_history.derivation import OPEN, compare, derive
 from daecore.memory.records.correction_history.operations import Absent, Operation, Participant
 from daecore.memory.records.correction_history.recording import (
     prepare_correction,
@@ -51,57 +47,13 @@ from daecore.memory.records.succession import (
     SuccessionEndpoint,
 )
 from daecore.time_utils import format_time
-from tests._helpers.correction_conversion import (
-    UNDONE_SHAPES,
-    forgotten_history,
-    tables,
-    timeline,
-    undone_then_described_memory_forgotten,
-)
-from tests._helpers.earlier_correction_writes import EarlierWrites
-from tests._helpers.event_correction_replay import decode
 from tests._helpers.evidence_ids import corr_ref, mem_ref
 from tests._helpers.memory_revisions import reviewed_revisions
+from tests._helpers.stored_corrections import admit_operation, copied_history, tables, timeline
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 NOW = datetime(2026, 11, 15, tzinfo=UTC)
 _CORRECTION_ENTRIES = ('superseded', 'canceled_correction', 'correction_reverted', 'readopted')
-
-
-def test_an_undo_that_kept_a_created_replacement_requires_its_exact_unchanged_retired_state(store):
-    from hashlib import sha256
-
-    from daecore.memory.canonical.correction_reads import correction_history
-    from daecore.memory.records.revisions import semantic_state
-
-    target = store.remember('Earlier wording.', now=NOW).record
-    winner = store.remember('Replacement wording.', _pending_winner_for=target.id, now=NOW).record
-    correction = supersede_record(store, target.id, CorrectionRequest(
-        reason='Updated.', now=NOW, expected_revisions=reviewed_revisions(store, target.id, winner=winner, winner_created=True)),
-        replacement=Replacement(winner, created=True, activate=True))['correction_id']
-    winner = store.get(winner.id)
-    at = NOW + timedelta(days=1)
-    winner = replace(winner, invalid_at=at, updated_at=at, succession=TERMINAL_SUCCESSION)
-    undo = [MemoryEvent(record_id=record.id, event_type=MemoryEventType.CORRECTION_REVERTED, created_at=at)
-            for record in (target, winner)]
-    conn = store.database._connection()
-    from tests._helpers.correction_conversion import write_historical_rows
-
-    original = read_operation(conn, correction)
-    # Only the old store kept this retired winner. Recreate its converted rows and decision together.
-    with conn:
-        write_historical_rows(conn, (target, winner), undo)
-        start = conn.execute('SELECT rowid FROM events WHERE event_id=?', (undo[0].event_id,)).fetchone()[0]
-        write_cancellation(conn, original.key, commitment=None, decided_at=at, attribution={}, position=Position(start),
-                           undo_entries={i: event.event_id for i, event in enumerate(undo)},
-                           retained_winner_digest=sha256(semantic_state(winner.to_dict()).encode()).hexdigest())
-    history = correction_history(conn, correction)
-    assert history.retained_winner_matches(winner)
-    assert not history.retained_winner_matches(replace(winner, incarnation_id='d' * 64))
-    assert not history.retained_winner_matches(replace(winner, metadata={'new_review': True}))
-    with conn:
-        erase(conn, {winner.id}, set())
-    assert read_rows(conn, correction).cancellation['retained_winner_digest'] is None
 
 
 def test_retirement_columns_supply_the_memory_document_and_bind_the_exact_closing_operation(store):
@@ -127,85 +79,29 @@ def test_retirement_columns_supply_the_memory_document_and_bind_the_exact_closin
     assert store.get(target.id).is_current
 
 
-class _Rows:
-    """A separate copy of the timeline with decision rows rebuilt from the inputs to each store write."""
+def _copied(store) -> sqlite3.Connection:
+    """A copy of the store's decisions and timeline, for a test to change."""
+    return copied_history(store)[1]
 
-    def __init__(self, store, monkeypatch) -> None:
-        self.store = store
-        self.conn = timeline(tables(), ())
-        self.public_ids: list[str] = []
-        self.earlier = EarlierWrites()
-        self.decisions: list = []
-        database = store.database
-        commit_operation, commit_cancellation = database.commit_operation, database.commit_cancellation
 
-        def operation(records, recording, **options):
-            self.earlier.operation(recording)
-            result = commit_operation(records, recording, **options)
-            self.sync()
-            write_operation(self.conn, recording.operation, description='kept',
-                            position=self.position(recording.entries[0].event_id))
-            self.public_ids.append(recording.operation.public_id)
-            return result
+def _sealed_undos(store, monkeypatch) -> list:
+    """The decision each later undo seals, in order."""
+    decisions = []
+    commit_cancellation = store.database.commit_cancellation
 
-        def cancellation(prepare, admit, complete):
-            captured = []
+    def cancellation(prepare, admit, complete):
+        captured = []
 
-            def capture():
-                prepared = prepare()
-                self.earlier.undo(prepared)
-                captured.append(prepared)
-                return prepared
+        def capture():
+            captured.append(prepare())
+            return captured[-1]
 
-            result = commit_cancellation(capture, admit, complete)
-            self.sync()
-            decision, _records, appended, removals, _result = captured[-1]
-            erase(self.conn, removals.keys(), removals.items())
-            write_undo(self.conn, decision, appended)
-            self.decisions.append(decision)
-            return result
+        result = commit_cancellation(capture, admit, complete)
+        decisions.append(captured[-1][0])
+        return result
 
-        monkeypatch.setattr(database, 'commit_operation', operation)
-        monkeypatch.setattr(database, 'commit_cancellation', cancellation)
-
-    def sync(self) -> None:
-        """Copy the store's timeline: new entries appended in order, removed ones removed."""
-        events = self.store.list_events()
-        present = {row[0] for row in self.conn.execute('SELECT event_id FROM events')}
-        kept = {event.event_id for event in events}
-        self.conn.executemany('DELETE FROM events WHERE event_id = ?', [(identity,) for identity in present - kept])
-        timeline(self.conn, [event for event in events if event.event_id not in present])
-
-    def position(self, event_id: str) -> Position:
-        return Position(self.conn.execute('SELECT rowid FROM events WHERE event_id = ?', (event_id,)).fetchone()[0])
-
-    def agree_with_history(self) -> None:
-        """Every operation's facts and assessment, and every memory's expected state, as the history gives them."""
-        for public_id in self.public_ids:
-            stored = read_operation(self.conn, public_id)
-            if stored is None:
-                # A decision none of whose memories is kept is gone; its history no longer reads either.
-                with pytest.raises(CorrectionHistoryError, match='no retained target events'):
-                    self.store.database.correction_history(public_id).assessment()
-            elif stored.assessment.operation.kind != 'readopt':
-                history = self.store.database.correction_history(public_id).assessment()
-                assert stored.assessment == history, {
-                    name: (getattr(stored.assessment.operation, name), getattr(history.operation, name))
-                    for name in history.operation.__slots__
-                    if getattr(stored.assessment.operation, name) != getattr(history.operation, name)
-                } | {name: (getattr(stored.assessment, name), getattr(history, name))
-                     for name in ('complete', 'canceled', 'description')
-                     if getattr(stored.assessment, name) != getattr(history, name)}
-        events = self.store.list_events()
-        earlier = self.earlier.timeline(events)
-        by_rows, by_history = derive(read_history(self.conn)), derive(decode(earlier))
-        assert by_rows.expected == by_history.expected and not by_rows.faults
-        records = {record.id: record for record in self.store.list_records(include_inactive=True)}
-        conflicts = compare(by_rows, records).conflicts
-        assert conflicts == compare(by_history, records).conflicts == set(), {
-            identity: (records.get(identity) and (records[identity].invalid_at, records[identity].closed_by),
-                       by_rows.expected.get(identity), by_rows.closings) for identity in conflicts}
-
+    monkeypatch.setattr(store.database, 'commit_cancellation', cancellation)
+    return decisions
 
 def _correct(store, target, winner=None, *, created=False, citations=(), at=NOW):
     replacement = (None if winner is None else Replacement(winner, created=True, activate=True) if created
@@ -217,7 +113,7 @@ def _correct(store, target, winner=None, *, created=False, citations=(), at=NOW)
 
 
 @pytest.mark.parametrize('disposition', list(WinnerDisposition))
-def test_a_correction_and_its_undo_answer_from_their_rows_as_their_history_does(store, monkeypatch, disposition):
+def test_an_undo_is_stored_after_its_correction_and_applies_only_once(store, monkeypatch, disposition):
     target = store.remember('The earlier policy.', now=NOW).record
     winner = None
     if disposition is WinnerDisposition.CREATED:
@@ -227,101 +123,96 @@ def test_a_correction_and_its_undo_answer_from_their_rows_as_their_history_does(
     elif disposition is WinnerDisposition.REOPENED_RETIRED:
         # The earlier policy was replaced; correcting its replacement now reopens it.
         winner, target = target, store.remember('The policy that replaced it.', now=NOW).record
-    rows = _Rows(store, monkeypatch)
+    decisions = _sealed_undos(store, monkeypatch)
     if disposition is WinnerDisposition.REOPENED_RETIRED:
         _correct(store, winner, target)
     correction = _correct(store, target, winner, created=disposition is WinnerDisposition.CREATED,
                           at=NOW + timedelta(seconds=1))['correction_id']
-    rows.agree_with_history()
     revert_correction(store, correction, now=NOW + timedelta(seconds=2))
-    rows.agree_with_history()
-    stored = read_operation(rows.conn, correction)
+    conn = _copied(store)
+    stored = read_operation(conn, correction)
     # The undo sits after the correction in the one append order, at the time it was decided.
     assert stored.cancellation.position.rowid > stored.position.rowid
     assert stored.cancellation.decided_at == NOW + timedelta(seconds=2)
     # Applying the same undo again with nothing appended, as a settled recovery does, applies nothing new.
-    assert write_undo(rows.conn, rows.decisions[-1], ()) is None
-    assert read_operation(rows.conn, correction) == stored
+    assert write_undo(conn, decisions[-1], ()) is None
+    assert read_operation(conn, correction) == stored
     # An undo of the same correction sealed by another decision conflicts with it instead.
     with pytest.raises(ValueError, match='another decision'):
-        write_undo(rows.conn, replace(rows.decisions[-1], original_at=format_time(NOW)), ())
+        write_undo(conn, replace(decisions[-1], original_at=format_time(NOW)), ())
 
 
-def test_a_merge_owning_a_citation_and_its_undo_answer_from_their_rows(store, monkeypatch):
+def test_the_undo_of_a_merge_owns_the_entry_that_took_back_the_citation_the_merge_added(store):
     evidence = store.remember('Ports are assigned by the network team.', now=NOW).record
     targets = [store.remember(f'Use port 300{number}.', now=NOW).record for number in (1, 2)]
     winner = store.remember('Use port 3003.', now=NOW).record
-    rows = _Rows(store, monkeypatch)
     ids = [target.id for target in targets]
     correction = merge_records(store, ids, CorrectionRequest(
         reason='One port for both.', now=NOW, citations=(CitationInput(evidence.id),),
         expected_revisions=reviewed_revisions(store, ids, winner=winner),
     ), replacement=Replacement(winner))['correction_id']
-    rows.agree_with_history()
     revert_correction(store, correction, now=NOW + timedelta(seconds=1))
-    rows.agree_with_history()
-    undo = read_operation(rows.conn, correction).cancellation
+    undo = read_operation(store.database._connection(), correction).cancellation
     # The undo took back the citation the merge added, with an entry of its own that it owns.
     (compensating,) = undo.compensating_ids
     assert next(event for event in store.list_events()
                 if event.event_id == compensating).event_type is MemoryEventType.CITATIONS_CHANGED
 
 
-def test_a_readoption_answers_from_its_rows_as_its_history_does(store, monkeypatch):
+def test_a_readoption_s_rows_prove_the_whole_path_it_reviewed(store):
     earlier, middle, last = (store.remember(body, now=NOW).record
                              for body in ('The earlier policy.', 'The middle policy.', 'The last policy.'))
-    rows = _Rows(store, monkeypatch)
     _correct(store, earlier, middle)
     _correct(store, middle, last)
     _correct(store, last)
     review = review_retirement(store.database, earlier.id)
     result = store.remember(earlier.content, readopt=ReadoptionIntent(review.token, 'The earlier policy applies.'),
                             now=NOW + timedelta(days=1))
-    rows.agree_with_history()
-    adoption = read_operation(rows.conn, result.adoption_event_id).assessment.operation
+    conn = _copied(store)
+    adoption = read_operation(conn, result.adoption_event_id).assessment.operation
     assert (adoption.kind, adoption.recorded_on) == ('readopt', earlier.id)
     assert [part.known_id for part in adoption.path] == [item.record.id for item in review.path]
     # The rows prove the whole reviewed path: a member recorded as never retired makes no readoption.
-    rows.conn.execute("UPDATE correction_participants SET preimage = json_set(preimage, '$.invalid_at', json('null'),"
-                      " '$.closed_by', json('null'), '$.superseded_by', json('null'), '$.succession', json('null'))"
-                      " WHERE role = 'path' AND ordinal = 1")
+    conn.execute("UPDATE correction_participants SET preimage = json_set(preimage, '$.invalid_at', json('null'),"
+                 " '$.closed_by', json('null'), '$.superseded_by', json('null'), '$.succession', json('null'))"
+                 " WHERE role = 'path' AND ordinal = 1")
     with pytest.raises(CorrectionHistoryError, match='previously retired record'):
-        read_operation(rows.conn, result.adoption_event_id)
+        read_operation(conn, result.adoption_event_id)
 
 
-def test_rows_answer_without_the_correction_entries_they_produced(store, monkeypatch):
+def test_rows_answer_without_the_correction_entries_they_produced(store):
     target = store.remember('The earlier policy.', now=NOW).record
     winner = store.remember('The current policy.', now=NOW).record
-    rows = _Rows(store, monkeypatch)
     correction = _correct(store, target, winner)['correction_id']
     revert_correction(store, correction, now=NOW + timedelta(seconds=1))
-    before = read_operation(rows.conn, correction)
-    expected = derive(read_history(rows.conn)).expected
+    conn = _copied(store)
+    before = read_operation(conn, correction)
+    expected = derive(read_history(conn)).expected
     # The entries are what the rows produce: stripping everything they and the entries the decision owns record
     # about it leaves every answer the rows give unchanged.
     # The correction owns the assertion it made on the replacement.
-    assert rows.conn.execute('SELECT COUNT(*) FROM correction_effects').fetchone()[0] == 1
-    rows.conn.execute(f"UPDATE events SET payload = json_set(payload, '$.metadata', json('{{}}'), '$.reason', NULL)"
-                      f" WHERE event_type IN ({','.join('?' * len(_CORRECTION_ENTRIES))})"
-                      ' OR event_id IN (SELECT effect_id FROM correction_effects)', _CORRECTION_ENTRIES)
-    assert read_operation(rows.conn, correction) == before
-    assert derive(read_history(rows.conn)).expected == expected
+    assert conn.execute('SELECT COUNT(*) FROM correction_effects').fetchone()[0] == 1
+    conn.execute(f"UPDATE events SET payload = json_set(payload, '$.metadata', json('{{}}'), '$.reason', NULL)"
+                 f" WHERE event_type IN ({','.join('?' * len(_CORRECTION_ENTRIES))})"
+                 ' OR event_id IN (SELECT effect_id FROM correction_effects)', _CORRECTION_ENTRIES)
+    assert read_operation(conn, correction) == before
+    assert derive(read_history(conn)).expected == expected
 
 
-def test_a_reopening_opens_the_instance_its_rows_name_not_the_one_its_entry_names(store, monkeypatch):
+def test_a_reopening_opens_the_instance_its_rows_name_not_the_one_its_entry_names(store):
     earlier = store.remember('The earlier policy.', now=NOW).record
     later = store.remember('The policy that replaced it.', now=NOW).record
-    rows = _Rows(store, monkeypatch)
     _correct(store, earlier, later)
     # Correcting the replacement reopens the earlier policy, with an entry the correction owns on it.
     reopened = _correct(store, later, earlier, at=NOW + timedelta(seconds=1))['correction_id']
     effect, = store.database.correction_history(reopened).operation().ownership.owned_event_ids
-    altered = rows.conn.execute(
+    conn = _copied(store)
+    altered = conn.execute(
         "UPDATE events SET payload = json_set(payload, '$.metadata.reopened_incarnation_id', ?)"
         " WHERE event_id=?", ('f' * 64, effect)).rowcount
     assert altered == 1
     # That entry only marks where the reopening happened; the instance is the one the decision's rows name.
-    derived = derive(read_history(rows.conn))
+    derived = derive(read_history(conn))
     assert derived.expected[earlier.id].instance == store.get(earlier.id).incarnation_id
     assert compare(derived, {record.id: record for record in store.list_records(include_inactive=True)}).conflicts == set()
 
@@ -332,42 +223,21 @@ def _later_entries(conn, at) -> None:
                  (format_time(at), *_CORRECTION_ENTRIES))
 
 
-def test_a_retirement_takes_the_time_of_its_decision_not_of_its_entry(store, monkeypatch):
+def test_a_retirement_takes_the_time_of_its_decision_not_of_its_entry(store):
     target = store.remember('The earlier policy.', now=NOW).record
     winner = store.remember('The current policy.', now=NOW).record
-    rows = _Rows(store, monkeypatch)
     correction = _correct(store, target, winner)['correction_id']
-    expected = derive(read_history(rows.conn)).expected
+    conn = _copied(store)
+    expected = derive(read_history(conn)).expected
     # Where an entry sits in the one append order is all a step takes from it.
-    _later_entries(rows.conn, NOW + timedelta(days=9))
-    assert derive(read_history(rows.conn)).expected == expected
+    _later_entries(conn, NOW + timedelta(days=9))
+    assert derive(read_history(conn)).expected == expected
     # The stored decision time is when the target was retired.
     decided = NOW + timedelta(days=1)
-    rows.conn.execute('UPDATE correction_operations SET decision_at = ?', (format_time(decided),))
-    derived = derive(read_history(rows.conn))
+    conn.execute('UPDATE correction_operations SET decision_at = ?', (format_time(decided),))
+    derived = derive(read_history(conn))
     assert derived.closings[correction] == ((target.id, decided),) and not derived.faults
     assert derived.expected[target.id].state.invalid_at == format_time(decided)
-
-
-def test_an_undo_takes_the_time_it_was_decided_not_of_its_entries(store):
-    targets, winner, described = _merge(store, count=1, prepared=True)
-    target = described.operation.targets[0]
-    # Older history recorded the correction only on the target. Its undo kept the created replacement retired.
-    older = replace(described.operation, disposition=WinnerDisposition.CREATED, attribution={}, recorded_on=None,
-                    ownership=None, forgotten_targets=None, incoming_before=None,
-                    participants=(target, replace(described.operation.winner, preimage=None, event_id=None)))
-    conn = timeline(tables(), described.entries[:1])
-    undo = [MemoryEvent(record_id=memory_id, event_type=MemoryEventType.CORRECTION_REVERTED, created_at=NOW)
-            for memory_id in (target.known_id, winner.id)]
-    timeline(conn, undo)
-    key = write_operation(conn, older, description='unknown', position=Position(1))
-    undone = NOW + timedelta(days=1)
-    write_cancellation(conn, key, commitment=None, decided_at=undone, attribution={}, position=Position(2),
-                       undo_entries={0: undo[0].event_id, 1: undo[1].event_id})
-    _later_entries(conn, NOW + timedelta(days=9))
-    derived = derive(read_history(conn))
-    assert derived.expected[winner.id].state.invalid_at == format_time(undone) and not derived.faults
-    assert derived.expected[target.known_id].state.invalid_at is None
 
 
 def _merge(store, count=3, *, label='merge', prepared=False):
@@ -384,25 +254,21 @@ def _merge(store, count=3, *, label='merge', prepared=False):
     return targets, winner, recording if prepared else recording.operation
 
 
+def _described(store, count=1):
+    """``_merge``'s decision, and a way to open an empty copy of the tables whose timeline holds its entries."""
+    targets, winner, recording = _merge(store, count, prepared=True)
+    return targets, winner, recording.operation, lambda: timeline(tables(), recording.entries)
+
+
 @pytest.mark.parametrize(('basis', 'complete'), [('recorded', True), ('forgotten', False)])
 def test_only_a_route_forgetting_recorded_leaves_a_correction_incomplete(store, basis, complete):
-    targets, winner, operation = _merge(store, count=1)
-    conn = tables()
+    targets, winner, operation, opened = _described(store)
+    conn = opened()
     route = SuccessionEndpoint('successor', winner.id, winner.incarnation_id)
-    write_operation(conn, operation, description='kept', position=Position(1),
+    admit_operation(conn, operation, description='kept', position=Position(1),
                     route_evidence={0: RouteEvidence(basis, route)})
     stored = read_operation(conn, operation.public_id)
     assert stored.assessment.complete is complete and stored.route_evidence == {0: RouteEvidence(basis, route)}
-
-
-def test_route_evidence_must_name_a_target_by_its_place(store):
-    targets, winner, operation = _merge(store, count=1)
-    route = RouteEvidence('forgotten', SuccessionEndpoint('unavailable'))
-    # A place counted from the end, or the replacement's place, would otherwise drop the evidence unseen.
-    for place in (-1, 1, 7):
-        with pytest.raises(ValueError, match='names no retired target'):
-            write_operation(tables(), operation, description='kept', position=Position(1),
-                            route_evidence={place: route})
 
 
 @pytest.mark.parametrize('forgotten', [0, 1])
@@ -545,39 +411,39 @@ def test_an_undo_of_a_complete_correction_accounts_for_the_replacement_it_kept(s
 
 
 def test_an_erased_description_keeps_the_decision_without_its_unestablished_facts(store):
-    targets, winner, described = _merge(store, count=2)
+    targets, winner, described, opened = _described(store, count=2)
     # Without its description, the decision's author, inventory and captured replacement are unknown.
     erased = replace(described, at=None, reason=None, attribution={}, recorded_on=None, ownership=None,
                      forgotten_targets=None, incoming_before=None,
                      participants=(*described.targets, replace(described.winner, preimage=None)))
-    conn = tables()
-    write_operation(conn, erased, description='erased', position=None)
+    conn = opened()
+    admit_operation(conn, erased, description='erased', position=None)
     stored = read_operation(conn, erased.public_id).assessment
     assert stored.operation == erased and stored.description is Absent.ERASED and not stored.complete
     # Forgetting a target keeps its place, and how many were forgotten in all stays unknown, in a copy too.
     erase(conn, {targets[0].id}, {(targets[0].id, targets[0].incarnation_id)})
     forgotten = read_operation(conn, erased.public_id).assessment.operation
     assert forgotten.participants[0].memory_id is Absent.ERASED and forgotten.forgotten_targets is None
-    copy = tables()
-    write_operation(copy, forgotten, description='erased', position=None)
+    copy = opened()
+    admit_operation(copy, forgotten, description='erased', position=None)
     assert read_operation(copy, erased.public_id).assessment.operation == forgotten
 
 
 def test_a_lost_description_can_leave_the_inventory_established(store):
-    targets, winner, described = _merge(store, count=2)
+    targets, winner, described, opened = _described(store, count=2)
     # A merge records its targets on the replacement it created, and that record counts a target forgetting removed:
     # the inventory outlives the entry that described the merge.
     erased = replace(described, at=None, reason=None, attribution={}, recorded_on=None, ownership=None,
                      forgotten_targets=1, incoming_before=None,
                      participants=(described.targets[1], replace(described.winner, preimage=None)))
-    conn = tables()
-    write_operation(conn, erased, description='erased', position=None)
+    conn = opened()
+    admit_operation(conn, erased, description='erased', position=None)
     stored = read_operation(conn, erased.public_id).assessment
     assert stored.operation == erased and stored.description is Absent.ERASED and not stored.complete
 
 
 def test_without_its_description_only_a_reopening_keeps_a_state_for_its_replacement(store):
-    targets, winner, described = _merge(store, count=1)
+    targets, winner, described, opened = _described(store)
     erased = replace(described, attribution={}, recorded_on=None, ownership=None, forgotten_targets=None,
                      incoming_before=None, disposition=WinnerDisposition.REOPENED_RETIRED)
 
@@ -589,56 +455,31 @@ def test_without_its_description_only_a_reopening_keeps_a_state_for_its_replacem
     retired = {'superseded_by': None, 'invalid_at': format_time(NOW), 'closed_by': corr_ref('earlier'),
                'succession': TERMINAL_SUCCESSION.to_dict()}
     for state in (retired, {**retired, 'succession': UNAVAILABLE_SUCCESSION.to_dict()}):
-        write_operation(tables(), keeping(state), description='erased', position=None)
+        admit_operation(opened(), keeping(state), description='erased', position=None)
     for state, rule in ((retirement_state(winner), 'retired before the reopening'),
                         (winner_snapshot(winner), 'retired before the reopening'),
                         ({}, 'retired before the reopening'),
                         ({**retired, 'succession': SuccessionEndpoint('successor', winner.id, winner.incarnation_id)
                           .to_dict()}, 'disagrees with its retirement')):
         with pytest.raises(CorrectionHistoryError, match=rule):
-            write_operation(tables(), keeping(state), description='erased', position=None)
+            admit_operation(opened(), keeping(state), description='erased', position=None)
 
 
-@pytest.mark.parametrize('shape', UNDONE_SHAPES)
-def test_an_undone_correction_whose_description_was_forgotten_reads_as_its_history_does(store, shape):
-    from tests._helpers.event_correction_reads import correction_history
-
-    correction, winner = undone_then_described_memory_forgotten(store, shape, now=NOW)
-    decision, events, conn = forgotten_history(shape)
-    historical_id = decision.correction_id
-    history = correction_history(conn, historical_id).assessment()
-    assert history.description is Absent.ERASED and history.canceled
-    active = store.database.correction_history(correction).assessment()
-    assert active.description == 'kept' and active.canceled and not active.complete
-    stored = read_operation(conn, historical_id).assessment
-    # Converting keeps what the undo restored a reopened replacement to, which its description would have held.
-    restored = next(event.metadata['state_after'] for event in events
-                    if event.metadata.get('correction_id') == historical_id and event.metadata.get('role') == 'winner')
-    captured = restored if shape != 'reused' else None
-    assert stored.operation.winner.preimage == captured
-    # A remaining retirement notice still establishes the original decision time.
-    original_at = next((event.created_at for event in events if event.metadata.get('correction_id') == historical_id
-                        and event.event_type is MemoryEventType.CANCELED_CORRECTION), history.operation.at)
-    expected = replace(history.operation, at=original_at, participants=tuple(
-        replace(part, preimage=captured) if part.role == 'winner' else part for part in history.operation.participants))
-    assert stored == replace(history, operation=expected)
-    by_rows, by_history = derive(read_history(conn)), derive(decode(events))
-    assert (by_rows.expected, by_rows.faults) == (by_history.expected, by_history.faults)
-    # A reopened replacement returns to the retirement its undo restored.
-    assert shape == 'reused' or by_rows.expected[winner.id].state.invalid_at is not None
-
-
-def test_undoing_a_reused_replacement_leaves_its_later_retirement(store, monkeypatch):
+def test_undoing_a_reused_replacement_leaves_its_later_retirement(store):
     target = store.remember('The earlier policy.', now=NOW).record
     winner = store.remember('The current policy.', now=NOW).record
     later = store.remember('The policy after that.', now=NOW).record
-    rows = _Rows(store, monkeypatch)
     correction = _correct(store, target, winner)['correction_id']
-    _correct(store, winner, later, at=NOW + timedelta(seconds=1))
+    closing = _correct(store, winner, later, at=NOW + timedelta(seconds=1))['correction_id']
     revert_correction(store, correction, now=NOW + timedelta(seconds=2))
     # The target is current again; the replacement stays retired by the later correction.
-    rows.agree_with_history()
-    assert store.get(target.id).is_current and not store.get(winner.id).is_current
+    assert store.get(target.id).is_current
+    retired = store.get(winner.id)
+    assert (retired.closed_by, retired.superseded_by, retired.invalid_at) == (
+        closing, later.id, NOW + timedelta(seconds=1))
+    derived = derive(read_history(store.database._connection()))
+    assert not derived.faults and derived.expected[target.id].state == OPEN
+    assert derived.expected[winner.id].state.closed_by == closing
 
 
 def test_a_route_recorded_for_an_unknown_replacement_instance_routes_the_closed_period(store):
@@ -659,7 +500,7 @@ def test_a_route_recorded_for_an_unknown_replacement_instance_routes_the_closed_
                         operation.targets[0], replace(operation.winner, incarnation_id=Absent.UNKNOWN, preimage=None)))
     conn = timeline(tables(), prepared.entries)
     route = SuccessionEndpoint('successor', winner.id, winner.incarnation_id)
-    write_operation(conn, older, description='unknown', position=Position(1),
+    admit_operation(conn, older, description='unknown', position=Position(1),
                     route_evidence={0: RouteEvidence('recorded', route)})
     # The correction never recorded which saved instance replaced the target; the recorded route says, so the
     # derivation knows the closed period's route instead of leaving it unknown.
@@ -668,34 +509,32 @@ def test_a_route_recorded_for_an_unknown_replacement_instance_routes_the_closed_
 
 
 def test_an_undescribed_correction_keeps_the_reason_and_time_its_entries_recorded(store):
-    targets, winner, described = _merge(store, count=1)
+    targets, winner, described, opened = _described(store)
     # Older history recorded no description, but each retired target's own entry kept the reason and time.
     older = replace(described, attribution={}, recorded_on=None, ownership=None, forgotten_targets=None,
                     incoming_before=None, participants=(described.targets[0], replace(described.winner, preimage=None)))
-    conn = tables()
-    write_operation(conn, older, description='unknown', position=Position(1))
+    conn = opened()
+    admit_operation(conn, older, description='unknown', position=Position(1))
     stored = read_operation(conn, older.public_id).assessment
     assert (stored.operation.reason, stored.operation.at) == (described.reason, described.at)
     assert stored.operation == older and stored.description is Absent.UNKNOWN and not stored.complete
     # Only a description captured the replacement.
     with pytest.raises(CorrectionHistoryError, match='only a described correction captures'):
-        write_operation(tables(), replace(older, participants=(older.targets[0], described.winner)),
+        admit_operation(opened(), replace(older, participants=(older.targets[0], described.winner)),
                         description='unknown', position=Position(1))
 
 
 def test_an_operation_without_a_description_holds_the_effects_its_older_entries_show(store):
-    targets, winner, described = _merge(store, count=1)
+    targets, winner, described, opened = _described(store)
     older = replace(described, attribution={}, recorded_on=None, ownership=None, forgotten_targets=None,
                     incoming_before=None, participants=(described.targets[0], replace(described.winner, preimage=None)))
     effect = f'evt_{"4" * 64}'
-    conn = tables()
-    write_operation(conn, older, description='unknown', position=Position(1), effects=(effect,))
+    conn = opened()
+    admit_operation(conn, older, description='unknown', position=Position(1), effects=(effect,))
     # No description lists what it owns, but the rows still hold the entry it wrote on its replacement: the work
     # that came after the operation begins after that entry.
     stored = read_operation(conn, older.public_id)
     assert stored.effects == (effect,) and stored.assessment.operation.ownership is None
-    with pytest.raises(ValueError, match='lists what it owns'):
-        write_operation(tables(), described, description='kept', position=Position(1), effects=(effect,))
 
 
 def test_a_decision_its_rows_do_not_prove_is_a_fault_under_its_own_id(store):
@@ -765,7 +604,7 @@ def test_a_decision_holding_a_missing_or_unreadable_fact_is_a_fault_beside_a_sou
     older = replace(undated.operation, at=None, reason=None, attribution={}, recorded_on=None, ownership=None,
                     forgotten_targets=None, incoming_before=None,
                     participants=(undated.operation.targets[0], replace(undated.operation.winner, preimage=None)))
-    write_operation(conn, older, description='unknown', position=Position(9))
+    admit_operation(conn, older, description='unknown', position=Position(9))
     conn.execute("UPDATE events SET created_at = 'not a time' WHERE event_id = ?", (undated.entries[0].event_id,))
     # A target whose entry, also the one said to describe the decision, retired another memory.
     target = replace(elsewhere.operation.targets[0], event_id=unwritten.entries[0].event_id)
@@ -784,7 +623,8 @@ def test_a_decision_holding_a_missing_or_unreadable_fact_is_a_fault_beside_a_sou
     write_cancellation(conn, key, commitment='c' * 64, decided_at=NOW, attribution={}, position=Position(4),
                        undo_entries={0: restored.event_id, 1: f'evt_{"6" * 64}'})
     # Route evidence of a kind no reader knows.
-    key = write_operation(conn, routed.operation, description='kept', position=Position(5),
+    described_at = conn.execute('SELECT rowid FROM events WHERE event_id = ?', (routed.entries[0].event_id,)).fetchone()[0]
+    key = admit_operation(conn, routed.operation, description='kept', position=Position(described_at),
                           route_evidence={0: RouteEvidence('recorded', SuccessionEndpoint('unavailable'))})
     conn.execute("UPDATE correction_participants SET route_evidence = json_set(route_evidence, '$.basis', 'guessed')"
                  ' WHERE operation_key = ? AND route_evidence IS NOT NULL', (key,))
@@ -800,31 +640,32 @@ def test_a_decision_holding_a_missing_or_unreadable_fact_is_a_fault_beside_a_sou
                                         forgotten.operation.public_id}
 
 
-def test_a_readoption_whose_rows_hold_no_path_is_a_fault_beside_the_rest(store, monkeypatch):
+def test_a_readoption_whose_rows_hold_no_path_is_a_fault_beside_the_rest(store):
     earlier = store.remember('The earlier policy.', now=NOW).record
-    rows = _Rows(store, monkeypatch)
     correction = _correct(store, earlier)['correction_id']
     review = review_retirement(store.database, earlier.id)
-    store.remember(earlier.content, readopt=ReadoptionIntent(review.token, 'The earlier policy applies.'),
-                   now=NOW + timedelta(days=1))
-    readoption = rows.public_ids[-1]
-    rows.conn.execute('DELETE FROM correction_participants WHERE operation_key = (SELECT operation_key'
-                      ' FROM correction_operations WHERE public_id = ?)', (readoption,))
-    history = read_history(rows.conn)
+    readoption = store.remember(
+        earlier.content, readopt=ReadoptionIntent(review.token, 'The earlier policy applies.'),
+        now=NOW + timedelta(days=1)).adoption_event_id
+    conn = _copied(store)
+    conn.execute('DELETE FROM correction_participants WHERE operation_key = (SELECT operation_key'
+                 ' FROM correction_operations WHERE public_id = ?)', (readoption,))
+    history = read_history(conn)
     assert history.faults == {readoption} and set(history.corrections) == {correction}
 
 
 @pytest.mark.parametrize('removed', [(0,), (1,), (2,), (0, 1), (0, 2), (1, 2), (0, 1, 2)])
-def test_rebuild_reads_surviving_routes_after_forgetting_part_of_a_readoption(store, monkeypatch, removed):
+def test_rebuild_reads_surviving_routes_after_forgetting_part_of_a_readoption(store, removed):
     records = [store.remember(text, now=NOW).record for text in ('Earlier rule.', 'Middle rule.', 'Last rule.')]
-    rows = _Rows(store, monkeypatch)
     for position, record in enumerate(records):
         winner = records[position + 1] if position + 1 < len(records) else None
         _correct(store, record, winner, at=NOW + timedelta(minutes=position))
     review = review_retirement(store.database, records[0].id)
-    store.remember(records[0].content, readopt=ReadoptionIntent(review.token, 'Use the earlier rule.'),
-                   now=NOW + timedelta(minutes=3))
-    adoption = rows.public_ids[-1]
+    adoption = store.remember(
+        records[0].content, readopt=ReadoptionIntent(review.token, 'Use the earlier rule.'),
+        now=NOW + timedelta(minutes=3)).adoption_event_id
+    # The decisions as they stood before the store forgot anything, to erase from here by the same rule.
+    conn = _copied(store)
     erased = {records[n].id: records[n].incarnation_id for n in removed}
     before = [store.get(record.id) for record in records if record.id not in erased]
     with store._locked():
@@ -833,15 +674,17 @@ def test_rebuild_reads_surviving_routes_after_forgetting_part_of_a_readoption(st
     for prior in before:
         current = store.get(prior.id)
         if current.succession != prior.succession:
-            slot = rows.conn.execute('SELECT op.operation_key, p.slot_key FROM correction_operations op'
-                                     ' JOIN correction_participants p USING(operation_key)'
-                                     " WHERE op.public_id=? AND p.role='target' AND p.memory_id=?",
-                                     (prior.closed_by, prior.id)).fetchone()
+            slot = conn.execute('SELECT op.operation_key, p.slot_key FROM correction_operations op'
+                                ' JOIN correction_participants p USING(operation_key)'
+                                " WHERE op.public_id=? AND p.role='target' AND p.memory_id=?",
+                                (prior.closed_by, prior.id)).fetchone()
             routes[tuple(slot)] = current.succession
-    erase(rows.conn, erased, erased.items(), closing_routes=routes)
-    rows.sync()
-    assert (read_operation(rows.conn, adoption) is None) == (0 in removed)
-    rebuilt = derive(read_history(rows.conn))
+    erase(conn, erased, erased.items(), closing_routes=routes)
+    # The store removed the forgotten memories' entries from its timeline.
+    kept = [event.event_id for event in store.list_events()]
+    conn.execute('DELETE FROM events WHERE event_id NOT IN (SELECT value FROM json_each(?))', (json.dumps(kept),))
+    assert (read_operation(conn, adoption) is None) == (0 in removed)
+    rebuilt = derive(read_history(conn))
     assert not rebuilt.faults
     for original in records:
         if original.id in erased:
@@ -854,9 +697,8 @@ def test_rebuild_reads_surviving_routes_after_forgetting_part_of_a_readoption(st
                 actual.superseded_by, actual.succession)
 
 
-def test_a_decision_whose_memories_are_all_removed_is_gone(store, monkeypatch):
+def test_a_decision_whose_memories_are_all_removed_is_gone(store):
     first = store.remember('The first policy.', now=NOW).record
-    rows = _Rows(store, monkeypatch)
     second = store.remember('The second policy.', _pending_winner_for=first.id, now=NOW).record
     earlier = _correct(store, first, second, created=True)['correction_id']
     third = store.remember('The third policy.', _pending_winner_for=second.id, now=NOW).record
@@ -864,8 +706,11 @@ def test_a_decision_whose_memories_are_all_removed_is_gone(store, monkeypatch):
     revert_correction(store, later, now=NOW + timedelta(seconds=2))
     revert_correction(store, earlier, now=NOW + timedelta(seconds=3))
     # Undoing both removed the replacements each had created, so the later decision keeps none of its memories.
-    assert read_operation(rows.conn, later) is None and read_operation(rows.conn, earlier) is not None
-    rows.agree_with_history()
+    conn = store.database._connection()
+    assert read_operation(conn, later) is None and read_operation(conn, earlier) is not None
+    derived = derive(read_history(conn))
+    assert not derived.faults and derived.expected[first.id].state == OPEN
+    assert set(derived.expected) == {first.id}
 
 
 def test_an_abandonment_without_a_timeline_entry_rebuilds_the_staged_instances_zero_length_period():
@@ -898,7 +743,7 @@ def _retire_without_public_id(conn, record, route):
                           participants=(Participant('target', record.id, Absent.UNKNOWN, None, entry.event_id),),
                           forgotten_targets=0, incoming_before=None)
     rowid = conn.execute('SELECT rowid FROM events WHERE event_id=?', (entry.event_id,)).fetchone()[0]
-    return write_operation(conn, operation, description='kept', position=Position(rowid),
+    return admit_operation(conn, operation, description='kept', position=Position(rowid),
                            route_evidence={0: RouteEvidence('recorded', route)})
 
 

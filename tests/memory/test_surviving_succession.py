@@ -166,10 +166,15 @@ def test_erasure_keeps_later_reopenings_when_a_prior_correction_subject_is_remov
         c = store.remember('Final C.', now=_NOW).record
         _replace(store, a, b, 1)
         _replace(store, b, store.get(a.id), 2)
-        _replace(store, a, store.get(b.id), 3)
+        closing_a = _replace(store, a, store.get(b.id), 3)['correction_id']
         _replace(store, b, c, 4)
         execute_due_forgets(config, now=_NOW + FORGET_DELAY + timedelta(seconds=1), store=store)
         assert store.get(b.id) is None and store.get(a.id).superseded_by == c.id
+        # A stays closed by the last correction that retired it, and now leads to what replaced the forgotten B.
+        survivor = store.get(a.id)
+        assert (survivor.closed_by, survivor.invalid_at) == (closing_a, _NOW + timedelta(minutes=3))
+        assert survivor.succession == SuccessionEndpoint('successor', c.id, c.incarnation_id)
+        assert store.get(c.id).is_current
         assert_retirements_match_decisions(store)
 
 

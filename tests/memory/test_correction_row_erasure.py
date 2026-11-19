@@ -14,9 +14,9 @@ from daecore.memory.correction import revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.succession import SuccessionEndpoint
 from daecore.time_utils import format_time
-from tests._helpers.correction_conversion import copied_history, tables
 from tests._helpers.evidence_ids import corr_ref, evt_ref, mem_ref
 from tests._helpers.memory_revisions import reviewed_revisions
+from tests._helpers.stored_corrections import copied_history, tables
 
 NOW = datetime(2026, 11, 17, tzinfo=UTC)
 

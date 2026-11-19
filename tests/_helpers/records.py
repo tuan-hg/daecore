@@ -135,34 +135,23 @@ def remember_long(store, content: str, *, now=None, **kwargs):
     return store.get(record.id)
 
 
-def make_superseded_event(
+def make_old_retirement(
     target_id: str,
     *,
     winner_id: str | None,
     at: datetime,
     correction_id: str,
     authored: bool,
-) -> MemoryEvent:
-    """An old target entry recording whether the decision created its replacement."""
-    from tests._helpers.historical_memory_event import HistoricalEvent
+):
+    """A target's retirement as a converted store holds it, recording whether the decision created its replacement."""
+    from tests._helpers.stored_corrections import OldRetirement
 
-    return HistoricalEvent(
-        record_id=target_id,
-        event_type=MemoryEventType.SUPERSEDED,
-        created_at=at,
-        reason='seeded supersession',
-        metadata={
-            'correction_id': correction_id,
-            'target_id': target_id,
-            'winner_id': winner_id,
-            'replacement_created': authored,
-            'winner_activated': False,
-        },
-    )
+    return OldRetirement(record_id=target_id, created_at=at, winner_id=winner_id, correction_id=correction_id,
+                         created=authored, reason='seeded supersession')
 
 
-def lifecycle_events_for(records: list[MemoryRecord]) -> list[MemoryEvent]:
-    """Earlier writer inputs for test records whose current or retired state is known.
+def lifecycle_events_for(records: list[MemoryRecord]) -> list:
+    """The creation of each test record and, for one whose retired state is given, its retirement.
 
     A fixture has no correction request to replay. It supplies the replacement's original creation time to
     distinguish a replacement created for the correction from one that was already present.
@@ -170,7 +159,7 @@ def lifecycle_events_for(records: list[MemoryRecord]) -> list[MemoryEvent]:
     from daecore.memory.correction import new_correction_id
 
     created_at_by_id = {record.id: record.created_at for record in records}
-    events = [
+    events: list = [
         make_created_event(record.id, at=record.created_at)
         for record in records
     ]
@@ -179,7 +168,7 @@ def lifecycle_events_for(records: list[MemoryRecord]) -> list[MemoryEvent]:
         if record.invalid_at is None or record.pending_winner_for is not None:
             continue
         key = (record.superseded_by, record.invalid_at)
-        events.append(make_superseded_event(
+        events.append(make_old_retirement(
             record.id,
             winner_id=record.superseded_by,
             at=record.invalid_at,
@@ -203,13 +192,12 @@ def commit_test_records(database, records, events=()) -> None:
         and record.succession is None else record
         for record in (records.values() if isinstance(records, dict) else records)
     ]
-    from tests._helpers.correction_conversion import seed_converted_database
+    from tests._helpers.stored_corrections import seed_history
 
-    notices = {(event.record_id, event.created_at) for event in events if event.event_type is MemoryEventType.SUPERSEDED}
+    retired = {(event.record_id, event.created_at) for event in events if event.event_type is MemoryEventType.SUPERSEDED}
     implied = [event for event in lifecycle_events_for(values) if event.event_type is not MemoryEventType.SUPERSEDED
-               or (event.record_id, event.created_at) not in notices]
-    seed_converted_database(database, values, [*implied, *events])
-
+               or (event.record_id, event.created_at) not in retired]
+    seed_history(database, values, [*implied, *events])
 
 __all__ = [
     "commit_test_records",
@@ -217,7 +205,7 @@ __all__ = [
     "make_arrival_event",
     "make_created_event",
     "make_record",
-    "make_superseded_event",
+    "make_old_retirement",
     "remember_long",
     "source_id_fixture",
 ]

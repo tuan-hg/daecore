@@ -11,8 +11,8 @@ from daecore.memory.correction_state import review_retirement
 from daecore.memory.read_facts import MemoryRead
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.remember import ReadoptionIntent
-from tests._helpers.correction_conversion import seed_converted_history
 from tests._helpers.memory_revisions import reviewed_revisions
+from tests._helpers.stored_corrections import seed_history
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 NOW = datetime(2026, 10, 23, tzinfo=UTC)
@@ -167,7 +167,7 @@ def test_reading_a_whole_history_ignores_unrelated_corrections(store):
 def _long_chain(store, length):
     """A chain saved in one write, oldest first, so a test can afford hundreds of steps."""
     from tests._helpers.evidence_ids import corr_ref
-    from tests._helpers.records import make_created_event, make_record, make_superseded_event
+    from tests._helpers.records import make_created_event, make_old_retirement, make_record
 
     records = [make_record(f'The last of {length} versions.', created_at=NOW, updated_at=NOW)]
     events = [make_created_event(records[0].id, at=NOW)]
@@ -176,9 +176,9 @@ def _long_chain(store, length):
         records.append(make_record(f'Version {step} of {length}.', created_at=NOW, updated_at=NOW, invalid_at=when,
                                    successor=records[-1], closed_by=identity))
         events += [make_created_event(records[-1].id, at=NOW),
-                   make_superseded_event(records[-1].id, winner_id=records[-2].id, at=when, correction_id=identity,
+                   make_old_retirement(records[-1].id, winner_id=records[-2].id, at=when, correction_id=identity,
                                          authored=False)]
-    seed_converted_history(store, records, events)
+    seed_history(store.database, records, events)
     return records[::-1]
 
 
@@ -299,7 +299,7 @@ def test_legacy_link_survives_without_an_invented_correction_reason(store):
 
     current = make_record('Current legacy wording.')
     prior = make_record('Old legacy wording.', successor=current)
-    seed_converted_history(store, [prior, current], [make_created_event(record.id, at=record.created_at)
+    seed_history(store.database, [prior, current], [make_created_event(record.id, at=record.created_at)
                                                         for record in (prior, current)])
     with store.database.query_snapshot() as reader:
         read = MemoryRead(reader)
@@ -314,15 +314,15 @@ def test_legacy_link_survives_without_an_invented_correction_reason(store):
 def test_a_legacy_missing_winner_does_not_hide_its_surviving_route(store):
     from daecore.memory.correction import new_correction_id
     from daecore.memory.read_facts import replacement_link
-    from tests._helpers.records import make_created_event, make_record, make_superseded_event
+    from tests._helpers.records import make_created_event, make_old_retirement, make_record
 
     current = make_record('The surviving legacy route.', created_at=NOW)
     prior = make_record('The retained legacy predecessor.', successor=current, created_at=NOW, invalid_at=NOW)
     missing = make_record('The unavailable original winner.')
     events = [make_created_event(record.id, at=NOW) for record in (prior, current)]
-    events.append(make_superseded_event(prior.id, winner_id=missing.id, at=NOW,
+    events.append(make_old_retirement(prior.id, winner_id=missing.id, at=NOW,
                                        correction_id=new_correction_id(), authored=False))
-    seed_converted_history(store, [prior, current], events)
+    seed_history(store.database, [prior, current], events)
     with store.database.query_snapshot() as reader:
         link = replacement_link(reader.replacement_relationship(prior.id))
         assert link == (prior.id, current.id, {'route': True})
@@ -337,7 +337,7 @@ def test_a_chain_of_stored_links_reads_whole_from_either_end(store):
     middle = make_record('Middle legacy wording.', successor=newest)
     oldest = make_record('Oldest legacy wording.', successor=middle)
     records = [oldest, middle, newest]
-    seed_converted_history(store, records, [make_created_event(record.id, at=record.created_at) for record in records])
+    seed_history(store.database, records, [make_created_event(record.id, at=record.created_at) for record in records])
     with store.database.query_snapshot() as reader:
         assert set(reader.correction_chain(oldest.id)) == {middle.id, newest.id}
         assert set(reader.correction_chain(newest.id)) == {oldest.id, middle.id}
@@ -348,7 +348,7 @@ def test_a_link_with_no_correction_still_counts_as_older_history(store):
 
     middle = make_record('Middle legacy wording.', created_at=NOW, updated_at=NOW)
     oldest = make_record('Oldest legacy wording.', created_at=NOW, updated_at=NOW, successor=middle)
-    seed_converted_history(store, [oldest, middle], [make_created_event(record.id, at=record.created_at)
+    seed_history(store.database, [oldest, middle], [make_created_event(record.id, at=record.created_at)
                                                            for record in (oldest, middle)])
     newest = _save(store, 'Newest wording.')
     _replace(store, middle, newest, 'A later decision.')
