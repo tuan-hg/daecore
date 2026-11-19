@@ -216,11 +216,6 @@ PUBLIC_MODULES = {
         'daecore.memory.canonical.access_lock',
         'daecore.memory.canonical.correction_reads',
         'daecore.memory.canonical.correction_transfer',
-        'daecore.memory.canonical.correction_erasure',
-        'daecore.memory.canonical.correction_references',
-        'daecore.memory.canonical.correction_row_data',
-        'daecore.memory.canonical.correction_rows',
-        'daecore.memory.canonical.correction_schema',
         'daecore.memory.canonical.database',
         'daecore.memory.canonical.erasure_ledger',
         'daecore.memory.canonical.connections',
@@ -244,13 +239,8 @@ PUBLIC_MODULES = {
         'daecore.memory.correction_state',
         'daecore.memory.publication',
         'daecore.memory.read_facts',
-        'daecore.memory.records.correction_history.derivation',
         'daecore.memory.records.correction_history.erasure',
         'daecore.memory.records.correction_history.contracts',
-        'daecore.memory.records.correction_history.snapshots',
-        'daecore.memory.records.correction_history.validation',
-        'daecore.memory.records.correction_history.operations',
-        'daecore.memory.records.correction_history.recording',
         'daecore.memory.records.correction_history.undone_effects',
         'daecore.memory.erasure_selection',
         'daecore.memory.evidence_inspection',
@@ -377,6 +367,17 @@ PUBLIC_MODULES = {
 }
 # Package -> the internals its tests and the eval harness may also reach.
 TEST_INTERNALS = {
+    'daecore.memory': frozenset({
+        'daecore.memory.canonical.correction_erasure',
+        'daecore.memory.canonical.correction_references',
+        'daecore.memory.canonical.correction_row_data',
+        'daecore.memory.canonical.correction_rows',
+        'daecore.memory.canonical.correction_schema',
+        'daecore.memory.records.correction_history.derivation',
+        'daecore.memory.records.correction_history.operations',
+        'daecore.memory.records.correction_history.recording',
+        'daecore.memory.records.correction_history.snapshots',
+    }),
     'daecore.retrieval': frozenset({
         'daecore.retrieval.assurance_provider',
         'daecore.retrieval.build',
@@ -999,6 +1000,7 @@ def test_listed_modules_exist_and_each_internal_is_still_reached():
 @pytest.mark.parametrize(
     ('rel', 'source'),
     [
+        ('src/daecore/cli/example.py', 'from daecore.memory.canonical.correction_rows import read_operation\n'),
         ('src/daecore/cli/example.py', 'from daecore.config.loader import load_config\n'),
         ('src/daecore/cli/example.py', 'def f():\n    from daecore.config import loader\n'),
         ('src/daecore/cli/example.py', 'from ..config.schema import Config\n'),
@@ -1151,6 +1153,7 @@ def test_a_private_module_reach_is_refused(rel, source):
         ('tests/storage/test_shared_objects.py', 'from daecore.storage.index.shared_objects import SharedObjects\n'),
         ('src/daecore/retrieval/example.py', 'from daecore.inference.profile import note_failure\n'),
         ('src/daecore/inference/profile/example.py', 'from daecore.inference.profile.circuit import note_failure\n'),
+        ('tests/memory/test_example.py', 'from daecore.memory.canonical.correction_rows import read_operation\n'),
         ('tests/inference/test_example.py', 'from daecore.inference.model.registry import RealizationGeometry\n'),
         ('src/daecore/inference/roles/example.py', 'from daecore.inference.batch_geometry import plan_batches\n'),
         ('tests/inference/test_vulkan.py', 'from daecore.inference import vulkan\n'),

@@ -7,13 +7,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory.canonical.correction_row_data import RouteEvidence
-from daecore.memory.canonical.correction_rows import read_operation
 from daecore.memory.correction import CurrentReplacementRequiredError, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.correction_state import resolve_successor
 from daecore.memory.forget import FORGET_DELAY, execute_due_forgets, plan_forget, schedule_forget
-from daecore.memory.records.correction_history.operations import Absent
 from daecore.memory.records.succession import (
     TERMINAL_SUCCESSION,
     UNAVAILABLE_SUCCESSION,
@@ -24,6 +21,7 @@ from daecore.memory.store import MemoryStore
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_state import assert_retirements_match_decisions
 from tests._helpers.records import make_record
+from tests._helpers.stored_corrections import stored_decision
 
 pytestmark = pytest.mark.usefixtures('frozen_forget_clock', 'forget_executor_authority')
 _NOW = datetime(2026, 8, 29, 12, tzinfo=UTC)
@@ -60,12 +58,12 @@ def test_scheduled_erasure_preserves_a_later_predecessors_current_successor(tmp_
         assert after.memory_revision != before.memory_revision
         assert after.record.succession == SuccessionEndpoint('successor', c.id, c.incarnation_id)
         assert resolve_successor(after.record, store.get).last_available.id == c.id
-        decision = read_operation(store.database._connection(), original['correction_id'])
-        operation = decision.assessment.operation
-        assert operation.winner.memory_id is Absent.ERASED
-        target = next(place for place, slot in enumerate(operation.participants) if slot.known_id == a.id)
-        assert decision.route_evidence[target] == RouteEvidence('forgotten', after.record.succession)
-        assert operation.reason == 'The configuration changed.'
+        decision = stored_decision(store.database, original['correction_id'])
+        target, winner = decision['participants']
+        assert winner['role'] == 'winner' and winner['identity_state'] == 'erased'
+        assert target['memory_id'] == a.id
+        assert target['route_evidence'] == {'basis': 'forgotten', 'route': after.record.succession.to_dict()}
+        assert decision['operation']['reason'] == 'The configuration changed.'
         assert_retirements_match_decisions(store)
         with pytest.raises(CurrentReplacementRequiredError):
             _replace(store, unrelated, after.record, 1500)

@@ -322,19 +322,20 @@ def test_accidental_undo_has_no_authored_reason_and_rejects_one_before_writing(s
 def test_undo_keeps_exact_instance_checks_after_reopening_a_target(store):
     from copy import deepcopy
 
-    from daecore.memory.canonical.correction_rows import read_history
-    from daecore.memory.records.correction_history.derivation import compare, derive
+    from daecore.memory.canonical.correction_transfer import verify_corrections
+    from daecore.memory.records.correction_history.contracts import CorrectionHistoryError
 
     target = store.remember('A retained original claim.', now=NOW).record
     winner = store.remember('A separately retained replacement.', now=NOW).record
     correction = _replace(store, target, winner)
     revert_correction(store, correction['correction_id'], now=NOW + timedelta(seconds=1))
     records = {record.id: deepcopy(record) for record in store.list_records(include_inactive=True)}
-    rebuilt = derive(read_history(store.database._connection()))
-    assert compare(rebuilt, records) == set()
-
-    # The public content id is unchanged, but this is no longer the saved
-    # instance reviewed by the correction and restored by its inverse.
+    conn = store.database._connection()
+    timeline = {event_id: (rowid, subject, kind, at) for event_id, rowid, subject, kind, at in conn.execute(
+        'SELECT event_id,rowid,record_id,event_type,created_at FROM events')}
+    verify_corrections(conn, timeline, records)
+    # Only the received record changes. The original decision and every entry still name the reviewed instance.
     records[target.id].incarnation_id = 'f' * 64
     assert records[target.id].incarnation_id != target.incarnation_id
-    assert compare(rebuilt, records) == {target.id}
+    with pytest.raises(CorrectionHistoryError, match='retirement state disagrees'):
+        verify_corrections(conn, timeline, records)

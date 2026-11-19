@@ -7,8 +7,6 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.memory.action_preflight import MemoryActionIntent, prepare_memory_action
-from daecore.memory.canonical.correction_row_data import read_rows
-from daecore.memory.canonical.correction_rows import prove, prove_timeline
 from daecore.memory.correction import CorrectionError, revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence
@@ -55,13 +53,12 @@ def test_a_canceled_reason_leaves_only_bound_history(store, tmp_path, mode, rest
         canceled = next(event for event in history if event.event_id == prior.event_id)
         assert canceled.event_type is MemoryEventType.CANCELED_CORRECTION
         assert canceled.created_at == prior.created_at
-        rows = read_rows(current.database._connection(), correction, entries=True)
-        decision = prove(rows)
-        assert decision.cancellation.decided_at == undo_at
-        assert decision.assessment.operation.reason is None
+        decision = current.database.correction_history(correction)
+        assert decision.undone_at == undo_at
+        assert decision.operation().reason is None
         assert canceled.metadata == {}
         assert canceled.reason is None
-        assert current.database.correction_history(correction).assessment().canceled
+        assert decision.assessment().canceled
         assert correction in current.database.matching_correction_ids(correction[:16], limit=5)
         refusal = prepare_memory_action(MemoryActionIntent.REVERT, store=current, correction_id=correction[:16])
         assert refusal.code == 'correction_inactive'
@@ -72,8 +69,8 @@ def test_a_canceled_reason_leaves_only_bound_history(store, tmp_path, mode, rest
         corrupt['reason'] = _REMOVED
         with pytest.raises(ValueError, match='carries no reason or metadata'):
             MemoryEvent.from_dict(corrupt)
-        timeline = rows.timeline()
-        prove_timeline(decision, timeline)
-        del timeline[canceled.event_id]
+        conn = current.database._connection()
+        with conn:
+            conn.execute('DELETE FROM events WHERE event_id=?', (canceled.event_id,))
         with pytest.raises(CorrectionHistoryError, match='timeline does not hold'):
-            prove_timeline(decision, timeline)
+            current.database.correction_history(correction).assessment()

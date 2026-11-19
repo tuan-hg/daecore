@@ -109,15 +109,15 @@ def test_an_invalid_model_declaration_refuses_before_any_write(tools, bad) -> No
 
 
 def _decision_writer(store, entry):
-    from daecore.memory.canonical.correction_rows import read_operation
+    from tests._helpers.stored_corrections import stored_decision
 
     participant = store.database.timeline_participants([entry])[entry.event_id]
-    decision = read_operation(store.database._connection(), participant['operation_id'])
+    decision = stored_decision(store.database, participant['operation_id'])
     if entry.event_type.value == 'correction_reverted':
-        assert entry.event_id in decision.cancellation.undo_entries.values()
-        return decision.cancellation.attribution
-    assert entry.event_id in {slot.event_id for slot in decision.assessment.operation.targets}
-    return decision.assessment.operation.attribution
+        assert entry.event_id in {slot['undo_entry_id'] for slot in decision['participants']}
+        return decision['undo']['attribution']
+    assert entry.event_id in {slot['entry_id'] for slot in decision['participants'] if slot['role'] == 'target'}
+    return decision['operation']['attribution']
 
 
 def test_writes_record_the_observed_client_and_the_declared_model(tools) -> None:
@@ -295,12 +295,11 @@ def test_each_mutator_persists_resolved_evidence_and_unknown_notices(tools, oper
         assert not [e for e in store.list_events() if e.event_id not in before]
         return
     if operation.startswith('correct_memory') or operation == 'revert_correction':
-        from daecore.memory.canonical.correction_rows import read_operation
+        from tests._helpers.stored_corrections import stored_decision
 
         (correction_id,) = store.database.matching_correction_ids(packet['correction_id'], limit=2)
-        stored = read_operation(store.database._connection(), correction_id)
-        writer = (stored.cancellation.attribution if operation == 'revert_correction'
-                  else stored.assessment.operation.attribution)
+        decision = stored_decision(store.database, correction_id)
+        writer = decision['undo' if operation == 'revert_correction' else 'operation']['attribution']
         assert writer['model'] == ('gpt-6-astra' if host_evidence else None)
         assert writer['model_attribution']['source'] == ('host_reported' if host_evidence else 'unknown')
     events = [event for event in store.list_events() if event.event_id not in before and (

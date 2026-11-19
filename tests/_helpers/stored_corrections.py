@@ -30,6 +30,13 @@ from daecore.memory.records.schema import MemoryEvent
 from daecore.time_utils import format_time
 
 
+def stored_decision(database, identity):
+    """The named decision as the store publishes it, with its held slots and effects."""
+    (decision,) = [member.data for kind, member in database.iter_transfer_snapshot()
+                   if kind == 'correction' and member.data['operation']['public_id'] == identity]
+    return decision
+
+
 def _stated(value: Any) -> tuple[str, str | None]:
     return (value.value, None) if isinstance(value, Absent) else ('known', value)
 

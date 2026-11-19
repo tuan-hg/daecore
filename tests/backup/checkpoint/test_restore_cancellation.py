@@ -119,15 +119,14 @@ def test_restoring_an_undo_whose_target_was_forgotten_keeps_the_history_readable
     with closing(MemoryStore(config)) as store:
         events = store.list_events()
         assert store.get(a.id) is None and store.get(b.id).is_current and store.get(b.id).citations == []
-        from daecore.memory.canonical.correction_rows import read_operation
-
-        retained = read_operation(store.database._connection(), correction['correction_id']).cancellation
-        compensating = [event for event in events if event.event_id in retained.undo_entries.values()]
+        retained, = store.database.undone_effects_for_record(b.id).undone
+        assert retained.correction_id == correction['correction_id']
+        compensating = [event for event in events if event.event_id == retained.undo_entry_id]
         assert [event.event_type for event in compensating] == [MemoryEventType.CORRECTION_REVERTED]
         reversals = [event.event_id for event in events if event.event_type is MemoryEventType.CITATIONS_CHANGED
                      and event.metadata.get('correction_id') == correction['correction_id']
                      and event.metadata.get('operation') == 'revert']
-        assert len(reversals) == 1 and list(retained.compensating_ids) == reversals
+        assert len(reversals) == 1 and list(retained.compensating) == reversals
         # The restore reapplies the undo as it was decided, at its own time rather than the restore's.
         assert compensating[0].created_at == at + timedelta(seconds=2)
 

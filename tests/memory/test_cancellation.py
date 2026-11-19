@@ -273,7 +273,7 @@ def test_repeated_reuse_cancellation_survives_forgetting_an_earlier_target(
 
 
 def test_a_cancellation_recovered_from_a_backup_keeps_who_made_it(store, tmp_path):
-    from daecore.memory.canonical.correction_rows import read_operation
+    from tests._helpers.stored_corrections import stored_decision
 
     a, _b, correction = _replace(store)
     backup = store.backup_to(tmp_path / 'before-cancellation.enc')
@@ -287,10 +287,10 @@ def test_a_cancellation_recovered_from_a_backup_keeps_who_made_it(store, tmp_pat
         reverted = [event for event in recovered.subject_events_for_record(a.id)
                     if event.event_type.value == 'correction_reverted']
 
-        decision = read_operation(recovered.database._connection(), correction)
+        decision = stored_decision(recovered.database, correction)
         entry, = reverted
-        assert entry.event_id in decision.cancellation.undo_entries.values()
-        author = decision.cancellation.attribution
+        assert entry.event_id in {slot['undo_entry_id'] for slot in decision['participants']}
+        author = decision['undo']['attribution']
         assert (author['client'], author['model'], author['session']) == ('the-client', 'the-model', 'the-session')
 
 
