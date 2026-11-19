@@ -182,7 +182,7 @@ class NameSupportRead:
         self.acknowledged = {}
         self.undone = {}
         self._missing = {}
-        self._settled = None
+        self._markers = None
         if index is None or not boot_id or not self.entries:
             return
         if not index.in_transaction:
@@ -230,18 +230,20 @@ class NameSupportRead:
             self._missing[record.id] = self.assess(record).gone
         return self._missing[record.id]
 
+    def _finished(self, key) -> bool:
+        """Whether the round over ``key``'s current scan reached its end, so it judged every name it could."""
+        if self._markers is None:
+            self._markers = self.reader.name_observation_markers(tuple(self.scans))
+        marker, scan = self._markers[key], self.scans[key]
+        return (marker.scan_id, marker.finished_at) == (scan.scan_id, scan.finished_at)
+
     def _settled_scans(self) -> bool:
         """Whether the check of every current scan reached its end, so stored names are complete.
 
         A check that stops partway through a very long new memory has stored
         only the names it reached.
         """
-        if self._settled is None:
-            markers = self.reader.name_observation_markers(tuple(self.scans))
-            self._settled = bool(self.scans) and all(
-                (markers[key].scan_id, markers[key].finished_at) == (scan.scan_id, scan.finished_at)
-                for key, scan in self.scans.items())
-        return self._settled
+        return bool(self.scans) and all(self._finished(key) for key in self.scans)
 
     def assess(self, record, *, exhaustive: bool = False, without_reviews: frozenset = frozenset()) -> NamesAssessment:
         """Each name's state against the current scans of every workspace.
@@ -299,9 +301,11 @@ class NameSupportRead:
                 # however long ago, whatever workspace was added and whatever still awaits a check.
                 acknowledged.append((name, review))
             elif len(judged) < len(self.entries):
-                # Some workspace's current check reached this name and could not judge it, or no check
-                # since the memory was saved (or this process started) has reached it yet.
-                if any(key in self.scans and (row := rows.get(key)) is not None
+                # A workspace that judged the name after the memory was saved, and whose latest round
+                # finished without judging it again, could not judge it this time. Otherwise no finished
+                # check since the memory was saved (or this process started) has reached it yet: a round
+                # still writing its results has judged nothing.
+                if any(key in self.scans and self._finished(key) and (row := rows.get(key)) is not None
                        and row.checked_start > basis.recheck_after for key in self.entries if key not in judged):
                     not_judged += 1
                 else:

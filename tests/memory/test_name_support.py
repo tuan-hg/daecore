@@ -217,6 +217,27 @@ def test_the_queue_lists_the_most_recent_disappearance_first_by_the_date_listing
     assert shown == {'missing': 1, 'since': '2026-10-20T00:03:21Z'}
 
 
+def test_names_await_a_check_until_its_round_finishes_and_then_say_it_could_not_judge_them(observed):
+    """Between a scan's end and its round's last write, that scan has judged nothing, so each name awaits it.
+    Once the round finishes, a name it left as it was is one the last check could not judge."""
+    from daecore.memory.name_state import FinishedNameScan
+
+    def commit(scans, present):
+        capture = observed.store.capture_name_targets()
+        observed.store.commit_name_observations(capture, {target: tuple(NameObservation(
+            key, scan.scan_id, scan.boot_id, scan.started_at, scan.finished_at, scan.coverage_hash, present)
+            for key, scan in scans.items()) for target in capture.targets},
+            completed=tuple(FinishedNameScan(key, scan.scan_id, scan.finished_at) for key, scan in scans.items()))
+
+    commit(round_(observed, NOW.timestamp() + 1, True, publish=False), True)
+    assert counts(observed) == states()
+    scans = round_(observed, NOW.timestamp() + 100, True, publish=False)
+    assert counts(observed) == states(awaiting=2)
+    # The round finishes without judging either name, as when a file being saved could hold them.
+    commit(scans, None)
+    assert counts(observed) == states(not_judged=2)
+
+
 def test_an_acknowledged_disappearance_survives_removing_the_workspace_that_saw_it_last(observed):
     left, _right = observed.registry.workspaces
     round_(observed, NOW.timestamp() + 1, True)
