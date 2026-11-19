@@ -132,10 +132,12 @@ def observe_names(config, *, boot_id: str, stop_event=None, registry=None, cance
                 results.append(unavailable_workspace(conn, workspace_id=workspace_id, policy_hash='',
                                                      root_identity='', boot_id=boot_id, error='workspace removed', clock=clock))
         for entry in entries:
+            # Before the workspace's own errors are caught: a cancelled round ends here, and leaves every
+            # current scan as it was rather than recording the rest as unavailable.
+            if cancelled():
+                raise InterruptedError('name observation cancelled')
             policy = None
             try:
-                if cancelled():
-                    raise InterruptedError('name observation cancelled')
                 if entry.disabled or entry.availability != 'available':
                     raise OSError('workspace unavailable')
                 policy = resolve_workspace_policy(authority, entry.workspace_id)

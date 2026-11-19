@@ -97,12 +97,21 @@ def test_lost_registration_or_availability_invalidates_prior_coverage(installed_
         assert task() is None  # Unavailable workspaces do not accelerate healthy scans.
 
 
-def test_cancelled_observation_is_unknown(installed_workspace):
-    config, _, _ = installed_workspace
+def test_cancelled_observation_judges_nothing_and_keeps_the_last_scan(installed_workspace):
+    config, _, entry = installed_workspace
+
+    def last_scan():
+        with closing(open_db_readonly(config.index_path, allow_wal=True, metadata_only=True)) as conn:
+            return read_scan(conn, entry.workspace_id)
+
     assert run(config)[0].complete
+    finished = last_scan()
     stop = threading.Event()
     stop.set()
-    assert not run(config, stop_event=stop)[0].complete
+    # A cancelled round yields no scan to judge with, and the finished one stays current.
+    with pytest.raises(InterruptedError):
+        run(config, stop_event=stop)
+    assert last_scan() == finished
 
 
 def test_scheduler_callbacks_in_one_process_share_its_proved_epoch(installed_workspace):
