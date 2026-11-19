@@ -71,6 +71,33 @@ def matching_policy_digest() -> str:
     return hashlib.sha256(json.dumps(material, separators=(',', ':')).encode()).hexdigest()
 
 
+# Every published recipe, oldest first, with whether it finds every name the one before it found (None for the
+# first, which has no recorded predecessor). A recipe change adds a row: name history compares the recipes its
+# rows were judged under through this table, and a test fails while the current recipe is missing from it.
+RECIPE_HISTORY = (
+    # Before 2026-11-13.
+    ('7d10894c2931b3b6f7e0757827ef71de4ead903fb64411fbcd1321a3bb37415c', None),
+    # 2026-11-13: a name written right after a string escape such as \n is found too, and every earlier
+    # token is kept.
+    ('6d4210a28b7b24a596a230dc85fab147398dece374052e2c4f2a1ab70652fde0', True),
+)
+
+
+def recipe_expands(earlier: str, current: str) -> bool:
+    """Whether ``current``'s rules find every code name and flag ``earlier``'s rules found.
+
+    Equal recipes do. Otherwise both must be published, ``current`` later, and every step between them must
+    only find more. An unknown recipe, such as one a newer release wrote before a rollback, may find less.
+    """
+    if earlier == current:
+        return True
+    order = [digest for digest, _expands in RECIPE_HISTORY]
+    if earlier not in order or current not in order:
+        return False
+    start, end = order.index(earlier), order.index(current)
+    return start < end and all(expands for _digest, expands in RECIPE_HISTORY[start + 1:end + 1])
+
+
 def hidden_name_possible(reference, logical: str, physical: str, *, is_dir: bool) -> bool:
     """Whether an unvisited entry could contain a reference, without reading it.
 
@@ -159,4 +186,4 @@ class NameMatcher:
 
 
 __all__ = ['MAX_CODE_BYTES', 'CODE_SUFFIXES', 'CODE_FILENAMES', 'code_file', 'code_tokens',
-           'matching_policy_digest', 'hidden_name_possible', 'NameMatcher']
+           'matching_policy_digest', 'RECIPE_HISTORY', 'recipe_expands', 'hidden_name_possible', 'NameMatcher']

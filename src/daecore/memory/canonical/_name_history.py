@@ -381,7 +381,8 @@ def apply_batch(conn, targets, observations, *, extracted, record_reader, event_
                               target.content_digest, target.key, target.reference.value, ','.join(sorted(target.reference.kinds))))
                 existing[key] = target
             previous = old.get(key, {})
-            updated = advance_round(previous, received, asserted_at=target.asserted_at, reference=target.reference)
+            updated, _outcomes = advance_round(previous, received, asserted_at=target.asserted_at,
+                                               reference=target.reference)
             incoming = {observation.workspace_id: observation for observation in received}
             for workspace_id, history in updated.items():
                 file_key = (*key, workspace_id)

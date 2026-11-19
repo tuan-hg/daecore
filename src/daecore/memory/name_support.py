@@ -15,6 +15,7 @@ from daecore.memory.name_state import (
     missing_workspaces,
     read_assertion_targets,
     tracks_code_references,
+    unobserved_loss,
 )
 from daecore.named_references import extract_names
 from daecore.storage.database import DB_ERRORS
@@ -286,18 +287,16 @@ class NameSupportRead:
                 acknowledged.append((name, review))
             elif len(judged) < len(self.entries):
                 unchecked += 1
-            elif not held:
+            elif not held or unobserved_loss(rows.values(), self.entries):
+                # No enabled workspace ever held it, or it was last present in a project
+                # since removed or disabled, so no running check saw it go.
                 untracked += 1
-            elif any(row.missing_since is None for row in judged.values()):
-                # Absent everywhere, but one workspace's row predates the
-                # check that ended the sighting; the next check starts it.
-                unchecked += 1
-            # Every row, a removed workspace's included, so a sighting there still counts.
+            # Every row, a removed workspace's included, so its sightings and losses still count.
             elif missing_workspaces(rows.values(), workspace_ids=self.entries,
                                     boot_id=self.boot_id, recheck_after=basis.recheck_after):
                 gone.append(name)
             else:
-                recent.append((name.name, countdown_start(judged.values(), rows.values())))
+                recent.append((name.name, countdown_start(rows.values())))
         if exhaustive and self.targets.get((record.id, basis.identity)) and not self._settled_scans():
             every = read_assertion_targets(record, basis, {})
             unchecked += len({target.key for target in every} - {target.key for target in targets})

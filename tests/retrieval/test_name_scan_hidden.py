@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from daecore.config import SourceConfig
+from daecore.named_references import NamedReference
 from daecore.retrieval import name_scan
 from tests.retrieval.test_name_scan import files, observe, write
 
@@ -105,4 +106,5 @@ def test_an_alias_into_a_linked_worktree_keeps_the_name_check_running(workspace)
 
     scan = observe(workspace)
     assert scan.complete and set(files(workspace, scan)) == {'src/main.py'}
-    assert scan.coverage.hidden == () and scan.coverage.observes(before.coverage)
+    assert scan.coverage.hidden == () and scan.coverage.comparable(
+        before.coverage, NamedReference('old_name', frozenset({'identifier'})))

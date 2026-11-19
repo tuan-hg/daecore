@@ -8,7 +8,7 @@ import pytest
 
 from daecore.config import SourceConfig
 from daecore.name_presence import MAX_CODE_BYTES, NameMatcher
-from daecore.named_references import extract_names
+from daecore.named_references import NamedReference, extract_names
 from daecore.retrieval import name_scan
 from daecore.storage.index.chunk_projection import init_schema
 from daecore.storage.index.connections import open_db
@@ -441,6 +441,37 @@ def git_case(root, value):
     (root / '.git' / 'config').write_text(f'[core]\nignorecase = {value}\n', encoding='utf-8')
 
 
+def test_a_file_reached_through_an_alias_holds_back_both_spellings_while_it_changes(workspace, monkeypatch):
+    """A file being written is left out under the path the scan listed and the one it resolves to."""
+    from daecore.file_read import FileChangedError
+    from daecore.memory.name_state import UNSTABLE, NameObservation, advance_round
+    from tests.core.test_rooted_file_read import _alias
+
+    root, _ = workspace
+    write(root, 'real/worker.py')
+    _alias(root / 'alias', root / 'real')
+    source = SourceConfig(name='code', path='alias', files=('*.py',))
+    before = observe(workspace, declared_sources=(source,), discovery_enabled=False)
+    assert {'alias/worker.py', 'real/worker.py'} <= set(files(workspace, before))
+
+    def still_writing(*_args, **_kwargs):
+        raise FileChangedError('the file changed while it was read')
+
+    monkeypatch.setattr(name_scan, 'read_regular_observation', still_writing)
+    during = observe(workspace, declared_sources=(source,), discovery_enabled=False)
+    assert during.complete and {('alias/worker.py', 'unstable'), ('real/worker.py', 'unstable')} <= set(
+        during.coverage.excluded)
+
+    def seen(scan, present):
+        return NameObservation('ws-example', scan.scan_id, 'boot', scan.started_at, scan.finished_at,
+                               scan.coverage_hash, present, coverage=scan.coverage)
+
+    physical = NamedReference('real/worker.py', frozenset({'path'}))
+    rows, _ = advance_round({}, (seen(before, True),), asserted_at=0, reference=physical)
+    assert advance_round(rows, (seen(during, False),), asserted_at=0, reference=physical)[1] == {
+        'ws-example': UNSTABLE}
+
+
 def test_declared_case_narrowing_after_restart_changes_coverage(workspace):
     from daecore.ignore_policy import workspace_ignore_case
 
@@ -476,8 +507,9 @@ def test_a_linked_worktree_inside_the_workspace_is_not_scanned(workspace):
     # Nothing in it was ever this workspace's, so skipping it hides nothing: the
     # check for names that have gone keeps working, this scan and the next.
     assert scan.coverage.hidden == ()
-    assert scan.coverage.observes(before.coverage)
-    assert observe(workspace).coverage.observes(scan.coverage)
+    code_name = NamedReference('old_name', frozenset({'identifier'}))
+    assert scan.coverage.comparable(before.coverage, code_name)
+    assert observe(workspace).coverage.comparable(scan.coverage, code_name)
 
 
 def test_nested_repository_case_narrowing_changes_coverage(workspace):

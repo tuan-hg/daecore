@@ -1,23 +1,37 @@
-"""Absence requires post-assertion presence and comparable complete coverage."""
+"""Every finished check judges what it can; a disappearance has one date, kept across changes in what checks see."""
 from dataclasses import replace
 
 from daecore.memory.name_state import (
     ABSENCE_SECONDS,
+    HELD_BACK,
+    JUDGED,
+    UNSTABLE,
     NameObservation,
     advance_round,
     missing_workspaces,
+    unobserved_loss,
 )
+from daecore.name_coverage import NameCoverage
 from daecore.name_presence import NameMatcher
 from daecore.named_references import NamedReference
 
-
-def observation(at, present, *, workspace='workspace', coverage='a' * 64, boot='boot', provenance='scan'):
-    return NameObservation(workspace, f'scan-{at}', boot, at, at + 1, coverage, present, provenance=provenance)
+REFERENCE = NamedReference('old_name', frozenset({'identifier'}))
 
 
-def advance(previous, *observations):
+def observation(at, present, *, workspace='workspace', coverage='a' * 64, boot='boot', provenance='scan',
+                description=None):
+    return NameObservation(workspace, f'scan-{at}', boot, at, at + 1, coverage, present, provenance=provenance,
+                           coverage=description)
+
+
+def advance(previous, *observations, reference=REFERENCE):
     # What the store holds after a round: a workspace the round did not judge keeps its row.
-    return {**previous, **advance_round(previous, observations, asserted_at=100)}
+    rows, _outcomes = advance_round(previous, observations, asserted_at=100, reference=reference)
+    return {**previous, **rows}
+
+
+def outcomes(previous, *observations, reference=REFERENCE):
+    return advance_round(previous, observations, asserted_at=100, reference=reference)[1]
 
 
 def flagged(history, *, workspaces=('workspace',), boot='boot', recheck=100):
@@ -53,15 +67,54 @@ def test_a_scan_that_cannot_judge_leaves_the_absence_interval_running():
     assert after['workspace'].missing_since == 201 and flagged(after)
 
 
-def test_narrower_coverage_judges_nothing_and_the_interval_resumes_when_coverage_returns():
+def test_an_established_disappearance_keeps_its_date_across_any_lasting_change():
+    """A name already missing stays judged whatever changed in what a check can see or how it reads."""
     history = advance({}, observation(101, True))
     history = advance(history, observation(200, False))
-    narrowed = advance(history, observation(300, False, coverage='b' * 64))
-    narrowed = advance(narrowed, observation(301 + ABSENCE_SECONDS, False, coverage='b' * 64))
-    # A day under a narrower scope proves nothing: the row is still the scan that last judged it.
-    assert narrowed == history and not flagged(narrowed)
-    restored = advance(narrowed, observation(400 + ABSENCE_SECONDS, False))
-    assert restored['workspace'].missing_since == 201 and flagged(restored)
+    changed = advance(history, observation(300, False, coverage='b' * 64))
+    assert changed['workspace'].missing_since == 201 and changed['workspace'].coverage_hash == 'b' * 64
+    assert flagged(advance(changed, observation(201 + ABSENCE_SECONDS, False, coverage='b' * 64)))
+
+
+def test_a_name_lost_as_the_scope_changed_waits_until_a_check_can_compare_or_sees_it():
+    history = advance({}, observation(101, True))
+    # Missing for the first time under a scope with no description to compare: the change could hide it.
+    changed = observation(200, False, coverage='b' * 64)
+    assert outcomes(history, changed) == {'workspace': HELD_BACK}
+    assert advance(history, changed) == history
+    # The earlier scope returns and the name is still missing: lost at this check, not before.
+    assert advance(history, observation(300, False))['workspace'].missing_since == 301
+    assert advance(history, observation(300, True, coverage='b' * 64))['workspace'].state == 'present'
+
+
+def test_a_row_marked_unknown_after_a_sighting_waits_like_a_present_one():
+    """A failure path since retired could mark a row unknown after the name was seen; its loss was never seen."""
+    present = advance({}, observation(101, True))['workspace']
+    unknown = replace(present, state='unknown')
+    changed = observation(200, False, coverage='b' * 64)
+    assert outcomes({'workspace': unknown}, changed) == {'workspace': HELD_BACK}
+    never_held = replace(unknown, first_seen=None, last_seen=None, first_seen_basis=None)
+    assert outcomes({'workspace': never_held}, changed) == {'workspace': JUDGED}
+
+
+def test_a_file_being_written_holds_back_only_the_names_it_could_hold():
+    plain = NameCoverage('root', 'recipe', True, (), (), (), ())
+    writing = replace(plain, excluded=(('src/code.py', 'unstable'),))
+    before = observation(101, True, coverage=plain.digest, description=plain)
+    during = observation(200, False, coverage=writing.digest, description=writing)
+    assert outcomes(advance({}, before), during) == {'workspace': UNSTABLE}
+    unrelated = NamedReference('guide.md', frozenset({'filename'}))
+    assert outcomes(advance({}, before, reference=unrelated), during, reference=unrelated) == {'workspace': JUDGED}
+
+
+def test_each_workspace_is_judged_on_its_own_whichever_comes_first():
+    history = advance({}, observation(101, True, workspace='a'), observation(101, True, workspace='b'))
+    hidden_from_a = observation(200, False, workspace='a', coverage='b' * 64)
+    seen_in_b = observation(200, True, workspace='b')
+    after = advance(history, hidden_from_a, seen_in_b)
+    assert after == advance(history, seen_in_b, hidden_from_a)
+    # 'a' keeps its last judgment until it can compare again; 'b' still holds the name.
+    assert after['a'] == history['a'] and after['b'].state == 'present'
 
 
 def test_a_name_seen_again_starts_a_new_interval_after_a_gap():
@@ -74,17 +127,52 @@ def test_a_name_seen_again_starts_a_new_interval_after_a_gap():
     assert gone_again['workspace'].missing_since == 501 + ABSENCE_SECONDS and not flagged(gone_again)
 
 
-def test_a_sighting_elsewhere_ends_an_interval_kept_through_an_unjudged_check():
-    """A workspace the check could not judge keeps its old absence; a sighting meanwhile still counts."""
+def test_the_latest_loss_dates_the_disappearance_whichever_workspace_saw_it():
+    """A workspace the check could not judge keeps its old interval; a later sighting and loss elsewhere date it."""
     history = advance({}, observation(101, True, workspace='a'), observation(101, True, workspace='b'))
     history = advance(history, observation(200, False, workspace='a'), observation(200, False, workspace='b'))
-    # 'a' cannot be judged this hour while 'b' sees the name; then 'b' leaves the registry.
+    # 'a' cannot be judged this hour while 'b' sees the name; 'b' then loses it and leaves the registry.
     seen = 150 + ABSENCE_SECONDS
     history = advance(history, observation(seen, True, workspace='b'))
     assert history['a'].missing_since == 201
+    history = advance(history, observation(seen + 50, False, workspace='b'))
     history = advance(history, observation(seen + 100, False, workspace='a'))
-    assert not flagged(history, workspaces=('a',)), 'seen in b a hundred seconds ago'
-    assert flagged(advance(history, observation(seen + 2 + ABSENCE_SECONDS, False, workspace='a')), workspaces=('a',))
+    assert not flagged(history, workspaces=('a',)), "'b' lost it fifty seconds before"
+    assert flagged(advance(history, observation(seen + 51 + ABSENCE_SECONDS, False, workspace='a')), workspaces=('a',))
+
+
+def test_adding_a_project_never_restarts_a_disappearance():
+    history = advance({}, observation(101, True, workspace='a'))
+    history = advance(history, observation(200, False, workspace='a'))
+    # A project added a day later never held the name, so its first check only confirms the absence.
+    at = 201 + ABSENCE_SECONDS
+    added = advance(history, observation(at, False, workspace='a'), observation(at, False, workspace='new'))
+    assert flagged(added, workspaces=('a', 'new'))
+
+
+def test_removing_the_project_where_the_name_was_last_present_creates_no_disappearance():
+    history = advance({}, observation(101, True, workspace='a'), observation(101, True, workspace='b'))
+    history = advance(history, observation(200, False, workspace='a'), observation(200, True, workspace='b'))
+    # 'b' still held the name when it left the registry; 'a' keeps missing it for days.
+    later = advance(history, observation(300 + ABSENCE_SECONDS, False, workspace='a'))
+    later = advance(later, observation(400 + 2 * ABSENCE_SECONDS, False, workspace='a'))
+    assert unobserved_loss(later.values(), ('a',)) and not flagged(later, workspaces=('a',))
+    # Had 'b' lost it before leaving, the loss was seen and the name flags.
+    seen_going = {**later, 'b': replace(later['b'], state='absent', missing_since=202, missing_basis='scan')}
+    assert flagged(seen_going, workspaces=('a',))
+    # Seen at the same moment in both, the removed workspace's sighting decides, whichever row comes first.
+    tied = {**seen_going, 'a': replace(seen_going['a'], last_seen=later['b'].last_seen),
+            'b': later['b']}
+    assert unobserved_loss(tied.values(), ('a',)) and unobserved_loss(reversed(tied.values()), ('a',))
+
+
+def test_removing_every_project_that_held_a_name_quiets_it():
+    history = advance({}, observation(101, False, workspace='a'), observation(101, True, workspace='b'))
+    history = advance(history, observation(200, False, workspace='a'), observation(200, False, workspace='b'))
+    at = 300 + ABSENCE_SECONDS
+    ready = advance(history, observation(at, False, workspace='a'), observation(at, False, workspace='b'))
+    assert flagged(ready, workspaces=('a', 'b'))
+    assert not flagged(ready, workspaces=('a',)), "'a' never held it, so it only confirms the absence"
 
 
 def test_presence_elsewhere_resets_the_shared_missing_interval():

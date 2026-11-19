@@ -134,9 +134,9 @@ def scan_workspace(conn, *, root: Path, workspace_id: str, policy_hash: str,
             """Observe one file, reading ordinary work in the workspace as what it is.
 
             A file removed since it was listed is not there now. One that changed
-            while it was read is read once more; if it is still changing, its bytes
-            stay unread and the coverage says so, which keeps this scan from
-            judging absence but lets it finish.
+            while it was read is read once more; if it is still changing, it stays
+            out of the inventory and the coverage says so, which keeps this scan
+            from judging a name that file could hold missing but lets it finish.
             """
             check_cancelled()
             try:
@@ -147,7 +147,14 @@ def scan_workspace(conn, *, root: Path, workspace_id: str, policy_hash: str,
             except FileNotFoundError:
                 return
             except FileChangedError:
-                excluded.add((lexical_path(path).relative_to(root).as_posix(), 'unstable'))
+                # Both spellings can witness a name: the path as listed and the file it resolves to.
+                relative = lexical_path(path).relative_to(root).as_posix()
+                excluded.add((relative, 'unstable'))
+                try:
+                    excluded.add((resolved_logical_path(path).relative_to(resolved_root).as_posix(), 'unstable'))
+                except (OSError, ValueError):
+                    # Where it leads is unknown, so it could hold any name.
+                    excluded.add((relative, 'unresolved'))
 
         def observe(path: Path, *, declared: bool) -> None:
             nonlocal files_read

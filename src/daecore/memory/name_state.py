@@ -233,26 +233,44 @@ def round_batches(targets, observations, *, file_counts=None) -> tuple[tuple[Nam
     return tuple(batches)
 
 
-def advance_history(previous: NameHistory | None, observation: NameObservation, *, asserted_at: float,
-                    reference: NamedReference | None = None) -> NameHistory | None:
-    """This observation's row, or None when it reaches no judgment and the earlier row stands.
+# How one round's check of one workspace treated one name: it judged the name, or why the row stands as it was.
+JUDGED = 'judged'
+UNSTABLE = 'unstable'  # a file being written during the scan could hold the name
+HELD_BACK = 'held_back'  # present before, missing now, under a scope that changed in a way that could hide it
+AWAITING = 'awaiting'  # the scan started before the memory's text was asserted
+UNJUDGED = 'unjudged'  # the observation carries no judgment, or comes from a scan older than the row
 
-    An observation judges a name present, or absent under coverage comparable
-    with the row's anchor. One that can do neither (a workspace that could not
-    be scanned, a narrower scope, a scan older than the row) changes nothing:
-    the row stays bound to the scan that last judged it, which readers already
-    treat as unresolved, and the absence interval resumes from its own date
-    when a later scan finds the name still missing.
+
+def _comparable(previous: NameHistory, observation: NameObservation, reference: NamedReference) -> bool:
+    """Whether this check sees, for ``reference``, what the row's last judging check saw.
+
+    Equal scopes need no description; a scope without one proves nothing.
+    """
+    if previous.coverage_hash is not None and previous.coverage_hash == observation.coverage_hash:
+        return True
+    return (previous.coverage is not None and observation.coverage is not None
+            and observation.coverage.comparable(previous.coverage, reference))
+
+
+def advance_history(previous: NameHistory | None, observation: NameObservation, *, asserted_at: float,
+                    reference: NamedReference) -> tuple[NameHistory | None, str]:
+    """This observation's row, or None when the earlier row stands, and what the check did.
+
+    A finished check judges every name it can. Found, a name is present.
+    Missing, it is absent under the current scope; a name already missing keeps
+    the date it went missing whatever changed in what the check can see, and a
+    workspace that never held it only confirms the absence. Two cases wait: a
+    file being written could hold the name (``UNSTABLE``), or a name present at
+    the row's last check is missing under a scope that changed in a way that
+    could hide it (``HELD_BACK``), until a check can compare again or sees it.
     """
     first = None if previous is None else previous.first_seen
     last = None if previous is None else previous.last_seen
-    coverage = None if previous is None else previous.coverage_hash
-    description = None if previous is None else previous.coverage
     path = None if previous is None else previous.witness_path
     witness = None if previous is None else previous.git_witness
     first_basis = None if previous is None else previous.first_seen_basis
-    missing, moved = None, None
-    missing_basis = None
+    coverage, description = observation.coverage_hash, observation.coverage
+    missing, moved, missing_basis = None, None, None
     # Retrying one finished scan is the same evidence. Its start naturally
     # precedes its own last-seen finish; that does not make it an older scan.
     same_scan = (previous is not None and previous.scan_id == observation.scan_id
@@ -260,83 +278,102 @@ def advance_history(previous: NameHistory | None, observation: NameObservation, 
                  and previous.checked_start == observation.started_at
                  and previous.checked_finish == observation.finished_at
                  and previous.checked_coverage_hash == observation.coverage_hash)
-    known = (observation.present is not None and observation.coverage_hash is not None
-             and observation.started_at > asserted_at and observation.finished_at >= observation.started_at
-             and (previous is None or observation.started_at >= previous.checked_start)
-             and (last is None or observation.started_at >= last or same_scan))
-    if not known:
-        return None
+    if not (observation.present is not None and observation.coverage_hash is not None
+            and observation.finished_at >= observation.started_at
+            and (previous is None or observation.started_at >= previous.checked_start)
+            and (last is None or observation.started_at >= last or same_scan)):
+        return None, UNJUDGED
+    if observation.started_at <= asserted_at:
+        return None, AWAITING
     if observation.present:
-        state, coverage = 'present', observation.coverage_hash
-        description = observation.coverage
+        state = 'present'
         first_basis = observation.provenance if first is None else first_basis
         first = observation.started_at if first is None else first
         last = observation.finished_at
         path, witness = observation.witness_path, observation.git_witness
     else:
-        # An initial complete scan can establish an absence baseline even in
-        # a workspace that never held this name. A narrower later scope judges
-        # nothing until that scope returns or this workspace sees the name again.
-        wider = (coverage is None or coverage == observation.coverage_hash
-                 or (description is not None and observation.coverage is not None
-                     and observation.coverage.covers(description)))
-        if not wider and not (description is not None and observation.coverage is not None
-                              and observation.coverage.observes(description, reference)):
-            return None
-        if wider:
-            coverage, description = observation.coverage_hash, observation.coverage
-        # Conditional coverage is evidence about today's hidden entries.
-        # Keep the earlier scope so future hidden files must pass it too.
+        earlier = None if previous is None else previous.coverage
+        if observation.coverage is not None and observation.coverage.unstable_could_hold(earlier, reference):
+            return None, UNSTABLE
+        # A row a retired failure path marked unknown after a sighting never saw the name go either.
+        if previous is not None and (previous.state == 'present'
+                                     or previous.state == 'unknown' and previous.last_seen is not None):
+            if not _comparable(previous, observation, reference):
+                return None, HELD_BACK
+            missing = observation.finished_at
+        else:
+            missing = (previous.missing_since if previous is not None and previous.state == 'absent'
+                       and previous.missing_since is not None else observation.finished_at)
         state = 'absent'
-        missing = (previous.missing_since if previous is not None and previous.state == 'absent'
-                   and previous.missing_since is not None else observation.finished_at)
         missing_basis = (previous.missing_basis if previous is not None and previous.missing_since == missing
                          else observation.provenance)
         moved = observation.moved_to
     return NameHistory(observation.workspace_id, state, coverage, first, last, missing,
                        observation.started_at, observation.finished_at, observation.scan_id,
                        observation.boot_id, path, witness, moved, first_basis, missing_basis,
-                       observation.provenance, observation.coverage_hash, description)
+                       observation.provenance, observation.coverage_hash, description), JUDGED
 
 
 def advance_round(previous: dict[str, NameHistory], observations, *, asserted_at: float,
-                  reference: NamedReference | None = None) -> dict[str, NameHistory]:
-    """The rows this round judged; presence in any of them ends the installation-wide missing interval."""
-    updated = {item.workspace_id: history for item in observations
-               if (history := advance_history(previous.get(item.workspace_id), item, asserted_at=asserted_at,
-                                              reference=reference)) is not None}
-    if any(item.state == 'present' for item in updated.values()):
-        updated = {key: replace(item, missing_since=None, missing_basis=None, moved_to=None) for key, item in updated.items()}
-    return updated
+                  reference: NamedReference) -> tuple[dict[str, NameHistory], dict[str, str]]:
+    """The rows this round judged, and what it did in each workspace.
+
+    Each workspace is judged on its own; then a presence in any of them ends
+    the missing interval of every row the round judged. A row it could not
+    judge keeps its interval, which the latest sighting outdates
+    (``countdown_start``).
+    """
+    updated, outcomes = {}, {}
+    for item in observations:
+        row, outcomes[item.workspace_id] = advance_history(previous.get(item.workspace_id), item,
+                                                           asserted_at=asserted_at, reference=reference)
+        if row is not None:
+            updated[item.workspace_id] = row
+    if any(row.state == 'present' for row in updated.values()):
+        updated = {key: replace(row, missing_since=None, missing_basis=None, moved_to=None) for key, row in updated.items()}
+    return updated, outcomes
 
 
-def countdown_start(absent, history) -> float:
-    """When a missing name's day began: the latest absence start among the
-    ``absent`` rows, never before its latest sighting anywhere in ``history``."""
-    return max([row.missing_since for row in absent] + [row.last_seen for row in history if row.last_seen is not None])
+def countdown_start(history) -> float:
+    """When a missing name's day began: the latest missing-since among the workspaces that held it,
+    never before its latest sighting in any of them. Removed and disabled workspaces' rows count too;
+    a workspace that never held the name only confirms its absence."""
+    return max([row.missing_since for row in history if row.first_seen is not None and row.missing_since is not None]
+               + [row.last_seen for row in history if row.last_seen is not None])
+
+
+def unobserved_loss(history, workspace_ids) -> bool:
+    """Whether the name was last seen in a workspace no longer among ``workspace_ids`` that still held it.
+
+    No running check saw it go, so removing or disabling the project where it
+    was last present creates no disappearance: the name is not tracked.
+    """
+    seen = [row for row in history if row.last_seen is not None]
+    if not seen:
+        return False
+    latest = max(row.last_seen for row in seen)
+    # Workspaces that saw it at the same moment are judged together, whatever order their rows come in.
+    return any(row.last_seen == latest and row.workspace_id not in workspace_ids and row.state == 'present'
+               for row in seen)
 
 
 def missing_workspaces(history, *, workspace_ids, boot_id: str | None, recheck_after: float):
-    """A flag needs all current workspaces known absent for at least 24 hours.
-
-    The day counts from the latest absence start, and never from before the
-    latest sighting in any workspace ``history`` holds, registered now or not:
-    an interval a workspace kept through a check that could not judge it
-    cannot outlast a sighting elsewhere.
-    """
+    """A flag needs every current workspace known absent, one of them a workspace that held the name,
+    since at least 24 hours after its disappearance (``countdown_start``)."""
     ids = frozenset(workspace_ids)
     if not ids or not boot_id:
         return ()
     history = tuple(history)
     rows = {row.workspace_id: row for row in history if row.workspace_id in ids}
-    if set(rows) != ids or any(row.state != 'absent' or row.missing_since is None
-                               or row.boot_id != boot_id or row.checked_start <= recheck_after for row in rows.values()):
+    if set(rows) != ids or any(row.state != 'absent' or row.boot_id != boot_id or row.checked_start <= recheck_after
+                               for row in rows.values()):
         return ()
-    since = countdown_start(rows.values(), history)
-    confirmed = min(row.checked_start for row in rows.values())
-    if confirmed - since < ABSENCE_SECONDS:
+    held = tuple(sorted((row for row in rows.values() if row.first_seen is not None), key=lambda row: row.workspace_id))
+    if not held or unobserved_loss(history, ids):
         return ()
-    return tuple(sorted((row for row in rows.values() if row.first_seen is not None), key=lambda row: row.workspace_id))
+    if min(row.checked_start for row in rows.values()) - countdown_start(history) < ABSENCE_SECONDS:
+        return ()
+    return held
 
 
 @dataclass(frozen=True, slots=True)

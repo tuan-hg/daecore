@@ -193,22 +193,30 @@ def test_an_acknowledged_disappearance_stays_out_of_every_count_while_a_workspac
     assert counts(observed) == states()
 
 
-def test_a_sighting_in_a_workspace_since_removed_still_counts_toward_the_day(observed):
+@pytest.mark.parametrize('lost_first', (False, True), ids=('left-holding', 'lost-then-left'))
+def test_a_project_removed_while_it_held_a_name_stops_tracking_it(observed, lost_first):
+    """Removing the project where a name was last present creates no disappearance; one seen to go still counts."""
     left, _right = observed.registry.workspaces
     round_(observed, NOW.timestamp() + 1, True)
     round_(observed, NOW.timestamp() + 100, False)
     # This hour the left workspace cannot be judged while the right one sees the names.
     seen = NOW.timestamp() + 150 + ABSENCE_SECONDS
-    scan = round_(observed, seen, True, publish=False)['ws-right']
-    capture = observed.store.capture_name_targets()
-    observed.store.commit_name_observations(capture, {target: (NameObservation(
-        'ws-right', scan.scan_id, scan.boot_id, scan.started_at, scan.finished_at, scan.coverage_hash, True),)
-        for target in capture.targets})
+
+    def right_only(at, present):
+        scan = round_(observed, at, present, publish=False)['ws-right']
+        capture = observed.store.capture_name_targets()
+        observed.store.commit_name_observations(capture, {target: (NameObservation(
+            'ws-right', scan.scan_id, scan.boot_id, scan.started_at, scan.finished_at, scan.coverage_hash, present),)
+            for target in capture.targets})
+
+    right_only(seen, True)
+    if lost_first:
+        right_only(seen + 50, False)
     # Then the right workspace leaves, and the left one finds the names still missing.
     alone = Registry((left,))
     round_(SimpleNamespace(**{**vars(observed), 'registry': alone}), seen + 100, False)
     assert names(observed, registry=alone) == ()
-    assert counts(observed, registry=alone) == states(recently_missing=2)
+    assert counts(observed, registry=alone) == (states(recently_missing=2) if lost_first else states(not_tracked=2))
 
 
 def test_a_check_stopped_partway_counts_the_names_it_never_reached_as_unchecked(observed, monkeypatch):
