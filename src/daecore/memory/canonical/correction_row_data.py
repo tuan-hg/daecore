@@ -73,6 +73,22 @@ class OperationRows:
                 return False
         return True
 
+    def date_bases(self) -> tuple[DateBasis, ...]:
+        """A named replacement and its complete target inventory can prove a contribution.
+
+        The evaluator reads first-recorded captures from those targets. A redacted route or prior
+        state of the replacement can prevent undo without removing any of those inputs.
+        """
+        targets = [slot for slot in self.slots if slot['role'] == 'target']
+        if (self.operation['inventory'] != 'known' or any(slot['memory_id'] is None for slot in targets)
+                or not any(slot['role'] == 'winner' and slot['memory_id'] is not None for slot in self.slots)):
+            return ()
+        try:
+            return tuple(DateBasis.from_capture(json.loads(slot['preimage'])) for slot in targets)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise CorrectionHistoryError(
+                f"Correction {self.operation['public_id']} has unreadable first-recorded date evidence.") from exc
+
 
 def _object(alias: str, *columns: str) -> str:
     return 'json_object(' + ','.join(f"'{column}',{alias}.{column}" for column in columns) + ')'
@@ -151,17 +167,10 @@ def _date_history(conn, identity: str, recompute) -> DateHistory | None:
         return None
     if rows.cancellation is not None:
         return DateHistory(canceled=True)
-    if identity not in recompute or not rows.retains_all_evidence():
-        instant = rows.operation['carried_date']
-        return DateHistory(frozen_date=instant) if instant is not None else None
-    targets = [slot for slot in rows.slots if slot['role'] == 'target']
-    if not targets:
-        return None
-    try:
-        bases = tuple(DateBasis.from_capture(json.loads(slot['preimage'])) for slot in targets)
-    except (KeyError, TypeError, ValueError) as exc:
-        raise CorrectionHistoryError(f'Correction {identity} has unreadable first-recorded date evidence.') from exc
-    return DateHistory(bases)
+    if identity in recompute and (bases := rows.date_bases()):
+        return DateHistory(bases)
+    instant = rows.operation['carried_date']
+    return DateHistory(frozen_date=instant) if instant is not None else None
 
 
 __all__ = ['OperationRows', 'RouteEvidence', 'carried_dates', 'read_rows', 'read_rows_by_key']

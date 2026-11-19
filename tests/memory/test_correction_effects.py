@@ -51,6 +51,41 @@ def test_undo_recomputes_carried_dates_through_repeated_content_identities(store
     assert first_recorded_at(store.get(replacement.id)) == original.created_at
 
 
+@pytest.mark.parametrize('check_drift', [False, True], ids=['undo', 'health'])
+def test_forgetting_a_reopened_winners_old_route_keeps_its_targets_date_evidence(store, forget_executor_authority,
+                                                                                 check_drift):
+    from daecore.memory.canonical.correction_rows import carried_date_drift
+    from daecore.memory.correction import CorrectionDependencyError
+    from daecore.memory.forget import execute_due_forgets, plan_forget, schedule_forget
+    from daecore.time_utils import format_time
+
+    early, target, reopened, forgotten = [
+        store.remember(text, now=NOW - timedelta(days=days)).record for text, days in (
+            ('Initial wording.', 4), ('Reviewed wording.', 3), ('Reopened wording.', 2), ('Temporary wording.', 1))]
+    _replace(store, reopened, forgotten)
+    _replace(store, forgotten, target)
+    upstream = _replace(store, early, target)['correction_id']
+    last = _replace(store, target, reopened)['correction_id']
+    config = store.authority_config
+    request = schedule_forget(config, plan_forget(config, reference=forgotten.id, now=NOW), now=NOW)
+    execute_due_forgets(config, now=request.execute_after, store=store)
+    assert store.get(forgotten.id) is None
+    assert store.get(reopened.id).correction_dates[last] == format_time(early.created_at)
+    with pytest.raises(CorrectionDependencyError, match='lacks complete retained inverse evidence'):
+        revert_correction(store, last, now=request.execute_after)
+    conn = store.database._connection()
+    if check_drift:
+        with store._locked(), conn:
+            conn.execute('UPDATE correction_operations SET carried_date=? WHERE public_id=?',
+                         (format_time(reopened.created_at), last))
+        assert carried_date_drift(conn) == {last}
+    else:
+        revert_correction(store, upstream, now=request.execute_after + timedelta(seconds=1))
+        assert store.get(reopened.id).correction_dates[last] == format_time(target.created_at)
+        assert first_recorded_at(store.get(reopened.id)) == target.created_at
+        assert not carried_date_drift(conn)
+
+
 @pytest.mark.parametrize('reverse_order', [False, True])
 def test_canceled_reassertions_do_not_keep_another_corrections_citation(store, reverse_order):
     from daecore.memory.records.citations import CitationInput
