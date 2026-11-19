@@ -159,18 +159,22 @@ def test_incomplete_scan_cannot_expose_an_absence_inventory(workspace, monkeypat
     write(root, 'known.py')
     assert observe(workspace).complete
     options = {}
-    if failure == 'cancelled':
-        options['cancelled'] = lambda: True
-    elif failure == 'unreadable':
+    if failure == 'unreadable':
         from daecore import filesystem_walk
 
         def denied(path):
             raise PermissionError(str(path))
 
         monkeypatch.setattr(filesystem_walk.os, 'scandir', denied)
-    else:
+    elif failure == 'authority':
         options['verify_current'] = lambda: False
-    scan = observe(workspace, **options)
+    if failure == 'cancelled':
+        # A cancelled scan ends its round instead of returning, and still records itself as incomplete.
+        with pytest.raises(InterruptedError):
+            observe(workspace, cancelled=lambda: True)
+        scan = read_scan(conn, 'ws-example')
+    else:
+        scan = observe(workspace, **options)
     assert not scan.complete and scan.error and scan.finished_at is not None
     assert read_scan(conn, 'ws-example') == scan
     with pytest.raises(ValueError, match='incomplete'):
@@ -351,7 +355,10 @@ def test_a_cancelled_partial_scan_reuses_only_observed_files_next_time(workspace
         return read(path, **options)
 
     monkeypatch.setattr(name_scan, 'read_regular_observation', count)
-    partial = observe(workspace, cancelled=lambda: bool(opened))
+    # A cancelled scan ends its round, and records how far it got.
+    with pytest.raises(InterruptedError):
+        observe(workspace, cancelled=lambda: bool(opened))
+    partial = read_scan(workspace[1], 'ws-example')
     assert not partial.complete and partial.files_read == 1 and opened == ['a.py']
     complete = observe(workspace)
     assert complete.complete and complete.files_read == 3 and opened == ['a.py', 'a.py', 'b.py', 'c.py']

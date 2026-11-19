@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import os
 import time
-from contextlib import closing
+from contextlib import ExitStack, closing
 from datetime import datetime
 from pathlib import Path
 
@@ -12,6 +12,7 @@ from daecore.config import load_authority, resolve_workspace_policy
 from daecore.file_read import lexical_path
 from daecore.memory.name_state import (
     FinishedNameScan,
+    NameCapture,
     NameObservation,
     outside_every_root,
     root_parts,
@@ -39,15 +40,20 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
     ``unjudged`` receives ``(workspace_id, reason, detail)`` for each
     registered, enabled workspace left out, for the caller to record, and
     ``tally`` (a ``RoundTally``) the names observed in each judged workspace
-    and what the round did with each of them.
+    and what the round did with each of them. Without a store, no memory
+    names anything: each workspace is judged with no names and nothing is
+    written.
     """
     from daecore.workspace.filesystem import root_identity
     from daecore.workspace.registry import load_registry
 
-    capture = capture or store.capture_name_targets(cancelled=cancelled)
+    if capture is None:
+        capture = (store.capture_name_targets(cancelled=cancelled) if store is not None
+                   else NameCapture((), {}, 0, 0, frozenset(), frozenset()))
     entries = {} if registry is None else {entry.workspace_id: entry for entry in registry.workspaces}
+    enabled = sorted((workspace_id, entry) for workspace_id, entry in entries.items() if not entry.disabled)
     # A path no enabled project's root holds is set aside: no observation, so no new row, and its history stays.
-    roots = root_parts(entry.root_path for entry in entries.values() if not entry.disabled)
+    roots = root_parts(entry.root_path for _workspace_id, entry in enabled)
     tracked = tuple(target for target in capture.targets if not outside_every_root(target.reference, roots))
     references = frozenset(target.reference for target in tracked)
     matcher = NameMatcher(references)
@@ -76,15 +82,16 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
 
     opened_path = resolve_index_path(config.index_path)
     validated = []
-    with (closing(open_db_readonly(opened_path, allow_wal=True, metadata_only=True,
-                                   require_current_schema=True)) as connection,
-          closing(GitState(deadline=time.monotonic() + 30, cancelled=cancelled)) as git):
-        moves = NameMoves(git)
-        connection.execute('BEGIN')
-        for workspace_id, entry in sorted(entries.items()):
+    with ExitStack() as stack:
+        if enabled:
+            # Only an enabled project needs the index: a fresh installation may have none yet.
+            connection = stack.enter_context(closing(open_db_readonly(
+                opened_path, allow_wal=True, metadata_only=True, require_current_schema=True)))
+            moves = NameMoves(stack.enter_context(closing(GitState(deadline=time.monotonic() + 30,
+                                                                   cancelled=cancelled))))
+            connection.execute('BEGIN')
+        for workspace_id, entry in enabled:
             check_cancelled()
-            if entry.disabled:
-                continue
             scan = by_workspace.get(workspace_id)
             matched, eligible_paths, file_matches = {}, set(), {}
             reason = unscanned(scan, entry)
@@ -146,7 +153,8 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
                     git_witness=witness, moved_to=moved_to, coverage=scan.coverage,
                     file_paths=tuple(sorted(file_matches.get(reference, ()))),
                 ))
-        connection.rollback()
+        if enabled:
+            connection.rollback()
     check_cancelled()
     current = load_authority('ordinary')
     try:
@@ -158,6 +166,8 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
     if not valid:
         # The registry, policy, index or a root changed while this round matched: it judged nothing.
         return None
+    if store is None:
+        return 0
     completed = tuple(FinishedNameScan(scan.workspace_id, scan.scan_id, scan.finished_at)
                       for _entry, scan in validated)
     return store.commit_name_observations(capture, observations, cancelled=cancelled, completed=completed,

@@ -272,18 +272,42 @@ def test_a_round_that_ends_unfinished_says_why(prepared_workspace, canonical_sto
     with closing(open_db_readonly(config.index_path, allow_wal=True, metadata_only=True,
                                   require_current_schema=True)) as index:
         assert index.execute('SELECT COUNT(*) FROM name_scans').fetchone()[0] == 0
-    monkeypatch.setattr(name_observation, 'observe_names', lambda *_args, **_kwargs: None)
-    assert attempt() == 300.0
+    from daecore.retrieval import name_scan
+
+    walking, walk = threading.Event(), name_scan.walk_files
+
+    def cancel_once_walking(*args, **kwargs):
+        walking.set()
+        return walk(*args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        # Cancelled in the middle of its only workspace: still a cancelled round, not a finished one.
+        patched.setattr(name_scan, 'walk_files', cancel_once_walking)
+        patched.setattr(name_observation, '_cancellation_probe', lambda _stop_event: walking.is_set)
+        assert attempt() == 300.0
+    with monkeypatch.context() as patched:
+        patched.setattr(name_observation, 'observe_names', lambda *_args, **_kwargs: None)
+        assert attempt() == 300.0
 
     def broken(*_args, **_kwargs):
         raise OSError('the index could not be read')
 
-    monkeypatch.setattr(name_observation, 'observe_names', broken)
-    with pytest.raises(OSError):
+    with monkeypatch.context() as patched:
+        patched.setattr(name_observation, 'observe_names', broken)
+        with pytest.raises(OSError):
+            attempt()
+
+    def unopenable(*_args, **_kwargs):
+        raise PermissionError('the store is locked')
+
+    # A store that cannot be opened is a failed round too, and says so.
+    monkeypatch.setattr('daecore.memory.store.MemoryStore', unopenable)
+    with pytest.raises(PermissionError):
         attempt()
     assert [(event['reason'], event.get('detail'), event['level'])
             for event in round_events(home, 'code_references.round_unfinished')] == [
-        ('cancelled', None, 'info'), ('index_unavailable', None, 'info'), ('failed', 'OSError', 'warn')]
+        ('cancelled', None, 'info'), ('cancelled', None, 'info'), ('index_unavailable', None, 'info'),
+        ('failed', 'OSError', 'warn'), ('failed', 'PermissionError', 'warn')]
     assert round_events(home, 'code_references.round_checked') == []
 
 

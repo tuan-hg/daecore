@@ -303,7 +303,8 @@ class RoundTally:
         self._counts(workspace_id)[reason] += 1
 
     def unaccounted(self) -> int:
-        """Names a round observed and neither judged nor gave a reason for, or counted twice."""
+        """The net count discrepancy: in each workspace, how far the reasons given fall short of or exceed
+        the names the round observed there. A name counted twice and another left out cancel."""
         return sum(abs(counts['eligible'] - sum(counts[reason] for reason in ACCOUNTED))
                    for counts in self.counts.values())
 
@@ -314,7 +315,11 @@ class RoundTally:
                 for workspace_id, counts in sorted(self.counts.items())}
 
     def _counts(self, workspace_id: str) -> dict[str, int]:
-        return self.counts.setdefault(workspace_id, dict.fromkeys(('eligible', *ACCOUNTED, UNJUDGED), 0))
+        counts = self.counts.get(workspace_id)
+        if counts is None:
+            # Observing a workspace with no names still enters it: the round judged it.
+            counts = self.counts[workspace_id] = dict.fromkeys(('eligible', *ACCOUNTED, UNJUDGED), 0)
+        return counts
 
 
 def _comparable(previous: NameHistory, observation: NameObservation, reference: NamedReference) -> bool:

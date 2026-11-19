@@ -21,13 +21,14 @@ def name_observation_task(config, *, stop_event=None):
         from daecore.retrieval.name_history import reconcile_name_history
         from daecore.workspace.registry import load_registry
 
-        try:
-            store = MemoryStore(config, create=False)
-        except StoreNotProvisionedError:
-            store = None
+        store = None
         # A round that fails or cannot run writes nothing: every row keeps the scan
         # that last judged it, which readers already treat as unresolved.
         try:
+            try:
+                store = MemoryStore(config, create=False)
+            except StoreNotProvisionedError:
+                pass  # No memory exists to name anything: each workspace is judged with no names.
             cancelled = _cancellation_probe(stop_event)
             capture = store.capture_name_targets(cancelled=cancelled) if store is not None else None
             registry = load_registry()
@@ -36,17 +37,10 @@ def name_observation_task(config, *, stop_event=None):
                 _record('code_references.round_unfinished', 'info', reason='index_unavailable')
                 return 300.0
             unjudged, tally = [], RoundTally()
-            if store is None:
-                # No memory exists to name anything: each complete scan's check has nothing to judge.
-                for scan in results:
-                    if scan.complete:
-                        tally.observed(scan.workspace_id, 0)
-                published = True
-            else:
-                published = reconcile_name_history(
-                    store, config, results, registry=registry, boot_id=boot_id, cancelled=cancelled, capture=capture,
-                    unjudged=unjudged, tally=tally,
-                ) is not None
+            published = reconcile_name_history(
+                store, config, results, registry=registry, boot_id=boot_id, cancelled=cancelled, capture=capture,
+                unjudged=unjudged, tally=tally,
+            ) is not None
             # Say why a workspace went unjudged even when the round must run again.
             for workspace_id, reason, detail in unjudged:
                 _record('code_references.workspace_unjudged', 'warn', workspace_id=workspace_id, reason=reason,
@@ -131,19 +125,23 @@ def observe_names(config, *, boot_id: str, stop_event=None, registry=None, cance
     from daecore.workspace.registry import load_registry
 
     require_operation_authority(Authority.INDEX_GENERATION, Effect.REPLACE)
+    registry = load_registry() if registry is None else registry
+    entries = () if registry is None else registry.workspaces
     if not generations.index_exists(config.index_path):
-        return None
+        # A scan needs the index; with no enabled project, such as on a fresh installation, there is
+        # nothing to check either.
+        return None if any(not entry.disabled for entry in entries) else ()
     base = Path(config.index_path)
     opened_path = resolve_index_path(base)
-    registry = load_registry() if registry is None else registry
     authority = load_authority('ordinary')
-    entries = () if registry is None else registry.workspaces
     cancelled = cancelled or _cancellation_probe(stop_event)
 
     results = []
     with closing(open_db(opened_path)) as conn:
         if schema_version_fault(conn) or name_inventory_faults(conn):
             return None
+        if cancelled():
+            raise InterruptedError('name observation cancelled')
         registered = {entry.workspace_id for entry in entries}
         for (workspace_id,) in conn.execute('SELECT workspace_id FROM name_scans').fetchall():
             if workspace_id not in registered:

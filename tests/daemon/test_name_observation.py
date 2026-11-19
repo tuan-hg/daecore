@@ -114,6 +114,62 @@ def test_cancelled_observation_judges_nothing_and_keeps_the_last_scan(installed_
     assert last_scan() == finished
 
 
+def test_a_walk_cancelled_in_the_last_workspace_ends_the_round(installed_workspace, monkeypatch):
+    from daecore.retrieval import name_scan
+
+    config, _, entry = installed_workspace
+    walking, walk = threading.Event(), name_scan.walk_files
+
+    def cancel_once_walking(*args, **kwargs):
+        walking.set()
+        return walk(*args, **kwargs)
+
+    monkeypatch.setattr(name_scan, 'walk_files', cancel_once_walking)
+    # The walk stops with a cancelled receipt; the round must end there, not return a cut-short scan for
+    # the round to finish with.
+    with pytest.raises(InterruptedError):
+        run(config, cancelled=walking.is_set)
+    with closing(open_db_readonly(config.index_path, allow_wal=True, metadata_only=True)) as conn:
+        scan = read_scan(conn, entry.workspace_id)
+    assert not scan.complete and scan.error == 'InterruptedError'
+
+
+def test_a_round_without_memories_judges_each_project_with_no_names(installed_workspace, tmp_path):
+    import json
+
+    config, home, entry = installed_workspace
+    register_workspace(WorkspaceEntry(workspace_id='ws-away', display_name='Away',
+                                      root_path=str(tmp_path / 'away'), availability='missing'))
+    write_authority(home, workspace_ids=(entry.workspace_id, 'ws-away'))
+    task = name_observation.name_observation_task(config)
+    with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
+        assert task() is None
+    events = [json.loads(line) for line in (home / 'daemon_events.jsonl').read_text(encoding='utf-8').splitlines()]
+    # The same reasons a round with memories gives: no store must not hide a project it could not judge.
+    assert [(event['workspace_id'], event['reason']) for event in events
+            if event['kind'] == 'code_references.workspace_unjudged'] == [('ws-away', 'workspace_unavailable')]
+    assert [(event['workspaces'], event['unaccounted']) for event in events
+            if event['kind'] == 'code_references.round_checked'] == [({'ws-names': {'eligible': 0}}, 0)]
+
+
+def test_an_installation_with_nothing_to_check_finishes_its_rounds(tmp_path, monkeypatch):
+    import json
+
+    home = tmp_path / 'home'
+    home.mkdir()
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    write_authority(home)
+    # No project, no memory and no index yet, as on a fresh installation.
+    config = SimpleNamespace(index_path=home / 'index.db', embedder_model='test', memory_root=home / 'memory',
+                             repo_root=tmp_path)
+    task = name_observation.name_observation_task(config)
+    with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
+        assert task() is None
+    events = [json.loads(line) for line in (home / 'daemon_events.jsonl').read_text(encoding='utf-8').splitlines()]
+    assert [(event['kind'], event.get('workspaces')) for event in events
+            if event['kind'].startswith('code_references.')] == [('code_references.round_checked', {})]
+
+
 def test_scheduler_callbacks_in_one_process_share_its_proved_epoch(installed_workspace):
     config, _, entry = installed_workspace
     identities = []
