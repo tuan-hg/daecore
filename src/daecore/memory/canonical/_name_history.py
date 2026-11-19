@@ -169,11 +169,9 @@ def _target(row) -> NameTarget:
     return target
 
 
-def read_targets(conn, *, cancelled=None):
+def read_targets(conn):
     for row in conn.execute(f'SELECT {_TARGET_COLUMNS} FROM name_targets '
                             'ORDER BY record_id,assertion_id,name_key'):
-        if cancelled is not None and cancelled():
-            raise InterruptedError('name target capture cancelled')
         yield _target(row)
 
 

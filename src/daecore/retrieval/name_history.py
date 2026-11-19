@@ -198,13 +198,12 @@ def read_names_upkeep(store, index_path, *, config, boot_id, recent: list | None
     """Count current, visible memories' names by state with the ordinary read predicate.
 
     ``recent`` receives ``(record_id, name, since)`` for each recently missing name.
-    Every count is None when the configuration or index cannot be read.
+    Every count is None when the configuration or index cannot be read. Only owned
+    memories are tracked, and a reader may always see them, so no import consent
+    bounds the count.
     """
-    from daecore.memory.consent import consent_state
-    from daecore.memory.policy import record_is_consented
     from daecore.memory.support_reads import upkeep_snapshot
 
-    consent = consent_state()
     totals = dict.fromkeys(('flagged_memories', 'recently_missing', 'unchecked', 'not_tracked'))
     with upkeep_snapshot(store, index_path, config=config, withdrawals_only=True) as (reader, index):
         view = read_name_support(reader, index, boot_id=boot_id)
@@ -212,13 +211,10 @@ def read_names_upkeep(store, index_path, *, config, boot_id, recent: list | None
             totals = dict.fromkeys(totals, 0)
             for batch in reader.iter_record_batches(batch_size=128):
                 check_read_budget()
-                page = view.counts((record for record in batch if record.is_current
-                                    and not record.pending_winner_for and record_is_consented(record, consent)),
+                page = view.counts((record for record in batch if record.is_current and not record.pending_winner_for),
                                    recent=recent)
                 totals = {key: totals[key] + page[key] for key in totals}
     check_read_budget()
-    if consent_state() != consent:
-        raise RuntimeError('memory source access changed during the names count; retry')
     return totals
 
 

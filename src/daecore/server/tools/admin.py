@@ -55,9 +55,8 @@ def _citation_block(resolved_index_path) -> dict:
 
 
 def _names_block(resolved_index_path) -> dict:
-    """The memories a code name gone from every workspace flags, the first of them shown, owned first and most
-    recently missing first. The queue is reused while every fact it was read from is unchanged."""
-    from daecore.memory.consent import consent_state
+    """The owned memories a code name gone from every workspace flags, the first of them shown, most recently
+    missing first. The queue is reused while every fact it was read from is unchanged."""
     from daecore.memory.name_support import flagged_queue
     from daecore.memory.records.annotations import annotation_previews, note_preview_block
     from daecore.memory.support_reads import upkeep_snapshot
@@ -69,21 +68,18 @@ def _names_block(resolved_index_path) -> dict:
         if store is None:
             # No memory yet writes a code name.
             return {'flagged_memories': 0, 'recently_missing': 0, 'complete': True}
-        consent = consent_state()
         with upkeep_snapshot(store, resolved_index_path, config=context.config(), withdrawals_only=True) as (
                 reader, index):
             view = current_name_support(reader, index)
             if view is None or not view.readable:
                 # Scans that cannot be read leave the queue unknown, which is not an empty one.
                 raise RuntimeError('the code reference scans could not be read')
-            queue = flagged_queue(view, consent)
+            queue = flagged_queue(view)
             for memory in queue.flagged[:QUEUE_SHOWN]:
                 observation = reader.observe_record(memory.id)
                 notes = note_preview_block(annotation_previews(observation.record)) if observation else None
                 shown.append({'id': memory.id, 'missing': len(memory.names),
                               **({'annotations': notes} if notes is not None else {})})
-    if consent_state() != consent:
-        raise RuntimeError('memory source access changed during the code reference read; retry')
     block = {'flagged_memories': len(queue.flagged), 'recently_missing': queue.recently_missing,
              'complete': queue.complete}
     if shown:
@@ -208,12 +204,13 @@ def health(
     `recheck` gives the first five memories holding them, owned first, worst
     first, then newest, each with the repair its worst citation needs: the
     citation, its file, the repair tool and its revision tokens, as recall's
-    `support` shows them. `code_references` counts `flagged_memories`, whose
-    written file, function or flag names are gone from every workspace for
-    24 hours, and `recently_missing` names gone for less; `complete` is
-    false while some workspace has no current full scan, when nothing can be
-    flagged yet. `review` gives the first five flagged memories, owned first
-    and most recently missing first, with how many names each is `missing`.
+    `support` shows them. `code_references` counts `flagged_memories`, owned
+    memories whose written file, function or flag names are gone from every
+    workspace for 24 hours, and `recently_missing` names gone for less;
+    `complete` is false while some workspace has no current full scan, when
+    nothing can be flagged yet. `review` gives the first five flagged
+    memories, most recently missing first, with how many names each is
+    `missing`.
     A memory listed with notes carries `annotations` counting them. A queue
     that could not be read is named in `notices`; a count that could not be
     read is null. During an integrity breach nothing is read but the breach.

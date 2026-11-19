@@ -52,6 +52,24 @@ def test_clear_and_possible_records_are_both_listable_and_can_be_separated(store
         assert view.metadata()['files_unchecked'] == 0
 
 
+def test_an_imported_memory_is_neither_matched_nor_unchecked(store):
+    """Only owned memories' file names are tracked; an import naming the same file is outside the filter."""
+    from daecore.memory.records.coordinates import Origin
+    from tests._helpers.memory_state import set_exact_record_state
+    from tests._helpers.records import make_record
+
+    owned = store.remember('Read `server/config.py`.', author=MemoryAuthor(workspace_id='workspace'), now=NOW).record
+    imported = make_record('Read `server/config.py`.', origin=Origin.IMPORTED, origin_subtype='codex',
+                           metadata={'_daecore_source_id': 'src_' + '1' * 32})
+    set_exact_record_state(store, [imported])
+    _scan(store)
+    with store.database.query_snapshot() as reader:
+        # No consent filter, so the import reaches the read and only its ownership keeps it out.
+        view = NameFileRead(reader, workspaces=('workspace',), roots=ROOTS, consent=None).select('server/config.py')
+        assert view.matching_ids() == (owned.id,)
+        assert view.metadata()['files_unchecked'] == 0
+
+
 def test_a_bare_name_is_only_possible_even_when_its_workspace_holds_one_such_file(store):
     """The memory may mean a same-named file elsewhere, so one witness does not make it clear."""
     record = store.remember('Read `config.py`.', author=MemoryAuthor(workspace_id='workspace'), now=NOW).record

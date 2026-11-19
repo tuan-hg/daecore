@@ -40,12 +40,13 @@ from daecore.memory.records.schema import MemoryRecord
 from daecore.time_utils import format_time
 
 _EVENTS_PAGE_MAX = 200
-OWNED_ONLY_SECTIONS = ('lineage', 'bodies', 'lifecycle_details')
+OWNED_ONLY_SECTIONS = ('lineage', 'bodies', 'lifecycle_details', 'code_references')
 """The sections only owned memory has. An imported memory's source owns its
-history and liveness, so none is fabricated for it; its notes, events and
-deliveries are kept here as for any memory."""
-OWNED_ONLY_NOTE = ('An imported memory has no lineage, bodies or lifecycle_details: its source owns its '
-                   'history, so Daecore keeps no corrections, other wording or lifecycle for it.')
+history, liveness and upkeep, so none is fabricated for it; its notes, events
+and deliveries are kept here as for any memory."""
+OWNED_ONLY_NOTE = ('An imported memory has no lineage, bodies, lifecycle_details or code_references: the agent '
+                   'that wrote it keeps it, so Daecore keeps no corrections, other wording, lifecycle or code '
+                   'checks for it.')
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,9 +125,12 @@ def inspect_memory(store, observation, view: MemoryView) -> dict[str, Any]:
               if (facts := citation_facts(entry, judgment.status, judgment.moved_to))}
     if stated:
         payload['citation_facts'] = stated
-    if view.reads('code_references'):
+    from daecore.memory.name_state import tracks_code_references
+
+    tracked = tracks_code_references(record)
+    if view.reads('code_references') and tracked:
         payload['code_references'] = read.names_details(record)
-    payload['watched_files'] = _watched_files(store, record, events, undone)
+    payload['watched_files'] = _watched_files(store, record, events, undone) if tracked else []
     payload['read_state'] = [observation.memory_revision]
     payload['annotations'] = _annotations_payload(record)
     payload['delivered_queries'] = _delivered_queries_payload(

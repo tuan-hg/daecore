@@ -101,6 +101,15 @@ class NameTarget:
             ensure_ascii=False, separators=(',', ':')).encode()).hexdigest())
 
 
+def tracks_code_references(record) -> bool:
+    """Whether Daecore checks the code names this memory mentions: owned memories only.
+
+    An imported memory belongs to the agent that wrote it, which keeps it up to
+    date, so it has no tracked names, counts, flags or file matches.
+    """
+    return record.is_owned
+
+
 def current_targets(record, basis) -> tuple[NameTarget, ...]:
     return tuple(NameTarget(record.id, record.incarnation_id, basis.identity, basis.asserted_at,
                             basis.content_digest, reference) for reference in extract_names(record.content))

@@ -11,6 +11,7 @@ from daecore.memory.name_state import (
     ASSERTION_BASIS_EVENT_TYPES,
     assertion_basis,
     read_assertion_targets,
+    tracks_code_references,
 )
 from daecore.request_deadline import check_read_budget
 from daecore.time_utils import format_time
@@ -88,8 +89,10 @@ class NameFileRead:
             return
         for batch in self.reader.iter_record_batches(batch_size=128, consent=self.consent, current_only=self.state == 'current'):
             check_read_budget()
-            batch = [record for record in batch if not record.pending_winner_for
+            batch = [record for record in batch if not record.pending_winner_for and tracks_code_references(record)
                      and (self.state != 'retired' or not record.is_current)]
+            if not batch:
+                continue
             ids = [record.id for record in batch]
             events = self.reader.subject_events_for_records(ids, event_types=ASSERTION_BASIS_EVENT_TYPES)
             undone = self.reader.undone_effects(ids)

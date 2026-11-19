@@ -206,7 +206,9 @@ referrers, with an inspection route for more. These summaries follow the write
 and cannot undo it; an unavailable summary is reported separately.
 
 A memory's code references are the file paths, code names and command flags
-its text mentions. `support.code_references.missing` counts those present after
+its text mentions. Daecore tracks them for owned memories only: a memory imported
+from an agent's own memory files is kept by that agent, so it has no code
+reference counts, flags or file matches. `support.code_references.missing` counts those present after
 the memory was saved and absent across complete workspace scans for at least
 24 hours, in recall, browse, recent_context and inspect alike. A reference
 still present in another registered workspace does not
@@ -224,8 +226,8 @@ the same condition.
 
 `health` reads its two review queues only when `include` names them. With
 `code_references` it counts the flagged memories and the references missing
-everywhere for less than a day, shows the first five flagged memories, owned
-first and most recently missing first, and says `complete: false` while some
+everywhere for less than a day, shows the first five flagged memories, most
+recently missing first, and says `complete: false` while some
 workspace has no current full scan, as after a restart until Daecore finishes
 fresh scans. `daecore memory health` counts them too, with the references some
 workspace has not checked since the memory was saved. `daecore memory health -v`

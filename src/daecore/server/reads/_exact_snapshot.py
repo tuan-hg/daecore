@@ -235,7 +235,7 @@ class Snapshot:
         if self._flagged is None:
             view = (current_name_support(self.reader, self.searcher.conn if self.searcher else None)
                     if self.reader is not None else None)
-            self._flagged = flagged_queue(view, self.policy['consent'])
+            self._flagged = flagged_queue(view)
             if not self._flagged.complete:
                 self.degradations.append('code_references_incomplete')
         return self._flagged

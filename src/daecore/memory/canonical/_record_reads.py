@@ -402,8 +402,9 @@ class RecordReads:
         ).fetchone()
         return row is not None
 
-    def name_targets(self, *, cancelled=None):
-        return tuple(_name_history.read_targets(self._connection(), cancelled=cancelled))
+    def name_targets(self):
+        """Every stored name of every assertion; a round reads its batches' names instead."""
+        return tuple(_name_history.read_targets(self._connection()))
 
     def name_assertion_targets(self, record_ids, *, assertion_ids=None):
         return _name_history.assertion_targets(self._connection(), record_ids, assertion_ids=assertion_ids)

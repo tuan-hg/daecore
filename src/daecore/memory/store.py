@@ -587,22 +587,40 @@ class MemoryStore:
         )
 
     def capture_name_targets(self, *, cancelled=None):
-        """Capture current assertions and retained local name histories together."""
-        from daecore.memory.name_state import NameCapture, assertion_basis, current_targets
+        """Capture tracked memories' current assertions and retained local name histories together.
+
+        Only memories whose names are tracked take part, on both sides: a stored
+        name left out of the extraction would otherwise read as one the rules no
+        longer find, and the round would delete its history.
+        """
+        from daecore.memory.name_state import (
+            NameCapture,
+            assertion_basis,
+            current_targets,
+            tracks_code_references,
+        )
+
+        def check_cancelled():
+            if cancelled is not None and cancelled():
+                raise InterruptedError('name target capture cancelled')
 
         with self._observation_snapshot() as reader:
             generation = reader.erasure_generation_floor()
             history_revision = reader.name_history_revision()
-            targets = {(target.record_id, target.assertion_id, target.key): target
-                       for target in reader.name_targets(cancelled=cancelled)}
-            extracted = set()
+            targets, extracted = {}, set()
             for batch in reader.iter_record_batches(batch_size=256):
+                check_cancelled()
+                batch = [record for record in batch if tracks_code_references(record)]
+                if not batch:
+                    continue
                 ids = [record.id for record in batch]
                 events = reader.subject_events_for_records(ids)
                 undone = reader.undone_effects(ids)
+                # Every assertion's stored names, earlier ones included, so an undo finds its history.
+                for stored in reader.name_assertion_targets(ids).values():
+                    targets.update(((target.record_id, target.assertion_id, target.key), target) for target in stored)
                 for record in batch:
-                    if cancelled is not None and cancelled():
-                        raise InterruptedError('name target capture cancelled')
+                    check_cancelled()
                     found = {(target.record_id, target.assertion_id, target.key): target
                              for target in current_targets(record, assertion_basis(record, events[record.id], undone[record.id]))}
                     targets.update(found)

@@ -34,7 +34,21 @@ def remember(served, text, *, project=True):
     return record
 
 
-def observe(served, *, present=False, age=0, boot=None, complete=True, cancelled=None, before_commit=None):
+def legacy_capture(store, capture, records):
+    """A capture as rounds made it before only owned memories were tracked: ``records``' names judged too."""
+    from daecore.memory.name_state import assertion_basis, current_targets
+
+    added = []
+    for record in records:
+        basis = assertion_basis(record, store.subject_events_for_record(record.id),
+                                store.database.undone_effects_for_record(record.id))
+        added.extend(current_targets(record, basis))
+    targets = (*capture.targets, *added)
+    return replace(capture, targets=targets, histories=store.name_histories({target.record_id for target in targets}),
+                   extracted=capture.extracted | {(target.record_id, target.assertion_id, target.key) for target in added})
+
+
+def observe(served, *, present=False, age=0, boot=None, complete=True, cancelled=None, before_commit=None, legacy=()):
     _, base, store = served
     registry = load_registry()
     registry = Registry(tuple(replace(entry, root_identity=root_identity(Path(entry.root_path)))
@@ -54,16 +68,18 @@ def observe(served, *, present=False, age=0, boot=None, complete=True, cancelled
     if before_commit is not None:
         before_commit()
     capture = store.capture_name_targets()
+    if legacy:
+        capture = legacy_capture(store, capture, legacy)
     store.commit_name_observations(capture, {target: tuple(NameObservation(
         scan.workspace_id, scan.scan_id, scan.boot_id, scan.started_at, scan.finished_at,
         scan.coverage_hash, present if scan.complete else None) for scan in scans) for target in capture.targets},
         cancelled=cancelled)
 
 
-def flag(served):
-    observe(served, present=True, age=ABSENCE_SECONDS * 2)
-    observe(served, age=ABSENCE_SECONDS + 100)
-    observe(served)
+def flag(served, *, legacy=()):
+    observe(served, present=True, age=ABSENCE_SECONDS * 2, legacy=legacy)
+    observe(served, age=ABSENCE_SECONDS + 100, legacy=legacy)
+    observe(served, legacy=legacy)
 
 
 def test_every_listing_counts_the_missing_names_and_inspect_lists_them(served, monkeypatch):
@@ -250,17 +266,18 @@ def test_operator_count_requires_the_published_live_daemon_and_matches_mcp(serve
     assert rendered(tools['health'](include=['code_references']))['code_references']['flagged_memories'] == 1
 
 
-def test_import_consent_and_due_erasure_bound_the_health_count(served, tmp_path):
+def test_only_owned_memories_flag_and_due_erasure_bounds_the_health_count(served, tmp_path):
     from types import SimpleNamespace
 
     from daecore.memory.consent import consent_state
     from daecore.memory.forget import FORGET_DELAY, plan_forget, schedule_forget
+    from daecore.memory.name_state import NameReview, assertion_basis, current_targets
     from daecore.memory.records.coordinates import Origin
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
     from daecore.server.lifecycle import get_context
     from daecore.status.memory_health import build_memory_health
-    from daecore.sync.consent import apply_disconnect, grant_install_sources, plan_disconnect
+    from daecore.sync.consent import grant_install_sources
     from tests._helpers.memory_state import set_exact_record_state
     from tests._helpers.records import make_record
     from tests.daemon.test_name_reader_identity import publish
@@ -270,23 +287,42 @@ def test_import_consent_and_due_erasure_bound_the_health_count(served, tmp_path)
     source.mkdir()
     grant_install_sources([SimpleNamespace(kind='codex', consent_key='imported:codex', workspace_id=None,
                                            path=source, files=(), segment_key='')])
-    imported = make_record('The imported installer uses `OldInstaller`.', origin=Origin.IMPORTED,
-        origin_subtype='codex', created_at=utc_now() - timedelta(days=3),
+    imported = make_record('The imported installer uses `OldInstaller` from `installer/setup.py`.',
+        origin=Origin.IMPORTED, origin_subtype='codex', created_at=utc_now() - timedelta(days=3),
         metadata={'_daecore_source_id': consent_state()['imported:codex']['source_id']})
     set_exact_record_state(store, [imported])
     with closing(connections.open_db(base)) as index:
         index_projection.project_record(index, imported, [1., 0., 0.])
         index.commit()
-    owned = remember(served, 'The owned installer uses `OldInstaller`.')
-    flag(served)
+    owned = remember(served, 'The owned installer uses `OldInstaller` from `installer/setup.py`.')
+    # Rounds from before only owned memories were tracked judged the import too, and a reader acknowledged
+    # one of its disappearances: rows that stay in the store but that no reader or review action uses.
+    flag(served, legacy=(imported,))
+    basis = assertion_basis(imported, store.subject_events_for_record(imported.id),
+                            store.database.undone_effects_for_record(imported.id))
+    path = next(target for target in current_targets(imported, basis) if target.reference.value == 'installer/setup.py')
+    seen = max(row.last_seen for row in store.name_histories((imported.id,))[imported.id, basis.identity, path.key].values())
+    store.database.change_name_reviews(imported.id, memory_revision=store.observe(imported.id).memory_revision,
+                                       assertion_id=basis.identity,
+                                       entries={path.key: NameReview(seen, 'Kept by its agent.', seen + 1, None, None)})
+    kept = store.database.name_reviews((imported.id,))
     publish()
-    assert rendered(tools['inspect'](id=imported.id))['support']['code_references'] == {'missing': 1}
+    # The agent that wrote the import keeps it, so the same vanished names flag the owned memory alone, and
+    # inspect leaves the import's code-name section and watched files out, not empty.
+    assert rendered(tools['inspect'](id=owned.id))['support']['code_references'] == {'missing': 2}
+    assert rendered(tools['inspect'](id=owned.id))['watched_files']
+    assert 'support' not in rendered(tools['inspect'](id=imported.id))
+    asked = rendered(tools['inspect'](id=imported.id, include=['code_references']))
+    assert 'code_references' not in asked and 'watched_files' not in asked
+    assert [notice['code'] for notice in asked['notices']] == ['sections_not_applicable']
     names = rendered(tools['health'](include=['code_references']))['code_references']
-    # Owned memory leads the review, ahead of an import flagged at the same moment.
-    assert names['flagged_memories'] == 2
-    assert [item['id'] for item in names['review']] == [shown(owned.id), shown(imported.id)]
-    apply_disconnect(plan_disconnect(consent_state()['imported:codex']['source_ref']))
-    assert rendered(tools['health'](include=['code_references']))['code_references']['flagged_memories'] == 1
+    assert names['flagged_memories'] == 1
+    assert [item['id'] for item in names['review']] == [shown(owned.id)]
+    # Neither acknowledging nor withdrawing reaches the import's stored acknowledgment.
+    for operation in ('acknowledge', 'withdraw'):
+        refused = _acknowledge(tools, imported, store, ['installer/setup.py'], operation=operation)
+        assert refused['error']['code'] == 'code_references_not_flagged', refused
+    assert store.database.name_reviews((imported.id,)) == kept != {}
     config = get_context().config()
     asked = utc_now() - FORGET_DELAY - timedelta(minutes=1)
     with operation_scope('daecore.cli.forget.schedule', initiator=Initiator.CLI):
@@ -601,9 +637,9 @@ def test_the_flagged_queue_is_read_once_until_a_memory_or_its_names_change(serve
     reads = []
     queue = name_support.NameSupportRead.queue
 
-    def counted(view, consent):
+    def counted(view):
         reads.append(view)
-        return queue(view, consent)
+        return queue(view)
 
     monkeypatch.setattr(name_support.NameSupportRead, 'queue', counted)
     flagged = {'query': {'where': {'code_references': 'flagged'}}, 'workspaces': 'all'}

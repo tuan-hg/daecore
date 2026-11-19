@@ -186,9 +186,10 @@ class InspectionPager:
             else:
                 payload.pop('continuation', None)
 
-        if 'code_references' in self.active:
+        if 'code_references' in self.active and 'code_references' in payload:
             self._names_page(result, payload, names, pending, continuation)
         elif 'code_references' in self.sections:
+            # An imported memory has no tracked names, so the section is absent, not empty.
             payload.pop('code_references', None)
 
         if 'bodies' not in self.active or 'expanded_bodies' not in payload:

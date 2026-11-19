@@ -5,6 +5,7 @@ import sys
 import threading
 import time
 from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -631,8 +632,23 @@ def test_cancellation_stops_capture_and_the_batches_still_to_come(store, monkeyp
     assert marker.revision == 1 and marker.scan_id is None and marker.finished_at is None
 
 
+def seed_imported_rows(store, record):
+    """Rows an imported memory kept from before only owned memories' names were tracked.
+
+    An ordinary round no longer captures an import, so a capture built for it by hand writes them."""
+    basis = assertion_basis(record, store.subject_events_for_record(record.id),
+                            store.database.undone_effects_for_record(record.id))
+    targets = current_targets(record, basis)
+    for at, present in ((1, True), (100, False), (101 + ABSENCE_SECONDS, False)):
+        capture = replace(store.capture_name_targets(), targets=targets, histories=store.name_histories((record.id,)),
+                          extracted=frozenset((target.record_id, target.assertion_id, target.key) for target in targets))
+        capture_and_observe(store, basis.asserted_at + at, present, capture=capture)
+    assert 'old.py' in current_flags(store, record.id)
+    return basis
+
+
 @pytest.mark.parametrize('change', ['unchanged', 'body', 'revoked'])
-def test_imports_keep_unchanged_history_and_remove_replaced_or_revoked_evidence(tmp_path, monkeypatch, change):
+def test_rounds_leave_imports_alone_and_imports_remove_replaced_or_revoked_rows(tmp_path, monkeypatch, change):
     from daecore.memory.native_import import (
         discover_native_memory_sources,
         import_native_memory_sources,
@@ -652,9 +668,17 @@ def test_imports_keep_unchanged_history_and_remove_replaced_or_revoked_evidence(
     import_native_memory_sources(config, [source])
     with closing(MemoryStore(config)) as store:
         record, = store.list_records()
-        basis = assertion_basis(record, store.subject_events_for_record(record.id), store.database.undone_effects_for_record(record.id))
-        seed_flag(store, record.id, at=basis.asserted_at)
+        basis = seed_imported_rows(store, record)
         prior = store.name_histories((record.id,))
+        # An ordinary round neither captures the import nor touches the rows it kept: a stored name it left
+        # out of extraction would otherwise read as one the rules no longer find, and lose its history.
+        capture = store.capture_name_targets()
+        assert capture.targets == ()
+        # A stop request still ends a capture whose batches hold only imports.
+        with pytest.raises(InterruptedError, match='capture cancelled'):
+            store.capture_name_targets(cancelled=lambda: True)
+        capture_and_observe(store, basis.asserted_at + 200 + ABSENCE_SECONDS, True, capture=capture)
+        assert store.name_histories((record.id,)) == prior and len(store.database.name_targets()) == 1
     if change == 'revoked':
         ids = native_mirror_record_ids(config, source.consent_key)
         _revoke_consent(source)
@@ -667,8 +691,6 @@ def test_imports_keep_unchanged_history_and_remove_replaced_or_revoked_evidence(
     with closing(MemoryStore(config)) as store:
         if change == 'unchanged':
             assert store.name_histories((record.id,)) == prior
-            assert 'old.py' in current_flags(store, record.id)
         else:
             assert store.name_histories((record.id,)) == {}
             assert store.database.name_targets() == ()
-            assert not current_flags(store, record.id)

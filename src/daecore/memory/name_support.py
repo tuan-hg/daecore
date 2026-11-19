@@ -14,6 +14,7 @@ from daecore.memory.name_state import (
     countdown_start,
     missing_workspaces,
     read_assertion_targets,
+    tracks_code_references,
 )
 from daecore.named_references import extract_names
 from daecore.storage.database import DB_ERRORS
@@ -121,7 +122,6 @@ class NamesAssessment:
 @dataclass(frozen=True, slots=True)
 class QueuedMemory:
     id: str
-    owned: bool
     # The latest sighting among its missing names: when the most recent of them disappeared.
     missing_at: float | None
     names: tuple[str, ...]
@@ -129,7 +129,7 @@ class QueuedMemory:
 
 @dataclass(frozen=True, slots=True)
 class NamesQueue:
-    """The memories a code name gone from every workspace flags, owned first and most recently missing first.
+    """The memories a code name gone from every workspace flags, most recently missing first.
 
     ``complete`` is false while some workspace has no current full scan or the scans cannot be read: then no
     name can be judged missing, and the queue is empty. ``recently_missing`` counts names missing from every
@@ -196,10 +196,11 @@ class NameSupportRead:
         return bool(self.scans) and len(self.scans) == len(self.entries)
 
     def prefetch(self, records) -> None:
-        """Share bounded canonical history reads across an already admitted batch."""
+        """Share bounded canonical history reads across an already admitted batch; only tracked memories have any."""
         if not self.entries:
             return
-        ids = tuple(dict.fromkeys(record.id for record in records if record.id not in self.events))
+        ids = tuple(dict.fromkeys(record.id for record in records
+                                  if record.id not in self.events and tracks_code_references(record)))
         for offset in range(0, len(ids), 400):
             batch = ids[offset:offset + 400]
             self.events.update(self.reader.subject_events_for_records(batch))
@@ -243,12 +244,14 @@ class NameSupportRead:
         gone once 24 hours have passed since its latest disappearance or
         sighting, by the earliest current scan, and recently missing before
         that. ``exhaustive`` also counts names a stopped check never stored,
-        which only a count needs.
+        which only a count needs. A memory whose names are not tracked, such
+        as an imported one, has none of these states and counts nowhere.
         """
         from daecore.request_deadline import check_read_budget
 
         check_read_budget()
-        if record is None or not record.is_current or record.pending_winner_for:
+        if (record is None or not record.is_current or record.pending_winner_for
+                or not tracks_code_references(record)):
             return NamesAssessment()
         if not self.entries:
             # With no workspace at all, no name can ever be checked.
@@ -324,19 +327,21 @@ class NameSupportRead:
         finally:
             self._release()
 
-    def queue(self, consent) -> NamesQueue:
-        """The review queue, judged only for the memories that can hold a name missing everywhere."""
-        from daecore.memory.policy import record_is_consented
+    def queue(self) -> NamesQueue:
+        """The review queue, judged only for the memories that can hold a name missing everywhere.
 
+        Only owned memories are tracked, and a reader may always see them, so no import consent bounds it.
+        """
         if not self.readable or not self.complete:
             return NamesQueue(complete=False)
         flagged, recent = [], 0
         candidates = self.reader.name_flag_candidates(tuple(self.entries))
         for offset in range(0, len(candidates), 400):
-            # A retired memory's observations stay in the store but never flag it: skip reading its history.
+            # A retired or imported memory's observations stay in the store but never flag it: skip reading
+            # its history.
             records = [record for record in map(self.reader.get_record, candidates[offset:offset + 400])
                        if record is not None and record.is_current and not record.pending_winner_for
-                       and record_is_consented(record, consent)]
+                       and tracks_code_references(record)]
             try:
                 self.prefetch(records)
                 for record in records:
@@ -344,24 +349,23 @@ class NameSupportRead:
                     recent += found.recently_missing
                     if found.gone:
                         sightings = [name.last_seen for name in found.gone if name.last_seen is not None]
-                        flagged.append(QueuedMemory(record.id, record.is_owned, max(sightings, default=None),
+                        flagged.append(QueuedMemory(record.id, max(sightings, default=None),
                                                      tuple(name.name for name in found.gone)))
             finally:
                 self._release()
-        flagged.sort(key=lambda memory: (not memory.owned, memory.missing_at is None, -(memory.missing_at or 0),
-                                         memory.id))
+        flagged.sort(key=lambda memory: (memory.missing_at is None, -(memory.missing_at or 0), memory.id))
         return NamesQueue(True, tuple(flagged), recent)
 
-    def queue_state(self, consent) -> str:
+    def queue_state(self) -> str:
         """A digest of every fact the queue is read from, so an equal state reads an equal queue: the store,
         its text and eligibility, its name history (rounds and acknowledgments), the assertions names are
-        judged for, each workspace's observations so far, even of a round not yet finished, consent, the
-        serving process and the workspaces with their current scans."""
+        judged for, each workspace's observations so far, even of a round not yet finished, the serving
+        process and the workspaces with their current scans."""
         reader = self.reader
         markers = reader.name_observation_markers(tuple(sorted(self.entries)))
         facts = (reader.publication_epoch(), reader.query_revision(), reader.name_history_revision(),
                  reader.name_assertion_revision(),
-                 sorted((key, asdict(marker)) for key, marker in markers.items()), consent, self.boot_id,
+                 sorted((key, asdict(marker)) for key, marker in markers.items()), self.boot_id,
                  sorted((key, entry.root_identity) for key, entry in self.entries.items()),
                  sorted((key, scan.scan_id, scan.boot_id, scan.coverage_hash, scan.policy_hash, scan.started_at,
                          scan.finished_at) for key, scan in self.scans.items()))
@@ -386,7 +390,7 @@ _reused: NamesQueue | None = None
 _reuse_lock = threading.Lock()
 
 
-def flagged_queue(view: NameSupportRead | None, consent) -> NamesQueue:
+def flagged_queue(view: NameSupportRead | None) -> NamesQueue:
     """``view``'s review queue, reused while every fact it was read from is unchanged.
 
     ``view`` is None when no index or serving process can judge names, which leaves the queue unknown.
@@ -394,11 +398,11 @@ def flagged_queue(view: NameSupportRead | None, consent) -> NamesQueue:
     global _reused
     if view is None or not view.readable or not view.complete:
         return NamesQueue(complete=False)
-    state = view.queue_state(consent)
+    state = view.queue_state()
     with _reuse_lock:
         if _reused is not None and _reused.state == state:
             return _reused
-    queue = replace(view.queue(consent), state=state)
+    queue = replace(view.queue(), state=state)
     with _reuse_lock:
         _reused = queue
     return queue

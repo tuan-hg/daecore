@@ -561,12 +561,12 @@ class NamesReview(TypedDict):
 
 
 class HealthNames(TypedDict, total=False):
-    # The review queue, when asked for: memories a code reference gone from every workspace for
+    # The review queue, when asked for: owned memories a code reference gone from every workspace for
     # 24 hours flags, references gone for less, and whether every workspace has a current full scan.
     flagged_memories: int
     recently_missing: int
     complete: bool
-    # The first flagged memories, owned first and most recently missing first.
+    # The first flagged memories, most recently missing first.
     review: list[NamesReview]
     # The operator's figures, with telemetry: references some workspace has not checked since the
     # memory was saved, and references no workspace ever held.

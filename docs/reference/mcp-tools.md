@@ -1615,12 +1615,13 @@ whether recall gets that complete result now, null before it has served.
 `recheck` gives the first five memories holding them, owned first, worst
 first, then newest, each with the repair its worst citation needs: the
 citation, its file, the repair tool and its revision tokens, as recall's
-`support` shows them. `code_references` counts `flagged_memories`, whose
-written file, function or flag names are gone from every workspace for
-24 hours, and `recently_missing` names gone for less; `complete` is
-false while some workspace has no current full scan, when nothing can be
-flagged yet. `review` gives the first five flagged memories, owned first
-and most recently missing first, with how many names each is `missing`.
+`support` shows them. `code_references` counts `flagged_memories`, owned
+memories whose written file, function or flag names are gone from every
+workspace for 24 hours, and `recently_missing` names gone for less;
+`complete` is false while some workspace has no current full scan, when
+nothing can be flagged yet. `review` gives the first five flagged
+memories, most recently missing first, with how many names each is
+`missing`.
 A memory listed with notes carries `annotations` counting them. A queue
 that could not be read is named in `notices`; a count that could not be
 read is null. During an integrity breach nothing is read but the breach.
@@ -1748,7 +1749,7 @@ lifecycle credit.
     },
     "include": {
       "default": [],
-      "description": "Distinct requested sections; [] requests no explicit expansion. Small useful context may appear automatically; more names available omitted sections. Memory: events (this page's projected history, total and cursor); delivered_queries (recent completed response deliveries, not proof of host use, and lifecycle-credit flags); lineage (paged correction relationships across the retained component, including merge branches and the dates and reasons of corrections whose predecessors were forgotten); lifecycle_details (full state and deadlines); hashes (revision and citation target bindings, and an imported memory's file and piece hashes); bodies (exact wording of every other memory in its correction history, earlier or later, up to 32 bodies per page); provenance (workspace, origin, stored metadata and continuity); code_references (every exact missing code reference, its workspaces and observation dates, paged). Lineage, lifecycle_details and bodies apply to owned memory only. Passage: context (surrounding indexed passages), hashes (identities), occurrence (source occurrence details). Keep include unchanged when continuing. For a doc_ or links: true leave it empty. Duplicates or names from the other lane are invalid_request.",
+      "description": "Distinct requested sections; [] requests no explicit expansion. Small useful context may appear automatically; more names available omitted sections. Memory: events (this page's projected history, total and cursor); delivered_queries (recent completed response deliveries, not proof of host use, and lifecycle-credit flags); lineage (paged correction relationships across the retained component, including merge branches and the dates and reasons of corrections whose predecessors were forgotten); lifecycle_details (full state and deadlines); hashes (revision and citation target bindings, and an imported memory's file and piece hashes); bodies (exact wording of every other memory in its correction history, earlier or later, up to 32 bodies per page); provenance (workspace, origin, stored metadata and continuity); code_references (every exact missing code reference, its workspaces and observation dates, paged). Lineage, lifecycle_details, bodies and code_references apply to owned memory only. Passage: context (surrounding indexed passages), hashes (identities), occurrence (source occurrence details). Keep include unchanged when continuing. For a doc_ or links: true leave it empty. Duplicates or names from the other lane are invalid_request.",
       "items": {
         "enum": [
           "events",
