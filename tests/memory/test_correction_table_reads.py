@@ -314,6 +314,43 @@ def test_an_undo_answers_only_for_its_own_correction_replacement_and_effects(sto
         history.compensating_effects(inverse, effects[:-1], winner_history, **bound)
 
 
+def _claim_effect(store, correction, event_id):
+    """Plant a claim after the writer has committed the independent event."""
+    conn = store.database._connection()
+    with conn:
+        conn.execute('INSERT INTO correction_effects(effect_id,operation_key,ordinal)'
+                     ' SELECT ?,op.operation_key,COALESCE(MAX(e.ordinal),-1)+1 FROM correction_operations op'
+                     ' LEFT JOIN correction_effects e USING(operation_key) WHERE op.public_id=? GROUP BY op.operation_key',
+                     (event_id, correction))
+
+
+def test_a_standing_correction_cannot_claim_an_independent_effect_on_another_memory(store):
+    target, winner, other = [store.remember(body, now=NOW).record for body in ('Earlier.', 'Current.', 'Unrelated.')]
+    correction = _correct(store, target, winner)['correction_id']
+    store.remember(other.content, now=NOW + timedelta(days=1))
+    independent, = _entries(store, other, MemoryEventType.REAFFIRMED)
+    assert store.database.retirement_conflicts({winner.id}) == set()
+    _claim_effect(store, correction, independent.event_id)
+    assert store.database.retirement_conflicts({winner.id}) == {correction}
+
+
+def test_a_decision_cannot_claim_an_independent_reaffirmation_against_its_sealed_undo(store, attach):
+    target, winner = [store.remember(body, now=NOW).record for body in ('Former policy.', 'Current policy.')]
+    tables = attach()
+    correction = _correct(store, target, winner)['correction_id']
+    revert_correction(store, correction, now=NOW)
+    decision = tables.decisions[-1]
+    store.remember(winner.content, now=NOW + timedelta(days=1))
+    events = store.subject_events_for_record(winner.id)
+    independent = next(event for event in events if event.created_at == NOW + timedelta(days=1))
+    assert independent.event_type is MemoryEventType.REAFFIRMED
+    history = store.database.correction_history(correction)
+    assert independent.event_id not in {effect.event_id for effect in decision.winner_effects(history, events)}
+    _claim_effect(store, correction, independent.event_id)
+    with pytest.raises(CorrectionHistoryError, match='retained replacement effects disagree with the sealed undo'):
+        decision.winner_effects(store.database.correction_history(correction), events)
+
+
 def _entries(store, memory, kind) -> list[MemoryEvent]:
     """A memory's timeline entries of one kind, in append order."""
     return [event for event in store.subject_events_for_record(memory.id) if event.event_type is kind]

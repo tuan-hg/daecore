@@ -39,8 +39,10 @@ def _intent(store, target):
     return ReadoptionIntent(review.token, 'The original policy applies again.')
 
 
-def _consistent(store):
-    assert store.database.retirement_conflicts({record.id for record in store.list_records(include_inactive=True)}) == set()
+def _consistent(store, current_ids):
+    records = store.list_records(include_inactive=True)
+    assert {record.id for record in records if record.is_current} == current_ids
+    assert store.database.retirement_conflicts({record.id for record in records}) == set()
 
 
 def test_isolated_readoption_preserves_dated_context_and_records_a_new_adoption(store):
@@ -73,7 +75,7 @@ def test_isolated_readoption_preserves_dated_context_and_records_a_new_adoption(
     assert len(decision.path) == 1
     inspected = inspect_evidence(original.id, store=store, options=InspectionOptions(classifier_installed=False))
     assert inspected['adoption']['event_id'] == result.adoption_event_id
-    _consistent(store)
+    _consistent(store, {source.id, original.id})
 
 
 def test_readopting_ancestor_keeps_terminal_retired_and_preserves_its_original_retirement(store):
@@ -103,16 +105,16 @@ def test_readopting_ancestor_keeps_terminal_retired_and_preserves_its_original_r
     assert len(markers) == 2
     assert not conn.execute("SELECT 1 FROM event_activity a JOIN events e ON e.rowid=a.rowid"
                             " WHERE e.event_id IN (?,?)", tuple(markers)).fetchone()
-    _consistent(store)
+    _consistent(store, {a.id})
     with pytest.raises(CorrectionError):
         revert_correction(store, terminal_retirement['correction_id'], now=NOW + timedelta(days=8))
-    _consistent(store)
+    _consistent(store, {a.id})
     store.database.commit_erasure({a.id: a.incarnation_id})
     assert not conn.execute('SELECT 1 FROM correction_operations WHERE public_id=?', (result.adoption_event_id,)).fetchone()
     assert not conn.execute('SELECT 1 FROM events WHERE event_id IN (?,?,?)',
                             (result.adoption_event_id, *markers)).fetchone()
     assert store.get(b.id) is not None and store.get(c.id) is not None
-    _consistent(store)
+    _consistent(store, set())
 
 
 @pytest.mark.parametrize('adoptions,erased', [(3, (0,)), (5, (1,)), (5, (0, 1)), (5, (2, 3)), (5, (0, 1, 2, 3))])
@@ -126,11 +128,11 @@ def test_repeated_readoption_keeps_honest_history_after_intermediate_erasure(sto
         store.remember(target.content, readopt=_intent(store, target), now=NOW)
         if index < adoptions - 1:
             _retire(store, target, day=0)
-    _consistent(store)
+    _consistent(store, {target.id})
     with store._locked():
         store.database.commit_erasure({records[index].id: records[index].incarnation_id for index in erased})
     assert all(store.get(records[index].id) is None for index in erased)
-    _consistent(store)
+    _consistent(store, {target.id} - {records[index].id for index in erased})
     import json
 
     paths = json.dumps([store.database.readoption(event.event_id).reviewed_path() for event in store.list_events()
@@ -138,44 +140,126 @@ def test_repeated_readoption_keeps_honest_history_after_intermediate_erasure(sto
     assert all(records[index].id not in paths and records[index].incarnation_id not in paths for index in erased)
 
 
-@pytest.mark.parametrize('damage', ['empty', 'cycle', 'edge', 'instance', 'current', 'erased_integer'])
-def test_adoption_path_refuses_ambiguous_stored_proof_at_decode_and_commit(store, damage):
-    from copy import deepcopy
+@pytest.mark.parametrize(('damage', 'refusal'), [
+    ('empty', 'whole reviewed path'),
+    ('cycle', 'one memory in two places'),
+    ('edge', 'does not match its prior successor edges'),
+    ('instance', 'different saved successor instance'),
+    ('current', 'requires a previously retired record'),
+])
+def test_readoption_refuses_damaged_decision_rows(store, damage, refusal):
+    import json
 
-    from daecore.memory.records.contracts import memory_event_id
-    from daecore.memory.records.schema import MemoryEvent
+    from daecore.memory.records.correction_history.contracts import CorrectionHistoryError
 
     a, b = [store.remember(body, now=NOW).record for body in ('First policy.', 'Last policy.')]
     _retire(store, a, winner=b)
     _retire(store, b, day=2)
     adopted = store.remember(a.content, readopt=_intent(store, a), now=NOW + timedelta(days=3))
-    operation = store.database.readoption(adopted.adoption_event_id)
-    path = deepcopy(operation.reviewed_path())
-    if damage == 'empty':
-        path.clear()
-    elif damage == 'cycle':
-        path[-1]['id'] = path[0]['id']
-    elif damage == 'edge':
-        path[0]['superseded_by'] = None
-    elif damage == 'instance':
-        path[-1]['incarnation_id'] = '0' * 64
-    elif damage == 'current':
-        path[-1]['invalid_at'] = None
-    else:
-        path[0]['superseded_by'] = None
-        path[-1] = {'erased': 1}
-    from daecore.memory.records.correction_history.validation import validate_adoption
+    identity = adopted.adoption_event_id
+    assert [part.known_id for part in store.database.readoption(identity).path] == [a.id, b.id]
+    conn = store.database._connection()
+    key, = conn.execute('SELECT operation_key FROM correction_operations WHERE public_id=?', (identity,)).fetchone()
+    with conn:
+        if damage == 'empty':
+            conn.execute('DELETE FROM correction_participants WHERE operation_key=?', (key,))
+        elif damage == 'cycle':
+            conn.execute('UPDATE correction_participants SET memory_id=? WHERE operation_key=? AND ordinal=1', (a.id, key))
+        elif damage == 'instance':
+            conn.execute('UPDATE correction_participants SET incarnation_id=? WHERE operation_key=? AND ordinal=1',
+                         ('0' * 64, key))
+        else:
+            ordinal = 0 if damage == 'edge' else 1
+            args = (key, ordinal)
+            prior = json.loads(conn.execute('SELECT preimage FROM correction_participants WHERE operation_key=? AND ordinal=?',
+                                            args).fetchone()[0])
+            if damage == 'edge':
+                prior.update(superseded_by=None, succession={'state': 'terminal'})
+            else:
+                prior.update(invalid_at=None, superseded_by=None, closed_by=None, succession=None)
+            conn.execute('UPDATE correction_participants SET preimage=? WHERE operation_key=? AND ordinal=?',
+                         (json.dumps(prior), *args))
+    with pytest.raises(CorrectionHistoryError, match=refusal):
+        store.database.readoption(identity)
 
-    with pytest.raises(ValueError):
-        validate_adoption(path=path, subject=a.id, assertion=operation.assertion)
-    # Supplying the old path on a timeline entry is also refused at the storage boundary.
-    event = MemoryEvent(record_id=a.id, event_type=MemoryEventType.READOPTED, created_at=NOW, event_id=memory_event_id())
-    event.metadata = {'path': path}
-    before = store.observe(a.id)
+
+@pytest.mark.parametrize('action', ['edit', 'undo', 'readopt', 'forget'])
+def test_contradictory_retirement_history_refuses_edits_and_allows_forgetting(store, action):
+    from daecore.memory.records.correction_history.contracts import CorrectionHistoryError
+    from tests._helpers.stored_corrections import forget
+
+    target = store.remember('One policy adopted twice.', now=NOW).record
+    note = annotate_record(store, target.id, content='Earlier review.', now=NOW,
+                           expected_revisions=reviewed_revisions(store, target.id))
+    _retire(store, target)
+    adoption = store.remember(target.content, readopt=_intent(store, target), now=NOW + timedelta(days=2))
+    last = _retire(store, store.get(target.id), day=3)['correction_id']
+    intent = _intent(store, target)
+    identity = adoption.adoption_event_id
+    conn = store.database._connection()
+    # Both decisions still decode. The adoption now claims it reviewed the later retirement.
+    with conn:
+        conn.execute("UPDATE correction_participants SET preimage=json_set(preimage,'$.closed_by',?) WHERE entry_id=?",
+                     (last, identity))
+    assert store.database.readoption(identity).path[0].preimage['closed_by'] == last
+    assert store.database.retirement_conflicts({target.id}) == {identity}
+    at = NOW + timedelta(days=4)
+    if action == 'forget':
+        forget(store, target, at)
+        assert store.get(target.id) is None
+        assert not store.subject_events_for_record(target.id)
+        return
+    before, entries = store.observe(target.id), store.list_events()
+    with pytest.raises(CorrectionHistoryError, match=identity):
+        if action == 'undo':
+            revert_correction(store, last, now=at)
+        elif action == 'readopt':
+            store.remember(target.content, readopt=intent, now=at)
+        else:
+            withdraw_annotation(store, target.id, note_id=note['note_id'], now=at,
+                                expected_revisions=reviewed_revisions(store, target.id))
+    assert store.observe(target.id) == before
+    assert store.list_events() == entries
+
+
+def test_readoption_commit_rolls_back_records_and_events_if_the_successor_instance_disagrees(store, monkeypatch):
+    from dataclasses import replace
+
+    from daecore.memory.records.correction_history.contracts import CorrectionHistoryError
+
+    a, b = [store.remember(body, now=NOW).record for body in ('Earlier policy.', 'Later policy.')]
+    _retire(store, a, winner=b)
+    _retire(store, b, day=2)
+    intent = _intent(store, a)
+    before, entries = [store.observe(record.id) for record in (a, b)], store.list_events()
+    commit = store.database.commit_operation
+
+    def changed_instance(records, recording, **options):
+        first, terminal = recording.operation.path
+        mismatched = replace(terminal, incarnation_id='0' * 64)
+        operation = replace(recording.operation, participants=(first, mismatched))
+        return commit(records, replace(recording, operation=operation), **options)
+
+    monkeypatch.setattr(store.database, 'commit_operation', changed_instance)
+    with pytest.raises(CorrectionHistoryError, match='different saved successor instance'):
+        store.remember(a.content, readopt=intent, now=NOW + timedelta(days=3))
+    assert [store.observe(record.id) for record in (a, b)] == before
+    assert store.list_events() == entries
+
+
+def test_a_timeline_entry_cannot_supply_the_readoption_path(store):
+    from daecore.memory.records.schema import MemoryEvent
+
+    target = store.remember('First policy.', now=NOW).record
+    _retire(store, target)
+    adopted = store.remember(target.content, readopt=_intent(store, target), now=NOW + timedelta(days=3))
+    event = MemoryEvent(record_id=target.id, event_type=MemoryEventType.READOPTED, created_at=NOW + timedelta(days=4))
+    event.metadata = {'path': store.database.readoption(adopted.adoption_event_id).reviewed_path()}
+    before = store.observe(target.id)
     entries = store.list_events()
     with pytest.raises(ValueError, match='facts belong'):
         store.database.commit_record_events([before.record], [event])
-    assert store.observe(a.id) == before
+    assert store.observe(target.id) == before
     assert store.list_events() == entries
 
 
@@ -208,7 +292,7 @@ def test_readoption_respects_the_surviving_route_after_erasure(store, ending):
         assert (c.id, a.id, {'route': True}) in [replacement_link(row) for row in rows]
         facts = MemoryRead(store.database).facts(store.observe(a.id))
         assert facts['adoption']['event_id'] == result.adoption_event_id
-    _consistent(store)
+    _consistent(store, {c.id} if ending == 'current' else {a.id})
 
 
 def test_current_successor_requires_explicit_correction_instead_of_readoption(store):
@@ -333,12 +417,12 @@ def test_later_correction_and_its_undo_preserve_the_adoption_period(store):
     _retire(store, b, day=2)
     adopted = store.remember(a.content, readopt=_intent(store, a), now=NOW + timedelta(days=3))
     forward = _retire(store, a, winner=store.get(b.id), day=4)
-    _consistent(store)
+    _consistent(store, {b.id})
     revert_correction(store, forward['correction_id'], now=NOW + timedelta(days=5))
     assert store.get(a.id).is_current and not store.get(b.id).is_current
     assert store.get(b.id).superseded_by == a.id
     assert store.get(a.id).dormancy_basis_event_id == adopted.adoption_event_id
-    _consistent(store)
+    _consistent(store, {a.id})
 
 
 def test_readoption_keeps_the_saved_body_when_only_normalized_identity_matches(store):

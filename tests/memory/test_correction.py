@@ -672,12 +672,19 @@ def test_merge_event_references_grow_linearly_and_whole_group_remains_reversible
     )
     events = store.database.correction_events(result['correction_id'])
     event_ids = [event.event_id for event in events]
-    references = store.database._connection().execute(
+    conn = store.database._connection()
+    references = conn.execute(
         'SELECT COUNT(*) FROM durable_reference_index WHERE owner_kind = ? AND owner_id IN ('
         + ','.join('?' for _ in event_ids) + ')', ('event', *event_ids),
     ).fetchone()[0]
     assert len(events) == len(targets)
-    assert references <= 8 * len(targets), 'merge history replicated the full group in every target'
+    assert references == 0
+    names = conn.execute("SELECT owner,target_id,target_incarnation_id FROM durable_reference_index"
+                         " WHERE owner_kind='operation' AND owner_id=(SELECT CAST(operation_key AS TEXT)"
+                         " FROM correction_operations WHERE public_id=?)", (result['correction_id'],))
+    expected = {('structure', identity, '') for identity in [*target_ids, winner.id]}
+    expected.add(('succession', winner.id, winner.incarnation_id))
+    assert {tuple(row) for row in names} == expected
     assert store.get(winner.id).linked_memory_ids == sorted(target_ids)
     assert 'linked_memory_ids' not in store.get(winner.id).to_dict()
     from daecore.memory.evidence_inspection import inspect_evidence

@@ -19,17 +19,11 @@ def _replace(store, target, winner, **kwargs):
     ), replacement=Replacement(store.get(winner.id)))
 
 
-def _healthy(store):
-    from daecore.memory.records.lifecycle import derive_lifecycle
-
-    records = {record.id: record for record in store.list_records(include_inactive=True)}
-    events = store.list_events()
-    assert store.database.retirement_conflicts(records) == set()
-    for record in records.values():
-        lifecycle = derive_lifecycle(created_at=record.created_at,
-                                     events=[event for event in events if event.record_id == record.id],
-                                     undone=store.database.undone_effects_for_record(record.id), now=record.updated_at)
-        assert lifecycle.dormant_at == record.dormant_at
+def _healthy(store, *, deadlines=None):
+    records = store.list_records(include_inactive=True)
+    assert store.database.retirement_conflicts({record.id for record in records}) == set()
+    expected = deadlines if deadlines is not None else dict.fromkeys((record.id for record in records), NOW + timedelta(days=30))
+    assert {record.id: record.dormant_at for record in records} == expected
 
 
 def test_undo_recomputes_carried_dates_through_repeated_content_identities(store):
@@ -212,6 +206,7 @@ def test_delivery_does_not_block_reopening_undo_or_lose_earned_credit(store):
     original = store.remember('An older policy that may become dormant.', now=NOW - timedelta(days=90)).record
     replacement = store.remember('A replacement policy.', now=NOW - timedelta(days=60)).record
     _replace(store, original, replacement, now=NOW - timedelta(days=30))
+    replacement_deadline = store.get(replacement.id).dormant_at
     correction = _replace(store, replacement, original)
     at = NOW + timedelta(days=1)
     store.record_return(
@@ -231,7 +226,7 @@ def test_delivery_does_not_block_reopening_undo_or_lose_earned_credit(store):
     assert not after.is_current and store.get(replacement.id).is_current
     assert after.dormancy_basis_event_id == delivered.dormancy_basis_event_id
     assert after.dormant_at == delivered.dormant_at
-    _healthy(store)
+    _healthy(store, deadlines={original.id: at + timedelta(days=30), replacement.id: replacement_deadline})
 
 
 @pytest.mark.parametrize('independent', [False, True])

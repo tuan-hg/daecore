@@ -65,11 +65,19 @@ def _same_reply(first, second):
     return {**first, 'duration_ms': 0} == {**second, 'duration_ms': 0}
 
 
-def test_a_replacement_shows_what_it_did_and_whether_anything_relies_on_it(served):
+def test_a_replacement_shows_what_it_did_and_whether_anything_relies_on_it(served, monkeypatch):
+    from datetime import UTC, datetime, timezone
+
+    from daecore.local_zone import tzinfo_zone
+    from daecore.time_utils import LocalCalendar
+
+    calendar = LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    monkeypatch.setattr('daecore.time_utils.calendar', lambda: calendar)
     tools, _base, store = served
-    source = store.remember('The configuration documents port 3001.').record
-    old = store.remember('Use port 3001.', citations=(CitationInput(source.id),)).record
-    annotate_record(store, old.id, content='Confirmed against the configuration.',
+    at = datetime(2020, 1, 2, tzinfo=UTC)
+    source = store.remember('The configuration documents port 3001.', now=at).record
+    old = store.remember('Use port 3001.', citations=(CitationInput(source.id),), now=at).record
+    annotate_record(store, old.id, content='Confirmed against the configuration.', now=at,
                     expected_revisions=reviewed_revisions(store, old.id))
     done = _correct(tools, 'replace', old.id, 'The port policy changed.', new_content='Use port 3002.')
 
@@ -86,7 +94,8 @@ def test_a_replacement_shows_what_it_did_and_whether_anything_relies_on_it(serve
     assert _same_reply(_view(tools, _whole(store, done['correction_id'])), view)
     (block,) = view['notes_left'].values()
     assert list(view['notes_left']) == [shown(old.id)] and block['total'] == 1
-    assert [item['content'] for item in block['items']] == ['Confirmed against the configuration.']
+    item, = block['items']
+    assert (item['content'], item['at']) == ('Confirmed against the configuration.', '2020-01-01T19:00:00-05:00')
     # Undoing would remove the replacement; the undo's own check finds nothing relying on it.
     assert view['undo'] == {'state': 'possible'}
     assert 'undone' not in view

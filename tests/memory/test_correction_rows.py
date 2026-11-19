@@ -392,6 +392,7 @@ def test_a_described_correction_keeps_what_its_description_established(store, di
     ('target without its entry', 'keeps the entry that retired it'),
     ('replacement unnamed', 'has no winner or erasure fact'),
     ('a path member', 'not a reviewed path'),
+    ('a staged member', 'only abandonment holds'),
 ])
 def test_an_operation_refuses_a_shape_its_history_could_not_have_held(store, shape, rule):
     _targets, _winner, operation, opened = _described(store, count=2)
@@ -403,10 +404,20 @@ def test_an_operation_refuses_a_shape_its_history_could_not_have_held(store, sha
         'replacement unnamed': (first, second, replace(replacement, memory_id=Absent.UNKNOWN,
                                                        incarnation_id=Absent.UNKNOWN, preimage=None)),
         'a path member': (first, replace(second, role='path', event_id=None), replacement),
+        'a staged member': (first, replace(second, role='staged'), replacement),
     }[shape]
     with pytest.raises(CorrectionHistoryError, match=rule):
         admit_operation(opened(), replace(operation, participants=participants), description='kept',
                         position=Position(1))
+
+
+def test_a_gap_in_the_stored_participant_order_is_refused(store):
+    _, _, operation, opened = _described(store)
+    conn = opened()
+    key = write_operation(conn, operation, position=Position(1))
+    conn.execute("UPDATE correction_participants SET ordinal=ordinal+1 WHERE operation_key=? AND role='winner'", (key,))
+    with pytest.raises(CorrectionHistoryError, match='consecutive from the first'):
+        read_operation(conn, operation.public_id)
 
 
 def test_an_undo_accounts_for_the_entry_on_a_reused_replacement(store):
@@ -742,6 +753,18 @@ def test_an_abandonment_without_a_timeline_entry_rebuilds_the_staged_instances_z
     assert staged in derive(read_history(conn)).expected
     erase(conn, {staged}, set())
     assert set(derive(read_history(conn)).expected) == {mem_ref('another')}
+
+
+def test_an_abandoned_staging_cannot_claim_a_replacement_effect():
+    from tests._helpers.evidence_ids import evt_ref
+
+    staged = mem_ref('abandoned')
+    conn = timeline(tables(), ())
+    key = write_abandonment(conn, staged, 'a' * 64, format_time(NOW))
+    conn.execute('INSERT INTO correction_effects(effect_id,operation_key,ordinal) VALUES(?,?,0)',
+                 (evt_ref('effect'), key))
+    with pytest.raises(CorrectionHistoryError, match='names only the replacement it closed'):
+        write_abandonment(conn, staged, 'a' * 64, format_time(NOW))
 
 
 def _retire_without_public_id(conn, record, route):

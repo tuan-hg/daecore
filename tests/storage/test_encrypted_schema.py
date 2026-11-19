@@ -76,6 +76,21 @@ def test_engine_statistics_preserve_canonical_reopen(tmp_path, maintenance):
         reopened.close()
 
 
+def test_open_refuses_the_previous_store_layout_with_the_current_payload(tmp_path):
+    from contextlib import closing
+
+    from daecore.memory.canonical.database import CanonicalDatabase
+
+    with closing(CanonicalDatabase(tmp_path, b's' * 32)) as database:
+        conn = database._connection()
+        with conn:
+            conn.executemany('UPDATE daecore_meta SET value=? WHERE key=?',
+                             [('36', 'encrypted_schema_version'), ('23', 'memory_schema_version')])
+    with closing(CanonicalDatabase(tmp_path, b's' * 32)) as reopened:
+        with pytest.raises(EncryptedSchemaMismatchError, match='store=36'):
+            reopened.has_records()
+
+
 def test_partial_canonical_schema_stays_refused(tmp_path):
     from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.storage.database import open_encrypted_db
