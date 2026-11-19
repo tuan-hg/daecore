@@ -223,10 +223,8 @@ def release_hold(
     _rows.advance_record_revision(conn)
 
 
-def decode_or_hold(row: Any, *, connection: Callable[[], Any], read_only: bool) -> MemoryRecord | None:
+def decode_or_hold(row: Any, *, isolate: Callable[[str], None], read_only: bool) -> MemoryRecord | None:
     """Decode one row or atomically isolate its exact malformed payload."""
-
-    from daecore.operations.runtime import domain_authority_scope
 
     record_id = str(row['id'])
     record, failure = decode_record(record_id, row['payload'])
@@ -237,29 +235,19 @@ def decode_or_hold(row: Any, *, connection: Callable[[], Any], read_only: bool) 
             f"record {record_id!r} fails the current memory contract "
             f"({failure.reason_code}); read-only recovery left it unchanged"
         )
-    with domain_authority_scope(
-        internal_operation_type=_DIRECT_STORE_MUTATION,
-        authority=Authority.CANONICAL_STORE,
-        effect=Effect.MUTATE,
-    ):
-        conn = connection()
-        try:
-            conn.execute('BEGIN IMMEDIATE')
-            if create_hold(
-                conn,
-                record_id=record_id,
-                raw_payload=row['raw_payload'],
-                failure=failure,
-                current_runtime_identity=runtime_identity(),
-            ):
-                # Canonical eligibility hides the held record immediately;
-                # the index copy goes too.
-                _rows.enqueue_projection(conn, record_id, 'delete')
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
+    isolate(record_id)
     return None
+
+
+def hold_if_damaged(conn: Any, record_id: str) -> None:
+    """Recheck the current bytes and withdraw the record in the caller's transaction."""
+    row = conn.execute('SELECT document,payload FROM records WHERE id=? '
+                       'AND id NOT IN (SELECT record_id FROM record_holds)', (record_id,)).fetchone()
+    if row is not None:
+        _, failure = decode_record(record_id, row['document'])
+        if failure is not None and create_hold(conn, record_id=record_id, raw_payload=row['payload'],
+                                               failure=failure, current_runtime_identity=runtime_identity()):
+            _rows.enqueue_projection(conn, record_id, 'delete')
 
 
 def _recheck_held(held: Any) -> tuple[MemoryRecord | None, str | None, PayloadFailure | None]:
@@ -328,6 +316,7 @@ def revalidate_stale_holds(conn: Any) -> None:
 
 __all__ = [
     "decode_or_hold",
+    "hold_if_damaged",
     "revalidate_stale_holds",
     "PayloadFailure",
     "create_hold",

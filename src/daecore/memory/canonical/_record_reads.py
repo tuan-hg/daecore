@@ -37,7 +37,7 @@ def _metadata_value(key: str) -> str:
 
 
 _UNHELD_RECORDS = 'records WHERE id NOT IN (SELECT record_id FROM record_holds)'
-_OBSERVED_COLUMNS = ('id, incarnation_id, document AS payload, payload AS raw_payload, state_revision, '
+_OBSERVED_COLUMNS = ('id, incarnation_id, document AS payload, state_revision, '
                      '(SELECT value FROM daecore_meta WHERE key=?) AS publication_epoch')
 
 
@@ -68,7 +68,7 @@ class RecordReads:
 
     def _decode_or_hold(self, row: Any) -> MemoryRecord | None:
         """Decode one row or atomically isolate its exact malformed payload."""
-        return decode_or_hold(row, connection=self._connection,
+        return decode_or_hold(row, isolate=self._isolate_record,
                               read_only=self._mode == 'recovery-ro' or _READS_WITHOUT_HOLDS.get())
 
     def _documents(self, columns, source, parameters=(), *, memory='records.id', correction_facts=True):
@@ -101,7 +101,7 @@ class RecordReads:
 
     def read_records(self) -> dict[str, MemoryRecord]:
         """Return ``{id: MemoryRecord}`` for every stored record."""
-        documents = self._documents('id, document AS payload, payload AS raw_payload', _UNHELD_RECORDS)
+        documents = self._documents('id, document AS payload', _UNHELD_RECORDS)
         return {record.id: record for row, facts in documents if (record := self._document(row, facts)) is not None}
 
     def has_records(self) -> bool:
@@ -127,7 +127,7 @@ class RecordReads:
         mistaken for a new passage.
         """
         rows = self._connection().execute(
-            'SELECT r.id, r.document AS payload, r.payload AS raw_payload, h.record_id AS held FROM record_queries q '
+            'SELECT r.id, r.document AS payload, h.record_id AS held FROM record_queries q '
             'JOIN records r ON r.id = q.id '
             'LEFT JOIN record_holds h ON h.record_id = r.id '
             "WHERE q.origin = 'imported' AND q.source_consent_key = ? "
@@ -185,7 +185,7 @@ class RecordReads:
             seek = '' if last_id is None else ' AND r.id>?'
             values = [*parameters, *(() if last_id is None else (last_id,)), batch_size]
             documents = self._documents(
-                f'r.id,{stored}.document AS payload,{stored}.payload AS raw_payload',
+                f'r.id,{stored}.document AS payload',
                 f'{relation} WHERE {predicate}{seek} ORDER BY r.id LIMIT ?', values, memory='r.id',
             )
             if not documents:

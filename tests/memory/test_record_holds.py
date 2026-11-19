@@ -19,6 +19,7 @@ from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.records.contracts import memory_id
 from daecore.memory.records.coordinates import Origin
 from daecore.memory.records.schema import (
+    MemoryEvent,
     MemoryRecord,
 )
 from daecore.operations.contract import Initiator
@@ -43,6 +44,180 @@ def _scope():
         INTERNAL_OPERATION_TYPES["canonical-store-mutation"],
         initiator=Initiator.INTERNAL,
     )
+
+
+def _damage(store):
+    row = store.remember('Keep these exact bytes.').record
+    conn = store.database._connection()
+    raw = conn.execute('SELECT payload FROM records WHERE id=?', (row.id,)).fetchone()[0]
+    damaged = json.dumps({**json.loads(raw), 'tier_mode': 'invalid'})
+    with store._locked(), conn:
+        conn.execute('UPDATE records SET payload=? WHERE id=?', (damaged, row.id))
+    return row.id, damaged
+
+
+def _assert_isolated(store, identity, damaged):
+    conn = store.database._connection()
+    assert tuple(conn.execute('SELECT r.payload,h.payload_sha256 FROM records r JOIN record_holds h '
+                              'ON h.record_id=r.id WHERE r.id=?', (identity,)).fetchone()) == (
+        damaged, hashlib.sha256(damaged.encode()).hexdigest())
+    assert store.get(identity) is None and identity not in {r.id for r in store.list_records()}
+    assert [(e.record_id, e.event_type.value) for e in store.subject_events_for_record(identity)
+            if e.event_type.value == 'hold_created'] == [(identity, 'hold_created')]
+    assert [(o.record_id, o.op) for o in store.database.pending_projection()
+            if o.record_id == identity] == [(identity, 'delete')]
+
+
+def test_damaged_read_preserves_another_threads_uncommitted_insert(store, monkeypatch, canonical_store_authority):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, get_ident
+
+    from daecore.memory.canonical import access_lock
+
+    damaged_id, damaged = _damage(store)
+    conn = store.database._connection()
+    writer = get_ident()
+    waiting = Event()
+    original_access = access_lock.store_access
+    encode = MemoryEvent.to_dict
+
+    def access(*args, **kwargs):
+        if get_ident() != writer:
+            waiting.set()
+        return original_access(*args, **kwargs)
+
+    def read():
+        try:
+            with _scope():
+                return store.get(damaged_id)
+        finally:
+            waiting.set()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        def during_insert(event):
+            nonlocal reading
+            if event.event_type.value == 'created' and conn.in_transaction and reading is None:
+                assert conn.execute('SELECT 1 FROM records WHERE id=?', (event.record_id,)).fetchone()
+                reading = pool.submit(read)
+                assert waiting.wait(10), 'reader neither completed nor requested writer admission'
+            return encode(event)
+
+        reading = None
+        monkeypatch.setattr(access_lock, 'store_access', access)
+        monkeypatch.setattr(MemoryEvent, 'to_dict', during_insert)
+        saved = store.remember('The concurrent save survives.').record
+        assert reading.result(timeout=10) is None
+    store.close()
+    assert store.get(saved.id).content == saved.content
+    _assert_isolated(store, damaged_id, damaged)
+
+
+@pytest.mark.parametrize('abort', [False, True], ids=['commit', 'rollback'])
+def test_writer_read_isolates_damaged_bytes_across_its_own_transaction(store, monkeypatch, canonical_store_authority, abort):
+    damaged_id, damaged = _damage(store)
+    conn = store.database._connection()
+    encode = MemoryEvent.to_dict
+    content = 'Save and audit these together.'
+
+    def during_insert(event):
+        if event.event_type.value == 'created' and conn.in_transaction:
+            assert store.get(damaged_id) is None
+            assert conn.in_transaction and store.database.is_record_held(damaged_id)
+            if abort:
+                raise ValueError('refused after reading')
+        return encode(event)
+
+    monkeypatch.setattr(MemoryEvent, 'to_dict', during_insert)
+    if abort:
+        with pytest.raises(ValueError, match='refused after reading'):
+            store.remember(content)
+    else:
+        store.remember(content)
+    store.close()
+    assert (store.get(memory_id(content)) is None) == abort
+    _assert_isolated(store, damaged_id, damaged)
+
+
+def test_abandoned_invocation_keeps_the_hold_seen_by_its_domain_write(store, monkeypatch, canonical_store_authority):
+    from daecore.memory.canonical.retry_outcomes import MutationInvocation
+
+    damaged_id, damaged = _damage(store)
+    encode = MemoryEvent.to_dict
+
+    def during_insert(event):
+        if event.event_type.value == 'created':
+            assert store.get(damaged_id) is None
+        return encode(event)
+
+    content = 'This invocation returns without completing its receipt.'
+    monkeypatch.setattr(MemoryEvent, 'to_dict', during_insert)
+    with MutationInvocation(store, 'remember', {'content': content}):
+        saved = store.remember(content).record
+        assert store.database.is_record_held(damaged_id)
+    assert store.get(saved.id) is None
+    _assert_isolated(store, damaged_id, damaged)
+
+
+@pytest.mark.parametrize('snapshot', ['identity', 'transfer'])
+def test_snapshot_on_a_writable_store_reads_only_committed_state(store, canonical_store_authority, snapshot):
+    saved = store.remember('One committed record.').record
+    conn = store.database._connection()
+    with store._locked():
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            conn.execute('DELETE FROM projection_outbox')
+            if snapshot == 'identity':
+                assert store.read_identity_snapshot()['projection_outbox_count'] == 1
+            else:
+                assert [item.id for kind, item in store.database.iter_transfer_snapshot()
+                        if kind == 'record'] == [saved.id]
+            assert conn.in_transaction
+        finally:
+            conn.rollback()
+
+
+def test_rollback_of_the_damage_keeps_the_original_record_eligible(store, canonical_store_authority):
+    saved = store.remember('Original valid claim.').record
+    conn = store.database._connection()
+    with store._locked():
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            conn.execute("UPDATE records SET payload=json_set(payload,'$.tier_mode','broken') WHERE id=?", (saved.id,))
+            assert store.get(saved.id) is None and store.database.is_record_held(saved.id)
+        finally:
+            conn.rollback()
+    assert store.get(saved.id).content == saved.content
+    assert not store.database.is_record_held(saved.id)
+    assert [(o.record_id, o.op) for o in store.database.pending_projection()] == [(saved.id, 'upsert')]
+
+
+def test_readers_take_no_transaction_on_the_shared_handle(store, canonical_store_authority):
+    import sqlite3
+
+    damaged_id, damaged = _damage(store)
+    shared = store.database._connection()
+    boundaries = []
+
+    def authorize(action, command, *unused):
+        if action == sqlite3.SQLITE_TRANSACTION:
+            boundaries.append(command)
+            if not store._thread_lock._is_owned():
+                return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    shared.set_authorizer(authorize)
+    try:
+        cursor = shared.execute('SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3')
+        assert cursor.fetchone()[0] == 1
+        assert store.get(damaged_id) is None
+        assert store.read_identity_snapshot()['record_count'] == 1
+        with pytest.raises(MemoryStoreIntegrityError, match='held record'):
+            list(store.database.iter_transfer_snapshot())
+        assert boundaries == []
+        assert [row[0] for row in cursor] == [2, 3]
+    finally:
+        shared.set_authorizer(None)
+    _assert_isolated(store, damaged_id, damaged)
 
 
 @pytest.mark.parametrize('fault', ['tier_mode', 'imported_header'])

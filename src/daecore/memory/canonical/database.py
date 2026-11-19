@@ -766,13 +766,9 @@ class CanonicalDatabase(StoreConnections):
         Yields ``('meta', dict)`` first, then ``('record', MemoryRecord)`` in
         ``(created_at, id)`` order, events in stored order, then the decisions that own their effects.
         """
-        conn = self._connection()
-        conn.execute('BEGIN')
-        try:
-            yield from _transfer.members(conn, retained_event=retained_event)
-        finally:
-            if conn.in_transaction:
-                conn.rollback()
+        self._provision_snapshot_source()
+        with self.query_snapshot(frozen=True) as reader:
+            yield from _transfer.members(reader._connection(), retained_event=retained_event)
 
     @_requires_store_effect(Effect.REPLACE)
     def publish_transfer(

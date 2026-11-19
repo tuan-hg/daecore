@@ -217,6 +217,7 @@ class MemoryStore:
             encryption_key,
             mode='recovery-ro' if recovery_ro else 'active',
             repo_root=location.repo_root,
+            writer_lock=self._locked,
         )
         self._writer = MemoryWriter(self)
         self._thread_lock = threading.RLock()
@@ -420,7 +421,8 @@ class MemoryStore:
                 self._lock_handle = handle
             self._lock_depth += 1
             try:
-                yield
+                with self._database.writer_hold_scope():
+                    yield
             finally:
                 self._lock_depth -= 1
                 if self._lock_depth == 0 and self._lock_handle is not None:

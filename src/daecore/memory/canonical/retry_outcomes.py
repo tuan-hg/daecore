@@ -145,18 +145,19 @@ def mutation_writer(database, *, expected_revisions=None):
             raise
         return
     connection = database._connection()
-    try:
+    with database.writer_hold_scope():
         connection.execute('BEGIN IMMEDIATE')
-        from daecore.memory.canonical._revisions import require_revisions
+        try:
+            from daecore.memory.canonical._revisions import require_revisions
 
-        require_revisions(connection, expected_revisions)
-        writer = _MutationWrite(connection, None)
-        yield writer
-        writer.finish()
-        connection.commit()
-    except BaseException:
-        connection.rollback()
-        raise
+            require_revisions(connection, expected_revisions)
+            writer = _MutationWrite(connection, None)
+            yield writer
+            writer.finish()
+            connection.commit()
+        except BaseException:
+            connection.rollback()
+            raise
 
 
 @contextmanager

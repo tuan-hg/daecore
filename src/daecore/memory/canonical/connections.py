@@ -11,7 +11,7 @@ their revisions, so it sits above them and below the write transactions in
 from __future__ import annotations
 
 import threading
-from contextlib import contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Self
 
@@ -20,7 +20,7 @@ from daecore.memory.canonical import _facet_labels, _rows
 from daecore.memory.canonical._history_reads import HistoryReads
 from daecore.memory.canonical._record_reads import RecordReads
 from daecore.memory.canonical.errors import MAX_PROJECTION_ATTEMPTS, MemoryStoreIntegrityError
-from daecore.memory.canonical.record_holds import revalidate_stale_holds
+from daecore.memory.canonical.record_holds import hold_if_damaged, revalidate_stale_holds
 from daecore.memory.canonical.reference_index import converge_reference_index
 from daecore.memory.canonical.retry_outcomes import current_invocation
 from daecore.memory.canonical.store_schema import (
@@ -60,6 +60,7 @@ class StoreConnections(RecordReads, HistoryReads):
         *,
         mode: str = 'active',
         repo_root: Path | str | None = None,
+        writer_lock=nullcontext,
     ):
         self.memory_dir = Path(memory_dir)
         self.repo_root = Path(repo_root) if repo_root is not None else None
@@ -72,6 +73,8 @@ class StoreConnections(RecordReads, HistoryReads):
         # creates); see open_encrypted_db's docstring for the full contract.
         self._mode = mode
         self._conn_lock = threading.RLock()
+        self._writer_lock = writer_lock
+        self._writer_holds = threading.local()
         self._conn: Any | None = None
         self._open_maintenance_pending = False
         from daecore.memory.canonical.admission import CanonicalAdmission
@@ -102,8 +105,9 @@ class StoreConnections(RecordReads, HistoryReads):
         with self._conn_lock:
             if self._conn is not None:
                 if self._open_maintenance_pending and not read_posture.active():
-                    revalidate_stale_holds(self._conn)
-                    converge_reference_index(self._conn)
+                    with self._private_writer() as maintenance:
+                        revalidate_stale_holds(maintenance)
+                        converge_reference_index(maintenance)
                     self._open_maintenance_pending = False
                 return self._conn
             store_existed = file_probe.path_exists(self.store_path)
@@ -124,6 +128,57 @@ class StoreConnections(RecordReads, HistoryReads):
             else:
                 self._conn = self._open_validated(store_existed)
         return self._conn
+
+    @contextmanager
+    def _private_writer(self):
+        from daecore.memory.canonical.admission import file_identity
+        from daecore.operations.runtime import domain_authority_scope
+
+        identity = file_identity(self.store_path)
+        with domain_authority_scope(internal_operation_type=_DIRECT_STORE_MUTATION,
+                                    authority=Authority.CANONICAL_STORE, effect=Effect.MUTATE), closing(
+            open_encrypted_db(self.store_path, self._key, durability='full',
+                              before_write=lambda conn: self._admission.verify(conn, identity))
+        ) as conn:
+            yield conn
+
+    def _persist_holds(self, identities):
+        with self._private_writer() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            with conn:
+                for identity in identities:
+                    hold_if_damaged(conn, identity)
+
+    @contextmanager
+    def writer_hold_scope(self):
+        """A rolled-back writer must still isolate any damaged committed row it encountered."""
+        holds = self._writer_holds
+        if not getattr(holds, 'depth', 0):
+            holds.depth = 0
+            holds.pending = set()
+        holds.depth += 1
+        try:
+            yield
+        finally:
+            # A tool invocation can retain a nested lock after its domain writer returns.
+            holds.depth -= 1
+            if not holds.depth:
+                pending = holds.pending
+                del holds.pending
+                unheld = [identity for identity in pending if not self.is_record_held(identity)]
+                if unheld:
+                    self._persist_holds(unheld)
+
+    def _isolate_record(self, identity):
+        pending = getattr(self._writer_holds, 'pending', None)
+        if pending is not None:
+            conn = self._connection()
+            if conn.in_transaction:
+                pending.add(identity)
+                hold_if_damaged(conn, identity)
+                return
+        with self._writer_lock() if pending is None else nullcontext():
+            self._persist_holds((identity,))
 
     def _open_validated(self, store_existed: bool) -> Any:
         """Open the database and prove (or provision) the exact schema."""
@@ -269,29 +324,20 @@ class StoreConnections(RecordReads, HistoryReads):
         self._pooled_admission.verify(connection, self._opened_file_identity)
         self._check_reader_file()
 
+    def _provision_snapshot_source(self):
+        if self._mode != 'recovery-ro':
+            self._connection()  # Provision a fresh active store before opening the read-only snapshot.
+
     def read_identity_snapshot(self) -> dict[str, object]:
         """Read stable store identity and projection watermarks."""
         from daecore.memory.canonical.store_schema import (
             open_store_snapshot,
             read_encrypted_store_identity,
         )
-        from daecore.sqlite_identity import require_database_integrity
 
-        if self._mode == 'recovery-ro':
-            # Schema admission already checks row integrity. Keep that proof
-            # and the identity on one fresh, pinned read transaction instead
-            # of admitting a lazy handle and then scanning a second snapshot.
-            # Nothing is cached across identity captures or file replacement.
-            with open_store_snapshot(self.store_path, self._key) as conn:
-                return read_encrypted_store_identity(conn)
-
-        conn = self._connection()
-        conn.execute("BEGIN")
-        try:
-            require_database_integrity(conn)
+        self._provision_snapshot_source()
+        with open_store_snapshot(self.store_path, self._key) as conn:
             return read_encrypted_store_identity(conn)
-        finally:
-            conn.rollback()
 
     def projection_worker_database(self) -> Self:
         """Return an independent connection owner for the outbox worker.
