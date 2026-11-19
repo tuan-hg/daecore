@@ -103,6 +103,42 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
 
             self.assertEqual(sorted([first, *(row[0] for row in other_read.fetchall())]), sorted(saved))
 
+    def test_a_write_reads_the_stores_connection_only_while_it_holds_the_writer_lock(self):
+        """A write's own check of the store runs under the writer lock, so no write in another thread can roll
+        back on the shared connection while that check is reading it."""
+        from unittest import mock
+
+        from daecore.memory.canonical.access_lock import StoreAccessBusyError
+        from daecore.memory.canonical.errors import MemoryStoreLockTimeout
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            store = self._make_store(Path(td))
+            store.remember('lock-order-first')
+            read_floor = store.database.erasure_generation_floor
+            writer = threading.current_thread()
+            lock_was_held: list[bool] = []
+
+            def contend() -> None:
+                try:
+                    with store._locked(timeout_seconds=0.5):
+                        lock_was_held.append(False)
+                except (StoreAccessBusyError, MemoryStoreLockTimeout):
+                    # The writer holds the installation's access lease and the store's writer lock.
+                    lock_was_held.append(True)
+
+            def observed(**options):
+                if threading.current_thread() is writer:
+                    other = threading.Thread(target=contend)
+                    other.start()
+                    other.join(timeout=30)
+                return read_floor(**options)
+
+            with mock.patch.object(store.database, 'erasure_generation_floor', observed):
+                store.remember('lock-order-second')
+
+            self.assertTrue(lock_was_held)
+            self.assertTrue(all(lock_was_held), lock_was_held)
+
     # ------------------------------------------------------------------
     # Test 2: live batch operation re-entrancy — _lock_depth ≤ 2
     # ------------------------------------------------------------------

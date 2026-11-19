@@ -349,7 +349,9 @@ class MemoryStore:
         complete before the replacement starts or refuse outright instead of
         landing in a window where nothing preserves it. The store lock then
         serializes mutations against each other. Reversing the order between
-        two callers would deadlock them.
+        two callers would deadlock them. Publication's check of the store runs
+        last, under the store lock, because it reads the connection that
+        writers in other threads use.
 
         Inside a tool call the three waits share one deadline, the call's
         own less its reply reserve; outside one, each has its own limit.
@@ -368,12 +370,14 @@ class MemoryStore:
         publication = (mutation_publication(self.authority_config, self._database,
                                             timeout_seconds=self.lock_timeout_seconds if deadline is None else remaining())
                        if self._check_exclusions_on_write else nullcontext())
-        with publication, store_access(
+        with publication as admit, store_access(
             self._access_home,
             operation=_writer_name(),
             timeout_seconds=self.lock_timeout_seconds if deadline is None else remaining(),
         ):
             with self._locked_store(timeout_seconds=remaining()):
+                if admit is not None:
+                    admit()
                 yield
 
     def lock_wait_seconds(self) -> float:

@@ -148,6 +148,11 @@ def mutation_publication(config, database, *, timeout_seconds):
     The shared lease spans the canonical writer, closing the gap after an
     earlier request-readiness check. The exclusive recovery owner already
     holds that lease and applies its sealed decision before reopening work.
+
+    Yields the check that refuses a writer while an exclusion is unfinished.
+    The writer runs it once it holds the store's writer lock: the check reads
+    the store's own connection, which threads share, and a write that another
+    thread rolls back would cut a read made outside that lock short.
     """
     from daecore.memory.canonical.errors import MemoryRecoveryRequired, MemoryStoreLockTimeout
 
@@ -156,9 +161,13 @@ def mutation_publication(config, database, *, timeout_seconds):
             recovering = resources.enter_context(_coordinated(exclusive=False, timeout_seconds=timeout_seconds))
         except TimeoutError as exc:
             raise MemoryStoreLockTimeout('timed out waiting for memory exclusion recovery') from exc
-        if not recovering:
+
+        def admit() -> None:
+            if recovering:
+                return
             try:
                 exclusion_generation(daecore_home_for(config), database.erasure_generation_floor(), key_config=config)
             except RuntimeError as exc:
                 raise MemoryRecoveryRequired() from exc
-        yield
+
+        yield admit
