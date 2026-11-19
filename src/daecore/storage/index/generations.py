@@ -27,7 +27,7 @@ import stat
 import threading
 import time
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -209,35 +209,53 @@ def generation_lease_path(base: str | Path) -> Path:
     return base.with_name(base.name + '.generation.lock')
 
 
+_LEASE_RETRY_SECONDS = 0.02
+
+
+def _try_generation_lease(local: threading.Lock, lock_path: Path) -> ExitStack | None:
+    """The lease held in an open stack, or ``None`` while another thread or process holds it."""
+    from daecore.daemon_lock import LockHeldError, acquire_exclusive
+
+    if not local.acquire(blocking=False):
+        return None
+    held = ExitStack()
+    held.callback(local.release)
+    try:
+        held.enter_context(acquire_exclusive(lock_path))
+    except LockHeldError:
+        held.close()
+        return None
+    except BaseException:
+        held.close()
+        raise
+    return held
+
+
 @contextmanager
-def generation_lease(base: str | Path):
+def generation_lease(base: str | Path, *, wait_seconds: float = 0.0):
     """Own allocation through verification, pointer commit, and replay.
 
     A filename-only ``O_EXCL`` reservation does not serialize two builders:
     both can allocate from the same pointer generation before either commits.
     This lease combines an in-process mutex with the same OS-released file lock
     used by the daemon lifecycle, and callers hold it around the entire build.
-    """
-    from daecore.daemon_lock import LockHeldError, acquire_exclusive
 
+    Builders take it failing fast. A caller that only needs the index to stay
+    still, such as a correction's dependency check, passes ``wait_seconds`` to
+    outlast a short holder like the search updater; a build outlasts the wait.
+    """
     base_path = Path(base).resolve(strict=False)
-    key = str(generation_lease_path(base_path))
+    lock_path = generation_lease_path(base_path)
     with _lease_registry_lock:
-        local = _lease_registry.setdefault(key, threading.Lock())
-    if not local.acquire(blocking=False):
-        raise GenerationLeaseHeldError(
-            f'generation lifecycle already active for {base_path}'
-        )
-    try:
-        try:
-            with acquire_exclusive(generation_lease_path(base_path)):
-                yield
-        except LockHeldError as exc:
-            raise GenerationLeaseHeldError(
-                f'generation lifecycle already active for {base_path}'
-            ) from exc
-    finally:
-        local.release()
+        local = _lease_registry.setdefault(str(lock_path), threading.Lock())
+    deadline = time.monotonic() + max(0.0, wait_seconds)
+    while (held := _try_generation_lease(local, lock_path)) is None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise GenerationLeaseHeldError(f'generation lifecycle already active for {base_path}')
+        time.sleep(min(_LEASE_RETRY_SECONDS, remaining))
+    with held:
+        yield
 
 
 # --------------------------------------------------------------------------- #

@@ -502,7 +502,10 @@ def reconcile_erasure_publication(
                                                unavailable=True, retryable=True) from exc
             with _open_authority(config) as observer:
                 has_cancellations = bool(observer.exclusions().cancellations)
-            proof = (dependency_view if dependency_view is not None else dependency_scope(store)) if has_cancellations else nullcontext((None, None))
+            # Content publication is held here, so waiting for the index lease would hold up every
+            # save. A busy index still refuses at once, retryably, as it always has.
+            proof = ((dependency_view if dependency_view is not None else dependency_scope(store, wait_for_lease=False))
+                     if has_cancellations else nullcontext((None, None)))
             source_references, deadline = resources.enter_context(proof)
             with store._locked(), _open_authority(config) as authority:
                 floor = store.database.erasure_generation_floor()

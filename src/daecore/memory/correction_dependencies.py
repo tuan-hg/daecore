@@ -120,8 +120,13 @@ def source_dependencies(texts, *, deadline):
     return references
 
 
+SOURCE_LEASE_WAIT_SECONDS = 2.0
+"""How long a dependency check waits for the index lease. The search updater holds it for
+milliseconds after each save; an index build holds it far longer and still refuses as busy."""
+
+
 @contextmanager
-def _pinned_sources(store):
+def _pinned_sources(store, *, wait_for_lease=True):
     """Pin source publication before entering the canonical writer boundary.
 
     Minimal memory-store configurations use the installation's fixed index
@@ -137,8 +142,12 @@ def _pinned_sources(store):
     )
 
     deadline = _proof_deadline(current_operation_context())
+    wait = 0.0
+    if wait_for_lease:
+        wait = SOURCE_LEASE_WAIT_SECONDS if deadline is None else min(SOURCE_LEASE_WAIT_SECONDS,
+                                                                      max(0.0, deadline - time.monotonic()))
     try:
-        with generation_lease(store.correction_index_path):
+        with generation_lease(store.correction_index_path, wait_seconds=wait):
             references = source_dependencies((), deadline=deadline)
             try:
                 if index_exists(store.correction_index_path):
@@ -161,10 +170,11 @@ def _pinned_sources(store):
 
 
 @contextmanager
-def dependency_scope(store):
+def dependency_scope(store, *, wait_for_lease=True):
+    """Pin the source index for a dependency proof; ``wait_for_lease`` outlasts a short index holder."""
     from daecore.memory.canonical.retry_outcomes import current_invocation
 
-    resource = _pinned_sources(store)
+    resource = _pinned_sources(store, wait_for_lease=wait_for_lease)
     invocation = current_invocation(store.database)
     if invocation is None:
         with resource as evidence:

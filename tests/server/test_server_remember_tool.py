@@ -338,7 +338,8 @@ def test_expired_retry_refuses_exact_retired_content_with_its_correction(monkeyp
     assert store.list_events() == before
 
 
-def test_dependency_undo_is_a_refusal_naming_the_safe_order():
+def _replaced_then_retired():
+    """A replacement retired by a later correction, so undoing the first one depends on the second."""
     from daecore.server.tools import correction
 
     original = write('An original claim for an unsafe undo.')
@@ -351,9 +352,63 @@ def test_dependency_undo_is_a_refusal_naming_the_safe_order():
         operation='retire', correction_reason='Withdraw the replacement.', model='claude-test',
         **correction_arguments(first['id']),
     ))
-    refused = shown_packet(correction.revert_correction(correction_id=first['correction_id'], model='claude-test'))
+    return first, later
+
+
+def _revert(first):
+    from daecore.server.tools import correction
+
+    return shown_packet(correction.revert_correction(correction_id=first['correction_id'], model='claude-test'))
+
+
+def _hold_index_lease(seconds):
+    """Hold the index lease on another thread, as the search updater or a build does."""
+    import threading
+
+    from daecore.storage.index.generations import generation_lease
+
+    taken = threading.Event()
+
+    def hold():
+        with generation_lease(get_context().memory_store().correction_index_path):
+            taken.set()
+            time.sleep(seconds)
+
+    holder = threading.Thread(target=hold, name='test-index-holder')
+    holder.start()
+    assert taken.wait(5)
+    return holder
+
+
+def test_dependency_undo_is_a_refusal_naming_the_safe_order():
+    first, later = _replaced_then_retired()
+    refused = _revert(first)
     assert (refused['outcome'], refused['code']) == ('refused', 'correction_has_dependents')
     assert later['correction_id'] in refused['error'] and 'first' in refused['error']
+
+
+def test_an_undo_waits_out_a_short_index_holder():
+    # The search updater holds the index lease for a moment after each save.
+    first, later = _replaced_then_retired()
+    holder = _hold_index_lease(0.3)
+    refused = _revert(first)
+    holder.join()
+    assert (refused['outcome'], refused['code']) == ('refused', 'correction_has_dependents')
+    assert later['correction_id'] in refused['error']
+
+
+def test_an_undo_reports_busy_without_waiting_out_an_index_build(monkeypatch):
+    from daecore.memory import correction_dependencies
+
+    monkeypatch.setattr(correction_dependencies, 'SOURCE_LEASE_WAIT_SECONDS', 0.2)
+    first, _ = _replaced_then_retired()
+    holder = _hold_index_lease(3)
+    started = time.monotonic()
+    busy = _revert(first)
+    elapsed = time.monotonic() - started
+    holder.join()
+    assert (busy['outcome'], busy['code']) == ('error', 'correction_isolation_unavailable')
+    assert 'busy' in busy['error'] and elapsed < 2
 
 
 @pytest.mark.parametrize('failure', [

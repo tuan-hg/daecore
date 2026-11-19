@@ -623,6 +623,29 @@ def test_generation_lease_covers_entire_local_lifecycle(tmp_path):
         assert ig.generation_lease_path(base).exists()
 
 
+def test_a_waiting_lease_outlasts_a_short_holder_but_not_a_long_one(tmp_path):
+    import threading
+
+    base = tmp_path / 'index.db'
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with ig.generation_lease(base):
+            held.set()
+            release.wait(5)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert held.wait(5)
+    with pytest.raises(ig.GenerationLeaseHeldError):
+        with ig.generation_lease(base, wait_seconds=0.1):
+            pass
+    threading.Timer(0.2, release.set).start()
+    with ig.generation_lease(base, wait_seconds=5):
+        assert not holder.is_alive() or release.is_set()
+    holder.join()
+
+
 def test_candidate_acquisition_adopts_only_when_probe_accepts(tmp_path):
     base = tmp_path / 'index.db'
     candidate = _valid_db(generation_path(base, 1))
