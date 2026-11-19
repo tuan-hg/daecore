@@ -113,10 +113,10 @@ def render(packet: dict, view: ReplyView | None = None) -> dict:
         if body.get(field):
             body[field] = [_item_workspace({key: value for key, value in item.items() if key != 'details'}, view)
                            for item in body[field]]
-    from daecore.memory.read_facts import CORRECTION_TIME_PATHS
+    from daecore.memory.read_facts import READ_FACT_TIME_PATHS
     from daecore.time_utils import UTC_CALENDAR, shown_times
 
-    facts = CORRECTION_TIME_PATHS
+    facts = READ_FACT_TIME_PATHS
     paths = (*facts, *(('items', '[]', *path) for path in facts),
              *(('pending', '[]', *path) for path in facts),
              ('lineage', 'events', '[]', 'at'), ('lineage', 'corrections_with_forgotten_predecessors', '[]', 'at'),
@@ -131,7 +131,7 @@ def render(packet: dict, view: ReplyView | None = None) -> dict:
 
 def detail_units(packet: dict, view: ReplyView, body: dict):
     """Pure candidates from captured facts; no diagnostics or additional reads."""
-    from daecore.memory.read_facts import CORRECTION_TIME_PATHS
+    from daecore.memory.read_facts import READ_FACT_TIME_PATHS
     from daecore.server.reply_contracts import DetailUnit
     from daecore.time_utils import UTC_CALENDAR, shown_times
 
@@ -163,7 +163,7 @@ def detail_units(packet: dict, view: ReplyView, body: dict):
                     _note_header(block)
                 units.append(DetailUnit(0, identity, add_note, round=number))
         if correction := detail.get('correction'):
-            shown = shown_times({'correction': correction}, CORRECTION_TIME_PATHS, calendar)['correction']
+            shown = shown_times({'correction': correction}, READ_FACT_TIME_PATHS, calendar)['correction']
             units.append(DetailUnit(1, identity, lambda result, value=shown, target=target:
                                     target(result).update(correction=value)))
         from daecore.server.scoping import origin_workspace_names
@@ -300,8 +300,21 @@ def _state_omissions(body: dict, items: list[dict], *, details_left_out: bool) -
         body.pop('notices', None)
 
 
+def _explain_missing_code(body: dict, shown) -> None:
+    """One explanation in a reply that shows a memory flagged for missing code references, and none otherwise."""
+    from daecore.server.notices import tool_notice
+
+    notices = [notice for notice in body.get('notices') or () if notice.get('code') != 'missing_code_references']
+    if any((item.get('support') or {}).get('code_references') for item in shown):
+        notices.append(tool_notice('missing_code_references'))
+    if notices:
+        body['notices'] = notices
+    else:
+        body.pop('notices', None)
+
+
 def final_disclosure(body: dict, packet: dict) -> dict:
-    """Keep omissions and suggested calls truthful after each candidate without altering saved facts."""
+    """Keep omissions, explanations and suggested calls truthful after each candidate without altering saved facts."""
     from daecore.server.next_calls import item_next, items_next
 
     tool = packet['tool']
@@ -317,9 +330,11 @@ def final_disclosure(body: dict, packet: dict) -> dict:
         left_out = bool(packet.get('metadata_omitted'))
         if tool == 'recall':
             _state_omissions(body, items, details_left_out=left_out)
+        _explain_missing_code(body, items)
         calls = items_next(items, first=packet.get('next') or (), left_out=left_out)
     elif tool == 'inspect' and str(body.get('id', '')).startswith(('mem_', 'imp_')):
         _lean(body)
+        _explain_missing_code(body, (body,))
         calls = item_next(body, shown=body.keys())
     else:
         return body

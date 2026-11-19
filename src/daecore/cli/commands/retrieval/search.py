@@ -9,14 +9,14 @@ from daecore import exit_codes, term
 from daecore.cli import data
 from daecore.evidence_dates import date_label
 from daecore.memory.name_support import NAME_DETAILS_TIME_PATHS
-from daecore.memory.read_facts import CORRECTION_TIME_PATHS
+from daecore.memory.read_facts import READ_FACT_TIME_PATHS
 
 # ``search --json`` shows the daemon's retrieval response with local times.
 # The times an inspection shows locally, a passage's dates included; a date known only to the day names no
 # offset and stays as written.
 INSPECTION_TIMES = (
     *NAME_DETAILS_TIME_PATHS,
-    *(('read_facts', *path) for path in CORRECTION_TIME_PATHS),
+    *(('read_facts', *path) for path in READ_FACT_TIME_PATHS),
     ('lineage', 'events', '[]', 'at'),
     ('record', 'created_at'), ('record', 'first_recorded_at'), ('record', 'updated_at'),
     ('record', 'recorded_at'), ('occurrence', 'recorded_at'), ('document', 'recorded_at'),
@@ -41,7 +41,7 @@ INSPECTION_TIMES = (
     ('record', 'metadata', 'continuity_provenance', 'last_seen_at'),
 )
 _ITEM_TIMES = (
-    *CORRECTION_TIME_PATHS,
+    *READ_FACT_TIME_PATHS,
     ('created_at',), ('recorded_at',), ('annotations', '[]', 'at'), ('lifecycle', 'dormant_at'),
     ('lifecycle', 'auto_long_until'), ('lifecycle', 'basis_event_at'), ('lifecycle', 'last_credited_at'),
 )

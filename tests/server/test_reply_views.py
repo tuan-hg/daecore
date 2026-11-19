@@ -378,7 +378,7 @@ def test_code_references_are_offered_only_when_a_name_has_gone_missing(total):
     packet = memory_packet()
     if total:
         # The read's support warning counts the missing names whose details the section holds.
-        packet['inspection']['read_facts']['support'] = {'code_references': {'missing': 1}}
+        packet['inspection']['read_facts']['support'] = {'code_references': {'missing': 1, 'since': '2026-11-01T00:00:00Z'}}
     result = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
     assert ('code_references' in result['more']) is bool(total)
     assert 'code_references' not in result

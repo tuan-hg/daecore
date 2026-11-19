@@ -76,8 +76,9 @@ class MemoryReadFacts(MemoryDecisionFacts, total=False):
     annotations: NoteDisclosure
 
 
-CORRECTION_TIME_PATHS = (('correction', 'events', '[]', 'at'), ('adoption', 'at'),
-                         ('details', 'correction', 'events', '[]', 'at'))
+# The times a memory's read facts hold, as key paths a reply shows in local time.
+READ_FACT_TIME_PATHS = (('correction', 'events', '[]', 'at'), ('adoption', 'at'),
+                        ('support', 'code_references', 'since'), ('details', 'correction', 'events', '[]', 'at'))
 
 
 def group_relationships(rows) -> list[CorrectionGroup]:
@@ -330,4 +331,4 @@ class MemoryRead:
 
 
 __all__ = ['replacement_link', 'MemoryRead', 'MemoryDecisionFacts', 'MemoryReadFacts', 'CorrectionSummary', 'CorrectionGroup',
-           'CORRECTION_TIME_PATHS', 'note_facts', 'show_note_times']
+           'READ_FACT_TIME_PATHS', 'note_facts', 'show_note_times']

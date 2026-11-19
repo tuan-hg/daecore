@@ -61,6 +61,7 @@ def _names_block(resolved_index_path) -> dict:
     from daecore.memory.records.annotations import annotation_previews, note_preview_block
     from daecore.memory.support_reads import upkeep_snapshot
     from daecore.retrieval.name_history import current_name_support
+    from daecore.time_utils import calendar, shown_epoch
 
     context = get_context()
     shown = []
@@ -79,6 +80,7 @@ def _names_block(resolved_index_path) -> dict:
                 observation = reader.observe_record(memory.id)
                 notes = note_preview_block(annotation_previews(observation.record)) if observation else None
                 shown.append({'id': memory.id, 'missing': len(memory.names),
+                              'since': shown_epoch(memory.missing_at, calendar()),
                               **({'annotations': notes} if notes is not None else {})})
     block = {'flagged_memories': len(queue.flagged), 'recently_missing': queue.recently_missing,
              'complete': queue.complete}
@@ -88,17 +90,17 @@ def _names_block(resolved_index_path) -> dict:
 
 
 def _names_coverage(resolved_index_path) -> dict:
-    """The operator's names figures, from a pass over every memory: references not yet checked by every
-    workspace, and references no workspace ever held."""
+    """The operator's names figures, from a pass over every memory: references awaiting a check, references
+    the last check of some workspace could not judge, and references no workspace ever held."""
     from daecore.retrieval.name_history import current_observation_epoch, read_names_upkeep
 
     context = get_context()
     with context.inspection_store() as store:
         if store is None:
-            return {'unchecked': 0, 'not_tracked': 0}
+            return {'awaiting_check': 0, 'not_judged': 0, 'not_tracked': 0}
         totals = read_names_upkeep(store, resolved_index_path, config=context.config(),
                                    boot_id=current_observation_epoch())
-    return {'unchecked': totals['unchecked'], 'not_tracked': totals['not_tracked']}
+    return {key: totals[key] for key in ('awaiting_check', 'not_judged', 'not_tracked')}
 
 
 def _returnable_passages(resolved_index_path) -> int | None:

@@ -212,7 +212,8 @@ def read_names_upkeep(store, index_path, *, config, boot_id, recent: list | None
     """
     from daecore.memory.support_reads import upkeep_snapshot
 
-    totals = dict.fromkeys(('flagged_memories', 'recently_missing', 'unchecked', 'not_tracked'))
+    totals = dict.fromkeys(('flagged_memories', 'recently_missing', 'awaiting_check', 'not_judged',
+                            'not_tracked'))
     with upkeep_snapshot(store, index_path, config=config, withdrawals_only=True) as (reader, index):
         view = read_name_support(reader, index, boot_id=boot_id)
         if view is not None and view.readable:

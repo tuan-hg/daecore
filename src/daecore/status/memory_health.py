@@ -114,8 +114,8 @@ def _names(store, config) -> dict:
     from daecore.time_utils import calendar
 
     if store is None:
-        return {'flagged_memories': 0, 'recently_missing': 0, 'unchecked': 0, 'not_tracked': 0,
-                'recently_missing_references': []}
+        return {'flagged_memories': 0, 'recently_missing': 0, 'awaiting_check': 0, 'not_judged': 0,
+                'not_tracked': 0, 'recently_missing_references': []}
     profile = profiles.read_index_profile(config.index_path)
     if not profile.exists:
         raise _NotApplicable('no search index has been built yet')

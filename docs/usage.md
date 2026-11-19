@@ -215,8 +215,10 @@ its file. A path outside every enabled workspace is set aside until one holds it
 scans never expand `~`, so a home path such as `~/notes.md` is always set aside.
 `support.code_references.missing` counts those present after
 the memory was saved and absent across complete workspace scans for at least
-24 hours, in recall, browse, recent_context and inspect alike. A reference
-still present in another registered workspace does not
+24 hours, in recall, browse, recent_context and inspect alike, and
+`support.code_references.since` is the latest of their disappearances: no check
+has found them since. A reply that shows a flagged memory explains the flag once
+in its `notices`. A reference still present in another registered workspace does not
 qualify. Unknown coverage, such as an interrupted scan or unavailable
 workspace, cannot establish absence. Scans run hourly while Daecore is
 running, so a warning can arrive later than 24 hours.
@@ -234,10 +236,13 @@ the same condition.
 everywhere for less than a day, shows the first five flagged memories, most
 recently missing first, and says `complete: false` while some
 workspace has no current full scan, as after a restart until Daecore finishes
-fresh scans. `daecore memory health` counts them too, with the references some
-workspace has not checked since the memory was saved. `daecore memory health -v`
-and `health` with `telemetry` also count those and the references no registered
-workspace ever held, which are never a problem.
+fresh scans. `daecore memory health` counts them too, with the references
+awaiting a check, which no finished check has reached since the memory was saved
+or Daecore started, and those the last check could not judge, because a file
+being saved could hold them or what the check can see changed in a way that
+could hide them. `daecore memory health -v` and `health` with `telemetry` also
+count those (`awaiting_check`, `not_judged`) and the references no registered
+workspace ever held (`not_tracked`), which are never a problem.
 
 With `citations`, `health` and `daecore memory health` count visible current
 citations whose support is changed, gone or probably moved. Pending evaluation

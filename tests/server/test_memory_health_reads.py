@@ -83,7 +83,8 @@ def test_names_upkeep_stops_after_a_record_batch_and_remains_readable(served, mo
     assert batches == [128]
     recovered = read_names_upkeep(served.store, served.config.index_path, config=served.config, boot_id='budget-fixture')
     # Every workspace is disabled, so no name can be checked: none is a problem.
-    assert recovered == {'flagged_memories': 0, 'recently_missing': 0, 'unchecked': 0, 'not_tracked': 129}
+    assert recovered == {'flagged_memories': 0, 'recently_missing': 0, 'awaiting_check': 0, 'not_judged': 0,
+                         'not_tracked': 129}
 
 
 def test_counts_match_what_fetch_stats_gives_agents(served):

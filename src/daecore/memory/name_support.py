@@ -27,9 +27,11 @@ from daecore.workspace.scope import display_label
 
 
 class NamesCount(TypedDict):
-    # Written names gone from every workspace for 24 hours; a listing shows only
-    # this count, and inspect's code_references section names each one.
+    # Written names Daecore saw after the memory was saved and no check of any
+    # workspace has found since `since`, the latest of their disappearances; a
+    # listing shows only this, and inspect's code_references section names each one.
     missing: int
+    since: str
 
 
 class MissingWorkspaceDetail(TypedDict):
@@ -74,8 +76,12 @@ class NamesHealth(TypedDict):
     flagged_memories: int | None
     # References, not memories: missing from every workspace for less than 24 hours.
     recently_missing: int | None
-    # References some workspace has not checked since the memory was saved.
-    unchecked: int | None
+    # References no finished check of some workspace has reached yet: since the memory was saved, this
+    # process started or a running check began.
+    awaiting_check: int | None
+    # References the last check of some workspace could not judge: a file being written could hold
+    # them, or what that check can see changed in a way that could hide them.
+    not_judged: int | None
     # References no current workspace has ever held: never a problem, so only the
     # operator's figures carry this count.
     not_tracked: NotRequired[int | None]
@@ -100,6 +106,8 @@ class MissingName:
     # The disappearance itself: the latest sighting in any workspace that held
     # the name, registered now or not, so a registry change cannot move it.
     last_seen: float | None = None
+    # When its disappearance began (`countdown_start`), for a name gone 24 hours.
+    since: float | None = None
 
 
 def latest_sighting(name: MissingName) -> float | None:
@@ -116,7 +124,8 @@ class NamesAssessment:
     """
     gone: tuple[MissingName, ...] = ()
     recently_missing: int = 0
-    unchecked: int = 0
+    awaiting_check: int = 0
+    not_judged: int = 0
     not_tracked: int = 0
     # Each recently missing name with the moment its day began.
     recent: tuple[tuple[str, float], ...] = ()
@@ -125,7 +134,7 @@ class NamesAssessment:
 @dataclass(frozen=True, slots=True)
 class QueuedMemory:
     id: str
-    # The latest sighting among its missing names: when the most recent of them disappeared.
+    # When the most recent of its missing names disappeared.
     missing_at: float | None
     names: tuple[str, ...]
 
@@ -155,7 +164,7 @@ class NameSupportRead:
     The caller supplies already captured registry, effective policy hashes and
     the verified serving process epoch. No source path or Git history is read.
     Each workspace counts only through its own current complete scan: one
-    that has none leaves its names unchecked instead of hiding every count,
+    that has none leaves its names awaiting a check instead of hiding every count,
     and no name can be missing everywhere until every workspace has one.
     """
 
@@ -266,7 +275,7 @@ class NameSupportRead:
         basis = assertion_basis(record, events, self.undone[record.id])
         targets = self._tracked(read_assertion_targets(record, basis, self.targets))
         gone, acknowledged, recent = [], [], []
-        unchecked = untracked = 0
+        awaiting = not_judged = untracked = 0
         for target in targets:
             check_read_budget()
             rows = self.histories.get((record.id, basis.identity, target.key), {})
@@ -286,11 +295,17 @@ class NameSupportRead:
                                max(sightings) if sightings else None)
             review = None if target.key in without_reviews else self.reviews.get((record.id, basis.identity, target.key))
             if review is not None and review.last_seen == latest_sighting(name):
-                # The acknowledged disappearance, unchanged: nothing has seen the name
-                # since, however long ago and whatever a workspace added or unchecked says.
+                # The acknowledged disappearance, unchanged: nothing has seen the name since,
+                # however long ago, whatever workspace was added and whatever still awaits a check.
                 acknowledged.append((name, review))
             elif len(judged) < len(self.entries):
-                unchecked += 1
+                # Some workspace's current check reached this name and could not judge it, or no check
+                # since the memory was saved (or this process started) has reached it yet.
+                if any(key in self.scans and (row := rows.get(key)) is not None
+                       and row.checked_start > basis.recheck_after for key in self.entries if key not in judged):
+                    not_judged += 1
+                else:
+                    awaiting += 1
             elif not held or unobserved_loss(rows.values(), self.entries):
                 # No enabled workspace ever held it, or it was last present in a project
                 # since removed or disabled, so no running check saw it go.
@@ -298,15 +313,15 @@ class NameSupportRead:
             # Every row, a removed workspace's included, so its sightings and losses still count.
             elif missing_workspaces(rows.values(), workspace_ids=self.entries,
                                     boot_id=self.boot_id, recheck_after=basis.recheck_after):
-                gone.append(name)
+                gone.append(replace(name, since=countdown_start(rows.values())))
             else:
                 recent.append((name.name, countdown_start(rows.values())))
         if exhaustive and self.targets.get((record.id, basis.identity)) and not self._settled_scans():
             every = self._tracked(read_assertion_targets(record, basis, {}))
-            unchecked += len({target.key for target in every} - {target.key for target in targets})
+            awaiting += len({target.key for target in every} - {target.key for target in targets})
         self.acknowledged[record.id] = tuple(sorted(acknowledged, key=lambda item: item[0].name))
-        return NamesAssessment(tuple(sorted(gone, key=lambda item: item.name)), len(recent), unchecked, untracked,
-                               tuple(sorted(recent)))
+        return NamesAssessment(tuple(sorted(gone, key=lambda item: item.name)), len(recent), awaiting, not_judged,
+                               untracked, tuple(sorted(recent)))
 
     def _tracked(self, targets):
         """The names a check can judge: a path no enabled project's root holds is set aside, in no count."""
@@ -319,7 +334,8 @@ class NameSupportRead:
         name, ``since`` being when its day began.
         """
         records = tuple(records)
-        totals = dict.fromkeys(('flagged_memories', 'recently_missing', 'unchecked', 'not_tracked'), 0)
+        totals = dict.fromkeys(('flagged_memories', 'recently_missing', 'awaiting_check', 'not_judged',
+                                'not_tracked'), 0)
         try:
             self.prefetch(records)
             for record in records:
@@ -328,7 +344,8 @@ class NameSupportRead:
                 totals['recently_missing'] += found.recently_missing
                 if recent is not None:
                     recent.extend((record.id, name, since) for name, since in found.recent)
-                totals['unchecked'] += found.unchecked
+                totals['awaiting_check'] += found.awaiting_check
+                totals['not_judged'] += found.not_judged
                 totals['not_tracked'] += found.not_tracked
             return totals
         finally:
@@ -355,8 +372,7 @@ class NameSupportRead:
                     found = self.assess(record)
                     recent += found.recently_missing
                     if found.gone:
-                        sightings = [name.last_seen for name in found.gone if name.last_seen is not None]
-                        flagged.append(QueuedMemory(record.id, max(sightings, default=None),
+                        flagged.append(QueuedMemory(record.id, max(name.since for name in found.gone),
                                                      tuple(name.name for name in found.gone)))
             finally:
                 self._release()
@@ -460,8 +476,9 @@ def shorten_field(item, field, limit):
 
 
 def names_count(missing) -> NamesCount | None:
-    """How many of a memory's written names are gone from every workspace; ``inspect`` lists them."""
-    return {'missing': len(missing)} if missing else None
+    """How many of a memory's written names are gone from every workspace, and since when no check has
+    found any of them: the latest of their disappearances. ``inspect`` lists them."""
+    return {'missing': len(missing), 'since': _date(max(name.since for name in missing))} if missing else None
 
 
 __all__ = ['MissingWorkspace', 'MissingName', 'NameSupportRead', 'NamesAssessment', 'QueuedMemory',

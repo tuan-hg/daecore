@@ -54,6 +54,11 @@ _MESSAGES = {
     'code_reference_queue_unavailable': (
         'Memories whose code references went missing could not be read; that queue is unknown here, not empty.'
     ),
+    'missing_code_references': (
+        'Marked memories mention code names Daecore found in your projects after the memory was written; no '
+        'check has found them since the date shown. That does not make the memory wrong: a historical note can '
+        'still be right. Verify advice that depends on those names; inspect lists them.'
+    ),
     'code_references_incomplete': (
         'Some workspace has no current full scan, so no code name can be judged missing yet; memories '
         'flagged for missing code names are unknown here, not absent.'

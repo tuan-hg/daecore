@@ -93,8 +93,9 @@ def counts(state, **options):
     return _view(state, lambda reader, view: view.counts((reader.get_record(state.record.id),)), **options)
 
 
-def states(flagged=0, recently_missing=0, unchecked=0, not_tracked=0):
-    return {'flagged_memories': flagged, 'recently_missing': recently_missing, 'unchecked': unchecked,
+def states(flagged=0, recently_missing=0, awaiting=0, not_judged=0, not_tracked=0):
+    return {'flagged_memories': flagged, 'recently_missing': recently_missing, 'awaiting_check': awaiting,
+            'not_judged': not_judged,
             'not_tracked': not_tracked}
 
 
@@ -192,6 +193,30 @@ def test_disabling_the_project_that_holds_a_path_sets_it_aside_with_its_history(
     assert counts(state) == states() and names(state) == () and state.store.database.name_reviews((record.id,)) == kept
 
 
+def test_the_queue_lists_the_most_recent_disappearance_first_by_the_date_listings_show(observed):
+    """A memory's place in the review queue is the date its count shows: when the last of its names went."""
+    earlier = observed.store.remember('Use `old_a.py`.', now=NOW).record
+    later = observed.store.remember('Use `old_b.py`.', now=NOW).record
+
+    def judge(at, present):
+        scans = round_(observed, at, True, publish=False)
+        capture = observed.store.capture_name_targets()
+        observed.store.commit_name_observations(capture, {target: tuple(NameObservation(
+            key, scan.scan_id, scan.boot_id, scan.started_at, scan.finished_at, scan.coverage_hash,
+            target.reference.value in present) for key, scan in scans.items()) for target in capture.targets})
+
+    judge(NOW.timestamp() + 1, {'old.py', 'OldAPI', 'old_a.py', 'old_b.py'})
+    judge(NOW.timestamp() + 100, {'old_b.py'})
+    judge(NOW.timestamp() + 200, set())
+    judge(NOW.timestamp() + 201 + ABSENCE_SECONDS, set())
+    queue = _view(observed, lambda reader, view: view.queue())
+    assert [(memory.id, memory.missing_at) for memory in queue.flagged] == [
+        (later.id, NOW.timestamp() + 201),
+        *sorted((record.id, NOW.timestamp() + 101) for record in (earlier, observed.record))]
+    shown = _view(observed, lambda reader, view: names_count(view.missing(reader.get_record(later.id))))
+    assert shown == {'missing': 1, 'since': '2026-10-20T00:03:21Z'}
+
+
 def test_an_acknowledged_disappearance_survives_removing_the_workspace_that_saw_it_last(observed):
     left, _right = observed.registry.workspaces
     round_(observed, NOW.timestamp() + 1, True)
@@ -217,7 +242,7 @@ def test_an_acknowledged_disappearance_stays_acknowledged_when_a_workspace_is_ad
     assert counts(observed) == states()
 
 
-def test_an_acknowledged_disappearance_stays_out_of_every_count_while_a_workspace_is_unchecked(observed):
+def test_an_acknowledged_disappearance_stays_out_of_every_count_while_a_workspace_awaits_a_check(observed):
     left, _right = observed.registry.workspaces
     alone = SimpleNamespace(**{**vars(observed), 'registry': Registry((left,))})
     round_(alone, NOW.timestamp() + 1, True)
@@ -254,7 +279,7 @@ def test_a_project_removed_while_it_held_a_name_stops_tracking_it(observed, lost
     assert counts(observed, registry=alone) == (states(recently_missing=2) if lost_first else states(not_tracked=2))
 
 
-def test_a_check_stopped_partway_counts_the_names_it_never_reached_as_unchecked(observed, monkeypatch):
+def test_a_check_stopped_partway_counts_the_names_it_never_reached_as_awaiting_one(observed, monkeypatch):
     from daecore.memory import name_state
 
     monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 1)
@@ -267,8 +292,8 @@ def test_a_check_stopped_partway_counts_the_names_it_never_reached_as_unchecked(
     checks = iter([False, True])
     with pytest.raises(InterruptedError):
         observed.store.commit_name_observations(capture, observations, cancelled=lambda: next(checks))
-    # One name was stored and seen; the other was never reached, so it is not checked yet.
-    assert counts(observed) == states(unchecked=1)
+    # One name was stored and seen; the other was never reached, so it awaits a check.
+    assert counts(observed) == states(awaiting=1)
 
 
 def test_each_recently_missing_name_says_when_its_day_began(observed):
@@ -294,7 +319,7 @@ def test_each_name_is_counted_in_exactly_one_state(observed):
     # A workspace whose check is running judges nothing, so nothing can be gone everywhere.
     InventoryWriter(observed.index, left.workspace_id, started_at=NOW.timestamp() + 200 + ABSENCE_SECONDS,
                     boot_id='boot', policy_hash='policy', root_identity=left.root_identity)
-    assert counts(observed) == states(unchecked=2)
+    assert counts(observed) == states(awaiting=2)
     assert names(observed) == ()
 
 
@@ -306,8 +331,8 @@ def test_one_workspace_without_a_current_scan_hides_nothing_another_one_holds(ob
     assert counts(observed) == states()
     InventoryWriter(observed.index, left.workspace_id, started_at=NOW.timestamp() + 200,
                     boot_id='boot', policy_hash='policy', root_identity=left.root_identity)
-    assert counts(observed) == states(unchecked=2)
-    assert counts(observed, index=False) == states(unchecked=2)
+    assert counts(observed) == states(awaiting=2)
+    assert counts(observed, index=False) == states(awaiting=2)
     # With no workspace registered, no name can ever be checked.
     assert counts(observed, registry=Registry()) == states(not_tracked=2)
 
@@ -369,7 +394,9 @@ def test_a_listing_counts_names_and_the_details_keep_each_one_exactly(observed, 
     complete = names_details(missing)
     count = names_count(missing)
     # A listing carries only the count, however long or many the names are.
-    assert count == {'missing': 12} and validate_result(count, NamesCount, label='code_references') == count
+    # The count's date is the latest disappearance among the names: seed()'s first absent round, 101 seconds in.
+    assert count == {'missing': 12, 'since': '2026-10-20T00:01:41Z'}
+    assert validate_result(count, NamesCount, label='code_references') == count
     assert names_count(()) is None
     assert all(workspace['missing_since'] == '2026-10-20T00:01:41Z' and workspace['missing_basis'] == 'scan'
                for item in complete['items'] for workspace in item['workspaces'])
@@ -401,15 +428,17 @@ def test_name_only_and_combined_support_keep_citation_repair_requirements(observ
         return memory_support(observation, judgments, **options)
 
     plain = support(observed.record.id, missing_names=names(observed))
-    assert plain == {'code_references': {'missing': len(names(observed))}}
+    assert plain == {'code_references': {'missing': len(names(observed)), 'since': '2026-10-20T00:01:41Z'}}
     assert validate_result(plain, MemorySupport, label='support') == plain
     combined = support(source.id, missing_names=names(observed, source.id))
-    assert combined['status'] == 'gone' and combined['code_references'] == {'missing': 1}
+    assert combined['status'] == 'gone' and combined['code_references'] == {'missing': 1,
+                                                                            'since': '2026-10-20T00:01:41Z'}
     assert validate_result(combined, MemorySupport, label='support') == combined
     legacy = support(source.id)
     assert 'code_references' not in legacy and validate_result(legacy, MemorySupport, label='support') == legacy
     unresolved = support(source.id, admit=lambda record: False, missing_names=names(observed, source.id))
-    assert unresolved['status'] == 'unresolved' and unresolved['code_references'] == {'missing': 1}
+    assert unresolved['status'] == 'unresolved' and unresolved['code_references'] == {
+        'missing': 1, 'since': '2026-10-20T00:01:41Z'}
     assert validate_result(unresolved, MemorySupport, label='support') == unresolved
     for field in ('edge_id', 'memory_revision', 'target_id', 'tool'):
         malformed = {key: value for key, value in combined.items() if key != field}

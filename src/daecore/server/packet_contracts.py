@@ -554,9 +554,11 @@ class HealthCitations(CitationBacklog):
 
 
 class NamesReview(TypedDict):
-    # A flagged memory to review: its id and how many of its code references are missing.
+    # A flagged memory to review: its id, how many of its code references are missing, and since when
+    # no check has found them, as a listing shows it.
     id: str
     missing: int
+    since: str
     annotations: NotRequired[NoteDisclosure]
 
 
@@ -569,8 +571,10 @@ class HealthNames(TypedDict, total=False):
     # The first flagged memories, most recently missing first.
     review: list[NamesReview]
     # The operator's figures, with telemetry: references some workspace has not checked since the
-    # memory was saved, and references no workspace ever held.
-    unchecked: int | None
+    # memory was saved, references the last check of some workspace could not judge, and references no
+    # workspace ever held.
+    awaiting_check: int | None
+    not_judged: int | None
     not_tracked: int | None
 
 

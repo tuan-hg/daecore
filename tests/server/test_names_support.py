@@ -4,6 +4,7 @@ from contextlib import closing
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import ANY
 
 import pytest
 
@@ -22,6 +23,11 @@ from tests.server.test_memory_read_facts import _views
 from tests.server.test_recall_support import served as served
 
 pytestmark = pytest.mark.usefixtures('index_and_store_write_authority')
+
+
+def missing(count):
+    """A listing's count of a memory's missing names; one test below pins the date it carries."""
+    return {'missing': count, 'since': ANY}
 
 
 def remember(served, text, *, project=True):
@@ -93,6 +99,7 @@ def test_every_listing_counts_the_missing_names_and_inspect_lists_them(served, m
     tools, _, _ = served
     record = remember(served, 'The installer uses `OldInstaller` and `old.py`.')
     flag(served)
+    counts = []
     for name, item in _views(tools, record.id):
         assert item['recorded_at'] and item['time_basis'] == 'recorded', (name, item)
         if name == 'explore_link':
@@ -100,14 +107,19 @@ def test_every_listing_counts_the_missing_names_and_inspect_lists_them(served, m
             assert 'support' not in item, item
             continue
         # A listing, and inspect's summary, count the names; inspect's section lists them.
-        assert item['support']['code_references'] == {'missing': 2}, name
+        assert item['support']['code_references'] == missing(2), name
+        counts.append(item['support']['code_references'])
     inspected = rendered(tools['inspect'](id=record.id, include=['code_references']))
     assert inspected['code_references']['total'] == 2
+    # Each count's date is when no check could find the names any more: their latest disappearance.
+    latest = max(workspace['missing_since'] for name in inspected['code_references']['items']
+                 for workspace in name['workspaces'])
+    assert latest.endswith('-05:00') and all(count['since'] == latest for count in counts)
     assert inspected['code_references']['items'][0]['workspaces'][0]['first_seen_basis'] == 'scan'
     assert inspected['code_references']['items'][0]['workspaces'][0]['checked_at'].endswith('-05:00')
     health = rendered(tools['health'](include=['code_references']))
     assert health['code_references'] == {'flagged_memories': 1, 'recently_missing': 0, 'complete': True,
-                                         'review': [{'id': shown(record.id), 'missing': 2}]}
+                                         'review': [{'id': shown(record.id), 'missing': 2, 'since': latest}]}
     # One call lists every flagged memory.
     assert [(call['tool'], call['arguments']) for call in health['next']] == [
         ('browse', {'query': {'where': {'code_references': 'flagged'}}})]
@@ -154,7 +166,7 @@ def test_presence_clears_every_view_without_changing_revisions_or_recall_order(s
         if name == 'explore_link':
             assert 'support' not in item, name
         else:
-            assert item['support']['code_references'] == {'missing': 1}, name
+            assert item['support']['code_references'] == missing(1), name
     observe(served, present=True)
     after = rendered(tools['recall'](query='installer', workspaces='all'))
     assert [(item['id'], item['rank']) for item in before['items']] == [
@@ -187,7 +199,7 @@ def test_a_round_cut_short_flags_no_stale_name_and_the_next_round_finishes_it(se
 
 
 @pytest.mark.parametrize('lost', ['boot', 'partial'])
-def test_lost_coverage_suppresses_the_warning_and_counts_the_name_unchecked(served, lost):
+def test_lost_coverage_suppresses_the_warning_and_counts_the_name_as_awaiting_a_check(served, lost):
     tools, _, _ = served
     record = remember(served, 'The installer uses `OldInstaller`.')
     flag(served)
@@ -197,7 +209,8 @@ def test_lost_coverage_suppresses_the_warning_and_counts_the_name_unchecked(serv
     # Nothing can be flagged until every workspace has a current full scan; the operator's figures count the name.
     assert rendered(tools['health'](include=['code_references']))['code_references'] == {
         'flagged_memories': 0, 'recently_missing': 0, 'complete': False}
-    assert rendered(tools['health'](include=['telemetry']))['code_references'] == {'unchecked': 1, 'not_tracked': 0}
+    assert rendered(tools['health'](include=['telemetry']))['code_references'] == {
+        'awaiting_check': 1, 'not_judged': 0, 'not_tracked': 0}
 
 
 def test_exact_names_continue_without_duplicates_and_reject_changed_evidence(served):
@@ -254,7 +267,7 @@ def test_memory_flag_does_not_depend_on_resolving_a_document_workspace(served, t
                             ('recent_context', {})]:
         page = rendered(tools[tool](**arguments, ctx=ctx))
         item = next(item for item in page['items'] if item['id'] == shown(record.id))
-        assert item['support']['code_references'] == {'missing': 1}, (tool, page)
+        assert item['support']['code_references'] == missing(1), (tool, page)
 
 
 def test_operator_count_requires_the_published_live_daemon_and_matches_mcp(served):
@@ -265,11 +278,12 @@ def test_operator_count_requires_the_published_live_daemon_and_matches_mcp(serve
     remember(served, 'The installer uses `OldInstaller`.')
     flag(served)
     assert build_memory_health(store=store)['code_references'] == {'state': 'available', 'flagged_memories': None, 'recently_missing': None,
-                                                       'unchecked': None, 'not_tracked': None,
+                                                       'awaiting_check': None, 'not_judged': None, 'not_tracked': None,
                                                        'recently_missing_references': None}
     publish()
     assert build_memory_health(store=store)['code_references'] == {'state': 'available', 'flagged_memories': 1, 'recently_missing': 0,
-                                                       'unchecked': 0, 'not_tracked': 0, 'recently_missing_references': []}
+                                                       'awaiting_check': 0, 'not_judged': 0, 'not_tracked': 0,
+                                                       'recently_missing_references': []}
     assert rendered(tools['health'](include=['code_references']))['code_references']['flagged_memories'] == 1
 
 
@@ -316,7 +330,7 @@ def test_only_owned_memories_flag_and_due_erasure_bounds_the_health_count(served
     publish()
     # The agent that wrote the import keeps it, so the same vanished names flag the owned memory alone, and
     # inspect leaves the import's code-name section and watched files out, not empty.
-    assert rendered(tools['inspect'](id=owned.id))['support']['code_references'] == {'missing': 2}
+    assert rendered(tools['inspect'](id=owned.id))['support']['code_references'] == missing(2)
     assert rendered(tools['inspect'](id=owned.id))['watched_files']
     assert 'support' not in rendered(tools['inspect'](id=imported.id))
     asked = rendered(tools['inspect'](id=imported.id, include=['code_references']))
@@ -357,7 +371,7 @@ def test_one_name_can_page_its_complete_workspace_group(served, tmp_path):
     record = remember(served, 'The installer uses `OldInstaller`.')
     flag(served)
     page = rendered(tools['inspect'](id=record.id, include=['code_references']))
-    assert page['support']['code_references'] == {'missing': 1}
+    assert page['support']['code_references'] == missing(1)
     found = []
     while True:
         assert page['code_references']['total'] == 1
@@ -378,7 +392,7 @@ def test_one_oversized_name_stays_exact_and_does_not_hide_the_next(served):
     record = remember(served, f'The installer uses `{long_name}` and `Z_name`.')
     flag(served)
     first = rendered(tools['inspect'](id=record.id, include=['code_references']))
-    assert first['support']['code_references'] == {'missing': 2}
+    assert first['support']['code_references'] == missing(2)
     assert [row['reference'] for row in first['code_references']['items']] == [long_name]
     second = rendered(tools['inspect'](id=record.id, include=['code_references'], cursor=first['cursor']))
     assert [row['reference'] for row in second['code_references']['items']] == ['Z_name']
@@ -391,9 +405,9 @@ def test_a_memory_not_yet_searchable_counts_its_missing_names_as_a_ranked_one_do
     flag(served)
     page = rendered(tools['recall'](query='installer', workspaces='all'))
     [item] = [item for item in page['pending'] if item['id'] == shown(record.id)]
-    assert item['support']['code_references'] == {'missing': 1}, item
+    assert item['support']['code_references'] == missing(1), item
     assert item['recorded_at'] and item['time_basis'] == 'recorded'
-    assert rendered(tools['inspect'](id=record.id))['support']['code_references'] == {'missing': 1}
+    assert rendered(tools['inspect'](id=record.id))['support']['code_references'] == missing(1)
 
 
 def test_unreadable_names_inventory_keeps_all_memory_views_readable(served, monkeypatch):
@@ -599,7 +613,7 @@ def test_inspect_judges_each_name_once_and_details_only_what_it_shows(served, mo
     monkeypatch.setattr(name_support, 'names_details', detailed)
     default = rendered(tools['inspect'](id=record.id))
     # The warning counts the names; their details wait until asked for, and are still offered.
-    assert default['support']['code_references'] == {'missing': 2} and 'code_references' in default['more']
+    assert default['support']['code_references'] == missing(2) and 'code_references' in default['more']
     assert calls == {'assess': 1, 'details': 0}
     calls.update(assess=0, details=0)
     inspected = rendered(tools['inspect'](id=record.id, include=['code_references']))
@@ -611,7 +625,7 @@ def test_the_flagged_condition_lists_and_counts_exactly_the_memories_health_flag
     first = remember(served, 'The installer uses `OldInstaller`.')
     second = remember(served, 'The builder uses `old_builder.py`.')
     flag(served)
-    # Saved after the scans, its name is unchecked rather than missing.
+    # Saved after the scans, its name awaits a check rather than being missing.
     remember(served, 'The runner uses `FreshRunner`.')
     where = {'id_prefix': ['mem_'], 'code_references': 'flagged'}
 
@@ -619,8 +633,27 @@ def test_the_flagged_condition_lists_and_counts_exactly_the_memories_health_flag
     counted = rendered(tools['fetch_stats'](query={'where': where}, workspaces='all'))
 
     assert {item['id'] for item in page['items']} == {shown(first.id), shown(second.id)}
-    assert page['totals'] == counted['totals'] and 'notices' not in page
+    assert page['totals'] == counted['totals']
+    # The page explains what a flag means, once, and says nothing about unknown coverage.
+    assert [notice['code'] for notice in page['notices']] == ['missing_code_references']
     assert rendered(tools['health'](include=['code_references']))['code_references']['flagged_memories'] == 2
+
+
+def test_a_reply_explains_missing_code_references_only_while_it_shows_a_flagged_memory(served):
+    tools, _, _ = served
+    flagged = remember(served, 'The installer uses `OldInstaller`.')
+    flag(served)
+    plain = remember(served, 'A note that names no code at all.')
+
+    def explained(reply):
+        return [notice['code'] for notice in reply.get('notices', ())].count('missing_code_references')
+
+    assert explained(rendered(tools['inspect'](id=flagged.id))) == 1
+    assert explained(rendered(tools['inspect'](id=plain.id))) == 0
+    both = rendered(tools['browse'](query={'where': {'id_prefix': ['mem_']}}, workspaces='all'))
+    assert {item['id'] for item in both['items']} == {shown(flagged.id), shown(plain.id)} and explained(both) == 1
+    alone = rendered(tools['browse'](query={'where': {'contains': 'names no code'}}, workspaces='all'))
+    assert [item['id'] for item in alone['items']] == [shown(plain.id)] and explained(alone) == 0
 
 
 def test_the_flagged_condition_says_flags_are_unknown_while_a_workspace_lacks_a_full_scan(served):

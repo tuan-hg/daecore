@@ -169,10 +169,11 @@ def recall(
     `moved`, with its edge id, its file (`target_path`, `moved_to`), repair
     tool and tokens (`more`: further flags;
     `unavailable`: support could not be checked): check the source, then
-    repair the citation or correct the claim. `code_references.missing`
-    counts written code names gone from every workspace; inspect lists
-    them. This never changes ranking or proves the claim wrong; check
-    current code before correcting.
+    repair the citation or correct the claim. `code_references` counts
+    (`missing`) written code names Daecore saw after the memory was saved
+    and no check has found since `since`; one notice explains it and
+    inspect lists them. This never changes ranking or proves the claim
+    wrong; verify advice that depends on them before following it.
     `links` names a memory's
     `cites`, `points_to` and `mentions`, `file_links` the links in a passage's file.
     `workspace` and `origin_workspaces` name origins, not where an item

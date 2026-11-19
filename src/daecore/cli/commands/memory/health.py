@@ -130,8 +130,8 @@ def render_memory_health(report, *, verbose: bool = False, stream=None) -> None:
     names = report['code_references']
     flagged = names.get('flagged_memories')
     # Only a flagged memory or an unreadable count needs attention; a code
-    # reference not checked yet, or missing for under a day, leaves its memory
-    # as good as it was.
+    # reference awaiting a check, one the last check could not judge, or one
+    # missing for under a day leaves its memory as good as it was.
     names_unknown = names['state'] == 'available' and flagged is None
     if names['state'] == 'unavailable':
         term.step('warn', 'Code reference count unavailable', detail=names['error'], stream=stream)
@@ -141,6 +141,8 @@ def render_memory_health(report, *, verbose: bool = False, stream=None) -> None:
                   stream=stream)
     elif flagged:
         term.step('warn', f"{term.count(flagged, 'memory', 'memories')} with missing code references",
+                  detail='Daecore saw these names after each memory was written, and no check of your projects '
+                         'has found them since; review whether each memory still holds',
                   fix='ask your agent to inspect the flagged code references and check their claims', stream=stream)
     if names.get('recently_missing'):
         term.step('info', f"{term.count(names['recently_missing'], 'code reference')} missing for under a day",
@@ -148,9 +150,14 @@ def render_memory_health(report, *, verbose: bool = False, stream=None) -> None:
                   stream=stream)
         if verbose:
             _render_countdowns(names.get('recently_missing_references') or (), stream=stream, dot=dot)
-    if names.get('unchecked'):
-        term.step('info', f"{term.count(names['unchecked'], 'code reference')} not checked yet",
-                  detail='a workspace has not finished checking them since the memory was saved', stream=stream)
+    if names.get('awaiting_check'):
+        term.step('info', f"{term.count(names['awaiting_check'], 'code reference')} awaiting a check",
+                  detail='no finished check has reached them yet, as after the memory was saved or Daecore started',
+                  stream=stream)
+    if names.get('not_judged'):
+        term.step('info', f"{term.count(names['not_judged'], 'code reference')} the last check could not judge",
+                  detail='a file being saved could hold them, or what the check can see changed in a way that '
+                         'could hide them', stream=stream)
     if verbose and names.get('not_tracked'):
         term.step('info', f"{term.count(names['not_tracked'], 'code reference')} not tracked",
                   detail='no registered workspace has ever held them', stream=stream)
