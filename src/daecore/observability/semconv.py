@@ -302,9 +302,10 @@ _DAEMON_EVENTS = {
         'reason': STR,
     }, {'detail': STR}),
     # An hourly check of code references finished. Content-free: for each
-    # workspace it judged, by id, the names it observed (`eligible`) and the
-    # nonzero counts of what it did with them, by closed reason; `unaccounted`
-    # counts the names no reason covers.
+    # workspace it judged, by id, a map of non-negative counts: the names it
+    # observed (`eligible`) and what it did with them, by closed reason;
+    # `unaccounted` is the net count discrepancy between the two. Doctor's
+    # reader refuses a record whose nested counts have another shape.
     'code_references.round_checked': _schema({
         'workspaces': DICT,
         'unaccounted': INT,

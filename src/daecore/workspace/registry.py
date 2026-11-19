@@ -259,9 +259,9 @@ def require_current_registry_name(home_dir: Path | None = None) -> None:
     raise RegistryRenameRequiredError(f'rename {old} to workspaces.toml with the daemon stopped')
 
 
-def registry_path() -> Path:
-    """Path to the global registry file (`$DAECORE_HOME/workspaces.toml`)."""
-    directory = home()
+def registry_path(home_dir: Path | None = None) -> Path:
+    """Path to the registry file (`$DAECORE_HOME/workspaces.toml`), or to the one in ``home_dir``."""
+    directory = home() if home_dir is None else Path(home_dir)
     require_current_registry_name(directory)
     return directory / "workspaces.toml"
 
@@ -293,16 +293,17 @@ def registry_writer_lock():
         lock.release()
 
 
-def load_registry() -> Registry:
+def load_registry(home_dir: Path | None = None) -> Registry:
     """Load the registry, or an empty Registry when no registry file exists.
 
     An absent file means a fresh un-absorbed global install (zero workspaces),
     NOT single-repo mode — the caller always gets a Registry. A present-but-
     malformed registry raises `ValueError` rather than silently degrading to an
     empty registry — a corrupt registry must be visible, not swallowed into
-    "your other workspaces vanished".
+    "your other workspaces vanished". ``home_dir`` reads another home's
+    registry, as Doctor does for the home it examines.
     """
-    path = registry_path()
+    path = registry_path(home_dir)
     if not file_probe.path_exists(path):
         # Absent file = un-absorbed global install (zero workspaces), not single-repo.
         # Corrupt/legacy files still raise below.

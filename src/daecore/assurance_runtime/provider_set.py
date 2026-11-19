@@ -247,9 +247,10 @@ def build_assurance_provider_set(
             _storage_paths(resolved_home), normalize_empty_sqlite_wals=True),
         observe=storage.observe_campaign)
     # The code reference checks read the daemon's log and the registry, never the store, so need no key.
+    # Only the registry is pinned: the running daemon writes to its log all the time, and these checks
+    # judge its recent history, so a line written while Doctor runs must not void every check.
     add(CodeReferenceChecksProvider(resolved_home), estimate=lambda _health: _path_estimate(
-        "daecore.code-reference-checks-subject.v1",
-        (*sorted(file_probe.path_glob(resolved_home, "daemon_events.jsonl*")), resolved_home / "workspaces.toml")))
+        "daecore.code-reference-checks-subject.v1", (resolved_home / "workspaces.toml",)))
     memory_checks = (MemoryLifecycleProvider, MemoryWordIndexProvider, MemorySearchUpdatesProvider)
     if master_key is not None:
         # One inspection of the memory store serves the three checks that judge its parts.
