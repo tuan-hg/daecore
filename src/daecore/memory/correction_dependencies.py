@@ -22,7 +22,6 @@ from daecore.memory.canonical.reference_cleanup import (
 )
 from daecore.memory.records.cancellation import dependency_commitments
 from daecore.memory.records.contracts import ASSERTION_EVENT_TYPES, MemoryEventType
-from daecore.memory.records.correction_history.contracts import WinnerDisposition
 from daecore.operations.context import current_operation_context
 from daecore.time_utils import format_time
 
@@ -260,14 +259,12 @@ _AUTOMATIC_EVENTS = frozenset({
 })
 
 
-def _canceled_bookkeeping(store, target_id, later, source_references, deadline, exclusions):
+def _canceled_bookkeeping(store, later, deadline, exclusions):
     """Prove the closure of canceled descendants instead of exempting labels."""
-    # Only an undone correction leaves effects to pass over or a retained winner to set aside: start
-    # from every one, and from the corrections that later changed this memory.
     pending = store.database.corrections_named_by(later)
     pending.extend(store.database.canceled_correction_ids())
     pending.extend(exclusions.cancellations)
-    visited, omitted, detours, cancellations = set(), set(), set(), set()
+    visited, omitted, cancellations = set(), set(), set()
     while pending:
         require_proof_budget(deadline)
         correction_id = pending.pop()
@@ -304,29 +301,10 @@ def _canceled_bookkeeping(store, target_id, later, source_references, deadline, 
         cancellations.add(correction_id)
         if operation.winner_id is None:
             continue
-        winner = store.get(operation.winner_id)
-        subsequent = store.database.subject_events_after_correction(operation.winner_id, correction_id)
         pending.extend(store.database.corrections_named_by(store.database.subject_events_after_correction(
             operation.winner_id, correction_id, applied_only=True,
         )))
-        if operation.disposition is not WinnerDisposition.CREATED or winner is None or winner.is_current:
-            continue
-        if history.retained_winner_matches(winner) and all(event.event_type in _AUTOMATIC_EVENTS for event in subsequent):
-            detours.add((winner.id, winner.incarnation_id))
-    # An unchanged canceled record is still retained until physical cancellation.
-    # It is bookkeeping only if no independent work now relies on it. Remove an
-    # exemption and propagate that dependency through the remaining detours.
-    while detours:
-        blocked = set()
-        for identity, instance in detours:
-            if source_references(identity) or canonical_dependencies(
-                store, identity, omitted_events=omitted, omitted_records=detours, deadline=deadline,
-            ):
-                blocked.add((identity, instance))
-        if not blocked:
-            break
-        detours -= blocked
-    return omitted, detours, cancellations
+    return omitted, cancellations
 
 
 def _noted_since(store, winner, correction_id, later) -> bool:
@@ -365,14 +343,13 @@ def prove_winner_isolation(store, winner, *, correction_id, owned_events, restor
     if not winner.is_current and not canceled_period:
         raise CorrectionIsolationError('The winner is no longer in the current period this correction created.')
     later = store.database.subject_events_after_correction(winner.id, correction_id)
-    omitted, detours, cancellations = _canceled_bookkeeping(store, winner.id, later, source_references, deadline, exclusions)
+    omitted, cancellations = _canceled_bookkeeping(store, later, deadline, exclusions)
     for item in applied_cancellations:
         omitted.update(target.event_id for target in item.targets)
         omitted.update(item.owned_event_ids)
         omitted.update(item.inverse_event_id(part) for part in item.participants)
         if item.winner is not None:
             omitted.add(item.inverse_event_id(item.winner, effect='citations'))
-    detours.update(removing_instances)
     if (any(event.event_id not in omitted and event.event_type not in _AUTOMATIC_EVENTS for event in later)
             or _noted_since(store, winner, correction_id, later)):
         raise CorrectionIsolationError(
@@ -380,7 +357,7 @@ def prove_winner_isolation(store, winner, *, correction_id, owned_events, restor
             dependents=(('replacement', winner.id),))
     omitted.update(owned_events)
     references = source_references(winner.id) | canonical_dependencies(
-        store, winner.id, omitted_events=omitted, omitted_records=detours,
+        store, winner.id, omitted_events=omitted, omitted_records=removing_instances,
         restored_targets=restored_targets, deadline=deadline,
     )
     prior = set(incoming_before)

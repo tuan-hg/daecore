@@ -16,11 +16,9 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from daecore.memory.records.succession import (
-    TERMINAL_SUCCESSION,
     UNAVAILABLE_SUCCESSION,
     SuccessionEndpoint,
 )
-from daecore.time_utils import format_time
 
 from .contracts import WinnerDisposition
 from .operations import UNKNOWN, UNOBSERVED, Operation, owns_retirement
@@ -141,7 +139,6 @@ class Step(Protocol):
     def before(self) -> DerivedState: ...
     def captured_instance(self) -> Any: ...
     def closed(self) -> DerivedState: ...
-    def after(self) -> DerivedState: ...
     def path(self) -> list[AdoptionSlot]: ...
     def staged_instance(self) -> Any: ...
     def created_at(self) -> str: ...
@@ -149,18 +146,10 @@ class Step(Protocol):
 
 @dataclass(frozen=True)
 class Correction:
-    """A correction's proved facts, the steps that retired its targets in append order, and what its undo records.
-
-    ``undo_records_states``: its undo entries record the state each one left, so they are checked against it.
-    ``undo_retains_created_winner``: its undo kept the replacement it had created, closed and possibly pointing back
-    at the restored target, instead of removing it; set for history written before corrections were described.
-    """
+    """A correction and the steps that retired its targets in append order."""
 
     operation: Operation
     targets: tuple[Step, ...]
-    undo_records_states: bool = True
-    undo_retains_created_winner: bool = False
-    created_winner_closing: Any = None
 
 
 @dataclass(frozen=True)
@@ -437,41 +426,21 @@ class _Walk:
         operation = correction.operation
         winner = operation.winner_id
         before = operation.winner.preimage if operation.winner is not None else None
-        after = step.after()
+        after = step.before()
         derivation = self.derivation
-        if operation.disposition is WinnerDisposition.REUSED_CURRENT:
-            if not derivation.permits(winner, after, partial=True):
-                self.fault(identity)
-            return
         if operation.disposition is WinnerDisposition.REOPENED_RETIRED and before is not None:
             prior = self.before_reopening.get(identity) or DerivedState.from_captured(before)
             after = after.at_observed_period(prior)
             if not after.agrees(prior, partial=True):
                 self.fault(identity)
-        elif operation.disposition is WinnerDisposition.CREATED and not after.agrees(
-            DerivedState(format_time(step.at), None, None, TERMINAL_SUCCESSION, closing=after.closing),
-            partial=not correction.undo_records_states,
-        ):
-            self.fault(identity)
         derivation.remember(winner, after)
 
     def _undo_target(self, step: Step, correction: Correction, identity: str) -> None:
-        operation = correction.operation
-        winner = operation.winner_id
-        derivation = self.derivation
         if self.within(step.memory_id):
             source = next(item for item in correction.targets if item.memory_id == step.memory_id)
-            after = source.before()
-            if correction.undo_records_states and not step.after().agrees(after, partial=True):
+            if not self.derivation.matches(step.memory_id, source.closed(), partial=True):
                 self.fault(identity)
-            if not derivation.matches(step.memory_id, source.closed(), partial=True):
-                self.fault(identity)
-            derivation.remember(step.memory_id, after)
-        if (correction.undo_retains_created_winner and operation.disposition is WinnerDisposition.CREATED
-                and winner is not None and derivation.matches(winner, OPEN)):
-            derivation.remember(winner, DerivedState(format_time(step.at),
-                step.memory_id if operation.kind == 'replace' else None, None, None, False,
-                closing=correction.created_winner_closing))
+            self.derivation.remember(step.memory_id, source.before())
 
 
 __all__ = ['OPEN', 'AdoptionSlot', 'Comparison', 'Correction', 'Derivation', 'DerivedState', 'History',

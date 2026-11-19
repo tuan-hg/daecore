@@ -106,7 +106,6 @@ def named_by(rows: OperationRows) -> tuple[Holder, ...]:
         target_ids=[slot['memory_id'] for slot in targets if slot['memory_id'] is not None],
         replacement_before=_state(winner) if winner is not None else None,
         incoming=json.loads(row['incoming_before']) if row['incoming_before'] is not None else None)
-    undo_reason = rows.cancellation['reason'] if rows.cancellation is not None else None
     described = False
     for slot in targets:
         route, basis = _recorded_route(slot)
@@ -132,7 +131,7 @@ def named_by(rows: OperationRows) -> tuple[Holder, ...]:
         undo = kept.get(slot['undo_entry_id']) if slot['undo_entry_id'] is not None else None
         if undo is not None:
             held(slot['undo_entry_id'], slot['memory_id'], undo_names(
-                undo['event_type'], undo_reason, target_id=slot['memory_id'],
+                undo['event_type'], target_id=slot['memory_id'],
                 replacement_id=replacement[0] if replacement is not None else None, described_on=described_on,
                 restored=_state(slot)))
     if replacement is not None:
@@ -142,14 +141,12 @@ def named_by(rows: OperationRows) -> tuple[Holder, ...]:
             # since become, which its own record and any later decision name.
             reopened = row['disposition'] == WinnerDisposition.REOPENED_RETIRED.value
             held(winner['undo_entry_id'], replacement[0], undo_names(
-                undo['event_type'], undo_reason, target_id=None, replacement_id=replacement[0], described_on=described_on,
+                undo['event_type'], target_id=None, replacement_id=replacement[0], described_on=described_on,
                 restored=_state(winner) if reopened else None))
         for effect in rows.effects:
             entry = kept.get(effect)
             if entry is not None and entry['event_type'] == MemoryEventType.REAFFIRMED.value:
                 held(effect, replacement[0], assertion_names(described_on=described_on))
-    if undo_reason and not any(slot['undo_entry_id'] in kept for slot in slots):
-        held(None, None, {'reason': undo_reason})
     if not described:
         held(None, None, undescribed_names(row['reason'], replacement=replacement, description=description))
     return tuple(holders)
@@ -166,8 +163,6 @@ def reference_rows(rows: OperationRows) -> set[tuple[str, str, str]]:
                                     incoming=json.loads(incoming) if incoming is not None else None)
     named = indexed_reference_rows(undescribed_names(op['reason'], replacement=None, description=description),
                                    event=True)
-    if rows.cancellation is not None:
-        named.update(indexed_reference_rows({'reason': rows.cancellation['reason']}, event=True))
     for slot in rows.slots:
         route = slot['route_evidence']
         instance = slot['incarnation_id'] if slot['role'] in ('winner', 'path') else None

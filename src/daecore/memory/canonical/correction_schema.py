@@ -101,18 +101,15 @@ CORRECTION_TABLES = {
     CHECK (identity_state != 'erased' OR (instance_state = 'erased' AND preimage IS NULL AND entry_id IS NULL
                                           AND undo_entry_id IS NULL AND route_evidence IS NULL)),
     CHECK (ordinal IS NOT NULL OR (role = 'target' AND identity_state = 'erased')),
-    CHECK (role IN ('target', 'winner') OR route_evidence IS NULL)
+    CHECK (role = 'target' OR route_evidence IS NULL)
 ) WITHOUT ROWID""",
     # One row per applied undo. A pending undo exists only in the erasure ledger until its inverse is written.
-    # ``commitment`` binds a sealed undo. Some earlier undos kept a created replacement retired and recorded
-    # its state digest. That evidence applies only to the same, still-retained instance.
+    # A sealed undo records its commitment.
     'correction_cancellations': f"""CREATE TABLE IF NOT EXISTS correction_cancellations (
     cancellation_key INTEGER PRIMARY KEY,
     operation_key INTEGER NOT NULL UNIQUE REFERENCES correction_operations(operation_key),
     commitment TEXT CHECK (commitment IS NULL OR ({_instance('commitment')})),
     decided_at TEXT NOT NULL,
-    retained_winner_digest TEXT CHECK (retained_winner_digest IS NULL OR ({_instance('retained_winner_digest')})),
-    reason TEXT,
     {_json('attribution', 'object')},
     {_position(established=True)}
 )""",

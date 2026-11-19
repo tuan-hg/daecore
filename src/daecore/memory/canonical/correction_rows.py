@@ -195,16 +195,12 @@ def carried_date_drift(conn) -> set[str]:
 
 def write_cancellation(conn, operation_key: int, *, commitment: str | None, decided_at,
                        attribution: Mapping[str, Any], position: Position, undo_entries: Mapping[int, str],
-                       compensating_ids: tuple[str, ...] = (), reason: str | None = None,
-                       retained_winner_digest: str | None = None) -> int:
-    """Store one applied undo of ``operation_key``: the entry it wrote for each participant, by the participant's
-    place, and the compensating entries. An undo that kept a retired replacement can carry proof of its
-    state at that instant. Preserve the undo's own reason when it recorded one.
-    An undo written before decisions were sealed has no commitment. Return the stored undo's key."""
+                       compensating_ids: tuple[str, ...] = ()) -> int:
+    """Store the applied undo, its participant entries and compensating effects. Return the undo's key."""
     cursor = conn.execute(
-        'INSERT INTO correction_cancellations(operation_key, commitment, decided_at, retained_winner_digest, reason, attribution,'
-        ' anchor_rowid, anchor_step) VALUES (?,?,?,?,?,?,?,?)',
-        (operation_key, commitment, format_time(decided_at), retained_winner_digest, reason, json.dumps(dict(attribution), sort_keys=True),
+        'INSERT INTO correction_cancellations(operation_key, commitment, decided_at, attribution, anchor_rowid,'
+        ' anchor_step) VALUES (?,?,?,?,?,?)',
+        (operation_key, commitment, format_time(decided_at), json.dumps(dict(attribution), sort_keys=True),
          position.rowid, position.step),
     )
     key = cursor.lastrowid
@@ -432,14 +428,6 @@ def _proved(rows: OperationRows) -> StoredOperation:
     )
     complete = rows.retains_all_evidence()
     cancellation = _cancellation(rows, placed)
-    if rows.cancellation is not None and rows.cancellation['retained_winner_digest'] is not None and (
-            operation.disposition is not WinnerDisposition.CREATED or not operation.winner_id or
-            not operation.winner.known_incarnation or row['description'] != 'kept' or rows.cancellation['commitment'] is not None):
-        raise CorrectionHistoryError('only a retained replacement set aside by its undo can carry its state digest')
-    for place in evidence:
-        participant = operation.participants[place]
-        if participant.role == 'winner' and (operation.disposition is not WinnerDisposition.CREATED or not cancellation):
-            raise CorrectionHistoryError('a replacement owns a closed period only when its undo kept it closed')
     _require_proved(operation, description=description, complete=complete, cancellation=cancellation)
     assessment = CorrectionAssessment(operation, complete=complete, canceled=cancellation is not None,
                                       description='kept' if kept else Absent(description))
@@ -498,6 +486,8 @@ def _require_proved(operation: Operation, *, description: str, complete: bool,
         _require_retired(winner.preimage)
     if cancellation is None:
         return
+    if operation.disposition is WinnerDisposition.CREATED and operation.winner_id is not None:
+        raise CorrectionHistoryError('an undo removes the replacement its correction created')
     entries = cancellation.undo_entries
     if len(set(entries.values())) != len(entries):
         raise CorrectionHistoryError('an undo names one entry for two participants')
@@ -564,10 +554,8 @@ class _RowStep:
     """One step of the timeline a stored operation or undo records, read from its rows at its entry's place.
 
     A step's time is its decision's: the operation's for its closings and its reopening, the undo's for its undo
-    entries. An undo leaves a target as the operation captured it, a reopened replacement as it was before, and a
-    created replacement it kept closed at the undo; a replacement the operation reused keeps whatever it had become,
-    so its undo is no step of its own. The ``other`` step is the entry the operation owns on the replacement it
-    reopened, which opens that instance there.
+    entries. Undo restores a target and a reopened replacement to their captured states. A reused replacement
+    keeps its subsequent state. The ``other`` step opens the instance the operation reopened.
     """
 
     def __init__(self, stored: StoredOperation, place: int | None, step: str, entry_id: str, at) -> None:
@@ -612,13 +600,6 @@ class _RowStep:
                  else evidence.route if evidence is not None else None)
         return DerivedState(format_time(self.at), None if redacted else winner_id, operation.public_id, route,
                             known or (evidence is not None and not redacted))
-
-    def after(self):
-        if self.step == 'undo_target' or self.stored.assessment.operation.disposition is not WinnerDisposition.CREATED:
-            return self.before()
-        evidence = self.stored.route_evidence.get(self.place)
-        return DerivedState(format_time(self.at), None, None, TERMINAL_SUCCESSION,
-                            route_known=evidence is None, closing=self.stored.key)
 
     def path(self):
         return [AdoptionSlot(None, None, None) if part.memory_id is Absent.ERASED
@@ -744,11 +725,6 @@ def _operation_steps(stored: StoredOperation, timeline: Timeline):
         rowid, at = place_of(entry, undo.decided_at)
         steps.append((rowid, _RowStep(stored, place, 'undo_replacement' if role == 'winner' else 'undo_target',
                                       entry, at)))
-    if undo is not None and winner is not None and operation.disposition is WinnerDisposition.CREATED:
-        evidence = stored.route_evidence.get(operation.participants.index(winner))
-        if evidence is not None:
-            observations.append(RouteObservation(winner.known_id, stored.key, format_time(undo.decided_at),
-                                                 evidence.route, observed(winner.known_incarnation)))
     return steps, closing, observations
 
 
@@ -839,17 +815,8 @@ def read_history(conn, memory_ids=None, *, retained_instances=None):
         operation = stored.assessment.operation
         if operation.public_id is None or operation.kind in ('readopt', 'unknown'):
             continue
-        winner = operation.winner
-        # A created replacement its undo kept, closed, still has a slot with an identity; one the undo removed has
-        # an erased slot.
         corrections[operation.public_id] = Correction(
-            operation, tuple(step for _rowid, step in sorted(closing, key=lambda item: item[0])),
-            undo_records_states=True,
-            undo_retains_created_winner=(stored.cancellation is not None
-                                         and operation.disposition is WinnerDisposition.CREATED
-                                         and winner is not None and isinstance(winner.memory_id, str)),
-            created_winner_closing=stored.key,
-        )
+            operation, tuple(step for _rowid, step in sorted(closing, key=lambda item: item[0])))
     steps.sort(key=lambda item: item[0])
     return History(corrections, tuple(step for _rowid, step in steps), observations, frozenset(faults), scope)
 
@@ -869,7 +836,7 @@ def surviving_routes(conn, changes):
             continue
         if isinstance(closing, int):
             row = conn.execute('SELECT operation_key, slot_key FROM correction_participants WHERE operation_key=?'
-                               " AND memory_id=? AND role IN ('target','winner')", (closing, identity)).fetchone()
+                               " AND memory_id=? AND role='target'", (closing, identity)).fetchone()
         else:
             row = conn.execute('SELECT op.operation_key, slot.slot_key FROM correction_operations op'
                                ' JOIN correction_participants slot USING(operation_key)'

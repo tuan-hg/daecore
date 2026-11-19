@@ -344,6 +344,8 @@ def test_an_undo_that_leaves_out_a_retained_target_does_not_read(store):
     ("INSERT INTO correction_participants(operation_key, slot_key, role, ordinal, identity_state, instance_state,"
      f" entry_id) VALUES (1, 0, 'target', 0, 'unknown', 'unknown', 'evt_{'c' * 64}'),"
      f" (2, 0, 'target', 0, 'unknown', 'unknown', 'evt_{'c' * 64}')", 'UNIQUE constraint failed'),
+    ("INSERT INTO correction_participants(operation_key, slot_key, role, ordinal, identity_state, instance_state,"
+     " route_evidence) VALUES (1, 0, 'winner', 0, 'unknown', 'unknown', '{}')", "role = 'target' OR route_evidence IS NULL"),
     # A correction is named by a correction id, a readoption by its entry's id.
     ("INSERT INTO correction_operations(public_id, kind, description, inventory, attribution, disposition,"
      f" anchor_event_id) VALUES ('evt_{'d' * 64}', 'retire', 'kept', 'known', '{{}}', 'none', 'evt_{'e' * 64}')",
@@ -407,16 +409,14 @@ def test_an_operation_refuses_a_shape_its_history_could_not_have_held(store, sha
                         position=Position(1))
 
 
-def test_an_undo_of_a_complete_correction_accounts_for_the_replacement_it_kept(store):
-    targets, winner, operation = _merge(store, count=1)
-    created = replace(operation, disposition=WinnerDisposition.CREATED,
-                      participants=(operation.targets[0], replace(operation.winner, preimage=None)))
+def test_an_undo_accounts_for_the_entry_on_a_reused_replacement(store):
+    _targets, _winner, operation = _merge(store, count=1)
     conn = tables()
-    key = write_operation(conn, created, position=Position(1))
+    key = write_operation(conn, operation, position=Position(1))
     write_cancellation(conn, key, commitment='c' * 64, decided_at=NOW, attribution={}, position=Position(9),
                        undo_entries={0: f'evt_{"7" * 64}'})
     with pytest.raises(CorrectionHistoryError, match='retained winner'):
-        read_operation(conn, created.public_id)
+        read_operation(conn, operation.public_id)
 
 
 def test_an_erased_description_keeps_the_decision_without_its_unestablished_facts(store):
@@ -838,23 +838,3 @@ def test_a_public_only_capture_keeps_the_period_it_actually_observed(store, acti
     assert rebuilt.expected[winner.id].state.period == (last, format_time(NOW))
     assert rebuilt.expected[winner.id].state.succession == route
     assert rebuilt.expected[winner.id].instance == winner.incarnation_id
-
-
-@pytest.mark.parametrize('winner_has_entry', [False, True])
-def test_a_replacement_closed_by_undo_keeps_its_route_on_its_own_slot(store, winner_has_entry):
-    targets, winner, prepared = _merge(store, count=1, prepared=True)
-    operation = replace(prepared.operation, disposition=WinnerDisposition.CREATED,
-                        participants=(prepared.operation.targets[0], replace(prepared.operation.winner, preimage=None)))
-    undone_at = NOW + timedelta(minutes=1)
-    restored = MemoryEvent(record_id=targets[0].id, event_type=MemoryEventType.CORRECTION_REVERTED, created_at=undone_at)
-    closed = MemoryEvent(record_id=winner.id, event_type=MemoryEventType.CORRECTION_REVERTED, created_at=undone_at)
-    conn = timeline(tables(), [*prepared.entries, restored, *([closed] if winner_has_entry else [])])
-    key = write_operation(conn, operation, position=Position(1))
-    undo_entries = {0: restored.event_id, **({1: closed.event_id} if winner_has_entry else {})}
-    write_cancellation(conn, key, commitment=None, decided_at=undone_at, attribution={}, position=Position(2),
-                       undo_entries=undo_entries)
-    route = SuccessionEndpoint('successor', mem_ref('later valid route'), 'd' * 64)
-    erase(conn, set(), set(), closing_routes={(key, 1): route})
-    rebuilt = derive(read_history(conn))
-    assert not rebuilt.faults and rebuilt.expected[winner.id].state.period == (key, format_time(undone_at))
-    assert rebuilt.expected[winner.id].state.succession == route

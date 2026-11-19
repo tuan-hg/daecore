@@ -442,7 +442,7 @@ class CorrectionRecord:
             decided = operation['decision_at']
             reason = operation['reason'] if kind == 'applied' else None
             if column == 'undo_entry_id' and undo is not None:
-                decided, reason = undo['decided_at'], undo['reason']
+                decided = undo['decided_at']
             at = stored_time(decided) if decided is not None else stored_time(entry['created_at'], required=True)
             steps.append(Transition(kind, entry['record_id'], entry['event_id'], at,
                                     reason, self.correction_id, winner))
@@ -545,17 +545,6 @@ class CorrectionRecord:
                or by_id[identity].event_type not in _EFFECT_KINDS for identity in owned):
             raise CorrectionHistoryError('the correction cannot account for all of its winner effects')
         return [by_id[identity] for identity in owned]
-
-    def retained_winner_matches(self, record) -> bool:
-        """Whether the undo left this exact replacement retired and its reviewed state still matches."""
-        from daecore.memory.records.revisions import semantic_state
-
-        operation = self.operation()
-        undo = self._rows.cancellation
-        if (undo is None or undo['retained_winner_digest'] is None or record.is_current or
-                (record.id, record.incarnation_id) != (operation.winner_id, operation.winner_incarnation)):
-            return False
-        return hashlib.sha256(semantic_state(record.to_dict()).encode('utf-8')).hexdigest() == undo['retained_winner_digest']
 
     def canceled_effects(self, winner_history: list[MemoryEvent]) -> set[str]:
         """Every entry a fully undone correction and its undo wrote, so later proofs can pass over them."""
@@ -796,7 +785,7 @@ def latest_transition(conn, record_id: str, *, after: int = 0) -> Transition | N
         'AND m.slot_key=target.slot_key WHERE op.public_id IS NOT NULL '
         f"UNION ALL {_RETIRING} JOIN mine m ON m.operation_key=op.operation_key AND m.role='winner' "
         "UNION ALL SELECT entry.rowid, 'reverted', undone_slot.memory_id, undone_slot.undo_entry_id, "
-        'undone.decided_at, undone.reason, op.public_id, winner_slot.memory_id '
+        'undone.decided_at, NULL, op.public_id, winner_slot.memory_id '
         'FROM mine m JOIN correction_operations op ON op.operation_key=m.operation_key '
         'JOIN correction_cancellations undone ON undone.operation_key=op.operation_key '
         'JOIN correction_participants undone_slot ON undone_slot.operation_key=op.operation_key '

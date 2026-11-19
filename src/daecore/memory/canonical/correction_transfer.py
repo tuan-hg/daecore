@@ -32,7 +32,7 @@ _OPERATION = ('public_id', 'kind', 'description', 'inventory', 'decision_at', 'r
               'disposition', 'anchor_event_id', 'incoming_before', 'assertion', 'carried_date')
 _SLOT = ('slot_key', 'role', 'ordinal', 'identity_state', 'memory_id', 'instance_state', 'incarnation_id',
          'preimage', 'entry_id', 'undo_entry_id', 'route_evidence')
-_UNDO = ('commitment', 'decided_at', 'retained_winner_digest', 'reason', 'attribution')
+_UNDO = ('commitment', 'decided_at', 'attribution')
 _STRUCTURED = frozenset({'attribution', 'incoming_before', 'assertion', 'preimage', 'route_evidence'})
 _FIELDS = {'operation', 'participants', 'effects', 'undo', 'compensating'}
 

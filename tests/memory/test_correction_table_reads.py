@@ -165,7 +165,12 @@ def test_a_correction_and_then_its_undo_read_from_the_tables(store, attach, disp
     if winner is not None:
         assert tables.read('replaced_memories', winner.id) == (target.id,)
     revert_correction(store, correction, now=NOW + timedelta(seconds=2))
-    assert tables.read('latest_transition', target.id).kind == 'reverted'
+    latest = tables.read('latest_transition', target.id)
+    assert (latest.kind, latest.reason) == ('reverted', None)
+    reverted = [step for step in tables.read('correction_history', correction).transitions() if step.kind == 'reverted']
+    assert {step.memory_id for step in reverted} == ({target.id, winner.id} if disposition in (
+        WinnerDisposition.REOPENED_RETIRED, WinnerDisposition.REUSED_CURRENT) else {target.id})
+    assert all(step.reason is None for step in reverted)
     assert tables.read('canceled_correction_ids') == [correction]
 
 

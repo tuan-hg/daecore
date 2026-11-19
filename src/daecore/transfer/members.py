@@ -235,16 +235,14 @@ def carried_correction(data, mapping, erased):
     incoming = rewrite_references(operation['incoming_before'], mapping)
     if erased:
         incoming = scrub_incoming_evidence(incoming, erased, winner_lost=False)
-    def carry(decision):
-        return {**decision, 'reason': structural(decision['reason']),
-                'attribution': carried_attribution(decision['attribution'])}
 
-    decision = {**carry(operation), 'incoming_before': incoming}
+    decision = {**operation, 'reason': structural(operation['reason']),
+                'attribution': carried_attribution(operation['attribution']), 'incoming_before': incoming}
     slots = [{**slot, 'preimage': map_captured_references(slot['preimage'], structural)}
              for slot in data['participants']]
     undo = data['undo']
     return {**data, 'operation': decision, 'participants': slots,
-            'undo': carry(undo) if undo is not None else None}
+            'undo': {**undo, 'attribution': carried_attribution(undo['attribution'])} if undo is not None else None}
 
 
 def _imported_references(value: Any) -> set[str]:
@@ -301,8 +299,7 @@ def _event_imported_residue(payload: dict[str, Any]) -> set[str]:
 def _correction_references(payload, references, *, require_available=False) -> set[str]:
     """Names in a decision, with each saved state's authors and provenance held out of the walk."""
     operation = payload['operation']
-    undo = payload['undo']
-    found = references((operation['reason'], operation['incoming_before'], undo['reason'] if undo else None))
+    found = references((operation['reason'], operation['incoming_before']))
 
     def collect(value: Any) -> Any:
         found.update(references(value))

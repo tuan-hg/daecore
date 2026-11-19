@@ -144,13 +144,7 @@ def _erase_decisions(conn, keys, ids, pairs, routes):
             if winner_lost:
                 _clear_effects(conn, key)
                 conn.execute('UPDATE correction_operations SET carried_date=NULL WHERE operation_key=?', (key,))
-                conn.execute('UPDATE correction_cancellations SET retained_winner_digest=NULL WHERE operation_key=?', (key,))
             _redact_description(conn, rows.operation, ids, winner_lost=winner_lost)
-            if rows.cancellation is not None:
-                reason = rows.cancellation['reason']
-                kept_reason = scrub_reference_value(reason, ids)
-                if kept_reason != reason:
-                    conn.execute('UPDATE correction_cancellations SET reason=? WHERE operation_key=?', (kept_reason, key))
             for slot in rows.slots:
                 if slot['slot_key'] not in leaving:
                     _redact_slot(conn, rows.operation, slot, ids, pairs, routes.get((key, slot['slot_key'])))

@@ -63,6 +63,39 @@ def test_decisions_remap_captured_links_and_preserve_the_writers_exact_attributi
         check(unbound)
 
 
+def test_a_transferred_undo_accepts_a_reused_winner_and_refuses_a_retained_created_winner(homes, tmp_path):
+    homes.seed_source(imported=False, owned=0)
+    at = utc_now()
+    with homes.as_source(), closing(MemoryStore(load_config())) as store:
+        target, winner = [store.remember(text, now=at).record for text in ('First policy.', 'Current policy.')]
+        correction = supersede_record(store, target.id, CorrectionRequest(
+            reason='The policy changed.', now=at, expected_revisions=reviewed_revisions(store, target.id, winner=winner)),
+            replacement=Replacement(winner))['correction_id']
+        revert_correction(store, correction, now=at, author=MemoryAuthor(model='reviewer', session='local-session'))
+        members = [(kind, item.to_dict()) for kind, item in store.database.iter_transfer_snapshot() if kind != 'meta']
+    kind, data = members.pop()
+    assert kind == MEMBER_CORRECTION and data['operation']['public_id'] == correction
+    undo = data['undo']
+    assert set(undo) == {'commitment', 'decided_at', 'attribution', 'position'}
+    assert undo['attribution']['session'] == 'local-session'
+    carried = carried_correction(data, {}, set())
+    assert carried['undo'] == {**undo, 'attribution': {'client': None, 'model': 'reviewer', 'session': None}}
+
+    def receive(member):
+        with MemberValidator().checking(tmp_path) as validator:
+            for kind, payload in members:
+                validator.observe(kind, payload)
+            validator.observe(MEMBER_CORRECTION, member)
+
+    receive(carried)
+    # A reused replacement survives. The same identified slot contradicts an undo claiming it created that winner.
+    invalid = {**carried, 'operation': {**carried['operation'], 'disposition': 'created'},
+               'participants': [{**slot, 'preimage': None} if slot['role'] == 'winner' else slot
+                                for slot in carried['participants']]}
+    with pytest.raises(TransferRefusal, match='removes the replacement its correction created'):
+        receive(invalid)
+
+
 def test_transfer_preserves_the_owned_effects_of_a_reused_winner(homes):
     homes.seed_source(imported=False, owned=0)
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
