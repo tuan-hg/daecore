@@ -10,7 +10,12 @@ from pathlib import Path
 
 from daecore.config import load_authority, resolve_workspace_policy
 from daecore.file_read import lexical_path
-from daecore.memory.name_state import FinishedNameScan, NameObservation
+from daecore.memory.name_state import (
+    FinishedNameScan,
+    NameObservation,
+    outside_every_root,
+    root_parts,
+)
 from daecore.memory.name_support import NamesHealth
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.name_presence import NameMatcher
@@ -38,11 +43,14 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
     from daecore.workspace.registry import load_registry
 
     capture = capture or store.capture_name_targets(cancelled=cancelled)
-    references = frozenset(target.reference for target in capture.targets)
+    entries = {} if registry is None else {entry.workspace_id: entry for entry in registry.workspaces}
+    # A path no enabled project's root holds is set aside: no observation, so no new row, and its history stays.
+    roots = root_parts(entry.root_path for entry in entries.values() if not entry.disabled)
+    tracked = tuple(target for target in capture.targets if not outside_every_root(target.reference, roots))
+    references = frozenset(target.reference for target in tracked)
     matcher = NameMatcher(references)
     observations = {target: [] for target in capture.targets}
     by_workspace = {scan.workspace_id: scan for scan in scans}
-    entries = {} if registry is None else {entry.workspace_id: entry for entry in registry.workspaces}
     same_registry = load_registry() == registry
     authority = load_authority('ordinary')
 
@@ -118,7 +126,7 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
                     unjudged.append((workspace_id, reason, scan.error if reason == 'scan_incomplete' else None))
                 continue
             validated.append((entry, scan))
-            for target in capture.targets:
+            for target in tracked:
                 reference = target.reference
                 witness, moved_to = None, None
                 path = matched.get(reference)

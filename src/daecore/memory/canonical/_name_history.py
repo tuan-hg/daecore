@@ -340,7 +340,8 @@ def apply_batch(conn, targets, observations, *, extracted, record_reader, event_
     Previously tracked assertions keep their evidence through later assertions
     and undo. A newly captured assertion that changed before this transaction
     cannot start history under an obsolete binding. Reads trust the stored names
-    of a current assertion, so one the extraction rules no longer find leaves here.
+    of a current assertion, so one the extraction rules no longer find leaves here,
+    and every one they find is stored, judged or not, whichever projects are enabled.
 
     An unchanged assertion means unchanged text, so ``extracted`` still answers
     which names it holds. Extracting them again here would only make every other
@@ -369,9 +370,6 @@ def apply_batch(conn, targets, observations, *, extracted, record_reader, event_
                 changed += _forget_name(conn, key)
                 workspaces.update(old.get(key, {}))
                 continue
-            received = observations.get(target, ())
-            if not received:
-                continue
             if (target.incarnation_id != record.incarnation_id or target.content_digest != basis.content_digest
                     or target != existing.get(key, target if unchanged else None)):
                 continue
@@ -380,6 +378,9 @@ def apply_batch(conn, targets, observations, *, extracted, record_reader, event_
                              (record_id, target.incarnation_id, target.assertion_id, target.asserted_at,
                               target.content_digest, target.key, target.reference.value, ','.join(sorted(target.reference.kinds))))
                 existing[key] = target
+            received = observations.get(target, ())
+            if not received:
+                continue
             previous = old.get(key, {})
             updated, _outcomes = advance_round(previous, received, asserted_at=target.asserted_at,
                                                reference=target.reference)

@@ -12,6 +12,7 @@ from pathlib import PurePosixPath
 from typing import Literal
 
 from daecore.document_formats import PARSER_DOCUMENT_SUFFIXES
+from daecore.evidence_identity import classify
 
 NameKind = Literal['path', 'filename', 'identifier', 'flag']
 
@@ -69,6 +70,20 @@ _BARE_ADDRESS = re.compile(
 )
 _LINE = re.compile(r'(?::\d+(?::\d+)?(?:-\d+(?::\d+)?)?|#L?\d+(?:C\d+)?(?:-L?\d+)?)\Z')
 _PATH_REJECT = re.compile(r'[\x00-\x1f*?<>|"\'`=,;]|://')
+# Capitals with a plural s, such as WARNs or RFCs: prose, unless written as code.
+_ACRONYM_PLURAL = re.compile(r'[A-Z]{2,}s\Z')
+# A test selector such as tests/test_x.py::TestCase::test_case[param] points into the file before it.
+_SELECTOR = re.compile(rf'(?P<file>[^\s`<>"\',;=:()\[\]]+)(?P<selector>(?:::{_IDENTIFIER_PART})+(?:\[[^\]\s]*\])?)'
+                       r'(?![\w/\\:\[-]|\.\S)')
+# A fenced code block, from its opening fence to its closing one or the end of the text. A backtick
+# fence's opening line holds no other backtick, so a one-line ```code``` span is not one.
+_FENCE = re.compile(r'^[ \t]*(?:>[ \t]?)*(?P<fence>`{3,}(?=[^`\n]*$)|~{3,}).*?'
+                    r'(?:^[ \t]*(?:>[ \t]?)*(?P=fence)[`~]*[ \t]*$|\Z)', re.MULTILINE | re.DOTALL)
+
+
+def _code_name(value: str) -> bool:
+    """A standalone spelling Daecore's record-id grammar accepts is an evidence address, not code."""
+    return classify(value) is None
 
 
 def _code_shaped(value: str) -> bool:
@@ -79,6 +94,13 @@ def _code_shaped(value: str) -> bool:
 
 def _known_file(value: str) -> bool:
     return value in _FILE_NAMES or PurePosixPath(value).suffix.lower() in _FILE_SUFFIXES
+
+
+def _selectors(value: str) -> list[tuple[int, int]]:
+    """The spans of test selectors that follow a file name. The file is the reference; a selector's
+    names and parameters are not, and text that cannot be a selector stays part of its path."""
+    return [match.span('selector') for match in _SELECTOR.finditer(value)
+            if _known_file(match.group('file').replace('\\', '/').rsplit('/', 1)[-1])]
 
 
 def _literal_span(value: str, *, explicit: bool) -> bool:
@@ -116,6 +138,9 @@ def _path(value: str, *, quoted: bool) -> str | None:
         while value.endswith(')') and value.count(')') > value.count('('):
             value = value[:-1]
     value = _LINE.sub('', value).partition('#')[0].replace('\\', '/')
+    selectors = _selectors(value)
+    if selectors and selectors[-1][1] == len(value):
+        value = value[:selectors[-1][0]]
     if '/' not in value or value.endswith('/') or _PATH_REJECT.search(value):
         return None
     # An unquoted slash list is prose, unless its final component names a
@@ -152,7 +177,12 @@ def extract_names(text: str) -> tuple[NamedReference, ...]:
     def add(value, *kinds):
         found.setdefault(value, set()).update(kinds)
 
-    def fragment(value: str, *, quoted=False, literal=False):
+    def code(name: str, *, prose: bool) -> bool:
+        """Whether a code-shaped spelling names code: not a standalone record id, nor in plain prose a
+        plural of capitals such as WARNs, unless the text calls or indexes it somewhere."""
+        return name in code_uses or (_code_name(name) and not (prose and _ACRONYM_PLURAL.fullmatch(name)))
+
+    def fragment(value: str, *, quoted=False, literal=False, fenced=False):
         if quoted and _literal_span(value, explicit=literal):
             path = _path(value, quoted=True)
             if path is not None:
@@ -163,9 +193,10 @@ def extract_names(text: str) -> tuple[NamedReference, ...]:
                 add(value, 'filename')
                 return
             if _IDENTIFIER.fullmatch(identifier):
-                add(identifier, 'identifier')
-                if '.' in identifier and identifier == value:
-                    add(identifier, 'filename')
+                if identifier != value or code(identifier, prose=False):
+                    add(identifier, 'identifier')
+                    if '.' in identifier and identifier == value:
+                        add(identifier, 'filename')
                 return
         # Everything below is expression parsing: only original token spans
         # can become names, so spaces inserted by masks are never stored.
@@ -178,6 +209,7 @@ def extract_names(text: str) -> tuple[NamedReference, ...]:
         globs = [match.span() for match in tokens
                  if any(char in match.group() for char in '*?') and any(char in match.group() for char in './\\')]
         value = _mask(value, globs)
+        value = _mask(value, _selectors(value))
         if quoted:
             for pattern in _CODE_REFERENCES:
                 identifiers = list(pattern.finditer(value))
@@ -209,15 +241,20 @@ def extract_names(text: str) -> tuple[NamedReference, ...]:
                 continue
             if _FILE.fullmatch(name):
                 add(name, 'filename')
-            if _IDENTIFIER.fullmatch(name) and _code_shaped(name):
+            if _IDENTIFIER.fullmatch(name) and _code_shaped(name) and code(name, prose=not (quoted or fenced)):
                 add(name, 'identifier')
 
     clean = _mask(text, [match.span() for match in _EXPLICIT_ADDRESS.finditer(text)])
+    code_uses = {match.group(1) for pattern in (_CALL, _INDEX) for match in pattern.finditer(clean)}
     inline = list(_INLINE.finditer(clean))
     for match in inline:
         fragment(match.group(2), quoted=True)
     prose = _mask(clean, [match.span() for match in inline])
-    fragment(_mask(prose, [match.span() for match in _BARE_ADDRESS.finditer(prose)]))
+    prose = _mask(prose, [match.span() for match in _BARE_ADDRESS.finditer(prose)])
+    fences = [match.span() for match in _FENCE.finditer(clean)]
+    for left, right in fences:
+        fragment(prose[left:right], fenced=True)
+    fragment(_mask(prose, fences))
     return tuple(NamedReference(value, frozenset(kinds)) for value, kinds in sorted(found.items()))
 
 

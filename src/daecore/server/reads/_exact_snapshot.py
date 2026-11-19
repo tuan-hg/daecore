@@ -212,6 +212,7 @@ class Snapshot:
 
     def name_read(self, filters, *, grouped=False):
         from daecore.memory.name_files import NameFileRead
+        from daecore.memory.name_state import root_parts
 
         if filters.named_file is None and not grouped:
             return None
@@ -222,6 +223,8 @@ class Snapshot:
                 self.reader, workspaces=self.sources.selection.workspace_ids, roots=self.link_roots(),
                 consent=self.policy['consent'], state=filters.state,
                 index=self.searcher.conn if self.searcher else None, markers=self.name_markers,
+                tracked_roots=root_parts(entry['root_path'] for entry in self.policy['registry']['workspaces']
+                                         if entry.get('root_path') and not entry.get('disabled')),
             )
             if filters.named_file is not None:
                 self._name_read.select(filters.named_file, filters.named_file_match)

@@ -3,9 +3,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field, replace
+from pathlib import PurePosixPath
 from typing import Literal
 
+from daecore.file_read import lexical_path
 from daecore.memory.records.continuity_provenance import is_native_absorption
 from daecore.memory.records.contracts import (
     ASSERTION_EVENT_TYPES,
@@ -101,6 +104,32 @@ class NameTarget:
             ensure_ascii=False, separators=(',', ':')).encode()).hexdigest())
 
 
+_ABSOLUTE = re.compile(r'/|[A-Za-z]:/')
+
+
+def root_parts(root_paths) -> tuple[tuple[str, ...], ...]:
+    """Enabled projects' roots as path parts, spelled the way checks spell the files under them."""
+    return tuple(PurePosixPath(lexical_path(path).as_posix()).parts for path in root_paths)
+
+
+def outside_every_root(reference: NamedReference, roots) -> bool:
+    """Whether no check could find ``reference``: a home path, or an absolute path no enabled project's root holds.
+
+    A check places each file under its project's registered root and matches a
+    path's parts exactly, never expanding ``~`` or resolving ``..``. Such a path
+    is set aside: kept, with any history it has, but neither judged nor counted
+    while no check could find it. ``roots`` comes from ``root_parts``.
+    """
+    if 'path' not in reference.kinds:
+        return False
+    parts = PurePosixPath(reference.value).parts
+    if parts[:1] == ('~',):
+        return True
+    if not _ABSOLUTE.match(reference.value):
+        return False
+    return '..' in parts or not any(parts[:len(root)] == root for root in roots)
+
+
 def tracks_code_references(record) -> bool:
     """Whether Daecore checks the code names this memory mentions: owned memories only.
 
@@ -194,7 +223,17 @@ class NameCapture:
     # assertion binds a record's instance and text, so while it stands this
     # answer stands too, and committing need not extract names again.
     extracted: frozenset[tuple[str, str, str]]
+    # Record, assertion and name of every target already stored.
+    stored: frozenset[tuple[str, str, str]]
     file_counts: dict[tuple[str, str, str, str], int] = field(default_factory=dict)
+
+    def to_write(self, observations) -> tuple[NameTarget, ...]:
+        """The targets a round has work for: those a check judged, those not stored yet, and stored ones the
+        extraction rules no longer find. A stored name that is still found and no check judged, such as a
+        path outside every enabled project, has nothing to write."""
+        return tuple(target for target in self.targets
+                     if observations.get(target) or (key := (target.record_id, target.assertion_id, target.key))
+                     not in self.stored or key not in self.extracted)
 
 
 def _round_units(targets, observations, file_counts):

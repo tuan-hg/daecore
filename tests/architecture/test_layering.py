@@ -60,7 +60,8 @@ LEAF_FOUNDATIONS = {
     # The fields of exact reads name link kinds, directions and citation conditions.
     'read_vocabulary': {'link_contract'},
     'input_budget': {'disk_capacity'},
-    'named_references': {'document_formats'},
+    # Extraction leaves Daecore's own record ids out of the code names it finds.
+    'named_references': {'document_formats', 'evidence_identity'},
     'private_files': {'file_probe'},
     'relay_support': {'file_probe', 'runtime_use'},
     'sqlite_space': {'sqlite_identity'},

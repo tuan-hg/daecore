@@ -22,6 +22,7 @@ from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.correction_state import review_retirement
 from daecore.memory.name_state import (
     ABSENCE_SECONDS,
+    FinishedNameScan,
     NameObservation,
     NameTarget,
     assertion_basis,
@@ -333,6 +334,22 @@ def test_a_round_writes_without_extracting_names_again(store, monkeypatch):
 
     assert store.commit_name_observations(capture, _observed(capture, NOW.timestamp() + 1, True)) == 1
     assert store.name_histories((record.id,))
+
+
+def test_a_name_no_check_judged_is_stored_once_and_then_takes_no_writer_turn(store, monkeypatch):
+    """Every name of the current text is stored, so reads can trust the stored names whichever projects are
+    enabled. Once stored, one no check judges, such as a path outside every project, has nothing to write."""
+    record = store.remember('Run `/elsewhere/tool.py`.', now=NOW).record
+    assert store.commit_name_observations(store.capture_name_targets(), {}) == 0
+    assert [target.reference.value for target in store.database.name_targets()] == ['/elsewhere/tool.py']
+    turns = []
+    commit = store.database.commit_name_observations
+    monkeypatch.setattr(store.database, 'commit_name_observations',
+                        lambda *args, **kwargs: turns.append(args) or commit(*args, **kwargs))
+    finished = FinishedNameScan('workspace', 'scan', NOW.timestamp() + 2)
+    assert store.commit_name_observations(store.capture_name_targets(), {}, completed=(finished,)) == 0
+    assert turns == [] and store.name_histories((record.id,)) == {}
+    assert store.database.name_observation_markers(('workspace',))['workspace'].scan_id == 'scan'
 
 
 def test_a_name_the_rules_dropped_still_leaves_without_a_second_extraction(store, monkeypatch):

@@ -208,7 +208,12 @@ and cannot undo it; an unavailable summary is reported separately.
 A memory's code references are the file paths, code names and command flags
 its text mentions. Daecore tracks them for owned memories only: a memory imported
 from an agent's own memory files is kept by that agent, so it has no code
-reference counts, flags or file matches. `support.code_references.missing` counts those present after
+reference counts, flags or file matches. Daecore's own record ids and plurals of
+capitals in prose, such as `RFCs`, are not code references unless the memory calls
+or indexes them, and a test selector such as `tests/test_x.py::test_y` names only
+its file. A path outside every enabled workspace is set aside until one holds it;
+scans never expand `~`, so a home path such as `~/notes.md` is always set aside.
+`support.code_references.missing` counts those present after
 the memory was saved and absent across complete workspace scans for at least
 24 hours, in recall, browse, recent_context and inspect alike. A reference
 still present in another registered workspace does not

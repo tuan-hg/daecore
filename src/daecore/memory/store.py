@@ -607,7 +607,7 @@ class MemoryStore:
         with self._observation_snapshot() as reader:
             generation = reader.erasure_generation_floor()
             history_revision = reader.name_history_revision()
-            targets, extracted = {}, set()
+            targets, extracted, stored = {}, set(), set()
             for batch in reader.iter_record_batches(batch_size=256):
                 check_cancelled()
                 batch = [record for record in batch if tracks_code_references(record)]
@@ -617,8 +617,10 @@ class MemoryStore:
                 events = reader.subject_events_for_records(ids)
                 undone = reader.undone_effects(ids)
                 # Every assertion's stored names, earlier ones included, so an undo finds its history.
-                for stored in reader.name_assertion_targets(ids).values():
-                    targets.update(((target.record_id, target.assertion_id, target.key), target) for target in stored)
+                for names in reader.name_assertion_targets(ids).values():
+                    found = {(target.record_id, target.assertion_id, target.key): target for target in names}
+                    targets.update(found)
+                    stored.update(found)
                 for record in batch:
                     check_cancelled()
                     found = {(target.record_id, target.assertion_id, target.key): target
@@ -628,7 +630,8 @@ class MemoryStore:
             values = tuple(targets.values())
             histories = reader.name_histories(target.record_id for target in values)
             counts = reader.name_file_counts(target.record_id for target in values)
-            return NameCapture(values, histories, generation, history_revision, frozenset(extracted), counts)
+            return NameCapture(values, histories, generation, history_revision, frozenset(extracted), frozenset(stored),
+                               counts)
 
     def name_histories(self, record_ids):
         with self._observation_snapshot() as reader:
@@ -665,7 +668,8 @@ class MemoryStore:
         guards = {'erasure_generation': capture.erasure_generation,
                   'history_revision': capture.history_revision}
         changed = 0
-        batches = name_state.round_batches(capture.targets, observations, file_counts=capture.file_counts)
+        batches = name_state.round_batches(capture.to_write(observations), observations,
+                                           file_counts=capture.file_counts)
         try:
             for position, targets in enumerate(batches):
                 with self._name_turn(position, cancelled):

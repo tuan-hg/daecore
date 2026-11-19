@@ -10,6 +10,7 @@ from daecore.documents.resolution import fold_path
 from daecore.memory.name_state import (
     ASSERTION_BASIS_EVENT_TYPES,
     assertion_basis,
+    outside_every_root,
     read_assertion_targets,
     tracks_code_references,
 )
@@ -55,10 +56,14 @@ class NameFileRead:
     contents, and an ordinary count never constructs this view.
     """
 
-    def __init__(self, reader, *, workspaces, roots, consent, state='current', index=None, markers=None):
+    def __init__(self, reader, *, workspaces, roots, tracked_roots, consent, state='current', index=None,
+                 markers=None):
+        """``roots`` maps each registered workspace to its root; ``tracked_roots`` are the enabled
+        projects' roots (``root_parts``), outside which a path is set aside."""
         if reader is None:
             raise NameFileError('file_checks_unavailable', 'File-name observations need the memory store; retry when it is ready.')
         self.reader, self.workspaces, self.roots = reader, tuple(workspaces), roots
+        self.tracked_roots = tracked_roots
         self.consent, self.state, self.index = consent, state, index
         self.markers = reader.name_observation_markers(self.workspaces) if markers is None else markers
         if any(marker.scan_id is None for marker in self.markers.values()):
@@ -104,14 +109,14 @@ class NameFileRead:
             for record in batch:
                 check_read_budget()
                 basis = bases[record.id]
-                targets = read_assertion_targets(record, basis, stored)
+                targets = self._tracked(read_assertion_targets(record, basis, stored))
                 # A finished round proves the complete saved target set. A
                 # partly published assertion does not, even if its first name
                 # has already been observed successfully.
                 if any((observation := observations.get((record.id, basis.identity, target.key, workspace))) is None
                        or observation.scan_id != self.markers[workspace].scan_id
                        for target in targets for workspace in self.workspaces):
-                    targets = read_assertion_targets(record, basis, {})
+                    targets = self._tracked(read_assertion_targets(record, basis, {}))
                 matched = {}
                 for target in targets:
                     if not target.reference.kinds & {'path', 'filename'}:
@@ -139,6 +144,10 @@ class NameFileRead:
                                 matched[file] = match
                 records[record.id] = matched
         self._records, self._unchecked, self._as_of = records, unchecked, as_of
+
+    def _tracked(self, targets):
+        # A path no enabled project's root holds is set aside, so it is neither matched nor unchecked.
+        return [target for target in targets if not outside_every_root(target.reference, self.tracked_roots)]
 
     def _aliases(self, value, *, required):
         from daecore.storage.database import DB_ERRORS

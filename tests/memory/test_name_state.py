@@ -1,6 +1,8 @@
 """Every finished check judges what it can; a disappearance has one date, kept across changes in what checks see."""
 from dataclasses import replace
 
+import pytest
+
 from daecore.memory.name_state import (
     ABSENCE_SECONDS,
     HELD_BACK,
@@ -9,6 +11,8 @@ from daecore.memory.name_state import (
     NameObservation,
     advance_round,
     missing_workspaces,
+    outside_every_root,
+    root_parts,
     unobserved_loss,
 )
 from daecore.name_coverage import NameCoverage
@@ -173,6 +177,36 @@ def test_removing_every_project_that_held_a_name_quiets_it():
     ready = advance(history, observation(at, False, workspace='a'), observation(at, False, workspace='b'))
     assert flagged(ready, workspaces=('a', 'b'))
     assert not flagged(ready, workspaces=('a',)), "'a' never held it, so it only confirms the absence"
+
+
+@pytest.mark.parametrize(('value', 'listed'), [
+    ('{root}/src/tool.py', 'src/tool.py'),
+    # A relative path can be in any project, even under a folder whose name starts with ~.
+    ('src/tool.py', 'src/tool.py'),
+    ('~cache/tool.py', '~cache/tool.py'),
+    ('{root}-copy/src/tool.py', None),
+    ('{elsewhere}/tool.py', None),
+    # A check lists files under the root the project was registered with, and matches a path's parts
+    # exactly: another spelling of that root, ~ and .. never match, whichever file they mean.
+    ('{elsewhere}/../project/src/tool.py', None),
+    ('{root}/../elsewhere/tool.py', None),
+    ('~/project/src/tool.py', None),
+    ('~', None),
+])
+def test_a_path_is_set_aside_exactly_when_no_check_could_find_it(tmp_path, value, listed):
+    project = tmp_path / 'project'
+    roots = root_parts((project,))
+    reference = NamedReference(value.format(root=project.as_posix(), elsewhere=(tmp_path / 'elsewhere').as_posix()),
+                               frozenset({'path'}))
+    file = f'{project.as_posix()}/{listed or "src/tool.py"}'
+    assert bool(NameMatcher((reference,)).matching_references(file)) is (listed is not None)
+    assert outside_every_root(reference, roots) is (listed is None)
+
+
+def test_with_no_project_enabled_only_relative_paths_and_file_names_stay(tmp_path):
+    assert outside_every_root(NamedReference((tmp_path / 'project' / 'tool.py').as_posix(), frozenset({'path'})), ())
+    assert not outside_every_root(NamedReference('src/tool.py', frozenset({'path'})), ())
+    assert not outside_every_root(NamedReference('tool.py', frozenset({'filename'})), ())
 
 
 def test_presence_elsewhere_resets_the_shared_missing_interval():

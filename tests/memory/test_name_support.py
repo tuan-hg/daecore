@@ -9,7 +9,12 @@ import pytest
 from daecore.memory.annotation_writes import annotate_record
 from daecore.memory.correction import revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest
-from daecore.memory.name_state import ABSENCE_SECONDS, NameObservation
+from daecore.memory.name_state import (
+    ABSENCE_SECONDS,
+    NameObservation,
+    outside_every_root,
+    root_parts,
+)
 from daecore.memory.name_support import (
     NameSupportRead,
     names_count,
@@ -43,8 +48,11 @@ def observed(store, tmp_path):
 
 
 def round_(state, at, present, *, publish=True, provenance='scan'):
+    """One round as the daemon runs it: each enabled workspace's scan judges every name a check could find."""
+    enabled = [entry for entry in state.registry.workspaces if not entry.disabled]
+    roots = root_parts(entry.root_path for entry in enabled)
     scans = {}
-    for entry in state.registry.workspaces:
+    for entry in enabled:
         writer = InventoryWriter(state.index, entry.workspace_id, started_at=at, boot_id='boot',
                                  policy_hash='policy', root_identity=entry.root_identity)
         scans[entry.workspace_id] = writer.finish(finished_at=at + 1, coverage_hash='a' * 64,
@@ -53,7 +61,8 @@ def round_(state, at, present, *, publish=True, provenance='scan'):
         capture = state.store.capture_name_targets()
         observations = {target: tuple(NameObservation(key, scan.scan_id, scan.boot_id, scan.started_at,
             scan.finished_at, scan.coverage_hash, present[key] if isinstance(present, dict) else present,
-            provenance=provenance) for key, scan in scans.items()) for target in capture.targets}
+            provenance=provenance) for key, scan in scans.items())
+            for target in capture.targets if not outside_every_root(target.reference, roots)}
         state.store.commit_name_observations(capture, observations)
     return scans
 
@@ -155,6 +164,32 @@ def acknowledge(state, missing):
         assertion_id=basis.identity,
         entries={keys[name.name]: NameReview(latest_sighting(name), 'A dated report.', 3.0, None, None)
                  for name in missing})
+
+
+def test_disabling_the_project_that_holds_a_path_sets_it_aside_with_its_history(observed, tmp_path):
+    """While no enabled project's root holds a path, no check can find it: it is in no count, and rounds
+    leave its history alone, so a fresh check after the project returns brings back its flag or its
+    acknowledgment."""
+    left, right = observed.registry.workspaces
+    tool = (tmp_path / 'Left' / 'tool.py').as_posix()
+    record = observed.store.remember(f'Run `{tool}`.', now=NOW).record
+    state = SimpleNamespace(**{**vars(observed), 'record': record})
+    seed(state)
+    assert counts(state) == states(flagged=1)
+    held = state.store.name_histories((record.id,))
+    without = SimpleNamespace(**{**vars(state), 'registry': Registry((replace(left, disabled=True), right))})
+    round_(without, NOW.timestamp() + 200 + ABSENCE_SECONDS, False)
+    # The right project also held it, so only setting the path aside keeps it out of every count.
+    assert counts(without) == states() and names(without) == ()
+    assert state.store.name_histories((record.id,)) == held
+    round_(state, NOW.timestamp() + 300 + ABSENCE_SECONDS, False)
+    assert counts(state) == states(flagged=1)
+    acknowledge(state, names(state))
+    kept = state.store.database.name_reviews((record.id,))
+    round_(without, NOW.timestamp() + 400 + ABSENCE_SECONDS, False)
+    assert counts(without) == states()
+    round_(state, NOW.timestamp() + 500 + ABSENCE_SECONDS, False)
+    assert counts(state) == states() and names(state) == () and state.store.database.name_reviews((record.id,)) == kept
 
 
 def test_an_acknowledged_disappearance_survives_removing_the_workspace_that_saw_it_last(observed):

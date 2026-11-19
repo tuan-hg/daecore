@@ -113,6 +113,13 @@ def test_every_listing_counts_the_missing_names_and_inspect_lists_them(served, m
         ('browse', {'query': {'where': {'code_references': 'flagged'}}})]
 
 
+def test_inspect_watches_no_path_that_no_enabled_project_holds(served):
+    tools, _, _ = served
+    record = remember(served, 'Edit `~/.codex/config.toml` and `src/old_tool.py`.')
+    flag(served)
+    assert rendered(tools['inspect'](id=record.id))['watched_files'] == ['src/old_tool.py']
+
+
 def test_health_shows_the_first_flagged_memories_and_browse_lists_them_all(served):
     from daecore.memory.annotation_writes import annotate_record
     from daecore.memory.records.annotations import MORE_NOTES_HINT

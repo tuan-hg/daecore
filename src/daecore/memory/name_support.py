@@ -13,7 +13,9 @@ from daecore.memory.name_state import (
     assertion_basis,
     countdown_start,
     missing_workspaces,
+    outside_every_root,
     read_assertion_targets,
+    root_parts,
     tracks_code_references,
     unobserved_loss,
 )
@@ -160,6 +162,7 @@ class NameSupportRead:
     def __init__(self, reader, index, *, registry, policy_hashes, boot_id):
         self.reader, self.boot_id = reader, boot_id
         self.entries = {entry.workspace_id: entry for entry in registry.workspaces if not entry.disabled}
+        self.roots = root_parts(entry.root_path for entry in self.entries.values())
         self.labels = {key: display_label(entry, registry) for key, entry in self.entries.items()}
         self.scans = {}
         # False when the scans could not be read, as distinct from not finished:
@@ -256,11 +259,12 @@ class NameSupportRead:
             return NamesAssessment()
         if not self.entries:
             # With no workspace at all, no name can ever be checked.
-            return NamesAssessment(not_tracked=len(extract_names(record.content)))
+            return NamesAssessment(not_tracked=sum(not outside_every_root(reference, ())
+                                                   for reference in extract_names(record.content)))
         self.prefetch((record,))
         events = self.events[record.id]
         basis = assertion_basis(record, events, self.undone[record.id])
-        targets = read_assertion_targets(record, basis, self.targets)
+        targets = self._tracked(read_assertion_targets(record, basis, self.targets))
         gone, acknowledged, recent = [], [], []
         unchecked = untracked = 0
         for target in targets:
@@ -298,11 +302,15 @@ class NameSupportRead:
             else:
                 recent.append((name.name, countdown_start(rows.values())))
         if exhaustive and self.targets.get((record.id, basis.identity)) and not self._settled_scans():
-            every = read_assertion_targets(record, basis, {})
+            every = self._tracked(read_assertion_targets(record, basis, {}))
             unchecked += len({target.key for target in every} - {target.key for target in targets})
         self.acknowledged[record.id] = tuple(sorted(acknowledged, key=lambda item: item[0].name))
         return NamesAssessment(tuple(sorted(gone, key=lambda item: item.name)), len(recent), unchecked, untracked,
                                tuple(sorted(recent)))
+
+    def _tracked(self, targets):
+        """The names a check can judge: a path no enabled project's root holds is set aside, in no count."""
+        return [target for target in targets if not outside_every_root(target.reference, self.roots)]
 
     def counts(self, records, *, recent: list | None = None) -> NamesHealth:
         """Count an admitted page, then release its decoded event/history data.

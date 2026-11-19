@@ -147,13 +147,22 @@ WATCHED_FILES_SHOWN = 32
 def _watched_files(store, record: MemoryRecord, events, undone) -> list[str]:
     """The file paths and file names the code-name watch tracks for the memory's current text, as its last
     pass stored them: none until a pass has read this text. A dotted name that may as well be code is left
-    out. The names are read, never extracted again here, so a long text costs one indexed read."""
-    from daecore.memory.name_state import assertion_basis
+    out, as is a path no enabled project's root holds, which no check looks for. The names are read, never
+    extracted again here, so a long text costs one indexed read. Without a readable workspace registry the
+    enabled projects are unknown, so none is shown, and the memory stays inspectable."""
+    from daecore.memory.name_state import assertion_basis, outside_every_root, root_parts
+    from daecore.workspace.registry import load_registry_cached
 
+    try:
+        registry = load_registry_cached()
+    except (OSError, ValueError):
+        return []
+    roots = root_parts(entry.root_path for entry in registry.workspaces if not entry.disabled)
     basis = assertion_basis(record, events, undone)
     stored = store.name_assertion_targets([record.id], assertion_ids={record.id: basis.identity})
     files = {target.reference.value for target in stored.get((record.id, basis.identity), ())
-             if 'path' in target.reference.kinds or target.reference.kinds == {'filename'}}
+             if ('path' in target.reference.kinds or target.reference.kinds == {'filename'})
+             and not outside_every_root(target.reference, roots)}
     return sorted(files)[:WATCHED_FILES_SHOWN]
 
 

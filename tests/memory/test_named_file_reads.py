@@ -9,13 +9,14 @@ from daecore.memory import name_state
 from daecore.memory.correction import revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.name_files import NameFileError, NameFileRead
-from daecore.memory.name_state import FinishedNameScan, NameObservation
+from daecore.memory.name_state import FinishedNameScan, NameObservation, root_parts
 from daecore.memory.records.authorship import MemoryAuthor
 from tests._helpers.memory_revisions import reviewed_revisions
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 NOW = datetime(2026, 11, 1, tzinfo=UTC)
 ROOTS = {'workspace': '/workspace', 'other': '/other'}
+TRACKED = root_parts(ROOTS.values())
 
 
 def _scan(store):
@@ -31,7 +32,7 @@ def _scan(store):
 
 
 def _view(reader, **options):
-    return NameFileRead(reader, workspaces=('workspace',), roots=ROOTS, consent={}, **options)
+    return NameFileRead(reader, workspaces=('workspace',), roots=ROOTS, tracked_roots=TRACKED, consent={}, **options)
 
 
 def test_clear_and_possible_records_are_both_listable_and_can_be_separated(store):
@@ -65,9 +66,20 @@ def test_an_imported_memory_is_neither_matched_nor_unchecked(store):
     _scan(store)
     with store.database.query_snapshot() as reader:
         # No consent filter, so the import reaches the read and only its ownership keeps it out.
-        view = NameFileRead(reader, workspaces=('workspace',), roots=ROOTS, consent=None).select('server/config.py')
+        view = NameFileRead(reader, workspaces=('workspace',), roots=ROOTS, tracked_roots=TRACKED,
+                            consent=None).select('server/config.py')
         assert view.matching_ids() == (owned.id,)
         assert view.metadata()['files_unchecked'] == 0
+
+
+def test_a_path_no_enabled_project_holds_is_neither_matched_nor_unchecked(store):
+    author = MemoryAuthor(workspace_id='workspace')
+    clear = store.remember('Read `server/config.py`.', author=author, now=NOW).record
+    store.remember('Edit `~/.config/server/config.py`.', author=author, now=NOW)
+    _scan(store)
+    with store.database.query_snapshot() as reader:
+        view = _view(reader).select('server/config.py')
+        assert view.matching_ids() == (clear.id,) and view.metadata()['files_unchecked'] == 0
 
 
 def test_a_bare_name_is_only_possible_even_when_its_workspace_holds_one_such_file(store):
@@ -141,7 +153,7 @@ def test_unselected_unscanned_workspace_does_not_refuse_a_ready_selection(store)
     with store.database.query_snapshot() as reader:
         assert _view(reader).metadata()['files_unchecked'] == 0
         with pytest.raises(NameFileError) as failure:
-            NameFileRead(reader, workspaces=('workspace', 'other'), roots=ROOTS, consent={})
+            NameFileRead(reader, workspaces=('workspace', 'other'), roots=ROOTS, tracked_roots=TRACKED, consent={})
         assert failure.value.code == 'file_checks_unavailable'
 
 

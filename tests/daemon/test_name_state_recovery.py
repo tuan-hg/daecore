@@ -174,6 +174,30 @@ def test_other_workspace_cannot_permanently_poison_absence(prepared_workspace, c
 
 
 
+def test_a_path_no_enabled_project_holds_is_set_aside_until_one_does(prepared_workspace, canonical_store_authority,
+                                                                     tmp_path):
+    config, home, entry = prepared_workspace
+    (config.repo_root / 'local.py').write_text('local_name = True\n')
+    guide = (tmp_path / 'other-project' / 'docs' / 'guide.md').as_posix()
+    with closing(MemoryStore(config)) as store:
+        record = store.remember(f'Read `{guide}` beside `local.py`.', now=NOW).record
+        roundtrip(config, store, record, 1)
+        # No check could find the guide, so it gets no row and counts nowhere, not even as never seen. It is
+        # stored with the memory's other names all the same, so reads know of it once a project could hold it.
+        stored = {target.reference.value: target.key for target in store.database.name_targets()}
+        assert set(stored) == {guide, 'local.py'}
+        assert {key[2] for key in store.name_histories((record.id,))} == {stored['local.py']}
+        counted = read_names_upkeep(store, config.index_path, config=config, boot_id='scan-boot')
+        assert counted == {'flagged_memories': 0, 'recently_missing': 0, 'unchecked': 0, 'not_tracked': 0}
+        second_workspace(config, home, entry, tmp_path)
+        # Until the new project's first check, the guide awaits one.
+        counted = read_names_upkeep(store, config.index_path, config=config, boot_id='scan-boot')
+        assert counted['unchecked'] == 1
+        roundtrip(config, store, record, 100)
+        rows = next(rows for key, rows in store.name_histories((record.id,)).items() if key[2] == stored[guide])
+        assert rows['ws-other'].state == 'present'
+
+
 def test_a_round_that_must_run_again_still_says_which_workspaces_it_could_not_judge(
         prepared_workspace, canonical_store_authority, monkeypatch):
     import json
