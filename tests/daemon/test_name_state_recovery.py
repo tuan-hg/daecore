@@ -274,17 +274,16 @@ def test_a_round_that_ends_unfinished_says_why(prepared_workspace, canonical_sto
         assert index.execute('SELECT COUNT(*) FROM name_scans').fetchone()[0] == 0
     from daecore.retrieval import name_scan
 
-    walking, walk = threading.Event(), name_scan.walk_files
+    stop, walk = threading.Event(), name_scan.walk_files
 
-    def cancel_once_walking(*args, **kwargs):
-        walking.set()
+    def stop_once_walking(*args, **kwargs):
+        stop.set()
         return walk(*args, **kwargs)
 
     with monkeypatch.context() as patched:
-        # Cancelled in the middle of its only workspace: still a cancelled round, not a finished one.
-        patched.setattr(name_scan, 'walk_files', cancel_once_walking)
-        patched.setattr(name_observation, '_cancellation_probe', lambda _stop_event: walking.is_set)
-        assert attempt() == 300.0
+        # Stopped in the middle of its only workspace: still a cancelled round, not a finished one.
+        patched.setattr(name_scan, 'walk_files', stop_once_walking)
+        assert attempt(stop_event=stop) == 300.0
     with monkeypatch.context() as patched:
         patched.setattr(name_observation, 'observe_names', lambda *_args, **_kwargs: None)
         assert attempt() == 300.0
