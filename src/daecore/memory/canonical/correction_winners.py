@@ -6,28 +6,52 @@ import json
 from daecore.memory.canonical.correction_rows import carried_onward, recomputed_dates
 from daecore.memory.policy import canonical_selection_sql
 
+_STANDING = 'NOT EXISTS (SELECT 1 FROM correction_cancellations fact_undo WHERE fact_undo.operation_key=fact_slot.operation_key)'
 
-def contribution_dates(conn, identities):
-    """Each requested memory's established dates, keyed by the decision that carried them.
 
-    A decision stores the date it carries, so this is one indexed read whatever history lies behind it.
+def fact_columns(memory: str, *, include_dates: bool = True) -> str:
+    """Two SQL columns for the memory whose id the expression ``memory`` gives: ``inherited_dates``, the dates
+    its standing corrections carry onto it, by correction, and ``replaced_ids``, the memories they replaced.
+
+    A statement that selects them beside the memory's own row reads all of it from one snapshot. It opens no
+    transaction of its own, so it stays safe on a connection that other threads are using. A correction stores
+    the date it carries, so each column is one indexed read whatever history lies behind the memory.
     """
+    eligible, _no_parameters = canonical_selection_sql({}, alias='fact_target')
+    own = ('JOIN records fact_own ON fact_own.id=fact_slot.memory_id'
+           ' AND (fact_slot.incarnation_id IS NULL OR fact_slot.incarnation_id=fact_own.incarnation_id)')
+    dates = 'NULL' if not include_dates else f"""(
+        SELECT json_group_object(fact_op.public_id, fact_op.carried_date)
+        FROM correction_participants fact_slot INDEXED BY idx_correction_participant_memory {own}
+        JOIN correction_operations fact_op ON fact_op.operation_key=fact_slot.operation_key
+        WHERE fact_slot.memory_id={memory} AND fact_slot.role='winner'
+          AND fact_op.public_id IS NOT NULL AND fact_op.carried_date IS NOT NULL AND {_STANDING})"""
+    links = f"""(
+        SELECT json_group_array(DISTINCT fact_other.memory_id)
+        FROM correction_participants fact_slot INDEXED BY idx_correction_participant_memory {own}
+        JOIN correction_participants fact_other
+             ON fact_other.operation_key=fact_slot.operation_key AND fact_other.role='target'
+        JOIN record_queries fact_target ON fact_target.id=fact_other.memory_id
+             AND (fact_other.incarnation_id IS NULL OR fact_other.incarnation_id=fact_target.incarnation_id)
+        WHERE fact_slot.memory_id={memory} AND fact_slot.role='winner' AND {eligible} AND {_STANDING})"""
+    return f'{dates} AS inherited_dates, {links} AS replaced_ids'
+
+
+def read_facts(inherited_dates, replaced_ids):
+    """One row's ``fact_columns`` values as a memory carries them: its dates by correction, and what it
+    replaced in id order."""
+    return (json.loads(inherited_dates) if inherited_dates else {}), sorted(json.loads(replaced_ids))
+
+
+def winner_facts(conn, identities, *, include_dates=True):
+    """Each requested memory's inherited dates and the memories it replaced, read in one statement."""
+    identities = sorted(set(identities))
     if not identities:
         return {}
-    dates = {}
-    for identity, correction, carried in conn.execute("""
-        SELECT winner.memory_id, op.public_id, op.carried_date FROM json_each(?) requested
-        CROSS JOIN correction_participants winner INDEXED BY idx_correction_participant_memory
-              ON winner.memory_id=requested.value AND winner.role='winner'
-        JOIN records r ON r.id=winner.memory_id
-        JOIN correction_operations op ON op.operation_key=winner.operation_key
-        WHERE (winner.incarnation_id IS NULL OR winner.incarnation_id=r.incarnation_id)
-          AND op.public_id IS NOT NULL AND op.carried_date IS NOT NULL AND NOT EXISTS (
-            SELECT 1 FROM correction_cancellations undo WHERE undo.operation_key=op.operation_key)
-    """, (json.dumps(sorted(set(identities))),)):
-        dates.setdefault(identity, {})[correction] = carried
-    return dates
-
+    rows = conn.execute(
+        f'SELECT requested.value, {fact_columns("requested.value", include_dates=include_dates)}'
+        ' FROM json_each(?) requested', (json.dumps(identities),))
+    return {identity: read_facts(dates, links) for identity, dates, links in rows}
 
 def dates_changed_by_undo(conn, canceled):
     """The replacements whose dates undoing these corrections changes: their own, which lose a contribution,
@@ -45,39 +69,21 @@ def dates_changed_by_undo(conn, canceled):
     return sorted(changed)
 
 
-def _links(conn, identities, *, from_targets=False):
-    """Uncanceled, instance-checked pairs, using the index on the requested end of the connection."""
-    if not identities:
-        return ()
-    start, other = ('target', 'winner') if from_targets else ('winner', 'target')
-    # Reverse lookup also finds held participants for erasure and dependency checks.
-    eligibility, parameters = ('1', ()) if from_targets else canonical_selection_sql({}, alias='t')
-    return conn.execute(f"""
-        SELECT DISTINCT winner.memory_id, target.memory_id FROM json_each(?) requested
-        CROSS JOIN correction_participants {start} INDEXED BY idx_correction_participant_memory
-            ON {start}.memory_id=requested.value AND {start}.role='{start}'
-        JOIN correction_participants {other} ON {other}.operation_key={start}.operation_key AND {other}.role='{other}'
+def replacements_of(conn, targets):
+    """Records whose standing corrections replaced one of the supplied targets, including held records, which
+    erasure and dependency checks must also find."""
+    targets = sorted(set(targets))
+    if not targets:
+        return set()
+    return {row[0] for row in conn.execute("""
+        SELECT DISTINCT winner.memory_id FROM json_each(?) requested
+        CROSS JOIN correction_participants target INDEXED BY idx_correction_participant_memory
+            ON target.memory_id=requested.value AND target.role='target'
+        JOIN correction_participants winner ON winner.operation_key=target.operation_key AND winner.role='winner'
         JOIN records w ON w.id=winner.memory_id AND (winner.incarnation_id IS NULL OR winner.incarnation_id=w.incarnation_id)
         JOIN record_queries t ON t.id=target.memory_id AND (target.incarnation_id IS NULL OR target.incarnation_id=t.incarnation_id)
-        WHERE {eligibility}
-          AND NOT EXISTS (SELECT 1 FROM correction_cancellations undo WHERE undo.operation_key=winner.operation_key)
-        ORDER BY winner.memory_id,target.memory_id
-    """, (json.dumps(sorted(set(identities))), *parameters))
-
-
-def replacements_of(conn, targets):
-    """Records whose correction links name one of the supplied targets, including held records for erasure."""
-    return {winner for winner, _ in _links(conn, targets, from_targets=True)}
-
-
-def winner_facts(conn, identities, *, include_dates=True):
-    identities = set(identities)
-    dates = contribution_dates(conn, identities) if include_dates else {}
-    links = {}
-    for winner, target in _links(conn, identities):
-        links.setdefault(winner, []).append(target)
-    return {identity: (dates.get(identity, {}), links.get(identity, [])) for identity in identities}
-
+        WHERE NOT EXISTS (SELECT 1 FROM correction_cancellations undo WHERE undo.operation_key=winner.operation_key)
+    """, (json.dumps(targets),))}
 
 def capture(conn, identities, *, include_dates=True):
     """Read facts and revisions before a correction write, including affected downstream replacements."""

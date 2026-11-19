@@ -88,6 +88,21 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
                 "Duplicate record IDs found — content hash collision or lost write",
             )
 
+    def test_reading_a_memory_does_not_cut_short_another_read_on_the_stores_connection(self):
+        """Threads share the store's connection, so a read must not end a transaction on it: that would reset a
+        statement another thread is still fetching, which is how one writer's read failed the other's write."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            store = self._make_store(Path(td))
+            saved = [store.remember(f'shared-connection-{i}').record.id for i in range(3)]
+            other_read = store.database._connection().execute('SELECT id FROM records ORDER BY id')
+            first = other_read.fetchone()[0]
+
+            self.assertIsNotNone(store.get(saved[0]))
+            self.assertIsNotNone(store.observe(saved[1]))
+            self.assertEqual(len(store.list_records()), 3)
+
+            self.assertEqual(sorted([first, *(row[0] for row in other_read.fetchall())]), sorted(saved))
+
     # ------------------------------------------------------------------
     # Test 2: live batch operation re-entrancy — _lock_depth ≤ 2
     # ------------------------------------------------------------------

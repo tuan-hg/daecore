@@ -36,11 +36,9 @@ def _metadata_value(key: str) -> str:
     return f"CASE WHEN json_valid(r.payload) THEN json_extract(r.payload, '$.metadata.{key}') END"
 
 
-_OBSERVED_RECORDS_SQL = (
-    'SELECT id, incarnation_id, document AS payload, payload AS raw_payload, state_revision, '
-    '(SELECT value FROM daecore_meta WHERE key=?) AS publication_epoch '
-    'FROM records WHERE id NOT IN (SELECT record_id FROM record_holds)'
-)
+_UNHELD_RECORDS = 'records WHERE id NOT IN (SELECT record_id FROM record_holds)'
+_OBSERVED_COLUMNS = ('id, incarnation_id, document AS payload, payload AS raw_payload, state_revision, '
+                     '(SELECT value FROM daecore_meta WHERE key=?) AS publication_epoch')
 
 
 # A check that only reads, and decides again under the writer lock, must not write: there a damaged
@@ -73,24 +71,20 @@ class RecordReads:
         return decode_or_hold(row, connection=self._connection,
                               read_only=self._mode == 'recovery-ro' or _READS_WITHOUT_HOLDS.get())
 
-    def _documents(self, sql, parameters=(), *, correction_facts=True):
-        """Read bodies, edit tokens and correction facts together. Release an owned read before isolating bad bytes.
+    def _documents(self, columns, source, parameters=(), *, memory='records.id', correction_facts=True):
+        """Read bodies, edit tokens and correction facts in one statement, so they come from one snapshot.
 
+        The read opens no transaction: this connection is shared between threads, and ending a transaction on it
+        would cut short a statement another thread is reading. ``memory`` is how ``source`` names a row's id.
         A reader that uses neither what a memory replaced nor the dates it inherited leaves the correction facts
         out, so its read costs the same however many corrections name the memory.
         """
-        conn = self._connection()
-        own_snapshot = not conn.in_transaction
-        if own_snapshot:
-            conn.execute('BEGIN')
-        try:
-            rows = conn.execute(sql, parameters).fetchall()
-            facts = (correction_winners.winner_facts(conn, (row['id'] for row in rows)) if correction_facts
-                     else {row['id']: ({}, []) for row in rows})
-        finally:
-            if own_snapshot:
-                conn.rollback()
-        return [(row, facts[row['id']]) for row in rows]
+        if not correction_facts:
+            rows = self._connection().execute(f'SELECT {columns} FROM {source}', parameters).fetchall()
+            return [(row, ({}, [])) for row in rows]
+        rows = self._connection().execute(
+            f'SELECT {columns}, {correction_winners.fact_columns(memory)} FROM {source}', parameters).fetchall()
+        return [(row, correction_winners.read_facts(row['inherited_dates'], row['replaced_ids'])) for row in rows]
 
     def _document(self, row, facts, *, observed=False):
         from daecore.memory.canonical._revisions import observe
@@ -107,9 +101,7 @@ class RecordReads:
 
     def read_records(self) -> dict[str, MemoryRecord]:
         """Return ``{id: MemoryRecord}`` for every stored record."""
-        documents = self._documents(
-            'SELECT id, document AS payload, payload AS raw_payload FROM records '
-            'WHERE id NOT IN (SELECT record_id FROM record_holds)')
+        documents = self._documents('id, document AS payload, payload AS raw_payload', _UNHELD_RECORDS)
         return {record.id: record for row, facts in documents if (record := self._document(row, facts)) is not None}
 
     def has_records(self) -> bool:
@@ -193,8 +185,8 @@ class RecordReads:
             seek = '' if last_id is None else ' AND r.id>?'
             values = [*parameters, *(() if last_id is None else (last_id,)), batch_size]
             documents = self._documents(
-                f'SELECT r.id,{stored}.document AS payload,{stored}.payload AS raw_payload FROM {relation} WHERE {predicate}{seek} ORDER BY r.id LIMIT ?',
-                values,
+                f'r.id,{stored}.document AS payload,{stored}.payload AS raw_payload',
+                f'{relation} WHERE {predicate}{seek} ORDER BY r.id LIMIT ?', values, memory='r.id',
             )
             if not documents:
                 break
@@ -241,8 +233,8 @@ class RecordReads:
     def _one_document(self, record_id, *, observed, correction_facts=True):
         from daecore.memory.canonical._revisions import PUBLICATION_EPOCH_KEY
 
-        documents = self._documents(_OBSERVED_RECORDS_SQL + ' AND id=?', (PUBLICATION_EPOCH_KEY, record_id),
-                                    correction_facts=correction_facts)
+        documents = self._documents(_OBSERVED_COLUMNS, _UNHELD_RECORDS + ' AND id=?',
+                                    (PUBLICATION_EPOCH_KEY, record_id), correction_facts=correction_facts)
         return self._document(*documents[0], observed=observed) if documents else None
 
     def get_record(self, record_id: str, *, correction_facts: bool = True) -> MemoryRecord | None:
@@ -265,7 +257,7 @@ class RecordReads:
         """Read the full population and its tokens without decoding each body twice."""
         from daecore.memory.canonical._revisions import PUBLICATION_EPOCH_KEY
 
-        documents = self._documents(_OBSERVED_RECORDS_SQL, (PUBLICATION_EPOCH_KEY,))
+        documents = self._documents(_OBSERVED_COLUMNS, _UNHELD_RECORDS, (PUBLICATION_EPOCH_KEY,))
         return [value for row, facts in documents if (value := self._document(row, facts, observed=True)) is not None]
 
     def record_exists(self, record_id: str) -> bool:
