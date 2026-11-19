@@ -1,14 +1,14 @@
 """One package names the fields of the history a correction keeps.
 
-Correction and undo entries locate their participants in the decision tables. The historical field names still
-used in the decision package describe captured states and dependency signatures. A production consumer must
+Correction and undo entries locate their participants in the decision tables. The reference view uses stable field
+paths for the dependency evidence a reopening saves. A production consumer must
 never recover a retirement by decoding the old event metadata.
 
 The census reads every source file outside the correction history package and counts:
 - a string literal equal to a field only correction history uses;
 - such a field passed as a keyword to ``update`` or ``dict``, or to a name bound to either;
 - a JSON path into entry metadata, quoted or not, that names any correction field;
-- a read or write of a correction field shared by name with unrelated data, such as ``snapshot`` or
+- a read or write of a correction field shared by name with unrelated data, such as ``description`` or
   ``correction_id``, through ``.metadata`` or a variable named ``metadata``;
 - any use of the package's key constants.
 
@@ -29,18 +29,19 @@ from tests.architecture import _census
 OWNER_PACKAGE = 'memory/records/correction_history/'
 # Fields that only correction history uses.
 HISTORY_FIELDS = frozenset({
-    'operation_head', 'operation_head_target', 'operation_head_erased', 'winner_incarnation_id', 'winner_erased',
-    'erasure_succession', 'state_after', 'cancellation_commitment', 'canceled_at', 'inverse_effect_ids',
+    'operation_head', 'recorded_on', 'operation_head_erased', 'winner_incarnation_id', 'winner_erased',
+    'erasure_succession', 'captured_state', 'restored_state', 'cancellation_commitment', 'canceled_at', 'inverse_effect_ids',
     'canceled_assertions', 'canceled_citations', 'winner_after', 'reopened_incarnation_id', 'replacement_created',
     'winner_activated', 'winner_before',
 })
 # Fields of a stored correction entry that unrelated data shares by name.
 SHARED_FIELDS = frozenset({
-    'correction_id', 'winner_id', 'winner_disposition', 'mode', 'merge', 'snapshot', 'operation', 'target_id',
+    'correction_id', 'winner_id', 'winner_disposition', 'mode', 'merge', 'description', 'target_id',
     'target_ids', 'role', 'path', 'owned_event_ids', 'incoming_before', 'forgotten_targets',
 })
 ENTRY_FIELDS = HISTORY_FIELDS | SHARED_FIELDS
-KEY_CONSTANTS = frozenset({'ERASURE_SUCCESSION_KEY', 'REOPENED_INCARNATION_KEY'})
+KEY_CONSTANTS = frozenset({'ERASURE_SUCCESSION_KEY', 'REOPENED_INCARNATION_KEY',
+                           'RECORDED_ON', 'CAPTURED_STATE', 'RESTORED_STATE', 'WINNER_INCARNATION_ID', 'WINNER_BEFORE'})
 _KEYWORD_WRITERS = frozenset({'update', 'dict'})
 _METADATA_PATH = re.compile(r'\$\.(?:metadata|"metadata")\.(?:(\w+)|"(\w+)")')
 
@@ -83,8 +84,13 @@ def _metadata_key(node: ast.AST) -> str | None:
         key, base = node.args[0], node.func.value
     else:
         return None
-    if isinstance(key, ast.Constant) and isinstance(key.value, str) and _in_metadata(base):
-        return key.value
+    if _in_metadata(base):
+        if isinstance(key, ast.Constant) and isinstance(key.value, str):
+            return key.value
+        if isinstance(key, (ast.Attribute, ast.Name)):
+            name = key.attr if isinstance(key, ast.Attribute) else key.id
+            if name.isupper() and name.lower() in SHARED_FIELDS:
+                return name.lower()
     return None
 
 
@@ -135,31 +141,35 @@ def test_the_census_sees_each_way_of_naming_a_field(tmp_path, monkeypatch) -> No
     sql_reader.parent.mkdir(parents=True)
     planted.write_text(
         "event.metadata.get('winner_after')\n"
-        "SQL = \"SELECT json_extract(payload, '$.metadata.snapshot.incarnation_id') FROM events\"\n"
-        'from .erasure import ERASURE_SUCCESSION_KEY\n'
+        "SQL = \"SELECT json_extract(payload, '$.metadata.captured_state.incarnation_id') FROM events\"\n"
+        'from .reference_fields import ERASURE_SUCCESSION_KEY\n'
         'metadata[history.REOPENED_INCARNATION_KEY]\n'
-        "metadata.get('snapshot')\n"
-        "'''A docstring that mentions state_after in passing.'''\n"
+        "metadata.get('description')\n"
+        "'''A docstring that mentions restored_state in passing.'''\n"
         "options = {'canceled_at': now}\n"
         'metadata.update(winner_erased=True)\n'
         'entry = dict(metadata, operation_head=None)\n'
         'capture(operation, canceled_at=now)\n'
-        "event.metadata['operation']['incoming_before'] = []\n"
+        "event.metadata['description']['incoming_before'] = []\n"
         "manifest = meta['path'] + record.metadata.get('tier_mode')\n"
         'build = dict\n'
         'make = build\n'
         'make(winner_after=None)\n'
         'put = event.metadata.update\n'
-        'put(state_after={})\n'
-        "QUOTED = '$.\"metadata\".\"winner_disposition\"'\n",
+        'put(restored_state={})\n'
+        "QUOTED = '$.\"metadata\".\"winner_disposition\"'\n"
+        "metadata[fields.CAPTURED_STATE]\n"
+        "event.metadata.get(fields.DESCRIPTION)\n"
+        "options['description'] = fields.DESCRIPTION\n",
         encoding='utf-8',
     )
     owner.write_text("event.metadata.get('winner_after')\n", encoding='utf-8')
     sql_reader.write_text("event.metadata.get('winner_after')\n", encoding='utf-8')
     monkeypatch.setattr(_census, 'SRC', tmp_path / 'daecore')
     assert [(line, name) for _path, line, name, _where in _names(planted)] == [
-        (1, 'winner_after'), (2, 'snapshot'), (3, 'ERASURE_SUCCESSION_KEY'), (4, 'REOPENED_INCARNATION_KEY'),
-        (5, 'snapshot'), (7, 'canceled_at'), (8, 'winner_erased'), (9, 'operation_head'), (11, 'incoming_before'),
-        (11, 'operation'), (15, 'winner_after'), (17, 'state_after'), (18, 'winner_disposition')]
+        (1, 'winner_after'), (2, 'captured_state'), (3, 'ERASURE_SUCCESSION_KEY'), (4, 'REOPENED_INCARNATION_KEY'),
+        (5, 'description'), (7, 'canceled_at'), (8, 'winner_erased'), (9, 'operation_head'), (11, 'description'),
+        (11, 'incoming_before'), (15, 'winner_after'), (17, 'restored_state'), (18, 'winner_disposition'), (19, 'CAPTURED_STATE'),
+        (20, 'description')]
     assert _names(owner) == []
     assert [name for _path, _line, name, _where in _names(sql_reader)] == ['winner_after']

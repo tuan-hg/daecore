@@ -1,8 +1,8 @@
 """Index memory references held in correction, undo and readoption rows.
 
-Forgetting uses the reverse index to find every decision that names a memory, even when its timeline entry
-is gone. Undo also needs to know which entry earlier work depended on. Reconstruct that entry's reference
-fields from the decision rows so its dependency fingerprint still matches a previously sealed undo.
+Forgetting finds decisions through the reverse index even after a timeline entry is gone. Reopening saves
+which references already exist, attributed to their holders. Undo hashes those paths and values again to
+distinguish earlier dependencies from later work.
 """
 from __future__ import annotations
 

@@ -37,6 +37,7 @@ from daecore.memory.records.contracts import (
     ANNOTATIONS_KEY,
     ASSERTION_EVENT_TYPES,
 )
+from daecore.memory.records.correction_history import reference_fields as keys
 from daecore.memory.records.correction_history.erasure import (
     entry_succession_instances,
     map_captured_states,
@@ -461,10 +462,10 @@ def _structural_event_payload(payload: dict[str, Any]) -> dict[str, Any]:
     structural = dict(payload)
     structural.pop('event_id', None)
     structural.pop('record_id', None)
-    if 'metadata' in structural:
-        structural['metadata'] = _protected_event_metadata(
-            structural.get('event_type'),
-            structural['metadata'],
+    if keys.METADATA in structural:
+        structural[keys.METADATA] = _protected_event_metadata(
+            structural.get(keys.EVENT_TYPE),
+            structural[keys.METADATA],
         )
     return structural
 
@@ -561,7 +562,7 @@ def written_texts(payload: dict[str, Any], *, event: bool = False) -> list[str]:
     """
     texts = [text for body in _written_bodies(payload, event=event)
              for text in (body.value if isinstance(body.value, list) else [body.value]) if isinstance(text, str)]
-    reason = payload.get('reason') if event else None
+    reason = payload.get(keys.REASON) if event else None
     if isinstance(reason, str):
         texts.append(reason)
     return texts
@@ -618,16 +619,16 @@ def record_reference_rows(payload: dict[str, Any]) -> set[tuple[str, str]]:
 def event_reference_rows(payload: dict[str, Any]) -> set[tuple[str, str]]:
     """Every reference an event's structure makes, with the owner making it."""
 
-    kind = str(getattr(payload.get('event_type'), 'value', payload.get('event_type')))
+    kind = str(getattr(payload.get(keys.EVENT_TYPE), 'value', payload.get(keys.EVENT_TYPE)))
     structural = _structural_event_payload(payload)
     rows: set[tuple[str, str]] = set()
-    metadata = payload.get('metadata')
+    metadata = payload.get(keys.METADATA)
     # The citations an edit adds to a body are the only ones an event holds.
     if kind == 'citations_changed' and isinstance(metadata, dict):
         rows |= _citation_rows(metadata.get('added'), 'body')
-        protected = structural.get('metadata')
+        protected = structural.get(keys.METADATA)
         if isinstance(protected, dict):
-            structural['metadata'] = {field: value for field, value in protected.items() if field != 'added'}
+            structural[keys.METADATA] = {field: value for field, value in protected.items() if field != 'added'}
     return rows | {('structure', target) for target in _memory_targets(structural)}
 
 

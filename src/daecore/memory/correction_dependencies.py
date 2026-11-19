@@ -22,6 +22,7 @@ from daecore.memory.canonical.reference_cleanup import (
 )
 from daecore.memory.records.cancellation import dependency_commitments
 from daecore.memory.records.contracts import ASSERTION_EVENT_TYPES, MemoryEventType
+from daecore.memory.records.correction_history import reference_fields as keys
 from daecore.operations.context import current_operation_context
 from daecore.time_utils import format_time
 
@@ -197,7 +198,7 @@ def canonical_dependencies(store, target_id, *, omitted_events=frozenset(), omit
             continue
         payload = record.to_dict()
         if correction_link:
-            # Keep the field name used by sealed dependency fingerprints for this same link.
+            # Undo recomputes the fingerprint saved at reopening. Keep this derived link at its record path after launch.
             payload['linked_memory_ids'] = [target_id]
         if record.id in restored_targets:
             clear_succession_fields(payload)  # Only the verified operation-owned relationship.
@@ -243,7 +244,7 @@ def canonical_dependencies(store, target_id, *, omitted_events=frozenset(), omit
                 or holder.entry_id is not None and holder.entry_id in omitted_events):
             continue
         signatures = holder.signatures(target_id)
-        reason = holder.naming.get('reason')
+        reason = holder.naming.get(keys.REASON)
         if reason:
             signatures.update(_written_signatures(reason, target_id))
         identity = holder.entry_id or holder.correction_id

@@ -1,8 +1,7 @@
-"""The fields under which the entries of a correction, undo or readoption name memories.
+"""The fields through which a stored correction, undo or readoption names memories.
 
-An undo can outlive the format in which it was sealed. Preserve the field names and paths used to
-fingerprint its references when reading those names from today's decision rows. The reference owner uses
-these mappings to build the reverse index and recognize dependencies when an earlier undo is recovered.
+A reopening saves dependency evidence that hashes structural references with their field paths. Undo
+computes those hashes again. Once launched, these paths must stay stable across writes and devices.
 """
 from __future__ import annotations
 
@@ -11,25 +10,25 @@ from typing import Any
 
 from ..contracts import MemoryEventType
 from ..retirement import RETIREMENT_FIELDS
-from .erasure import ERASURE_SUCCESSION_KEY
+from . import reference_fields as keys
 
 _RETIRED = MemoryEventType.SUPERSEDED.value
 
 
 def _named(kind: str, reason: str | None, fields: Mapping[str, Any]) -> dict[str, Any]:
-    return {'event_type': kind, 'reason': reason, 'metadata': dict(fields)}
+    return {keys.EVENT_TYPE: kind, keys.REASON: reason, keys.METADATA: dict(fields)}
 
 
 def _replacement(replacement: tuple[str, str | None] | None) -> dict[str, Any]:
     if replacement is None:
         return {}
-    return {'winner_id': replacement[0], 'winner_incarnation_id': replacement[1]}
+    return {keys.WINNER_ID: replacement[0], keys.WINNER_INCARNATION_ID: replacement[1]}
 
 
 def description_names(*, target_ids: Sequence[str], replacement_before: Any, incoming: Any) -> dict[str, Any]:
     """What a correction's description names: every target, and whatever the replacement's captured state and the
     incoming evidence name."""
-    return {'target_ids': list(target_ids), 'winner_before': replacement_before, 'incoming_before': incoming}
+    return {keys.TARGET_IDS: list(target_ids), keys.WINNER_BEFORE: replacement_before, keys.INCOMING_BEFORE: incoming}
 
 
 def retirement_names(kind: str, reason: str | None, *, target_id: str, replacement: tuple[str, str | None] | None,
@@ -38,12 +37,12 @@ def retirement_names(kind: str, reason: str | None, *, target_id: str, replaceme
     """A retired target's entry: the target, the replacement (with its instance when known), the memory holding
     the description, the target's captured state, the route forgetting recorded for it, and, on the describing
     entry, the description. A route is passed as stored, whether or not it reads as a route."""
-    fields = {'target_id': target_id, **_replacement(replacement), 'operation_head_target': described_on,
-              'snapshot': captured}
+    fields = {keys.TARGET_ID: target_id, **_replacement(replacement), keys.RECORDED_ON: described_on,
+              keys.CAPTURED_STATE: captured}
     if recorded_route is not None:
-        fields[ERASURE_SUCCESSION_KEY] = recorded_route
+        fields[keys.ERASURE_SUCCESSION_KEY] = recorded_route
     if description is not None:
-        fields['operation'] = dict(description)
+        fields[keys.DESCRIPTION] = dict(description)
     return _named(kind, reason, fields)
 
 
@@ -54,27 +53,27 @@ def unexplained_names(kind: str, reason: str | None) -> dict[str, Any]:
 
 def route_names(route: Any) -> dict[str, Any]:
     """A route recorded for a retired memory that no entry carries, as stored."""
-    return _named(_RETIRED, None, {ERASURE_SUCCESSION_KEY: route})
+    return _named(_RETIRED, None, {keys.ERASURE_SUCCESSION_KEY: route})
 
 
 def participant_names(memory_id: str | None, incarnation_id: str | None, captured: Any,
                       route_evidence: Any) -> dict[str, Any]:
     """Structural names from one stored slot, even when the slot cannot be interpreted as a participant."""
     named = _replacement((memory_id, incarnation_id)) if memory_id is not None else {}
-    fields = {**named, 'snapshot': captured}
+    fields = {**named, keys.CAPTURED_STATE: captured}
     if isinstance(route_evidence, dict):
-        fields[ERASURE_SUCCESSION_KEY] = route_evidence.get('route')
+        fields[keys.ERASURE_SUCCESSION_KEY] = route_evidence.get('route')
     payload = _named(_RETIRED, None, fields)
     if route_evidence is not None:
         # Unrecognized fields can still name a memory even if the route itself cannot be read.
-        payload['route_evidence'] = route_evidence
+        payload[keys.ROUTE_EVIDENCE] = route_evidence
     return payload
 
 
 def undescribed_names(reason: str | None, *, replacement: tuple[str, str | None] | None,
                       description: Mapping[str, Any]) -> dict[str, Any]:
     """What a decision names when no kept entry describes it: its replacement and its description."""
-    return _named(_RETIRED, reason, {**_replacement(replacement), 'operation': dict(description)})
+    return _named(_RETIRED, reason, {**_replacement(replacement), keys.DESCRIPTION: dict(description)})
 
 
 def undo_names(kind: str, *, target_id: str | None, replacement_id: str | None, described_on: str | None,
@@ -82,23 +81,23 @@ def undo_names(kind: str, *, target_id: str | None, replacement_id: str | None, 
     """An undo's entry: the restored target (None on the replacement's own entry), the replacement, the memory
     holding the description, and the retirement state the undo restored, taken from a captured state."""
     state = {key: restored.get(key) for key in RETIREMENT_FIELDS} if isinstance(restored, dict) else None
-    fields = {'winner_id': replacement_id, 'operation_head_target': described_on, 'state_after': state}
+    fields = {keys.WINNER_ID: replacement_id, keys.RECORDED_ON: described_on, keys.RESTORED_STATE: state}
     if target_id is not None:
-        fields['target_id'] = target_id
+        fields[keys.TARGET_ID] = target_id
     return _named(kind, None, fields)
 
 
 def assertion_names(*, described_on: str | None) -> dict[str, Any]:
     """An assertion a correction owns on its replacement names the memory holding the description."""
-    return _named(MemoryEventType.REAFFIRMED.value, None, {'operation_head_target': described_on})
+    return _named(MemoryEventType.REAFFIRMED.value, None, {keys.RECORDED_ON: described_on})
 
 
 def adoption_names(reason: str | None, path: Sequence[tuple[str, str | None, Any] | None]) -> dict[str, Any]:
     """A readoption's entry: each memory on its reviewed path with its instance and captured state; None for a
     place whose memory was forgotten."""
-    return _named(MemoryEventType.READOPTED.value, reason, {'path': [
-        {'erased': True} if member is None
-        else {'id': member[0], 'incarnation_id': member[1], **(member[2] if isinstance(member[2], dict) else {})}
+    return _named(MemoryEventType.READOPTED.value, reason, {keys.PATH: [
+        {keys.ERASED: True} if member is None
+        else {keys.ID: member[0], keys.INCARNATION_ID: member[1], **(member[2] if isinstance(member[2], dict) else {})}
         for member in path]})
 
 

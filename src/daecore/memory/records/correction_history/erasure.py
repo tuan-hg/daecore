@@ -1,7 +1,7 @@
 """Retained routes and exact-instance references in a correction's stored evidence.
 
-Erasure rewrites a decision's captured states and routes. The reference index also reads the same evidence as
-participant and effect fields, preserving the identities and reference signatures that older undo decisions sealed.
+Erasure rewrites the stored captures and routes. Its index and the dependency proof read those fields
+through the same paths. A reopening saves fingerprints of the paths for comparison at undo.
 """
 from __future__ import annotations
 
@@ -14,37 +14,37 @@ from ..succession import (
     SuccessionEndpoint,
     succession_instances,
 )
+from . import reference_fields as keys
 
-ERASURE_SUCCESSION_KEY = 'erasure_succession'
 # Both kinds use a retirement's field paths when identifying the replacement instance.
 _CAPTURING_KINDS = frozenset({'superseded', 'canceled_correction'})
 
 
 def entry_succession_instances(payload: Mapping[str, Any]) -> set[tuple[str, str]]:
-    """Read exact instances from structured fields, including a decision mapped to its sealed reference paths."""
-    metadata = payload.get('metadata') or {}
+    """Read exact instances from structured fields, including routes in captured and restored states."""
+    metadata = payload.get(keys.METADATA) or {}
     if not isinstance(metadata, dict):
         return set()
-    operation = metadata.get('operation') or {}
-    fields = [(metadata, ERASURE_SUCCESSION_KEY), (metadata.get('snapshot'), SUCCESSION_KEY),
-              (metadata.get('state_after'), SUCCESSION_KEY),
-              (operation.get('winner_before') if isinstance(operation, dict) else None, SUCCESSION_KEY)]
+    description = metadata.get(keys.DESCRIPTION) or {}
+    fields = [(metadata, keys.ERASURE_SUCCESSION_KEY), (metadata.get(keys.CAPTURED_STATE), SUCCESSION_KEY),
+              (metadata.get(keys.RESTORED_STATE), SUCCESSION_KEY),
+              (description.get(keys.WINNER_BEFORE) if isinstance(description, dict) else None, SUCCESSION_KEY)]
     found = set()
-    if payload.get('event_type') == 'readopted':
-        for prior in metadata.get('path', ()):
-            if not isinstance(prior, Mapping) or prior.get('erased') is True:
+    if payload.get(keys.EVENT_TYPE) == 'readopted':
+        for prior in metadata.get(keys.PATH, ()):
+            if not isinstance(prior, Mapping) or prior.get(keys.ERASED) is True:
                 continue
             fields.append((prior, SUCCESSION_KEY))
             try:
-                member = SuccessionEndpoint('successor', prior.get('id'), prior.get('incarnation_id'))
+                member = SuccessionEndpoint('successor', prior.get(keys.ID), prior.get(keys.INCARNATION_ID))
             except (TypeError, ValueError):
                 continue
             found.add((member.target_id, member.target_incarnation_id))
     for parent, field in fields:
         found |= succession_instances(parent, field=field)
-    if payload.get('event_type') in _CAPTURING_KINDS and metadata.get('winner_id') is not None:
+    if payload.get(keys.EVENT_TYPE) in _CAPTURING_KINDS and metadata.get(keys.WINNER_ID) is not None:
         try:
-            endpoint = SuccessionEndpoint('successor', metadata['winner_id'], metadata.get('winner_incarnation_id'))
+            endpoint = SuccessionEndpoint('successor', metadata[keys.WINNER_ID], metadata.get(keys.WINNER_INCARNATION_ID))
         except (TypeError, ValueError):
             pass
         else:
@@ -61,12 +61,12 @@ def map_captured_states(kind: str, metadata: Any, transform: Callable[[Any], Any
     if kind not in _CAPTURING_KINDS:
         return metadata
     mapped = dict(metadata)
-    if 'snapshot' in mapped:
-        mapped['snapshot'] = transform(mapped['snapshot'])
-    if isinstance(mapped.get('operation'), dict):
-        operation = dict(mapped['operation'])
-        operation['winner_before'] = transform(operation.get('winner_before'))
-        mapped['operation'] = operation
+    if keys.CAPTURED_STATE in mapped:
+        mapped[keys.CAPTURED_STATE] = transform(mapped[keys.CAPTURED_STATE])
+    if isinstance(mapped.get(keys.DESCRIPTION), dict):
+        description = dict(mapped[keys.DESCRIPTION])
+        description[keys.WINNER_BEFORE] = transform(description.get(keys.WINNER_BEFORE))
+        mapped[keys.DESCRIPTION] = description
     return mapped
 
 
