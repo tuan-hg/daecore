@@ -47,7 +47,7 @@ def _transferred_position(conn, position: Position | None) -> list | None:
 
 def admit_operation(conn, operation: Operation, *, description: Literal['kept', 'erased', 'unknown'],
                     position: Position | None, route_evidence: Mapping[int, RouteEvidence] | None = None,
-                    effects: Sequence[str] = (), carried_date: str | None = None) -> int:
+                    effects: Sequence[str] = ()) -> int:
     """Store ``operation`` as a transfer would deliver it; returns its key.
 
     ``route_evidence`` maps a target's place among the participants to the route recorded for its period.
@@ -81,12 +81,12 @@ def admit_operation(conn, operation: Operation, *, description: Literal['kept', 
             'anchor_event_id': owned.anchor_event_id if owned is not None else None,
             'incoming_before': (operation.incoming_before
                                 if description == 'kept' and operation.kind != 'readopt' else None),
-            'assertion': operation.assertion, 'carried_date': carried_date,
+            'assertion': operation.assertion, 'carried_date': None,
             'position': _transferred_position(conn, position)},
         'participants': slots,
         'effects': list(owned.owned_event_ids if owned is not None else effects),
         'undo': None, 'compensating': []}))
-    if carried_date is None and operation.public_id is not None and operation.kind in ('replace', 'merge'):
+    if operation.public_id is not None and operation.kind in ('replace', 'merge'):
         store_carried_dates(conn, [(None, key, None)])
     return key
 

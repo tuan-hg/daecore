@@ -256,7 +256,7 @@ class CanonicalDatabase(StoreConnections):
                 first = conn.execute('SELECT rowid FROM events WHERE event_id=?', (events[0].event_id,)).fetchone()[0]
                 if invocation := current_invocation(self):
                     operation = replace(operation, attribution=invocation.attribute_writer(operation.attribution))
-                key = write_operation(conn, operation, description='kept', position=Position(first))
+                key = write_operation(conn, operation, position=Position(first))
                 if invocation is not None:
                     invocation.references.update(row[0] for row in conn.execute(
                         "SELECT target_id FROM durable_reference_index WHERE owner_kind='operation' AND owner_id=? "

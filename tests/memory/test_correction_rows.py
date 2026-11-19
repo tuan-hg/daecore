@@ -275,7 +275,7 @@ def test_only_a_route_forgetting_recorded_leaves_a_correction_incomplete(store, 
 def test_forgetting_a_target_keeps_the_decision_and_the_target_s_place(store, forgotten):
     targets, winner, operation = _merge(store)
     conn = tables()
-    write_operation(conn, operation, description='kept', position=Position(1))
+    write_operation(conn, operation, position=Position(1))
     # The first target's timeline held the entry describing the merge; the rows keep the description either way.
     erase(conn, {targets[forgotten].id}, {(targets[forgotten].id, targets[forgotten].incarnation_id)})
     stored = read_operation(conn, operation.public_id).assessment
@@ -288,18 +288,27 @@ def test_forgetting_a_target_keeps_the_decision_and_the_target_s_place(store, fo
     assert kept.recorded_on == (None if forgotten == 0 else targets[0].id) and not stored.complete
 
 
+@pytest.mark.parametrize('forgotten', [None, 1])
+def test_writing_a_new_operation_requires_its_whole_target_inventory(store, forgotten):
+    _targets, _winner, operation = _merge(store, count=1)
+    conn = tables()
+    with pytest.raises(ValueError, match='account for all its targets'):
+        write_operation(conn, replace(operation, forgotten_targets=forgotten), position=Position(1))
+    assert read_operation(conn, operation.public_id) is None
+
+
 def test_a_participant_and_its_captured_state_must_name_one_instance(store):
     targets, winner, operation = _merge(store, count=1)
     other = replace(operation.participants[0], incarnation_id='f' * 64)
     with pytest.raises(CorrectionHistoryError, match='different instances'):
         write_operation(tables(), replace(operation, participants=(other, *operation.participants[1:])),
-                        description='kept', position=Position(1))
+                        position=Position(1))
 
 
 def test_undo_entries_without_their_undo_do_not_read(store):
     targets, winner, operation = _merge(store, count=1)
     conn = tables()
-    key = write_operation(conn, operation, description='kept', position=Position(1))
+    key = write_operation(conn, operation, position=Position(1))
     write_cancellation(conn, key, commitment='c' * 64, decided_at=NOW, attribution=UNATTRIBUTED.attribution,
                        position=Position(9), undo_entries={0: f'evt_{"1" * 64}', 1: f'evt_{"2" * 64}'})
     assert read_operation(conn, operation.public_id).assessment.canceled
@@ -312,7 +321,7 @@ def test_undo_entries_without_their_undo_do_not_read(store):
 def test_an_undo_that_leaves_out_a_retained_target_does_not_read(store):
     targets, winner, operation = _merge(store, count=2)
     conn = tables()
-    key = write_operation(conn, operation, description='kept', position=Position(1))
+    key = write_operation(conn, operation, position=Position(1))
     write_cancellation(conn, key, commitment='c' * 64, decided_at=NOW, attribution=UNATTRIBUTED.attribution,
                        position=Position(9), undo_entries={0: f'evt_{"1" * 64}', 2: f'evt_{"2" * 64}'})
     with pytest.raises(CorrectionHistoryError, match='retained target group exactly once'):
@@ -359,7 +368,7 @@ def test_the_tables_refuse_a_row_that_could_mean_two_things(statement, rule):
     (WinnerDisposition.REUSED_CURRENT, 'retirement', 'disagrees with the correction mode'),
 ])
 def test_a_described_correction_keeps_what_its_description_established(store, disposition, shape, rule):
-    targets, winner, operation = _merge(store, count=1)
+    _targets, winner, operation, opened = _described(store, count=1)
     captured = winner_snapshot(winner)
     winner_slot = {
         'none': replace(operation.winner, preimage=None),
@@ -373,7 +382,7 @@ def test_a_described_correction_keeps_what_its_description_established(store, di
                      incoming_before=[] if disposition is WinnerDisposition.REOPENED_RETIRED
                      or shape == 'incoming evidence' else None)
     with pytest.raises(CorrectionHistoryError, match=rule):
-        write_operation(tables(), shaped, description='kept', position=Position(1))
+        admit_operation(opened(), shaped, description='kept', position=Position(1))
 
 
 @pytest.mark.parametrize(('shape', 'rule'), [
@@ -383,7 +392,7 @@ def test_a_described_correction_keeps_what_its_description_established(store, di
     ('a path member', 'not a reviewed path'),
 ])
 def test_an_operation_refuses_a_shape_its_history_could_not_have_held(store, shape, rule):
-    targets, winner, operation = _merge(store, count=2)
+    _targets, _winner, operation, opened = _described(store, count=2)
     first, second, replacement = operation.participants
     participants = {
         'memory twice': (first, replace(second, memory_id=first.memory_id, incarnation_id=first.incarnation_id,
@@ -394,7 +403,7 @@ def test_an_operation_refuses_a_shape_its_history_could_not_have_held(store, sha
         'a path member': (first, replace(second, role='path', event_id=None), replacement),
     }[shape]
     with pytest.raises(CorrectionHistoryError, match=rule):
-        write_operation(tables(), replace(operation, participants=participants), description='kept',
+        admit_operation(opened(), replace(operation, participants=participants), description='kept',
                         position=Position(1))
 
 
@@ -403,7 +412,7 @@ def test_an_undo_of_a_complete_correction_accounts_for_the_replacement_it_kept(s
     created = replace(operation, disposition=WinnerDisposition.CREATED,
                       participants=(operation.targets[0], replace(operation.winner, preimage=None)))
     conn = tables()
-    key = write_operation(conn, created, description='kept', position=Position(1))
+    key = write_operation(conn, created, position=Position(1))
     write_cancellation(conn, key, commitment='c' * 64, decided_at=NOW, attribution={}, position=Position(9),
                        undo_entries={0: f'evt_{"7" * 64}'})
     with pytest.raises(CorrectionHistoryError, match='retained winner'):
@@ -540,13 +549,13 @@ def test_an_operation_without_a_description_holds_the_effects_its_older_entries_
 def test_a_decision_its_rows_do_not_prove_is_a_fault_under_its_own_id(store):
     _targets, _winner, sound = _merge(store, count=1, label='sound', prepared=True)
     conn = timeline(tables(), sound.entries)
-    write_operation(conn, sound.operation, description='kept', position=Position(1))
+    write_operation(conn, sound.operation, position=Position(1))
     _targets, _winner, unproved = _merge(store, count=2, label='unproved')
-    key = write_operation(conn, unproved, description='kept', position=Position(9))
+    key = write_operation(conn, unproved, position=Position(9))
     write_cancellation(conn, key, commitment='c' * 64, decided_at=NOW, attribution=UNATTRIBUTED.attribution,
                        position=Position(10), undo_entries={0: f'evt_{"3" * 64}'})
     _targets, _winner, unplaced = _merge(store, count=1, label='unplaced')
-    write_operation(conn, unplaced, description='kept', position=Position(11))
+    write_operation(conn, unplaced, position=Position(11))
     history = read_history(conn)
     # One undo leaves out a retained target, and another decision's entries are not in the timeline, so each of
     # those decisions is a fault; the other still reads.
@@ -579,26 +588,26 @@ def test_a_decision_holding_a_missing_or_unreadable_fact_is_a_fault_beside_a_sou
                                  *unwritten.entries, *misanchored.entries, *early.entries, *timely.entries,
                                  *(entry for entries in undos.values() for entry in entries),
                                  *unanchored.entries, *forgotten.entries[1:]])
-    write_operation(conn, sound.operation, description='kept', position=Position(1))
+    write_operation(conn, sound.operation, position=Position(1))
     # A decision described by an entry that retired a memory of another decision.
     write_operation(conn, replace(misanchored.operation, ownership=replace(
-        misanchored.operation.ownership, anchor_event_id=sound.entries[0].event_id)), description='kept',
+        misanchored.operation.ownership, anchor_event_id=sound.entries[0].event_id)),
         position=Position(12))
     # A decision whose describing entry is gone though every target it retired is kept; and one whose describing
     # entry went when forgetting removed the target it was on.
     write_operation(conn, replace(unanchored.operation, ownership=replace(
-        unanchored.operation.ownership, anchor_event_id=f'evt_{"8" * 64}')), description='kept', position=Position(15))
-    write_operation(conn, forgotten.operation, description='kept', position=Position(16))
+        unanchored.operation.ownership, anchor_event_id=f'evt_{"8" * 64}')), position=Position(15))
+    write_operation(conn, forgotten.operation, position=Position(16))
     erase(conn, {forgotten_targets[0].id}, {(forgotten_targets[0].id, forgotten_targets[0].incarnation_id)})
     # Undos decided before, and after, the time of the retirement entry each rewrote as canceled.
     for prepared, decided in ((early, NOW - timedelta(days=1)), (timely, NOW + timedelta(days=1))):
-        key = write_operation(conn, prepared.operation, description='kept', position=Position(13))
+        key = write_operation(conn, prepared.operation, position=Position(13))
         write_cancellation(conn, key, commitment='c' * 64, decided_at=decided, attribution={}, position=Position(14),
                            undo_entries=dict(enumerate(entry.event_id for entry in undos[prepared.operation.public_id])))
         conn.execute("UPDATE events SET event_type = 'canceled_correction' WHERE event_id = ?",
                      (prepared.entries[0].event_id,))
     # A decision time that is not a time is no unknown time.
-    key = write_operation(conn, untimed.operation, description='kept', position=Position(8))
+    key = write_operation(conn, untimed.operation, position=Position(8))
     conn.execute("UPDATE correction_operations SET decision_at = 'not a time' WHERE operation_key = ?", (key,))
     # Older history whose decision time is unknown, and whose entry records no readable time either.
     older = replace(undated.operation, at=None, reason=None, attribution={}, recorded_on=None, ownership=None,
@@ -610,16 +619,16 @@ def test_a_decision_holding_a_missing_or_unreadable_fact_is_a_fault_beside_a_sou
     target = replace(elsewhere.operation.targets[0], event_id=unwritten.entries[0].event_id)
     write_operation(conn, replace(elsewhere.operation, participants=(target, elsewhere.operation.winner),
                                   ownership=replace(elsewhere.operation.ownership, anchor_event_id=target.event_id)),
-                    description='kept', position=Position(6))
+                    position=Position(6))
     # A retirement entry rewritten as canceled, for a correction no undo is stored for.
-    write_operation(conn, minimized.operation, description='kept', position=Position(7))
+    write_operation(conn, minimized.operation, position=Position(7))
     conn.execute("UPDATE events SET event_type = 'canceled_correction' WHERE event_id = ?",
                  (minimized.entries[0].event_id,))
     # An effect the timeline does not hold.
     missing_effect = replace(effect.operation.ownership, owned_event_ids=(f'evt_{"5" * 64}',))
-    write_operation(conn, replace(effect.operation, ownership=missing_effect), description='kept', position=Position(2))
+    write_operation(conn, replace(effect.operation, ownership=missing_effect), position=Position(2))
     # An undo whose entry on the reused replacement, which changes nothing there, the timeline does not hold.
-    key = write_operation(conn, undone.operation, description='kept', position=Position(3))
+    key = write_operation(conn, undone.operation, position=Position(3))
     write_cancellation(conn, key, commitment='c' * 64, decided_at=NOW, attribution={}, position=Position(4),
                        undo_entries={0: restored.event_id, 1: f'evt_{"6" * 64}'})
     # Route evidence of a kind no reader knows.
@@ -754,7 +763,7 @@ def _readopt_terminal(conn, record):
                                  attribution=UNATTRIBUTED.attribution, assertion=UNATTRIBUTED.assertion)
     timeline(conn, adoption.entries)
     rowid = conn.execute('SELECT rowid FROM events WHERE event_id=?', (adoption.operation.public_id,)).fetchone()[0]
-    write_operation(conn, adoption.operation, description='kept', position=Position(rowid))
+    write_operation(conn, adoption.operation, position=Position(rowid))
 
 
 def test_retirements_without_a_public_correction_id_keep_their_own_routes_even_at_identical_times(store):
@@ -811,7 +820,7 @@ def test_a_public_only_capture_keeps_the_period_it_actually_observed(store, acti
         adoption = prepare_readoption(memory_id=target.id, path=[target, winner], at=NOW, reason='Use the first rule.',
                                       attribution=UNATTRIBUTED.attribution, assertion=UNATTRIBUTED.assertion)
         timeline(conn, adoption.entries)
-        write_operation(conn, adoption.operation, description='kept', position=Position(5))
+        write_operation(conn, adoption.operation, position=Position(5))
         route = SuccessionEndpoint('successor', target.id, target.incarnation_id)
     else:
         operation = replace(prepared.operation, disposition=WinnerDisposition.REOPENED_RETIRED,
@@ -820,7 +829,7 @@ def test_a_public_only_capture_keeps_the_period_it_actually_observed(store, acti
         entries = [MemoryEvent(record_id=r.id, event_type=MemoryEventType.CORRECTION_REVERTED, created_at=NOW)
                    for r in (target, winner)]
         timeline(conn, [*prepared.entries, *entries])
-        key = write_operation(conn, operation, description='kept', position=Position(4))
+        key = write_operation(conn, operation, position=Position(4))
         write_cancellation(conn, key, commitment=None, decided_at=NOW, attribution={}, position=Position(5),
                            undo_entries={i: entry.event_id for i, entry in enumerate(entries)})
         route = TERMINAL_SUCCESSION
@@ -840,7 +849,7 @@ def test_a_replacement_closed_by_undo_keeps_its_route_on_its_own_slot(store, win
     restored = MemoryEvent(record_id=targets[0].id, event_type=MemoryEventType.CORRECTION_REVERTED, created_at=undone_at)
     closed = MemoryEvent(record_id=winner.id, event_type=MemoryEventType.CORRECTION_REVERTED, created_at=undone_at)
     conn = timeline(tables(), [*prepared.entries, restored, *([closed] if winner_has_entry else [])])
-    key = write_operation(conn, operation, description='kept', position=Position(1))
+    key = write_operation(conn, operation, position=Position(1))
     undo_entries = {0: restored.event_id, **({1: closed.event_id} if winner_has_entry else {})}
     write_cancellation(conn, key, commitment=None, decided_at=undone_at, attribution={}, position=Position(2),
                        undo_entries=undo_entries)

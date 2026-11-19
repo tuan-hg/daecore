@@ -7,9 +7,9 @@ uses, computed from these rows alone.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any
 
 from daecore.memory.records.authoring import validate_writer_evidence
 from daecore.memory.records.contracts import MemoryEventType
@@ -64,16 +64,6 @@ class Position:
     step: int = 0
 
 
-def _state(value: Any) -> tuple[str, str | None]:
-    if isinstance(value, Absent):
-        if value is Absent.UNOBSERVED:
-            raise ValueError('an operation stores what it observed, never an unobserved value')
-        return value.value, None
-    if not isinstance(value, str):
-        raise ValueError(f'an operation identity must be text or explicitly absent, not {type(value).__name__}')
-    return 'known', value
-
-
 def _require_one_instance(participants) -> None:
     """A participant's instance is stated once: a captured state that records an instance must record this one."""
     for part in participants:
@@ -101,61 +91,34 @@ def _document(value: Any) -> str | None:
     return None if value is None else json.dumps(value, sort_keys=True)
 
 
-def write_operation(conn, operation: Operation, *, description: Literal['kept', 'erased', 'unknown'],
-                    position: Position | None, route_evidence: Mapping[int, RouteEvidence] | None = None,
-                    carried_date: str | None = None, effects: Sequence[str] = ()) -> int:
-    """Store one operation and its participants, then read it back strictly; returns its key.
-
-    ``route_evidence`` maps a target's place among the participants to the route recorded for its period. A
-    forgotten target that kept its place is an erased participant; one counted in ``forgotten_targets`` without a
-    place becomes a slot with no identity and no place. An operation whose ``forgotten_targets`` is None has no
-    established inventory, which a kept description always establishes. The operation's effect entries are the
-    ones its ownership lists; an operation without one holds ``effects``, the entries older history shows it wrote,
-    in append order.
-    """
-    participants = operation.participants
-    evidence = dict(route_evidence or {})
-    for place in evidence:
-        if type(place) is not int or not 0 <= place < len(participants) or participants[place].role != 'target':
-            raise ValueError('route evidence names no retired target of the operation')
-    if operation.ownership is not None and effects:
-        raise ValueError('an operation that lists what it owns holds exactly that')
-    held = operation.ownership.owned_event_ids if operation.ownership is not None else tuple(effects)
-    placed = sum(1 for part in participants if part.role == 'target' and part.memory_id is Absent.ERASED)
-    unplaced = operation.forgotten_targets - placed if operation.forgotten_targets is not None else 0
-    if unplaced < 0:
-        raise ValueError('the forgotten-target count leaves out a target that kept its place')
-    disposition = operation.disposition
-    kept = description == 'kept'
+def write_operation(conn, operation: Operation, *, position: Position) -> int:
+    """Store a newly prepared correction or readoption at its first entry, then prove its rows."""
+    if operation.forgotten_targets != 0:
+        raise ValueError('a new operation must account for all its targets')
+    ownership = operation.ownership
     cursor = conn.execute(
         'INSERT INTO correction_operations(public_id, kind, description, inventory, decision_at, reason, attribution,'
-        ' disposition, anchor_event_id, incoming_before, assertion, carried_date, anchor_rowid, anchor_step)'
-        ' VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-        (operation.public_id, operation.kind, description,
-         'known' if operation.forgotten_targets is not None else 'unknown',
-         format_time(operation.at) if operation.at is not None else None, operation.reason,
-         json.dumps(dict(operation.attribution), sort_keys=True),
-         disposition.value, operation.ownership.anchor_event_id if operation.ownership is not None else None,
-         _document(operation.incoming_before) if kept and operation.kind != 'readopt' else None,
-         _document(operation.assertion), carried_date,
-         position.rowid if position is not None else None, position.step if position is not None else None),
+        ' disposition, anchor_event_id, incoming_before, assertion, anchor_rowid, anchor_step)'
+        " VALUES (?,?,'kept','known',?,?,?,?,?,?,?,?,?)",
+        (operation.public_id, operation.kind, format_time(operation.at), operation.reason,
+         json.dumps(dict(operation.attribution), sort_keys=True), operation.disposition.value,
+         ownership.anchor_event_id if ownership is not None else None, _document(operation.incoming_before),
+         _document(operation.assertion), position.rowid, position.step),
     )
     key = cursor.lastrowid
-    rows = []
-    for place, part in enumerate(participants):
-        identity, memory_id = _state(part.memory_id)
-        instance, incarnation_id = _state(part.incarnation_id)
-        recorded = evidence.get(place)
-        rows.append((key, place, part.role, place, identity, memory_id, instance, incarnation_id,
-                     _document(part.preimage), part.event_id, None, recorded.to_json() if recorded else None))
-    rows.extend((key, len(participants) + offset, 'target', None, 'erased', None, 'erased', None,
-                 None, None, None, None) for offset in range(unplaced))
-    conn.executemany('INSERT INTO correction_participants VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', rows)
-    conn.executemany('INSERT INTO correction_effects(effect_id, operation_key, ordinal) VALUES (?,?,?)',
-                     [(effect, key, ordinal) for ordinal, effect in enumerate(held)])
+    conn.executemany(
+        'INSERT INTO correction_participants(operation_key, slot_key, role, ordinal, identity_state, memory_id,'
+        ' instance_state, incarnation_id, preimage, entry_id)'
+        " VALUES (?,?,?,?,'known',?,'known',?,?,?)",
+        [(key, place, part.role, place, part.memory_id, part.incarnation_id, _document(part.preimage), part.event_id)
+         for place, part in enumerate(operation.participants)],
+    )
+    if ownership is not None:
+        conn.executemany('INSERT INTO correction_effects(effect_id, operation_key, ordinal) VALUES (?,?,?)',
+                         [(effect, key, ordinal) for ordinal, effect in enumerate(ownership.owned_event_ids)])
     _stored(conn, key)
     index_names(conn, key)
-    if carried_date is None and operation.public_id is not None and operation.kind in ('replace', 'merge'):
+    if operation.kind in ('replace', 'merge'):
         store_carried_dates(conn, [(None, key, None)])
     return key
 
