@@ -1,10 +1,10 @@
-"""Turning another device's native memory into this installation's own memory.
+"""Convert this device's agent memory to saved memory for an export file.
 
-A continuity transfer moves one installation's memory to a new device. Its
+An export file carries one installation's memory to another device. Its
 Daecore-owned ``mem_`` records keep their identity and history exactly. Its
 Claude, Codex, and other native ``imp_`` records do not travel as source-owned
 mirrors: they have no source, no consent grant, and no watcher on the new
-machine, so they would be evidence nobody could correct. Instead each one
+device, so they would be evidence nobody could correct. Instead each one
 becomes an ordinary owned ``mem_`` record, derived from its exact body through
 the existing :func:`memory_id` authority, and from then on it behaves like any
 memory the operator wrote: annotate, supersede, merge, tier, reaffirm, go
@@ -16,9 +16,9 @@ This module owns the deterministic rules for that collapse: which body is
 canonical, how provenance, note limits and alternate wordings combine, and
 which events remain true afterwards. Citation conversion is
 handled separately over the encrypted transfer staging database.
-Every rule here is a pure function of the source snapshot and receive-request
-identity. Retrying one request therefore reproduces its manifest while a later
-transfer remains a distinct lifecycle occurrence.
+Conversion uses the source snapshot and its export id. Opening the same file
+again preserves the conversion event identities. A new export is a distinct
+lifecycle occurrence.
 """
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ from daecore.transfer.contracts import (
 
 MERGE_REFUSAL_CODE = 'continuity_merge_unrepresentable'
 
-# A combined record must still fit one wire member with room for its schema,
+# A combined record must still fit one export file member with room for its schema,
 # identities, and timestamps. Checked while the merge is being built so an
 # unrepresentable combination is a named, actionable refusal rather than a
 # size error discovered late in packing.
@@ -78,9 +78,8 @@ def _merge_refusal(subject_id: str, reason: str) -> TransferRefusal:
 
 
 # Event-metadata attribution that names a runtime rather than an author. The
-# session handle identifies a conversation on a machine that does not exist
-# here; the client and model are durable provenance about who wrote the memory
-# and travel with it.
+# session handle is local to the exporting device. The client and model
+# identify who wrote the memory and travel with it.
 
 
 def owned_event_metadata(event: Any) -> dict[str, Any]:
@@ -89,7 +88,7 @@ def owned_event_metadata(event: Any) -> dict[str, Any]:
     Emptied rather than removed: a citation delta is validated against an
     EXACT key set, so dropping a declared field makes the event unreplayable. A null attribution is already the declared way to say
     "not known here" — the same way ``client`` and ``model`` say it — and it
-    keeps one shape for an event whichever machine is reading it.
+    keeps one shape for an event whichever device is reading it.
     """
     from daecore.memory.records.contracts import ASSERTION_EVENT_TYPES, MemoryEventType
     from daecore.transfer.members import carried_attribution
@@ -107,7 +106,7 @@ def lifecycle_input_event_types() -> frozenset[str]:
 
     The latest receipt bounds local history. Carried assertions explicitly grant
     no credit, so only creation and receipt can affect this input projection.
-    Deliveries remain on their sending installation; earned auto-long does not
+    Deliveries stay on the device where they occurred; earned auto-long does not
     survive the move.
     """
     from daecore.memory.records.contracts import MemoryEventType
@@ -123,7 +122,7 @@ def arrival_is_due(origin: str | None) -> bool:
 
     Arrival is a fact for every owned record, including retained inactive
     records. The destination separately grants lifecycle credit only to a
-    current record. Sender receipt verification uses this same membership rule.
+    current record. Publication verification uses this same membership rule.
     """
     from daecore.memory.records.coordinates import Governance, governance
 
@@ -154,7 +153,7 @@ class NativeTarget:
         if not record.is_current:
             raise TransferRefusal(
                 'source_state_inconsistent',
-                f'native record {record.id} is not current; only a current mirror can become owned memory on the receiving device',
+                f'native record {record.id} is not current; only a current mirror can become owned memory on the new device',
                 repair='daecore doctor -v',
             )
         self.count += 1
@@ -238,7 +237,7 @@ def _combined_annotations(
             'source_state_inconsistent',
             f'combining these native memories would carry {len(notes)} notes onto '
             f'one owned memory, above the {ANNOTATIONS_CAP}-note ceiling; withdraw notes '
-            'on the source before transferring',
+            'on this device before exporting',
             repair='daecore doctor -v',
         )
     return notes
@@ -283,7 +282,7 @@ def _require_representable(payload: dict[str, Any], subject_id: str) -> None:
         raise _merge_refusal(
             subject_id,
             f'the combined record is {size} bytes and exceeds the '
-            f'{MAX_COMBINED_MEMBER_BYTES}-byte transfer limit; remove the duplicate '
+            f'{MAX_COMBINED_MEMBER_BYTES}-byte export limit; remove the duplicate '
             'entries from the native source files, run `daecore sync`, then export again',
         )
 
@@ -298,7 +297,7 @@ def build_converted_record(
     *,
     winner: dict[str, Any],
     contributors: list[dict[str, Any]],
-    request_id: str,
+    export_id: str,
 ) -> dict[str, Any]:
     """One native group becomes one owned record with materialized lifecycle.
 
@@ -309,7 +308,7 @@ def build_converted_record(
 
     Metadata is built from an explicit allowed set. Everything the native
     import wrote -- paths, parser state, content hashes, consent keys, source
-    identities -- describes the old machine and is dropped by construction
+    identities -- describes the exporting device and is dropped by construction
     rather than by subtraction.
     """
     from daecore.memory.records.continuity_provenance import (
@@ -353,7 +352,7 @@ def build_converted_record(
         correction_revision_identity=None,
     )
     creation = MemoryEvent.from_dict(
-        converted_creation_event(target, request_id=request_id)
+        converted_creation_event(target, export_id=export_id)
     )
     materialize_lifecycle(
         record,
@@ -447,7 +446,7 @@ def merge_native_into_owned(
 def converted_creation_event(
     target: NativeTarget,
     *,
-    request_id: str,
+    export_id: str,
 ) -> dict[str, Any]:
     """The single owned creation event one converted memory is anchored on."""
     from daecore.memory.records.contracts import MemoryEventType
@@ -461,7 +460,7 @@ def converted_creation_event(
         reason='native memory from a previous device became owned memory',
         metadata={CONTINUITY_NATIVE_RECORDS_KEY: int(target.count), 'lifecycle_credit': False},
         event_id=converted_creation_event_id(
-            request_id,
+            export_id,
             target.target_id,
             target.count,
         ),
@@ -471,7 +470,7 @@ def converted_creation_event(
 def absorbed_native_event(
     target: NativeTarget,
     *,
-    request_id: str,
+    export_id: str,
     occurred_at: datetime,
 ) -> dict[str, Any]:
     """A non-qualifying note that an owned record absorbed native duplicates.
@@ -496,7 +495,7 @@ def absorbed_native_event(
             CONTINUITY_NATIVE_RECORDS_KEY: int(target.count),
         },
         event_id=absorbed_native_event_id(
-            request_id,
+            export_id,
             target.target_id,
             target.count,
         ),
@@ -529,7 +528,7 @@ def _payload_order(payload: dict[str, Any], *, time_key: str = 'created_at', id_
     except (KeyError, ValueError, TypeError, OverflowError) as exc:
         raise TransferRefusal(
             'source_state_inconsistent',
-            f'cannot order transferred history without valid {time_key} and {id_key}; '
-            'the source dates and identities were preserved',
+            f'cannot order saved history without valid {time_key} and {id_key}; '
+            'the original dates and identities were preserved',
             repair='daecore doctor -v',
         ) from exc

@@ -219,9 +219,11 @@ including an indexed file or heading. See the
 
 ### Recover and maintain the installation
 
-Checkpoints support recovery of an installation's saved state. Direct transfer
-can move memory to an empty destination with approval at both ends. Neither
-provides automatic synchronization between machines.
+Checkpoints recover an installation’s saved state. To move saved memories between
+devices, run `daecore memory export [FOLDER]` and keep the six-word code apart
+from the encrypted export file. On the other device, run `daecore memory import FILE`.
+That device needs an enabled workspace, an empty memory store and no connected
+agent memory sources. Both commands show what will be saved and ask for approval.
 
 | Task | Command |
 |---|---|

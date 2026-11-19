@@ -167,11 +167,13 @@ def test_reasserted_edge_does_not_rebind_its_older_modified_support(history_firs
 def test_encrypted_staging_keeps_files_and_assertion_history_off_the_python_heap(tmp_path):
     import gc
     import tracemalloc
+    from contextlib import closing
 
-    from daecore.transfer.snapshot import SenderStaging
+    from daecore.storage.database import open_encrypted_db
+    from daecore.transfer.snapshot import ExportStaging
 
     path = tmp_path / 'staging.db'
-    staging = SenderStaging(path, b't' * 32)
+    staging = ExportStaging(path, b't' * 32)
     try:
         conversion = staging.citations
         tracemalloc.start()
@@ -213,22 +215,24 @@ def test_encrypted_staging_keeps_files_and_assertion_history_off_the_python_heap
             assert peak < 4_000_000, f'{peak} Python bytes needed while deciding staged citations'
         finally:
             tracemalloc.stop()
-        assert staging._conn.execute('SELECT count(*) FROM citation_files').fetchone()[0] == 41
-        assert staging._conn.execute('SELECT count(*) FROM citation_native_files').fetchone()[0] == 81
-        assert staging._conn.execute('SELECT count(*) FROM citation_assertions').fetchone()[0] == 4_040
-        assert staging._conn.execute('SELECT count(*) FROM citation_decisions').fetchone()[0] == 41
         staging.commit()
+        with closing(open_encrypted_db(path, b't' * 32, mode='recovery-ro')) as db:
+            assert db.execute('SELECT count(*) FROM citation_files').fetchone()[0] == 41
+            assert db.execute('SELECT count(*) FROM citation_native_files').fetchone()[0] == 81
+            assert db.execute('SELECT count(*) FROM citation_assertions').fetchone()[0] == 4_040
+            assert db.execute('SELECT count(*) FROM citation_decisions').fetchone()[0] == 41
         assert not path.read_bytes().startswith(b'SQLite format 3')
         assert b'Private captured file' not in path.read_bytes()
         staging.discard_members()
-        assert staging._conn.execute("SELECT count(*) FROM sqlite_master WHERE name GLOB 'citation_*'").fetchone()[0] == 0
+        with closing(open_encrypted_db(path, b't' * 32, mode='recovery-ro')) as db:
+            assert db.execute("SELECT count(*) FROM sqlite_master WHERE name GLOB 'citation_*'").fetchone()[0] == 0
     finally:
         staging.close()
 
 
 def test_failed_citation_staging_setup_closes_the_database(tmp_path, monkeypatch):
     from daecore.storage import database
-    from daecore.transfer.snapshot import SenderStaging
+    from daecore.transfer.snapshot import ExportStaging
 
     opened = []
     original = database.open_encrypted_db
@@ -252,7 +256,7 @@ def test_failed_citation_staging_setup_closes_the_database(tmp_path, monkeypatch
 
     monkeypatch.setattr(database, 'open_encrypted_db', open_failing)
     with pytest.raises(OSError, match='staging disk is full'):
-        SenderStaging(tmp_path / 'failed.db', b'f' * 32)
+        ExportStaging(tmp_path / 'failed.db', b'f' * 32)
     try:
         with pytest.raises(Exception, match='closed database'):
             opened[0].execute('SELECT 1')

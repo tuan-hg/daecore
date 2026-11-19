@@ -130,8 +130,8 @@ DIRECT_CONTRACTED: frozenset[str] = frozenset({
     # Continuity transfer renders the engine's typed outcome on both
     # terminals; it is one record of what was requested, sent, refused, or
     # published and verified.
-    'memory send',
-    'memory receive',
+    'memory export',
+    'memory import',
 })
 """Stable command-owned schemas that deliberately do not use the shared
 envelope helpers."""

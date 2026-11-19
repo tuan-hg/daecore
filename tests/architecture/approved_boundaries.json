@@ -140,7 +140,7 @@
     },
     "transfer": {
       "owner": "transfer module interfaces",
-      "reason": "These calls run after import; source and receive capacity preparation invoke the shared eligible-cleanup composition while their current transfer work remains leased.",
+      "reason": "These calls run after import; export and import capacity preparation invoke the shared eligible-cleanup composition while their current transfer work remains leased.",
       "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
       "targets": [
         "artifact_cleanup",
@@ -163,11 +163,10 @@
       "targets": [
         "admission",
         "backup",
-        "daemon",
-        "transfer"
+        "daemon"
       ],
       "owner": "artifact collection assembly",
-      "reason": "One assembly composes admission, checkpoint, runtime, model, index and transfer cleanup. Capacity preparation uses the same pass; before an offline fence it admits only the parent's declared artifact claim through the registered internal cleanup initiator.",
+      "reason": "One assembly composes admission, checkpoint, runtime, model and index cleanup. Capacity preparation uses the same pass; before an offline fence it admits only the parent's declared artifact claim through the registered internal cleanup initiator.",
       "remove_when": "Remove each target when its live composition dependency is removed or moved below both package interfaces."
     },
     "server": {

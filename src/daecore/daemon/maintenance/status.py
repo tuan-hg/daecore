@@ -97,9 +97,9 @@ def _owner_action(operation: str | None) -> str:
         "daecore.cli.store.relocate.apply": (
             "Retry `daecore relocate <folder>` with the same folder."
         ),
-        "daecore.internal.continuity.transfer.publication": (
-            "Run the same `daecore memory receive RECEIVE_FILE --listen HOST[:PORT]` "
-            "command again; it resumes the pending transfer."
+        "daecore.internal.memory.import.publication": (
+            "Run the same `daecore memory import FILE` "
+            "command again to finish adding the saved memories."
         ),
         "daecore.cli.refresh.offline": "Run `daecore refresh --all`.",
     }

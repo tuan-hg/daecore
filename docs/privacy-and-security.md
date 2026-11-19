@@ -122,7 +122,9 @@ restore's `recovery/damaged-<id>/` copies have their own retention. A later
 of physical-media sanitization. Read the reported removal outcome and the
 [uninstall approval contract](reference/approvals.md#uninstall-and-purge).
 
-A checkpoint is for recovery within the same installation. Direct memory
-transfer is a separate, authenticated operation with approval on both ends;
-it does not move workspace documents or create a reusable offline backup.
+An export file holds a snapshot of saved memories and their history. Anyone with
+the file and its six-word code can open it. Keep them apart. The code appears
+once on the exporting device and enters neither the JSON result nor the saved
+import record. Moving the file leaves each device’s connections and workspace
+documents in place. An earlier export can still contain a memory you forgot later.
 See [limits of recovery and transfer](limitations.md#recovery-and-transfer).

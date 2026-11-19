@@ -46,8 +46,8 @@ REFRESH_OFFLINE_OPERATION_TYPE = f"{REFRESH_OPERATION_TYPE}.offline"
 UPDATE_OPERATION_TYPE = "daecore.cli.update"
 # Spellings may change; these identities are retained by journals and recovery.
 _CLI_OPERATION_BASES: Mapping[str, str] = {
-    "memory send": "daecore.cli.store.export",
-    "memory receive": "daecore.cli.store.import",
+    "memory export": "daecore.cli.memory.export",
+    "memory import": "daecore.cli.memory.import",
     "memory backup": "daecore.cli.store.backup",
     "memory restore": "daecore.cli.store.restore",
     "relocate": "daecore.cli.store.relocate",
@@ -185,12 +185,10 @@ INTERNAL_OPERATION_TYPES: Mapping[str, str] = {
     "key-material-management": _op("internal", "key material management"),
     "recovery-checkpoint-create": _op("internal", "recovery checkpoint create"),
     "recovery-checkpoint-verify": _op("internal", "recovery checkpoint verify"),
-    # Destination publication of one received continuity transfer. The live
-    # receive command stages and validates; publication is the separately
-    # admitted offline unit because it changes posture and owns its own
-    # journal-led recovery.
-    "continuity-transfer-publication": _op(
-        "internal", "continuity transfer publication",
+    # Import stages and validates the file. Publication takes the offline fence
+    # under its own operation so recovery can identify its journal.
+    "memory-import-publication": _op(
+        "internal", "memory import publication",
     ),
 }
 
@@ -412,26 +410,21 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
         "resource": "heavy-io",
         "recovery": RecoveryKind.RETRY_FROM_START,
     },
-    # Continuity transfer. The source reads its store and key custody and
-    # uses the network; the destination mints its key custody on a fresh home,
-    # observes emptiness, and listens. Publication itself is the separate
-    # internal offline operation the destination admits after staging.
-    "memory send": {
+    # File intake yields live admission to the journaled publication operation.
+    "memory export": {
         "claims": _claims(
             (Authority.CONFIGURATION, Effect.OBSERVE),
             (Authority.CANONICAL_STORE, Effect.OBSERVE),
             (Authority.KEY_MATERIAL, Effect.OBSERVE),
-            (Authority.NETWORK, Effect.MUTATE),
             (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
         ),
         "resource": "heavy-io",
     },
-    "memory receive": {
+    "memory import": {
         "claims": _claims(
             (Authority.CONFIGURATION, Effect.OBSERVE),
             (Authority.CANONICAL_STORE, Effect.OBSERVE),
             (Authority.KEY_MATERIAL, Effect.MUTATE),
-            (Authority.NETWORK, Effect.MUTATE),
             (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
         ),
         "resource": "heavy-io",
@@ -983,12 +976,12 @@ def _build_registry() -> dict[str, OperationDescriptor]:
         claims=_claims((Authority.CONFIGURATION, Effect.MUTATE)),
     )
     descriptors[
-        INTERNAL_OPERATION_TYPES["continuity-transfer-publication"]
+        INTERNAL_OPERATION_TYPES["memory-import-publication"]
     ] = _descriptor(
-        INTERNAL_OPERATION_TYPES["continuity-transfer-publication"],
+        INTERNAL_OPERATION_TYPES["memory-import-publication"],
         initiator=Initiator.INTERNAL,
         **_offline_spec(
-            "transfer.publication",
+            "memory.import.publication",
             claims=_claims(
                 (Authority.CANONICAL_STORE, Effect.REPLACE),
                 (Authority.INDEX_GENERATION, Effect.REPLACE),
@@ -1035,13 +1028,15 @@ class WhileDisabledRule:
     widening the kill switch. ``dry_run_only`` admits the planning half of an
     operation whose execution half stays fenced. ``active_update_only`` is
     evaluated by dispatch from both a candidate-child marker and a live owner
-    of ``update.lock``.
+    of ``update.lock``. A rule with ``requires_readable_sentinel`` applies only
+    when the state of every applicable scope is known.
     """
 
     permitted_claims: frozenset[AuthorityClaim]
     condition: Literal[
         "always", "dry_run_only", "active_update_only",
     ] = "always"
+    requires_readable_sentinel: bool = False
 
 
 def _permits(*pairs: tuple[Authority, Effect]) -> frozenset[AuthorityClaim]:
@@ -1111,8 +1106,7 @@ def _checked_while_disabled_policy(
 
 
 # Default-deny gate for the durable disable sentinel. Membership is derived
-# from what an operation DOES: only the effects an operator needs in order to
-# see the fenced state, or to lift it, stay reachable. Everything absent here
+# from the effects an operator needs while the fence holds. Everything absent here
 # refuses at CLI dispatch, because a kill switch is only as strong as its
 # least-covered entry point.
 WHILE_DISABLED_POLICY: Mapping[str, WhileDisabledRule] = (
@@ -1123,6 +1117,17 @@ WHILE_DISABLED_POLICY: Mapping[str, WhileDisabledRule] = (
             (Authority.RUNTIME, Effect.REPLACE),
         )),
         "daecore.cli.disable": WhileDisabledRule(_KILL_SWITCH_PERMITTED),
+        # A known disable must still let the operator take their saved memories out.
+        # Export reads the store and key, writes the file and can reclaim disposable artifacts.
+        "daecore.cli.memory.export": WhileDisabledRule(
+            _permits(
+                (Authority.CONFIGURATION, Effect.OBSERVE),
+                (Authority.CANONICAL_STORE, Effect.OBSERVE),
+                (Authority.KEY_MATERIAL, Effect.OBSERVE),
+                (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
+            ),
+            requires_readable_sentinel=True,
+        ),
         # Reporting the state the fence put the installation in.
         "daecore.cli.status": WhileDisabledRule(_READ_PERMITTED | _OBSERVE_PERMITTED),
         "daecore.cli.forget.status": WhileDisabledRule(_permits(
@@ -1206,10 +1211,11 @@ def while_disabled_permission(
     *,
     dry_run: bool,
     active_update: bool = False,
+    sentinel_readable: bool = True,
 ) -> bool:
     """Whether ``operation_type`` may run while a lifecycle sentinel is set."""
     rule = WHILE_DISABLED_POLICY.get(operation_type)
-    if rule is None:
+    if rule is None or (rule.requires_readable_sentinel and not sentinel_readable):
         return False
     if rule.condition == "dry_run_only":
         return dry_run

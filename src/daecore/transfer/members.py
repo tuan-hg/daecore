@@ -1,22 +1,8 @@
-"""Member serialization, chunk packing, and payload validation.
-
-One snapshot is an ordered JSON-lines stream of records and events, packed
-into chunks that never split a line. Everything on the wire describes
-Daecore-owned memory; forget decisions stay on the installation that made
-them. The source converts its native mirrors before hashing, so a member naming imported source-owned evidence is refused rather
-than published into an installation that has no source for it.
-
-Both ends validate the stream with the same validator: production record,
-event, and edge constructors (including the record validator they invoke),
-typed-identity derivation, and reference closure.
-Nothing malformed, dangling, or inconsistent is dropped; the whole transfer
-refuses and names the repair.
-"""
+"""Canonical JSON-line members and validation of their ownership, counts and references."""
 from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable, Iterator
 from contextlib import ExitStack, contextmanager
 from datetime import datetime
 from typing import Any
@@ -30,7 +16,6 @@ from daecore.memory.canonical.reference_cleanup import (
 )
 from daecore.memory.records.continuity_provenance import CONTINUITY_NATIVE_RECORDS_KEY
 from daecore.transfer.contracts import (
-    MAX_CHUNK_BYTES,
     MAX_MEMBER_BYTES,
     MAX_VALIDATION_FACTS,
     TransferRefusal,
@@ -45,7 +30,7 @@ MEMBER_EVENT = 'event'
 MEMBER_CORRECTION = 'correction'
 MEMBER_ORDER = (MEMBER_RECORD, MEMBER_EVENT, MEMBER_CORRECTION)
 
-# Reserved native-import metadata about the old machine. Common domain names
+# Reserved native-import metadata about the exporting device. Common domain names
 # such as ``source_path`` are intentionally absent: an owned record may use
 # them in its own evidence without granting native-source authority. Converted
 # records and events are built from explicit allowed shapes before this guard.
@@ -332,7 +317,7 @@ def _refuse_imported_residue(payload: dict[str, Any], *, kind: str) -> None:
     if residue:
         raise TransferRefusal(
             'source_state_inconsistent',
-            f'a {kind} retains source-owned memory that was not converted',
+            f'a {kind} still references unconverted agent memory',
             repair=REPAIR_DOCTOR,
         )
 
@@ -356,49 +341,10 @@ def _refuse_host_fields(payload: dict[str, Any], subject: str) -> None:
     if leaked:
         raise TransferRefusal(
             'payload_invalid',
-            f'{subject} carries the source machine\'s own state '
+            f'{subject} carries the exporting device\'s own state '
             f'({", ".join(sorted(leaked))})',
             repair=REPAIR_SOURCES,
         )
-
-
-class ChunkPacker:
-    """Pack member lines into chunks of at most ``MAX_CHUNK_BYTES`` bytes."""
-
-    def __init__(self) -> None:
-        self._buffer: list[bytes] = []
-        self._size = 0
-
-    def add(self, line: bytes) -> bytes | None:
-        """Add one line; return a completed chunk when the buffer would overflow."""
-        if len(line) > MAX_CHUNK_BYTES:
-            raise TransferRefusal('limit_exceeded', 'one member exceeds the chunk size limit')
-        emitted: bytes | None = None
-        if self._size + len(line) > MAX_CHUNK_BYTES and self._buffer:
-            emitted = b''.join(self._buffer)
-            self._buffer = []
-            self._size = 0
-        self._buffer.append(line)
-        self._size += len(line)
-        return emitted
-
-    def flush(self) -> bytes | None:
-        if not self._buffer:
-            return None
-        chunk = b''.join(self._buffer)
-        self._buffer = []
-        self._size = 0
-        return chunk
-
-
-def iter_member_lines(chunks: Iterable[bytes]) -> Iterator[bytes]:
-    """Yield member lines from chunk bodies; every chunk holds whole lines."""
-    for body in chunks:
-        if not body.endswith(b'\n'):
-            raise TransferRefusal('payload_invalid', 'a chunk does not end on a member boundary')
-        for line in body.split(b'\n'):
-            if line:
-                yield line + b'\n'
 
 
 def _required_references(kind, data):
@@ -425,8 +371,8 @@ class MemberValidator:
     date per record for publication's clock check.
     """
 
-    def __init__(self, *, request_id: str | None = None) -> None:
-        self.request_id = request_id
+    def __init__(self, *, export_id: str | None = None) -> None:
+        self.export_id = export_id
         self.record_ids: set[str] = set()
         self.incarnations: dict[str, str] = {}
         self.record_latest_at: dict[str, datetime] = {}
@@ -437,9 +383,9 @@ class MemberValidator:
         self.converted_count = 0
         self.converted_record_ids: set[str] = set()
         self.newly_converted_record_ids: set[str] = set()
-        self.native_records_this_request = 0
-        self.combined_native_duplicates_this_request = 0
-        self._request_conversion_targets: set[str] = set()
+        self.native_records_this_export = 0
+        self.combined_native_duplicates_this_export = 0
+        self._export_conversion_targets: set[str] = set()
         self.event_ids: set[str] = set()
         self.event_count = 0
         self.correction_count = 0
@@ -469,7 +415,7 @@ class MemberValidator:
         if self._validation_facts > MAX_VALIDATION_FACTS:
             raise TransferRefusal(
                 'limit_exceeded',
-                'the transfer contains too many identities or references to validate safely',
+                'the export file contains too many identities or references to validate safely',
             )
 
     # -- observation ---------------------------------------------------------
@@ -508,7 +454,7 @@ class MemberValidator:
                 for decision in (data['operation'], data['undo']):
                     if decision is not None and (not isinstance(decision['attribution'], dict)
                                                  or decision['attribution'].get('session') is not None):
-                        raise ValueError('a transferred decision must carry attribution without a local session')
+                        raise ValueError('a decision in an export file must carry attribution without a local session')
                 _refuse_imported_residue(data, kind=MEMBER_CORRECTION)
                 references = _correction_references(data, owned_references, require_available=True)
                 self._add_facts(len(references))
@@ -559,9 +505,7 @@ class MemberValidator:
         if record.origin is Origin.IMPORTED:
             raise TransferRefusal(
                 'payload_invalid',
-                'imported source-owned memory cannot be published into an '
-                'installation that has no source for it; native memory is '
-                'converted to owned memory before it is offered',
+                'an export file can only include agent memory that became saved memory on the exporting device',
                 repair=REPAIR_SOURCES,
             )
         _refuse_host_fields(data, 'a record')
@@ -612,12 +556,11 @@ class MemberValidator:
             ) from exc
         _refuse_host_fields(data, 'an event')
         _refuse_imported_residue(data, kind=MEMBER_EVENT)
-        # The rule that decides what a sender carries also decides what a
-        # receiver takes, so no arrival holds an event its next move would refuse.
+        # Validate file contents against the same event policy used during export.
         if not owned_event_transfers(event):
             raise TransferRefusal(
                 'source_state_inconsistent',
-                f'an event that stays on its own installation was sent ({event.event_type.value})',
+                f'the export file includes an event that belongs only on the exporting device ({event.event_type.value})',
                 repair=REPAIR_DOCTOR,
             )
         if event.event_id in self.event_ids:
@@ -631,7 +574,7 @@ class MemberValidator:
                 'an event names a record that is not part of the snapshot',
                 repair=REPAIR_DOCTOR,
             )
-        self._observe_request_conversion_event(event)
+        self._observe_export_conversion_event(event)
         # Owned memory must travel with what names it. A citation of mirrored
         # memory names the note file it was written against, which stays behind.
         refs = _required_references(MEMBER_EVENT, data)
@@ -640,8 +583,8 @@ class MemberValidator:
             self._add_facts()
         return event
 
-    def _observe_request_conversion_event(self, event: Any) -> None:
-        """Account for one request-bound conversion event from its exact identity."""
+    def _observe_export_conversion_event(self, event: Any) -> None:
+        """Account for one export-bound conversion event from its exact identity."""
 
         from daecore.memory.records.contracts import MemoryEventType
 
@@ -651,13 +594,13 @@ class MemberValidator:
         if type(raw_count) is not int or raw_count < 1:
             raise TransferRefusal(
                 'payload_invalid',
-                'a continuity-transfer event has an invalid native-record count',
+                'a conversion event has an invalid agent memory count',
             )
-        if self.request_id is None:
+        if self.export_id is None:
             return
         if event.event_type is MemoryEventType.CREATED:
             expected = converted_creation_event_id(
-                self.request_id,
+                self.export_id,
                 event.record_id,
                 raw_count,
             )
@@ -666,14 +609,14 @@ class MemberValidator:
             if event.record_id not in self.converted_record_ids:
                 raise TransferRefusal(
                     'payload_invalid',
-                    'a request-bound conversion event names memory without the '
+                    'a conversion event from this export file names memory without the '
                     'continuity-transfer producer',
                 )
             combined = raw_count - 1
             self.newly_converted_record_ids.add(event.record_id)
         elif event.event_type is MemoryEventType.REINFORCED:
             expected = absorbed_native_event_id(
-                self.request_id,
+                self.export_id,
                 event.record_id,
                 raw_count,
             )
@@ -687,14 +630,14 @@ class MemberValidator:
             combined = raw_count
         else:
             return
-        if event.record_id in self._request_conversion_targets:
+        if event.record_id in self._export_conversion_targets:
             raise TransferRefusal(
                 'payload_invalid',
-                'one memory has more than one conversion event for this request',
+                'one memory has more than one conversion event for this export',
             )
-        self._request_conversion_targets.add(event.record_id)
-        self.native_records_this_request += raw_count
-        self.combined_native_duplicates_this_request += combined
+        self._export_conversion_targets.add(event.record_id)
+        self.native_records_this_export += raw_count
+        self.combined_native_duplicates_this_export += combined
 
     # -- closure -------------------------------------------------------------
 
@@ -758,7 +701,7 @@ class MemberValidator:
     def require_counts(self, manifest_counts: dict[str, int]) -> None:
         """Prove the members are exactly the population the manifest offered.
 
-        The request-bound CREATED/REINFORCED identities also bind the number of
+        The export-bound CREATED/REINFORCED identities also bind the number of
         native rows folded by this move. That makes the preserved/converted/
         combined split independently reproducible from the members instead of
         trusting related counters authored by the source.
@@ -774,14 +717,14 @@ class MemberValidator:
             )
         exact = {
             'preserved_records': self.record_count - len(self.newly_converted_record_ids),
-            'converted_native_records': self.native_records_this_request,
-            'combined_native_duplicates': self.combined_native_duplicates_this_request,
+            'converted_native_records': self.native_records_this_export,
+            'combined_native_duplicates': self.combined_native_duplicates_this_export,
         }
         claimed = {key: int(manifest_counts[key]) for key in exact}
         if claimed != exact:
             raise TransferRefusal(
                 'count_mismatch',
-                'the manifest conversion counts do not match its request-bound events',
+                'the manifest conversion counts do not match its export-bound events',
             )
 
 
@@ -793,12 +736,10 @@ __all__ = [
     'MEMBER_RECORD',
     'REPAIR_DOCTOR',
     'REPAIR_SOURCES',
-    'ChunkPacker',
     'MemberValidator',
     'decode_member',
     'encode_member',
     'host_fields_in',
-    'iter_member_lines',
     'member_line',
     'rewrite_event_references',
     'rewrite_record_references',

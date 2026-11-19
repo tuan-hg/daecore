@@ -186,7 +186,7 @@ def test_a_failure_quoting_a_busy_store_shows_its_holder_in_local_time(monkeypat
     monkeypatch.setattr(time_utils, "utc_now", lambda: datetime(2026, 11, 1, tzinfo=UTC))
     busy = StoreAccessBusyError.held(
         "waited 1 s for the store lease",
-        LockHolder(4242, datetime(2026, 10, 22, 2, 52, tzinfo=UTC), "memory receive"),
+        LockHolder(4242, datetime(2026, 10, 22, 2, 52, tzinfo=UTC), "memory import"),
     )
 
     def _fail(*_args, **_kwargs):
@@ -202,7 +202,7 @@ def test_a_failure_quoting_a_busy_store_shows_its_holder_in_local_time(monkeypat
 
     err = capsys.readouterr().err
     assert rc == exit_codes.FAILED
-    assert "memory receive in process 4242 since 21 Oct 21:52" in " ".join(err.split())
+    assert "memory import in process 4242 since 21 Oct 21:52" in " ".join(err.split())
     assert "02:52:00Z" not in err
 
 

@@ -1,0 +1,129 @@
+"""Create an encrypted export file from a snapshot of this device’s memories."""
+from __future__ import annotations
+
+import os
+import platform
+import secrets
+from collections.abc import Callable
+from contextlib import closing
+from dataclasses import dataclass, replace
+from itertools import chain
+from pathlib import Path
+from typing import Any
+
+from daecore import disk_capacity, file_probe, term
+from daecore._exclusive_lock import LockHeldError
+from daecore.operation_files import WorkArea, WorkError
+from daecore.transfer.contracts import DISK_SAFETY_MARGIN_BYTES, ExportOutcome, TransferRefusal
+from daecore.transfer.export_file import (
+    CHUNK_BYTES,
+    DEFAULT_KDF_COST,
+    HEADER_BYTES,
+    ExportCode,
+    ExportFileWriter,
+    KdfCost,
+)
+from daecore.transfer.export_payload import (
+    ExportManifest,
+    export_destinations,
+    write_export_payload,
+)
+
+
+@dataclass(frozen=True)
+class ExportPreview:
+    folder: Path
+    manifest: ExportManifest
+    withheld_native_records: int
+    converted_kinds: tuple[str, ...] = ()
+
+
+def _require_folder_space(folder: Path, file_bytes: int) -> None:
+    capacity = disk_capacity.assess_capacity([(folder, file_bytes + DISK_SAFETY_MARGIN_BYTES)])
+    if capacity.error is not None or capacity.sufficient is None:
+        raise TransferRefusal('export_folder_invalid', f'free space could not be measured in {folder}')
+    if not capacity.sufficient:
+        raise TransferRefusal('insufficient_space', f'the export folder needs more free space: {folder}')
+
+
+def export_memories(config: Any, *, folder: Path, approve: Callable[[ExportPreview], bool],
+                    show_code: Callable[[ExportCode, ExportOutcome], None], progress: Callable[[str, str], None] | None = None,
+                    kdf_cost: KdfCost = DEFAULT_KDF_COST) -> ExportOutcome:
+    from daecore.memory.canonical.location import resolve_memory_store_location
+    from daecore.memory.publication import checked_handoff
+    from daecore.security.key_material import (
+        KeyMaterialUnavailableError,
+        derive_transfer_key,
+        resolve_master,
+    )
+    from daecore.time_utils import utc_now
+    from daecore.transfer.snapshot import capture_source_snapshot, refuse_erasure_after_snapshot
+
+    home = resolve_memory_store_location(config).home.resolve()
+    work = None
+    path = None
+    try:
+        folder = Path(folder).resolve()
+        if folder.is_relative_to(home) or not file_probe.path_is_dir(folder) or not os.access(folder, os.W_OK):
+            raise TransferRefusal('export_folder_invalid', 'choose a writable folder outside the Daecore home')
+        at = utc_now()
+        names = export_destinations(folder, at.astimezone().date())
+        first = next(names)
+        area = WorkArea.for_publication(home, first, in_destination=True)
+        if file_probe.path_exists(area.root):
+            for registered in WorkArea(home).publication_areas():
+                if registered.root == area.root:
+                    registered.collect()
+                    break
+        _require_folder_space(folder, 0)
+        try:
+            key = bytes(resolve_master(config=config, home=home).key)
+        except KeyMaterialUnavailableError as exc:
+            raise TransferRefusal('key_material_unavailable', str(exc), repair='daecore doctor') from exc
+        export_id = secrets.token_hex(16)
+        with WorkArea(home).allocate('export', reference=export_id, reason='export snapshot') as work:
+            work.payload.mkdir(mode=0o700)
+            snapshot = capture_source_snapshot(config, export_id=export_id, created_at=at,
+                                               staging_path=work.payload / 'snapshot.enc',
+                                               transfer_key=derive_transfer_key(key), master_key=key)
+            with closing(snapshot.staging):
+                label = ''.join(c for c in platform.node() if c.isprintable()).strip() or 'Device'
+                manifest = ExportManifest.for_snapshot(snapshot, device_label=label)
+                plaintext = len(manifest.line()) + snapshot.total_bytes
+                size = HEADER_BYTES + plaintext + 16 * ((plaintext + CHUNK_BYTES - 1) // CHUNK_BYTES)
+                _require_folder_space(folder, size)
+                if not approve(ExportPreview(folder, manifest, snapshot.withheld_native_records, snapshot.converted_kinds)):
+                    raise TransferRefusal('declined', 'export cancelled')
+                code = ExportCode.generate()
+                with area.atomic_file() as staged:
+                    if progress:
+                        progress('writing', 'Writing the encrypted export file')
+                    write_export_payload(ExportFileWriter(staged.handle, code, cost=kdf_cost), manifest,
+                                         snapshot.member_lines())
+                    with checked_handoff(lambda: refuse_erasure_after_snapshot(config, snapshot, master_key=key)):
+                        path = staged.publish_new(chain((first,), names))
+                    if path is None:
+                        raise TransferRefusal('export_failed', 'the export file could not be named')
+                    outcome = ExportOutcome(True, 'Export file saved', path=path, export_id=export_id,
+                                            offered_counts=dict(manifest.counts), total_bytes=size,
+                                            withheld_native_records=snapshot.withheld_native_records)
+                    try:
+                        show_code(code, outcome)
+                    except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001 - report no secret from a display fault
+                        reason = f'The terminal could not show the code ({term.error_kind(exc)}).'
+                        try:
+                            staged.withdraw_published()
+                        except (OSError, WorkError, LockHeldError) as removal:
+                            return ExportOutcome(False, f'{reason} Check the export file at {path}. '
+                                                 f'Cleanup could not finish ({term.error_kind(removal)}).',
+                                                 refusal_code='code_display_failed', path=path)
+                        return ExportOutcome(False, f'{reason} No export file was saved.',
+                                             refusal_code='code_display_failed')
+    except TransferRefusal as exc:
+        return ExportOutcome(False, exc.reason, refusal_code=exc.code, recovery_command=exc.repair)
+    except (OSError, WorkError) as exc:
+        return ExportOutcome(False, f'Cannot write the export file ({term.error_kind(exc)})',
+                             refusal_code='export_failed', path=path)
+    if work.cleanup and work.cleanup.status not in {'absent', 'removed'}:
+        outcome = replace(outcome, cleanup_incomplete=(str(work.path),))
+    return outcome

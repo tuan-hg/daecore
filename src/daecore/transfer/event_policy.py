@@ -1,9 +1,7 @@
-"""Which memory events cross in a move, decided once for the sender and the receiver.
+"""Event history shared by export and import.
 
-The split is between what an event says about the memory and what it says
-about the machine that held it. The sender reads this rule to choose what it
-carries, and the receiver reads the same rule to refuse anything else, so no
-arrival holds an event its own next move would refuse.
+An export includes events that describe the memory. Events that describe work
+performed on a particular device stay there. File validation uses the same rule.
 """
 from __future__ import annotations
 
@@ -26,10 +24,10 @@ def _native_local_event_types() -> frozenset[str]:
 
 
 def _owned_state_event_types() -> frozenset[str]:
-    """Event types an owned record carries across a continuity transfer.
+    """Event types an owned record carries in an export file.
 
     Creation, correction, citation and deliberate assertions establish
-    authored state. The receiver needs their history to preserve provenance
+    authored state. The importing device needs their history to preserve provenance
     and know what an undo may change. Carried assertions grant no local
     credit. Deliveries and classifier stamps stay local, as do custody holds;
     a held row refuses the whole read anyway.
@@ -48,7 +46,7 @@ def _owned_state_event_types() -> frozenset[str]:
 
 
 def owned_event_transfers(event: Any) -> bool:
-    """Carry authored state; refuse an event with no explicit transfer ruling."""
+    """Carry authored state; refuse an event with no explicit export policy."""
     from daecore.memory.records.contracts import MemoryEventType
 
     if event.event_type.value in _owned_state_event_types():
@@ -59,7 +57,7 @@ def owned_event_transfers(event: Any) -> bool:
         return False
     raise TransferRefusal(
         'source_state_inconsistent',
-        f'owned record {event.record_id} carries an event with no transfer policy ({event.event_type.value})',
+        f'owned record {event.record_id} carries an event with no export policy ({event.event_type.value})',
         repair='daecore doctor -v',
     )
 

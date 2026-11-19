@@ -53,34 +53,16 @@ def _wire_memory(memory_sub):
     )
     restore_p.set_defaults(memory_func=lazy('commands.memory.backup', 'cmd_restore'))
 
-    # --- Continuity transfer -------------------------------------------------
-    send_p = _member(memory_sub, 'send')
-    send_p.add_argument(
-        'receive_file',
-        metavar='RECEIVE_FILE', help='Connection invitation from the destination; contains no memories',
-    )
-    send_p.add_argument(
-        '--json', action='store_true',
-        help=JSON_RESULT_HELP,
-    )
-    send_p.set_defaults(memory_func=lazy('commands.memory.transfer', 'cmd_send'))
-    receive_p = _member(memory_sub, 'receive')
-    receive_p.add_argument(
-        'receive_file',
-        metavar='RECEIVE_FILE', help='Create a connection invitation here; contains no memories',
-    )
-    receive_p.add_argument(
-        '--listen',
-        required=True,
-        metavar='HOST[:PORT]',
-        help='Address of this machine that the source can reach; the port is '
-             'chosen by the system when omitted',
-    )
-    receive_p.add_argument(
-        '--json', action='store_true',
-        help=JSON_RESULT_HELP,
-    )
-    receive_p.set_defaults(memory_func=lazy('commands.memory.transfer', 'cmd_receive'))
+    # --- Saved memory files -------------------------------------------------
+    export_p = _member(memory_sub, 'export')
+    export_p.add_argument('folder', nargs='?', default='.', metavar='FOLDER',
+                          help='Where to save the export file (default: the current folder)')
+    export_p.add_argument('--json', action='store_true', help=JSON_RESULT_HELP)
+    export_p.set_defaults(memory_func=lazy('commands.memory.transfer', 'cmd_export'))
+    import_p = _member(memory_sub, 'import')
+    import_p.add_argument('file', metavar='FILE', help='Encrypted export file from another device')
+    import_p.add_argument('--json', action='store_true', help=JSON_RESULT_HELP)
+    import_p.set_defaults(memory_func=lazy('commands.memory.transfer', 'cmd_import'))
 
     memory_reclassify_p = _member(memory_sub, 'reclassify')
     memory_reclassify_p.add_argument(

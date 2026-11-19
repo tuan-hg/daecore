@@ -77,7 +77,7 @@ def test_a_busy_store_failure_names_its_holder_in_local_time(monkeypatch, capsys
     monkeypatch.setattr(time_utils, "calendar", lambda: local)
     monkeypatch.setattr(time_utils, "utc_now", lambda: datetime(2026, 11, 1, tzinfo=UTC))
     busy = StoreAccessBusyError.held(
-        "waited 1 s for the store lease", LockHolder(4242, datetime(2026, 10, 22, 2, 52, tzinfo=UTC), "memory receive"))
+        "waited 1 s for the store lease", LockHolder(4242, datetime(2026, 10, 22, 2, 52, tzinfo=UTC), "memory import"))
     monkeypatch.setattr("daecore.status.snapshot.setup_absent", lambda: False)
     monkeypatch.setattr("daecore.doctor.session.run_doctor", lambda **_kwargs: (_ for _ in ()).throw(busy))
 
@@ -86,5 +86,5 @@ def test_a_busy_store_failure_names_its_holder_in_local_time(monkeypatch, capsys
     shown = json.loads(captured.out)["error"] if machine else " ".join((captured.out + captured.err).split())
     assert code == exit_codes.FAILED
     # --json keeps the exact local time; the screen shows it as people read dates.
-    assert f"memory receive in process 4242 since {'2026-10-21T21:52:00-05:00' if machine else '21 Oct 21:52'}" in shown
+    assert f"memory import in process 4242 since {'2026-10-21T21:52:00-05:00' if machine else '21 Oct 21:52'}" in shown
     assert "02:52:00Z" not in shown

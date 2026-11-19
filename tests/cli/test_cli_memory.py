@@ -198,17 +198,14 @@ def test_retired_forget_spellings_are_unparseable(argv: list[str]) -> None:
             {'cmd': 'memory', 'memory_cmd': 'revert', 'correction_id': corr_ref('123'), 'json': False},
         ),
         (
-            ['daecore', 'memory', 'send', 'receive.json'],
-            'cmd_send',
-            {'cmd': 'memory', 'memory_cmd': 'send', 'receive_file': 'receive.json', 'json': False},
+            ['daecore', 'memory', 'export', 'folder'],
+            'cmd_export',
+            {'cmd': 'memory', 'memory_cmd': 'export', 'folder': 'folder', 'json': False},
         ),
         (
-            ['daecore', 'memory', 'receive', 'receive.json', '--listen', '192.0.2.10:7700'],
-            'cmd_receive',
-            {
-                'cmd': 'memory', 'memory_cmd': 'receive', 'receive_file': 'receive.json',
-                'listen': '192.0.2.10:7700', 'json': False,
-            },
+            ['daecore', 'memory', 'import', 'file.dae'],
+            'cmd_import',
+            {'cmd': 'memory', 'memory_cmd': 'import', 'file': 'file.dae', 'json': False},
         ),
         (
             ['daecore', 'memory', 'backup', '--json', 'full-backup'],

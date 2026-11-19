@@ -493,20 +493,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     # are exchanged between two installations and are read only at exactly
     # their own version; the private request state never leaves the
     # destination; the typed result is the command's machine output.
-    **_group(
-        kind='transfer-schema', compatibility='exact', disposition='current',
-        test_owner='tests/transfer/test_receive_request.py', rows={
-            'src/daecore/transfer/contracts.py:RECEIVE_REQUEST_VERSION':
-                'transfer.receive-request',
-        },
-    ),
-    **_group(
-        kind='transfer-schema', compatibility='exact', disposition='current',
-        test_owner='tests/transfer/test_transfer_round_trip.py', rows={
-            'src/daecore/transfer/contracts.py:TRANSFER_WIRE_VERSION':
-                'transfer.wire',
-        },
-    ),
     # The export file carries memory between installations by hand. Before
     # launch only its current version is read; a newer one is refused.
     **_group(
@@ -518,18 +504,16 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     ),
     **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
-        test_owner='tests/transfer/test_receive_request.py', rows={
-            'src/daecore/transfer/contracts.py:TRANSFER_STATE_SCHEMA':
-                'transfer.request-state',
+        test_owner='tests/transfer/test_import_job.py', rows={
             'src/daecore/transfer/contracts.py:PUBLICATION_RECEIPT_SCHEMA_VERSION':
                 'transfer.publication-receipt',
         },
     ),
     **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
-        test_owner='tests/transfer/test_completion.py', rows={
-            'src/daecore/transfer/invitation_cleanup.py:SCHEMA':
-                'transfer.invitation-cleanup',
+        test_owner='tests/transfer/test_import_job.py', rows={
+            'src/daecore/transfer/import_job.py:IMPORT_JOB_SCHEMA_VERSION':
+                'transfer.import-job',
         },
     ),
     **_group(
@@ -638,7 +622,6 @@ ANONYMOUS_IDENTITY_DISPOSITIONS: dict[str, str] = {
     'daecore.storage-assurance-subject.v4': 'assurance-maintenance',
     'daecore.tasks-assurance-subject.v1': 'assurance-maintenance',
     'daecore.transport-assurance-subject.v1': 'assurance-maintenance',
-    'daecore.transfer.session.v1': 'current',
     'daecore.transfer.converted-creation.v1': 'current',
     'daecore.transfer.absorbed-native.v1': 'current',
     # Retained event identities read by the name assertion policy, not counters.
@@ -656,7 +639,6 @@ ANONYMOUS_IDENTITY_TEST_OWNERS: dict[str, str] = {
     'daecore.embed-model.v1': 'tests/inference/test_model_registry.py',
     'daecore.model-artifact-manifest.v1': 'tests/inference/test_model_assets.py',
     'daecore.model-bundle-verified.v2': 'tests/inference/test_model_assets.py',
-    'daecore.transfer.session.v1': 'tests/transfer/test_transfer_round_trip.py',
     'daecore.transfer.converted-creation.v1': 'tests/transfer/test_transfer_conversion.py',
     'daecore.transfer.absorbed-native.v1': 'tests/transfer/test_transfer_conversion.py',
     'memory-core.v6': 'tests/memory/test_name_history.py',

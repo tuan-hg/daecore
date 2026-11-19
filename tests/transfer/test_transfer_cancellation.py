@@ -85,8 +85,8 @@ def test_destination_cancellations_restore_old_targets_and_remove_only_canceled_
     homes.prepare_destination()
     ledger = _undone_here(homes, exclusions)
     homes.source = old
-    outcome, sent = homes.receive()
-    assert outcome.ok and sent['ok'], (outcome.to_dict(), sent)
+    exported, outcome = homes.move()
+    assert outcome.ok and exported.ok, (outcome.to_dict(), exported)
     published = homes.read_store(homes.destination, DESTINATION_USER)
     records = published['records']
     assert {key: (row.incarnation_id, row.is_current) for key, row in records.items()} == {
@@ -105,7 +105,7 @@ def test_destination_cancellations_restore_old_targets_and_remove_only_canceled_
 
 
 @pytest.mark.parametrize('disposition', ['created', 'reused', 'reopened', 'none'])
-def test_an_equivalent_independent_undo_can_reopen_with_the_receivers_ledger(homes, tmp_path, disposition):
+def test_an_equivalent_independent_undo_can_reopen_with_the_local_ledger(homes, tmp_path, disposition):
     from daecore.memory.forget import ensure_erasure_ready
 
     target, removed, old, first = _canceled_source(homes, tmp_path, disposition=disposition)
@@ -114,8 +114,8 @@ def test_an_equivalent_independent_undo_can_reopen_with_the_receivers_ledger(hom
     homes.source = old
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
         revert_correction(store, next(iter(first.cancellations)), author=MemoryAuthor(client='another-device'), now=utc_now())
-    outcome, sent = homes.receive()
-    assert outcome.ok and sent['ok'], (outcome.to_dict(), sent)
+    exported, outcome = homes.move()
+    assert outcome.ok and exported.ok, (outcome.to_dict(), exported)
     assert not homes.maintenance_status().active
     with homes.as_destination(), closing(MemoryStore(load_config())) as store:
         ensure_erasure_ready(load_config(), store=store)
@@ -124,7 +124,7 @@ def test_an_equivalent_independent_undo_can_reopen_with_the_receivers_ledger(hom
     assert _ledger_here(homes) == ledger
 
 
-def test_readopted_target_conflicts_with_a_sealed_undo_before_transfer_publication(homes, tmp_path):
+def test_readopted_target_conflicts_with_a_sealed_undo_before_publication(homes, tmp_path):
     from daecore.memory.correction_state import review_retirement
     from daecore.memory.records.remember import ReadoptionIntent
 
@@ -139,14 +139,14 @@ def test_readopted_target_conflicts_with_a_sealed_undo_before_transfer_publicati
             reason='The replacement expired.', expected_revisions=reviewed_revisions(store, winner)))
         review = review_retirement(store.database, target.id)
         store.remember(target.content, readopt=ReadoptionIntent(review.token, 'Use the earlier wording again.'))
-    outcome, _sent = homes.receive()
+    _exported, outcome = homes.move()
     assert not outcome.ok and correction_id in str(outcome.to_dict()), outcome.to_dict()
     assert not homes.maintenance_status().active
     assert _ledger_here(homes) == ledger
     assert homes.read_store(homes.destination, DESTINATION_USER)['records'] == {}
 
 
-def test_matching_undo_identity_still_requires_the_state_the_receiver_sealed(homes, tmp_path):
+def test_matching_undo_identity_still_requires_the_state_the_device_sealed(homes, tmp_path):
     target, _removed, _old, exclusions = _canceled_source(homes, tmp_path, disposition='reused')
     correction_id, = exclusions.cancellations
     homes.prepare_destination()
@@ -157,7 +157,7 @@ def test_matching_undo_identity_still_requires_the_state_the_receiver_sealed(hom
                      "json_array(json_object('model','different writer'))) WHERE role='target' AND memory_id=?",
                      (target.id,))
         conn.commit()
-    outcome, _sent = homes.receive()
+    _exported, outcome = homes.move()
     assert not outcome.ok and correction_id in str(outcome.to_dict()), outcome.to_dict()
     assert _ledger_here(homes) == ledger
     assert homes.read_store(homes.destination, DESTINATION_USER)['records'] == {}
@@ -170,7 +170,7 @@ def test_conflicting_saved_work_refuses_and_leaves_the_destination_unchanged(hom
     homes.source = old
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
         store.remember('A later saved instruction depends on ' + removed[0].id + '.')
-    outcome, _sent = homes.receive()
+    _exported, outcome = homes.move()
     assert not outcome.ok and not homes.maintenance_status().active, outcome.to_dict()
     assert _ledger_here(homes) == ledger
     assert homes.read_store(homes.destination, DESTINATION_USER)['records'] == {}
@@ -183,14 +183,15 @@ def test_an_unfinished_undo_here_refuses_before_anything_changes(homes, tmp_path
     ledger = _undone_here(homes, exclusions, complete=False)
     assert ledger[2], 'the seeded undo must still be pending'
     homes.source = old
-    outcome, _sent = homes.receive()
+    _exported, outcome = homes.move()
     assert not outcome.ok and outcome.refusal_code == 'destination_not_ready', outcome.to_dict()
     assert not homes.maintenance_status().active
     assert _ledger_here(homes) == ledger
     assert homes.read_store(homes.destination, DESTINATION_USER)['records'] == {}
 
 
-def test_normal_export_completes_a_pending_local_cancellation(homes, monkeypatch):
+@pytest.fixture
+def interrupted_undo(homes, monkeypatch):
     from daecore.memory.canonical.errors import CancellationRecoveryPending
 
     homes.seed_source(imported=False, owned=1)
@@ -211,8 +212,22 @@ def test_normal_export_completes_a_pending_local_cancellation(homes, monkeypatch
             fault.setattr('daecore.testing.crashpoints.crashpoint', fail)
             with pytest.raises(CancellationRecoveryPending):
                 revert_correction(store, correction['correction_id'])
-    outcome, sent = homes.receive()
-    assert outcome.ok and sent['ok'], (outcome.to_dict(), sent)
+    return a.id, b.id, correction['correction_id']
+
+
+def test_disabled_export_preserves_a_pending_local_cancellation(homes, interrupted_undo):
+    (homes.source / 'disabled').write_text('{}', encoding='utf-8')
+    exported, code = homes.export()
+    assert exported.refusal_code == 'source_erasure_pending'
+    assert code is None and not list(homes.exchange.glob('*.daecore'))
+    with homes.as_source(), ErasureAuthority.open(homes.source, key_config=load_config(), read_only=True) as authority:
+        assert interrupted_undo[2] in authority.pending_cancellations()
+
+
+def test_normal_export_completes_a_pending_local_cancellation(homes, interrupted_undo):
+    restored, removed, _ = interrupted_undo
+    exported, outcome = homes.move()
+    assert outcome.ok and exported.ok, (outcome.to_dict(), exported)
     for home, user in ((homes.source, homes.source_user), (homes.destination, DESTINATION_USER)):
         records = homes.read_store(home, user)['records']
-        assert records[a.id].is_current and b.id not in records
+        assert records[restored].is_current and removed not in records

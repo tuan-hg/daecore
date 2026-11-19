@@ -8,7 +8,7 @@ then traces a checkpoint restore through verification, replacement and failure.
 For commands and approval prompts, use [checkpoint troubleshooting](../troubleshooting.md#restoring-from-a-checkpoint)
 and the [approval reference](../reference/approvals.md).
 
-**On this page:** [Data and keys](#which-files-own-the-data) · [Checkpoints](#what-a-checkpoint-includes) · [Restore](#a-restore-begins-with-a-proved-plan) · [Transfer](#transfer-is-a-different-operation)
+**On this page:** [Data and keys](#which-files-own-the-data) · [Checkpoints](#what-a-checkpoint-includes) · [Restore](#a-restore-begins-with-a-proved-plan) · [Moving memories](#moving-memories-between-devices)
 
 ## Which files own the data
 
@@ -366,73 +366,49 @@ known deletion and claiming every historical copy has vanished. See
 before treating a backup, recovery copy or software purge as physical-media
 sanitization.
 
-## Transfer is a different operation
+## Moving memories between devices
 
-`daecore memory send` and `daecore memory receive` use an authenticated direct
-connection and approval on both ends, with an empty destination required for
-publication. The source takes a read-only snapshot into encrypted staging; it
-does not delete its memories. Existing owned memories retain their identity and
-history. Imported agent memories become ordinary saved memories on the new
-installation, with references converted consistently rather than copying the
-old machine's source grants and watchers.
+`daecore memory export [FOLDER]` reads the store in one transaction and stages
+the selected records, events and corrections under the exporting device’s key.
+The operator sees exact counts before approving. The writer encrypts the file
+in the destination folder, checks for intervening forget decisions and publishes
+it without overwriting another file. Only then does the code appear.
 
-Permanent-forget and undo decisions do not travel: each device keeps its own.
-The receiving device applies its decisions to everything that arrives and never
-changes them during a transfer, and the sending device leaves out what it
-forgot. A copy taken before the sending device forgot something still contains
-it. This is not continuous synchronization. An intentional later save of
-identical wording remains a separate instance. When both devices separately
-undid the same correction, the transfer is refused instead of merging the two
-undo records.
+Saved memories keep their identities and history. Agent memory becomes saved
+memory with its references converted. Repeat saves and adoption events retain
+authorship. Usage, attention credit and agent connections stay local. Each
+device keeps its own forget ledger. An export taken before a forget can still
+contain the forgotten memory, and an intentional later save of the same words
+starts a new incarnation of that memory.
 
-Repeat-save and adoption events travel as authored history, without transferring
-usage or attention credit. Their history can show later intentional work that
-must prevent accidental undo. Older undo records are not automatically deleted
-on upgrade; cleanup first needs the current dependency checks.
+Corrections carry their participants, effects and any recorded undo. If both
+devices independently undid the same correction and restored equivalent state,
+their decisions agree even when their audit details differ. An incompatible
+restored state refuses publication.
 
-The [transfer receiver](https://github.com/tuan-hg/daecore/blob/main/src/daecore/transfer/receiver.py)
-binds the request, certificate and manifest, checks bounded frames and payloads,
-and stages received data encrypted. Resource limits and insufficient disk space
-can refuse the request. Partial reception does not make records visible. The
-source has one hour from the request's creation to connect. A connection that
-starts in time runs to the end, and one that drops after the hour starts over
-with a new request. After complete reception, publication and recovery have
-their own lifetime. This protocol is not a reusable offline export file, a
-document transfer or a whole-installation backup.
+## Adding and verifying saved memories
 
-## Transfer publication has its own commit evidence
+`daecore memory import FILE` checks that the device has an enabled workspace
+and an empty memory store. The [file reader](../../src/daecore/transfer/import_flow.py)
+authenticates the final chunk, validates counts and references, and stages the
+members in `work/import-<export_id>/payload/state.enc`. The approval screen shows
+the exporting device, export time and the number of saved memories to add.
+An interrupted attempt can start over from the original file.
 
-The [publication owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/transfer/publish.py)
-rechecks destination emptiness and validates the staged members inside offline
-maintenance. It retains rollback material, applies destination erasure rules,
-publishes records, rebuilds the index, and asks a fresh process to verify the
-expected identities. Only then does it seal the publication receipt.
-Publication applies the destination's own forget and undo decisions to the
-incoming copy but never writes them, so any failure before the receipt is
-sealed rolls back; failed rollback leaves recovery work. A failure reopening
-maintenance after publication is reported without pretending that no records
-were committed.
+The [publication owner](../../src/daecore/transfer/publish.py) rechecks
+eligibility under the offline maintenance fence, applies local forget and undo
+decisions to the candidate, and keeps the previous store and index for rollback.
+A fresh process verifies the published identities and rebuilt index. The job
+seals the verified result against the export id, manifest digest, maintenance
+operation and journal. Publication preserves the device’s forget ledger.
 
-Restore and transfer check saved dependencies against a captured source snapshot
-and publish that same snapshot. A source edit during the operation is picked up
-by the next normal refresh; it cannot change the evidence after the safety check.
-
-The encrypted request binds its typed receipt to the exact maintenance operation
-and journal. The retired maintenance manifest proves that verification and
-reopening completed. Resumed receive commands and background cleanup use that
-historical proof; later accepted writes, record holds or index changes do not
-invalidate the completed transfer or cause its old contents to be replayed.
-Missing or inconsistent completion evidence keeps the staged input protected.
-
-Before releasing the private request key and staging, the transfer owner seals
-and reads back the durable typed result, then saves a compact owned job for exact
-invitation cleanup. A locked public invitation can therefore be retried after
-the large staging input is gone. The existing work collector retries blocked
-removal; the receive result includes failures observed when work contexts close.
-A proved rollback makes the input available for a new fenced
-publication, which rechecks destination emptiness; an empty store by itself is
-never permission to replay a recorded publication. Unsupported private request
-versions refuse without conversion.
+Restore and import check saved dependencies against a captured source snapshot
+and publish that same source view. The next normal refresh picks up later edits.
+After maintenance reopens, the import saves
+a content-free result at `imports/<export_id>.json` and releases its staging
+and rollback files. Historical proof allows cleanup to finish even after later
+writes. An unresolved rollback or missing proof keeps the dependencies available
+for recovery.
 
 ## Recovering after a process dies
 

@@ -444,42 +444,43 @@ daecore memory restore D:/daecore-backups --dry-run
 
 Exit codes: 0 success; 1 failed; 2 invalid usage; 5 Daecore or this workspace is disabled, or its on/off state could not be read; 130 cancelled
 
-## `daecore memory send`
+## `daecore memory export`
 
-Send this installation's memory to a waiting destination
+Save memories in an encrypted export file
 
-Run `daecore memory receive` on the destination first. It writes RECEIVE_FILE, a connection invitation that holds no memories; copy that file here.
-
-| Argument | Meaning |
-|---|---|
-| `-h, --help` | Show help |
-| `RECEIVE_FILE` | Connection invitation from the destination; contains no memories |
-| `--json` | Emit a JSON result |
-
-```bash
-daecore memory send invitation.json
-```
-
-Exit codes: 0 success; 1 failed; 2 invalid usage; 5 Daecore or this workspace is disabled, or its on/off state could not be read; 130 cancelled
-
-## `daecore memory receive`
-
-Receive memory from another installation into this empty one
-
-Writes RECEIVE_FILE, a connection invitation that holds no memories, then waits. Copy the file to the source and run `daecore memory send` there.
+Choose a folder outside the Daecore home. Keep the code separate from the file. You need both to add the memories on another device. You can export while Daecore is disabled.
 
 | Argument | Meaning |
 |---|---|
 | `-h, --help` | Show help |
-| `RECEIVE_FILE` | Create a connection invitation here; contains no memories |
-| `--listen HOST[:PORT]` | Address of this machine that the source can reach; the port is chosen by the system when omitted |
+| `FOLDER` | Where to save the export file (default: the current folder) |
 | `--json` | Emit a JSON result |
 
 ```bash
-daecore memory receive invitation.json --listen 192.168.1.20
+daecore memory export .
+```
+
+Exit codes: 0 success; 1 failed; 2 invalid usage; 5 the on/off state could not be read; 130 cancelled
+
+## `daecore memory import`
+
+Add saved memories from an export file
+
+Enter the code in an interactive terminal. This device needs an enabled workspace, an empty memory store and no connected agent memory sources.
+
+| Argument | Meaning |
+|---|---|
+| `-h, --help` | Show help |
+| `FILE` | Encrypted export file from another device |
+| `--json` | Emit a JSON result |
+
+```bash
+daecore memory import memories.daecore
 ```
 
 Exit codes: 0 success; 1 failed; 2 invalid usage; 5 Daecore or this workspace is disabled, or its on/off state could not be read; 130 cancelled
+
+For Claude Code or Codex agent memory on this device, use `daecore sync connect`.
 
 ## `daecore memory reclassify`
 

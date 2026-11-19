@@ -68,6 +68,14 @@ def _refuse_disabled_command(args, *, operation_type: str) -> int | None:
     command = getattr(args, 'cmd', None)
     if command is None:
         return None
+    from daecore.operations.registry import (
+        WHILE_DISABLED_POLICY,
+        cli_entrypoint_path,
+        while_disabled_permission,
+    )
+
+    rule = WHILE_DISABLED_POLICY.get(operation_type)
+    require_readable = rule is not None and rule.requires_readable_sentinel
     try:
         from pathlib import Path
 
@@ -75,14 +83,13 @@ def _refuse_disabled_command(args, *, operation_type: str) -> int | None:
         state = (
             sentinel_state(scope='user')
             if command in _USER_SCOPE_ONLY_COMMANDS
-            else sentinel_state_any(project_root=Path.cwd())
+            else sentinel_state_any(project_root=Path.cwd(), require_readable=require_readable)
         )
     except Exception:  # noqa: BLE001 — an unreadable fence fails closed, not open
         state = 'indeterminate'
     if state == 'enabled':
         return None
     args._daecore_lifecycle_fenced = True
-    from daecore.operations.registry import cli_entrypoint_path, while_disabled_permission
     active_update_child = False
     try:
         from daecore.daemon.update.ownership import update_convergence_owner
@@ -96,6 +103,7 @@ def _refuse_disabled_command(args, *, operation_type: str) -> int | None:
         operation_type,
         dry_run=bool(getattr(args, 'dry_run', False)),
         active_update=active_update_child,
+        sentinel_readable=state == 'disabled',
     ):
         return None
 

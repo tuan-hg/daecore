@@ -1,4 +1,4 @@
-"""Capacity decisions through real transfer capture and receive flows."""
+"""Capacity decisions through export and import."""
 from __future__ import annotations
 
 import os
@@ -8,10 +8,10 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import disk_capacity, term
-from daecore.transfer import receiver
-from daecore.transfer.contracts import DISK_SAFETY_MARGIN_BYTES, Endpoint, TransferRefusal
-from daecore.transfer.recovery import receive_storage_requirements
-from daecore.transfer.request import new_receive_request
+from daecore.time_utils import utc_now
+from daecore.transfer import import_flow
+from daecore.transfer.contracts import DISK_SAFETY_MARGIN_BYTES, TransferRefusal
+from daecore.transfer.recovery import import_storage_requirements
 
 
 @pytest.mark.usefixtures('offline_store_replacement_authority')
@@ -26,7 +26,7 @@ def test_index_rollback_copy_lands_under_home(tmp_path, monkeypatch):
     index.write_bytes(payload)
     rollback = ROLLBACK_FAMILY.rollback_dir_path(home, 'a' * 32)
     snapshot_publication_targets(SimpleNamespace(index_path=index), home, rollback,
-                                 journal_id='a' * 32, request_id='request')
+                                 journal_id='a' * 32, operation_id='b' * 32, export_id='c' * 32, manifest_digest='d' * 64)
     assert rollback.is_relative_to(home)
     assert (rollback / 'index' / index.name).read_bytes() == payload
 
@@ -34,7 +34,7 @@ def test_index_rollback_copy_lands_under_home(tmp_path, monkeypatch):
 @pytest.mark.parametrize('free_home,free_index,refused_volume', [
     (512 << 20, 2 << 30, 'home'), (4 << 30, 0, 'external-index'), (4 << 30, 2 << 30, None),
 ])
-def test_receive_measures_rollback_on_its_destination_volume(
+def test_import_measures_rollback_on_its_destination_volume(
     tmp_path, monkeypatch, free_home, free_index, refused_volume,
 ):
     home, index = tmp_path / 'home', tmp_path / 'external-index' / 'index.db'
@@ -54,7 +54,7 @@ def test_receive_measures_rollback_on_its_destination_volume(
 
     monkeypatch.setattr(Path, 'stat', observed)
     monkeypatch.setattr(disk_capacity, 'free_bytes', lambda path: free_home if path == home else free_index)
-    requirements = receive_storage_requirements(SimpleNamespace(index_path=index), home, 1 << 20)
+    requirements = import_storage_requirements(SimpleNamespace(index_path=index), home, 1 << 20)
     capacity = disk_capacity.assess_capacity(requirements)
     if refused_volume is None:
         assert capacity.sufficient is True
@@ -71,31 +71,12 @@ def _released_work(home):
     return group.path
 
 
-def test_receive_reclaims_eligible_work_before_accepting_the_payload(homes, monkeypatch):
+def test_import_reclaims_eligible_work_before_accepting_the_payload(homes, monkeypatch):
     homes.seed_source()
     homes.prepare_destination()
     with homes.as_destination():
         work = _released_work(homes.destination)
-    approved, probes = [], []
-
-    def available(path):
-        assert approved
-        free = 0 if work.exists() else 1 << 40
-        probes.append(free)
-        return SimpleNamespace(free=free)
-
-    monkeypatch.setattr(disk_capacity.shutil, 'disk_usage', available)
-    outcome, sent = homes.receive(on_approval=lambda _presentation: approved.append(True))
-    assert outcome.ok and sent['ok'], outcome.to_dict()
-    assert probes[:2] == [0, 1 << 40] and not work.exists()
-    assert not homes.pending_requests()
-
-
-def test_source_reclaims_eligible_work_before_allocating_its_snapshot(homes, monkeypatch):
-    homes.seed_source()
-    with homes.as_source():
-        work = _released_work(homes.source)
-    request, _key = new_receive_request(endpoint=Endpoint('127.0.0.1', 12345))
+    exported, code = homes.export()
     probes = []
 
     def available(path):
@@ -104,25 +85,42 @@ def test_source_reclaims_eligible_work_before_allocating_its_snapshot(homes, mon
         return SimpleNamespace(free=free)
 
     monkeypatch.setattr(disk_capacity.shutil, 'disk_usage', available)
-    manifest, bodies = homes.capture_snapshot(request)
+    outcome = homes.import_file(exported.path, code)
+    assert outcome.ok, outcome.to_dict()
+    assert probes[:2] == [0, 1 << 40] and not work.exists()
+    assert not homes.pending_imports()
+
+
+def test_source_reclaims_eligible_work_before_allocating_its_snapshot(homes, monkeypatch):
+    homes.seed_source()
+    with homes.as_source():
+        work = _released_work(homes.source)
+    probes = []
+
+    def available(path):
+        free = 0 if work.exists() else 1 << 40
+        probes.append(free)
+        return SimpleNamespace(free=free)
+
+    monkeypatch.setattr(disk_capacity.shutil, 'disk_usage', available)
+    manifest, bodies = homes.capture_snapshot('a' * 32, utc_now())
     assert manifest.total_bytes > 0 and bodies
     assert probes[:2] == [0, 1 << 40] and not work.exists()
 
 
 @pytest.mark.parametrize('offset', [-1, 0])
-def test_receive_combines_home_and_index_requirements_on_one_volume(homes, tmp_path, monkeypatch, offset):
+def test_import_combines_home_and_index_requirements_on_one_volume(homes, tmp_path, monkeypatch, offset):
     homes.seed_source()
     homes.prepare_destination()
     index_probe = tmp_path / 'external-index'
     index_probe.mkdir()
-    monkeypatch.setattr(receiver, 'receive_storage_requirements', lambda config, home, incoming: [
+    monkeypatch.setattr(import_flow, 'import_storage_requirements', lambda config, home, incoming: [
         (home, incoming + 200 + DISK_SAFETY_MARGIN_BYTES),
         (index_probe, incoming + 300 + DISK_SAFETY_MARGIN_BYTES),
     ])
-    requirements, probes = [], []
-
-    def approved(presentation):
-        requirements.append(2 * presentation.total_bytes + 500 + 2 * DISK_SAFETY_MARGIN_BYTES)
+    manifests = []
+    exported, code = homes.export(approve=lambda preview: manifests.append(preview.manifest) or True)
+    requirements, probes = [2 * manifests[0].total_bytes + 500 + 2 * DISK_SAFETY_MARGIN_BYTES], []
 
     def available(path):
         assert requirements, 'free space was checked before source approval'
@@ -130,43 +128,42 @@ def test_receive_combines_home_and_index_requirements_on_one_volume(homes, tmp_p
         return SimpleNamespace(total=1 << 40, used=0, free=requirements[0] + offset)
 
     monkeypatch.setattr(disk_capacity.shutil, 'disk_usage', available)
-    outcome, sent = homes.receive(on_approval=approved)
+    outcome = homes.import_file(exported.path, code)
     assert probes[0] == index_probe
     if offset < 0:
         assert probes == [index_probe, index_probe]
-        assert outcome.refusal_code == sent['refusal_code'] == 'insufficient_space'
+        assert outcome.refusal_code == 'insufficient_space'
         assert outcome.detail == (
             f'{term.format_bytes(requirements[0])} is needed on the volume containing {index_probe} and '
             f'{term.format_bytes(requirements[0] + offset)} is free'
         )
-        assert str(index_probe) not in sent['detail']
-        assert len(homes.pending_requests()) == 1
+        assert not homes.pending_imports()
     else:
         assert outcome.ok is True, outcome.to_dict()
-        assert sent['ok'] is True, sent
-        assert not homes.pending_requests()
+        assert not homes.pending_imports()
 
 
-def test_receive_refuses_a_missing_target_without_using_its_ancestor(homes, tmp_path, monkeypatch):
+def test_import_refuses_a_missing_target_without_using_its_ancestor(homes, tmp_path, monkeypatch):
     homes.seed_source()
     homes.prepare_destination()
+    exported, code = homes.export()
     missing = tmp_path / 'missing-index'
-    monkeypatch.setattr(receiver, 'receive_storage_requirements', lambda config, home, incoming: [
+    monkeypatch.setattr(import_flow, 'import_storage_requirements', lambda config, home, incoming: [
         (home, incoming + 200 + DISK_SAFETY_MARGIN_BYTES),
         (missing, incoming + 300 + DISK_SAFETY_MARGIN_BYTES),
     ])
     probes = []
     monkeypatch.setattr(disk_capacity.shutil, 'disk_usage', lambda path: probes.append(path))
-    outcome, sent = homes.receive()
-    assert outcome.refusal_code == sent['refusal_code'] == 'destination_not_ready'
+    outcome = homes.import_file(exported.path, code)
+    assert outcome.refusal_code == 'destination_not_ready'
     assert outcome.recovery_command == 'daecore doctor -v'
-    assert str(missing) in outcome.detail and str(missing) not in sent['detail']
+    assert str(missing) in outcome.detail
     assert probes == []
     assert not missing.exists()
-    assert len(homes.pending_requests()) == 1
+    assert not homes.pending_imports()
 
 
-def test_receive_refuses_unreadable_rollback_files_before_accepting(homes, monkeypatch):
+def test_import_refuses_unreadable_rollback_files_before_accepting(homes, monkeypatch):
     homes.seed_source()
     homes.prepare_destination()
     stat = Path.stat
@@ -176,13 +173,13 @@ def test_receive_refuses_unreadable_rollback_files_before_accepting(homes, monke
             raise PermissionError('rollback file unavailable')
         return stat(path, *args, **kwargs)
 
-    def approved(_presentation):
-        monkeypatch.setattr(Path, 'stat', unreadable)
+    exported, code = homes.export()
+    monkeypatch.setattr(Path, 'stat', unreadable)
 
-    outcome, sent = homes.receive(on_approval=approved)
-    assert outcome.refusal_code == sent['refusal_code'] == 'destination_not_ready'
+    outcome = homes.import_file(exported.path, code)
+    assert outcome.refusal_code == 'destination_not_ready'
     assert 'rollback storage cannot be measured' in outcome.detail
-    assert len(homes.pending_requests()) == 1
+    assert not homes.pending_imports()
 
 
 @pytest.mark.parametrize('offset', [-1, 0])
@@ -193,7 +190,6 @@ def test_source_capture_keeps_its_three_copy_requirement(homes, monkeypatch, off
     homes.seed_source()
     with homes.as_source():
         store_dir = resolve_memory_store_location(load_config()).store_dir
-    request, _key = new_receive_request(endpoint=Endpoint('127.0.0.1', 12345))
     probes = []
 
     def available(path):
@@ -205,10 +201,10 @@ def test_source_capture_keeps_its_three_copy_requirement(homes, monkeypatch, off
     monkeypatch.setattr(disk_capacity.shutil, 'disk_usage', available)
     if offset < 0:
         with pytest.raises(TransferRefusal) as caught:
-            homes.capture_snapshot(request)
+            homes.capture_snapshot('a' * 32, utc_now())
         assert caught.value.code == 'insufficient_space'
-        assert 'the source needs' in caught.value.reason
+        assert 'this device needs' in caught.value.reason
     else:
-        manifest, bodies = homes.capture_snapshot(request)
+        manifest, bodies = homes.capture_snapshot('a' * 32, utc_now())
         assert manifest.total_bytes > 0 and bodies
     assert len(probes) == (2 if offset < 0 else 1)

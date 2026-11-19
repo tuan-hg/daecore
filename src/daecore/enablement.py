@@ -94,17 +94,20 @@ def sentinel_state(*, scope: Scope, project_root: Path | None = None) -> Sentine
     return disable_sentinel_state([sentinel_path(scope, project_root)])
 
 
-def sentinel_state_any(*, project_root: Path | None = None) -> SentinelState:
+def sentinel_state_any(*, project_root: Path | None = None, require_readable: bool = False) -> SentinelState:
     """Composed three-state probe across user and (optional) project scope.
 
     A readable ``disabled`` anywhere is a definite fence regardless of the
     other scope. Otherwise one unreadable scope leaves the composition
     ``indeterminate``: the fence the operator may have set there cannot be
-    ruled out by the scope that did read cleanly.
+    ruled out by the scope that did read cleanly. For an operation that needs
+    every applicable scope to be readable, a probe fault takes precedence.
     """
     states = [sentinel_state(scope='user')]
     if project_root is not None:
         states.append(sentinel_state(scope='project', project_root=project_root))
+    if require_readable and 'indeterminate' in states:
+        return 'indeterminate'
     if 'disabled' in states:
         return 'disabled'
     if 'indeterminate' in states:

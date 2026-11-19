@@ -29,8 +29,8 @@ def assurance_declarations() -> FeatureDeclarations:
         allowed_disabled_reasons=frozenset(),
         activation_probe_id=_PROVIDER_ID,
         entrypoint_refs=(
-            "cli:memory send",
-            "cli:memory receive",
+            "cli:memory export",
+            "cli:memory import",
             "cli:relocate",
             "cli:memory restore",
         ),

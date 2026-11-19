@@ -1,4 +1,4 @@
-"""Fresh-process verification of a published continuity transfer.
+"""Fresh-process verification of memories added from an export file.
 
 Runs as ``python -m daecore.transfer._verify`` with a JSON document on stdin
 naming the installation home and the identities publication expects. The

@@ -1,23 +1,18 @@
-"""Source-side snapshot capture into bounded encrypted staging.
+"""Prepare an export from one read transaction on this device's memory store.
 
-The source store is opened read-only and read inside one transaction. Every
-row is serialized into an encrypted staging database under the source's own
-transfer key; a second pass over that staging turns the old device's native
-memory into owned memory, folds the duplicates that content-derived identity
-creates, re-keys the whole reference graph, and packs the result into chunks
-described by one deterministic manifest. Nothing plaintext touches disk and the
-source store is never mutated.
-
-Both passes are ordered scans, not per-record lookups: pass one stages every
-row with the key it will be ordered by, one bulk update rewrites the record
-group keys, and pass two streams each member kind once, grouping
-consecutive rows that share a published identity.
+Eligible agent memories become saved memories in encrypted staging. There,
+memories with the same saved identity are combined, their references are
+rewritten, and the ordered member lines are checked and hashed for the manifest.
+An enabled installation may finish an interrupted correction undo before the
+read transaction begins.
 """
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
+from contextlib import closing
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -26,18 +21,12 @@ from daecore.memory.records.correction_history.undone_effects import UndoneEffec
 from daecore.transfer.citations import CitationConversion, OwnedCopy
 from daecore.transfer.contracts import (
     DISK_SAFETY_MARGIN_BYTES,
-    MAX_CHUNKS,
     MAX_TOTAL_BYTES,
-    ChunkEntry,
-    ReceiveRequest,
-    TransferManifest,
     TransferRefusal,
-    sha256_hex,
 )
 from daecore.transfer.convert import (
     NativeTarget,
     absorbed_native_event,
-    arrival_is_due,
     build_converted_record,
     converted_creation_event,
     lifecycle_input_event_types,
@@ -53,7 +42,6 @@ from daecore.transfer.members import (
     MEMBER_RECORD,
     REPAIR_DOCTOR,
     REPAIR_SOURCES,
-    ChunkPacker,
     MemberValidator,
     carried_correction,
     decode_member,
@@ -68,9 +56,7 @@ _STAGING_DDL = (
     'source_key TEXT NOT NULL, sort_key TEXT NOT NULL, line BLOB NOT NULL)',
     'CREATE INDEX IF NOT EXISTS members_by_group ON members (kind, target_id)',
     'CREATE INDEX IF NOT EXISTS members_by_order ON members (kind, sort_key, target_id, seq)',
-    'CREATE TABLE IF NOT EXISTS chunks ('
-    'idx INTEGER PRIMARY KEY, sha256 TEXT NOT NULL, bytes INTEGER NOT NULL, '
-    'payload BLOB NOT NULL)',
+    'CREATE TABLE final_members (line BLOB NOT NULL)',
 )
 
 # A native record may travel only while its source family is a live consent
@@ -79,8 +65,8 @@ _STAGING_DDL = (
 _TRANSFERABLE_FAMILY_LIFECYCLES = frozenset({'current', 'pending'})
 
 
-class SenderStaging:
-    """Encrypted, bounded staging for serialized members and packed chunks."""
+class ExportStaging:
+    """Encrypted, bounded staging for serialized members and final member lines."""
 
     def __init__(self, path: Path, key: bytes) -> None:
         from daecore.storage.database import open_encrypted_db
@@ -209,28 +195,17 @@ class SenderStaging:
         finally:
             cursor.close()
 
-    def store_chunk(self, index: int, payload: bytes) -> ChunkEntry:
-        digest = sha256_hex(payload)
-        self._conn.execute(
-            'INSERT INTO chunks(idx, sha256, bytes, payload) VALUES (?, ?, ?, ?)',
-            (int(index), digest, len(payload), payload),
-        )
-        return ChunkEntry(int(index), len(payload), digest)
+    def append_line(self, line: bytes) -> None:
+        self._conn.execute('INSERT INTO final_members VALUES (?)', (line,))
 
     def discard_members(self) -> None:
         self._conn.execute('DELETE FROM members')
         self.citations.discard()
         self._conn.commit()
 
-    def iter_chunks(self, start: int = 0) -> Iterator[tuple[int, bytes]]:
-        cursor = self._conn.execute(
-            'SELECT idx, payload FROM chunks WHERE idx >= ? ORDER BY idx', (int(start),),
-        )
-        while True:
-            row = cursor.fetchone()
-            if row is None:
-                return
-            yield int(row[0]), bytes(row[1])
+    def member_lines(self) -> Iterator[bytes]:
+        for (line,) in self._conn.execute('SELECT line FROM final_members ORDER BY rowid'):
+            yield line
 
 
 def _staging_refusal(exc: BaseException) -> TransferRefusal | None:
@@ -241,7 +216,7 @@ def _staging_refusal(exc: BaseException) -> TransferRefusal | None:
     if isinstance(exc, OSError | EncryptedDbUnavailable) or is_database_error(exc):
         return TransferRefusal(
             'source_not_ready',
-            f'the encrypted source snapshot could not be read or staged '
+            f'the encrypted snapshot on this device could not be read or staged '
             f'({term.error_kind(exc)})',
             repair=REPAIR_DOCTOR,
         )
@@ -250,81 +225,23 @@ def _staging_refusal(exc: BaseException) -> TransferRefusal | None:
 
 @dataclass(frozen=True)
 class SourceSnapshot:
-    manifest: TransferManifest
-    digest: str
-    staging: SenderStaging
+    export_id: str
+    created_at: datetime
+    counts: dict[str, int]
+    payload_sha256: str
+    total_bytes: int
+    staging: ExportStaging
     incarnations: dict[str, str]
     withheld_native_records: int
     """Native records kept back because this device permanently forgot that memory."""
+    converted_kinds: tuple[str, ...] = ()
     native_identities: frozenset[str] = frozenset()
     erasure_generation: int = 0
     source_store_present: bool = True
 
-
-def expected_publication_after_withholding(
-    snapshot: SourceSnapshot,
-    withheld_record_bitmap: bytes,
-    withheld_count: int,
-) -> tuple[dict[str, int], list[str]]:
-    """Reproduce exact destination counts from the source's retained snapshot."""
-
-    from daecore.memory.records.continuity_provenance import CONTINUITY_TRANSFER_SUBTYPE
-    from daecore.transfer.members import decode_member, iter_member_lines
-
-    offered_ids = tuple(snapshot.incarnations)
-    expected_bytes = (len(offered_ids) + 7) // 8
-    if len(withheld_record_bitmap) != expected_bytes:
-        raise TransferRefusal(
-            'frame_invalid',
-            'the destination erasure bitmap does not match this snapshot',
-        )
-    if offered_ids and len(offered_ids) % 8:
-        used_mask = (1 << (len(offered_ids) % 8)) - 1
-        if withheld_record_bitmap[-1] & ~used_mask:
-            raise TransferRefusal(
-                'frame_invalid',
-                'the destination erasure bitmap has non-canonical padding',
-            )
-    if sum(byte.bit_count() for byte in withheld_record_bitmap) != withheld_count:
-        raise TransferRefusal(
-            'frame_invalid',
-            'the destination erasure bitmap disagrees with its count',
-        )
-    withheld = {
-        record_id
-        for index, record_id in enumerate(offered_ids)
-        if withheld_record_bitmap[index // 8] & (1 << (index % 8))
-    }
-    counts = {'records': 0, 'converted_records': 0, 'events': 0, 'corrections': 0}
-    record_ids: list[str] = []
-    chunks = (body for _index, body in snapshot.staging.iter_chunks())
-    for line in iter_member_lines(chunks):
-        kind, data = decode_member(line)
-        if kind == MEMBER_RECORD:
-            record_id = str(data.get('id') or '')
-            if record_id in withheld:
-                continue
-            record_ids.append(record_id)
-            counts['records'] += 1
-            if data.get('pending_winner_for') in withheld:
-                counts['corrections'] += 1  # The destination records why this staged replacement was retired.
-            if data.get('origin_subtype') == CONTINUITY_TRANSFER_SUBTYPE:
-                counts['converted_records'] += 1
-            # The destination adds exactly one arrival anchor per record that
-            # lands owned, including inactive history. Counting them here keeps the source's
-            # proof exact rather than approximate: it still names every event
-            # the destination may hold, it just stopped assuming that set is
-            # only the one it sent.
-            if arrival_is_due(data.get('origin')):
-                counts['events'] += 1
-        elif kind == MEMBER_EVENT:
-            if str(data.get('record_id') or '') not in withheld:
-                counts['events'] += 1
-        elif kind == MEMBER_CORRECTION:
-            from daecore.memory.canonical.correction_transfer import TransferredCorrection
-
-            counts['corrections'] += int(TransferredCorrection.from_dict(data).survives(withheld))
-    return counts, record_ids
+    def member_lines(self) -> Iterator[bytes]:
+        """Read the validated member stream in its original order."""
+        return self.staging.member_lines()
 
 
 @dataclass
@@ -343,7 +260,7 @@ class _Conversion:
     # citation edge, active or historical, is derived from.
     citing_incarnations: dict[str, str] = field(default_factory=dict)
 
-    def _offered(self) -> Iterator[NativeTarget]:
+    def offered_targets(self) -> Iterator[NativeTarget]:
         return (
             native for target_id, native in self.natives.items()
             if target_id not in self.withheld
@@ -352,12 +269,12 @@ class _Conversion:
     @property
     def converted_native_records(self) -> int:
         """Native records that become owned memory or fold into it."""
-        return sum(native.count for native in self._offered())
+        return sum(native.count for native in self.offered_targets())
 
     @property
     def minted_records(self) -> int:
         """Owned identities that exist only because native memory converted."""
-        return sum(1 for native in self._offered() if not native.owned_canonical)
+        return sum(1 for native in self.offered_targets() if not native.owned_canonical)
 
     @property
     def withheld_native_records(self) -> int:
@@ -368,12 +285,7 @@ REPAIR_FORGET_STATUS = 'daecore forget status'
 
 
 def _refuse_scheduled_erasure(config: Any) -> None:
-    """An erasure the operator already ordered must not outlive the source.
-
-    Export opens the source read-only and never converges erasure itself, so
-    a scheduled or executing request refuses the transfer until it has run
-    or been undone.
-    """
+    """Refuse export while a forget request is scheduled or executing."""
     from daecore.memory.erasure_selection import ForgetError
     from daecore.memory.forget import unresolved_forget_requests
 
@@ -382,14 +294,14 @@ def _refuse_scheduled_erasure(config: Any) -> None:
     except ForgetError as exc:
         raise TransferRefusal(
             'source_state_inconsistent',
-            f'the source erasure authority cannot be read: {exc}',
+            f'this device’s forget decisions cannot be read: {exc}',
             repair=REPAIR_DOCTOR,
         ) from exc
     if unresolved:
         raise TransferRefusal(
             'source_erasure_pending',
-            f'{term.count(len(unresolved), "scheduled erasure request")} not yet run on '
-            'this source; wait for them or undo them, then export again',
+            f'this device has {term.count(len(unresolved), "unfinished forget request")}. '
+            'Once all requests have run or been undone, run `daecore memory export` again',
             repair=REPAIR_FORGET_STATUS,
         )
 
@@ -404,15 +316,15 @@ def _refuse_unapplied_erasure(config: Any, store: Any) -> None:
     except ForgetError as exc:
         raise TransferRefusal(
             'source_state_inconsistent',
-            f'the source erasure authority cannot be read: {exc}',
+            f'this device’s forget decisions cannot be read: {exc}',
             repair=REPAIR_DOCTOR,
         ) from exc
     if owed:
         raise TransferRefusal(
             'source_erasure_pending',
-            'permanent erasure markers have not been applied to the source store '
+            'permanent erasure markers have not been applied to this device’s memory store '
             'yet; open it normally (for example `daecore status`) so it converges, '
-            'then export again',
+            'then run `daecore memory export` again',
             repair=REPAIR_FORGET_STATUS,
         )
 
@@ -424,33 +336,43 @@ def _complete_source_cancellations(config, master_key):
     export an unresolved cancellation or silently authorize active writes.
     Scheduled privacy forgetting retains its separate wait/undo boundary.
     """
-    from contextlib import closing
 
+    from daecore.enablement import sentinel_state_any
     from daecore.memory.canonical.erasure_ledger import ErasureAuthority, daecore_home_for
     from daecore.memory.forget import erasure_convergence_required
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
+    from daecore.security.key_material import derive_memory_key
     from daecore.storage.database import StoreFsUnsafeError
 
     with ErasureAuthority.open(daecore_home_for(config), master_key=master_key, read_only=True) as authority:
         if not authority.exclusions().cancellations:
             return
     try:
-        with closing(MemoryStore(config, create=False, recovery_ro=True)) as observed:
+        with closing(MemoryStore(config, create=False, recovery_ro=True, encryption_key=derive_memory_key(master_key))) as observed:
             if not erasure_convergence_required(config, store=observed):
                 return
+        # Completing the undo opens the canonical store for writes.
+        if sentinel_state_any(project_root=Path.cwd()) != 'enabled':
+            raise TransferRefusal(
+                'source_erasure_pending',
+                'this device must apply pending forget or correction decisions before exporting. '
+                'Check that Daecore is enabled, then export again',
+                repair='daecore status',
+            )
         with closing(MemoryStore(config, create=False)) as recovered:
             _refuse_unapplied_erasure(config, recovered)
     except (StoreFsUnsafeError, StoreNotProvisionedError) as exc:
         raise TransferRefusal('source_erasure_pending',
-                              'the source has unfinished cancellation recovery and cannot be opened actively; '
-                              'restore it to a supported local home and complete recovery before exporting',
+                              'this device cannot finish recovering an undone correction in its current home. '
+                              'Restore the store to a supported local home and complete recovery before exporting',
                               repair=REPAIR_DOCTOR) from exc
 
 
 def capture_source_snapshot(
     config: Any,
     *,
-    request: ReceiveRequest,
+    export_id: str,
+    created_at: datetime,
     staging_path: Path,
     transfer_key: bytes,
     master_key: bytes,
@@ -465,19 +387,8 @@ def capture_source_snapshot(
     back rather than converted, so a move never re-owns forgotten text.
     """
     from daecore.memory.canonical.errors import MemoryStoreIntegrityError
-    from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
-    from daecore.memory.consent import NativeConsentError, consent_state
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
-    from daecore.schema_versions import MEMORY_SCHEMA_VERSION
-
-    try:
-        ledger = consent_state()
-    except NativeConsentError as exc:
-        raise TransferRefusal(
-            'source_state_inconsistent',
-            f'native-source consent cannot be read: {exc}',
-            repair=REPAIR_SOURCES,
-        ) from exc
+    from daecore.security.key_material import derive_memory_key
 
     _refuse_scheduled_erasure(config)
     _complete_source_cancellations(config, master_key)
@@ -485,11 +396,11 @@ def capture_source_snapshot(
     if file_probe.path_exists(staging_path):
         raise TransferRefusal(
             'source_busy',
-            'the source staging path is already in use; retry after the other export finishes',
+            'the export staging path on this device is already in use. Retry after the other export finishes',
         )
     _require_source_staging_space(config, staging_path.parent)
     try:
-        staging = SenderStaging(staging_path, transfer_key)
+        staging = ExportStaging(staging_path, transfer_key)
     except Exception as exc:
         refusal = _staging_refusal(exc)
         if refusal is not None:
@@ -498,23 +409,26 @@ def capture_source_snapshot(
     try:
         conversion = _Conversion(mapping={}, natives={}, withheld=set())
         try:
-            store = MemoryStore(config, create=False, recovery_ro=True)
+            store = MemoryStore(config, create=False, recovery_ro=True, encryption_key=derive_memory_key(master_key))
         except StoreNotProvisionedError:
             store = None
         try:
-            admission = _source_erasure_admission(config, store, master_key)
+            floor = store.database.erasure_generation_floor() if store is not None else 0
+            admission = _source_erasure_admission(config, floor, master_key)
             if store is not None:
                 _refuse_unapplied_erasure(config, store)
-                conversion = _stage_body_members(store, staging, ledger, admission)
+                conversion = _stage_body_members(store, staging, admission)
                 # An erasure sealed while the snapshot was read would have
                 # travelled as live rows; the read is one transaction, so a
                 # second look after it closes the window.
                 _refuse_unapplied_erasure(config, store)
                 _refuse_scheduled_erasure(config)
+            else:
+                _source_consent()
         except MemoryStoreIntegrityError as exc:
             raise TransferRefusal(
                 'source_state_inconsistent',
-                f'the source memory store cannot be read completely: {exc}',
+                f'the memory store on this device cannot be read completely: {exc}',
                 repair=REPAIR_DOCTOR,
             ) from exc
         finally:
@@ -524,66 +438,41 @@ def capture_source_snapshot(
             staging.align_record_groups()
         staging.commit()
 
-        validator = MemberValidator(request_id=request.request_id)
-        packer = ChunkPacker()
-        chunks: list[ChunkEntry] = []
+        validator = MemberValidator(export_id=export_id)
         payload_hash = hashlib.sha256()
         payload_bytes = 0
-
-        def _emit(chunk_body: bytes) -> None:
-            nonlocal payload_bytes
-            if len(chunks) >= MAX_CHUNKS:
-                raise TransferRefusal('limit_exceeded', 'source snapshot exceeds the chunk-count limit')
-            payload_bytes += len(chunk_body)
-            if payload_bytes > MAX_TOTAL_BYTES:
-                raise TransferRefusal('limit_exceeded', 'source snapshot exceeds the total-byte limit')
-            entry = staging.store_chunk(len(chunks), chunk_body)
-            chunks.append(entry)
-            payload_hash.update(chunk_body)
-
         with validator.checking(staging_path.parent):
-            for kind, data in _published_members(staging, conversion, request=request):
-                # Validate the final post-rewrite/post-scrub payload before it is
-                # packed. This calls the production record validator through
-                # MemoryRecord.from_dict; destination validation repeats it.
+            for kind, data in _published_members(staging, conversion, export_id=export_id, created_at=created_at):
                 validator.observe(kind, data)
-                emitted = packer.add(encode_member(kind, data))
-                if emitted is not None:
-                    _emit(emitted)
-            tail = packer.flush()
-            if tail is not None:
-                _emit(tail)
+                line = encode_member(kind, data)
+                payload_bytes += len(line)
+                if payload_bytes > MAX_TOTAL_BYTES:
+                    raise TransferRefusal('limit_exceeded', 'this device’s memory snapshot exceeds the total-byte limit')
+                staging.append_line(line)
+                payload_hash.update(line)
         staging.discard_members()
         counts = validator.published_counts()
         converted = conversion.converted_native_records
         minted = conversion.minted_records
-        manifest = TransferManifest(
-            request_id=request.request_id,
-            recipient_fingerprint=request.recipient_fingerprint,
-            memory_schema_version=MEMORY_SCHEMA_VERSION,
-            encrypted_schema_version=ENCRYPTED_SCHEMA_VERSION,
-            counts={
-                'records': counts['records'],
-                'preserved_records': counts['records'] - minted,
-                'converted_native_records': converted,
-                'combined_native_duplicates': converted - minted,
-                'events': counts['events'],
-                'corrections': counts['corrections'],
-            },
-            chunks=tuple(chunks),
-            payload_sha256=payload_hash.hexdigest(),
-        )
-        # The source and destination must enforce the same public limits. The
-        # constructor is intentionally light; canonical parsing is the shared
-        # contract validator.
-        manifest = TransferManifest.from_dict(manifest.as_dict())
-        validator.require_counts(manifest.counts)
+        offered = {
+            'records': counts['records'],
+            'preserved_records': counts['records'] - minted,
+            'converted_native_records': converted,
+            'combined_native_duplicates': converted - minted,
+            'events': counts['events'],
+            'corrections': counts['corrections'],
+        }
+        validator.require_counts(offered)
         return SourceSnapshot(
-            manifest=manifest,
-            digest=manifest.digest(),
+            export_id=export_id,
+            created_at=created_at,
+            counts=offered,
+            payload_sha256=payload_hash.hexdigest(),
+            total_bytes=payload_bytes,
             staging=staging,
-            incarnations=dict(validator.incarnations),
+            incarnations=validator.incarnations,
             withheld_native_records=conversion.withheld_native_records,
+            converted_kinds=tuple(sorted({kind for native in conversion.offered_targets() for kind in native.kinds})),
             native_identities=frozenset(target_id for target_id, native in conversion.natives.items()
                                         if not native.owned_canonical and target_id not in conversion.withheld),
             erasure_generation=admission.generation,
@@ -595,11 +484,11 @@ def capture_source_snapshot(
         try:
             staging.close()
         except Exception as cleanup_failure:  # noqa: BLE001 - the original failure is raised with this one noted
-            exc.add_note(f'source snapshot connection cleanup failed ({term.error_kind(cleanup_failure)})')
+            exc.add_note(f'closing the export snapshot failed ({term.error_kind(cleanup_failure)})')
         if isinstance(exc, RecursionError):
             raise TransferRefusal(
                 'source_state_inconsistent',
-                'a source payload is nested too deeply to transfer safely',
+                'a saved item on this device is nested too deeply for an export file',
                 repair=REPAIR_DOCTOR,
             ) from exc
         if isinstance(exc, Exception):
@@ -626,9 +515,9 @@ def _require_source_staging_space(config: Any, parent: Path) -> None:
                         source_bytes += candidate.stat().st_size
         except OSError as exc:
             raise TransferRefusal('source_not_ready',
-                                  f'the source staging space cannot be measured ({term.error_kind(exc)})',
+                                  f'free space for encrypted staging on this device cannot be measured ({term.error_kind(exc)})',
                                   repair=REPAIR_DOCTOR) from exc
-        # Serialized members and packed chunks coexist in encrypted staging.
+        # Serialized members and final member lines coexist in encrypted staging.
         needed = source_bytes * 3 + DISK_SAFETY_MARGIN_BYTES
         return disk_capacity.assess_capacity(((parent, needed),))
 
@@ -638,40 +527,17 @@ def _require_source_staging_space(config: Any, parent: Path) -> None:
     if capacity is not None:
         raise TransferRefusal(
             'insufficient_space',
-            f'the source needs {term.format_bytes(capacity.required_bytes)} free for encrypted staging and has '
+            f'this device needs {term.format_bytes(capacity.required_bytes)} free for encrypted staging and has '
             f'{term.format_bytes(capacity.free_bytes)}',
         )
     if not result.allowed:
         error = result.after.error
         raise TransferRefusal(
             'source_not_ready',
-            ('the source staging space cannot be measured'
+            ('free space for encrypted staging on this device cannot be measured'
              + (f' ({term.error_kind(error.cause)})' if error is not None else '')),
             repair=REPAIR_DOCTOR,
         ) from (error.cause if error is not None else None)
-
-
-def erasure_guard(config: Any, snapshot: SourceSnapshot, *, master_key: bytes) -> Callable[[], None]:
-    """Prove erasure has not advanced, repeating the full proof only after the ledger changes.
-
-    Every scheduled request and every completed erasure rewrites the erasure
-    ledger, so an unchanged ledger cannot have advanced. The full proof opens
-    and integrity-checks the whole source store, which per chunk made a
-    transfer's cost grow with chunk count times store size.
-    """
-    from daecore.memory.forget import erasure_ledger_stamp
-
-    proven = object()
-
-    def check() -> None:
-        nonlocal proven
-        stamp = erasure_ledger_stamp(config)
-        if stamp == proven:
-            return
-        refuse_erasure_after_snapshot(config, snapshot, master_key=master_key)
-        proven = stamp
-
-    return check
 
 
 def refuse_erasure_after_snapshot(
@@ -682,25 +548,25 @@ def refuse_erasure_after_snapshot(
 ) -> None:
     """Refuse if source erasure authority advanced after staging.
 
-    Each send window checks both owned incarnations and newly derived native
-    identities. Bytes already transmitted cannot be recalled.
+    Check both owned incarnations and newly derived native identities before publishing the file.
     """
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
+    from daecore.security.key_material import derive_memory_key
 
     _refuse_scheduled_erasure(config)
     try:
-        store = MemoryStore(config, create=False, recovery_ro=True)
+        store = MemoryStore(config, create=False, recovery_ro=True, encryption_key=derive_memory_key(master_key))
     except StoreNotProvisionedError as exc:
         if snapshot.source_store_present:
             raise TransferRefusal(
                 'source_state_inconsistent',
-                'the source store disappeared after its snapshot was prepared',
+                'the memory store on this device disappeared after its snapshot was prepared',
                 repair=REPAIR_DOCTOR,
             ) from exc
         store = None
     try:
         floor = store.database.erasure_generation_floor() if store is not None else snapshot.erasure_generation
-        admission = _source_erasure_admission(config, store, master_key)
+        admission = _source_erasure_admission(config, floor, master_key)
         refused = [
             record_id
             for record_id, incarnation_id in snapshot.incarnations.items()
@@ -710,8 +576,8 @@ def refuse_erasure_after_snapshot(
                 or any(admission.is_identity_refused(identity) for identity in snapshot.native_identities)):
             raise TransferRefusal(
                 'source_erasure_pending',
-                'permanent erasure advanced after the source snapshot was prepared; '
-                'create a new receive request and export the current source state',
+                'forget decisions on this device changed after the snapshot was prepared; '
+                'run `daecore memory export` again',
                 repair=REPAIR_FORGET_STATUS,
             )
     finally:
@@ -719,7 +585,7 @@ def refuse_erasure_after_snapshot(
             store.close()
 
 
-def _source_erasure_admission(config: Any, store: Any, master_key: bytes) -> Any:
+def _source_erasure_admission(config: Any, floor: int, master_key: bytes) -> Any:
     """This installation's permanent erasure authority, proven against its store."""
     from daecore.memory.canonical.erasure_ledger import (
         ErasureAuthorityError,
@@ -730,13 +596,13 @@ def _source_erasure_admission(config: Any, store: Any, master_key: bytes) -> Any
     try:
         return erasure_admission(
             daecore_home_for(config),
-            generation_floor=store.database.erasure_generation_floor() if store is not None else 0,
+            generation_floor=floor,
             master_key=master_key,
         )
     except ErasureAuthorityError as exc:
         raise TransferRefusal(
             'source_state_inconsistent',
-            f'the source erasure authority cannot be read: {exc}',
+            f'this device’s forget decisions cannot be read: {exc}',
             repair=REPAIR_DOCTOR,
         ) from exc
 
@@ -746,10 +612,20 @@ def _source_erasure_admission(config: Any, store: Any, master_key: bytes) -> Any
 # ---------------------------------------------------------------------------
 
 
+def _source_consent():
+    from daecore.memory.consent import NativeConsentError, consent_state
+
+    try:
+        return consent_state()
+    except NativeConsentError as exc:
+        raise TransferRefusal(
+            'source_state_inconsistent', f'agent memory connections on this device cannot be read: {exc}', repair=REPAIR_SOURCES,
+        ) from exc
+
+
 def _stage_body_members(
     store: Any,
-    staging: SenderStaging,
-    ledger: dict[str, dict[str, Any]],
+    staging: ExportStaging,
     admission: Any,
 ) -> _Conversion:
     from daecore.memory.mirrored_documents import MirroredFiles
@@ -779,68 +655,75 @@ def _stage_body_members(
     def retained(event):
         return event.record_id not in mapping and owned_event_transfers(event)
 
-    for sequence, (kind, item) in enumerate(store.database.iter_transfer_snapshot(retained_event=retained)):
-        if kind == 'meta':
-            continue
-        if kind != 'record':
-            # The database emits all records before their events.
-            # Resolve the owned/native overlap and erasure fence before an
-            # event is interpreted, because a withheld native's event does not
-            # need (and must not be allowed) to veto the rest of the transfer.
-            _finalize_native_admission()
-        if kind == 'record':
-            data = item.to_dict()
-            if item.origin is Origin.IMPORTED:
-                _require_live_family(item, ledger)
-                target_id = native_target_id(item.content)
-                mapping[item.id] = target_id
-                # Citations of this record convert only against its note file as it is now.
-                staging.citations.capture(item.id, note_files.of(item))
-                native = natives.get(target_id)
-                if native is None:
-                    native = natives[target_id] = NativeTarget(target_id)
-                native.observe(record=item, kind=str(item.origin_subtype or ''))
-            else:
-                target_id = item.id
-                # Every owned record's citation history follows the record's
-                # re-binding, whether or not it still cites anything.
-                citing_incarnations[item.id] = str(item.incarnation_id)
-            staging.append_member(
-                MEMBER_RECORD,
-                target_id=target_id,
-                source_key=item.id,
-                key=sort_key(item.created_at, target_id),
-                line=encode_member(MEMBER_RECORD, data),
-            )
-        elif kind == 'event':
-            if item.record_id in mapping:
-                # A mirror's events are its old machine's syncs and custody: none
-                # crosses, and one a mirror cannot earn refuses the transfer.
-                if mapping[item.record_id] not in withheld:
-                    require_local_native_event(item.event_type.value, item.record_id)
-                continue
-            # Authored history crosses without local lifecycle credit.
-            # Deliveries and classifier work stay on their installation;
-            # the destination anchors its attention on arrival.
-            if not owned_event_transfers(item):
-                continue
-            data = item.to_dict()
-            data['metadata'] = owned_event_metadata(item)
-            target_id = item.record_id
-            staging.append_member(
-                MEMBER_EVENT,
-                target_id=target_id,
-                source_key=item.event_id,
-                # Preserve causal receipt boundaries even when source clocks
-                # differ. Sorting events by wall time would move a carried
-                # future-dated edit after the destination's later local edit.
-                key=f'{sequence:020d}',
-                line=encode_member(MEMBER_EVENT, data),
-            )
-        elif kind == MEMBER_CORRECTION:
-            key = f'{sequence:020d}'
-            staging.append_member(MEMBER_CORRECTION, target_id=key, source_key=key, key=key,
-                                  line=encode_member(MEMBER_CORRECTION, item.to_dict()))
+    with closing(store.database.iter_transfer_snapshot(retained_event=retained)) as members:
+        if next(members, (None, None))[0] != 'meta':
+            raise TransferRefusal('source_state_inconsistent', 'this device’s memory snapshot has no opening metadata',
+                                  repair=REPAIR_DOCTOR)
+        # Read consent after the first store read pins the view containing these native records.
+        ledger = _source_consent()
+        for sequence, (kind, item) in enumerate(members, start=1):
+            if kind == 'meta':
+                raise TransferRefusal('source_state_inconsistent', 'this device’s memory snapshot repeated its opening metadata',
+                                      repair=REPAIR_DOCTOR)
+            if kind != 'record':
+                # The database emits all records before their events.
+                # Resolve the owned/native overlap and erasure fence before an
+                # event is interpreted, because a withheld native's event does not
+                # need (and must not be allowed) to veto the rest of the transfer.
+                _finalize_native_admission()
+            if kind == 'record':
+                data = item.to_dict()
+                if item.origin is Origin.IMPORTED:
+                    _require_live_family(item, ledger)
+                    target_id = native_target_id(item.content)
+                    mapping[item.id] = target_id
+                    # Citations of this record convert only against its note file as it is now.
+                    staging.citations.capture(item.id, note_files.of(item))
+                    native = natives.get(target_id)
+                    if native is None:
+                        native = natives[target_id] = NativeTarget(target_id)
+                    native.observe(record=item, kind=str(item.origin_subtype or ''))
+                else:
+                    target_id = item.id
+                    # Every owned record's citation history follows the record's
+                    # re-binding, whether or not it still cites anything.
+                    citing_incarnations[item.id] = str(item.incarnation_id)
+                staging.append_member(
+                    MEMBER_RECORD,
+                    target_id=target_id,
+                    source_key=item.id,
+                    key=sort_key(item.created_at, target_id),
+                    line=encode_member(MEMBER_RECORD, data),
+                )
+            elif kind == 'event':
+                if item.record_id in mapping:
+                    # A mirror's events are its old machine's syncs and custody: none
+                    # crosses, and one a mirror cannot earn refuses the transfer.
+                    if mapping[item.record_id] not in withheld:
+                        require_local_native_event(item.event_type.value, item.record_id)
+                    continue
+                # Authored history crosses without local lifecycle credit.
+                # Deliveries and classifier work stay on their installation;
+                # the destination anchors its attention on arrival.
+                if not owned_event_transfers(item):
+                    continue
+                data = item.to_dict()
+                data['metadata'] = owned_event_metadata(item)
+                target_id = item.record_id
+                staging.append_member(
+                    MEMBER_EVENT,
+                    target_id=target_id,
+                    source_key=item.event_id,
+                    # Preserve causal receipt boundaries even when source clocks
+                    # differ. Sorting events by wall time would move a carried
+                    # future-dated edit after the destination's later local edit.
+                    key=f'{sequence:020d}',
+                    line=encode_member(MEMBER_EVENT, data),
+                )
+            elif kind == MEMBER_CORRECTION:
+                key = f'{sequence:020d}'
+                staging.append_member(MEMBER_CORRECTION, target_id=key, source_key=key, key=key,
+                                      line=encode_member(MEMBER_CORRECTION, item.to_dict()))
     _finalize_native_admission()
     return _Conversion(
         mapping=mapping,
@@ -856,22 +739,22 @@ def _require_live_family(record: Any, ledger: dict[str, dict[str, Any]]) -> None
     if family is None:
         raise TransferRefusal(
             'source_state_inconsistent',
-            f'native record {record.id} names a source family this installation '
+            f'agent memory {record.id} names a source this device '
             'does not know',
             repair=REPAIR_SOURCES,
         )
     if record.metadata.get('_daecore_source_id') != family['source_id']:
         raise TransferRefusal(
             'source_state_inconsistent',
-            f'native record {record.id} does not belong to this installation\'s source identity',
+            f'agent memory {record.id} does not belong to its connected source on this device',
             repair=REPAIR_SOURCES,
         )
     lifecycle = str(family.get('lifecycle'))
     if lifecycle not in _TRANSFERABLE_FAMILY_LIFECYCLES:
         raise TransferRefusal(
             'source_state_inconsistent',
-            f'native record {record.id} belongs to a source family that is '
-            f'{lifecycle}; finish that transition before transferring',
+            f'agent memory {record.id} belongs to a source on this device that is '
+            f'{lifecycle}. Finish that transition before exporting',
             repair=f'daecore sync disconnect {family.get("source_ref")}',
         )
 
@@ -882,10 +765,11 @@ def _require_live_family(record: Any, ledger: dict[str, dict[str, Any]]) -> None
 
 
 def _published_members(
-    staging: SenderStaging,
+    staging: ExportStaging,
     conversion: _Conversion,
     *,
-    request: ReceiveRequest,
+    export_id: str,
+    created_at: datetime,
 ) -> Iterator[tuple[str, dict[str, Any]]]:
     from daecore.memory.canonical.reference_cleanup import (
         scrub_event_fields,
@@ -928,14 +812,14 @@ def _published_members(
                     native,
                     winner=_winner(group, native),
                     contributors=contributors,
-                    request_id=request.request_id,
+                    export_id=export_id,
                 )
         published = citations.record(published)
         published = rewrite_record_references(published, mapping)
         if erased:
             published, _changed = scrub_record_references(published, erased)
         published = _restamp_lifecycle(
-            published, staging, request=request,
+            published, staging, export_id=export_id, created_at=created_at,
             native=natives.get(str(published['id'])),
         )
         yield (MEMBER_RECORD, published)
@@ -949,7 +833,7 @@ def _published_members(
             continue
         yield (
             MEMBER_EVENT,
-            converted_creation_event(native, request_id=request.request_id),
+            converted_creation_event(native, export_id=export_id),
         )
 
     for group in staging.iter_groups(MEMBER_EVENT):
@@ -974,7 +858,7 @@ def _published_members(
             continue
         yield (
             MEMBER_EVENT,
-            absorbed_native_event(native, request_id=request.request_id, occurred_at=request.created_at),
+            absorbed_native_event(native, export_id=export_id, occurred_at=created_at),
         )
     for group in staging.iter_groups(MEMBER_CORRECTION):
         for _key, data in group:
@@ -990,7 +874,7 @@ def _owned_payload(
             return payload
     raise TransferRefusal(
         'source_state_inconsistent',
-        'an owned memory disappeared between staging and packing',
+        'an owned memory disappeared while preparing the export file',
         repair=REPAIR_DOCTOR,
     )
 
@@ -1004,22 +888,20 @@ def _winner(
             return payload
     raise TransferRefusal(
         'source_state_inconsistent',
-        'a native memory disappeared between staging and packing',
+        'a native memory disappeared while preparing the export file',
         repair=REPAIR_DOCTOR,
     )
 
 
 __all__ = [
-    'SenderStaging',
+    'ExportStaging',
     'SourceSnapshot',
     'capture_source_snapshot',
-    'erasure_guard',
-    'expected_publication_after_withholding',
     'refuse_erasure_after_snapshot',
 ]
 
 
-def _restamp_lifecycle(payload, staging, *, request, native):
+def _restamp_lifecycle(payload, staging, *, export_id, created_at, native):
     """Re-derive one owned record's lifecycle from the events that CROSS.
 
     A stored lifecycle projection is only as true as the events behind it, and
@@ -1044,7 +926,7 @@ def _restamp_lifecycle(payload, staging, *, request, native):
     events = []
     if native is not None and not native.owned_canonical:
         events.append(MemoryEvent.from_dict(
-            converted_creation_event(native, request_id=request.request_id),
+            converted_creation_event(native, export_id=export_id),
         ))
     events.extend(
         MemoryEvent.from_dict({**event, 'record_id': record.id})
@@ -1052,14 +934,14 @@ def _restamp_lifecycle(payload, staging, *, request, native):
     )
     # Creation and arrival are the only inputs here. Carried assertions grant no
     # credit, so there are no assertion effects for a correction undo to withdraw.
-    # Include a source clock ahead of request time. Receipt resets the local timer.
-    horizon = max([request.created_at, *(event.created_at for event in events)])
+    # Include a source clock ahead of the export time. Receipt resets the local timer.
+    horizon = max([created_at, *(event.created_at for event in events)])
     materialize_lifecycle(record, events=events, undone=UndoneEffects(), now=horizon)
     stamped = record.to_dict()
     return {**payload, **{key: stamped[key] for key in LIFECYCLE_RECORD_FIELDS}}
 
 
-def _citation_conversion(staging: SenderStaging, conversion: _Conversion) -> CitationConversion:
+def _citation_conversion(staging: ExportStaging, conversion: _Conversion) -> CitationConversion:
     """Decide every citation of the native memory this snapshot offers.
 
     A minted record keeps its winner's incarnation and derives its content

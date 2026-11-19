@@ -1,8 +1,8 @@
-"""Citation conversion over the sender's encrypted temporary database.
+"""Citation conversion over the encrypted export staging database.
 
 Captured files, retained assertions and conversion decisions stay on disk.
 Only one assertion and a small cache of files and owned copies are read at a
-time. Publication rewrites a member and its history from the same decisions.
+time. Export rewrites each member and its history from the same decisions.
 """
 from __future__ import annotations
 
@@ -61,7 +61,7 @@ class CitationConversion:
     Every retained version of an edge must agree on an eligible owned copy.
     For one owner's colliding edges the lowest original edge converts; other
     citations retain their locators. A body's self-citation never converts.
-    The connection and its transaction belong to SenderStaging.
+    The connection and its transaction belong to ExportStaging.
     """
 
     def __init__(self, connection) -> None:

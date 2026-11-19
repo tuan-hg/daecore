@@ -4,7 +4,7 @@ from daecore.memory.records.contracts import memory_id
 from tests.transfer._harness import DESTINATION_USER, SOURCE_USER, TransferHomes
 
 
-def test_split_source_citations_keep_their_scope_across_a_real_transfer(tmp_path):
+def test_split_source_citations_keep_their_scope_in_an_export_file(tmp_path):
     homes = TransferHomes(tmp_path)
     paragraphs = [f'Paragraph {n}: ' + 'Keep the deployment checks together. ' * 24 for n in range(24)]
     long_file = '# Policy\n\n' + '\n\n'.join(paragraphs) + '\n\nEXCEPTION: Never deploy during a freeze.'
@@ -26,9 +26,9 @@ def test_split_source_citations_keep_their_scope_across_a_real_transfer(tmp_path
     original = source['records'][citing]
     unquoted = next(entry for entry in original.citations if entry['target_id'] == partial.id and entry['target_quote'] is None)
     homes.prepare_destination()
-    outcome, sent = homes.receive()
+    exported, outcome = homes.move()
     assert outcome.ok, outcome.to_dict()
-    assert sent['ok']
+    assert exported.ok
     destination = homes.read_store(homes.destination, DESTINATION_USER)
     record = destination['records'][citing]
     # An intact locator keeps the original broader source assertion. Quoting

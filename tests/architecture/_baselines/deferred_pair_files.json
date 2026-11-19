@@ -11,9 +11,6 @@
  "artifact_cleanup->daemon": [
   "artifact_cleanup.py"
  ],
- "artifact_cleanup->transfer": [
-  "artifact_cleanup.py"
- ],
  "assurance_runtime->backup": [
   "assurance_runtime/builtin.py",
   "assurance_runtime/provider_set.py"
@@ -185,7 +182,7 @@
   "sync/catchup.py"
  ],
  "transfer->artifact_cleanup": [
-  "transfer/receiver.py",
+  "transfer/import_flow.py",
   "transfer/snapshot.py"
  ],
  "transfer->config": [
@@ -193,10 +190,10 @@
  ],
  "transfer->daemon": [
   "transfer/_verify.py",
-  "transfer/cleanup.py",
   "transfer/completion.py",
+  "transfer/import_flow.py",
+  "transfer/import_job.py",
   "transfer/publish.py",
-  "transfer/receiver.py",
   "transfer/recovery.py"
  ],
  "transfer->retrieval": [

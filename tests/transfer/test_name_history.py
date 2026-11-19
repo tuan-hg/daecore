@@ -1,4 +1,4 @@
-"""A device transfer leaves machine-local name observations at the source."""
+"""An export file leaves local name observations on the exporting device."""
 from contextlib import closing
 
 from daecore.config import load_config
@@ -9,7 +9,7 @@ from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope
 
 
-def test_transfer_moves_memory_but_leaves_name_history_behind(homes):
+def test_export_moves_memory_but_leaves_name_history_behind(homes):
     homes.seed_source(imported=False, owned=0)
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
         with operation_scope(INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initiator=Initiator.INTERNAL):
@@ -32,8 +32,8 @@ def test_transfer_moves_memory_but_leaves_name_history_behind(homes):
         files_before = store.database.name_file_matches((named.id,))
         assert list(files_before.values()) == [('/workspace/alpha/config.py', '/workspace/beta/config.py')]
     homes.prepare_destination()
-    outcome, sent = homes.receive()
-    assert sent is not None and sent['ok'] and outcome.ok, (sent, outcome.to_dict())
+    exported, outcome = homes.move()
+    assert exported.ok and outcome.ok, (exported, outcome)
     with homes.as_destination(), closing(MemoryStore(load_config())) as store:
         assert store.get(record.id).content == record.content
         assert store.database.name_targets() == () and store.name_histories((record.id,)) == {}
@@ -44,7 +44,7 @@ def test_transfer_moves_memory_but_leaves_name_history_behind(homes):
         assert store.database.name_file_matches((named.id,)) == files_before
 
 
-def test_transfer_preserves_the_latest_authored_assertion_for_name_history(homes):
+def test_export_preserves_the_latest_authored_assertion_for_name_history(homes):
     from datetime import timedelta
 
     from daecore.config import load_config
@@ -60,8 +60,8 @@ def test_transfer_preserves_the_latest_authored_assertion_for_name_history(homes
                                    store.database.undone_effects_for_record(record.id))
         assert original.asserted_at == (NOW + timedelta(days=1)).timestamp()
     homes.prepare_destination()
-    outcome, sent = homes.receive()
-    assert sent is not None and sent['ok'] and outcome.ok
+    exported, outcome = homes.move()
+    assert exported.ok and outcome.ok
     with homes.as_destination(), closing(MemoryStore(load_config())) as store:
         received = assertion_basis(store.get(record.id), store.subject_events_for_record(record.id),
                                    store.database.undone_effects_for_record(record.id))

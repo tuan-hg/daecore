@@ -103,7 +103,11 @@ def test_screens_show_dates_as_people_read_them_and_close_each_problem_with_one_
     """No screen prints a stored date or timestamp, and no problem ends with two fix lines."""
     for path in sorted(SNAPSHOTS.glob('*.txt')):
         lines = path.read_text(encoding='utf-8').splitlines()
-        assert not [line for line in lines if _RAW_DATE.search(line)], path.name
+        for line in lines:
+            if path.name.split('.')[0] in {'export', 'export-saved', 'export-duplicates'}:
+                # The dated filename must be shown verbatim so the operator can find it.
+                line = re.sub(r'daecore-memories-\d{4}-\d{2}-\d{2}(?:-\d+)?\.daecore\b', '<export file>', line)
+            assert not _RAW_DATE.search(line), (path.name, line)
         fixes = [line.lstrip().startswith('fix:') for line in lines]
         assert not any(first and second for first, second in zip(fixes, fixes[1:], strict=False)), path.name
 

@@ -252,7 +252,7 @@ def test_internal_drift_plan_is_read_only() -> None:
 
 def test_transfer_publication_owns_only_the_state_it_replaces() -> None:
     descriptor = OPERATION_REGISTRY[
-        INTERNAL_OPERATION_TYPES['continuity-transfer-publication']
+        INTERNAL_OPERATION_TYPES['memory-import-publication']
     ]
     assert descriptor.permits(Authority.CANONICAL_STORE, Effect.REPLACE)
     assert descriptor.permits(Authority.INDEX_GENERATION, Effect.REPLACE)

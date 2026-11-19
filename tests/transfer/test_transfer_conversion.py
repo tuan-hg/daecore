@@ -86,13 +86,13 @@ def test_an_unrepresentable_converted_record_returns_a_typed_refusal() -> None:
             target,
             winner=winner,
             contributors=[winner],
-            request_id='b' * 64,
+            export_id='b' * 64,
         )
 
     assert refused.value.code == 'continuity_merge_unrepresentable'
 
 
-def test_manifest_conversion_split_is_proved_by_request_bound_events() -> None:
+def test_manifest_conversion_split_is_proved_by_export_bound_events() -> None:
     """Coordinated understatement cannot preserve the old arithmetic loophole."""
     from daecore.memory.records.contracts import memory_id
     from daecore.transfer.contracts import TransferRefusal
@@ -104,8 +104,8 @@ def test_manifest_conversion_split_is_proved_by_request_bound_events() -> None:
     from daecore.transfer.members import MEMBER_EVENT, MEMBER_RECORD, MemberValidator
     from tests._helpers.records import make_record
 
-    body = 'One native row becomes one request-bound owned memory.'
-    request_id = 'b' * 64
+    body = 'One native row becomes one export-bound owned memory.'
+    export_id = 'b' * 32
     winner = make_record(body).to_dict()
     winner['id'] = 'imp_' + 'c' * 64
     when = datetime(2026, 9, 1, tzinfo=UTC)
@@ -117,22 +117,22 @@ def test_manifest_conversion_split_is_proved_by_request_bound_events() -> None:
         count=1,
         winner_id=winner['id'],
     )
-    validator = MemberValidator(request_id=request_id)
+    validator = MemberValidator(export_id=export_id)
     validator.observe(
         MEMBER_RECORD,
         build_converted_record(
             target,
             winner=winner,
             contributors=[winner],
-            request_id=request_id,
+            export_id=export_id,
         ),
     )
     validator.observe(
         MEMBER_EVENT,
-        converted_creation_event(target, request_id=request_id),
+        converted_creation_event(target, export_id=export_id),
     )
 
-    with pytest.raises(TransferRefusal, match='request-bound events'):
+    with pytest.raises(TransferRefusal, match='export-bound events'):
         validator.require_counts({
             'records': 1,
             'preserved_records': 0,
@@ -187,7 +187,7 @@ def test_a_mirrored_memory_citation_travels_whole_but_an_unconverted_link_refuse
     assert refused.value.code == 'source_state_inconsistent'
 
 
-def test_an_event_type_without_a_transfer_ruling_is_refused() -> None:
+def test_an_event_type_without_a_export_policy_is_refused() -> None:
     """A type added later crosses only once the rule names it."""
     from types import SimpleNamespace
 
@@ -201,8 +201,8 @@ def test_an_event_type_without_a_transfer_ruling_is_refused() -> None:
 
 
 @pytest.mark.parametrize('kind', ['returned', 'classified'])
-def test_a_receiver_refuses_an_event_its_own_next_move_would_not_carry(kind) -> None:
-    """One rule decides what a sender carries and what a receiver takes."""
+def test_intake_refuses_an_event_its_own_next_move_would_not_carry(kind) -> None:
+    """Export and file validation use the same event policy."""
     from daecore.memory.records.contracts import MemoryEventType
     from daecore.memory.records.schema import MemoryEvent
     from daecore.transfer.contracts import TransferRefusal
@@ -269,10 +269,10 @@ def test_native_conversion_distinguishes_text_but_normalizes_line_endings(homes,
     target = memory_id(wordings[0])
     assert len({memory_id(text) for text in wordings}) == (1 if line_endings_only else 3)
 
-    outcome, sent = homes.receive()
+    exported, outcome = homes.move()
 
     assert outcome.ok is True, outcome.to_dict()
-    assert sent['ok'] is True
+    assert exported.ok is True
     assert outcome.offered_counts['converted_native_records'] == 4
     assert outcome.offered_counts['combined_native_duplicates'] == (2 if line_endings_only else 0)
     assert (
@@ -319,10 +319,10 @@ def test_a_native_duplicate_of_an_owned_memory_keeps_the_owned_record(homes) -> 
     homes.add_native_records([owned_body], seeded=seeded)
     homes.prepare_destination()
 
-    outcome, sent = homes.receive()
+    exported, outcome = homes.move()
 
     assert outcome.ok is True, outcome.to_dict()
-    assert sent['ok'] is True
+    assert exported.ok is True
     assert outcome.offered_counts['converted_native_records'] == 2
     assert outcome.offered_counts['combined_native_duplicates'] == 1
 
@@ -351,7 +351,7 @@ def test_a_native_duplicate_of_an_owned_memory_keeps_the_owned_record(homes) -> 
     absorbed = [
         event for event in events
         if event.event_id == absorbed_native_event_id(
-            str(outcome.request_id),
+            str(outcome.export_id),
             target,
             1,
         )
@@ -373,9 +373,9 @@ def test_a_native_refresh_history_never_becomes_lifecycle_credit(homes) -> None:
     homes.append_source_refresh_events(record_id, count=4)
     homes.prepare_destination()
 
-    outcome, sent = homes.receive()
+    exported, outcome = homes.move()
     assert outcome.ok is True, outcome.to_dict()
-    assert sent['ok'] is True
+    assert exported.ok is True
 
     target = memory_id(DECIMAL_NOTE)
     converted = _destination_records(homes)[target]
@@ -405,9 +405,9 @@ def test_notes_on_native_memory_cross_as_current_state(homes) -> None:
     (written,) = homes.read_store(homes.source, homes.source_user)['records'][first].metadata[ANNOTATIONS_KEY]
     homes.prepare_destination()
 
-    outcome, sent = homes.receive()
+    exported, outcome = homes.move()
     assert outcome.ok is True, outcome.to_dict()
-    assert sent['ok'] is True
+    assert exported.ok is True
 
     target = memory_id(DECIMAL_NOTE)
     destination = homes.read_store(homes.destination, DESTINATION_USER)
@@ -431,9 +431,9 @@ def test_references_to_native_memory_are_rewritten_and_bodies_are_not(homes) -> 
     homes.annotate_source_record(linker_id, note)
     homes.prepare_destination()
 
-    outcome, sent = homes.receive()
+    exported, outcome = homes.move()
     assert outcome.ok is True, outcome.to_dict()
-    assert sent['ok'] is True
+    assert exported.ok is True
 
     target = memory_id(DECIMAL_NOTE)
     records = _destination_records(homes)
@@ -465,9 +465,9 @@ def test_the_destination_keeps_its_own_native_sources_and_consent(homes, capsys)
     seeded['record_ids'] = sorted(seeded['record_ids'] + claude['imported_ids'])
     homes.prepare_destination()
 
-    outcome, sent = homes.receive()
+    exported, outcome = homes.move()
     assert outcome.ok is True, outcome.to_dict()
-    assert sent['ok'] is True
+    assert exported.ok is True
 
     # No old-device family reached the destination's consent at all.
     with homes.as_destination():
@@ -514,8 +514,8 @@ def test_disconnecting_a_local_source_cannot_remove_converted_memory(homes) -> N
 
     seeded = homes.seed_source()
     homes.prepare_destination()
-    outcome, sent = homes.receive()
-    assert outcome.ok is True and sent['ok'] is True
+    exported, outcome = homes.move()
+    assert outcome.ok is True and exported.ok is True
     converted = homes.destination_record_ids(seeded)
 
     homes.connect_local_codex_on_destination()
@@ -534,35 +534,20 @@ def test_disconnecting_a_local_source_cannot_remove_converted_memory(homes) -> N
 # ---------------------------------------------------------------------------
 
 
-def test_the_same_source_state_always_produces_the_same_manifest(homes) -> None:
-    """Conversion is a pure function of the snapshot, so a retry resumes."""
-    from daecore.transfer.contracts import Endpoint
-    from daecore.transfer.request import (
-        new_receive_request,
-        parse_receive_request,
-        receive_file_bytes,
-    )
-    from tests.transfer._harness import free_port
+def test_fixed_export_identity_and_time_produce_identical_member_bytes(homes) -> None:
+    """Only synthesized occurrences depend on the export identity."""
+    from daecore.time_utils import utc_now
 
     seeded = homes.seed_source()
     homes.add_native_records(
         [DECIMAL_NOTE, DECIMAL_REWORDED, OWNED_CONTENTS[1]], seeded=seeded,
     )
-    request, _key = new_receive_request(endpoint=Endpoint('127.0.0.1', free_port()))
-
-    first_manifest, first_bodies = homes.capture_snapshot(request)
-    reread = parse_receive_request(receive_file_bytes(request))
-    assert reread.created_at == request.created_at
-    second_manifest, second_bodies = homes.capture_snapshot(reread)
-
-    assert first_manifest.digest() == second_manifest.digest()
-    assert first_manifest.as_dict() == second_manifest.as_dict()
+    at = utc_now()
+    first_manifest, first_bodies = homes.capture_snapshot('a' * 32, at)
+    second_manifest, second_bodies = homes.capture_snapshot('a' * 32, at)
+    assert first_manifest.line() == second_manifest.line()
     assert first_bodies == second_bodies
-    # A retry of one request is byte-stable. A new request is a different
-    # transfer occurrence, so its synthesized event identities differ even
-    # though the population and accounting stay the same.
-    other, _other_key = new_receive_request(endpoint=Endpoint('127.0.0.1', free_port()))
-    third_manifest, third_bodies = homes.capture_snapshot(other)
+    third_manifest, third_bodies = homes.capture_snapshot('b' * 32, at)
     assert third_bodies != first_bodies
     assert third_manifest.counts == first_manifest.counts
 
@@ -582,9 +567,9 @@ def test_corpus_is_absent_and_its_citations_render_as_unavailable(homes) -> None
     )
     homes.prepare_destination()
 
-    outcome, sent = homes.receive()
+    exported, outcome = homes.move()
     assert outcome.ok is True, outcome.to_dict()
-    assert sent['ok'] is True
+    assert exported.ok is True
 
     records = _destination_records(homes)
     # The citation crosses as typed historical evidence, not as a corpus row.
@@ -633,9 +618,9 @@ def test_citations_into_the_source_workspaces_travel_unchanged_and_stay_unresolv
     homes.prepare_destination()
     (homes.workspace / 'docs' / 'deploy.md').write_text(deploy, encoding='utf-8')
 
-    outcome, sent = homes.receive()
+    exported, outcome = homes.move()
     assert outcome.ok is True, outcome.to_dict()
-    assert sent['ok'] is True
+    assert exported.ok is True
     (arrived,) = _destination_records(homes)[citing_id].citations
     assert arrived == cited
     with homes.receiving() as config:
@@ -650,9 +635,9 @@ def test_citations_into_the_source_workspaces_travel_unchanged_and_stay_unresolv
     onward.source = homes.destination
     onward.source_codex_root = homes.destination_codex_root
     onward.prepare_destination()
-    second, forwarded = onward.receive()
+    forwarded, second = onward.move()
     assert second.ok is True, second.to_dict()
-    assert forwarded['ok'] is True
+    assert forwarded.ok is True
     (again,) = onward.read_store(onward.destination, SECOND_USER)['records'][citing_id].citations
     assert again == cited
 
@@ -690,9 +675,9 @@ def test_a_second_move_carries_converted_memory_as_ordinary_owned_memory(homes, 
             for kind in local_types
         ])
     homes.prepare_destination()
-    first, sent = homes.receive()
+    exported, first = homes.move()
     assert first.ok is True, first.to_dict()
-    assert sent['ok'] is True
+    assert exported.ok is True
 
     target = memory_id(DECIMAL_NOTE)
     first_store = homes.read_store(homes.destination, SECOND_USER)
@@ -713,10 +698,10 @@ def test_a_second_move_carries_converted_memory_as_ordinary_owned_memory(homes, 
         onward.retire_on_source(target)
     onward.prepare_destination()
 
-    second, forwarded = onward.receive()
+    forwarded, second = onward.move()
 
     assert second.ok is True, second.to_dict()
-    assert forwarded['ok'] is True
+    assert forwarded.ok is True
     assert second.offered_counts['converted_native_records'] == 0
     assert second.offered_counts['combined_native_duplicates'] == 0
     assert second.offered_counts['preserved_records'] == second.offered_counts['records']
@@ -754,9 +739,9 @@ def test_a_second_move_cannot_reintroduce_forgotten_converted_memory(homes, tmp_
     seeded = homes.seed_source()
     homes.add_native_records([DECIMAL_NOTE], seeded=seeded)
     homes.prepare_destination()
-    first, sent = homes.receive()
+    exported, first = homes.move()
     assert first.ok is True, first.to_dict()
-    assert sent['ok'] is True
+    assert exported.ok is True
 
     target = memory_id(DECIMAL_NOTE)
     onward = TransferHomes(tmp_path / 'second-move-erasure', source_user=SECOND_USER)
@@ -765,10 +750,10 @@ def test_a_second_move_cannot_reintroduce_forgotten_converted_memory(homes, tmp_
     onward.prepare_destination()
     assert onward.seal_destination_erasure(target, 'f' * 64) >= 1
 
-    second, forwarded = onward.receive()
+    forwarded, second = onward.move()
 
     assert second.ok is True, second.to_dict()
-    assert forwarded['ok'] is True, forwarded
+    assert forwarded.ok is True, forwarded
     assert second.erasure_withheld == 1
     assert target not in onward.read_store(onward.destination, SECOND_USER)['records']
 
@@ -784,9 +769,9 @@ def test_the_old_machines_own_state_never_reaches_the_destination(homes) -> None
     homes.add_native_records([DECIMAL_NOTE], seeded=seeded)
     homes.prepare_destination()
 
-    outcome, sent = homes.receive()
+    exported, outcome = homes.move()
     assert outcome.ok is True, outcome.to_dict()
-    assert sent['ok'] is True
+    assert exported.ok is True
 
     destination = homes.read_store(homes.destination, DESTINATION_USER)
     target = memory_id(DECIMAL_NOTE)
@@ -825,11 +810,11 @@ def test_a_withheld_native_does_not_validate_events_that_cannot_travel(homes) ->
     homes.converge_source_erasure()
     homes.prepare_destination()
 
-    outcome, sent = homes.receive()
+    exported, outcome = homes.move()
 
     assert outcome.ok is True, outcome.to_dict()
-    assert sent['ok'] is True, sent
-    assert sent['withheld_native_records'] == 1
+    assert exported.ok is True, exported
+    assert exported.withheld_native_records == 1
     assert target not in _destination_records(homes)
 
 # ---------------------------------------------------------------------------
@@ -874,18 +859,18 @@ def test_a_native_mirror_of_forgotten_memory_is_withheld_not_re_owned(homes) -> 
     assert native_ids[0] in source
     homes.prepare_destination()
 
-    outcome, sent = homes.receive()
+    exported, outcome = homes.move()
 
     assert outcome.ok is True, outcome.to_dict()
-    assert sent['ok'] is True, sent
-    assert sent['withheld_native_records'] == 1
-    assert outcome.withheld_native_records == 0
-    assert sent['offered_counts']['converted_native_records'] == unrelated_natives
-    assert sent['offered_counts']['combined_native_duplicates'] == 0
-    assert sent['offered_counts']['records'] == (
+    assert exported.ok is True, exported
+    assert exported.withheld_native_records == 1
+    assert 'withheld_native_records' not in outcome.to_dict()
+    assert exported.offered_counts['converted_native_records'] == unrelated_natives
+    assert exported.offered_counts['combined_native_duplicates'] == 0
+    assert exported.offered_counts['records'] == (
         len(seeded['owned_ids']) - 1 + unrelated_natives
     )
-    assert sent['counts'] == outcome.counts
+    assert outcome.offered_counts == exported.offered_counts
     destination = homes.read_store(homes.destination, DESTINATION_USER)
     assert target not in destination['records']
     assert destination['records'][linker].evidence['related'] == []
@@ -922,11 +907,11 @@ def test_deliberately_remembering_forgotten_text_lets_its_mirror_fold_in_again(h
     assert homes.remember_on_source(body) == target
     homes.prepare_destination()
 
-    outcome, sent = homes.receive()
+    exported, outcome = homes.move()
 
     assert outcome.ok is True, outcome.to_dict()
-    assert sent['withheld_native_records'] == 0
-    assert sent['offered_counts']['combined_native_duplicates'] == 1
+    assert exported.withheld_native_records == 0
+    assert exported.offered_counts['combined_native_duplicates'] == 1
     moved = _destination_records(homes)[target]
     assert moved.origin_subtype != CONTINUITY_TRANSFER_SUBTYPE
     assert moved.metadata[CONTINUITY_PROVENANCE_KEY]['combined'] == 1
@@ -956,9 +941,9 @@ def test_a_later_move_absorbs_onto_memory_that_already_absorbed(homes, tmp_path)
     target = memory_id(body)
     first_natives = homes.add_native_records([body, '\ufeff' + body], seeded=seeded)
     homes.prepare_destination()
-    first, sent = homes.receive()
+    exported, first = homes.move()
     assert first.ok is True, first.to_dict()
-    assert sent['ok'] is True
+    assert exported.ok is True
     arrived = _destination_records(homes)[target]
     first_provenance = arrived.metadata[CONTINUITY_PROVENANCE_KEY]
     assert first_provenance['kinds'] == ['codex']
@@ -980,10 +965,10 @@ def test_a_later_move_absorbs_onto_memory_that_already_absorbed(homes, tmp_path)
     assert repeated[0] in first_natives, 'the collision this test exists for did not occur'
     onward.prepare_destination()
 
-    second, forwarded = onward.receive()
+    forwarded, second = onward.move()
 
     assert second.ok is True, second.to_dict()
-    assert forwarded['ok'] is True
+    assert forwarded.ok is True
     assert second.offered_counts['combined_native_duplicates'] == 1
     final = onward.read_store(onward.destination, SECOND_USER)
     moved = final['records'][target]
@@ -1019,10 +1004,10 @@ def test_a_superseded_owned_memory_absorbs_its_native_duplicate_without_revival(
     assert before.superseded_by == winner
     homes.prepare_destination()
 
-    outcome, sent = homes.receive()
+    exported, outcome = homes.move()
 
     assert outcome.ok is True, outcome.to_dict()
-    assert sent['offered_counts']['combined_native_duplicates'] == 1
+    assert exported.offered_counts['combined_native_duplicates'] == 1
     destination = homes.read_store(homes.destination, DESTINATION_USER)
     moved = destination['records'][target]
     assert moved.superseded_by == winner
@@ -1043,7 +1028,7 @@ def test_a_superseded_owned_memory_absorbs_its_native_duplicate_without_revival(
 # ---------------------------------------------------------------------------
 
 
-def test_a_native_collapse_larger_than_the_phrasing_fifo_still_transfers(homes) -> None:
+def test_a_native_collapse_larger_than_the_phrasing_fifo_still_exports(homes) -> None:
     from daecore.memory.records.contracts import (
         ALTERNATE_PHRASINGS_CAP,
         ALTERNATE_PHRASINGS_KEY,
@@ -1061,10 +1046,10 @@ def test_a_native_collapse_larger_than_the_phrasing_fifo_still_transfers(homes) 
     homes.add_native_records(wordings, seeded=seeded)
     homes.prepare_destination()
 
-    outcome, sent = homes.receive()
+    exported, outcome = homes.move()
 
     assert outcome.ok is True, outcome.to_dict()
-    assert sent['ok'] is True
+    assert exported.ok is True
     record = _destination_records(homes)[memory_id(wordings[0])]
     phrasings = record.metadata[ALTERNATE_PHRASINGS_KEY]
     assert len(phrasings) == ALTERNATE_PHRASINGS_CAP
@@ -1121,18 +1106,18 @@ def test_destination_identity_marker_blocks_conversion_not_explicit_owned_move(h
     converted_target = memory_id(native_body)
     preserved_target = memory_id(preserved_body)
     # Neither exact-incarnation marker can match the arriving row. The
-    # identity-only marker still blocks the native row this request would
+    # identity-only marker still blocks the native row this export would
     # automatically convert, while the explicitly transferred owned record is
     # admitted under its foreign incarnation.
     assert homes.seal_destination_erasure(converted_target, 'a' * 64) >= 1
     assert homes.seal_destination_erasure(preserved_target, 'b' * 64) >= 1
 
-    outcome, sent = homes.receive()
+    exported, outcome = homes.move()
 
     assert outcome.ok is True, outcome.to_dict()
-    assert sent['ok'] is True, sent
+    assert exported.ok is True, exported
     assert outcome.erasure_withheld == 1
-    assert outcome.counts['records'] == sent['offered_counts']['records'] - 1
+    assert outcome.counts['records'] == exported.offered_counts['records'] - 1
     destination = homes.read_store(homes.destination, DESTINATION_USER)
     assert converted_target not in destination['records']
     assert preserved_target in destination['records']
@@ -1171,7 +1156,7 @@ def test_absorbing_natives_keeps_the_owned_records_authorship_chain(homes) -> No
     )
     homes.prepare_destination()
 
-    outcome, _sent = homes.receive()
+    _exported, outcome = homes.move()
 
     assert outcome.ok is True, outcome.to_dict()
     moved = _destination_records(homes)[target]
@@ -1324,9 +1309,9 @@ def test_edited_and_withdrawn_notes_cross_as_they_stand(homes) -> None:
     (edited,) = homes.read_store(homes.source, homes.source_user)['records'][first].metadata[ANNOTATIONS_KEY]
     homes.prepare_destination()
 
-    outcome, sent = homes.receive()
+    exported, outcome = homes.move()
     assert outcome.ok is True, outcome.to_dict()
-    assert sent['ok'] is True
+    assert exported.ok is True
 
     target = memory_id(DECIMAL_NOTE)
     destination = homes.read_store(homes.destination, DESTINATION_USER)
@@ -1364,9 +1349,9 @@ def test_citations_of_unchanged_native_memory_follow_it_and_a_duplicate_keeps_it
     source = homes.read_store(homes.source, SOURCE_USER)['records'][citing_id]
     homes.prepare_destination()
 
-    outcome, sent = homes.receive()
+    exported, outcome = homes.move()
     assert outcome.ok is True, outcome.to_dict()
-    assert sent['ok'] is True
+    assert exported.ok is True
 
     target = memory_id(DECIMAL_NOTE)
     destination = homes.read_store(homes.destination, DESTINATION_USER)
@@ -1418,9 +1403,9 @@ def test_a_citation_whose_note_changed_after_it_was_cited_keeps_its_locator(home
     homes.resync_native_record(native_id, edited)
     homes.prepare_destination()
 
-    outcome, sent = homes.receive()
+    exported, outcome = homes.move()
     assert outcome.ok is True, outcome.to_dict()
-    assert sent['ok'] is True
+    assert exported.ok is True
 
     records = _destination_records(homes)
     assert memory_id(edited) in records
@@ -1459,8 +1444,8 @@ def test_carried_native_citation_never_binds_a_same_keyed_destination_file(homes
     written = homes.read_store(homes.source, SOURCE_USER)['records'][citing_id].citations
     homes.resync_native_record(native_id, DECIMAL_NOTE + ' Round half to even.')
     homes.prepare_destination()
-    outcome, sent = homes.receive()
-    assert outcome.ok is True and sent['ok'] is True
+    exported, outcome = homes.move()
+    assert outcome.ok is True and exported.ok is True
     assert homes.connect_local_codex_on_destination(native_files=native_files).reconciled is True
 
     with homes.as_destination(), closing(MemoryStore(load_config())) as store:
@@ -1528,9 +1513,8 @@ def test_carried_native_citation_never_binds_a_same_keyed_destination_file(homes
 
 @pytest.mark.parametrize('missing_field', ['at', 'note_id'])
 def test_malformed_native_notes_refuse_before_combining(homes, missing_field):
-    from daecore.transfer.contracts import Endpoint, TransferRefusal
-    from daecore.transfer.request import new_receive_request
-    from tests.transfer._harness import free_port
+    from daecore.time_utils import utc_now
+    from daecore.transfer.contracts import TransferRefusal
 
     seeded = homes.seed_source()
     target = homes.add_native_records([DECIMAL_NOTE], seeded=seeded)[0]
@@ -1545,9 +1529,8 @@ def test_malformed_native_notes_refuse_before_combining(homes, missing_field):
             connection.commit()
         finally:
             store.close()
-    request, _key = new_receive_request(endpoint=Endpoint('127.0.0.1', free_port()))
     with pytest.raises(TransferRefusal) as refused:
-        homes.capture_snapshot(request)
+        homes.capture_snapshot('a' * 32, utc_now())
     assert refused.value.code == 'source_state_inconsistent'
 
 
@@ -1567,9 +1550,9 @@ def test_a_memory_citing_the_native_note_it_absorbs_keeps_that_citation_as_writt
     cited = homes.read_store(homes.source, SOURCE_USER)['records'][citing_id].citations
     homes.prepare_destination()
 
-    outcome, sent = homes.receive()
+    exported, outcome = homes.move()
     assert outcome.ok is True, outcome.to_dict()
-    assert sent['ok'] is True
+    assert exported.ok is True
     destination = homes.read_store(homes.destination, DESTINATION_USER)
     moved = destination['records'][citing_id]
     assert moved.citations == cited
@@ -1616,9 +1599,9 @@ def test_a_retracted_citation_history_follows_the_record_into_its_owned_identity
             store.close()
     homes.prepare_destination()
 
-    outcome, sent = homes.receive()
+    exported, outcome = homes.move()
     assert outcome.ok is True, outcome.to_dict()
-    assert sent['ok'] is True
+    assert exported.ok is True
 
     target = memory_id(DECIMAL_NOTE)
     destination = homes.read_store(homes.destination, DESTINATION_USER)

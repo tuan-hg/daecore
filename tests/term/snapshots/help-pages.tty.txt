@@ -520,8 +520,8 @@ Back up, transfer and correct saved memories
 
   health   Show which memories need attention and how memory is made up
   backup   Back up saved memories and their history
-  send     Send this installation's memory to a waiting destination
-  receive  Receive memory from another installation into this empty one
+  export   Save memories in an encrypted export file
+  import   Add saved memories from an export file
   correct  Replace, retire or merge memories after reviewing them
   revert   Undo a correction and restore the earlier memory
 
@@ -533,8 +533,8 @@ Back up, transfer and correct saved memories
 
   health   Show which memories need attention and how memory is made up
   backup   Back up saved memories and their history
-  send     Send this installation's memory to a waiting destination
-  receive  Receive memory from another installation into this empty one
+  export   Save memories in an encrypted export file
+  import   Add saved memories from an export file
   correct  Replace, retire or merge memories after reviewing them
   revert   Undo a correction and restore the earlier memory
 
@@ -552,8 +552,8 @@ Back up, transfer and correct saved memories
 
   health      Show which memories need attention and how memory is made up
   backup      Back up saved memories and their history
-  send        Send this installation's memory to a waiting destination
-  receive     Receive memory from another installation into this empty one
+  export      Save memories in an encrypted export file
+  import      Add saved memories from an export file
   reclassify  Label memories and documents that are not labeled yet
   correct     Replace, retire or merge memories after reviewing them
   revert      Undo a correction and restore the earlier memory
@@ -566,8 +566,8 @@ Back up, transfer and correct saved memories
 
   health      Show which memories need attention and how memory is made up
   backup      Back up saved memories and their history
-  send        Send this installation's memory to a waiting destination
-  receive     Receive memory from another installation into this empty one
+  export      Save memories in an encrypted export file
+  import      Add saved memories from an export file
   reclassify  Label memories and documents that are not labeled yet
   correct     Replace, retire or merge memories after reviewing them
   revert      Undo a correction and restore the earlier memory
@@ -650,57 +650,58 @@ Exit codes: 0 success; 1 failed; 2 invalid usage;
 5 Daecore or this workspace is disabled, or its on/off state could not be read;
 130 cancelled
 
-daecore memory send --help
-daecore memory send
-Send this installation's memory to a waiting destination
+daecore memory export --help
+daecore memory export
+Save memories in an encrypted export file
 
 Usage
-  daecore memory send RECEIVE_FILE [options]
+  daecore memory export [FOLDER] [options]
 
 Arguments
-  RECEIVE_FILE  Connection invitation from the destination; contains no memories
+  [FOLDER]  Where to save the export file (default: the current folder)
 
 Options
   -h, --help  Show help
   --json      Emit a JSON result
 
 Notes
-  Run daecore memory receive on the destination first. It writes RECEIVE_FILE,
-  a connection invitation that holds no memories; copy that file here.
+  Choose a folder outside the Daecore home. Keep the code separate from the
+  file. You need both to add the memories on another device. You can export
+  while Daecore is disabled.
 
 Examples
-  daecore memory send invitation.json
+  daecore memory export .
 
 Exit codes: 0 success; 1 failed; 2 invalid usage;
-5 Daecore or this workspace is disabled, or its on/off state could not be read;
-130 cancelled
+5 the on/off state could not be read; 130 cancelled
 
-daecore memory receive --help
-daecore memory receive
-Receive memory from another installation into this empty one
+daecore memory import --help
+daecore memory import
+Add saved memories from an export file
 
 Usage
-  daecore memory receive RECEIVE_FILE --listen HOST[:PORT] [options]
+  daecore memory import FILE [options]
 
 Arguments
-  RECEIVE_FILE  Create a connection invitation here; contains no memories
+  FILE  Encrypted export file from another device
 
 Options
-  -h, --help            Show help
-  --listen HOST[:PORT]  Address of this machine that the source can reach; the
-                        port is chosen by the system when omitted
-  --json                Emit a JSON result
+  -h, --help  Show help
+  --json      Emit a JSON result
 
 Notes
-  Writes RECEIVE_FILE, a connection invitation that holds no memories, then
-  waits. Copy the file to the source and run daecore memory send there.
+  Enter the code in an interactive terminal. This device needs an enabled
+  workspace, an empty memory store and no connected agent memory sources.
 
 Examples
-  daecore memory receive invitation.json --listen 192.168.1.20
+  daecore memory import memories.daecore
 
 Exit codes: 0 success; 1 failed; 2 invalid usage;
 5 Daecore or this workspace is disabled, or its on/off state could not be read;
 130 cancelled
+
+For Claude Code or Codex agent memory on this device, use
+daecore sync connect.
 
 daecore memory reclassify --help
 daecore memory reclassify

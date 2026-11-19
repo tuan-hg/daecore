@@ -44,8 +44,7 @@ def test_each_page_has_a_one_line_summary_examples_that_parse_and_exit_codes():
 
 
 def test_exit_code_5_is_listed_exactly_where_the_off_switch_refuses_the_command():
-    """Turning Daecore off refuses a command unless every mode of it may run while
-    disabled, as the off switch's own policy decides."""
+    """List exit 5 wherever a set or unreadable sentinel can refuse the command."""
     from daecore.operations.registry import (
         CLI_ENTRYPOINT_OPERATION_TYPES,
         while_disabled_permission,
@@ -55,7 +54,10 @@ def test_exit_code_5_is_listed_exactly_where_the_off_switch_refuses_the_command(
         if not entry.exits:
             continue  # a group: its members carry the codes
         operations = CLI_ENTRYPOINT_OPERATION_TYPES[path]
-        refused = any(not while_disabled_permission(operation, dry_run=False) for operation in operations)
+        refused = any(
+            not while_disabled_permission(operation, dry_run=False, sentinel_readable=readable)
+            for operation in operations for readable in (True, False)
+        )
         assert (exit_codes.DISABLED in entry.exits) is refused, path
 
 

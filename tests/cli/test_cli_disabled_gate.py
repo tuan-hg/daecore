@@ -39,6 +39,7 @@ _EXEMPT_OPERATIONS = frozenset({
     'daecore.cli.uninstall.preview',
     'daecore.cli.uninstall.system',
     'daecore.cli.reports.sources',
+    'daecore.cli.memory.export',
 })
 _DRY_RUN_ONLY_OPERATIONS: frozenset[str] = frozenset()
 _UPDATE_CHILD_OPERATIONS = frozenset({
@@ -63,6 +64,7 @@ _EXEMPT_ARGV = [
     ['daecore', 'uninstall', '--dry-run'],
     ['daecore', 'uninstall', '--yes'],
     ['daecore', 'sources'],
+    ['daecore', 'memory', 'export'],
 ]
 
 
@@ -174,8 +176,9 @@ def test_every_exempt_operation_still_dispatches(disabled_home, monkeypatch, arg
         ['daecore', 'add'],
         ['daecore', 'restart'],
         ['daecore', 'search', 'anything'],
+        ['daecore', 'memory', 'import', 'example.daecore'],
     ],
-    ids=['refresh', 'add', 'restart', 'search'],
+    ids=['refresh', 'add', 'restart', 'search', 'memory import'],
 )
 def test_blocked_command_refuses_without_running_its_handler(
     disabled_home, monkeypatch, capsys, argv,
@@ -510,7 +513,8 @@ def test_gate_fails_closed_when_the_sentinel_probe_raises(
     assert ON_OFF_UNREADABLE in captured.err and 'fix: daecore status' in captured.err
 
 
-def test_indeterminate_state_also_fails_closed(disabled_home, monkeypatch, capsys):
+@pytest.mark.parametrize('args', [('refresh',), ('memory', 'export'), ('memory', 'import', 'example.daecore')])
+def test_indeterminate_state_also_fails_closed(disabled_home, monkeypatch, capsys, args):
     # The probe reporting indeterminate (rather than raising) is the designed
     # path for a permission fault; it must refuse identically.
     monkeypatch.setattr(
@@ -518,9 +522,18 @@ def test_indeterminate_state_also_fails_closed(disabled_home, monkeypatch, capsy
         lambda **_kwargs: 'indeterminate',
     )
     code = _run(
-        ['daecore', 'refresh'], monkeypatch, handlers=_exploding_handlers('refresh')
+        ['daecore', *args], monkeypatch, handlers=_exploding_handlers(args[0])
     )
 
+    assert code == exit_codes.DISABLED
+    assert ON_OFF_UNREADABLE in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('unreadable', ['user', 'project'])
+def test_disabled_export_requires_both_sentinel_scopes_to_be_readable(disabled_home, monkeypatch, capsys, unreadable):
+    monkeypatch.setattr('daecore.enablement.sentinel_state',
+                        lambda *, scope, **kw: 'indeterminate' if scope == unreadable else 'disabled')
+    code = _run(['daecore', 'memory', 'export'], monkeypatch, handlers=_exploding_handlers('memory'))
     assert code == exit_codes.DISABLED
     assert ON_OFF_UNREADABLE in capsys.readouterr().err
 

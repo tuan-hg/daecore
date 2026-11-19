@@ -283,7 +283,7 @@ def test_a_failure_quoting_a_busy_store_shows_the_quote_in_local_time(monkeypatc
     monkeypatch.setattr(time_utils, 'calendar', lambda: local)
     monkeypatch.setattr(time_utils, 'utc_now', lambda: datetime(2026, 11, 1, tzinfo=UTC))
     busy = StoreAccessBusyError.held(
-        'waited 1 s for the store lease', LockHolder(4242, datetime(2026, 10, 22, 2, 52, tzinfo=UTC), 'memory receive'))
+        'waited 1 s for the store lease', LockHolder(4242, datetime(2026, 10, 22, 2, 52, tzinfo=UTC), 'memory import'))
     with pytest.raises(CheckpointError) as raised:
         try:
             raise busy
@@ -292,7 +292,7 @@ def test_a_failure_quoting_a_busy_store_shows_the_quote_in_local_time(monkeypatc
     assert str(raised.value).endswith('since 2026-10-22T02:52:00Z')
     assert shown_error(raised.value) == (
         'checkpoint source capture failed: waited 1 s for the store lease; its last recorded holder is '
-        'memory receive in process 4242 since 21 Oct 21:52')
+        'memory import in process 4242 since 21 Oct 21:52')
 
 
 @pytest.mark.parametrize('failure', ['busy', 'clock'])
@@ -310,7 +310,7 @@ def test_a_refusal_names_its_times_in_local_time(failure, monkeypatch, capsys, c
     class Store(MemoryStore):
         def remember(self, _content, **_kwargs):
             if failure == 'busy':
-                raise StoreAccessBusyError.held('waited 1 s for the store lease', LockHolder(4242, at, 'memory receive'))
+                raise StoreAccessBusyError.held('waited 1 s for the store lease', LockHolder(4242, at, 'memory import'))
             raise MemoryWriteTimeError.precedes('mem_x', at, at + timedelta(minutes=8))
 
     monkeypatch.setattr('daecore.memory.store.MemoryStore', Store)
@@ -324,7 +324,7 @@ def test_a_refusal_names_its_times_in_local_time(failure, monkeypatch, capsys, c
     assert command.cmd_remember(SimpleNamespace(content='valid body', json=True)) == exit_codes.FAILED
     error = json.loads(capsys.readouterr().out)['error']
     assert error.startswith(
-        'waited 1 s for the store lease; its last recorded holder is memory receive in process 4242 since '
+        'waited 1 s for the store lease; its last recorded holder is memory import in process 4242 since '
         '2026-10-21T21:52:00-05:00' if failure == 'busy' else
         'the clock time 2026-10-21T21:52:00-05:00 precedes retained state at 2026-10-21T22:00:00-05:00')
 

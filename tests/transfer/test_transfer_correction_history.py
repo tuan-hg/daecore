@@ -44,7 +44,7 @@ def test_decisions_remap_captured_links_and_preserve_the_writers_exact_attributi
             validator.observe(MEMBER_CORRECTION, decision)
 
     raw = carried_correction(data, {}, set())
-    with pytest.raises(TransferRefusal, match='source-owned memory'):
+    with pytest.raises(TransferRefusal, match='unconverted agent memory'):
         check(raw)
     missing = carried_correction(data, {imported: 'mem_' + 'f' * 64}, set())
     with pytest.raises(TransferRefusal, match='references memory outside'):
@@ -63,7 +63,7 @@ def test_decisions_remap_captured_links_and_preserve_the_writers_exact_attributi
         check(unbound)
 
 
-def test_a_transferred_undo_accepts_a_reused_winner_and_refuses_a_retained_created_winner(homes, tmp_path):
+def test_a_carried_undo_accepts_a_reused_winner_and_refuses_a_retained_created_winner(homes, tmp_path):
     homes.seed_source(imported=False, owned=0)
     at = utc_now()
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
@@ -96,7 +96,7 @@ def test_a_transferred_undo_accepts_a_reused_winner_and_refuses_a_retained_creat
         receive(invalid)
 
 
-def test_transfer_preserves_the_owned_effects_of_a_reused_winner(homes):
+def test_export_preserves_the_owned_effects_of_a_reused_winner(homes):
     homes.seed_source(imported=False, owned=0)
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
         at = utc_now()
@@ -111,8 +111,8 @@ def test_transfer_preserves_the_owned_effects_of_a_reused_winner(homes):
         assert_retirements_match_decisions(store)
         ordered_ids = [event.event_id for event in store.list_events()]
     homes.prepare_destination()
-    outcome, sent = homes.receive()
-    assert sent is not None and sent['ok'] and outcome.ok, (sent, outcome.to_dict())
+    exported, outcome = homes.move()
+    assert exported is not None and exported.ok and outcome.ok, (exported, outcome.to_dict())
     destination = homes.read_store(homes.destination, DESTINATION_USER)
     assert [event.event_id for event in destination['event_list']
             if event.event_type is not MemoryEventType.ARRIVED] == ordered_ids
@@ -126,7 +126,7 @@ def test_transfer_preserves_the_owned_effects_of_a_reused_winner(homes):
         assert store.get(original.id).is_current and store.get(winner.id).is_current
 
 
-def test_transfer_cannot_make_undo_safe_by_dropping_a_later_deliberate_save(homes):
+def test_adding_memories_cannot_make_undo_safe_by_dropping_a_later_deliberate_save(homes):
     homes.seed_source(imported=False, owned=0)
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
         original = store.remember('The original procedure.').record
@@ -141,8 +141,8 @@ def test_transfer_cannot_make_undo_safe_by_dropping_a_later_deliberate_save(home
         with pytest.raises(CorrectionDependencyError):
             revert_correction(store, correction['correction_id'])
     homes.prepare_destination()
-    outcome, sent = homes.receive()
-    assert sent is not None and sent['ok'] and outcome.ok, (sent, outcome.to_dict())
+    exported, outcome = homes.move()
+    assert exported is not None and exported.ok and outcome.ok, (exported, outcome.to_dict())
     with homes.as_destination(), closing(MemoryStore(load_config())) as store:
         before = [record.to_dict() for record in store.list_records(include_inactive=True)]
         with pytest.raises(CorrectionDependencyError):
@@ -151,7 +151,7 @@ def test_transfer_cannot_make_undo_safe_by_dropping_a_later_deliberate_save(home
 
 
 @pytest.mark.parametrize('created', [True, False], ids=['created-winner', 'reused-winner'])
-def test_undo_preserves_an_independent_copy_absorbed_during_transfer(homes, created):
+def test_undo_preserves_an_independent_copy_absorbed_while_adding_memories(homes, created):
     from daecore.memory.records.continuity_provenance import CONTINUITY_PROVENANCE_KEY
 
     seeded = homes.seed_source(imported=True, owned=0)
@@ -167,8 +167,8 @@ def test_undo_preserves_an_independent_copy_absorbed_during_transfer(homes, crea
         )
     homes.add_native_records([replacement.content], seeded=seeded)
     homes.prepare_destination()
-    outcome, sent = homes.receive()
-    assert sent is not None and sent['ok'] and outcome.ok, (sent, outcome.to_dict())
+    exported, outcome = homes.move()
+    assert exported is not None and exported.ok and outcome.ok, (exported, outcome.to_dict())
     assert outcome.offered_counts['combined_native_duplicates'] == 1
     with homes.as_destination(), closing(MemoryStore(load_config())) as store:
         before = [record.to_dict() for record in store.list_records(include_inactive=True)]
@@ -192,12 +192,12 @@ def test_assertions_keep_their_authorship_across_moves_without_crediting_local_u
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
         at = utc_now() + timedelta(hours=2)
         record = store.remember('The operating procedure.', now=at).record
-        store.remember(record.content, now=at, author=MemoryAuthor(client='codex-cli', model='test-model', session='source-conversation', workspace_id='source-workspace'))
+        store.remember(record.content, now=at, author=MemoryAuthor(client='codex-cli', model='test-model', session='local-session', workspace_id='source-workspace'))
         source_event = store.subject_events_for_record(record.id)[-1]
         assert is_qualifying_event(source_event)
     homes.prepare_destination()
-    outcome, sent = homes.receive()
-    assert sent is not None and sent['ok'] and outcome.ok, (sent, outcome.to_dict())
+    exported, outcome = homes.move()
+    assert exported is not None and exported.ok and outcome.ok, (exported, outcome.to_dict())
     with homes.as_destination(), closing(MemoryStore(load_config())) as store:
         events = store.subject_events_for_record(record.id)
         carried = next(event for event in events if event.event_id == source_event.event_id)
@@ -221,8 +221,8 @@ def test_assertions_keep_their_authorship_across_moves_without_crediting_local_u
     onward.source = homes.destination
     onward.source_codex_root = homes.destination_codex_root
     onward.prepare_destination()
-    outcome, sent = onward.receive()
-    assert sent is not None and sent['ok'] and outcome.ok, (sent, outcome.to_dict())
+    exported, outcome = onward.move()
+    assert exported is not None and exported.ok and outcome.ok, (exported, outcome.to_dict())
     with onward.receiving() as config, closing(MemoryStore(config)) as store:
         events = store.subject_events_for_record(record.id)
         assertions = [event for event in events if event.event_type is MemoryEventType.REAFFIRMED]

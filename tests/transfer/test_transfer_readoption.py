@@ -18,7 +18,7 @@ from tests.transfer._harness import DESTINATION_USER
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
-def test_transfer_keeps_the_history_needed_to_explain_a_readopted_chain(homes):
+def test_export_keeps_the_history_needed_to_explain_a_readopted_chain(homes):
     homes.seed_source(imported=False, owned=0)
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
         a, b = [store.remember(body).record for body in ('The earlier policy.', 'The later policy.')]
@@ -39,8 +39,8 @@ def test_transfer_keeps_the_history_needed_to_explain_a_readopted_chain(homes):
         assert store.database.retirement_conflicts(source) == set()
         source_decision = store.database.readoption(source_event.event_id)
     homes.prepare_destination()
-    outcome, sent = homes.receive()
-    assert sent is not None and sent['ok'] and outcome.ok, (sent, outcome.to_dict())
+    exported, outcome = homes.move()
+    assert exported is not None and exported.ok and outcome.ok, (exported, outcome.to_dict())
     destination = homes.read_store(homes.destination, DESTINATION_USER)
     assert destination['records'][a.id].is_current
     assert not destination['records'][b.id].is_current
@@ -60,7 +60,7 @@ def test_transfer_keeps_the_history_needed_to_explain_a_readopted_chain(homes):
         assert store.database.retirement_conflicts(destination['records']) == set()
 
 
-def test_transfer_preserves_partial_paths_after_an_earlier_adoption_is_erased(homes):
+def test_export_preserves_partial_paths_after_an_earlier_adoption_is_erased(homes):
     import json
 
     from daecore.memory.records.contracts import MemoryEventType
@@ -88,8 +88,8 @@ def test_transfer_preserves_partial_paths_after_an_earlier_adoption_is_erased(ho
             store.database.commit_erasure({erased.id: erased.incarnation_id})
         assert store.database.retirement_conflicts({record.id for record in store.list_records(include_inactive=True)}) == set()
     homes.prepare_destination()
-    outcome, sent = homes.receive()
-    assert sent is not None and sent['ok'] and outcome.ok, (sent, outcome.to_dict())
+    exported, outcome = homes.move()
+    assert exported is not None and exported.ok and outcome.ok, (exported, outcome.to_dict())
     destination = homes.read_store(homes.destination, DESTINATION_USER)
     assert erased.id not in destination['records']
     assert destination['records'][records[2].id].is_current
@@ -101,3 +101,60 @@ def test_transfer_preserves_partial_paths_after_an_earlier_adoption_is_erased(ho
     assert erased.id not in paths and erased.incarnation_id not in paths
     assert any(row == {'erased': True} for path in received_paths for row in path)
     assert all(not is_qualifying_event(event) for event in adoptions)
+
+
+def test_import_refuses_a_readoption_that_names_a_later_retirement(homes):
+    import hashlib
+    from dataclasses import replace
+
+    from daecore.transfer.export_file import ExportFileReader, ExportFileWriter, KdfCost
+    from daecore.transfer.export_payload import ExportManifest, write_export_payload
+    from daecore.transfer.members import decode_member, encode_member
+
+    homes.seed_source(imported=False, owned=0)
+    homes.prepare_destination()
+    with homes.as_source(), closing(MemoryStore(load_config())) as store:
+        target = store.remember('One policy adopted twice.').record
+
+        def retire():
+            return supersede_record(store, target.id, CorrectionRequest(
+                reason='No longer current.', expected_revisions=reviewed_revisions(store, target.id),
+            ))['correction_id']
+
+        first = retire()
+        review = review_retirement(store.database, target.id)
+        adoption = store.remember(target.content, readopt=ReadoptionIntent(review.token, 'Current again.'))
+        last = retire()
+
+    exported, code = homes.export()
+    assert exported.ok, exported.detail
+    with exported.path.open('rb') as stream:
+        reader = ExportFileReader(stream)
+        reader.unlock(code)
+        header, *members = b''.join(reader.plaintext()).splitlines(keepends=True)
+    manifest = ExportManifest.from_line(header)
+    changed = 0
+    for index, line in enumerate(members):
+        kind, data = decode_member(line)
+        if kind == 'correction' and data['operation']['public_id'] == adoption.adoption_event_id:
+            slot, = data['participants']
+            assert slot['preimage']['closed_by'] == first
+            slot['preimage']['closed_by'] = last
+            members[index] = encode_member(kind, data)
+            changed += 1
+    assert changed == 1
+    body = b''.join(members)
+    modified = replace(manifest, total_bytes=len(body), payload_sha256=hashlib.sha256(body).hexdigest())
+    path = homes.exchange / 'inconsistent.daecore'
+    with path.open('xb') as stream:
+        write_export_payload(ExportFileWriter(stream, code, cost=KdfCost(64, 1, 1)), modified, members)
+
+    before = homes.read_store(homes.destination, DESTINATION_USER)
+    status = homes.maintenance_status()
+    refused = homes.import_file(path, code, approve=lambda _: pytest.fail('invalid history reached approval'))
+    assert refused.refusal_code == 'source_state_inconsistent', refused
+    assert 'retirement state disagrees with its correction history' in refused.detail, refused.detail
+    assert homes.read_store(homes.destination, DESTINATION_USER) == before
+    assert homes.maintenance_status() == status
+    assert not homes.pending_imports()
+    assert not list((homes.destination / 'imports').glob('*.json'))

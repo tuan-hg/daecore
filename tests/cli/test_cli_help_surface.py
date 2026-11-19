@@ -110,7 +110,7 @@ def test_default_memory_help_lists_every_operator_subcommand(configuration_autho
 
     assert result.returncode == 0
     commands = _screen_commands(result.stdout)
-    assert commands == ({'health', 'correct', 'revert', 'send', 'receive', 'backup'}
+    assert commands == ({'health', 'correct', 'revert', 'export', 'import', 'backup'}
                         | ({'reclassify'} if installed else set()))
 
 

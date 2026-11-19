@@ -174,6 +174,8 @@ def render_verb_help(parser: argparse.ArgumentParser, *, stream=None, show_all: 
         lines.extend(help_text(example, stream=s, indent=2) for example in examples)
     if parser.epilog:
         lines += ['', _clause_text(parser.epilog, stream=s)]
+    if related := getattr(parser, 'see_also', None):
+        lines += ['', help_copy(related, stream=s)]
     _emit_text(s, '\n'.join(lines) + '\n')
 
 
@@ -183,6 +185,7 @@ class DesignedVerbParser(argparse.ArgumentParser):
     def __init__(self, *args, **kwargs):
         self.examples = kwargs.pop('examples', ())
         self.notes = kwargs.pop('notes', ())
+        self.see_also = kwargs.pop('see_also', None)
         super().__init__(*args, **kwargs)
         self.color = False
         self.help_all = False

@@ -1,18 +1,4 @@
-"""Two isolated installations with distinct key custody, in one test.
-
-The source and destination homes live under one ``tmp_path``. Each is
-addressed by switching ``DAECORE_HOME`` and the machine-key username, so the
-development master derived for one home can never open the other. The source
-side of a transfer runs in a separate interpreter through
-``_sender_process.py``; the destination side runs in the test process so its
-approvals and progress can be observed directly. Crash drills run the
-destination in its own interpreter through ``_receiver_process.py``.
-
-Native memory is produced by the real native import over Codex and Claude
-memory directories. Transfer converts those mirrors into owned memory, so the
-destination holds ordinary ``mem_`` records and its own native sources stay
-independent.
-"""
+"""Two independent installations with distinct key custody and a shared export folder."""
 from __future__ import annotations
 
 import contextlib
@@ -23,7 +9,6 @@ import random
 import socket
 import subprocess
 import sys
-import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -33,12 +18,10 @@ from unittest import mock
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.authorship import MemoryAuthor
 from tests._helpers.memory_revisions import reviewed_revisions
-from tests._helpers.processes import kill_process_tree
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
-SENDER_SCRIPT = Path(__file__).with_name('_sender_process.py')
-RECEIVER_SCRIPT = Path(__file__).with_name('_receiver_process.py')
+IMPORT_SCRIPT = Path(__file__).with_name('_import_process.py')
 
 SOURCE_USER = 'transfer-source-operator'
 DESTINATION_USER = 'transfer-destination-operator'
@@ -100,13 +83,13 @@ class TransferHomes:
         self.source_user = source_user
         self.source = tmp_path / 'source-home'
         self.destination = tmp_path / 'destination-home'
-        self.receive_file = tmp_path / 'exchange' / 'receive.json'
+        self.exchange = tmp_path / 'exchange'
         self.source_codex_root = tmp_path / 'source-codex-native'
         self.destination_codex_root = tmp_path / 'destination-codex-native'
         self.source_claude_root = tmp_path / 'source-claude-native'
         self.destination_claude_root = tmp_path / 'destination-claude-native'
         self.workspace = tmp_path / 'workspace'
-        self.receive_file.parent.mkdir(parents=True, exist_ok=True)
+        self.exchange.mkdir(parents=True, exist_ok=True)
         # No child process may ever probe or stop the operator's daemon.
         self.daemon_port = free_port()
 
@@ -295,7 +278,7 @@ class TransferHomes:
         memory = self.destination_claude_root / 'memory'
         memory.mkdir(parents=True, exist_ok=True)
         (memory / 'feedback_rules.md').write_text(
-            'Destination Claude history is different from the source machine.\n',
+            'Destination Claude history is different from the exporting device.\n',
             encoding='utf-8',
         )
         destination_key = 'imported:claude-code:C--destination-workspace'
@@ -620,7 +603,7 @@ class TransferHomes:
     def skew_source_clock_forward(self, *, ahead: timedelta) -> list[str]:
         """Move every owned record and event on the source into our future.
 
-        A destination cannot tell a genuinely future memory from a sender whose
+        A destination cannot tell a genuinely future memory from an exporting device whose
         clock is wrong; what it can tell is how far ahead the whole bundle sits.
         """
         from daecore.config import load_config
@@ -787,23 +770,6 @@ class TransferHomes:
                     )
             finally:
                 store.close()
-
-    def mutate_source(self, content: str = 'A record written after the snapshot was bound.') -> str:
-        from daecore.config import load_config
-        from daecore.memory.store import MemoryStore
-        from tests._helpers.records import make_created_event, make_record
-
-        with self.as_source():
-            record = make_record(content)
-            store = MemoryStore(load_config())
-            try:
-                with canonical_mutation():
-                    store.database.commit_record_events(
-                        [record], [make_created_event(record.id, at=record.created_at)],
-                    )
-            finally:
-                store.close()
-        return record.id
 
     def remember_on_source(
         self, content: str, *, citations: tuple[Any, ...] = (), corpus_resolver: Any = None,
@@ -1084,87 +1050,14 @@ class TransferHomes:
 
     # -- running -----------------------------------------------------------
 
-    def start_sender(self, receive_file: Path, *, decision: str = 'approve') -> subprocess.Popen:
-        return subprocess.Popen(
-            [sys.executable, str(SENDER_SCRIPT), str(receive_file), decision],
-            env=self.env_for(self.source, self.source_user),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            cwd=str(ROOT),
-        )
-
-    @staticmethod
-    def finish_sender(process: subprocess.Popen, *, timeout: float = 300.0) -> dict[str, Any]:
-        stdout, stderr = process.communicate(timeout=timeout)
-        text = stdout.decode('utf-8', errors='replace').strip()
-        lines = text.splitlines()
-        if not lines:
-            raise AssertionError(f'sender produced no outcome; stderr={stderr.decode(errors="replace")}')
-        outcome = json.loads(lines[-1])
-        outcome['_stderr'] = stderr.decode('utf-8', errors='replace')
-        outcome['_returncode'] = process.returncode
-        return outcome
-
-    def start_receiver_process(self, *, crash_at: str | None = None) -> subprocess.Popen:
+    def import_child(self, path, code, *, crash_at=None):
+        """Run an independent destination interpreter, supplying its code only over stdin."""
         env = self.env_for(self.destination, DESTINATION_USER)
-        # The receiver script imports the repository test helpers as well as
-        # the package under test, so it needs both on its path.
-        env['PYTHONPATH'] = os.pathsep.join([env['PYTHONPATH'], str(ROOT)])
+        env['PYTHONPATH'] = os.pathsep.join([str(ROOT), env['PYTHONPATH']])
         if crash_at:
             env['DAECORE_CRASHPOINT'] = f'drill:{crash_at}'
-        return subprocess.Popen(
-            [sys.executable, str(RECEIVER_SCRIPT), str(self.receive_file)],
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            cwd=str(ROOT),
-        )
-
-    def kill_receiver(self, receiver: subprocess.Popen) -> None:
-        """End a receiver abruptly and return once its real process is gone.
-
-        On Windows ``receiver`` is a virtual-environment launcher, and its
-        pipes close while the interpreter behind it is still exiting.
-        """
-        kill_process_tree(receiver)
-        receiver.communicate(timeout=60)
-
-    def wait_for_receive_file(self, *, timeout: float = 60.0) -> None:
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if self.receive_file.is_file() and self.receive_file.stat().st_size > 0:
-                return
-            time.sleep(0.05)
-        raise AssertionError('the receiver never published its receive file')
-
-    def wait_for_listening(self, *, timeout: float = 60.0) -> str:
-        """Block until the receiver's private state records the listening phase.
-
-        Inspect the committed state through a reader lease. The live receiver
-        remains its writer until the attempt ends.
-        """
-        from daecore.security.key_material import derive_transfer_key
-        from daecore.transfer.request import (
-            PHASE_LISTENING,
-            ReceiveRequestState,
-            find_request_states,
-        )
-
-        key = derive_transfer_key(self.destination_master())
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            for request_id in find_request_states(self.destination):
-                try:
-                    state = ReceiveRequestState.open(self.destination, key, request_id, read_only=True)
-                except Exception:  # noqa: BLE001 - the state is still being created
-                    continue
-                try:
-                    if state.phase == PHASE_LISTENING:
-                        return request_id
-                finally:
-                    state.close()
-            time.sleep(0.05)
-        raise AssertionError('the receiver never recorded a listening request')
+        return subprocess.run([sys.executable, str(IMPORT_SCRIPT), str(path)], input=code.reveal() + '\n',
+                              text=True, capture_output=True, cwd=ROOT, env=env, timeout=300)
 
     @contextlib.contextmanager
     def receiving(self) -> Iterator[Any]:
@@ -1176,105 +1069,46 @@ class TransferHomes:
 
             yield load_config()
 
-    def receive(
-        self,
-        *,
-        approve: bool = True,
-        decision: str = 'approve',
-        listen_host: str = '127.0.0.1',
-        listen_port: int | None = None,
-        on_ready=None,
-        on_approval=None,
-        on_wait=None,
-        start_sender: bool = True,
-    ):
-        """Run one receiver with a sender racing it. Returns (outcome, sender outcome)."""
-        from daecore.transfer.receiver import receive_continuity
+    def export(self, *, approve=lambda preview: True, **options):
+        from daecore.config import load_config
+        from daecore.transfer.export import export_memories
+        from daecore.transfer.export_file import KdfCost
 
-        sender: dict[str, Any] = {}
+        codes = []
+        options.setdefault('kdf_cost', KdfCost(memory_kib=64, iterations=1, lanes=1))
+        with self.as_source(), cli_operation('memory export'):
+            exported = export_memories(load_config(), folder=self.exchange, approve=approve,
+                                       show_code=lambda code, _: codes.append(code), **options)
+        return exported, next(iter(codes), None)
 
-        def _launch(request, path, resumed):
-            if on_ready is not None:
-                on_ready(request, path, resumed)
-            if start_sender:
-                sender['process'] = self.start_sender(path, decision=decision)
+    def import_file(self, path, code, *, approve=lambda preview: True, **options):
+        from daecore.transfer.import_flow import import_memories
 
-        def _approve(presentation):
-            if on_approval is not None:
-                on_approval(presentation)
-            return approve
+        options.setdefault('enter_code', lambda *_: code.reveal())
+        with self.receiving() as config, cli_operation('memory import'):
+            return import_memories(config, file=path, approve=approve, **options)
 
-        from daecore.transfer import receiver
+    def move(self, *, approve=lambda preview: True):
+        exported, code = self.export()
+        added = self.import_file(exported.path, code, approve=approve) if exported.ok else None
+        return exported, added
 
-        bind = receiver._bind
-
-        class SenderAwareListener:
-            def __init__(self, listener):
-                self.listener = listener
-
-            def __getattr__(self, name):
-                return getattr(self.listener, name)
-
-            def accept(listener_self):
-                if on_wait is not None:
-                    on_wait()
-                process = sender.get('process')
-                # Exit 2 is a deliberate protocol refusal. Those scenarios
-                # leave the receiver open until their shortened request expires.
-                if process is not None and process.poll() not in {None, 0, 2}:
-                    stopped = self.finish_sender(process)
-                    raise AssertionError(f'sender stopped before the receiver completed: {stopped}')
-                return listener_self.listener.accept()
-
-        # A test has one sender, unlike the public hour-long receive window.
-        # Report a dead sender and its stderr instead of hanging until expiry.
-        try:
-            with self.receiving() as config, cli_operation('memory receive'), mock.patch.object(
-                receiver, '_bind', side_effect=lambda *args: SenderAwareListener(bind(*args)),
-            ):
-                outcome = receive_continuity(
-                    config,
-                    receive_file=self.receive_file,
-                    listen_host=listen_host,
-                    listen_port=listen_port,
-                    approve_transfer=_approve,
-                    on_request_ready=_launch,
-                    progress=lambda stage, detail: print(f'[destination:{stage}] {detail}', file=sys.stderr),
-                )
-        except BaseException:
-            process = sender.get('process')
-            if process is not None and process.poll() is None:
-                process.kill()
-                process.communicate(timeout=10)
-            raise
-        sent = self.finish_sender(sender['process']) if 'process' in sender else None
-        return outcome, sent
-
-    # -- protocol driver ---------------------------------------------------
-
-    def capture_snapshot(self, request) -> tuple[Any, list[bytes]]:
-        """Stage the source's snapshot for a hand-driven client. Returns (manifest, chunk bodies)."""
+    def capture_snapshot(self, export_id, created_at):
         from daecore.config import load_config
         from daecore.operation_files import WorkArea
         from daecore.security.key_material import derive_transfer_key, resolve_master
+        from daecore.transfer.export_payload import ExportManifest
         from daecore.transfer.snapshot import capture_source_snapshot
 
-        with self.as_source(), cli_operation('memory send'):
+        with self.as_source(), cli_operation('memory export'):
             config = load_config()
-            master = resolve_master(config=config, home=self.source)
-            with WorkArea(self.source).allocate('transfer-send', reason='test client captured its snapshot') as group:
-                snapshot = capture_source_snapshot(
-                    config,
-                    request=request,
-                    staging_path=group.payload,
-                    transfer_key=derive_transfer_key(bytes(master.key)),
-                    master_key=bytes(master.key),
-                )
-                try:
-                    bodies = [body for _index, body in snapshot.staging.iter_chunks(0)]
-                finally:
-                    snapshot.staging.close()
-        return snapshot.manifest, bodies
+            key = bytes(resolve_master(config=config, home=self.source).key)
+            with WorkArea(self.source).allocate('export', reason='snapshot comparison') as work:
+                snapshot = capture_source_snapshot(config, export_id=export_id, created_at=created_at,
+                                                   staging_path=work.payload, transfer_key=derive_transfer_key(key),
+                                                   master_key=key)
+                with contextlib.closing(snapshot.staging):
+                    return ExportManifest.for_snapshot(snapshot, device_label='Source'), list(snapshot.member_lines())
 
     # -- inspection --------------------------------------------------------
 
@@ -1346,13 +1180,13 @@ class TransferHomes:
         with self.as_destination():
             return read_maintenance_status()
 
-    def pending_requests(self) -> list[str]:
-        from daecore.transfer.request import find_request_states
+    def pending_imports(self) -> list[Path]:
+        from daecore.paths import import_state_paths
 
-        return find_request_states(self.destination)
+        return import_state_paths(self.destination)
 
     def source_staging_paths(self) -> list[Path]:
-        return sorted((self.source / 'work').glob('transfer-send-*'))
+        return sorted((self.source / 'work').glob('export-*'))
 
     @staticmethod
     def store_sha256(home: Path) -> str:
@@ -1404,92 +1238,3 @@ def _claude_source(
         readable=True,
         scan_complete=True,
     )
-
-
-class ProtocolClient:
-    """A hand-driven source that can misbehave on purpose."""
-
-    def __init__(self, request, manifest, bodies: list[bytes]) -> None:
-        self.request = request
-        self.manifest = manifest
-        self.bodies = bodies
-        self.tls = None
-        self.session_tag = 'ab' * 32
-
-    def connect(self) -> dict[str, Any]:
-        from daecore.transfer.request import certificate_pem
-        from daecore.transfer.wire import client_context, read_frame, write_frame
-
-        raw = socket.create_connection(
-            (self.request.endpoint.host, self.request.endpoint.port), timeout=30.0,
-        )
-        self.tls = client_context(certificate_pem(self.request.certificate_der)).wrap_socket(
-            raw, server_hostname=None,
-        )
-        self.tls.settimeout(30.0)
-        write_frame(
-            self.tls, 'hello', self.request.request_id,
-            session_tag=self.session_tag,
-            recipient_fingerprint=self.request.recipient_fingerprint,
-        )
-        return read_frame(self.tls, request_id=self.request.request_id, allowed=frozenset({'welcome', 'refuse'}))
-
-    def send_manifest(self, manifest=None) -> dict[str, Any]:
-        from daecore.transfer.wire import read_frame, write_frame
-
-        write_frame(
-            self.tls, 'manifest', self.request.request_id,
-            manifest=(manifest or self.manifest).as_dict(),
-        )
-        return read_frame(self.tls, request_id=self.request.request_id, allowed=frozenset({'accept', 'refuse'}))
-
-    def send_chunk(self, index: int, body: bytes | None = None) -> None:
-        from daecore.transfer.wire import write_chunk
-
-        write_chunk(self.tls, self.request.request_id, index, self.bodies[index] if body is None else body)
-
-    def send_raw_chunk_frame(self, index: int, body: bytes, sha256: str) -> None:
-        from daecore.transfer.wire import write_all, write_frame
-
-        write_frame(self.tls, 'chunk', self.request.request_id, index=index, bytes=len(body), sha256=sha256)
-        write_all(self.tls, body)
-
-    def read(self, allowed: set[str]) -> dict[str, Any]:
-        from daecore.transfer.wire import read_frame
-
-        return read_frame(self.tls, request_id=self.request.request_id, allowed=frozenset(allowed))
-
-    def complete(self) -> dict[str, Any]:
-        from daecore.transfer.wire import write_frame
-
-        write_frame(
-            self.tls, 'complete', self.request.request_id,
-            chunk_count=self.manifest.chunk_count,
-            total_bytes=self.manifest.total_bytes,
-            payload_sha256=self.manifest.payload_sha256,
-            manifest_digest=self.manifest.digest(),
-        )
-        return self.read({'receipt', 'refuse'})
-
-    def close(self) -> None:
-        if self.tls is not None:
-            try:
-                self.tls.close()
-            except OSError:
-                pass
-            self.tls = None
-
-
-__all__ = [
-    'CLAUDE_CONSENT_KEY',
-    'CLAUDE_CONTENT',
-    'CODEX_CONSENT_KEY',
-    'DESTINATION_USER',
-    'NATIVE_CONTENT',
-    'OWNED_CONTENTS',
-    'SOURCE_USER',
-    'ProtocolClient',
-    'TransferHomes',
-    'canonical_mutation',
-    'free_port',
-]

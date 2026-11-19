@@ -375,7 +375,7 @@ the saved result, shows when it was measured, and discloses stale or incomplete
 coverage. Artifact details distinguish compatibility, verification,
 retention and cleanup blockers. Missing evidence remains unknown.
 
-Model preparation, transfer, checkpoint creation and relocation can run the
+Model preparation, memory export and import, checkpoint creation and relocation can run the
 same eligible cleanup pass when a measured space shortage blocks them. They
 remeasure afterward and refuse if the required copy still cannot fit. Planning
 and read-only verification do not discard existing recovery material; an operation's recovery copies
@@ -417,19 +417,18 @@ Cleanup preserves compact failure evidence and retries blocked files. Existing
 files without current ownership evidence require local review. This rule never
 expires damaged saved-memory databases.
 
-A completed transfer can finish cleaning up its staged input after the
-destination has accepted more memories. Its receipt describes the original
-verified publication. Cleanup does not restore that earlier state. If completion
-proof is missing, inconsistent or unsupported, the input stays protected; inspect
-`daecore status -v`. A result that cannot be saved also
-keeps the input for retry. An ordinary later write is not a reason to empty the
-installation or start the transfer again.
+If the terminal closes before you see the export code, export again. Daecore
+removes the file when it detects that the code could not be shown. If the process
+or device stops immediately after the file is named, the file may remain and
+its code cannot be recovered. If Daecore reports a cleanup failure, check the
+path in the message.
 
-If the public receive file is temporarily locked, a small cleanup record keeps
-its exact identity for background retry after staging is removed. A replacement
-file at that path is preserved. Incomplete removal of staging or completion
-metadata is included in the receive result and remains inspectable through work
-observations.
+An interrupted import can finish cleaning up after the device accepts more
+memories. The result describes the original verified publication. Later writes
+stay in place. A missing or inconsistent completion record keeps the encrypted
+job and its recovery files available for investigation. Check `daecore status -v`.
+If the result could not be saved, retry `daecore memory import FILE` with the
+same file and code.
 
 ## Restoring from a checkpoint
 

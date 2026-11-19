@@ -1,4 +1,4 @@
-"""Launch and interpret independent read-back of a published transfer."""
+"""Launch and interpret independent read-back of saved memories added from an export file."""
 from __future__ import annotations
 
 import json

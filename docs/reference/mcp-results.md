@@ -216,7 +216,7 @@ Server byte checks do not prove what a host delivers to its model.
 
 Cancellation and permanent-forget decisions survive supported restore, while
 preserving their different rules. A device transfer applies the receiving
-device's own decisions and carries none from the sender. They cancel saved instances,
+device's own decisions and carries none from the exporting device. They cancel saved instances,
 not all future statements with identical wording. Recovery publishes the exact
 source snapshot it checked, then ordinary refresh can observe later edits.
 See [storage and recovery](../architecture/storage.md).

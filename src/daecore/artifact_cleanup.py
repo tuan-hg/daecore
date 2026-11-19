@@ -114,7 +114,6 @@ def artifact_cleanup_owners(home: Path, *, index_path: Path | None = None):
     from daecore.paths import models_home
     from daecore.storage.index.generations import collect_generation_artifacts
     from daecore.subprocesses import collect_failure_logs
-    from daecore.transfer.cleanup import collect_transfer_artifacts
 
     return (
         (index_path or home / 'index.db', lambda: collect_generation_artifacts(index_path or home / 'index.db')),
@@ -122,7 +121,6 @@ def artifact_cleanup_owners(home: Path, *, index_path: Path | None = None):
         (home / 'recovery' / 'updates', lambda: collect_update_artifacts(home)),
         (home / 'update-errors', lambda: collect_failure_logs(home)),
         (home / 'recovery', lambda: collect_checkpoint_artifacts(home)),
-        (home / 'transfer', lambda: collect_transfer_artifacts(home)),
         (home / 'core-wheels', lambda: collect_core_wheels(home)),
         (home / 'runtime' / PACKAGE_CACHE_NAME, lambda: collect_package_cache(home)),
         (home / 'admission' / 'prototype_cache', lambda: (

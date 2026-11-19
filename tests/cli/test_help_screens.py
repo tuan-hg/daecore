@@ -24,7 +24,7 @@ def test_bare_group_lists_visible_members_and_keeps_usage_exit():
     assert result.returncode == 2 and not result.stdout
     assert 'needs a subcommand' in result.stderr
     # reclassify is listed only while the optional classifier is installed.
-    assert _screen_commands(result.stderr) == {'health', 'backup', 'send', 'receive', 'correct', 'revert'}
+    assert _screen_commands(result.stderr) == {'health', 'backup', 'export', 'import', 'correct', 'revert'}
     assert 'restore' not in _screen_commands(result.stderr)
 
 
@@ -122,7 +122,7 @@ def test_unknown_command_has_one_suggestion_pointer_and_no_inventory():
     assert len(lines) == 2
     assert "'serach' is not a daecore command" in lines[0]
     assert "did you mean `search`?" in lines[1] and "`daecore --help` for details" in lines[1]
-    missing = _run_cli('memory', 'receive')
+    missing = _run_cli('memory', 'import')
     assert missing.returncode == 2
-    assert 'required: RECEIVE_FILE, --listen' in missing.stderr
-    assert "`daecore memory receive --help` for details" in missing.stderr
+    assert 'required: FILE' in missing.stderr
+    assert "`daecore memory import --help` for details" in missing.stderr

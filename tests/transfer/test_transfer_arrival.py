@@ -1,9 +1,9 @@
-"""What a continuity transfer may claim about the machine it landed on.
+"""What the importing device can establish about an arrival.
 
 A memory keeps its authored history; usage belongs to the installation that
 observed it. These are the four places that distinction is load
 bearing: what the destination anchors lifecycle on, which events it is allowed
-to replay, what attribution survives the move, and what it does with a sender
+to replay, what attribution survives the move, and what it does with an exporting device
 whose clock is wrong.
 """
 from __future__ import annotations
@@ -42,8 +42,8 @@ def test_memory_arrives_active_and_anchored_here_not_on_the_machine_it_left(home
     source_revisions = homes.read_store(homes.source, SOURCE_USER)['memory_revisions']
     before = utc_now()
 
-    outcome, sent = homes.receive()
-    assert sent is not None and sent['ok'] is True, sent
+    exported, outcome = homes.move()
+    assert exported is not None and exported.ok is True, exported
     assert outcome.ok is True, outcome.to_dict()
 
     destination = homes.read_store(homes.destination, DESTINATION_USER)
@@ -82,8 +82,8 @@ def test_what_the_old_machine_served_does_not_travel_as_usage_here(homes):
     homes.prepare_destination()
     homes.seed_destination_disconnected_consent()
 
-    outcome, sent = homes.receive()
-    assert sent is not None and sent['ok'] is True, sent
+    exported, outcome = homes.move()
+    assert exported is not None and exported.ok is True, exported
     assert outcome.ok is True, outcome.to_dict()
 
     destination = homes.read_store(homes.destination, DESTINATION_USER)
@@ -106,8 +106,8 @@ def test_earned_long_retention_is_re_earned_here(homes):
 
     homes.prepare_destination()
     homes.seed_destination_disconnected_consent()
-    outcome, sent = homes.receive()
-    assert sent is not None and sent['ok'] is True, sent
+    exported, outcome = homes.move()
+    assert exported is not None and exported.ok is True, exported
     assert outcome.ok is True, outcome.to_dict()
 
     destination = homes.read_store(homes.destination, DESTINATION_USER)['records']
@@ -126,8 +126,8 @@ def test_a_travelling_event_keeps_its_author_and_loses_its_session(homes):
     homes.prepare_destination()
     homes.seed_destination_disconnected_consent()
 
-    outcome, sent = homes.receive()
-    assert sent is not None and sent['ok'] is True, sent
+    exported, outcome = homes.move()
+    assert exported is not None and exported.ok is True, exported
     assert outcome.ok is True, outcome.to_dict()
 
     destination = homes.read_store(homes.destination, DESTINATION_USER)
@@ -148,7 +148,7 @@ def test_a_broken_source_clock_is_refused_rather_than_quietly_corrected(homes, m
     """Past the tolerance the destination stops and explains recovery.
 
     It cannot correct the dates instead: the source verifies the publication
-    against the payload it sent, and rewriting a timestamp reorders the
+    against the payload it exported, and rewriting a timestamp reorders the
     population the destination's own fresh-process read-back walks. A refusal
     preserves the original evidence for review.
     """
@@ -167,13 +167,13 @@ def test_a_broken_source_clock_is_refused_rather_than_quietly_corrected(homes, m
     homes.prepare_destination()
     homes.seed_destination_disconnected_consent()
 
-    outcome, sent = homes.receive()
+    exported, outcome = homes.move()
 
     assert outcome.ok is False
     assert outcome.refusal_code == 'source_clock_skew', outcome.to_dict()
-    assert 'Check both machines' in outcome.detail
+    assert 'Check both devices' in outcome.detail
     assert 'Saved timestamps are unchanged' in outcome.detail
-    assert sent['detail'] == outcome.detail
+    assert exported.path.is_file()
     assert not snapshots, 'known clock refusals precede rollback snapshots and cutover'
     # Nothing landed: a refused publication leaves the destination empty.
     assert homes.read_store(homes.destination, DESTINATION_USER)['records'] == {}
@@ -198,17 +198,17 @@ def test_clock_admission_ignores_memory_already_refused_by_destination_erasure(h
     homes.prepare_destination()
     homes.seal_destination_erasure(refused.id, refused.incarnation_id)
 
-    outcome, sent = homes.receive()
+    exported, outcome = homes.move()
 
-    assert outcome.ok and sent['ok'], outcome.to_dict()
-    assert outcome.erasure_withheld == sent['erasure_withheld'] == 1
+    assert outcome.ok and exported.ok, outcome.to_dict()
+    assert outcome.erasure_withheld == 1
     destination = homes.read_store(homes.destination, DESTINATION_USER)
     assert set(destination['records']) == set(seeded['owned_ids'])
     assert all(event.record_id != refused.id for event in destination['event_list'])
 
 
 @pytest.mark.parametrize('ahead,refused', [(timedelta(hours=2), False), (timedelta(days=30), True)])
-def test_transfer_clock_admission_includes_a_retained_retirement_date(homes, ahead, refused):
+def test_destination_clock_admission_includes_a_retained_retirement_date(homes, ahead, refused):
     from daecore.config import load_config
     from daecore.memory.correction import supersede_record
     from daecore.memory.store import MemoryStore
@@ -223,7 +223,7 @@ def test_transfer_clock_admission_includes_a_retained_retirement_date(homes, ahe
     payload = record.to_dict()
     homes.prepare_destination()
     homes.seed_destination_disconnected_consent()
-    outcome, _sent = homes.receive()
+    _exported, outcome = homes.move()
     destination = homes.read_store(homes.destination, DESTINATION_USER)['records']
     if refused:
         assert not outcome.ok and outcome.refusal_code == 'source_clock_skew', outcome.to_dict()
@@ -254,8 +254,8 @@ def test_a_clock_inside_the_tolerance_is_taken_at_face_value(homes):
     homes.prepare_destination()
     homes.seed_destination_disconnected_consent()
 
-    outcome, sent = homes.receive()
-    assert sent is not None and sent['ok'] is True, sent
+    exported, outcome = homes.move()
+    assert exported is not None and exported.ok is True, exported
     assert outcome.ok is True, outcome.to_dict()
 
     received = homes.read_store(homes.destination, DESTINATION_USER)
@@ -274,7 +274,7 @@ def test_a_clock_inside_the_tolerance_is_taken_at_face_value(homes):
             assert state.dormancy_basis_event_id == arrival.event_id
 
 
-def test_future_dated_memory_can_be_changed_and_replayed_across_two_transfers(homes, tmp_path):
+def test_future_dated_memory_can_be_changed_and_replayed_on_two_devices(homes, tmp_path):
     from daecore.config import load_config
     from daecore.memory.annotation_writes import annotate_record, edit_annotation
     from daecore.memory.correction import supersede_record
@@ -291,8 +291,8 @@ def test_future_dated_memory_can_be_changed_and_replayed_across_two_transfers(ho
             expected_revisions=reviewed_revisions(store, original.id),
         )
     homes.prepare_destination()
-    outcome, sent = homes.receive()
-    assert outcome.ok and sent['ok'], outcome.to_dict()
+    exported, outcome = homes.move()
+    assert outcome.ok and exported.ok, outcome.to_dict()
 
     with homes.receiving() as config, closing(MemoryStore(config)) as store:
         arrival = next(event for event in store.subject_events_for_record(original.id)
@@ -329,21 +329,21 @@ def test_future_dated_memory_can_be_changed_and_replayed_across_two_transfers(ho
     onward.source = homes.destination
     onward.source_codex_root = homes.destination_codex_root
     onward.prepare_destination()
-    outcome, sent = onward.receive()
-    assert outcome.ok and sent['ok'], outcome.to_dict()
+    exported, outcome = onward.move()
+    assert outcome.ok and exported.ok, outcome.to_dict()
     with onward.receiving() as config, closing(MemoryStore(config)) as store:
         assert active_annotations(store.get(original.id))[0]['content'] == 'The local qualification.'
         assert store.get(winner.id).is_current and not store.get(original.id).is_current
 
 
-def test_a_correction_at_receipt_time_supersedes_the_received_snapshot(homes):
+def test_a_correction_at_arrival_time_supersedes_the_snapshot_from_the_export(homes):
     from daecore.memory.correction import supersede_record
     from daecore.memory.store import MemoryStore
 
     seeded = homes.seed_source(imported=False)
     homes.prepare_destination()
-    outcome, sent = homes.receive()
-    assert outcome.ok and sent['ok'], outcome.to_dict()
+    exported, outcome = homes.move()
+    assert outcome.ok and exported.ok, outcome.to_dict()
     with homes.receiving() as config, closing(MemoryStore(config)) as store:
         target = store.get(seeded['owned_ids'][0])
         arrival = next(event for event in store.subject_events_for_record(target.id)
@@ -357,7 +357,7 @@ def test_a_correction_at_receipt_time_supersedes_the_received_snapshot(homes):
         assert store.get(winner.id).is_current and not store.get(target.id).is_current
 
 
-def test_erasing_a_cited_memory_preserves_received_history_order(homes):
+def test_erasing_a_cited_memory_preserves_arrival_history_order(homes):
     from daecore.config import load_config
     from daecore.memory.records.citations import CitationInput
     from daecore.memory.store import MemoryStore
@@ -368,8 +368,8 @@ def test_erasing_a_cited_memory_preserves_received_history_order(homes):
         subject = store.remember('The received claim with independently useful support.',
                                  citations=(CitationInput(evidence.id),)).record
     homes.prepare_destination()
-    outcome, sent = homes.receive()
-    assert outcome.ok and sent['ok'], outcome.to_dict()
+    exported, outcome = homes.move()
+    assert outcome.ok and exported.ok, outcome.to_dict()
     with homes.receiving() as config, closing(MemoryStore(config)) as store:
         conn = store.database._connection()
         before = list(conn.execute('SELECT rowid, event_id FROM events WHERE record_id=? ORDER BY rowid',

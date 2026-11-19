@@ -305,7 +305,7 @@ def _emit_text(stream, text: str, *, pause_flow: bool = True) -> None:
             raise
 
 
-def emit_line(text: str, *, stream=None) -> None:
+def emit_line(text: str, *, stream=None, required: bool = False) -> None:
     """Write one plain diagnostic line without corrupting a live flow row.
 
     The raw-print escape hatch for modules below the term renderers: a bare
@@ -314,7 +314,18 @@ def emit_line(text: str, *, stream=None) -> None:
     suspends the flow, writes exactly one newline-terminated line, and
     resumes. Behaves like a plain print when no flow is live.
     """
-    _emit_text(_resolve(stream), safe_text(text).rstrip('\n') + '\n')
+    out = _resolve(stream)
+    line = safe_text(text).rstrip('\n') + '\n'
+    if required:
+        # A one-time result must reach the terminal even if diagnostics use stderr.
+        token = _suspend_lifecycle_flow(out)
+        try:
+            out.write(line)
+            out.flush()
+        finally:
+            _resume_lifecycle_flow(token)
+    else:
+        _emit_text(out, line)
 
 
 def header(title: str, subtitle: str | None = None, *, stream=None) -> None:

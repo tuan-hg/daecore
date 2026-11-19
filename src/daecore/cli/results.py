@@ -65,11 +65,11 @@ def emit_command_failure(args, error: BaseException, *, code: str, outcome_unkno
         else:
             outcome = BackupOutcome if route == 'memory backup' else RestoreOutcome
             payload = outcome(False, Path(args.path), message).to_dict()
-    elif route in {'memory send', 'memory receive'}:
-        from daecore.transfer.contracts import TransferOutcome
+    elif route in {'memory export', 'memory import'}:
+        from daecore.transfer.contracts import ExportOutcome, ImportOutcome
 
-        payload = TransferOutcome(False, 'source' if route == 'memory send' else 'destination', message,
-                                  refusal_code=code, receive_file=str(args.receive_file)).to_dict()
+        outcome = ExportOutcome if route == 'memory export' else ImportOutcome
+        payload = outcome(False, message, refusal_code=code).to_dict()
     elif route == 'relocate':
         from daecore.daemon.relocation.coordinator import RelocateResult
         from daecore.paths import home

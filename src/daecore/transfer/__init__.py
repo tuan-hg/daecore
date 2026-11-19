@@ -1,1 +1,1 @@
-"""Direct, authenticated continuity transfer between two Daecore installations."""
+"""Move saved memories between devices using an encrypted export file."""

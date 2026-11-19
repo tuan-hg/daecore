@@ -1,0 +1,9 @@
+Code:
+Add memories from another device
+  · From — LAPTOP-OLD, exported 13 Nov 22:52
+  · Adding — 1,204 memories to your saved memories
+  · Not included — documents
+Import? [y/N] y
+
+✓ Memories added · <t>
+  1,204 memories from LAPTOP-OLD · search ready · verified

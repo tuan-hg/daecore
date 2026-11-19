@@ -1,11 +1,4 @@
-"""One complete continuity transfer between two installations.
-
-The destination runs in the test process; the source runs in its own
-interpreter with its own machine-derived master. The proof is read back
-through the destination's canonical store and its served index, the
-destination's native-source ledger is shown byte-identical, and the source is
-shown byte-identical afterwards.
-"""
+"""Verify the file move against independent source, destination and index observations."""
 from __future__ import annotations
 
 import json
@@ -45,7 +38,7 @@ def test_staged_lifecycle_reads_decode_only_one_indexed_records_relevant_events(
         MemoryEvent(record_id=first, event_type=MemoryEventType.CREATED),
         MemoryEvent(record_id=first, event_type=MemoryEventType.REAFFIRMED),
     ]
-    with closing(snapshot.SenderStaging(tmp_path / 'staging.enc', b's' * 32)) as staging:
+    with closing(snapshot.ExportStaging(tmp_path / 'staging.enc', b's' * 32)) as staging:
         for index, event in enumerate(events):
             staging.append_member(MEMBER_EVENT, target_id=event.record_id,
                                   source_key=event.event_id, key=f'{index:020d}',
@@ -72,9 +65,9 @@ def test_staged_lifecycle_reads_decode_only_one_indexed_records_relevant_events(
 def test_fractional_creation_times_keep_publication_order_verifiable(homes) -> None:
     seeded = homes.seed_source(imported=False, clock_step=timedelta(microseconds=1))
     homes.prepare_destination()
-    outcome, sent = homes.receive()
+    exported, outcome = homes.move()
     assert outcome.ok is True, outcome.to_dict()
-    assert sent['ok'] is True, sent
+    assert exported.ok is True, exported
     destination = homes.read_store(homes.destination, DESTINATION_USER)['records']
     assert {record.id: record.created_at for record in seeded['records']} == {
         record_id: record.created_at for record_id, record in destination.items()
@@ -90,7 +83,7 @@ def test_round_trip_publishes_every_record_and_leaves_the_source_untouched(homes
         CONTINUITY_TRANSFER_SUBTYPE,
     )
     from daecore.transfer._verify import verify
-    from daecore.transfer.request import receipt_path
+    from daecore.transfer.completion import result_path
 
     seeded = homes.seed_source()
     homes.credit_source_deliveries(seeded['owned_ids'][0], days=3)
@@ -108,9 +101,9 @@ def test_round_trip_publishes_every_record_and_leaves_the_source_untouched(homes
     authority_path = homes.destination / 'daecore.toml'
     authority_before = authority_path.read_bytes()
 
-    outcome, sent = homes.receive()
+    exported, outcome = homes.move()
 
-    assert sent is not None and sent['ok'] is True, sent
+    assert exported.ok is True, exported
     assert outcome.ok is True, outcome.to_dict()
     assert registry_path.read_bytes() == registry_before
     assert authority_path.read_bytes() == authority_before
@@ -132,13 +125,11 @@ def test_round_trip_publishes_every_record_and_leaves_the_source_untouched(homes
         'events': offered_events,
     }
     assert outcome.verified is True
-    assert outcome.request_consumed is True
     assert outcome.cleanup_incomplete == ()
-    assert outcome.transfer_fingerprint == sent['transfer_fingerprint']
-    assert outcome.manifest_digest == sent['manifest_digest']
-    assert sent['counts'] == outcome.counts
-    assert sent['verified'] is True and sent['request_consumed'] is True
-    assert sent['recipient_fingerprint'] == outcome.recipient_fingerprint
+    assert outcome.export_id == exported.export_id
+    assert outcome.offered_counts == exported.offered_counts
+    assert exported.path.is_file()
+    assert exported.path.stat().st_size == exported.total_bytes
 
     destination = homes.read_store(homes.destination, DESTINATION_USER)
     assert sorted(destination['records']) == homes.destination_record_ids(seeded)
@@ -179,12 +170,10 @@ def test_round_trip_publishes_every_record_and_leaves_the_source_untouched(homes
     assert homes.index_memory_ids(homes.destination, DESTINATION_USER) == current_ids
 
     assert homes.store_sha256(homes.source) == source_before
-    assert not homes.receive_file.exists()
-    assert (homes.destination / 'transfer' / 'receipts' / f'{outcome.request_id}.json').is_file()
-
-    receipt = json.loads(
-        receipt_path(homes.destination, outcome.request_id).read_text(encoding='utf-8')
-    )
+    assert outcome.path == result_path(homes.destination, exported.export_id)
+    receipt = json.loads(outcome.path.read_bytes())
+    assert receipt['manifest_digest'] == outcome.manifest_digest
+    assert receipt['verified'] and receipt['publication_identity']['counts'] == outcome.counts
     wrong_origin_counts = copy.deepcopy(receipt['publication_identity'])
     wrong_origin_counts['counts']['converted_records'] += 1
     with homes.as_destination():
@@ -194,8 +183,7 @@ def test_round_trip_publishes_every_record_and_leaves_the_source_untouched(homes
         'detail': 'converted_records: expected 2, store holds 1',
     }
     assert homes.source_staging_paths() == []
-    for kind in ('transfer-receive', 'transfer-tls'):
-        assert not list((homes.destination / 'work').glob(f'{kind}-*'))
+    assert homes.pending_imports() == []
     assert homes.maintenance_status().active is False
 
     # Nothing under either home, the exchange directory, or the workspace
@@ -211,13 +199,13 @@ def test_round_trip_publishes_every_record_and_leaves_the_source_untouched(homes
     assert homes.files_containing(b'BEGIN PRIVATE KEY') == []
 
 
-def test_no_structural_imported_reference_survives_on_the_destination(homes) -> None:
+def test_no_source_owned_reference_survives_on_the_destination(homes) -> None:
     """Every ``imp_`` identity is gone from the destination's own state."""
     seeded = homes.seed_source()
     homes.prepare_destination()
 
-    outcome, sent = homes.receive()
-    assert outcome.ok is True and sent['ok'] is True
+    exported, outcome = homes.move()
+    assert outcome.ok is True and exported.ok is True
 
     destination = homes.read_store(homes.destination, DESTINATION_USER)
     for record in destination['records'].values():
@@ -231,3 +219,14 @@ def test_no_structural_imported_reference_survives_on_the_destination(homes) -> 
         assert source_id not in destination['records']
     # The destination home never held an imported identity at all.
     assert homes.files_containing(b'imp_', under=homes.destination) == []
+
+
+def test_source_user_and_destination_user_hold_different_masters(homes) -> None:
+    from daecore.config import load_config
+    from daecore.security.key_material import bootstrap_master
+
+    with homes.as_source():
+        source_key = bootstrap_master(config=load_config(), home=homes.source).key
+    with homes.as_destination():
+        destination_key = bootstrap_master(config=load_config(), home=homes.destination).key
+    assert source_key != destination_key

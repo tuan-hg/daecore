@@ -28,16 +28,16 @@ NATIVE_B = 'The offline fence journals every file it may replace before cutover.
 
 
 @pytest.fixture
-def transferred(homes) -> dict:
+def added_memories(homes) -> dict:
     """One completed transfer whose payload includes two converted memories."""
     from daecore.memory.records.contracts import memory_id
 
     seeded = homes.seed_source()
     native_ids = homes.add_native_records([NATIVE_A, NATIVE_B], seeded=seeded)
     homes.prepare_destination()
-    outcome, sent = homes.receive()
+    exported, outcome = homes.move()
     assert outcome.ok is True, outcome.to_dict()
-    assert sent['ok'] is True
+    assert exported.ok is True
     return {
         'seeded': seeded,
         'outcome': outcome,
@@ -59,7 +59,7 @@ def _open_store():
 # ---------------------------------------------------------------------------
 
 
-def test_converted_memory_is_searchable_and_inspectable(homes, transferred) -> None:
+def test_converted_memory_is_searchable_and_inspectable(homes, added_memories) -> None:
     from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence
     from daecore.memory.records.continuity_provenance import (
         CONTINUITY_PROVENANCE_KEY,
@@ -67,7 +67,7 @@ def test_converted_memory_is_searchable_and_inspectable(homes, transferred) -> N
     )
     from daecore.memory.search import search_memory
 
-    target = transferred['a']
+    target = added_memories['a']
     assert target in homes.index_memory_ids(homes.destination, DESTINATION_USER)
     with homes.receiving():
         store = _open_store()
@@ -94,7 +94,7 @@ def test_converted_memory_is_searchable_and_inspectable(homes, transferred) -> N
     assert 'annotated, superseded, merged, tiered, and forgotten' in sentence
 
 
-def test_converted_memory_is_counted_by_status(homes, transferred, capsys) -> None:
+def test_converted_memory_is_counted_by_status(homes, added_memories, capsys) -> None:
     from daecore import exit_codes
     from daecore.cli.commands.status import cmd_status
 
@@ -116,7 +116,7 @@ def test_converted_memory_is_counted_by_status(homes, transferred, capsys) -> No
 
 
 def test_converted_memory_takes_every_owned_correction_and_lifecycle_action(
-    homes, transferred,
+    homes, added_memories,
 ) -> None:
     from daecore.memory.action_preflight import (
         MemoryActionIntent,
@@ -129,7 +129,7 @@ def test_converted_memory_takes_every_owned_correction_and_lifecycle_action(
     from daecore.memory.records.lifecycle import Attention
     from daecore.memory.writes import MemoryWriter
 
-    first, second = transferred['a'], transferred['b']
+    first, second = added_memories['a'], added_memories['b']
 
     with homes.receiving():
         store = _open_store()
@@ -211,11 +211,11 @@ def test_converted_memory_takes_every_owned_correction_and_lifecycle_action(
 
 
 def test_a_converted_memory_goes_dormant_through_the_ordinary_calculation(
-    homes, transferred,
+    homes, added_memories,
 ) -> None:
     from daecore.memory.records.lifecycle import SHORT_DORMANCY, Attention
 
-    record = homes.read_store(homes.destination, DESTINATION_USER)['records'][transferred['a']]
+    record = homes.read_store(homes.destination, DESTINATION_USER)['records'][added_memories['a']]
     # Creation remains historical; attention starts at this transfer's arrival.
     assert record.dormancy_basis_event_type == 'arrived'
     arrived_at = record.dormancy_basis_event_at
@@ -227,7 +227,7 @@ def test_a_converted_memory_goes_dormant_through_the_ordinary_calculation(
 
 
 def test_a_converted_memory_survives_backup_and_restore_then_final_forget(
-    homes, transferred, tmp_path,
+    homes, added_memories, tmp_path,
 ) -> None:
     from daecore.config import load_config
     from daecore.memory.forget import (
@@ -239,7 +239,7 @@ def test_a_converted_memory_survives_backup_and_restore_then_final_forget(
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
 
-    target = transferred['a']
+    target = added_memories['a']
     checkpoint = homes.backup_destination(tmp_path / 'checkpoint')
     registry_path = homes.destination / 'workspaces.toml'
     authority_path = homes.destination / 'daecore.toml'
@@ -282,11 +282,11 @@ def test_destination_erasure_withholds_a_converted_memory(homes) -> None:
     generation = homes.seal_destination_erasure(target, incarnation)
     assert generation >= 1
 
-    outcome, sent = homes.receive()
+    exported, outcome = homes.move()
 
     assert outcome.ok is True, outcome.to_dict()
     assert outcome.erasure_withheld == 1
-    assert sent['erasure_withheld'] == 1
+    assert outcome.erasure_withheld == 1
     records = homes.read_store(homes.destination, DESTINATION_USER)['records']
     assert target not in records
     assert memory_id(NATIVE_B) in records

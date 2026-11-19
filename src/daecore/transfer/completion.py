@@ -1,83 +1,46 @@
 """Publication evidence and durable results that outlive transfer staging."""
 from __future__ import annotations
 
+import hashlib
 import json
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING
 
-from daecore import file_probe, term
 from daecore._exclusive_lock import LockHeldError
 from daecore.file_read import read_bounded_regular
-from daecore.operation_files import WorkError, WorkResult
+from daecore.operation_files import WorkError
 from daecore.private_files import control_directory
 from daecore.transfer.contracts import (
     PUBLICATION_JOURNAL_KIND,
     PUBLICATION_OPERATION_TYPE,
-    TransferError,
     TransferRefusal,
 )
 from daecore.transfer.members import REPAIR_DOCTOR
-from daecore.transfer.receipt import (
-    PublicationReceipt,
-    parse_receipt_document,
-    publication_identity_sha256,
-)
-from daecore.transfer.request import (
-    ReceiveRequestState,
-    RequestCleanupPending,
-    receipt_path,
-    receipt_payload,
-    remove_request_state,
-    request_dir,
-)
+from daecore.transfer.receipt import publication_identity_sha256
+
+if TYPE_CHECKING:
+    from daecore.transfer.import_job import ImportJob
 
 
-def recorded_receipt(state: ReceiveRequestState) -> tuple[dict[str, Any], PublicationReceipt]:
-    try:
-        document = state.published_receipt()
-        if document is None:
-            raise KeyError('published_receipt')
-        request = state.request()
-        _manifest, manifest_digest = state.bound_manifest()
-        if manifest_digest is None:
-            raise KeyError('bound_manifest_digest')
-        receipt = parse_receipt_document(
-            document,
-            request_id=request.request_id,
-            manifest_digest=manifest_digest,
-        )
-    except (TransferError, TransferRefusal, ValueError, KeyError, TypeError) as exc:
-        raise TransferRefusal(
-            'receipt_missing',
-            f'the request state records a publication without a usable typed '
-            f'result: {term.error_kind(exc)}',
-            repair=REPAIR_DOCTOR,
-        ) from exc
-    if (
-        publication_identity_sha256(receipt.publication_identity)
-        != state.published_identity_sha256()
-    ):
-        raise TransferRefusal(
-            'receipt_missing',
-            'the request state records inconsistent publication identities',
-            repair=REPAIR_DOCTOR,
-        )
-    return document, receipt
+def _sealed(state: ImportJob):
+    sealed = state.verified_publication()
+    if sealed is None:
+        raise TransferRefusal('completion_missing', 'the import has no verified publication')
+    return sealed
 
 
-def publication_evidence(journal_id: str, receipt: PublicationReceipt) -> dict:
+def publication_evidence(journal_id: str, result: dict) -> dict:
     """The historical publication facts bound by maintenance verification."""
     return {
         'schema_version': 1,
         'operation_type': PUBLICATION_OPERATION_TYPE,
         'journal_id': journal_id,
         'outcome': 'published',
-        'request_id': receipt.request_id,
-        'manifest_digest': receipt.manifest_digest,
-        'publication_identity_sha256': publication_identity_sha256(receipt.publication_identity),
-        'record_count': receipt.counts['records'],
+        'export_id': result['export_id'],
+        'manifest_digest': result['manifest_digest'],
+        'publication_identity_sha256': publication_identity_sha256(result['publication_identity']),
+        'record_count': result['publication_identity']['counts']['records'],
     }
 
 
@@ -113,10 +76,10 @@ def _require_transfer_completion(completion) -> None:
             or completion.operation_journal_kind != PUBLICATION_JOURNAL_KIND
             or completion.phase is not MaintenancePhase.REOPENING
             or completion.selected_identity is None or completion.reopen_verification_sha256 is None):
-        raise TransferRefusal('completion_missing', 'the recorded operation has no verified transfer completion')
+        raise TransferRefusal('completion_missing', 'the recorded operation has no verified import completion')
 
 
-def completion_disposition(state: ReceiveRequestState, completion) -> str:
+def completion_disposition(state: ImportJob, completion) -> str:
     """Interpret proved history without comparing it with today's live stores."""
     from daecore.daemon.maintenance.records import MaintenancePhase, RecoveryDisposition
     from daecore.daemon.maintenance.verification import (
@@ -126,12 +89,12 @@ def completion_disposition(state: ReceiveRequestState, completion) -> str:
     from daecore.operations.recovery_contracts import operation_evidence_sha256
 
     _require_transfer_completion(completion)
-    operation_id, journal_id = state.published_operation()
+    sealed = _sealed(state)
+    operation_id, journal_id = sealed.operation_id, sealed.journal_id
     if completion.operation_id != operation_id or completion.operation_journal_id != journal_id:
         raise TransferRefusal('completion_missing', 'the completion proof belongs to another publication')
-    _document, receipt = recorded_receipt(state)
     selected = installation_identity_sha256(completion.selected_identity)
-    evidence = operation_evidence_sha256(publication_evidence(journal_id, receipt))
+    evidence = operation_evidence_sha256(publication_evidence(journal_id, sealed.result))
     if completion.recovery_lineage:
         adopted = completion.recovery_lineage[-1]
         if adopted.disposition is RecoveryDisposition.ROLL_BACK:
@@ -156,11 +119,12 @@ def completion_disposition(state: ReceiveRequestState, completion) -> str:
 
 
 @contextmanager
-def publication_completion(home: Path, state: ReceiveRequestState):
-    """Keep exact terminal proof alive through request progress and cleanup."""
+def publication_completion(home: Path, state: ImportJob):
+    """Keep exact terminal proof alive through import completion and cleanup."""
     from daecore.daemon.maintenance.completion import open_completed_work
 
-    operation_id, journal_id = state.published_operation()
+    sealed = _sealed(state)
+    operation_id, journal_id = sealed.operation_id, sealed.journal_id
     with ExitStack() as held:
         try:
             group, completion = held.enter_context(open_completed_work(
@@ -170,114 +134,64 @@ def publication_completion(home: Path, state: ReceiveRequestState):
             raise TransferRefusal(
                 'completion_missing', f'the publication completion proof is unavailable: {exc}', repair=REPAIR_DOCTOR,
             ) from exc
-        yield group, completion_disposition(state, completion)
+        yield group, completion
 
 
-def ensure_receipt_file(home: Path, state: ReceiveRequestState) -> bool:
-    """Seal (or re-seal) the plaintext receipt from the request state.
+def result_path(home: Path, export_id: str) -> Path:
+    from daecore.relay_support.protocol import is_lower_hex
 
-    The file is the durable typed result that outlives the request, so a
-    failure to write it keeps the request for the next run instead of
-    consuming a result nobody can read back.
-    """
-    request = state.request()
-    document, _receipt = recorded_receipt(state)
-    path = receipt_path(home, request.request_id)
-    try:
-        try:
-            on_disk = _read_receipt_file(path)
-        except (FileNotFoundError, ValueError):
-            on_disk = None
-        if on_disk == document:
-            return False
-        write_receipt_file(home, request.request_id, document)
-        if _read_receipt_file(path) != document:
-            raise TransferError('the durable typed result differs from the recorded publication')
-    except (TransferError, WorkError, OSError, ValueError) as exc:
-        raise TransferRefusal(
-            'receipt_unsealed',
-            f'the typed result could not be written under {path.parent} '
-            f'({term.error_kind(exc)}); run memory receive again to finish',
-            repair=REPAIR_DOCTOR,
-        ) from exc
-    return on_disk is not None
+    if not is_lower_hex(export_id, 32):
+        raise TransferRefusal('import_binding_invalid', 'the export identity is invalid')
+    return home / 'imports' / f'{export_id}.json'
 
 
-def _read_receipt_file(path: Path):
-    with control_directory(path.parent, trusted=True):
-        if path.lstat().st_nlink != 1:
-            raise WorkError('the transfer receipt is shared with another file')
-        return json.loads(read_bounded_regular(path, max_bytes=16 * 1024, root=path.parent))
-
-
-@dataclass(frozen=True)
-class RequestConsumption:
-    consumed: bool
-    incomplete: tuple[str, ...]
-    outcomes: tuple[WorkResult, ...]
-    receipt_rewritten: bool
-
-
-def consume_request(home: Path, state: ReceiveRequestState) -> RequestConsumption:
-    """Seal the historical result before releasing private input and its invitation.
-
-    The caller holds the receive lock and has established terminal publication.
-    WorkArea owns every physical deletion and retries a partial release.
-    """
-    from daecore.testing.crashpoints import crashpoint
-    from daecore.transfer.invitation_cleanup import (
-        collect_invitation_cleanup,
-        retain_invitation_cleanup,
-    )
-
-    request = state.request()
-    receive_file, expected_sha256 = state.receive_file_record()
-    rewritten = ensure_receipt_file(home, state)
-    crashpoint('transfer-reopened-pre-consume')
-    directory = request_dir(home, request.request_id)
-    operation_id, journal_id = state.published_operation()
-    try:
-        retain_invitation_cleanup(
-            home, request_id=request.request_id, operation_id=operation_id, journal_id=journal_id,
-            receive_file=receive_file, receive_file_sha256=expected_sha256,
-        )
-    except (OSError, WorkError, LockHeldError) as exc:
-        state.close()
-        return RequestConsumption(False, (str(directory), str(receive_file)), (
-            WorkResult(directory, 'retained', f'invitation cleanup could not be recorded; input stays protected: {exc}'),
-        ), rewritten)
-    crashpoint('transfer-invitation-retained-pre-input-release')
-    state.close()
-    results = []
-    incomplete = []
-    try:
-        results.append(remove_request_state(home, request.request_id, timeout=0))
-    except RequestCleanupPending as exc:
-        results.append(exc.outcome)
-    except OSError as exc:
-        results.append(WorkResult(directory, 'failed', f'receive cleanup: {exc}'))
-    consumed = not file_probe.path_exists(directory)
-    if not consumed:
-        incomplete.append(str(directory))
-    results.extend(collect_invitation_cleanup(home, request.request_id))
-    incomplete.extend(str(item.path) for item in results if item.status not in {'removed', 'absent'})
-    if consumed:
-        crashpoint('transfer-consumed-pre-cleanup')
-    return RequestConsumption(consumed, tuple(dict.fromkeys(incomplete)), tuple(results), rewritten)
-
-
-def write_receipt_file(home: Path, request_id: str, document: dict[str, Any]) -> None:
-    """Write (or rewrite) the plaintext receipt derived from the request state."""
-    from daecore._atomic_file import atomic_write_bytes
-
-    path = receipt_path(home, request_id)
+def _existing_result(path: Path) -> bytes | None:
     with control_directory(path.parent, create=True, trusted=True):
-        if not atomic_write_bytes(path, receipt_payload(document)):
-            raise TransferError('transfer receipt could not be sealed')
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return None
+        if info.st_nlink != 1:
+            raise WorkError('the import record is shared with another file')
+        return read_bounded_regular(path, max_bytes=16 * 1024, root=path.parent)
 
 
-__all__ = [
-    'RequestConsumption', 'completion_disposition', 'consume_request', 'ensure_receipt_file',
-    'publication_completion', 'publication_evidence', 'recorded_receipt',
-    'recovery_publication_evidence', 'rollback_completed', 'write_receipt_file',
-]
+def check_result_binding(home: Path, export_id: str, digest: str, *, sealed: bool = False) -> bytes | None:
+    raw = _existing_result(result_path(home, export_id))
+    if raw is not None:
+        try:
+            result = json.loads(raw)
+            if result['export_id'] != export_id or result['manifest_digest'] != digest:
+                raise TransferRefusal('import_binding_invalid', 'the saved result belongs to a different export')
+        except (ValueError, TypeError, KeyError) as exc:
+            if not sealed:
+                raise TransferRefusal('import_binding_invalid', 'the saved import record is unreadable') from exc
+    return raw
+
+
+def finish_job(home: Path, state: ImportJob, completion) -> str:
+    """Persist the verified historical result before releasing the bound encrypted job."""
+    from daecore._atomic_file import publish_bytes
+    from daecore.testing.crashpoints import crashpoint
+    from daecore.transfer.contracts import canonical_json
+
+    sealed = state.verified_publication()
+    if sealed is None:
+        if not rollback_completed(completion):
+            raise TransferRefusal('completion_missing', 'the unfinished import has no verified rollback')
+        disposition = 'rolled_back'
+    else:
+        disposition = completion_disposition(state, completion)
+    if disposition == 'published':
+        crashpoint('import-reopened-pre-result')
+        path = result_path(home, state.manifest.export_id)
+        raw = check_result_binding(home, state.manifest.export_id, state.manifest_digest, sealed=True)
+        encoded = canonical_json(sealed.result) + b'\n'
+        if raw != encoded:
+            publish_bytes(path, encoded, owner_home=home, overwrite=raw is not None,
+                          replaces=hashlib.sha256(raw).hexdigest() if raw is not None else None)
+        if _existing_result(path) != encoded:
+            raise TransferRefusal('result_unsealed', 'the verified import record could not be saved')
+        crashpoint('transfer-reopened-pre-consume')
+    state.release(operation_id=completion.operation_id, journal_id=completion.operation_journal_id)
+    return disposition

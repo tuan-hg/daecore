@@ -78,7 +78,7 @@ def test_all_operational_surfaces_are_contracted():
     assert machine.DIRECT_CONTRACTED == {
         'doctor', 'search',
         'memory backup', 'memory restore', 'relocate',
-        'memory send', 'memory receive',
+        'memory export', 'memory import',
     }
 
 

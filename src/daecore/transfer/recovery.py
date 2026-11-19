@@ -1,13 +1,9 @@
-"""Journal-led recovery for an interrupted destination publication.
+"""Recover an interrupted import from its publication journal.
 
-Publication starts from an empty destination and never writes the forget
-ledger, so the bound snapshot restores that emptiness after any failure before
-the publication is recorded. Only a recorded publication that a fresh process
-verifies again is kept.
-
-Transfer never writes the destination's native-source consent, so the consent
-ledger is not a rollback target: its bytes are unchanged through success,
-refusal, rollback, and crash recovery alike.
+The bound snapshot restores the device's previous store and index after a
+failure before publication is recorded. A recorded publication is kept only
+after a fresh process verifies it again. The local forget and agent memory
+consent ledgers are never written by import or its recovery.
 """
 from __future__ import annotations
 
@@ -36,15 +32,15 @@ ROLLBACK_FAMILY = RollbackSnapshotFamily(
 )
 #: What publication may change: every numbered index generation (or the single
 #: served index when none exists), its pointer and activation marker, and the
-#: projects tree. The journal also names the request it publishes.
+#: projects tree. The journal also identifies the export file being published.
 _PUBLICATION_LAYOUT = SnapshotLayout(
     rows=('index', 'index_generations', 'index_control'),
     trees=('projects',),
 )
 
 
-def receive_storage_requirements(config: Any, home: Path, incoming_bytes: int) -> list[tuple[Path, int]]:
-    """Budget receive staging and rollback on the volumes that receive the copies."""
+def import_storage_requirements(config: Any, home: Path, incoming_bytes: int) -> list[tuple[Path, int]]:
+    """Budget import staging and rollback on the volumes that hold the copies."""
     from daecore.storage.database import database_family_paths
     from daecore.storage.index.generations import numeric_generations
     from daecore.storage.index.pointer import (
@@ -88,11 +84,13 @@ def snapshot_publication_targets(
     rollback_dir: Path,
     *,
     journal_id: str,
-    request_id: str,
+    export_id: str,
+    manifest_digest: str,
+    operation_id: str,
 ) -> Path:
     """Journal everything publication may change so rollback is exact.
 
-    The journal names the receive request it publishes so recovery can tell a
+    The journal binds the import and manifest it publishes so recovery can tell a
     sealed publication (roll forward) from an unfinished one (roll back).
     """
     from daecore.storage.index.generations import numeric_generations
@@ -107,7 +105,7 @@ def snapshot_publication_targets(
     base = Path(index_base) if index_base else None
     capture = ROLLBACK_FAMILY.capture(
         rollback_dir, _PUBLICATION_LAYOUT, journal_id=journal_id, owner_home=home,
-        fields={'request_id': request_id, 'index_base': None if base is None else str(base)},
+        fields={'export_id': export_id, 'manifest_digest': manifest_digest, 'operation_id': operation_id, 'index_base': None if base is None else str(base)},
     )
     if base is not None:
         generations = [path for _number, path in numeric_generations(base)]
@@ -121,14 +119,16 @@ def snapshot_publication_targets(
 
 
 def publication_snapshot(home: Path, rollback_dir: Path, *, journal_id: str) -> RollbackSnapshot:
-    """Load a sealed publication snapshot, which must name its receive request."""
+    """Load a sealed publication snapshot, bound to its import and maintenance operation."""
     snapshot = ROLLBACK_FAMILY.load(rollback_dir, _PUBLICATION_LAYOUT, journal_id=journal_id, owner_home=home)
-    request_id = snapshot.manifest.get('request_id')
-    if not isinstance(request_id, str) or not request_id:
-        raise TransferError('transfer recovery journal names no receive request')
+    from daecore.relay_support.protocol import is_lower_hex
+
+    if any(not is_lower_hex(snapshot.manifest.get(name), length) for name, length in
+           (('export_id', 32), ('manifest_digest', 64), ('operation_id', 32))):
+        raise TransferError('the import journal has an invalid publication binding')
     index_base = snapshot.manifest.get('index_base')
     if index_base is not None and not isinstance(index_base, str):
-        raise TransferError('transfer recovery journal index base is invalid')
+        raise TransferError('import recovery journal index base is invalid')
     return snapshot
 
 
@@ -160,55 +160,28 @@ def _remove_current_generations(base: Path) -> None:
         remove_control_file(candidate)
 
 
-def _publication_recorded(config: Any, home: Path, request_id: str) -> bool:
-    """Whether the request's encrypted state records a completed publication.
-
-    The plaintext receipt file is derived state and proves nothing on its
-    own; only the encrypted request state written together with the
-    published phase does. Any state that cannot be opened proves no
-    publication, so recovery restores the snapshot.
-    """
-    from daecore.security.key_material import (
-        KeyMaterialUnavailableError,
-        derive_transfer_key,
-        resolve_master,
-    )
-    from daecore.transfer.completion import recorded_receipt
-    from daecore.transfer.contracts import TransferRefusal
-    from daecore.transfer.request import PHASE_PUBLISHED, ReceiveRequestState
+def _publication_recorded(config, home, journal_id, binding) -> bool:
+    from daecore.security.key_material import derive_transfer_key, resolve_master
+    from daecore.transfer.import_job import ImportJob
 
     try:
         master = resolve_master(config=config, home=home)
-        state = ReceiveRequestState.open(home, derive_transfer_key(bytes(master.key)), request_id, read_only=True)
-    except (KeyMaterialUnavailableError, TransferError, TransferRefusal, OSError):
+        with ImportJob.open(home, derive_transfer_key(bytes(master.key)), export_id=binding['export_id'],
+                            manifest_digest=binding['manifest_digest']) as state:
+            sealed = state.verified_publication()
+            if sealed is None or (sealed.operation_id, sealed.journal_id) != (binding['operation_id'], journal_id):
+                return False
+            verification.verify_in_fresh_process(home, expected=sealed.result['publication_identity'],
+                                                 payload_bytes=state.manifest.total_bytes)
+            return True
+    except Exception:  # noqa: BLE001 - unreadable or unverified publication requires rollback
         return False
-    except Exception:  # noqa: BLE001 - an unreadable encrypted state proves no publication
-        # Rolling back is recoverable: the next run re-observes the store and
-        # republishes the still-staged payload when the record outlived it.
-        return False
-    try:
-        if state.phase != PHASE_PUBLISHED:
-            return False
-        manifest, manifest_digest = state.bound_manifest()
-        if manifest is None or manifest_digest is None:
-            return False
-        _document, receipt = recorded_receipt(state)
-        verification.verify_in_fresh_process(
-            home,
-            expected=receipt.publication_identity,
-            payload_bytes=manifest.total_bytes,
-        )
-        return True
-    except (TransferError, TransferRefusal, OSError, ValueError, KeyError, TypeError):
-        return False
-    finally:
-        state.close()
 
 
 class _TransferPublicationRecoveryAdapter:
     """Interpret and apply only the rollback snapshot bound to one publication.
 
-    The journal names the request whose encrypted state proves whether the
+    The journal identifies the export whose encrypted local job proves whether the
     publication was recorded. A recorded, verified publication is kept;
     anything else rolls back.
     """
@@ -224,23 +197,23 @@ class _TransferPublicationRecoveryAdapter:
             request.operation_type != PUBLICATION_OPERATION_TYPE
             or request.journal_kind != PUBLICATION_JOURNAL_KIND
         ):
-            raise OperationRecoveryError('transfer recovery lineage is invalid')
+            raise OperationRecoveryError('import recovery lineage is invalid')
         home = _home(config)
         try:
             rollback_dir = ROLLBACK_FAMILY.rollback_dir_path(home, request.journal_id)
             with ROLLBACK_FAMILY.read(home, request.journal_id):
-                request_id = publication_snapshot(home, rollback_dir, journal_id=request.journal_id).manifest['request_id']
+                binding = publication_snapshot(home, rollback_dir, journal_id=request.journal_id).manifest
                 artifact_sha256 = ROLLBACK_FAMILY.snapshot_sha256(rollback_dir)
         except TransferError as exc:
             raise OperationRecoveryError(str(exc)) from exc
-        if _publication_recorded(config, home, request_id):
+        if _publication_recorded(config, home, request.journal_id, binding):
             return OperationRecoveryPlan(
                 request=request,
                 disposition='roll_forward',
                 resume_phase='cutover',
                 expected_identity_sha256=None,
                 artifact_sha256=artifact_sha256,
-                reason='the request recorded a publication that a fresh process verified again',
+                reason='the import job recorded a publication that a fresh process verified again',
                 verification_mode='post_commit_reobservation',
             )
         return OperationRecoveryPlan(
@@ -249,7 +222,7 @@ class _TransferPublicationRecoveryAdapter:
             resume_phase='rollback',
             expected_identity_sha256=request.frozen_identity_sha256,
             artifact_sha256=artifact_sha256,
-            reason='the bound transfer predecessor snapshot is complete',
+            reason='the bound import rollback snapshot is complete',
         )
 
     @staticmethod
@@ -261,7 +234,7 @@ class _TransferPublicationRecoveryAdapter:
         from daecore.operations.recovery_contracts import OperationRecoveryError
 
         if operation_context.descriptor.operation_type != plan.request.operation_type:
-            raise OperationRecoveryError('transfer recovery context belongs to another operation')
+            raise OperationRecoveryError('import recovery context belongs to another operation')
         if plan.disposition == 'roll_forward':
             return  # The publication is recorded and verified; nothing is redone.
         home = _home(config)
@@ -270,10 +243,10 @@ class _TransferPublicationRecoveryAdapter:
             operation_context.require(Authority.CANONICAL_STORE, Effect.REPLACE)
             operation_context.require(Authority.INDEX_GENERATION, Effect.REPLACE)
             operation_context.require(Authority.RECOVERY_ARTIFACT, Effect.MUTATE)
-            with store_access(home, operation='memory receive recovery'), ROLLBACK_FAMILY.read(home, plan.request.journal_id):
+            with store_access(home, operation='memory import recovery'), ROLLBACK_FAMILY.read(home, plan.request.journal_id):
                 restore_publication_targets(home, rollback_dir, journal_id=plan.request.journal_id)
         except (TransferError, OperationAuthorityError, OSError) as exc:
-            raise OperationRecoveryError(f'transfer recovery could not be completed: {exc}') from exc
+            raise OperationRecoveryError(f'import recovery could not be completed: {exc}') from exc
 
     @staticmethod
     def verify(config, plan):
@@ -299,12 +272,12 @@ class _TransferPublicationRecoveryAdapter:
         from daecore.operations.recovery_contracts import OperationRecoveryError
 
         if operation_context.descriptor.operation_type != plan.request.operation_type:
-            raise OperationRecoveryError('transfer recovery context belongs to another operation')
+            raise OperationRecoveryError('import recovery context belongs to another operation')
         try:
             operation_context.require(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
         except (TransferError, OperationAuthorityError, OSError) as exc:
             raise OperationRecoveryError(
-                f'transfer recovery snapshot could not be finalized: {exc}'
+                f'import recovery snapshot could not be finalized: {exc}'
             ) from exc
 
     @staticmethod
@@ -313,82 +286,45 @@ class _TransferPublicationRecoveryAdapter:
 
 
 def _release_completed_transfer(home: Path, completion):
-    """Complete only the request bound to this retired maintenance proof."""
+    """Settle the encrypted job and then its rollback preimage under terminal proof."""
     from daecore.operation_files import WorkArea, WorkResult
+    from daecore.operations.context import current_operation_context
+    from daecore.paths import import_job_directory
     from daecore.security.key_material import derive_transfer_key, resolve_master
-    from daecore.transfer.cleanup import receive_lock
-    from daecore.transfer.completion import (
-        completion_disposition,
-        consume_request,
-        rollback_completed,
-    )
-    from daecore.transfer.contracts import TransferRefusal
-    from daecore.transfer.request import (
-        PHASE_PUBLISHED,
-        PHASE_RECEIVED,
-        ReceiveRequestState,
-        RequestCleanupPending,
-        find_request_states,
-        remove_request_state,
-        request_dir,
-    )
+    from daecore.transfer.completion import finish_job
+    from daecore.transfer.import_job import ImportJob, has_retained_job
 
-    journal_id = completion.operation_journal_id
-    rollback_dir = ROLLBACK_FAMILY.rollback_dir_path(home, journal_id)
+    journal = completion.operation_journal_id
+    area = WorkArea(home)
+    rollback = ROLLBACK_FAMILY.rollback_dir_path(home, journal)
+    path = rollback
     try:
-        if WorkArea(home).retention(rollback_dir.parent) == 'ready':
-            return (ROLLBACK_FAMILY.release(home, journal_id),)
-    except FileNotFoundError:
-        pass
-    if not file_probe.path_exists(rollback_dir):
-        unknown = []
-        pending = find_request_states(home, on_error=lambda path, reason: unknown.append((path, reason)))
-        if pending or unknown:
-            released = (ROLLBACK_FAMILY.release(home, journal_id),) if rollback_completed(completion) else ()
-            return (*released, WorkResult(rollback_dir, 'retained',
-                                          'the transfer journal is missing while receive input still needs completion proof'))
-        return (ROLLBACK_FAMILY.release(home, journal_id),)
-    with ROLLBACK_FAMILY.read(home, journal_id):
-        request_id = publication_snapshot(home, rollback_dir, journal_id=journal_id).manifest['request_id']
-    directory = request_dir(home, request_id)
-    if not file_probe.path_exists(directory):
-        return (ROLLBACK_FAMILY.release(home, journal_id),)
-    try:
-        if WorkArea(home).retention(directory.parent) == 'ready':
-            removed = remove_request_state(home, request_id, timeout=0)
-            return (removed, ROLLBACK_FAMILY.release(home, journal_id))
-        key = derive_transfer_key(bytes(resolve_master(home=home).key))
-        # A live receiver may already have acknowledged this rollback. This
-        # read does not mutate its request or acquire its producer lock again.
-        if rollback_completed(completion):
-            with ReceiveRequestState.open(home, key, request_id, read_only=True, timeout=0) as state:
-                if (state.phase == PHASE_RECEIVED or state.phase == PHASE_PUBLISHED
-                        and state.published_operation() != (completion.operation_id, journal_id)):
-                    return (ROLLBACK_FAMILY.release(home, journal_id),)
-        from daecore.operations.context import current_operation_context
-
-        operation = current_operation_context()
-        if operation is not None and operation.descriptor.operation_type == PUBLICATION_OPERATION_TYPE:
-            # Verified rollback may release a redundant preimage above. Input
-            # consumption waits until the publication owner finishes reopening.
-            return (WorkResult(directory, 'deferred', 'the publication owner is still completing reopening'),)
-        with receive_lock(home), ReceiveRequestState.open(home, key, request_id, timeout=0) as state:
-            if state.phase != PHASE_PUBLISHED:
-                raise TransferRefusal('completion_missing', 'the request has no publication matching its completion proof')
-            disposition = completion_disposition(state, completion)
-            if disposition == 'rolled_back':
-                state.publication_rolled_back()
-                return (ROLLBACK_FAMILY.release(home, journal_id),)
-            consumed = consume_request(home, state)
-            if consumed.consumed:
-                return (*consumed.outcomes, ROLLBACK_FAMILY.release(home, journal_id))
-            return consumed.outcomes
-    except RequestCleanupPending as exc:
-        return (exc.outcome,)
-    except TransferRefusal as exc:
-        return (WorkResult(directory, 'deferred' if exc.code == 'destination_busy' else 'retained', str(exc)),)
-    except Exception as exc:  # noqa: BLE001 - completion cannot discard uncertain request ownership
-        return (WorkResult(directory, 'retained', f'transfer completion cleanup: {exc}'),)
+        if file_probe.path_exists(rollback.parent) and area.retention(rollback.parent) == 'ready':
+            return (ROLLBACK_FAMILY.release(home, journal),)
+        if not file_probe.path_exists(rollback):
+            if has_retained_job(area):
+                return (WorkResult(rollback, 'retained', 'import work exists without its publication journal'),)
+            return (ROLLBACK_FAMILY.release(home, journal),)
+        with ROLLBACK_FAMILY.read(home, journal):
+            binding = publication_snapshot(home, rollback, journal_id=journal).manifest
+        if binding['operation_id'] != completion.operation_id:
+            return (WorkResult(rollback, 'retained', 'the journal belongs to another operation'),)
+        path = import_job_directory(home, binding['export_id']).parent
+        if file_probe.path_exists(path):
+            current = current_operation_context()
+            if area.retention(path) != 'ready':
+                if current and current.descriptor.operation_type == PUBLICATION_OPERATION_TYPE:
+                    return (WorkResult(path, 'deferred', 'the import is completing reopening'),)
+                key = derive_transfer_key(bytes(resolve_master(home=home).key))
+                with ImportJob.open(home, key, export_id=binding['export_id'],
+                                    manifest_digest=binding['manifest_digest'], read_only=False) as state:
+                    finish_job(home, state, completion)
+            removed = area.collect_released(path, reference=binding['manifest_digest'])
+            if removed.status not in {'absent', 'removed'}:
+                return (removed,)
+        return (ROLLBACK_FAMILY.release(home, journal),)
+    except Exception as exc:  # noqa: BLE001 - preserve dependencies when their proof is unavailable
+        return (WorkResult(path, 'retained', f'import completion cleanup: {exc}'),)
 
 
 def _home(config) -> Path:
@@ -403,7 +339,7 @@ __all__ = [
     'ROLLBACK_FAMILY',
     'TRANSFER_PUBLICATION_RECOVERY_ADAPTER',
     'publication_snapshot',
-    'receive_storage_requirements',
+    'import_storage_requirements',
     'restore_publication_targets',
     'snapshot_publication_targets',
 ]

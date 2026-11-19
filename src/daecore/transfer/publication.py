@@ -1,8 +1,7 @@
-"""Prepare, publish and verify the same candidate during live transfer and recovery."""
+"""Prepare and publish saved memories from a validated export file, then verify them in a fresh process."""
 from __future__ import annotations
 
 import hashlib
-import time
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field, replace
@@ -16,9 +15,10 @@ from daecore.transfer import verification
 from daecore.transfer.contracts import (
     PUBLICATION_RECEIPT_SCHEMA_VERSION,
     TransferError,
-    TransferManifest,
     TransferRefusal,
 )
+from daecore.transfer.export_payload import ExportManifest
+from daecore.transfer.import_job import ImportJob
 from daecore.transfer.members import (
     MEMBER_CORRECTION,
     MEMBER_EVENT,
@@ -26,18 +26,10 @@ from daecore.transfer.members import (
     REPAIR_DOCTOR,
     MemberValidator,
     decode_member,
-    iter_member_lines,
 )
 from daecore.transfer.receipt import (
-    PublicationReceipt,
-    encode_withheld_bitmap,
     identity_sha256,
-    publication_identity_sha256,
-    receipt_document,
     update_json_digest,
-)
-from daecore.transfer.request import (
-    ReceiveRequestState,
 )
 
 Progress = Callable[[str, str], None]
@@ -46,69 +38,9 @@ REPAIR_ABSORB = 'daecore add <repository>'
 CLOCK_SKEW_TOLERANCE = timedelta(hours=24)
 
 
-def _staged_members(state: ReceiveRequestState) -> Iterator[tuple[str, dict[str, Any]]]:
-    for line in iter_member_lines(payload for _index, _sha, payload in state.iter_chunks()):
+def _staged_members(state: ImportJob) -> Iterator[tuple[str, dict[str, Any]]]:
+    for line in state.member_lines():
         yield decode_member(line)
-
-
-def payload_schema_refusal(manifest: TransferManifest) -> TransferRefusal | None:
-    """The manifest must name exactly this runtime's payload and store schemas.
-
-    A transfer never converts: an older or newer source is refused before a
-    member is decoded, naming both sides so the operator updates the older
-    installation instead of guessing.
-    """
-    from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
-    from daecore.schema_versions import MEMORY_SCHEMA_VERSION
-
-    if (
-        manifest.memory_schema_version != MEMORY_SCHEMA_VERSION
-        or manifest.encrypted_schema_version != ENCRYPTED_SCHEMA_VERSION
-    ):
-        return TransferRefusal(
-            'payload_schema_mismatch',
-            f'the source carries memory payload schema {manifest.memory_schema_version} '
-            f'and store schema {manifest.encrypted_schema_version}; this Daecore publishes '
-            f'only payload schema {MEMORY_SCHEMA_VERSION} and store schema '
-            f'{ENCRYPTED_SCHEMA_VERSION}. Update the older installation, then transfer again',
-        )
-    return None
-
-
-def validate_staged_payload(
-    state: ReceiveRequestState,
-    manifest: TransferManifest,
-) -> MemberValidator:
-    """Prove the staged chunks are exactly the manifest's payload."""
-    refusal = payload_schema_refusal(manifest)
-    if refusal is not None:
-        raise refusal
-    payload_hash = hashlib.sha256()
-    total = 0
-    count = 0
-    for index, sha, payload in state.iter_chunks():
-        entry = manifest.chunks[index] if index < manifest.chunk_count else None
-        if entry is None or entry.sha256 != sha or entry.bytes != len(payload):
-            raise TransferRefusal('chunk_digest_mismatch', f'staged chunk {index} does not match the manifest')
-        payload_hash.update(payload)
-        total += len(payload)
-        count += 1
-    if count != manifest.chunk_count or total != manifest.total_bytes:
-        raise TransferRefusal('payload_invalid', 'staged chunks do not cover the manifest')
-    if payload_hash.hexdigest() != manifest.payload_sha256:
-        raise TransferRefusal('payload_invalid', 'payload digest does not match the manifest')
-    validator = MemberValidator(request_id=state.request().request_id)
-    with validator.checking(state.path.parent):
-        try:
-            for kind, data in _staged_members(state):
-                validator.observe(kind, data)
-        except RecursionError as exc:
-            raise TransferRefusal(
-                'payload_invalid',
-                'a transferred payload is nested too deeply to validate safely',
-            ) from exc
-        validator.require_counts(manifest.counts)
-    return validator
 
 
 def _plan_admission(
@@ -162,14 +94,14 @@ class _Published:
 
 @dataclass
 class _Arrival:
-    """What the receiver stamps on memory as it lands here."""
+    """The arrival identity and time for memories added to this device."""
 
     at: datetime
-    request_id: str
+    export_id: str
 
 
 class SourceClockSkewRefusal(TransferRefusal):
-    """A source clock refusal with canonical wire text and separately rendered operator text."""
+    """A source clock refusal with a content-free refusal and separately rendered operator text."""
 
     def __init__(self, horizon: datetime, now: datetime) -> None:
         self.horizon, self.now = horizon, now
@@ -180,31 +112,28 @@ class SourceClockSkewRefusal(TransferRefusal):
 
         show = show or format_time
         return (
-            f'the source dates this memory {show(self.horizon)}, which is '
-            f'ahead of this machine ({show(self.now)}) by more than '
-            f'{CLOCK_SKEW_TOLERANCE}. Check both machines\' clocks. Saved '
+            f'the exporting device dates this memory {show(self.horizon)}, which is '
+            f'ahead of this device ({show(self.now)}) by more than '
+            f'{CLOCK_SKEW_TOLERANCE}. Check both devices\' clocks. Saved '
             'timestamps are unchanged by a clock correction; they require '
             'review or waiting until they fall within the tolerance before '
-            'retrying. Nothing was published'
+            'retrying. No memories were added'
         )
 
 
-def _plan_arrival(validator: MemberValidator, refused: set[str], *, now: datetime, request_id: str) -> _Arrival:
+def _plan_arrival(validator: MemberValidator, refused: set[str], *, now: datetime, export_id: str) -> _Arrival:
     """Check retained dates collected during validation for admitted memory.
 
-    Admitted memory whose newest instant sits more than :data:`CLOCK_SKEW_TOLERANCE`
-    beyond receive time is refused rather than corrected. The destination
-    cannot rewrite what it received and still prove it published exactly that:
-    the source verifies the publication against the payload it sent, and a
-    rewritten timestamp reorders the population the fresh-process read-back
-    walks. Correcting a machine's clock cannot repair timestamps already
-    stored, so the refusal must not promise that a clock change alone fixes it.
+    Refuse a memory dated beyond the importing device's clock tolerance. Rewriting
+    stored timestamps would change the history authenticated by the export file
+    and the order checked by the fresh-process verifier. Adjusting the device's
+    clock alone does not repair a timestamp that has already been saved.
     """
     horizon = max((at for record_id, at in validator.record_latest_at.items()
                    if record_id not in refused), default=now)
     if horizon > now + CLOCK_SKEW_TOLERANCE:
         raise SourceClockSkewRefusal(horizon, now)
-    return _Arrival(at=now, request_id=request_id)
+    return _Arrival(at=now, export_id=export_id)
 
 
 def _arrival_event(record: Any, arrival: _Arrival) -> Any:
@@ -217,9 +146,9 @@ def _arrival_event(record: Any, arrival: _Arrival) -> Any:
         event_type=MemoryEventType.ARRIVED,
         created_at=arrival.at,
         event_id='evt_' + hashlib.sha256(
-            f'daecore.transfer.arrival.v1\0{arrival.request_id}\0{record.id}\0{record.incarnation_id}'.encode()
+            f'daecore.transfer.arrival.v1\0{arrival.export_id}\0{record.id}\0{record.incarnation_id}'.encode()
         ).hexdigest(),
-        reason='published by a continuity transfer',
+        reason='added from an export file',
         metadata={
             'lifecycle_credit': record.is_current, 'current': record.is_current,
             'tier_mode': record.tier_mode.value,
@@ -297,13 +226,9 @@ def _candidate_members(store, published, arrival, *, arrival_ids=None):
         yield kind, item
 
 
-def _elapsed(started: float) -> float:
-    return round((time.perf_counter() - started) * 1000, 1)
-
-
 @dataclass(frozen=True)
 class ValidatedPublicationSource:
-    manifest: TransferManifest
+    manifest: ExportManifest
     manifest_digest: str
     validator: MemberValidator
 
@@ -324,25 +249,20 @@ class PreparedPublication(PublicationPlan):
     expected: _Published
 
 
-def validate_publication_source(state) -> ValidatedPublicationSource:
-    """Prove staged inputs independently of a possibly interrupted destination."""
-    manifest, digest = state.bound_manifest()
-    if manifest is None or digest is None:
-        raise TransferError('publication needs the authenticated manifest')
-    validator = validate_staged_payload(state, manifest)
-    return ValidatedPublicationSource(manifest, digest, validator)
+def validate_publication_source(state: ImportJob) -> ValidatedPublicationSource:
+    if state.validation is None:
+        raise TransferError('publication requires a fully validated export file')
+    return ValidatedPublicationSource(state.manifest, state.manifest_digest, state.validation)
 
 
 def plan_publication(config, *, home, state, master_key, source: ValidatedPublicationSource,
-                     at: datetime) -> PublicationPlan:
+                     at: datetime, floor: int) -> PublicationPlan:
     """Decide what this installation's own forgets withhold, and check source dates, before cutover."""
-    if state.bound_manifest() != (source.manifest, source.manifest_digest):
-        raise TransferError('the authenticated source changed after validation')
     validator = source.validator
     _require_finished_undos(home, master_key=master_key)
-    erasure = _destination_erasure(config, home=home, master_key=master_key)
+    erasure = _destination_erasure(home, master_key=master_key, floor=floor)
     refused = _plan_admission(validator, erasure)
-    arrival = _plan_arrival(validator, refused, now=at, request_id=state.request().request_id)
+    arrival = _plan_arrival(validator, refused, now=at, export_id=state.manifest.export_id)
     return PublicationPlan(source, erasure, refused, arrival)
 
 
@@ -362,14 +282,13 @@ def prepare_publication(config, *, home, state, master_key, plan: PublicationPla
 
     source, erasure, refused, arrival = plan.source, plan.erasure, plan.refused, plan.arrival
     validator = source.validator
-    if state.bound_manifest() != (source.manifest, source.manifest_digest):
-        raise TransferError('the authenticated source changed after preflight')
     registry = load_registry()
     if registry is None or not registry.enabled_workspaces():
-        raise TransferRefusal('workspace_required', 'publication needs an enabled workspace', repair=REPAIR_ABSORB)
+        raise TransferRefusal('workspace_required', 'adding memories requires an enabled workspace on this device',
+                              repair=REPAIR_ABSORB)
     with (capture_sources(config, registry) as sources,
-          WorkArea(home).allocate('transfer-candidate', reason='transfer candidate is no longer in use',
-                                  reference=state.request().request_id) as work,
+          WorkArea(home).allocate('transfer-candidate', reason='import candidate is no longer in use',
+                                  reference=state.manifest.export_id) as work,
           closing(MemoryStore(replace(config, memory_root=work.payload / 'memory'),
                               encryption_key=derive_memory_key(master_key))) as candidate):
         candidate.database.publish_transfer(_raw_members(state), erasure_generation=0)
@@ -400,11 +319,11 @@ def prepare_publication(config, *, home, state, master_key, plan: PublicationPla
         allowed.update(decision.inverse_event_id(decision.winner, effect='citations')
                        for decision in converged.cancellations.values() if decision.winner is not None)
         if not recovered <= allowed or set(expected.record_ids) != validator.record_ids - refused:
-            raise TransferError('cancellation convergence changed an unowned transfer member')
-        expected_events = {item.event_id for kind, item in _raw_members(state)
-                           if kind == MEMBER_EVENT and item.record_id not in refused}
+            raise TransferError('cancellation convergence changed an unowned member of the export file')
+        expected_events = {event_id for event_id, (_, owner, _, _) in validator.timeline.items()
+                           if owner not in refused}
         if admitted.event_ids - arrivals - recovered != expected_events:
-            raise TransferError('cancellation convergence dropped retained transfer history')
+            raise TransferError('cancellation convergence dropped retained memory history')
         yield PreparedPublication(source, erasure, refused, arrival, candidate, sources,
                                    frozenset(recovered), expected)
 
@@ -416,23 +335,17 @@ def complete_publication(
     from daecore.testing.crashpoints import crashpoint
 
     manifest, manifest_digest = prepared.source.manifest, prepared.source.manifest_digest
-    validator, erasure, refused = prepared.source.validator, prepared.erasure, prepared.refused
-    timings = {}
-
-    publish_started = time.perf_counter()
+    erasure, refused = prepared.erasure, prepared.refused
     published = _publish_store(config, master_key=master_key, prepared=prepared, generation=erasure.generation)
     withheld = len(refused)
-    timings['publish'] = _elapsed(publish_started)
     report(
         'published',
-        f'{term.count(published.counts["records"], "record")} committed'
-        + (f', {withheld} withheld by saved exclusion decisions' if withheld else ''),
+        f'{term.count(published.counts["records"], "saved memory", "saved memories")} added'
+        + (f', {withheld} withheld by this device’s forget decisions' if withheld else ''),
     )
     crashpoint('transfer-published-pre-index')
 
-    index_started = time.perf_counter()
     index_chunk_count = _rebuild_index(config, checked_sources=prepared.checked_sources)
-    timings['index'] = _elapsed(index_started)
     report('indexed', f'{term.count(index_chunk_count, "chunk")} in the rebuilt index')
     crashpoint('transfer-indexed-pre-verify')
 
@@ -448,47 +361,26 @@ def complete_publication(
         'correction_payloads_sha256': correction_payloads,
         'index_memory_count': len(published.current_ids),
         'index_memory_ids_sha256': identity_sha256(published.current_ids),
-        'exclusion_authority': _destination_erasure(config, home=home, master_key=master_key).exclusions.inventory(),
+        'exclusion_authority': _destination_erasure(home, master_key=master_key, floor=erasure.generation).exclusions.inventory(),
         'cancellation_recovery': {'events': len(prepared.recovery_events),
                                   'event_ids_sha256': identity_sha256(prepared.recovery_events)},
     }
-    verify_started = time.perf_counter()
     verification.verify_in_fresh_process(
         home,
         expected=identity,
         payload_bytes=manifest.total_bytes,
     )
-    timings['verify'] = _elapsed(verify_started)
     report('verified', 'a fresh process read the same identities back')
     crashpoint('transfer-verified-pre-seal')
 
-    receipt = PublicationReceipt(
-        request_id=state.request().request_id,
-        manifest_digest=manifest_digest,
-        publication_identity=identity,
-        erasure_withheld=withheld,
-        index_chunk_count=index_chunk_count,
-        verified=True,
-        timings_ms=timings,
-        wire_withheld_bitmap=encode_withheld_bitmap(
-            validator.incarnations,
-            refused,
-        ),
-    )
-    document = receipt_document(receipt)
-    # One encrypted write records the publication and its typed
-    # result; recovery and cleanup key on it. Nothing that can
-    # fail follows it inside this guarded block: the plaintext
-    # receipt derived from it is written by the receiver after the
-    # fence reopens and rewritten on any later run.
-    state.mark_published(
-        publication_identity_sha256=publication_identity_sha256(identity),
-        receipt=document,
-        operation_id=operation_id,
-        journal_id=journal_id,
-    )
+    result = {
+        'export_id': manifest.export_id, 'manifest_digest': manifest_digest,
+        'publication_identity': identity, 'erasure_withheld': withheld,
+        'index_chunk_count': index_chunk_count, 'verified': True,
+    }
+    state.record_verified(result=result, operation_id=operation_id, journal_id=journal_id)
     crashpoint('transfer-sealed-pre-reopen')
-    return receipt
+    return result
 
 
 def _require_finished_undos(home: Path, *, master_key: bytes) -> None:
@@ -509,35 +401,27 @@ def _require_finished_undos(home: Path, *, master_key: bytes) -> None:
         with ErasureAuthority.open(home, master_key=master_key, read_only=True) as authority:
             pending = authority.pending_cancellations()
     except ErasureAuthorityError as exc:
-        raise TransferRefusal('destination_not_ready', f'the permanent erasure authority cannot be read: {exc}',
+        raise TransferRefusal('destination_not_ready', f'this device’s forget decisions cannot be read: {exc}',
                               repair=REPAIR_DOCTOR) from exc
     if pending:
         raise TransferRefusal(
             'destination_not_ready',
-            'an undone correction on this installation has not finished recovery, and memory '
-            'is not served until it does; nothing was published',
+            'an undone correction on this device has not finished recovery, and memory '
+            'is unavailable until recovery finishes. No memories were added',
             repair=REPAIR_DOCTOR,
         )
 
 
-def _destination_erasure(config: Any, *, home: Path, master_key: bytes) -> Any:
-    """Read destination erasure authority under the fence, before cutover."""
+def _destination_erasure(home: Path, *, master_key: bytes, floor: int) -> Any:
+    """Check the live ledger against the observed or just-published store generation."""
     from daecore.memory.canonical.erasure_ledger import ErasureAuthorityError, erasure_admission
-    from daecore.memory.store import MemoryStore, StoreNotProvisionedError
 
-    try:
-        store = MemoryStore(config, create=False, recovery_ro=True)
-    except StoreNotProvisionedError:
-        floor = 0
-    else:
-        with closing(store):
-            floor = store.database.erasure_generation_floor()
     try:
         return erasure_admission(home, generation_floor=floor, master_key=master_key)
     except ErasureAuthorityError as exc:
         raise TransferRefusal(
             'destination_not_ready',
-            f'the permanent erasure authority cannot be read: {exc}',
+            f'this device’s forget decisions cannot be read: {exc}',
             repair=REPAIR_DOCTOR,
         ) from exc
 
@@ -568,10 +452,10 @@ def _rebuild_index(config: Any, *, checked_sources) -> int:
     if registry is None or not registry.enabled_workspaces():
         raise TransferRefusal(
             'workspace_required',
-            'the workspace registry changed while publication was running',
+            'the workspaces on this device changed while memories were being added',
             repair=REPAIR_ABSORB,
         )
-    with manual_build_priority('continuity transfer'):
+    with manual_build_priority('memory import'):
         # This operation owns store/index publication, never configuration.
         # Probe and exclude unavailable roots under its offline fence without
         # changing the destination's registry or granting catch-up completion.

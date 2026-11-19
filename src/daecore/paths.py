@@ -13,8 +13,8 @@ import stat
 from pathlib import Path
 
 from daecore import exception_text, file_probe
-from daecore.digests import is_sha256
 from daecore.relay_support import home_location
+from daecore.relay_support.protocol import is_lower_hex
 
 
 def home() -> Path:
@@ -170,7 +170,7 @@ def memory_store_present(home: Path) -> bool:
     return file_probe.path_exists(home / "projects" / "default" / "store.enc")
 
 
-TRANSFER_WORK_KIND = 'transfer-receive'
+IMPORT_WORK_KIND = 'import'
 
 
 def _transfer_directory(path: Path) -> bool:
@@ -183,26 +183,34 @@ def _transfer_directory(path: Path) -> bool:
     return True
 
 
-def transfer_request_directory(home: Path, request_id: str) -> Path:
-    """Resolve a receive request's payload inside its work group."""
-    if not is_sha256(request_id):
-        raise ValueError('transfer request id is invalid')
+def import_job_directory(home: Path, export_id: str) -> Path:
+    if not is_lower_hex(export_id, 32):
+        raise ValueError('export id is invalid')
     root = Path(home).resolve() / 'work'
-    group = root / f'{TRANSFER_WORK_KIND}-{request_id}'
+    group = root / f'{IMPORT_WORK_KIND}-{export_id}'
     if _transfer_directory(root) and _transfer_directory(group):
         _transfer_directory(group / 'payload')
     return group / 'payload'
 
 
-def transfer_state_paths(home: Path, *, on_error=None) -> list[Path]:
-    """Recognize request ciphertext without loading transfer code.
+def import_state_path(payload: Path) -> Path:
+    """Require an existing, unshared regular file inside the checked payload directory."""
+    path = payload / 'state.enc'
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or getattr(info, 'st_file_attributes', 0) & 0x400):
+        raise OSError(f'transfer ciphertext is linked or replaced: {path}')
+    return path
+
+
+def import_state_paths(home: Path, *, on_error=None) -> list[Path]:
+    """Recognize transfer ciphertext without loading transfer code.
 
     Custody and resume require a complete census and raise on uncertainty.
     Cleanup may collect failures through on_error(path, reason), preserving
     damaged candidates while inspecting independent, valid requests.
     """
     root = Path(home).resolve() / 'work'
-    prefix = f'{TRANSFER_WORK_KIND}-'
     found: list[Path] = []
 
     def failed(path, exc):
@@ -216,10 +224,8 @@ def transfer_state_paths(home: Path, *, on_error=None) -> list[Path]:
         with os.scandir(root) as children:
             count = 0
             for child in children:
-                if not child.name.startswith(prefix):
-                    continue
-                request_id = child.name.removeprefix(prefix)
-                if not is_sha256(request_id):
+                work_kind, _, identity = child.name.rpartition('-')
+                if work_kind != IMPORT_WORK_KIND or not is_lower_hex(identity, 32):
                     continue
                 # Unrelated work and fixed coordination do not use this cap.
                 if count >= 4096:
@@ -229,14 +235,10 @@ def transfer_state_paths(home: Path, *, on_error=None) -> list[Path]:
                 try:
                     if not _transfer_directory(group) or not _transfer_directory(group / 'payload'):
                         continue
-                    path = group / 'payload' / 'state.enc'
                     try:
-                        info = path.lstat()
+                        path = import_state_path(group / 'payload')
                     except FileNotFoundError:
                         continue
-                    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                            or getattr(info, 'st_file_attributes', 0) & 0x400):
-                        raise OSError(f'transfer ciphertext is linked or replaced: {path}')
                     found.append(path)
                 except OSError as exc:
                     failed(group, exc)
@@ -288,9 +290,10 @@ __all__ = [
     "paths_equal",
     "memory_store_present",
     "memory_store_dirs",
-    "TRANSFER_WORK_KIND",
-    "transfer_request_directory",
-    "transfer_state_paths",
+    "IMPORT_WORK_KIND",
+    "import_job_directory",
+    "import_state_path",
+    "import_state_paths",
     "store_on_disk",
     "store_presence",
 ]

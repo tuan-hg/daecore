@@ -43,6 +43,7 @@ class CommandHelp:
     notes: tuple[str, ...] = ()
     examples: tuple[str, ...] = ()
     exits: Mapping[int, str | None] = field(default_factory=dict)
+    see_also: str | None = None
 
 
 _OK = exit_codes.OK
@@ -97,18 +98,19 @@ COMMANDS: Mapping[str, CommandHelp] = MappingProxyType({
         examples=('daecore memory restore --dry-run', 'daecore memory restore D:/daecore-backups --dry-run'),
         exits={_OK: None, _FAILED: None, _DISABLED: None},
     ),
-    'memory send': CommandHelp(
-        "Send this installation's memory to a waiting destination",
-        notes=('Run `daecore memory receive` on the destination first. It writes RECEIVE_FILE, a connection '
-               'invitation that holds no memories; copy that file here.',),
-        examples=('daecore memory send invitation.json',),
-        exits={_OK: None, _FAILED: None, _DISABLED: None},
+    'memory export': CommandHelp(
+        'Save memories in an encrypted export file',
+        notes=('Choose a folder outside the Daecore home. Keep the code separate from the file. '
+               'You need both to add the memories on another device. You can export while Daecore is disabled.',),
+        examples=('daecore memory export .',),
+        exits={_OK: None, _FAILED: None, _DISABLED: 'the on/off state could not be read'},
     ),
-    'memory receive': CommandHelp(
-        'Receive memory from another installation into this empty one',
-        notes=('Writes RECEIVE_FILE, a connection invitation that holds no memories, then waits. Copy the '
-               'file to the source and run `daecore memory send` there.',),
-        examples=('daecore memory receive invitation.json --listen 192.168.1.20',),
+    'memory import': CommandHelp(
+        'Add saved memories from an export file',
+        notes=('Enter the code in an interactive terminal. This device needs an enabled workspace, '
+               'an empty memory store and no connected agent memory sources.',),
+        see_also='For Claude Code or Codex agent memory on this device, use `daecore sync connect`.',
+        examples=('daecore memory import memories.daecore',),
         exits={_OK: None, _FAILED: None, _DISABLED: None},
     ),
     'memory reclassify': CommandHelp(
@@ -261,6 +263,7 @@ def page(path: str) -> dict:
         'description': entry.summary,
         'notes': entry.notes,
         'examples': entry.examples,
+        'see_also': entry.see_also,
         'epilog': exit_note(path) if entry.exits else None,
     }
 

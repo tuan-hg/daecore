@@ -164,7 +164,7 @@ def test_an_unacquired_store_changes_nothing_and_identical_retry_runs_once(
     attempts = 0
 
     # Only the store-access lease records who holds it; a lock fault is no holder at all.
-    holder = LockHolder(4242, datetime(2026, 10, 22, 12, 0, 3, 500, tzinfo=UTC), 'memory receive')
+    holder = LockHolder(4242, datetime(2026, 10, 22, 12, 0, 3, 500, tzinfo=UTC), 'memory import')
     named = failure_type is StoreAccessBusyError
     faulted = failure_type is MemoryStoreLockError
 
@@ -190,7 +190,7 @@ def test_an_unacquired_store_changes_nothing_and_identical_retry_runs_once(
     assert (wire['error']['retryable'], wire['error']['action_by']) == ((False, 'operator') if faulted else (True, 'agent'))
     assert 'This attempt did not apply the requested change' in wire['error']['message']
     # The request calendar shows the holder's start; the tests pin it to UTC.
-    recorded = 'last recorded holder: memory receive in process 4242 since 2026-10-22T12:00:03+00:00'
+    recorded = 'last recorded holder: memory import in process 4242 since 2026-10-22T12:00:03+00:00'
     assert (recorded in wire['error']['message']) is named
     assert ('(EIO)' in wire['error']['message']) is faulted
     assert 'identical call' in wire['error']['action']

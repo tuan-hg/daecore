@@ -21,11 +21,6 @@
   "_remember_content",
   "_render_success"
  ],
- "daecore.cli.commands.memory.transfer": [
-  "_finish",
-  "_interactive_ready",
-  "_stream_is_console"
- ],
  "daecore.cli.commands.memory.verbs": [
   "_memory_store"
  ],
@@ -204,17 +199,6 @@
   "_active_lifecycle_flow",
   "_detach_log_bridge",
   "_release_live"
- ],
- "daecore.transfer.receiver": [
-  "_bind",
-  "_wire_refusal"
- ],
- "daecore.transfer.recovery": [
-  "_publication_recorded"
- ],
- "daecore.transfer.sender": [
-  "_connect",
-  "_require_exact_publication"
  ],
  "daecore.workspace.config_transaction": [
   "_entry_payload",

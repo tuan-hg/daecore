@@ -1,17 +1,15 @@
-"""Transactional publication of one received transfer into an empty destination.
+"""Publish the validated contents of an export file into an empty memory store.
 
-Publication runs as the internal offline operation registered for continuity
-transfer: the live receiver yields its admission, the publication operation
-enters the installation's offline fence, journals everything it may change,
-and validates the complete candidate before writing. Publication never writes
-the installation's forget ledger, so any failure before the publication is
-recorded restores the original empty destination.
+The import command yields its admission to the offline publication operation.
+That operation journals the store and index, validates the candidate, and
+restores the original state if publication fails before verification is recorded.
+The device's forget ledger stays under its existing owner.
 """
 from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from pathlib import Path
 from typing import Any
 
@@ -22,10 +20,11 @@ from daecore.transfer.contracts import (
     PUBLICATION_JOURNAL_KIND,
     PUBLICATION_OPERATION_TYPE,
     TransferError,
-    TransferManifest,
     TransferRecoveryRequired,
     TransferRefusal,
 )
+from daecore.transfer.export_payload import ExportManifest
+from daecore.transfer.import_job import ImportJob
 from daecore.transfer.members import (
     REPAIR_DOCTOR,
     REPAIR_SOURCES,
@@ -36,17 +35,10 @@ from daecore.transfer.publication import (
     prepare_publication,
     validate_publication_source,
 )
-from daecore.transfer.receipt import (
-    PublicationReceipt,
-)
 from daecore.transfer.recovery import (
     ROLLBACK_FAMILY,
     restore_publication_targets,
     snapshot_publication_targets,
-)
-from daecore.transfer.request import (
-    PHASE_PUBLISHED,
-    ReceiveRequestState,
 )
 
 Progress = Callable[[str, str], None]
@@ -79,91 +71,73 @@ def workspace_refusal() -> TransferRefusal | None:
     if registry is None or not registry.enabled_workspaces():
         return TransferRefusal(
             'workspace_required',
-            'received continuity is projected into the retrieval index, which '
-            'needs at least one enabled registered workspace on this machine',
+            'adding saved memories requires an enabled workspace on this device',
             repair=REPAIR_ABSORB,
         )
     return None
 
 
-def destination_emptiness_refusal(config: Any) -> TransferRefusal | None:
-    """Refuse unless every canonical surface a transfer publishes is empty.
-
-    The canonical store may be absent or provisioned-but-empty. The native
-    source ledger may hold only ``disconnected`` families, whose records are
-    already gone. Permanent erasure markers are not emptiness violations: they
-    are the destination's own authority and are honoured during publication.
-    """
+def destination_admission(config: Any, master_key: bytes | None) -> tuple[int, bytes | None]:
+    """Check local eligibility and read the erasure floor from the same store opening."""
+    from daecore import file_probe
     from daecore.memory.canonical.errors import MemoryStoreIntegrityError
+    from daecore.memory.canonical.location import resolve_memory_store_location
     from daecore.memory.consent import NativeConsentError, consent_state
-    from daecore.memory.store import (
-        EcsRequiredButUnavailableError,
-        MemoryStore,
-        StoreNotProvisionedError,
+    from daecore.memory.store import MemoryStore, StoreNotProvisionedError
+    from daecore.security.key_material import (
+        KeyMaterialUnavailableError,
+        derive_memory_key,
+        resolve_master,
     )
 
-    try:
-        store = MemoryStore(config, create=False, recovery_ro=True)
-    except StoreNotProvisionedError:
-        store = None
-    except EcsRequiredButUnavailableError as exc:
-        return TransferRefusal(
-            'destination_not_ready',
-            f'the destination memory store cannot be opened: {exc}',
-            repair=REPAIR_DOCTOR,
-        )
-    if store is not None:
+    if refusal := workspace_refusal():
+        raise refusal
+    floor = 0
+    location = resolve_memory_store_location(config)
+    if file_probe.path_exists(location.store_dir / 'store.enc'):
         try:
-            empty = store.database.transfer_population_is_empty()
-        except MemoryStoreIntegrityError as exc:
-            return TransferRefusal(
-                'destination_not_ready',
-                f'the destination memory store cannot be read: {exc}',
-                repair=REPAIR_DOCTOR,
-            )
-        finally:
-            store.close()
-        if not empty:
-            return TransferRefusal(
-                'destination_not_empty',
-                'this installation already holds memory; continuity transfer '
-                'publishes only into an empty destination',
-                repair=REPAIR_STATUS,
-            )
+            if master_key is None:
+                master_key = bytes(resolve_master(config=config, home=location.home).key)
+            with closing(MemoryStore(config, create=False, recovery_ro=True,
+                                     encryption_key=derive_memory_key(master_key))) as store:
+                if not store.database.transfer_population_is_empty():
+                    raise TransferRefusal(
+                        'destination_not_empty',
+                        'this device already holds memories. Adding memories from an export file requires an empty store',
+                        repair=REPAIR_STATUS,
+                    )
+                floor = store.database.erasure_generation_floor()
+        except StoreNotProvisionedError:
+            pass  # The store disappeared before opening. Admission runs again under the fence.
+        except (MemoryStoreIntegrityError, KeyMaterialUnavailableError) as exc:
+            raise TransferRefusal('destination_not_ready', f'the memory store on this device cannot be read: {exc}',
+                                  repair=REPAIR_DOCTOR) from exc
     try:
         ledger = consent_state()
     except NativeConsentError as exc:
-        return TransferRefusal(
-            'destination_not_ready',
-            f'native-source consent cannot be read: {exc}',
-            repair=REPAIR_SOURCES,
-        )
-    live = sorted(
-        str(entry.get('source_ref'))
-        for entry in ledger.values()
-        if entry.get('lifecycle') != 'disconnected'
-    )
+        raise TransferRefusal('destination_not_ready', f'agent memory connections on this device cannot be read: {exc}',
+                              repair=REPAIR_SOURCES) from exc
+    live = sorted(str(entry.get('source_ref')) for entry in ledger.values() if entry.get('lifecycle') != 'disconnected')
     if live:
-        return TransferRefusal(
+        raise TransferRefusal(
             'destination_not_empty',
-            'this installation already has native memory sources '
-            f'({", ".join(live)}); continuity transfer publishes only into an '
-            'empty destination',
+            'this device has connected agent memory sources '
+            f'({", ".join(live)}). Disconnect them before adding saved memories from an export file',
             repair=REPAIR_SOURCES,
         )
-    return None
+    return floor, master_key
 
 
-def publish_received_transfer(
+def publish_import(
     config: Any,
     *,
-    state: ReceiveRequestState,
+    state: ImportJob,
     master_key: bytes,
     progress: Progress | None = None,
-) -> PublicationReceipt:
-    """Publish the request's staged payload as one journaled offline operation.
+) -> dict[str, Any]:
+    """Publish the authenticated file's staged payload as one journaled offline operation.
 
-    Raises :class:`TransferRefusal` when the destination refuses before any
+    Raises :class:`TransferRefusal` when this device refuses before any
     canonical byte changes or after a clean rollback, and
     :class:`TransferRecoveryRequired` when rollback itself failed and the
     installation's recovery owner must finish the job.
@@ -182,9 +156,7 @@ def publish_received_transfer(
 
     report = progress or _silent
     home = resolve_memory_store_location(config).home
-    manifest, digest = state.bound_manifest()
-    if manifest is None or digest is None:
-        raise TransferError('publication needs a bound manifest')
+    manifest, digest = state.manifest, state.manifest_digest
     journal_id = uuid.uuid4().hex
     rollback_dir = ROLLBACK_FAMILY.rollback_dir_path(home, journal_id)
 
@@ -267,20 +239,20 @@ def _first_leaf(group: BaseExceptionGroup) -> BaseException:
     raise ValueError('exception group without members')
 
 
-def _fence_refusal(state: ReceiveRequestState, exc: BaseException) -> TransferRefusal:
-    if state.phase == PHASE_PUBLISHED:
+def _fence_refusal(state: ImportJob, exc: BaseException) -> TransferRefusal:
+    if state.phase == 'verified':
         # Cutover, verification, and the recorded publication are done; only
         # the fence's reopen failed. The next run finishes from the state.
         return TransferRefusal(
             'reopen_failed',
-            f'the transfer was published and verified, but the maintenance '
-            f'fence could not reopen: {exc}. Run the same memory receive command '
+            f'the saved memories were added and verified, but the maintenance '
+            f'fence could not reopen: {exc}. Run the same memory import command '
             'again to finish',
             repair=REPAIR_STATUS,
         )
     return TransferRefusal(
         'publication_refused',
-        f'the destination could not take its offline fence: {exc}',
+        f'this device could not enter offline maintenance: {exc}',
         repair=REPAIR_STATUS,
     )
 
@@ -289,15 +261,15 @@ def _publish_fenced(
     config: Any,
     *,
     home: Path,
-    state: ReceiveRequestState,
-    manifest: TransferManifest,
+    state: ImportJob,
+    manifest: ExportManifest,
     manifest_digest: str,
     master_key: bytes,
     journal_id: str,
     rollback_dir: Path,
     fence: Any,
     report: Progress,
-) -> PublicationReceipt:
+) -> dict[str, Any]:
     from daecore.memory.canonical.access_lock import StoreAccessBusyError, store_access
     from daecore.memory.canonical.errors import MemoryStoreLockError
     from daecore.memory.publication import exclusive_publication
@@ -305,23 +277,18 @@ def _publish_fenced(
     from daecore.testing.crashpoints import crashpoint
 
     try:
-        with (exclusive_publication(), store_access(home, operation='memory receive'),
+        with (exclusive_publication(), store_access(home, operation='memory import'),
               ROLLBACK_FAMILY.allocate(home, journal_id) as rollback_work, ExitStack() as resources):
             crashpoint('transfer-before-snapshot')
-            refusal = destination_emptiness_refusal(config)
-            if refusal is not None:
-                raise refusal
-            refusal = workspace_refusal()
-            if refusal is not None:
-                raise refusal
+            floor, _ = destination_admission(config, master_key)
             source = validate_publication_source(state)
-            plan = plan_publication(config, home=home, state=state, master_key=master_key, source=source, at=utc_now())
+            plan = plan_publication(config, home=home, state=state, master_key=master_key, source=source, at=utc_now(), floor=floor)
             if source.manifest != manifest or source.manifest_digest != manifest_digest:
                 raise TransferError('the authenticated manifest changed during preparation')
             snapshot_publication_targets(
                 config, home, rollback_dir,
                 journal_id=journal_id,
-                request_id=state.request().request_id,
+                export_id=manifest.export_id, manifest_digest=manifest_digest, operation_id=fence.manifest.operation_id,
             )
             rollback_work.retain('resumable', reason='maintenance journal may require rollback', reference=journal_id)
             try:
@@ -345,26 +312,23 @@ def _publish_fenced(
                     from daecore.operations.rollback_snapshot import rollback_preserved_message
 
                     raise TransferRecoveryRequired(
-                        rollback_preserved_message('transfer', exc, rollback_exc, rollback_dir),
+                        rollback_preserved_message('memory import', exc, rollback_exc, rollback_dir),
                     ) from rollback_exc
                 if not isinstance(exc, Exception):
                     raise
                 if isinstance(exc, TransferRefusal):
                     raise
-                # The refusal travels to the source in a refuse frame, so its
-                # reason carries only a content-free cause; the message stays
-                # on the destination's terminal.
                 report('failed', term.reason(exc))
                 raise TransferRefusal(
                     'publication_failed',
-                    f'publication failed and the destination was rolled back: '
+                    f'adding memories failed and this device’s original store and index were restored: '
                     f'{term.error_kind(exc)}',
                     repair=REPAIR_DOCTOR,
                 ) from exc
     except StoreAccessBusyError as exc:
         raise TransferRefusal(
             'destination_busy',
-            f'another process holds the destination store: {exc}',
+            f'another process holds the memory store on this device: {exc}',
             repair=REPAIR_STATUS,
         ) from exc
     except MemoryStoreLockError as exc:
@@ -372,7 +336,7 @@ def _publish_fenced(
         # after cutover is rolled back above and refused as publication_failed.
         raise TransferRefusal(
             'destination_not_ready',
-            f'the destination store lease could not be taken: {exc}',
+            f'this device could not lock its memory store: {exc}',
             repair=REPAIR_DOCTOR,
         ) from exc
     return receipt

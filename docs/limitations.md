@@ -90,14 +90,17 @@ rebuilds the index; it does not merge selected memories into a live store or
 serve restored memory beside an unfinished index. See
 [checkpoint recovery](troubleshooting.md#restoring-from-a-checkpoint).
 
-`daecore memory send` and `daecore memory receive` perform a direct authenticated
-transfer to an empty destination, with approval at both ends. They do not provide
-an offline export file, merge into existing memory, move documents or configure
-the destination's source connections. Transferred agent memory becomes saved
-memory on the destination rather than a live mirror of the old machine's files.
-A connected agent memory source means the destination is not empty, and that
-includes Claude Code memory that connected by itself for a registered workspace.
-Disconnect such a source before receiving; you can connect it again afterwards.
+`daecore memory export [FOLDER]` saves an encrypted file. `daecore memory import FILE`
+adds its memories on a device with an enabled workspace and an empty memory
+store. Each device needs an interactive terminal. Disconnect any agent memory
+sources on this device before adding memories from the file, including Claude Code
+memory connected automatically for a workspace. You can reconnect them afterwards.
+Export is available while Daecore is disabled. Enable Daecore before adding
+memories on this device.
+
+Agent memory from the exporting device becomes saved memory. Documents,
+settings and agent app connections stay on their original device.
+The file captures one point in time. Export again to capture later changes.
 
 A stored format this version cannot read is refused, and nothing changes. When a
 release changes a stored format, the conversion ships inside that release and

@@ -1,9 +1,8 @@
-"""Terminal transfer proof survives later writes and interrupted input cleanup."""
-from __future__ import annotations
-
+"""Terminal import proof, historical results and dependency release."""
+import hashlib
 import json
 import os
-from contextlib import closing, contextmanager
+from contextlib import closing
 
 import pytest
 
@@ -14,41 +13,39 @@ from daecore.daemon.maintenance.completion import (
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope
+from daecore.paths import import_job_directory
 from daecore.security.key_material import derive_transfer_key
 from daecore.testing.crashpoints import CRASH_EXIT_CODE
-from daecore.transfer import completion
-from daecore.transfer.cleanup import collect_transfer_artifacts
-from daecore.transfer.contracts import TRANSFER_STATE_SCHEMA, TransferRefusal
-from daecore.transfer.request import ReceiveRequestState, receipt_path
+from daecore.transfer.completion import result_path
+from daecore.transfer.import_job import ImportJob
 from tests.transfer._harness import DESTINATION_USER
 
 
-def _published(homes, *, crash_at='transfer-reopened-pre-consume'):
+def _published(homes, crash_at='import-reopened-pre-result'):
     homes.seed_source()
     homes.prepare_destination()
-    receiver = homes.start_receiver_process(crash_at=crash_at)
-    homes.wait_for_receive_file()
-    sender = homes.start_sender(homes.receive_file)
-    stdout, stderr = receiver.communicate(timeout=300)
-    homes.finish_sender(sender)
-    assert receiver.returncode == CRASH_EXIT_CODE, stdout.decode(errors='replace') + stderr.decode(errors='replace')
-    [request_id] = homes.pending_requests()
+    previews = []
+    exported, code = homes.export(approve=lambda preview: previews.append(preview) or True)
+    assert exported.ok
+    child = homes.import_child(exported.path, code, crash_at=crash_at)
+    assert child.returncode == CRASH_EXIT_CODE, child.stderr
+    path = import_job_directory(homes.destination, exported.export_id) / 'state.enc'
     key = derive_transfer_key(homes.destination_master())
-    with homes.as_destination(), ReceiveRequestState.open(homes.destination, key, request_id, read_only=True) as state:
-        document, _receipt = completion.recorded_receipt(state)
-        operation_id, journal_id = state.published_operation()
-        with open_completed_work(homes.destination, operation_id=operation_id, journal_id=journal_id) as (group, _proof):
-            proof_path = group.payload
-        state_path = state.path
-    return request_id, key, document, state_path, proof_path
+    digest = hashlib.sha256(previews[0].manifest.line()).hexdigest()
+    binding = dict(export_id=exported.export_id, manifest_digest=digest)
+    with homes.as_destination(), ImportJob.open(homes.destination, key, **binding) as job:
+        seal = job.verified_publication()
+        with open_completed_work(homes.destination, operation_id=seal.operation_id,
+                                 journal_id=seal.journal_id) as (group, _):
+            proof = group.payload
+    return exported, code, key, binding, seal, path, proof
 
 
 def _collect(homes):
     with homes.as_destination(), operation_scope(
         BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER,
     ):
-        # These are the two production owners, in artifact_cleanup's order.
-        return (*collect_completed_operation_work(homes.destination), *collect_transfer_artifacts(homes.destination))
+        return collect_completed_operation_work(homes.destination)
 
 
 def _population(homes):
@@ -57,262 +54,233 @@ def _population(homes):
             [event.to_dict() for event in current['event_list']])
 
 
-@pytest.mark.parametrize('crash_at', ['transfer-reopened-pre-receipt', 'transfer-reopened-pre-consume'])
-def test_background_completion_releases_staging_after_later_writes(homes, crash_at):
-    request_id, _key, document, state_path, _proof = _published(homes, crash_at=crash_at)
-    later = homes.seed_destination_record('Accepted after reopening; cleanup must preserve this record and its event.')
-    before = _population(homes)
-    assert later in before[0]
-    staged_bytes = state_path.stat().st_size
-
-    outcomes = _collect(homes)
-
-    assert outcomes and all(item.status in {'removed', 'absent'} for item in outcomes), outcomes
-    assert sum(item.bytes_removed for item in outcomes) >= staged_bytes
-    assert _population(homes) == before
-    assert json.loads(receipt_path(homes.destination, request_id).read_text(encoding='utf-8')) == document
-    assert homes.pending_requests() == [] and not homes.receive_file.exists()
-    assert not list((homes.destination / 'work').glob('transfer-rollback-*'))
-    assert not list((homes.destination / 'work').glob('maintenance-release-*'))
+@pytest.mark.parametrize('crash_at', ['import-reopened-pre-result', 'transfer-reopened-pre-consume'])
+def test_background_completion_releases_the_job_after_later_writes(homes, crash_at):
+    exported, _, _, _, seal, path, proof = _published(homes, crash_at)
+    later = homes.seed_destination_record('Preserve this later write.')
+    population = _population(homes)
+    exported.path.unlink()
+    assert all(item.status in {'absent', 'removed'} for item in _collect(homes))
+    assert not path.exists() and not proof.exists()
+    assert later in population[0] and population == _population(homes)
+    assert json.loads(result_path(homes.destination, exported.export_id).read_bytes()) == seal.result
 
 
-@pytest.mark.parametrize('damage', ['missing', 'unsupported', 'changed-journal', 'changed-request-binding'])
-def test_missing_or_changed_completion_cannot_consume_a_published_request(homes, damage):
-    request_id, key, document, state_path, proof = _published(homes)
+@pytest.mark.parametrize('damage', ['missing', 'unsupported', 'journal', 'operation'])
+def test_missing_or_changed_completion_cannot_release_a_verified_job(homes, damage):
+    exported, code, _, _, _, state, proof = _published(homes)
     if damage == 'missing':
         proof.unlink()
-    elif damage in {'unsupported', 'changed-journal'}:
-        value = json.loads(proof.read_text(encoding='utf-8'))
-        if damage == 'unsupported':
-            value['schema_version'] += 1
-        else:
-            value['operation_journal_id'] = 'e' * 32
-        proof.write_text(json.dumps(value), encoding='utf-8')
     else:
-        with homes.as_destination(), ReceiveRequestState.open(homes.destination, key, request_id) as state:
-            _operation_id, journal_id = state.published_operation()
-            state.mark_published(
-                publication_identity_sha256=state.published_identity_sha256(), receipt=document,
-                operation_id='e' * 32, journal_id=journal_id,
-            )
-    before = state_path.read_bytes()
-    later = homes.seed_destination_record('This write cannot repair missing historical completion proof.')
+        doc = json.loads(proof.read_bytes())
+        if damage == 'unsupported':
+            doc['schema_version'] += 1
+        else:
+            doc['operation_journal_id' if damage == 'journal' else 'operation_id'] = 'e' * 32
+        proof.write_text(json.dumps(doc), encoding='utf-8')
+    before = state.read_bytes()
+    homes.seed_destination_record('This later write cannot repair the damaged proof.')
     population = _population(homes)
-
-    outcome, _unused = homes.receive(start_sender=False)
-
-    assert not outcome.ok and outcome.refusal_code == 'completion_missing', outcome.to_dict()
-    assert state_path.read_bytes() == before
-    assert homes.pending_requests() == [request_id]
-    assert later in population[0] and _population(homes) == population
+    outcome = homes.import_file(exported.path, code)
+    assert outcome.refusal_code == 'completion_missing'
+    assert state.read_bytes() == before and _population(homes) == population
 
 
-def test_a_result_that_cannot_be_read_back_preserves_staging(homes, monkeypatch):
-    request_id, _key, _document, state_path, _proof = _published(homes, crash_at='transfer-reopened-pre-receipt')
-    homes.seed_destination_record('Keep later accepted data when result persistence fails.')
-    before = _population(homes)
-    staged = state_path.read_bytes()
+def test_a_staging_reader_defers_release_after_the_result_is_sealed(homes):
+    exported, _, key, binding, seal, path, _ = _published(homes)
+    with homes.as_destination(), ImportJob.open(homes.destination, key, **binding) as reader:
+        lines = list(reader.member_lines())
+        assert lines and any(item.status == 'deferred' for item in _collect(homes))
+        assert path.exists() and list(reader.member_lines()) == lines
+        assert json.loads(result_path(homes.destination, exported.export_id).read_bytes()) == seal.result
+    assert all(item.status in {'removed', 'absent'} for item in _collect(homes))
+    assert not path.exists()
+
+
+def test_an_unwritable_import_record_keeps_the_job_for_retry(homes, monkeypatch):
+    exported, code, _, _, _, state, proof = _published(homes)
+    from daecore.operation_files import WorkArea
+
+    original = WorkArea.publish_bytes
+    def interrupted(area, path, data, **options):
+        if path == result_path(homes.destination, exported.export_id):
+            raise OSError('simulated unavailable result folder')
+        return original(area, path, data, **options)
+
     with monkeypatch.context() as fault:
-        fault.setattr(completion, 'write_receipt_file', lambda *_args, **_kwargs: None)
-        outcome, _unused = homes.receive(start_sender=False)
-    assert not outcome.ok and outcome.refusal_code == 'receipt_unsealed', outcome.to_dict()
-    assert homes.pending_requests() == [request_id] and state_path.read_bytes() == staged
+        fault.setattr(WorkArea, 'publish_bytes', interrupted)
+        assert not homes.import_file(exported.path, code).ok
+    assert state.exists() and proof.exists()
+    assert homes.import_file(exported.path, code).verified
+    assert not state.exists() and not proof.exists()
+
+
+def test_result_readback_failure_keeps_the_verified_job(homes, monkeypatch):
+    from daecore.operation_files import WorkArea
+
+    exported, code, _, _, _, state, proof = _published(homes)
+    homes.seed_destination_record('A later save must survive an unreadable result.')
+    before, staged = _population(homes), state.read_bytes()
+    original = WorkArea.publish_bytes
+
+    def lost_write(area, path, data, **options):
+        if path != result_path(homes.destination, exported.export_id):
+            return original(area, path, data, **options)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(WorkArea, 'publish_bytes', lost_write)
+        outcome = homes.import_file(exported.path, code)
+    assert outcome.refusal_code == 'result_unsealed'
+    assert state.read_bytes() == staged and proof.exists()
     assert _population(homes) == before
-    assert all(item.status in {'removed', 'absent'} for item in _collect(homes))
-    assert not state_path.exists() and _population(homes) == before
+    assert all(item.status in {'absent', 'removed'} for item in _collect(homes))
+    assert not state.exists() and _population(homes) == before
 
 
-def test_a_real_staging_reader_defers_removal_but_keeps_the_typed_result(homes):
-    request_id, key, document, state_path, _proof = _published(homes)
-    homes.seed_destination_record('Keep this later write while the staging reader outlives cleanup.')
-    before = _population(homes)
-    with homes.as_destination(), ReceiveRequestState.open(homes.destination, key, request_id, read_only=True) as reader:
-        chunks = list(reader.iter_chunks())
-        assert chunks
-        outcomes = _collect(homes)
-        assert any(item.status == 'deferred' for item in outcomes), outcomes
-        assert state_path.exists() and list(reader.iter_chunks()) == chunks
-        assert json.loads(receipt_path(homes.destination, request_id).read_text(encoding='utf-8')) == document
-    assert all(item.status in {'removed', 'absent'} for item in _collect(homes))
-    assert not state_path.exists() and _population(homes) == before
-
-
-@pytest.mark.parametrize('version', [TRANSFER_STATE_SCHEMA - 1, TRANSFER_STATE_SCHEMA + 1])
-def test_other_request_state_versions_refuse_without_conversion(homes, version):
-    from daecore.storage.database import open_encrypted_db
-
-    request_id, key, _document, state_path, _proof = _published(homes)
-    with closing(open_encrypted_db(state_path, key, mode='active')) as writer:
-        writer.execute("UPDATE transfer_meta SET value=? WHERE key='schema_version'", (str(version),))
-        writer.commit()
-    before = state_path.read_bytes()
-    with homes.as_destination(), pytest.raises(TransferRefusal) as refused:
-        ReceiveRequestState.open(homes.destination, key, request_id, read_only=True)
-    assert refused.value.code == 'request_state_version_unsupported'
-    assert state_path.read_bytes() == before
-    outcome, _unused = homes.receive(start_sender=False)
-    assert not outcome.ok and outcome.refusal_code == 'request_state_version_unsupported', outcome.to_dict()
-    assert state_path.read_bytes() == before and homes.pending_requests() == [request_id]
-
-
-def test_unverified_publication_is_rolled_back_before_cleanup_and_keeps_staging(homes):
-    homes.seed_source()
-    homes.prepare_destination()
-    receiver = homes.start_receiver_process(crash_at='transfer-verified-pre-seal')
-    homes.wait_for_receive_file()
-    sender = homes.start_sender(homes.receive_file)
-    receiver.communicate(timeout=300)
-    homes.finish_sender(sender)
-    assert receiver.returncode == CRASH_EXIT_CODE
-    [request_id] = homes.pending_requests()
-    before = {path: path.read_bytes() for path in (homes.destination / 'work').rglob('state.enc')}
-    # Public admission first recovers the interrupted operation. That rollback
-    # releases its preimage, while unconsumed received input stays resumable.
-    _collect(homes)
-    assert homes.pending_requests() == [request_id]
-    assert {path: path.read_bytes() for path in before} == before
-    assert not homes.maintenance_status().active
-    assert not homes.read_store(homes.destination, DESTINATION_USER)['records']
-
-
-def test_missing_preimage_cannot_discard_a_pending_requests_terminal_proof(homes):
-    from daecore.transfer.recovery import ROLLBACK_FAMILY
-
-    request_id, key, _document, state_path, proof = _published(homes)
-    with homes.as_destination(), ReceiveRequestState.open(homes.destination, key, request_id, read_only=True) as state:
-        _operation_id, journal_id = state.published_operation()
-    # Fault injection through the actual file owner: simulate premature loss
-    # of the preimage while the independently proved publication stays intact.
-    with homes.as_destination(), operation_scope(
-        BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER,
-    ):
-        assert ROLLBACK_FAMILY.release(homes.destination, journal_id).status == 'removed'
-    outcomes = _collect(homes)
-    assert any(item.status == 'retained' for item in outcomes), outcomes
-    assert state_path.exists() and proof.exists()
-    outcome, _unused = homes.receive(start_sender=False)
-    assert outcome.ok and outcome.request_consumed, outcome.to_dict()
-    assert not state_path.exists() and not proof.exists()
-
-
-def test_death_after_consumption_retires_the_remaining_preimage_without_replay(homes):
-    homes.seed_source()
-    homes.prepare_destination()
-    receiver = homes.start_receiver_process(crash_at='transfer-consumed-pre-cleanup')
-    homes.wait_for_receive_file()
-    sender = homes.start_sender(homes.receive_file)
-    receiver.communicate(timeout=300)
-    homes.finish_sender(sender)
-    assert receiver.returncode == CRASH_EXIT_CODE
-    assert homes.pending_requests() == []
-    receipts = list((homes.destination / 'transfer' / 'receipts').glob('*.json'))
-    assert len(receipts) == 1
-    receipt = receipts[0].read_bytes()
-    homes.seed_destination_record('Accepted after the request was consumed and its process died.')
-    before = _population(homes)
-    outcomes = _collect(homes)
-    assert outcomes and all(item.status in {'removed', 'absent'} for item in outcomes), outcomes
-    assert _population(homes) == before and receipts[0].read_bytes() == receipt
-    assert not list((homes.destination / 'work').glob('transfer-rollback-*'))
-
-
-def test_a_shared_receipt_cannot_authorize_private_input_removal(homes):
-    request_id, _key, _document, state_path, _proof = _published(homes)
-    receipt = receipt_path(homes.destination, request_id)
-    alias = homes.destination.parent / 'shared-receipt.json'
-    os.link(receipt, alias)
-    before = state_path.read_bytes(), alias.read_bytes()
-    outcome, _unused = homes.receive(start_sender=False)
-    assert not outcome.ok and outcome.refusal_code == 'receipt_unsealed', outcome.to_dict()
-    assert (state_path.read_bytes(), alias.read_bytes()) == before
-    assert homes.pending_requests() == [request_id]
-
-
-@contextmanager
-def _deny_delete(path):
+@pytest.mark.skipif(os.name != 'nt', reason='Windows file deletion sharing')
+def test_locked_completion_proof_reports_and_retries_cleanup(homes):
     import win32con
     import win32file
 
-    handle = win32file.CreateFile(
-        str(path), win32con.GENERIC_READ, win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE,
-        None, win32con.OPEN_EXISTING, win32con.FILE_ATTRIBUTE_NORMAL, None,
-    )
+    exported, code, _, _, _, state, proof = _published(homes)
+    handle = win32file.CreateFile(str(proof), win32con.GENERIC_READ, win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE,
+                                  None, win32con.OPEN_EXISTING, win32con.FILE_ATTRIBUTE_NORMAL, None)
     try:
-        yield
+        outcome = homes.import_file(exported.path, code)
     finally:
         handle.Close()
-
-
-@pytest.mark.skipif(os.name != 'nt', reason='Windows delete-sharing boundary')
-def test_locked_invitation_retries_from_small_owned_metadata_after_staging_is_gone(homes):
-    _request_id, _key, _document, state_path, proof = _published(homes)
-    staged_size = state_path.stat().st_size
-    homes.seed_destination_record('Later accepted data survives the compact invitation retry.')
-    before = _population(homes)
-    with _deny_delete(homes.receive_file):
-        outcome, _unused = homes.receive(start_sender=False)
-    assert outcome.ok and outcome.request_consumed, outcome.to_dict()
-    assert str(homes.receive_file) in outcome.cleanup_incomplete
-    assert not state_path.exists() and not proof.exists()
-    [job] = (homes.destination / 'work').glob('transfer-invitation-*/payload')
-    assert job.stat().st_size < min(staged_size, 2048)
-    assert b'PRIVATE KEY' not in job.read_bytes()
-    assert _population(homes) == before
-    outcomes = _collect(homes)
-    assert outcomes and all(item.status in {'removed', 'absent'} for item in outcomes), outcomes
-    assert not homes.receive_file.exists() and not job.exists()
-    assert _population(homes) == before
-
-
-@pytest.mark.skipif(os.name != 'nt', reason='Windows delete-sharing boundary')
-def test_completion_proof_removal_failure_is_reported_after_its_context_closes(homes):
-    _request_id, _key, _document, state_path, proof = _published(homes)
-    with _deny_delete(proof):
-        outcome, _unused = homes.receive(start_sender=False)
-    assert outcome.ok and outcome.request_consumed, outcome.to_dict()
-    assert not state_path.exists() and proof.exists()
+    assert outcome.ok and outcome.verified
+    assert not state.exists() and proof.exists()
     assert str(proof.parent) in outcome.cleanup_incomplete
-    assert all(item.status in {'removed', 'absent'} for item in _collect(homes))
+    assert all(item.status in {'absent', 'removed'} for item in _collect(homes))
     assert not proof.exists()
 
 
-@pytest.mark.skipif(os.name != 'nt', reason='Windows delete-sharing boundary')
-@pytest.mark.parametrize('change', ['replacement-file', 'other-version-job'])
-def test_invitation_retry_preserves_changed_files_and_unknown_ownership(homes, change):
-    _published(homes)
-    with _deny_delete(homes.receive_file):
-        outcome, _unused = homes.receive(start_sender=False)
-    assert outcome.ok and outcome.request_consumed, outcome.to_dict()
-    [job] = (homes.destination / 'work').glob('transfer-invitation-*/payload')
-    if change == 'replacement-file':
-        homes.receive_file.write_bytes(b'a new unrelated operator file')
+def test_a_shared_import_record_cannot_release_the_private_job(homes):
+    exported, code, _, _, _, state, proof = _published(homes, 'transfer-reopened-pre-consume')
+    path = result_path(homes.destination, exported.export_id)
+    other = homes.exchange / 'shared.json'
+    other.hardlink_to(path)
+    before = other.read_bytes()
+    assert not homes.import_file(exported.path, code).ok
+    assert other.read_bytes() == before and state.exists() and proof.exists()
+    other.unlink()
+    assert homes.import_file(exported.path, code).verified
+
+
+def test_the_encrypted_seal_restores_a_changed_import_record(homes):
+    exported, code, _, _, seal, state, proof = _published(homes, 'transfer-reopened-pre-consume')
+    path = result_path(homes.destination, exported.export_id)
+    path.write_bytes(b'incomplete result')
+    assert homes.import_file(exported.path, code).verified
+    assert json.loads(path.read_bytes()) == seal.result
+    assert not state.exists() and not proof.exists()
+
+
+def test_missing_preimage_preserves_the_exact_terminal_proof(homes):
+    from daecore.transfer.recovery import ROLLBACK_FAMILY
+
+    exported, code, _, _, seal, state, proof = _published(homes)
+    with homes.as_destination(), operation_scope(
+        BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER,
+    ):
+        assert ROLLBACK_FAMILY.release(homes.destination, seal.journal_id).status == 'removed'
+    assert any(item.status == 'retained' for item in _collect(homes))
+    assert state.exists() and proof.exists()
+    assert homes.import_file(exported.path, code).verified
+    assert not state.exists() and not proof.exists()
+
+
+def test_unavailable_master_preserves_retained_job_and_preimage(homes, monkeypatch):
+    from daecore.security import key_material
+
+    _, _, _, _, _, state, proof = _published(homes)
+    def unavailable(**options):
+        raise key_material.KeyMaterialUnavailableError('key unavailable')
+    monkeypatch.setattr(key_material, 'resolve_master', unavailable)
+    assert any(item.status == 'retained' for item in _collect(homes))
+    assert state.exists() and proof.exists()
+    assert list((homes.destination / 'work').glob('transfer-rollback-*'))
+
+
+@pytest.mark.parametrize('surface', ['event', 'served-index'])
+def test_historical_completion_does_not_rewrite_later_store_or_index_changes(homes, surface) -> None:
+    import json
+    from pathlib import Path
+
+    exported, code, _, _, _, _, _ = _published(homes)
+
+    if surface == 'event':
+        from daecore.security.key_material import derive_memory_key
+        from daecore.storage.database import open_encrypted_db
+
+        with homes.as_destination():
+            path = homes.destination / 'projects' / 'default' / 'store.enc'
+            with closing(open_encrypted_db(path, derive_memory_key(homes.destination_master()))) as conn:
+                row = conn.execute('SELECT rowid, payload FROM events ORDER BY rowid LIMIT 1').fetchone()
+                payload = json.loads(row['payload'])
+                payload['reason'] = 'changed after publication'
+                conn.execute(
+                    'UPDATE events SET reason = ?, payload = ? WHERE rowid = ?',
+                    (payload['reason'], json.dumps(payload, sort_keys=True), row['rowid']),
+                )
+                conn.commit()
     else:
-        value = json.loads(job.read_bytes())
-        value['schema'] += 1
-        job.write_text(json.dumps(value), encoding='utf-8')
-    before = homes.receive_file.read_bytes()
-    outcomes = _collect(homes)
-    assert homes.receive_file.read_bytes() == before
-    if change == 'replacement-file':
-        assert any(item.status == 'changed' and item.path == homes.receive_file for item in outcomes)
-        assert not job.exists()
-    else:
-        # Another version's record proves no ownership: it is released and the file stays.
-        assert any(item.status == 'changed' and 'another Daecore version' in item.reason for item in outcomes)
-        assert not job.exists()
+        from daecore.config import load_config
+        from daecore.security.key_material import derive_index_key, resolve_master
+        from daecore.storage.index.connections import open_db
+        from daecore.storage.index.pointer import resolve_index_path
+
+        with homes.as_destination():
+            config = load_config()
+            master = resolve_master(config=config, home=homes.destination)
+            conn = open_db(
+                resolve_index_path(Path(config.index_path)),
+                encryption_key=derive_index_key(bytes(master.key)),
+            )
+            try:
+                conn.execute(
+                    'DELETE FROM chunks WHERE rowid = ('
+                    'SELECT rowid FROM chunks WHERE memory_id IS NOT NULL LIMIT 1)'
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    before = {path: path.read_bytes() for pattern in ('projects/**/store.enc', 'index.db.gen-*')
+              for path in homes.destination.glob(pattern) if path.is_file()}
+    outcome = homes.import_file(exported.path, code)
+
+    assert outcome.ok and outcome.verified, outcome.to_dict()
+    assert homes.pending_imports() == []
+    assert {path: path.read_bytes() for path in before} == before
 
 
-def test_unrecordable_invitation_retry_keeps_the_large_input_and_historical_success(homes):
-    from daecore.operation_files import WorkArea
+def test_a_later_record_hold_does_not_revoke_completed_cleanup(homes):
+    exported, code, _, _, _, _, _ = _published(homes, 'transfer-reopened-pre-consume')
+    record = next(iter(homes.read_store(homes.destination, DESTINATION_USER)['records']))
+    homes.hold_destination_record(record)
+    before = homes.store_sha256(homes.destination)
+    assert homes.import_file(exported.path, code).verified
+    assert not homes.pending_imports()
+    assert homes.store_sha256(homes.destination) == before
 
-    request_id, _key, _document, state_path, proof = _published(homes)
-    with WorkArea(homes.destination).allocate(
-        'transfer-invitation', work_id=request_id, reason='test an unreadable existing cleanup owner',
-    ) as group:
-        group.payload.write_bytes(b'unsupported ownership')
-        group.retain('resumable', reason='an unknown cleanup record must be reviewed')
-    before = state_path.read_bytes(), group.payload.read_bytes()
-    outcome, _unused = homes.receive(start_sender=False)
-    assert outcome.ok and outcome.verified and not outcome.request_consumed, outcome.to_dict()
-    assert outcome.cleanup_incomplete and proof.exists() and homes.receive_file.exists()
-    assert (state_path.read_bytes(), group.payload.read_bytes()) == before
+
+def test_job_and_import_record_never_retain_export_secrets(homes):
+    from daecore.storage.database import open_encrypted_db
+
+    exported, code, key, _, _, state, _ = _published(homes)
+    with closing(open_encrypted_db(state, key, mode='recovery-ro')) as db:
+        assert [row[1] for row in db.execute('PRAGMA table_info(job)')] == [
+            'id', 'manifest', 'digest', 'phase', 'operation_id', 'journal_id', 'identity_sha256', 'result',
+        ]
+        row = db.execute('SELECT manifest, result FROM job').fetchone()
+        assert all(code.reveal().encode() not in value for value in row)
+    assert code.reveal().encode() not in state.read_bytes()
+    assert homes.files_containing(code.reveal().encode(), under=homes.destination) == []
+    result = homes.import_file(exported.path, code)
+    assert result.verified
+    assert code.reveal() not in json.dumps(result.to_dict())
+    assert set(json.loads(result.path.read_bytes())) == {
+        'export_id', 'manifest_digest', 'verified', 'publication_identity', 'erasure_withheld', 'index_chunk_count',
+    }

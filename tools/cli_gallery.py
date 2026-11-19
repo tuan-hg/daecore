@@ -14,7 +14,7 @@ import os
 import sys
 from contextlib import redirect_stderr
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -240,6 +240,51 @@ def restore():
     # Only input acquisition is replaced. The picker and all rendering stay real.
     with mock.patch.object(backup, '_checkpoint_engine', return_value=engine), mock.patch.object(sys, 'stdin', io.StringIO()):
         backup._pick_checkpoint(None, as_json=False)
+
+
+def _file_preview(converted=24, combined=0):
+    return SimpleNamespace(
+        device_label='LAPTOP-OLD', created_at='2026-11-13T22:52:00Z',
+        counts={'records': 1204 - combined, 'preserved_records': 1204 - converted, 'converted_native_records': converted,
+                'combined_native_duplicates': combined, 'events': 1805, 'corrections': 2},
+    )
+
+
+def _answer_yes():
+    term.emit_line('y', stream=sys.stdout)
+    return 'y'
+
+
+def memory_export(*, converted=24, combined=0):
+    from daecore.cli.commands.memory.transfer import FileScreen
+    from daecore.transfer.contracts import ExportOutcome
+    from daecore.transfer.export import ExportPreview
+    from daecore.transfer.export_file import parse_code
+
+    folder = PureWindowsPath('E:/')
+    preview = ExportPreview(folder, _file_preview(converted, combined), 0, ('claude-code', 'codex') if converted else ())
+    outcome = ExportOutcome(True, 'Export file saved', path=folder / 'daecore-memories-2026-11-13.daecore',
+                            total_bytes=3565158)
+    with FileScreen(stream=sys.stdout) as screen:
+        screen.approve_export(preview, input_fn=_answer_yes)
+        screen.progress('writing', 'Writing the encrypted export file')
+        screen.saved(parse_code('amber lantern copper museum velvet pebble'), outcome)
+        screen.finish(outcome)
+
+
+def memory_import(*, withheld=0):
+    from daecore.cli.commands.memory.transfer import FileScreen, enter_export_code
+    from daecore.transfer.contracts import ImportOutcome
+    from daecore.transfer.import_flow import ImportPreview
+
+    manifest = _file_preview()
+    with FileScreen(stream=sys.stdout) as screen:
+        enter_export_code(1, None, stream=sys.stdout, read=lambda prompt, stream: term.emit_line(prompt, stream=stream))
+        screen.approve_import(ImportPreview(manifest, withheld), input_fn=_answer_yes)
+        for stage in ('published', 'indexed'):
+            screen.progress(stage, '')
+        screen.finish(ImportOutcome(True, 'Saved memories added', exporting_device=manifest.device_label,
+                                    counts={'records': manifest.counts['records'] - withheld}, verified=True))
 
 
 def preview():
@@ -624,61 +669,6 @@ def backup():
                                      record_count=1204, meta_included=True), flow=flow)
 
 
-def _receive_request():
-    """A receive request as both devices show it: where to connect, and until when."""
-    from datetime import UTC, datetime
-
-    return SimpleNamespace(endpoint='192.168.1.20:7431', recipient_fingerprint='5e6f7a8b' * 8,
-                           expires_at=datetime(2026, 10, 24, 15, tzinfo=UTC))
-
-
-def send():
-    """`daecore memory send`: the destination to compare, the transfer, then what arrived."""
-    from daecore.cli.commands.memory.transfer import _finish, _progress, _show_send_request
-    from daecore.transfer.contracts import TransferOutcome
-
-    request = _receive_request()
-    with term.lifecycle('Sending to the device invited by receive.json', stream=sys.stdout) as flow:
-        flow.stage('resolved', 'Validating the receive request', detail='receive.json')
-        _show_send_request(request, show_time=term.format_when, chrome=sys.stdout)
-        report = _progress(False)
-        report('validated', f'receive request 0a1b2c3d4e5f6a7b for {request.endpoint}')
-        report('connected', 'destination proved the request key; resuming at chunk 0')
-        report('transfer_fingerprint', '9c0d1e2f' * 8)
-        report('streaming', '24 of 24 chunks acknowledged')
-        report('complete', 'waiting for the destination to publish and verify')
-        _finish(TransferOutcome(ok=True, role='source', detail='published and verified',
-                                counts={'records': 1204}), as_json=False, flow=flow)
-
-
-def receive():
-    """`daecore memory receive`: where it listens, what the source offers, then what arrived."""
-    from daecore.cli.commands.memory.transfer import (
-        _finish,
-        _progress,
-        _show_offer,
-        _show_receive_ready,
-    )
-    from daecore.transfer.contracts import TransferOutcome
-
-    counts = {'records': 1204, 'preserved_records': 1180, 'converted_native_records': 30,
-              'combined_native_duplicates': 6, 'events': 3410, 'corrections': 18}
-    with term.lifecycle('Receiving on 0.0.0.0:7431', stream=sys.stdout) as flow:
-        flow.stage('resolved', 'Checking this installation is empty', detail='receive.json')
-        _show_receive_ready(_receive_request(), Path('receive.json'), False, show_time=term.format_when,
-                            chrome=sys.stdout)
-        report = _progress(False)
-        report('connected', 'a sender proved it holds this receive request')
-        _show_offer(SimpleNamespace(counts=counts, total_bytes=48_200_000, chunk_count=24,
-                                    transfer_fingerprint='9c0d1e2f' * 8), chrome=sys.stdout)
-        report('streaming', '24 of 24 chunks staged')
-        report('received', 'the complete payload is staged and validated')
-        report('consumed', 'the private request key and staging are gone')
-        _finish(TransferOutcome(ok=True, role='destination', detail='published and verified',
-                                counts={'records': 1204, 'converted_records': 30, 'events': 3410, 'corrections': 18},
-                                offered_counts=counts), as_json=False, flow=flow)
-
-
 def reclassify():
     """`daecore memory reclassify`: what --dry-run finds owed, then a run that labels it all."""
     from daecore.cli.commands.memory.reclassify import _show_labeled, _show_owed
@@ -964,15 +954,17 @@ SCREENS = {'front': render_front_door,
            'search-start': search_start, 'cancelled': cancelled,
            'sources': sources, 'status': status, 'status-verbose': lambda: status(verbose=True),
            'doctor': doctor, 'doctor-verbose': lambda: doctor(verbose=True), 'memory-health': memory_health,
-           'restore': restore,
+           'restore': restore, 'export': memory_export, 'export-saved': lambda: memory_export(converted=0),
+           'export-duplicates': lambda: memory_export(combined=6),
+           'import': memory_import, 'import-withheld': lambda: memory_import(withheld=24),
            'preview': preview, 'forget': forget, 'sync': sync, 'errors': errors, 'prompts': prompts,
            'lifecycle': lifecycle, 'update': update, 'recovery': recovery, 'failure': failure,
            'refused': refused, 'capacity': capacity, 'progress': progress, 'setup': setup,
            'first-run': first_run, 'install-ends': install_ends, 'not-set-up': not_set_up,
            'version-notice': version_notice,
            # One screen for each command the screens above leave out.
-           'remember': remember, 'correct': correct, 'revert': revert, 'backup': backup, 'send': send,
-           'receive': receive, 'reclassify': reclassify, 'rebuild-word-index': rebuild_word_index,
+           'remember': remember, 'correct': correct, 'revert': revert, 'backup': backup,
+           'reclassify': reclassify, 'rebuild-word-index': rebuild_word_index,
            'refresh': refresh, 'restart': restart, 'enable': enable, 'disable': disable,
            'relocate': relocate, 'relocate-waiting': relocate_waiting, 'relocate-renamed': relocate_renamed,
            'relocate-rename-refused': relocate_rename_refused,

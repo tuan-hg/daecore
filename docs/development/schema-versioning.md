@@ -29,10 +29,10 @@ inventory entry alone does not prove that its boundary behavior has been tested.
 | Integrity and operation state, `meta.enc` | `ENCRYPTED_META_SCHEMA_VERSION` in [storage/encrypted_meta_schema.py](../../src/daecore/storage/encrypted_meta_schema.py) | Validate an existing file read-only; refusal leaves the file unchanged. |
 | Automatic-sync choice, `sync-policy.json` | `SYNC_POLICY_SCHEMA_VERSION` in [daemon/sync_policy.py](../../src/daecore/daemon/sync_policy.py) | Keep the reader, writer and policy tests together. |
 | Workspace registry, `workspaces.toml` | `REGISTRY_VERSION` in [workspace/registry.py](../../src/daecore/workspace/registry.py) | Validate the exact stored shape; do not infer missing workspace identity fields. |
-| Agent memory permissions, `external_imports.json` | `CONSENT_SCHEMA_VERSION` in [memory/consent.py](../../src/daecore/memory/consent.py) | Permissions describe sources on this machine. A transfer must not grant source access or rewrite this file. |
+| Agent memory permissions, `external_imports.json` | `CONSENT_SCHEMA_VERSION` in [memory/consent.py](../../src/daecore/memory/consent.py) | Permissions describe sources on this device. Adding saved memories from a file preserves these grants. |
 | Agent memory source discovery, `native-discovery.json` | `DISCOVERY_SCHEMA_VERSION` in [sync/discovery.py](../../src/daecore/sync/discovery.py) | Keep discovery evidence distinct from permission to import a source. Scan results another version wrote are discarded and rescanned. |
 | Agent memory folder countdowns, `native-folders.json` | `FOLDERS_SCHEMA_VERSION` in [memory/native_folders.py](../../src/daecore/memory/native_folders.py) | Keep only what a later absence proof needs. Another version or a damaged file reads as empty, which restarts a countdown and never shortens one. |
-| Erasure ledger, `erasure.enc` | `ERASURE_LEDGER_SCHEMA_VERSION` in [memory/canonical/erasure_ledger.py](../../src/daecore/memory/canonical/erasure_ledger.py) | Preserve exact-instance restore refusals, automatic re-import refusals and transferred comparison families; validate without changing unsupported files. |
+| Erasure ledger, `erasure.enc` | `ERASURE_LEDGER_SCHEMA_VERSION` in [memory/canonical/erasure_ledger.py](../../src/daecore/memory/canonical/erasure_ledger.py) | Preserve exact-instance restore refusals and local exclusions for agent memory and export files. Validate unsupported files without changing them. |
 | Checkpoints | `CHECKPOINT_SCHEMA_VERSION` in [backup/checkpoint/contracts.py](../../src/daecore/backup/checkpoint/contracts.py) | Validate the complete backup contract and its recovery path, independently of the live store format. |
 
 Before an update activates a runtime, that runtime reads each saved file it
@@ -57,7 +57,9 @@ an old file to make its stamp match, or delete it to bypass a refusal.
 | `status --json` | `STATUS_SCHEMA_VERSION` in [status/snapshot.py](../../src/daecore/status/snapshot.py) | The installation verifier rejects an unexpected version; update both sides and their tests. |
 | Ordinary CLI results | [Shared result emission](../../src/daecore/cli/machine.py) and command-owned results | No independent counter. Preserve success, refusal, interruption and unknown-outcome semantics together. Search removes the daemon wire stamp when presenting local times. |
 | `doctor --json` | `DOCTOR_JSON_SCHEMA_VERSION` in [doctor/contracts.py](../../src/daecore/doctor/contracts.py) | The installation verifier rejects an unexpected version; update both sides and their tests. |
-| Transfer request, wire messages, private state and publication receipt | `RECEIVE_REQUEST_VERSION`, `TRANSFER_WIRE_VERSION`, `TRANSFER_STATE_SCHEMA`, `PUBLICATION_RECEIPT_SCHEMA_VERSION` in [transfer/contracts.py](../../src/daecore/transfer/contracts.py) | Change each affected boundary and its sender/receiver tests together; these tokens are not aliases for storage schemas. |
+| Export file and encrypted manifest | `EXPORT_FILE_VERSION` in [export_file.py](../../src/daecore/transfer/export_file.py) | The header bounds the work needed to open the file. The manifest binds the export identity, payload and store schemas, counts and member digest. |
+| Encrypted import job | `IMPORT_JOB_SCHEMA_VERSION` in [import_job.py](../../src/daecore/transfer/import_job.py) | The local job binds the validated manifest and verified publication to one maintenance operation and journal. |
+| Verified publication identity | `PUBLICATION_RECEIPT_SCHEMA_VERSION` in [contracts.py](../../src/daecore/transfer/contracts.py) | A fresh process checks the record, event, correction and index identities before the job records success. |
 
 Additive compatibility is permitted only when the owning contract explicitly
 allows it. For messages between independently running processes, test the
@@ -67,7 +69,7 @@ external standard's version follows that standard's negotiation rules.
 Each model worker is a private child of the same immutable runtime as its
 parent. Its ready frame and operation messages validate their actual fields;
 there is no independent worker protocol counter. The relay, daemon retrieval,
-update probes and transfer peers retain their separately checked boundaries.
+update probes and export files retain their separately checked boundaries.
 
 ## Identities and validation
 

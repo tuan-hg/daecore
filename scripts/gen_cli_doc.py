@@ -69,6 +69,8 @@ def render():
             lines.extend(['```bash', *examples, '```', ''])
         if parser.epilog:
             lines.extend([_cell(parser.epilog), ''])
+        if related := getattr(parser, 'see_also', None):
+            lines.extend([_cell(related), ''])
     return '\n'.join(lines)
 
 

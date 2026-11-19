@@ -19,7 +19,7 @@ import os
 import stat
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import replace
 from pathlib import Path
 
@@ -173,6 +173,7 @@ class _PublicationFile:
         self.area, self.path, self.handle = area, path, handle
         self.dependencies = dependencies
         self.attempted = False
+        self.published = None
         info = os.fstat(handle.fileno())
         self.identity = (info.st_dev, info.st_ino)
 
@@ -180,6 +181,81 @@ class _PublicationFile:
         self.handle.write(payload)
         self.handle.flush()
         os.fsync(self.handle.fileno())
+
+    def publish_new(self, destinations: Iterable[Path]) -> Path | None:
+        """Fsync this stream and publish it under the first available name.
+
+        Each attempt uses the filesystem's no-replace operation. A collision
+        reuses the same complete staged file, even across competing writers.
+        """
+        self.handle.flush()
+        os.fsync(self.handle.fileno())
+        info = os.fstat(self.handle.fileno())
+        with self.publication() as path:
+            try:
+                with control_directory(path.parent, trusted=True) as source_parent:
+                    for candidate in destinations:
+                        destination = Path(candidate).absolute()
+                        with control_directory(destination.parent) as parent:
+                            try:
+                                if os.name == 'nt':
+                                    os.rename(path, destination)
+                                else:
+                                    os.link(path.name, destination.name, src_dir_fd=source_parent,
+                                            dst_dir_fd=parent, follow_symlinks=False)
+                            except FileExistsError:
+                                continue
+                            except OSError as exc:
+                                if os.name != 'nt' and exc.errno in {errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS}:
+                                    raise OSError(
+                                        exc.errno, 'filesystem supports neither hard-link publication nor an atomic no-replace rename',
+                                    ) from exc
+                                raise
+                            sync_parent(destination)
+                            self.published = destination, info
+                            return destination
+                return None
+            finally:
+                with contextlib.suppress(OSError):
+                    path.unlink(missing_ok=True)
+
+    def withdraw_published(self) -> None:
+        """Withdraw this stream after a failed handoff, preserving a replacement at its name."""
+        destination, original = self.published
+
+        def matches(info):
+            return (os.path.samestat(original, info) and original.st_size == info.st_size
+                    and original.st_mtime_ns == info.st_mtime_ns)
+
+        with control_directory(destination.parent) as parent:
+            name = destination if os.name == 'nt' else destination.name
+            try:
+                if not matches(os.stat(name, dir_fd=parent, follow_symlinks=False)):
+                    return
+            except FileNotFoundError:
+                return
+            # Move into our guarded directory before unlinking. A last-moment
+            # replacement must survive the interval between inspection and rename.
+            with self.area._publication_guard(create=True):
+                held = self.area.root / f'withdrawn-{uuid.uuid4().hex}'
+                try:
+                    os.rename(name, held, src_dir_fd=parent)
+                except FileNotFoundError:
+                    return
+                if matches(held.lstat()):
+                    held.unlink()
+                else:
+                    try:
+                        if os.name == 'nt':
+                            os.rename(held, destination)
+                        else:
+                            os.link(held, name, dst_dir_fd=parent, follow_symlinks=False)
+                            held.unlink()
+                    except OSError as exc:
+                        raise WorkError(f'the replaced entry was preserved at {held}') from exc
+                sync_parent(destination)
+                with contextlib.suppress(OSError, WorkError, LockHeldError):
+                    self.area._retire_publication_root(deadline=time.monotonic())
 
     def discard(self, *, timeout: float = 10.0) -> None:
         """Remove this unpublished file now, for bytes that must not outlive their use.
@@ -222,8 +298,8 @@ class WorkArea(_WorkRoot):
 
 
     @classmethod
-    def for_publication(cls, home: Path, destination: Path) -> WorkArea:
-        """Keep an atomic rename on its original volume, including custom roots."""
+    def for_publication(cls, home: Path, destination: Path, *, in_destination: bool = False) -> WorkArea:
+        """Select a same-volume work area. File exports stage in the destination folder."""
         home = Path(home).absolute()
         destination = Path(destination).parent.resolve() / Path(destination).name
         # An absent home can be normal for an empty explicit checkpoint. Its
@@ -234,7 +310,7 @@ class WorkArea(_WorkRoot):
                 raise WorkError(f"home volume is unavailable: {home.anchor}")
             ancestor = ancestor.parent
         home = home.resolve()
-        if ancestor.stat().st_dev == destination.parent.stat().st_dev:
+        if not in_destination and ancestor.stat().st_dev == destination.parent.stat().st_dev:
             return cls(home)
         return cls(home, root=destination.parent / cls._publication_name(home))
 
@@ -414,30 +490,13 @@ class WorkArea(_WorkRoot):
             raise ValueError('a publication that must not overwrite cannot replace an expected file')
         destination = Path(destination).absolute()
         with self.atomic_file(mode=mode, readers=readers) as staged:
+            if not overwrite:
+                staged.handle.write(payload)
+                return staged.publish_new((destination,)) is not None
             staged.write(payload)
             with staged.publication() as path:
                 try:
-                    if overwrite:
-                        replace_file(path, destination, replaces=replaces)
-                    else:
-                        try:
-                            with (control_directory(path.parent, trusted=True) as source_parent,
-                                  control_directory(destination.parent) as parent):
-                                if os.name == 'nt':
-                                    os.rename(path, destination)
-                                else:
-                                    os.link(path.name, destination.name, src_dir_fd=source_parent,
-                                            dst_dir_fd=parent, follow_symlinks=False)
-                        except FileExistsError:
-                            return False
-                        except OSError as exc:
-                            if os.name != 'nt' and exc.errno in {errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS}:
-                                raise OSError(
-                                    exc.errno, 'filesystem supports neither hard-link publication nor an atomic no-replace rename',
-                                ) from exc
-                            raise
-                        with contextlib.suppress(OSError):
-                            path.unlink(missing_ok=True)
+                    replace_file(path, destination, replaces=replaces)
                     sync_parent(destination)
                     return True
                 finally:
@@ -585,13 +644,13 @@ class WorkArea(_WorkRoot):
         raise LockHeldError('external readers are changing; retry the operation')
 
     @contextlib.contextmanager
-    def read_payload(self, path: Path, *, timeout: float = 10.0) -> Iterator[Path]:
-        """Hold an independent reader that may outlive the producing owner."""
-        with self._reader(path, timeout=timeout) as payload:
+    def read_payload(self, path: Path, *, timeout: float = 10.0, witness: bool = False) -> Iterator[Path]:
+        """Pin a payload. A custody witness may inspect abandoned bytes but must never collect them."""
+        with self._reader(path, timeout=timeout, witness=witness) as payload:
             yield payload
 
     @contextlib.contextmanager
-    def _reader(self, path: Path, *, pin: bool = False, exclusive: bool = False,
+    def _reader(self, path: Path, *, pin: bool = False, exclusive: bool = False, witness: bool = False,
                 timeout: float = 10.0) -> Iterator[Path]:
         path = Path(path).absolute()
         if path.parent != self.root or not _GROUP.fullmatch(path.name):
@@ -604,7 +663,7 @@ class WorkArea(_WorkRoot):
                 if pin:
                     if record['state'] != 'ready' or file_probe.path_exists(path / 'payload'):
                         raise WorkError('external reader bookkeeping has an unexpected dependency')
-                elif record['state'] == 'ready' and not exclusive_lock_held(path / '.owner.lock'):
+                elif not witness and record['state'] == 'ready' and not exclusive_lock_held(path / '.owner.lock'):
                     raise WorkError('released work cannot acquire a new reader')
             except BaseException:
                 lease.__exit__(None, None, None)
@@ -618,7 +677,7 @@ class WorkArea(_WorkRoot):
                 # Readers of retained data cannot release it. Nested pins and
                 # other live readers also make removal futile; the collector
                 # rechecks exclusion if this cheap probe finds no reader.
-                if (self.retention(path) == 'ready'
+                if (not witness and self.retention(path) == 'ready'
                         and not exclusive_lock_held(path / '.lease.lock')):
                     self._collect_one(path, _Budget(4096, time.monotonic() + 2.0))
             except (OSError, WorkError, LockHeldError):
@@ -817,7 +876,7 @@ class WorkArea(_WorkRoot):
         finally:
             group._held = False
 
-    def _remove_contents(self, path: Path, budget: _Budget) -> WorkResult:
+    def _remove_contents(self, path: Path, budget: _Budget, *, reference: str | None = None) -> WorkResult:
         """Remove eligible contents while the caller owns the exclusive lease."""
         try:
             record = read_record(path, self.home)
@@ -852,19 +911,21 @@ class WorkArea(_WorkRoot):
             for temporary in leftovers:
                 temporary.unlink()
             return WorkResult(path, "removed", "empty interrupted allocation")
+        if reference is not None and record['reference'] != reference:
+            return WorkResult(path, 'changed', 'work belongs to another reference')
         group = WorkGroup(self, path, record)
         result = group._remove(budget)
         group._held = False
         return result
 
-    def _collect_one(self, path: Path, budget: _Budget) -> WorkResult:
+    def _collect_one(self, path: Path, budget: _Budget, *, reference: str | None = None) -> WorkResult:
         if _ATOMIC.fullmatch(path.name):
             with self._publication_guard(deadline=budget.deadline):
                 return self._remove_atomic(path, deadline=budget.deadline)
         with self._guard(deadline=budget.deadline):
             identity = _directory_identity(path)
             with self._lease(path.name):
-                result = self._remove_contents(path, budget)
+                result = self._remove_contents(path, budget, reference=reference)
             return self._retire(path, identity, result, deadline=budget.deadline)
 
     def _collect_registry_temporaries(self, budget: _Budget) -> tuple[WorkResult, ...]:
@@ -943,13 +1004,13 @@ class WorkArea(_WorkRoot):
                 results.append(WorkResult(self.root, 'deferred', f'collection cursor pending: {exc}'))
         return tuple(results)
 
-    def collect_released(self, path: Path, *, seconds: float = 2.0) -> WorkResult:
-        """Retry one owner-derived group with the same rules as a scheduled pass."""
+    def collect_released(self, path: Path, *, seconds: float = 2.0, reference: str | None = None) -> WorkResult:
+        """Collect one released group, optionally requiring the owner's original reference."""
         path = Path(path).absolute()
         if path.parent != self.root or not _GROUP.fullmatch(path.name):
             return WorkResult(path, 'changed', 'group is outside this work area')
         try:
-            return self._collect_one(path, _Budget(4096, time.monotonic() + max(0.0, seconds)))
+            return self._collect_one(path, _Budget(4096, time.monotonic() + max(0.0, seconds)), reference=reference)
         except FileNotFoundError:
             return WorkResult(path, 'absent', 'already removed')
         except LockHeldError:

@@ -32,7 +32,6 @@ class Authority(str, Enum):
     # Binding a listener or transmitting canonical content over the network.
     # No live operation observes the network without also using it, so the
     # only claimed effect today is `mutate`.
-    NETWORK = "network"
 
 
 class Effect(str, Enum):

@@ -49,13 +49,13 @@ def test_records_the_destination_erased_are_withheld_and_their_references_scrubb
     generation = homes.seal_destination_erasure(erased.id, erased.incarnation_id)
     assert generation >= 1
 
-    outcome, sent = homes.receive()
+    exported, outcome = homes.move()
 
     assert outcome.ok is True, outcome.to_dict()
     assert outcome.erasure_withheld == 1
-    assert sent['erasure_withheld'] == 1
-    assert sent['offered_counts']['records'] == len(seeded['record_ids'])
-    assert sent['counts']['records'] == len(seeded['record_ids']) - 1
+    assert outcome.erasure_withheld == 1
+    assert exported.offered_counts['records'] == len(seeded['record_ids'])
+    assert outcome.counts['records'] == len(seeded['record_ids']) - 1
     assert outcome.counts['records'] == len(seeded['record_ids']) - 1
 
     destination = homes.read_store(homes.destination, DESTINATION_USER)
@@ -112,7 +112,7 @@ def test_withholding_an_intermediate_keeps_the_surviving_chain_and_only_reads_th
     homes.seal_destination_erasure(b.id, b.incarnation_id, succession=TERMINAL_SUCCESSION)
     ledger_before = _ledger_state(homes)
 
-    outcome, _sent = homes.receive()
+    _exported, outcome = homes.move()
     assert outcome.ok is True, outcome.to_dict()
     received = homes.read_store(homes.destination, DESTINATION_USER)
     assert b.id not in received['records']
@@ -139,7 +139,7 @@ def test_withholding_an_intermediate_keeps_the_surviving_chain_and_only_reads_th
 
 @pytest.mark.usefixtures('canonical_store_authority')
 @pytest.mark.parametrize('erased_here', [None, 'first', 'middle'])
-def test_a_received_replacement_keeps_its_first_recorded_date_whatever_the_destination_erased(homes, erased_here):
+def test_a_replacement_from_another_device_keeps_its_first_recorded_date_whatever_the_destination_erased(homes, erased_here):
     from contextlib import closing
     from datetime import timedelta
 
@@ -170,7 +170,7 @@ def test_a_received_replacement_keeps_its_first_recorded_date_whatever_the_desti
     if erased is not None:
         homes.seal_destination_erasure(erased.id, erased.incarnation_id, succession=TERMINAL_SUCCESSION)
 
-    outcome, _sent = homes.receive()
+    _exported, outcome = homes.move()
 
     assert outcome.ok is True, outcome.to_dict()
     with homes.as_destination(), closing(MemoryStore(load_config())) as store:
@@ -181,7 +181,7 @@ def test_a_received_replacement_keeps_its_first_recorded_date_whatever_the_desti
 
 @pytest.mark.usefixtures('canonical_store_authority')
 @pytest.mark.parametrize('new_incarnation_present', [False, True])
-def test_receiver_exclusions_clean_absent_hints_without_withholding_a_new_same_content_save(
+def test_local_exclusions_clean_absent_hints_without_withholding_a_new_same_content_save(
     homes, new_incarnation_present,
 ):
     from contextlib import closing
@@ -216,9 +216,9 @@ def test_receiver_exclusions_clean_absent_hints_without_withholding_a_new_same_c
         new = store.remember(old.content, now=at + timedelta(minutes=2)).record if new_incarnation_present else None
     homes.seal_destination_erasure(old.id, old.incarnation_id, succession=TERMINAL_SUCCESSION)
 
-    outcome, sent = homes.receive()
-    assert outcome.ok and sent['ok'], outcome.to_dict()
-    assert outcome.erasure_withheld == sent['erasure_withheld'] == 0
+    exported, outcome = homes.move()
+    assert outcome.ok and exported.ok, outcome.to_dict()
+    assert outcome.erasure_withheld == 0
     received = homes.read_store(homes.destination, DESTINATION_USER)
     assert received['records'][a.id].succession == TERMINAL_SUCCESSION
     assert not received['records'][a.id].is_current
@@ -242,28 +242,26 @@ def test_a_crash_after_withholding_rolls_back_and_the_next_run_finishes(homes, c
     homes.seal_destination_erasure(erased.id, erased.incarnation_id)
     ledger_before = _ledger_state(homes)
 
-    receiver = homes.start_receiver_process(crash_at=crash_at)
-    homes.wait_for_receive_file()
-    sender = homes.start_sender(homes.receive_file)
-    stdout, stderr = receiver.communicate(timeout=300)
-    homes.finish_sender(sender)
-    assert receiver.returncode == CRASH_EXIT_CODE, (stdout + stderr).decode(errors='replace')
+    exported, code = homes.export()
+    assert exported.ok
+    child = homes.import_child(exported.path, code, crash_at=crash_at)
+    assert child.returncode == CRASH_EXIT_CODE, child.stderr
     assert homes.maintenance_status().recovery_required
 
     # The destination's own forget no longer makes recovery finish forward:
     # the half-published memory is rolled back and the ledger is untouched.
     with homes.receiving() as config:
         recovery = attempt_automatic_maintenance_recovery(config_override=config, restart_daemon=False)
-    assert recovery.recovered, recovery
+    assert recovery.recovered, recovery.reason
     assert not homes.maintenance_status().active
     assert homes.read_store(homes.destination, DESTINATION_USER)['records'] == {}
     assert _ledger_state(homes) == ledger_before
 
-    resumed, _ = homes.receive(start_sender=False)
+    resumed = homes.import_file(exported.path, code)
 
     assert resumed.ok and resumed.verified and resumed.erasure_withheld == 1, resumed.to_dict()
     assert not homes.maintenance_status().active
     assert _ledger_state(homes) == ledger_before
     records = homes.read_store(homes.destination, DESTINATION_USER)['records']
     assert erased.id not in records
-    assert homes.pending_requests() == []
+    assert homes.pending_imports() == []

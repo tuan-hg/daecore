@@ -12,7 +12,7 @@ from daecore.transfer.contracts import TransferError
 from daecore.transfer.verification import verify_in_fresh_process
 
 
-def test_workspace_package_cannot_forge_a_transfer_receipt(tmp_path, monkeypatch):
+def test_workspace_package_cannot_forge_a_publication_identity(tmp_path, monkeypatch):
     shadow = tmp_path / 'workspace' / 'daecore'
     shadow.mkdir(parents=True)
     marker = tmp_path / 'imported'

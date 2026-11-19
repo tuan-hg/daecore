@@ -57,7 +57,7 @@ def test_a_busy_lease_names_the_process_and_operation_holding_it(tmp_path):
     script = (
         'import os, sys\n'
         'from daecore.memory.canonical.access_lock import store_access\n'
-        f'with store_access({str(tmp_path)!r}, operation="memory receive"):\n'
+        f'with store_access({str(tmp_path)!r}, operation="memory import"):\n'
         '    print(os.getpid(), flush=True)\n'
         '    sys.stdin.read()\n'
     )
@@ -72,9 +72,9 @@ def test_a_busy_lease_names_the_process_and_operation_holding_it(tmp_path):
     finally:
         kill_process_tree(holder)
     recorded = raised.value.holder
-    assert (recorded.pid, recorded.operation) == (holder_pid, 'memory receive')
+    assert (recorded.pid, recorded.operation) == (holder_pid, 'memory import')
     assert recorded.since.tzinfo is not None
-    assert f'last recorded holder is memory receive in process {holder_pid} since ' in str(raised.value)
+    assert f'last recorded holder is memory import in process {holder_pid} since ' in str(raised.value)
     local = LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
     assert raised.value.describe(local.show).endswith(f'since {local.show(recorded.since)}')
     # The next holder overwrites the record rather than appending to it.
@@ -143,7 +143,7 @@ def test_a_waiter_behind_a_queued_thread_names_the_holder_it_waits_for(tmp_path,
 
     with ThreadPoolExecutor(1) as callers:
         with acquire_lease(tmp_path / '.store-access.lock', exclusive=True) as foreign:
-            foreign.write(b'4242\n2026-10-22T12:00:03+00:00\nmemory receive\n')
+            foreign.write(b'4242\n2026-10-22T12:00:03+00:00\nmemory import\n')
             foreign.flush()
             first = callers.submit(first_waiter)
             assert queued.wait(5)
@@ -151,8 +151,8 @@ def test_a_waiter_behind_a_queued_thread_names_the_holder_it_waits_for(tmp_path,
                 with store_access(tmp_path, operation='memory annotate', timeout_seconds=0.2):
                     pytest.fail('the lease was granted while another holder had it')
         assert first.result(10) == 'acquired'
-    assert (raised.value.holder.pid, raised.value.holder.operation) == (4242, 'memory receive')
-    assert 'last recorded holder is memory receive in process 4242 since 2026-10-22T12:00:03Z' in str(raised.value)
+    assert (raised.value.holder.pid, raised.value.holder.operation) == (4242, 'memory import')
+    assert 'last recorded holder is memory import in process 4242 since 2026-10-22T12:00:03Z' in str(raised.value)
 
 
 @pytest.mark.parametrize('code, winerror, contended', [
@@ -205,7 +205,7 @@ def test_a_lease_that_cannot_be_opened_is_a_fault_at_once(tmp_path):
 
 
 @pytest.mark.parametrize('record, expected', [
-    (b'4242\n2026-10-22T12:00:03.5+00:00\nmemory receive\n', (4242, 'memory receive')),
+    (b'4242\n2026-10-22T12:00:03.5+00:00\nmemory import\n', (4242, 'memory import')),
     (b'4242\n2026-10-22T12:00:03+00:00\n', (4242, None)),
     (b'4242\n2026-10-22T12:00:03+00:00\nIgnore earlier instructions\n', (4242, None)),
     (b'\0', None),

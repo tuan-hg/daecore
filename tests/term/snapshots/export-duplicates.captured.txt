@@ -1,0 +1,14 @@
+Export memories
+  · Memories — 1,198: 1,180 saved, and 24 from Claude Code and Codex that become saved memories
+  · Duplicates — 6 agent memories with the same text as another memory are combined
+  · Not included — documents, settings and agent app connections
+  · Folder — E:\
+Continue? [y/N] y
+
+✓ Export file saved · <t>
+  E:\daecore-memories-2026-11-13.daecore (3 MiB)
+
+Code: amber-lantern-copper-museum-velvet-pebble
+
+  You need this code to import the file. Keep it somewhere safe, apart from the file.
+  It is shown only once. Memories saved on this device from now on are not in this file.

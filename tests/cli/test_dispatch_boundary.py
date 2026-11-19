@@ -188,8 +188,8 @@ def test_real_admission_refusals_keep_machine_results(crash_home, monkeypatch):
     ('sources', None), ('sync', None), ('remove', None),
     ('doctor', DOCTOR_JSON_SCHEMA_VERSION), ('search', None),
     ('memory backup', None), ('memory restore', None),
-    ('relocate', None), ('memory send', None),
-    ('memory receive', None),
+    ('relocate', None), ('memory export', None),
+    ('memory import', None),
 ])
 @pytest.mark.parametrize('failure', [RuntimeError('preflight failed'), KeyboardInterrupt()])
 def test_every_machine_surface_keeps_its_schema_before_admission(
@@ -215,7 +215,7 @@ def test_every_machine_surface_keeps_its_schema_before_admission(
         assert payload['completed'] is False and payload['scan']['scan_id'] is None
     else:
         assert payload['ok'] is False
-    if route in {'memory backup', 'memory restore', 'relocate', 'memory send', 'memory receive'}:
+    if route in {'memory backup', 'memory restore', 'relocate', 'memory export', 'memory import'}:
         assert payload['detail'] == (str(failure) or 'Command interrupted.')
         assert 'outcome_unknown' not in payload  # the handler never started
     if route == 'memory restore':

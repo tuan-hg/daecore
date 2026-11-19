@@ -43,8 +43,8 @@ APPROVED_NORMAL_HELP: frozenset[str] = frozenset({
     'sources',
     # Storage custody
     'memory backup',
-    'memory send',
-    'memory receive',
+    'memory export',
+    'memory import',
 })
 """Commands that name a user goal and render in default help."""
 

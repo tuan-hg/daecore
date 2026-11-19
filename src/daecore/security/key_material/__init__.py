@@ -207,10 +207,10 @@ def encrypted_artifacts_present(home: Path | None = None) -> bool:
     not.
     """
     root = _home_root(home)
-    from daecore.paths import transfer_state_paths
+    from daecore.paths import import_state_paths
 
     try:
-        if transfer_state_paths(root):
+        if import_state_paths(root):
             return True
     except OSError:
         return True
@@ -306,11 +306,11 @@ def _ciphertext_witnesses(
         ) from exc
     for store in stores:
         add(store, store.parent.name)
-    from daecore.paths import transfer_state_paths
+    from daecore.paths import import_state_paths
 
     try:
-        for request in transfer_state_paths(home):
-            add(request, _TRANSFER_DOMAIN)
+        for state in import_state_paths(home):
+            add(state, _TRANSFER_DOMAIN)
     except OSError as exc:
         raise KeyMaterialUnavailableError(f'cannot inspect transfer ciphertext under {home}: {exc}') from exc
     try:
@@ -362,10 +362,10 @@ def _ciphertext_witnesses(
 
 def _content_artifacts_present(home: Path, config=None) -> bool:
     """Whether content ciphertext exists, excluding provider material itself."""
-    from daecore.paths import transfer_state_paths
+    from daecore.paths import import_state_paths
 
     try:
-        if transfer_state_paths(home):
+        if import_state_paths(home):
             return True
     except OSError:
         return True
@@ -477,7 +477,7 @@ def _proves_ciphertext(home: Path, candidate: bytes, config=None, *, deadline: f
         key = _key_for_witness(candidate, domain)
         lease = nullcontext()
         if domain == _TRANSFER_DOMAIN:
-            lease = WorkArea(home).read_payload(path.parent.parent)
+            lease = WorkArea(home).read_payload(path.parent.parent, witness=True)
         proved = False
         try:
             with lease:

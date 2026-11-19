@@ -74,8 +74,8 @@ _RECOVERY_ADAPTERS: dict[tuple[str, str], tuple[str, str]] = {
         "home-relocation-v2",
     ): ("daecore.daemon.relocation.recovery", "HOME_RELOCATION_RECOVERY_ADAPTER"),
     (
-        "daecore.internal.continuity.transfer.publication",
-        "continuity-transfer-publication-v1",
+        "daecore.internal.memory.import.publication",
+        "memory-import-publication-v1",
     ): ("daecore.transfer.recovery", "TRANSFER_PUBLICATION_RECOVERY_ADAPTER"),
     # An interrupted resource-escalated refresh attests the current durable
     # index as its one proven continuation (the build kernel retains a
