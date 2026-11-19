@@ -425,7 +425,7 @@ class _Walk:
     def _undo_replacement(self, step: Step, correction: Correction, identity: str) -> None:
         operation = correction.operation
         winner = operation.winner_id
-        before = operation.winner.preimage if operation.winner is not None else None
+        before = operation.winner.preimage
         after = step.before()
         derivation = self.derivation
         if operation.disposition is WinnerDisposition.REOPENED_RETIRED and before is not None:

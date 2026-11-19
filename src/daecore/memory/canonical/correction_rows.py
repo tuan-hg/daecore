@@ -474,7 +474,7 @@ def _require_proved(operation: Operation, *, description: str, complete: bool,
         for part in retained:
             validate_snapshot(part.preimage)
             if part.preimage['invalid_at'] is not None:
-                raise CorrectionHistoryError('a supersession target must have been current before the operation')
+                raise CorrectionHistoryError('a correction target must have been current before retirement')
         if (retained and winner is not None and isinstance(winner.memory_id, str)
                 and not isinstance(winner.incarnation_id, str)):
             raise CorrectionHistoryError('a named replacement keeps its saved instance')

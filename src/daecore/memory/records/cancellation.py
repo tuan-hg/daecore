@@ -456,7 +456,7 @@ class Cancellation:
                 actor=(None, None, None)):
         """Seal the inverse of one complete correction still in force, from its assessed history."""
         if not assessment.complete or assessment.canceled:
-            raise ValueError('cancellation requires a complete effective correction occurrence')
+            raise ValueError('undo requires a complete correction still in force')
         operation = assessment.operation
         refs = {}
 

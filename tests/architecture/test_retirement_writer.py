@@ -3,7 +3,8 @@
 A memory's ``invalid_at``, ``closed_by``, ``superseded_by`` and ``succession``
 change only through ``memory/records/retirement.py``; the record type itself
 may decode and normalize them, and only the record-row module may write their
-columns in SQL. Anything else that sets them is a second writer, which is how
+columns in SQL. Erasure, repair and replay also bind the closing decision's local key.
+Anything else that sets them is a second writer, which is how
 the stored copies of a correction drift apart.
 
 The census reads every source file. It counts attribute assignment, ``setattr``
@@ -28,6 +29,11 @@ from tests.architecture import _census
 FIELDS = frozenset({'invalid_at', 'closed_by', 'superseded_by', 'succession'})
 OWNERS = frozenset({'memory/records/retirement.py', 'memory/records/schema.py'})
 SQL_OWNER = 'memory/canonical/_rows.py'
+CLOSING_KEY_WRITERS = {
+    'memory/canonical/_erasure.py': '_abandon_staging',
+    'memory/canonical/correction_integrity.py': '_apply_repairs',
+    'memory/canonical/correction_rows.py': 'bind_derived_closings',
+}
 RECORD_PACKAGES = ('memory/', 'transfer/')
 CONSTRUCTORS = frozenset({'replace', 'MemoryRecord'})
 # Other types sharing a field name, allowed by the exact object each module rebuilds.
@@ -40,7 +46,7 @@ OTHER_TYPES = {
     ('memory/records/exclusions.py', 'left'): "an erasure ledger proof",
 }
 _SQL_WRITE = re.compile(r'\b(?:UPDATE|INSERT\s+(?:OR\s+\w+\s+)?INTO|REPLACE\s+INTO)\s+records\b', re.IGNORECASE)
-_SQL_FIELD = re.compile(r'\b(?:invalid_at|closed_by|superseded_by|route_state|route_incarnation_id)\b')
+_SQL_FIELD = re.compile(r'\b(?:invalid_at|closed_by|superseded_by|route_state|route_incarnation_id|closing_operation_key)\b', re.I)
 UNRESOLVED = '<unresolved>'
 
 
@@ -205,11 +211,19 @@ def _writes(path: Path) -> list[tuple[str, int, str]]:
     scan = _Scan(relative, tree)
     if relative not in OWNERS:
         scan.visit(tree)
-    if relative != SQL_OWNER:
-        scan.found.extend(
-            (relative, node.lineno, 'sql') for node in ast.walk(tree)
-            if isinstance(node, ast.Constant) and isinstance(node.value, str)
-            and _SQL_WRITE.search(node.value) and _SQL_FIELD.search(node.value))
+    key_owner = CLOSING_KEY_WRITERS.get(relative)
+    allowed = {node for fn in tree.body if isinstance(fn, ast.FunctionDef) and fn.name == key_owner
+               for node in ast.walk(fn)}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Constant) or not isinstance(node.value, str) or not _SQL_WRITE.search(node.value):
+            continue
+        fields = {field.lower() for field in _SQL_FIELD.findall(node.value)}
+        if relative == SQL_OWNER:
+            fields &= {'closing_operation_key'}
+        if node in allowed:
+            fields.discard('closing_operation_key')
+        if fields:
+            scan.found.append((relative, node.lineno, 'sql'))
     return scan.found
 
 
@@ -256,7 +270,8 @@ def test_the_census_sees_each_kind_of_write(tmp_path, monkeypatch) -> None:
         "    changes['invalid_at'] = now\n"
         '    return replace(record, **changes)\n'
         "ROUTE = 'UPDATE records SET route_state = ? WHERE id = ?'\n"
-        "INSTANCE = 'UPDATE records SET route_incarnation_id = ? WHERE id = ?'\n",
+        "INSTANCE = 'UPDATE records SET route_incarnation_id = ? WHERE id = ?'\n"
+        "CLOSING = 'UPDATE records SET closing_operation_key = ? WHERE id = ?'\n",
         encoding='utf-8',
     )
     monkeypatch.setattr(_census, 'SRC', tmp_path / 'daecore')
@@ -265,7 +280,7 @@ def test_the_census_sees_each_kind_of_write(tmp_path, monkeypatch) -> None:
         (8, 'invalid_at'), (9, 'closed_by'), (10, 'succession'), (11, 'superseded_by'), (12, 'invalid_at'),
         (13, 'closed_by'), (14, 'superseded_by'), (16, 'succession'), (17, UNRESOLVED), (18, UNRESOLVED),
         (20, 'superseded_by'), (23, 'closed_by'), (29, 'invalid_at'), (33, UNRESOLVED), (19, 'sql'),
-        (34, 'sql'), (35, 'sql')]
+        (34, 'sql'), (35, 'sql'), (36, 'sql')]
 
 
 def test_other_types_are_allowed_only_for_the_object_they_rebuild(tmp_path, monkeypatch) -> None:
