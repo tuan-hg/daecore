@@ -44,6 +44,9 @@ class MissingNameDetail(TypedDict):
     kinds: list[str]
     # When its disappearance began: no check has found it since. A listing's `since` is the latest of these.
     since: str
+    # Identifies this disappearance, the name's latest published sighting before it went missing; an
+    # acknowledgment or its withdrawal echoes it.
+    disappearance: str
     workspaces: list[MissingWorkspaceDetail]
     workspace_offset: NotRequired[int]
     workspaces_total: NotRequired[int]
@@ -51,6 +54,8 @@ class MissingNameDetail(TypedDict):
 
 class AcknowledgedName(TypedDict):
     reference: str
+    # The acknowledged disappearance, which a withdrawal echoes.
+    disappearance: str
     reason: str
     at: str
     client: str | None
@@ -387,13 +392,15 @@ def _workspace(item):
 def names_details(missing, acknowledged=()) -> NamesDetails:
     """Every exact spelling and workspace, with its dates."""
     details = {'total': len(missing), 'items': [
-        {'reference': name.name, 'kinds': sorted(name.kinds), 'since': _date(name.since), 'workspaces': [
+        {'reference': name.name, 'kinds': sorted(name.kinds), 'since': _date(name.since),
+         'disappearance': name.disappearance, 'workspaces': [
             {**_workspace(item), 'first_seen': _date(item.history.first_seen),
              'last_seen': _date(item.history.last_seen),
              'checked_at': _date(item.history.checked_finish)} for item in name.workspaces]}
         for name in missing]}
     if acknowledged:
-        details['acknowledged'] = [{'reference': name.name, 'reason': review.reason, 'at': _date(review.reviewed_at),
+        details['acknowledged'] = [{'reference': name.name, 'disappearance': review.disappearance,
+                                    'reason': review.reason, 'at': _date(review.reviewed_at),
                                     'client': review.client, 'model': review.model} for name, review in acknowledged]
     return details
 

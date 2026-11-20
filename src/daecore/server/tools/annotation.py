@@ -22,6 +22,7 @@ from daecore.server.tools._arguments import (
     AnnotationOperation,
     MemoryRevision,
     Model,
+    ReviewedReference,
     revision_problem,
 )
 from daecore.server.tools._mutation_replies import (
@@ -46,7 +47,8 @@ class _NoteRequest:
     memory_revision: str
     content: str | None
     note_id: str | None
-    references: list[str] | None
+    # Each reviewed reference with the disappearance its reader saw.
+    references: dict[str, str] | None
 
 
 def _change_name_reviews(request: _NoteRequest):
@@ -58,7 +60,7 @@ def _change_name_reviews(request: _NoteRequest):
     withdraw = request.operation == 'withdraw'
     try:
         result = change_name_reviews(
-            request.store, request.memory_id, memory_revision=request.memory_revision, names=request.references,
+            request.store, request.memory_id, memory_revision=request.memory_revision, references=request.references,
             reason=request.content, withdraw=withdraw, author=request.author, config=get_context().config(),
             now=utc_now(),
         )
@@ -79,9 +81,13 @@ def _references_problem(operation, references) -> InvalidField | None:
     if references is None:
         return InvalidField('references', "acknowledge needs the flagged references it covers.") \
             if operation == 'acknowledge' else None
-    if not (isinstance(references, list) and references
-            and all(isinstance(reference, str) and reference for reference in references)):
-        return InvalidField('references', "references must list flagged code references as inspect shows them.")
+    if not (isinstance(references, list) and references and all(
+            isinstance(item, dict) and item.keys() == {'reference', 'disappearance'}
+            and all(isinstance(value, str) and value for value in item.values()) for item in references)):
+        return InvalidField('references', "references must list each code reference with its disappearance, as "
+                            "inspect shows them.")
+    if len({item['reference'] for item in references}) != len(references):
+        return InvalidField('references', "references must name each code reference once.")
     return InvalidField('references', "references applies only to acknowledge and withdraw.") \
         if operation in {'add', 'edit'} else None
 
@@ -167,9 +173,9 @@ def annotate_memory(
         "For edit, and for withdraw of a note: the note's `note_id`, as a note preview, inspect's `notes` or its "
         'last result shows it.'
     ))] = None,
-    references: Annotated[list[str] | None, Field(description=(
-        'For acknowledge, and for withdraw of an acknowledgment instead of a note: the missing code '
-        'references exactly as inspect shows them.'
+    references: Annotated[list[ReviewedReference] | None, Field(description=(
+        'For acknowledge, and for withdraw of an acknowledgment instead of a note: each missing or '
+        'acknowledged code reference with its `disappearance`, exactly as inspect shows them.'
     ))] = None,
     ctx: Context | None = None,
 ) -> AnnotationPacket:
@@ -196,9 +202,9 @@ def annotate_memory(
 
     Acknowledge: when code references (file, function or flag names) that a
     memory names have disappeared but its claim still holds, check the code,
-    then `acknowledge` those `references` with the reason in `content`; the
-    flag leaves every view until the text changes or a name returns and goes
-    again. Correct a memory the change made wrong instead. `withdraw` with
+    then `acknowledge` those `references`, each with the `disappearance`
+    inspect shows, with the reason in `content`; the flag leaves every view
+    until the text changes or a name returns and goes again. Correct a memory the change made wrong instead. `withdraw` with
     `references` undoes an acknowledgment, which needs no free note slot.
 
     Reading the reply: `outcome` is `annotated`, `edited`, `withdrawn`,
@@ -224,9 +230,11 @@ def annotate_memory(
     again. An unknown note (`annotation_unknown`): copy its `note_id` from
     inspect's `notes`.
     References neither flagged nor acknowledged now
-    (`code_references_not_flagged`) or unknown before the first check publishes
-    (`code_references_unavailable`): the refusal lists them in `references`;
-    inspect with include ["code_references"] again.
+    (`code_references_not_flagged`), unknown before the first check publishes
+    (`code_references_unavailable`), or that returned or disappeared again
+    since you read them (`code_references_changed`, which changes none): the
+    refusal lists them in `references`; inspect with include
+    ["code_references"] again.
     """
 
     from daecore.memory.action_preflight import (
@@ -259,7 +267,8 @@ def annotate_memory(
     note_content = prepared.content
     packet = functools.partial(packet, memory_id=target_memory_id)
 
+    reviewed = None if references is None else {item['reference']: item['disappearance'] for item in references}
     request = _NoteRequest(packet, store, target_memory_id, mutation_author(ctx, model), operation,
                            memory_revision=memory_revision, content=note_content, note_id=note_id,
-                           references=references)
+                           references=reviewed)
     return _change_name_reviews(request) if reviewing else _write_note(request)

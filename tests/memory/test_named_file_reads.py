@@ -137,12 +137,14 @@ def test_a_new_assertion_is_unchecked_until_it_gets_its_own_observation(store):
         assert view.metadata()['files_checked_at'] == '2026-11-01T00:00:11Z'
 
 
-def test_undo_waits_for_a_fresh_check_before_restoring_file_evidence(store):
-    """An undo brings back the earlier text, but only a check that captured it after the undo counts for it."""
+@pytest.mark.parametrize('scanned', (10, 30 * 86400), ids=('before-the-undo', 'dated-after-the-undo'))
+def test_undo_waits_for_a_fresh_check_before_restoring_file_evidence(store, scanned):
+    """An undo brings back the earlier text, but only a check that captured it after the undo counts for it,
+    even one whose scans a clock set back dates after the undo."""
     author = MemoryAuthor(workspace_id='workspace')
     winner = store.remember('Read `server/config.py`.', author=author, now=NOW).record
     loser = store.remember('Use the old configuration.', now=NOW).record
-    _scan(store)
+    _scan(store, offset=scanned)
     at = NOW + timedelta(minutes=1)
     correction = supersede_record(store, loser.id, CorrectionRequest(
         reason='Use the existing instructions.', now=at,
@@ -155,7 +157,7 @@ def test_undo_waits_for_a_fresh_check_before_restoring_file_evidence(store):
     with store.database.query_snapshot() as reader:
         assert _view(reader).files(winner.id) == {}
         assert _view(reader).metadata()['files_unchecked'] == 1
-    _scan(store, offset=200)
+    _scan(store, offset=scanned + 200)
     with store.database.query_snapshot() as reader:
         assert _view(reader).files(winner.id) == {'/workspace/server/config.py': 'clear'}
         assert _view(reader).metadata()['files_unchecked'] == 0

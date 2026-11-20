@@ -98,6 +98,15 @@ class MemoryQueryChanged(RuntimeError):
     """Records changed while a query was reading its canonical snapshot."""
 
 
+class NameReviewChanged(ValueError):
+    """A code name's disappearance changed since the reader saw it: the published check no longer shows the
+    disappearance the request echoed for each of ``name_keys``."""
+
+    def __init__(self, name_keys):
+        super().__init__('a code name returned or disappeared again since it was read')
+        self.name_keys = tuple(name_keys)
+
+
 class MemoryStoreLockTimeout(MemoryStoreWriteError, TimeoutError):
     """The canonical memory-store lock was not acquired before its deadline."""
 
@@ -128,6 +137,7 @@ __all__ = [
     "DEFAULT_LOCK_TIMEOUT_SECONDS",
     "MAX_PROJECTION_ATTEMPTS",
     "MemoryStoreIntegrityError",
+    "NameReviewChanged",
     "MemoryStoreReadError",
     "MemoryQueryChanged",
     "MemoryRecoveryRequired",

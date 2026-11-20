@@ -396,6 +396,7 @@ def test_an_acknowledgment_between_batches_lets_the_round_publish(store, monkeyp
             [name] = [name for name in name_view(store).missing(current) if name.name == 'old.py']
             store.database.change_name_reviews(
                 record.id, memory_revision=store.observe(record.id).memory_revision, assertion_id=basis.identity,
+                seen={target.key: name.disappearance},
                 entries={target.key: NameReview(name.disappearance, 'A dated report.', START, None, None)})
         return result
 

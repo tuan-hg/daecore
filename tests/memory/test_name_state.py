@@ -11,6 +11,7 @@ from daecore.memory.name_state import (
     UNSTABLE_LIMIT,
     NameObservation,
     NameResult,
+    RoundRow,
     decide_name,
     decide_result,
     decide_rows,
@@ -384,6 +385,14 @@ def test_a_return_and_a_new_loss_is_a_new_disappearance_even_at_the_same_times()
     rounds.check(a=round_check('a', 101, True), b=round_check('b', 101, False))  # a clock set back: the same times again
     second = rounds.check(a=round_check('a', 200, False), b=round_check('b', 200, False))
     assert first.disappearance != second.disappearance
+
+
+def test_a_new_disappearance_is_told_apart_from_the_last_even_at_the_same_date():
+    """A disappearance is named by the round of the sighting before it, never by a date two sightings can
+    share."""
+    row = RoundRow(present_row(), 'concluded', sighting_round=3)
+    assert disappearance_id(KEY, row) != disappearance_id(KEY, replace(row, sighting_round=5))
+    assert disappearance_id(KEY, row) == disappearance_id(KEY, replace(row, outcome='carried'))
 
 
 def test_a_disappearance_is_never_dated_before_its_latest_sighting_anywhere():

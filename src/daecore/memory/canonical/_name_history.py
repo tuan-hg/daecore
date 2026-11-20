@@ -461,6 +461,15 @@ def reviews(conn, record_ids) -> dict[tuple[str, str, str], NameReview]:
     return result
 
 
+def changed_disappearances(conn, record_id: str, assertion_id: str, seen: dict[str, str]) -> tuple[str, ...]:
+    """The names of ``seen``, by name key, whose disappearance in the published check is no longer the one
+    ``seen`` gives: the name returned, and perhaps went again, since it was read."""
+    current = dict(conn.execute(
+        'SELECT t.name_key,n.disappearance FROM name_results n JOIN name_targets t ON t.target_id=n.target_id '
+        'WHERE n.round_id=? AND t.record_id=? AND t.assertion_id=?', (published_round(conn), record_id, assertion_id)))
+    return tuple(sorted(key for key, disappearance in seen.items() if current.get(key) != disappearance))
+
+
 def record_reviews(conn, record_id: str, assertion_id: str, entries: dict[str, NameReview]) -> int:
     """Store acknowledgments for one assertion's names, replacing earlier ones."""
     for name_key, review in entries.items():

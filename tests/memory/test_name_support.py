@@ -114,6 +114,7 @@ def acknowledge(state, missing):
     keys = {target.reference.value: target.key for target in current_targets(record, basis)}
     state.store.database.change_name_reviews(
         record.id, memory_revision=state.store.observe(record.id).memory_revision, assertion_id=basis.identity,
+        seen={keys[name.name]: name.disappearance for name in missing},
         entries={keys[name.name]: NameReview(name.disappearance, 'A dated report.', 3.0, None, None)
                  for name in missing})
 
@@ -370,6 +371,24 @@ def test_notes_keep_history_correction_clears_it_and_undo_requires_a_fresh_check
     # The published check captured the text before the undo, so its names await the next one.
     assert names(observed) == () and counts(observed) == states(awaiting=2)
     round_(observed, at.timestamp() + 3, False)
+    assert names(observed)
+
+
+def test_an_undo_dated_before_the_published_check_still_waits_for_a_fresh_one(observed):
+    """A clock set back can date an undo before the scans of the check already published. That check captured
+    the text before the undo all the same, so the names wait for the next one."""
+    store, record = observed.store, observed.record
+    later = NOW.timestamp() + 30 * ABSENCE_SECONDS
+    round_(observed, later, True)
+    round_(observed, later + 100, False)
+    round_(observed, later + 101 + ABSENCE_SECONDS, False)
+    assert names(observed)
+    at = NOW + timedelta(hours=1)
+    correction = supersede_record(store, record.id, CorrectionRequest(
+        reason='Retire the advice.', now=at, expected_revisions=reviewed_revisions(store, record.id)))
+    revert_correction(store, correction['correction_id'], now=at + timedelta(hours=1))
+    assert names(observed) == () and counts(observed) == states(awaiting=2)
+    round_(observed, later + 200 + ABSENCE_SECONDS, False)
     assert names(observed)
 
 

@@ -637,13 +637,21 @@ class CanonicalDatabase(StoreConnections):
             conn.execute('DELETE FROM projection_outbox WHERE seq = ?', (seq,))
 
     @_requires_store_effect(Effect.MUTATE)
-    def change_name_reviews(self, record_id: str, *, memory_revision: str, assertion_id: str,
+    def change_name_reviews(self, record_id: str, *, memory_revision: str, assertion_id: str, seen,
                             entries=None, withdraw=()) -> int:
         """Record or withdraw acknowledgments of the memory state the reader reviewed.
 
-        They are machine-local name history: no record, event or query revision changes.
+        ``seen`` maps every name the request covers, by name key, to the disappearance the reader saw; the whole
+        request is refused (``NameReviewChanged``) and changes nothing when the published check no longer shows
+        any of them. They are machine-local name history: no record, event or query revision changes.
         """
+        from daecore.memory.canonical.errors import NameReviewChanged
+
+        if not {*(entries or {}), *withdraw} <= seen.keys():
+            raise ValueError('every reviewed name needs the disappearance its reader saw')
         with mutation_transaction(self, [], [], expected_revisions={record_id: memory_revision}) as conn:
+            if changed := _name_history.changed_disappearances(conn, record_id, assertion_id, seen):
+                raise NameReviewChanged(changed)
             changed = _name_history.withdraw_reviews(conn, record_id, assertion_id, withdraw)
             return changed + _name_history.record_reviews(conn, record_id, assertion_id, entries or {})
 

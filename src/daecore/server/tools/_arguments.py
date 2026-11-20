@@ -229,6 +229,14 @@ class CorrectionTarget(TypedDict):
     memory_revision: MemoryRevision
 
 
+@with_config(ConfigDict(extra='forbid'))
+class ReviewedReference(TypedDict):
+    reference: Annotated[str, Field(description='A missing or acknowledged code reference exactly as inspect shows it.')]
+    disappearance: Annotated[str, Field(description=(
+        "Its `disappearance` as inspect shows it: which disappearance you checked."
+    ))]
+
+
 ReplacementRevision = Annotated[str | None, Field(description=(
     'When new_content matches an existing memory, its reviewed memory_revision is required too; that '
     'memory is reused and keeps its own citations, so remove unwanted ones with update_citations. Omit it '

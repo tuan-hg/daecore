@@ -38,9 +38,9 @@ the earlier text.
 
 Acknowledge: when code references (file, function or flag names) that a
 memory names have disappeared but its claim still holds, check the code,
-then `acknowledge` those `references` with the reason in `content`; the
-flag leaves every view until the text changes or a name returns and goes
-again. Correct a memory the change made wrong instead. `withdraw` with
+then `acknowledge` those `references`, each with the `disappearance`
+inspect shows, with the reason in `content`; the flag leaves every view
+until the text changes or a name returns and goes again. Correct a memory the change made wrong instead. `withdraw` with
 `references` undoes an acknowledgment, which needs no free note slot.
 
 Reading the reply: `outcome` is `annotated`, `edited`, `withdrawn`,
@@ -66,9 +66,11 @@ changed since you read it (`memory_changed`): inspect again and decide
 again. An unknown note (`annotation_unknown`): copy its `note_id` from
 inspect's `notes`.
 References neither flagged nor acknowledged now
-(`code_references_not_flagged`) or unknown before the first check publishes
-(`code_references_unavailable`): the refusal lists them in `references`;
-inspect with include ["code_references"] again.
+(`code_references_not_flagged`), unknown before the first check publishes
+(`code_references_unavailable`), or that returned or disappeared again
+since you read them (`code_references_changed`, which changes none): the
+refusal lists them in `references`; inspect with include
+["code_references"] again.
 ```
 
 <details>
@@ -117,9 +119,24 @@ inspect with include ["code_references"] again.
       "type": "string"
     },
     "references": {
-      "description": "For acknowledge, and for withdraw of an acknowledgment instead of a note: the missing code references exactly as inspect shows them.",
+      "description": "For acknowledge, and for withdraw of an acknowledgment instead of a note: each missing or acknowledged code reference with its `disappearance`, exactly as inspect shows them.",
       "items": {
-        "type": "string"
+        "additionalProperties": false,
+        "properties": {
+          "disappearance": {
+            "description": "Its `disappearance` as inspect shows it: which disappearance you checked.",
+            "type": "string"
+          },
+          "reference": {
+            "description": "A missing or acknowledged code reference exactly as inspect shows it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reference",
+          "disappearance"
+        ],
+        "type": "object"
       },
       "type": "array"
     }

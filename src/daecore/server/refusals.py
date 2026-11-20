@@ -103,6 +103,8 @@ _STEPS: dict[str, NextStep] = {
     'code_references_not_flagged': NextStep('Inspect the memory with include ["code_references"] for the references '
                                             'flagged now.', _AGENT),
     'code_references_unavailable': NextStep('Retry after the next code scan completes.', _AGENT),
+    'code_references_changed': NextStep('Inspect the memory with include ["code_references"] again: a reference '
+                                        'returned or disappeared again since you read it.', _AGENT),
     # Citations.
     'citation_edge_unknown': NextStep('Inspect the memory and copy an edge_ id from its citations; one it no '
                                       'longer lists was already removed.', _AGENT),

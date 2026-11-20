@@ -41,11 +41,12 @@ def remember(served, text, *, project=True):
     return record
 
 
-def observe(served, *, present=False, age=0, unchecked=None, cancelled=None):
+def observe(served, *, present=False, age=0, unchecked=None, cancelled=None, store=None):
     """One hourly check of every enabled project, which publishes unless stopped: each check found every name
     or none (``present``), ``unchecked`` maps a project it could not check to the reason, and a path no enabled
-    project's root holds is set aside, as the daemon's round does."""
-    _, _base, store = served
+    project's root holds is set aside, as the daemon's round does. ``store`` runs it elsewhere, as the daemon's
+    own process does."""
+    store = served[2] if store is None else store
     enabled = [entry for entry in load_registry().workspaces if not entry.disabled]
     roots = root_parts(entry.root_path for entry in enabled)
     capture = store.capture_name_targets()
@@ -406,9 +407,28 @@ def test_unreadable_canonical_history_is_still_an_inspection_failure(served, mon
     assert page['outcome'] == 'error' and page['error']['code'] == 'memory_store_integrity'
 
 
-def _acknowledge(tools, record, store, names, *, operation='acknowledge', content='Dated report; the code moved later.'):
+def _disappearances(tools, record):
+    """Each missing or acknowledged name of the memory with the disappearance inspect shows, over every page."""
+    shown, cursor = {}, None
+    while True:
+        page = rendered(tools['inspect'](id=record.id, include=['code_references'],
+                                         **({'cursor': cursor} if cursor else {})))
+        names = page.get('code_references') or {}
+        shown.update((item['reference'], item['disappearance'])
+                     for item in (*names.get('items', ()), *names.get('acknowledged', ())))
+        cursor = page.get('cursor')
+        if not cursor:
+            return shown
+
+
+def _acknowledge(tools, record, store, names, *, operation='acknowledge', content='Dated report; the code moved later.',
+                 seen=None):
+    """Acknowledge or withdraw ``names``, each echoing the disappearance inspect shows now, or ``seen``'s."""
+    current = {**_disappearances(tools, record), **(seen or {})}
+    references = [{'reference': name, 'disappearance': current.get(name, 'never-shown')} for name in names]
     arguments = {'content': content} if operation == 'acknowledge' else {}
-    return rendered(tools['annotate_memory'](id=record.id, model='test-model', operation=operation, references=names,
+    return rendered(tools['annotate_memory'](id=record.id, model='test-model', operation=operation,
+                                             references=references,
                                              memory_revision=store.observe(record.id).memory_revision, **arguments))
 
 
@@ -456,15 +476,15 @@ def test_an_acknowledgment_covers_only_names_flagged_now_and_only_their_sighting
     # A flagged name already holds the state a withdrawal sets.
     reply = _acknowledge(tools, record, store, ['OldInstaller'], operation='withdraw')
     assert (reply['outcome'], reply['still_flagged']) == ('withdrawn', 1), reply
-    # An acknowledgment of an earlier sighting does not cover the current disappearance.
+    # An acknowledgment of an earlier disappearance does not cover the current one.
     events = store.database.subject_events_for_record(record.id)
     current = store.get(record.id)
     basis = assertion_basis(current, events, store.database.undone_effects_for_record(record.id))
     [target] = current_targets(current, basis)
     store.database.change_name_reviews(
         record.id, memory_revision=store.observe(record.id).memory_revision,
-        assertion_id=basis.identity,
-        entries={target.key: NameReview(1.0, 'An older disappearance.', 2.0, None, None)})
+        assertion_id=basis.identity, seen={target.key: _disappearances(tools, record)['OldInstaller']},
+        entries={target.key: NameReview('an-older-one', 'An older disappearance.', 2.0, None, None)})
     assert rendered(tools['health'](include=['code_references']))['code_references']['flagged_memories'] == 1
     # A memory that is no longer current flags nothing, so it has nothing to acknowledge.
     retired = rendered(tools['correct_memory'](
@@ -474,6 +494,67 @@ def test_an_acknowledgment_covers_only_names_flagged_now_and_only_their_sighting
     for operation in ('acknowledge', 'withdraw'):
         refused = _acknowledge(tools, record, store, ['OldInstaller'], operation=operation)
         assert (refused['error']['code'], refused.get('references')) == ('code_references_not_flagged', ['OldInstaller']), refused
+
+
+def _elsewhere(served, monkeypatch, checks):
+    """Run ``checks`` from another process's store just before the acknowledgment's write, as the daemon may."""
+    from daecore.memory.canonical.database import CanonicalDatabase
+    from daecore.memory.store import MemoryStore
+    from daecore.server.lifecycle import get_context
+
+    write = CanonicalDatabase.change_name_reviews
+
+    def after_the_checks(database, *args, **kwargs):
+        monkeypatch.setattr(CanonicalDatabase, 'change_name_reviews', write)
+        with closing(MemoryStore(get_context().config())) as daemon:
+            checks(daemon)
+        return write(database, *args, **kwargs)
+
+    monkeypatch.setattr(CanonicalDatabase, 'change_name_reviews', after_the_checks)
+
+
+def test_an_acknowledgment_stands_across_checks_that_confirm_the_disappearance(served, monkeypatch):
+    """A check that confirms the same disappearance, even one publishing while the acknowledgment is written,
+    leaves the value the reader saw current."""
+    tools, _, store = served
+    record = remember(served, 'The installer uses `OldInstaller`.')
+    flag(served)
+    seen = _disappearances(tools, record)
+    observe(served, age=-60)
+    _elsewhere(served, monkeypatch, lambda daemon: observe(served, age=-120, store=daemon))
+
+    reply = _acknowledge(tools, record, store, ['OldInstaller'], seen=seen)
+    assert (reply['outcome'], reply['still_flagged']) == ('acknowledged', 0), reply
+    assert rendered(tools['health'](include=['code_references']))['code_references']['flagged_memories'] == 0
+
+
+@pytest.mark.parametrize('raced', (False, True), ids=('before-the-call', 'while-it-writes'))
+def test_a_request_naming_a_disappearance_that_changed_changes_nothing(served, monkeypatch, raced):
+    """One of two names returned and went again since the reader saw them: the request is refused whole, the
+    other name included, whether that published before the call or while it was being written."""
+    tools, _, store = served
+    record = remember(served, 'The installer uses `OldInstaller` and `old_tool.py`.')
+    flag(served)
+    seen = _disappearances(tools, record)
+    assert set(seen) == {'OldInstaller', 'old_tool.py'}
+    day = ABSENCE_SECONDS
+
+    def return_and_go_again(daemon=None):
+        observe(served, present=lambda target, _workspace: target.reference.value == 'OldInstaller', age=-day / 2,
+                store=daemon)
+        observe(served, age=-day * 0.6, store=daemon)
+        observe(served, age=-day * 1.7, store=daemon)
+
+    if raced:
+        _elsewhere(served, monkeypatch, return_and_go_again)
+    else:
+        return_and_go_again()
+    reply = _acknowledge(tools, record, store, ['OldInstaller', 'old_tool.py'], seen=seen)
+    assert (reply['error']['code'], reply['references']) == ('code_references_changed', ['OldInstaller']), reply
+    assert store.database.name_reviews((record.id,)) == {}
+    assert _disappearances(tools, record)['OldInstaller'] != seen['OldInstaller']
+    review = rendered(tools['health'](include=['code_references']))['code_references']['review']
+    assert [(item['id'], item['missing']) for item in review] == [(shown(record.id), 2)]
 
 
 def test_a_withdrawn_acknowledgment_counts_its_name_only_if_flagged_again(served):

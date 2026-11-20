@@ -274,7 +274,7 @@ def change_name_reviews(
     record_id: str,
     *,
     memory_revision: str,
-    names,
+    references: dict[str, str],
     reason: str | None,
     withdraw: bool,
     author: MemoryAuthor,
@@ -283,14 +283,16 @@ def change_name_reviews(
 ) -> dict:
     """Acknowledge flagged names, or withdraw their acknowledgments, on one reviewed memory.
 
-    Each sets the requested state, so a name may already hold it and a repeat
-    changes nothing more. A name the memory neither flags nor acknowledges
-    now is refused, as every name is on a memory that is no longer current.
+    ``references`` maps each name, as inspect shows it, to the disappearance the reader saw. Each sets the
+    requested state, so a name may already hold it and a repeat changes nothing more. A name the memory neither
+    flags nor acknowledges now is refused, as every name is on a memory that is no longer current, and so is the
+    whole request when any name's disappearance changed since it was read: it returned, and perhaps went again.
     """
+    from daecore.memory.canonical.errors import NameReviewChanged
     from daecore.memory.name_state import NameReview, assertion_basis, current_targets
     from daecore.memory.support_reads import upkeep_snapshot
 
-    requested = list(dict.fromkeys(names))
+    requested = dict(references)
     with upkeep_snapshot(store, None, config=config) as (reader, _index):
         view = current_name_support(reader)
         record = reader.get_record(record_id)
@@ -318,13 +320,19 @@ def change_name_reviews(
         entries, withdrawn = {}, [keys[name] for name in requested if name in acknowledged]
     else:
         reviewed_at = now.timestamp()
-        entries = {keys[name]: NameReview((flagged.get(name) or acknowledged[name]).disappearance,
-                                          reason, reviewed_at, author.client, author.model)
-                   for name in requested}
+        entries = {keys[name]: NameReview(disappearance, reason, reviewed_at, author.client, author.model)
+                   for name, disappearance in requested.items()}
         withdrawn = []
-    store.database.change_name_reviews(record_id, memory_revision=memory_revision, assertion_id=basis.identity,
-                                      entries=entries, withdraw=withdrawn)
-    return {'names': requested, 'still_flagged': sorted(still_flagged)}
+    try:
+        store.database.change_name_reviews(
+            record_id, memory_revision=memory_revision, assertion_id=basis.identity,
+            seen={keys[name]: disappearance for name, disappearance in requested.items()},
+            entries=entries, withdraw=withdrawn)
+    except NameReviewChanged as exc:
+        names = {keys[name]: name for name in requested}
+        raise NameReviewError('code_references_changed', 'these references returned or disappeared again since '
+                              'they were read, so nothing changed', names=sorted(names[key] for key in exc.name_keys)) from exc
+    return {'names': list(requested), 'still_flagged': sorted(still_flagged)}
 
 
 __all__ = ['reconcile_name_history', 'observation_epoch', 'current_observation_epoch',
