@@ -156,6 +156,37 @@ def test_only_checks_that_read_a_project_say_anything_about_its_files(tmp_path):
     assert judge(tmp_path, [*times(12, blocked), *times(5, offline), *times(12, blocked)])[0] == UNSTABLE
 
 
+def test_a_stall_still_shows_under_a_miscount(tmp_path):
+    from daecore.doctor.render import detail_for_counts
+
+    # Checks that keep failing never finish one that could push the miscount out of the last 24.
+    lost = checked(unaccounted=1, ws_a={'eligible': 3, 'judged': 2}, ws_b=CLEAN)
+    reason, counts, details = judge(tmp_path, [lost, *times(36, unfinished('must_run_again'))])
+    assert reason == 'code_reference_round_unaccounted'
+    assert details[0].startswith('The latest check could not save its results')
+    assert detail_for_counts(reason, counts) == (
+        "1 name off in a check's counts · 36 unfinished checks since the last finished one")
+
+
+def test_a_log_rotated_while_doctor_looks_is_still_read(tmp_path, monkeypatch):
+    from daecore import path_lock
+    from daecore.observability import rotate
+
+    write_log(tmp_path, [checked(**BOTH)], name='daemon_events.jsonl.1')
+    # The log's lock exists, as it does once the daemon has logged anything.
+    with path_lock.serialized_path(tmp_path / 'daemon_events.jsonl'):
+        pass
+    listings, rotated_log_paths = [], rotate.rotated_log_paths
+
+    def listed(base, **options):
+        # The first look comes before the newest log was renamed, after the older ones were probed.
+        listings.append(base)
+        return () if len(listings) == 1 else rotated_log_paths(base, **options)
+
+    monkeypatch.setattr(rotate, 'rotated_log_paths', listed)
+    assert judge_round_records(read_round_records(tmp_path), ENABLED)[0] == CURRENT
+
+
 def test_every_retained_generation_is_read_oldest_first(tmp_path):
     # The finished check and most of the unfinished ones are a generation behind the newest.
     write_log(tmp_path, [checked(**BOTH), *times(35, unfinished())], name='daemon_events.jsonl.1')
@@ -212,7 +243,12 @@ def test_a_check_record_that_cannot_be_judged_makes_the_records_unavailable(tmp_
                    {**good, 'unjudged': {'ws-b': 'workspace_unavailable'}}, {**good, 'unaccounted': -1},
                    {key: value for key, value in good.items() if key != 'unjudged'},
                    {key: value for key, value in unfinished().items() if key != 'reason'},
-                   {**unfinished(), 'reason': 5}):
+                   {**unfinished(), 'reason': 5}, {**unfinished(), 'reason': ''}, {**unfinished(), 'reason': 'paused'},
+                   {**unfinished('failed'), 'detail': 7},
+                   {**unfinished('must_run_again'), 'unjudged': {'ws-b': {'reason': 3}}},
+                   {**good, 'unjudged': {'ws-b': {'reason': 'scan_incomplete', 'detail': None}}},
+                   # One project cannot be both checked and not checked by one check.
+                   {**good, 'unjudged': {'ws-a': {'reason': 'workspace_unavailable'}}}):
         write_log(tmp_path, [good, broken])
         result = CodeReferenceChecksProvider(tmp_path, workspaces=lambda: ENABLED).observe(health_contract())
         assert (result.verdict, result.reason_code) == (
@@ -224,14 +260,16 @@ def test_other_lines_that_cannot_be_read_are_skipped(tmp_path):
     with (tmp_path / 'daemon_events.jsonl').open('a', encoding='utf-8') as log:
         # The event-schema check reports these; they say nothing about the code reference checks.
         log.write('not json\n[1, 2]\n{"kind": 5}\n{"kind": "code_references.round_checked"\n'
-                  '{"kind": ["code_references.round_checked"]}\n')
+                  '{"kind": ["code_references.round_checked"]}\n'
+                  # Too deeply nested for the decoder.
+                  + '{"kind": "code_references.round_checked", "x": ' + '[' * 100_000 + ']' * 100_000 + '}\n')
     assert judge_round_records(read_round_records(tmp_path), ENABLED)[0] == CURRENT
 
 
 def test_doctor_states_what_it_counted():
     from daecore.doctor.render import detail_for_counts, message_for_reason
 
-    assert detail_for_counts(STALLED, {'unfinished_checks': 40}) == '40 checks in a row did not finish'
+    assert detail_for_counts(STALLED, {'unfinished_checks': 40}) == '40 unfinished checks since the last finished one'
     # The thresholds the judge applies are the ones the messages name.
     assert '24' in message_for_reason(UNCHECKED) and '24' in message_for_reason(UNSTABLE)
 

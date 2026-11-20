@@ -51,8 +51,8 @@ _REASON_ACTIONS = {
         "Run `daecore sources` to see which files were skipped; each imports once it is smaller."
     ),
     "code_reference_files_unstable": (
-        "Find the file in that project that is always being written, such as a log, and add it to the "
-        "project's ignore rules."
+        "If a file in that project is written constantly, such as a log, add it to the project's ignore "
+        "rules. Then rerun `daecore doctor` after the next hourly check."
     ),
     "code_reference_records_unavailable": "Rerun `daecore doctor`; if it repeats, check that Daecore's folder is readable.",
     "code_reference_round_unaccounted": "Report this with the output of `daecore doctor`; no memory was changed.",

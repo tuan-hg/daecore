@@ -42,6 +42,14 @@ _PRESENTATION = {
     AreaPresentation.UNVERIFIED: ("▲", "UNVERIFIED", ("yellow", "bold")),
 }
 
+_CODE_REFERENCE_COUNTS = (
+    ("unaccounted", "name off in a check's counts", "names off in a check's counts", False),
+    ("unfinished_checks", "unfinished check since the last finished one", "unfinished checks since the last finished one",
+     False),
+    ("unjudged_workspaces", "project unchecked", "projects unchecked", False),
+    ("blocked_workspaces", "project held back by files being written", "projects held back by files being written",
+     False),
+)
 _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
     "labeling_incomplete": (
         ("labeling_inputs", "unlabeled text", "unlabeled texts", True),
@@ -82,19 +90,10 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
         ("writes_without_model_evidence", "write without its model", "writes without their model", False),
         ("model_evidence_writes", "recent write", "recent writes", False),
     ),
-    "code_reference_round_unaccounted": (
-        ("unaccounted", "code reference left unaccounted for", "code references left unaccounted for", False),
-        ("finished_checks", "finished check examined", "finished checks examined", False),
-    ),
-    "code_reference_rounds_unfinished": (
-        ("unfinished_checks", "check in a row did not finish", "checks in a row did not finish", False),
-    ),
-    "code_reference_workspace_unjudged": (
-        ("unjudged_workspaces", "project unchecked", "projects unchecked", False),
-    ),
-    "code_reference_files_unstable": (
-        ("blocked_workspaces", "project affected", "projects affected", False),
-    ),
+    # Every code reference condition's count shows under whichever one Doctor names first.
+    **{reason: _CODE_REFERENCE_COUNTS for reason in (
+        "code_reference_round_unaccounted", "code_reference_rounds_unfinished",
+        "code_reference_workspace_unjudged", "code_reference_files_unstable")},
     "memory_consistency_failed": (
         ("consistency_faults", "consistency fault", "consistency faults", False),
         ("records", "record", "records", False),
@@ -189,12 +188,12 @@ _REASON_MESSAGES = {
     "live_updates_degraded": "Some file changes are not reaching search.",
     "live_updates_state_invalid": "The saved record of paused live updates is damaged.",
     "code_reference_files_unstable": (
-        "In each of a project's last 24 code reference checks, a file being written kept some names from being "
-        "judged."
+        "In each of the last 24 code reference checks that could read a project, a file being written kept "
+        "some names from being judged."
     ),
     "code_reference_records_unavailable": "The records of the code reference checks could not be read.",
     "code_reference_round_unaccounted": (
-        "A code reference check finished without accounting for every name it observed: a Daecore defect."
+        "A code reference check finished with name counts that do not add up: a Daecore defect."
     ),
     "code_reference_rounds_unfinished": "Code reference checks keep ending before they finish.",
     "code_reference_workspace_unjudged": "The last 24 finished code reference checks could not check a project.",
