@@ -112,17 +112,31 @@ def test_a_bare_query_lists_its_candidate_paths_instead_of_choosing_one(store):
 
 def test_a_linked_spelling_finds_the_file_through_the_published_file_listing(store):
     """A path written through a linked folder reaches the physical file a check matched, by the logical names the
-    project's check listed; when the published round could not check the project, such a spelling is refused,
-    not unmatched."""
+    project's check listed, and still does while later checks cannot check the project, as its matches carry.
+    Before any check listed the project's files, such a spelling is refused, not unmatched."""
     record = store.remember('Read `server/config.py`.', author=MemoryAuthor(workspace_id='workspace'), now=NOW).record
-    listed = tuple((logical, '/workspace/server/config.py') for logical in ('server/config.py', 'linked/config.py'))
-    _scan(store, aliases={'workspace': listed})
-    with store.database.query_snapshot() as reader:
-        assert _view(reader).select('linked/config.py').matching_ids() == (record.id,)
-    _scan(store, offset=20, unchecked={'workspace': 'scan_incomplete'})
+    _scan(store, unchecked={'workspace': 'scan_incomplete'})
     with store.database.query_snapshot() as reader, pytest.raises(NameFileError) as failure:
         _view(reader).select('linked/config.py')
     assert failure.value.code == 'file_checks_unavailable'
+    listed = tuple((logical, '/workspace/server/config.py') for logical in ('server/config.py', 'linked/config.py'))
+    _scan(store, offset=20, aliases={'workspace': listed})
+    with store.database.query_snapshot() as reader:
+        assert _view(reader).select('linked/config.py').matching_ids() == (record.id,)
+    _scan(store, offset=30, unchecked={'workspace': 'scan_incomplete'})
+    with store.database.query_snapshot() as reader:
+        assert _view(reader).select('linked/config.py').matching_ids() == (record.id,)
+
+
+def test_a_linked_spelling_is_read_under_the_root_its_listing_used(store):
+    """A project registered again at another root reads the published listing under the root that check used,
+    until a check lists it again."""
+    record = store.remember('Read `server/config.py`.', author=MemoryAuthor(workspace_id='workspace'), now=NOW).record
+    listed = (('linked/config.py', '/workspace/server/config.py'), ('server/config.py', '/workspace/server/config.py'))
+    _scan(store, aliases={'workspace': listed})
+    with store.database.query_snapshot() as reader:
+        moved = NameFileRead(reader, workspaces=('workspace',), roots={'workspace': '/elsewhere'}, consent={})
+        assert moved.select('/workspace/linked/config.py').matching_ids() == (record.id,)
 
 
 def test_a_new_assertion_is_unchecked_until_it_gets_its_own_observation(store):
@@ -154,6 +168,11 @@ def test_undo_waits_for_a_fresh_check_before_restoring_file_evidence(store, scan
         assert _view(reader).files(winner.id) == {}
         assert _view(reader).metadata()['files_unchecked'] == 1
     revert_correction(store, correction['correction_id'], now=at + timedelta(seconds=10))
+    with store.database.query_snapshot() as reader:
+        assert _view(reader).files(winner.id) == {}
+        assert _view(reader).metadata()['files_unchecked'] == 1
+    # A check that could not check the project republishes its matches: no evidence for the restored text.
+    _scan(store, offset=scanned + 100, unchecked={'workspace': 'scan_incomplete'})
     with store.database.query_snapshot() as reader:
         assert _view(reader).files(winner.id) == {}
         assert _view(reader).metadata()['files_unchecked'] == 1

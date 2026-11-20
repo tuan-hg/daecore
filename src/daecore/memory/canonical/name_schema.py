@@ -74,6 +74,8 @@ NAME_HISTORY_TABLES = {
         {_time('carried_since', nullable=True)},
         {_time('latest_finish', nullable=True)},
         alias_map TEXT CHECK (alias_map IS NULL OR ({_digest('alias_map')})),
+        root TEXT CHECK (root IS NULL OR length(root)>0),
+        CHECK ((alias_map IS NULL) = (root IS NULL)),
         CHECK ((unchecked IS NULL) = (scan_id IS NOT NULL AND boot_id IS NOT NULL AND scan_started IS NOT NULL
                                       AND scan_finished IS NOT NULL AND coverage_hash IS NOT NULL)),
         CHECK (scan_finished IS NULL OR scan_finished >= scan_started),
@@ -92,12 +94,14 @@ NAME_HISTORY_TABLES = {
         UNIQUE (record_id, assertion_id, name_key)
     )""",
     # Each assertion a round captured whole, one with no names included, and the undo or hold release its
-    # capture saw, which a result's fresh-check rule compares with the memory's live one.
+    # capture saw, which a result's fresh-check rule compares with the memory's live one. ``settled`` says all
+    # of its evidence was gathered under that release; until then readers wait for a check that gathers it.
     'name_round_assertions': f"""CREATE TABLE IF NOT EXISTS name_round_assertions (
         round_id INTEGER NOT NULL,
         record_id TEXT NOT NULL CHECK ({_RECORD_CHECK}),
         assertion_id TEXT NOT NULL CHECK ({_digest('assertion_id')}),
         release_event TEXT CHECK (release_event IS NULL OR length(release_event)>0),
+        settled INTEGER NOT NULL CHECK (settled IN (0,1)),
         PRIMARY KEY (round_id, record_id, assertion_id)
     ) WITHOUT ROWID""",
     'name_rows': f"""CREATE TABLE IF NOT EXISTS name_rows (

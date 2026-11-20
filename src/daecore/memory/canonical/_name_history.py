@@ -39,13 +39,14 @@ _HISTORY_COLUMNS = ('workspace_id', 'state', 'coverage_hash', 'first_seen', 'las
                     'checked_coverage_hash')
 _ROW_COLUMNS = (*_HISTORY_COLUMNS, 'out_of_view_reason', 'sighting_round', 'outcome', 'unstable_run', 'match_set')
 _PROJECT_COLUMNS = ('workspace_id', 'scan_id', 'boot_id', 'scan_started', 'scan_finished', 'coverage_hash', 'unchecked',
-                    'carried_since', 'latest_finish', 'alias_map')
+                    'carried_since', 'latest_finish', 'alias_map', 'root')
 _CHUNK = 400
 
 
 class StoredProject(NamedTuple):
     """One project of a stored round: the scan it checked there, or why it could not, with the date of the result
-    it carried, the latest check finish on the project's rows, and its alias map."""
+    it carried, the latest check finish on the project's rows, and its file listing: the alias map and the root
+    its logical paths are under, carried with the result for a project the round could not check."""
 
     workspace_id: str
     scan_id: str | None
@@ -57,6 +58,7 @@ class StoredProject(NamedTuple):
     carried_since: float | None
     latest_finish: float | None
     alias_map: str | None
+    root: str | None
 
 
 def _number(conn, key) -> int:
@@ -139,9 +141,10 @@ def staging(conn, round_id: int, before: int | None, removals: int) -> bool:
             and removal_revision(conn) == removals)
 
 
-def alias_map_written(conn, alias_map: str) -> bool:
-    """Whether a kept round refers to ``alias_map``, which proves it complete."""
-    return conn.execute('SELECT 1 FROM name_round_projects WHERE alias_map=? LIMIT 1', (alias_map,)).fetchone() is not None
+def alias_map_complete(conn, alias_map: str, size: int) -> bool:
+    """Whether ``alias_map`` holds all ``size`` of its files: its digest names its content, so a whole map is the
+    same map whichever round wrote it."""
+    return conn.execute('SELECT COUNT(*) FROM name_alias_maps WHERE alias_map=?', (alias_map,)).fetchone()[0] == size
 
 
 def write_alias_pairs(conn, alias_map: str, pairs) -> None:
@@ -190,7 +193,8 @@ def _coverage(conn, history: NameHistory) -> None:
 
 def write_names(conn, round_id: int, decided, assertions) -> None:
     """Stage one batch: ``decided`` holds ``(target, rows, result)`` for each name, ``assertions`` each captured
-    assertion of the batch's memories with the release its results follow."""
+    assertion of the batch's memories with the release its results follow and whether all of its evidence was
+    gathered under that release."""
     ids = _intern_targets(conn, [target for target, _rows, _result in decided])
     for target, rows, result in decided:
         target_id = ids[target.record_id, target.assertion_id, target.key]
@@ -204,22 +208,31 @@ def write_names(conn, round_id: int, decided, assertions) -> None:
         conn.execute('INSERT INTO name_results(round_id,target_id,state,since,disappearance,evidence_start) '
                      'VALUES(?,?,?,?,?,?)', (round_id, target_id, result.state, result.since, result.disappearance,
                                              result.evidence_start))
-    conn.executemany('INSERT INTO name_round_assertions(round_id,record_id,assertion_id,release_event) VALUES(?,?,?,?)',
-                     ((round_id, record_id, assertion_id, release)
-                      for (record_id, assertion_id), release in assertions.items()))
+    conn.executemany('INSERT INTO name_round_assertions(round_id,record_id,assertion_id,release_event,settled) '
+                     'VALUES(?,?,?,?,?)', ((round_id, record_id, assertion_id, release, int(settled))
+                                           for (record_id, assertion_id), (release, settled) in assertions.items()))
 
 
 def write_dropped(conn, round_id: int, dropped) -> None:
-    """Assertions the round wrote nothing more for, as ``(record_id, assertion_id)``, their memory having been saved
-    again or its text or instance having changed: one split across batches can change between them."""
+    """Assertions the round wrote nothing for, as ``(record_id, assertion_id)``, their memory having been saved
+    again or its text or instance having changed. One split across batches can change between them: what an
+    earlier batch staged for it goes, so an assertion is wholly staged or wholly dropped."""
+    for record_id, assertion_id in dropped:
+        targets = 'SELECT target_id FROM name_targets WHERE record_id=? AND assertion_id=?'
+        for table in ('name_rows', 'name_results'):
+            conn.execute(f'DELETE FROM {table} WHERE round_id=? AND target_id IN ({targets})',
+                         (round_id, record_id, assertion_id))
+        conn.execute('DELETE FROM name_round_assertions WHERE round_id=? AND record_id=? AND assertion_id=?',
+                     (round_id, record_id, assertion_id))
     conn.executemany('INSERT OR IGNORE INTO name_round_dropped(round_id,record_id,assertion_id) VALUES(?,?,?)',
                      ((round_id, *entry) for entry in dropped))
 
 
 def copy_retained(conn, round_id: int, before: int | None, after: int, limit: int) -> int | None:
-    """Carry up to ``limit`` names' rows from the predecessor, past target ``after``, for the earlier assertions
-    an undo can restore. A name of an assertion the round captured is never carried: one the extraction rules no
-    longer find leaves with its history. The last target looked at, or None when none is left."""
+    """Carry up to ``limit`` names' rows and results from the predecessor, past target ``after``, for the earlier
+    assertions an undo can restore, so an established disappearance keeps its date. A name of an assertion the
+    round captured is never carried: one the extraction rules no longer find leaves with its history. The last
+    target looked at, or None when none is left."""
     if before is None:
         return None
     upto = conn.execute('SELECT max(target_id) FROM (SELECT DISTINCT target_id FROM name_rows WHERE round_id=? '
@@ -228,30 +241,37 @@ def copy_retained(conn, round_id: int, before: int | None, after: int, limit: in
         return None
     columns = ','.join(_ROW_COLUMNS)
     carried = ','.join("'retained'" if column == 'outcome' else f'p.{column}' for column in _ROW_COLUMNS)
+    uncaptured = ('JOIN name_targets t ON t.target_id=p.target_id WHERE p.round_id=? AND p.target_id>? '
+                  'AND p.target_id<=? AND NOT EXISTS (SELECT 1 FROM name_round_assertions a WHERE a.round_id=? '
+                  'AND a.record_id=t.record_id AND a.assertion_id=t.assertion_id) AND NOT EXISTS '
+                  '(SELECT 1 FROM name_round_dropped d WHERE d.round_id=? AND d.record_id=t.record_id '
+                  'AND d.assertion_id=t.assertion_id)')
     conn.execute(f'INSERT INTO name_rows(round_id,target_id,{columns}) SELECT ?,p.target_id,{carried} '
-                 'FROM name_rows p JOIN name_targets t ON t.target_id=p.target_id '
-                 'WHERE p.round_id=? AND p.target_id>? AND p.target_id<=? AND NOT EXISTS '
-                 '(SELECT 1 FROM name_round_assertions a WHERE a.round_id=? AND a.record_id=t.record_id '
-                 'AND a.assertion_id=t.assertion_id) AND NOT EXISTS '
-                 '(SELECT 1 FROM name_round_dropped d WHERE d.round_id=? AND d.record_id=t.record_id '
-                 'AND d.assertion_id=t.assertion_id)',
+                 f'FROM name_rows p {uncaptured}', (round_id, before, after, upto, round_id, round_id))
+    conn.execute('INSERT INTO name_results(round_id,target_id,state,since,disappearance,evidence_start) '
+                 f'SELECT ?,p.target_id,p.state,p.since,p.disappearance,p.evidence_start FROM name_results p {uncaptured}',
                  (round_id, before, after, upto, round_id, round_id))
     return upto
 
 
 def staged_identities(conn, round_id: int):
     """What round ``round_id`` staged, read back: each ``(record, assertion, name, project)`` its own checks
-    decided, each ``(record, assertion, name)`` it gave a result, and each ``(record, assertion)`` it dropped."""
+    decided, each ``(record, assertion, name)`` of an assertion it captured that it gave a result, each captured
+    ``(record, assertion)`` it wrote, and each it dropped. Results it carried for earlier assertions are not its
+    own."""
     rows = {tuple(row) for row in conn.execute(
         'SELECT t.record_id,t.assertion_id,t.name_key,r.workspace_id FROM name_rows r '
         'JOIN name_targets t ON t.target_id=r.target_id WHERE r.round_id=? AND r.outcome IN '
         f"({','.join('?' for _ in FRESH_OUTCOMES)})", (round_id, *sorted(FRESH_OUTCOMES)))}
-    results = {tuple(row) for row in conn.execute('SELECT t.record_id,t.assertion_id,t.name_key FROM name_results n '
-                                                  'JOIN name_targets t ON t.target_id=n.target_id WHERE n.round_id=?',
-                                                  (round_id,))}
+    results = {tuple(row) for row in conn.execute(
+        'SELECT t.record_id,t.assertion_id,t.name_key FROM name_results n JOIN name_targets t '
+        'ON t.target_id=n.target_id JOIN name_round_assertions a ON a.round_id=n.round_id '
+        'AND a.record_id=t.record_id AND a.assertion_id=t.assertion_id WHERE n.round_id=?', (round_id,))}
+    headers = {tuple(row) for row in conn.execute(
+        'SELECT record_id,assertion_id FROM name_round_assertions WHERE round_id=?', (round_id,))}
     dropped = {tuple(row) for row in conn.execute(
         'SELECT record_id,assertion_id FROM name_round_dropped WHERE round_id=?', (round_id,))}
-    return rows, results, dropped
+    return rows, results, headers, dropped
 
 
 def outcome_counts(conn, round_id: int) -> dict[str, dict[str, int]]:
@@ -294,11 +314,12 @@ def retire_step(conn, limit: int) -> int:
             conn.execute(f'DELETE FROM {table} WHERE round_id=?', (round_id,))
         conn.execute('DELETE FROM name_rounds WHERE round_id=?', (round_id,))
         return 1
+    # Each step deletes at most ``limit`` rows of a set or map nothing refers to, however large it is.
     removed = conn.execute(
-        'DELETE FROM name_match_sets WHERE match_set IN (SELECT DISTINCT m.match_set FROM name_match_sets m '
+        'DELETE FROM name_match_sets WHERE (match_set,path) IN (SELECT m.match_set,m.path FROM name_match_sets m '
         'WHERE NOT EXISTS (SELECT 1 FROM name_rows r WHERE r.match_set=m.match_set) LIMIT ?)', (limit,)).rowcount
     removed += conn.execute(
-        'DELETE FROM name_alias_maps WHERE alias_map IN (SELECT DISTINCT a.alias_map FROM name_alias_maps a '
+        'DELETE FROM name_alias_maps WHERE (alias_map,logical) IN (SELECT a.alias_map,a.logical FROM name_alias_maps a '
         'WHERE NOT EXISTS (SELECT 1 FROM name_round_projects p WHERE p.alias_map=a.alias_map) LIMIT ?)',
         (limit,)).rowcount
     removed += conn.execute(
@@ -348,16 +369,23 @@ def round_projects(conn, round_id: int | None) -> dict[str, StoredProject]:
         (round_id,))}
 
 
-def round_assertions(conn, round_id: int | None, record_ids) -> dict[tuple[str, str], str | None]:
-    """The assertions the round captured whole for these memories, with the release their results follow."""
+def round_headers(conn, round_id: int | None, record_ids) -> dict[tuple[str, str], tuple[str | None, bool]]:
+    """The assertions the round captured whole for these memories, each with the release its results follow and
+    whether all of its evidence was gathered under that release."""
     result = {}
     if round_id is None:
         return result
     for batch in _records(record_ids):
-        result.update(((row[0], row[1]), row[2]) for row in conn.execute(
-            'SELECT record_id,assertion_id,release_event FROM name_round_assertions WHERE round_id=? AND record_id '
-            f"IN ({','.join('?' for _ in batch)})", (round_id, *batch)))
+        result.update(((row[0], row[1]), (row[2], bool(row[3]))) for row in conn.execute(
+            'SELECT record_id,assertion_id,release_event,settled FROM name_round_assertions WHERE round_id=? AND '
+            f"record_id IN ({','.join('?' for _ in batch)})", (round_id, *batch)))
     return result
+
+
+def round_assertions(conn, round_id: int | None, record_ids) -> dict[tuple[str, str], str | None]:
+    """The assertions whose results readers may show, with the release those results follow: those the round
+    captured whole with all of their evidence gathered under that release."""
+    return {key: release for key, (release, settled) in round_headers(conn, round_id, record_ids).items() if settled}
 
 
 def round_names(conn, round_id: int | None, record_ids) -> dict[tuple[str, str], list[tuple[NameTarget, NameResult]]]:

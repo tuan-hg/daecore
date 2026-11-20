@@ -174,13 +174,12 @@ def test_new_memories_are_counted_as_unchecked_without_claiming_absence(served, 
             assert shown(fresh.id) not in {item['id'] for item in packet['items']}
 
 
-def test_physical_names_remain_readable_while_the_published_check_could_not_list_the_project(served, named_files):
-    # The latest check could not check this project: its matches carry, but it listed none of its files.
+def test_every_spelling_stays_readable_while_the_published_check_could_not_check_the_project(served, named_files):
+    # The latest check could not check this project: its matches carry, with the listing behind them.
     _finish_scans(served, only=OTHER)
-    physical = served.browse(query={'where': {'named_file': 'src/worker.py'}}, workspaces=['test'])
-    assert not physical.is_error and len(rendered(physical)['items']) == 3
-    alias = served.browse(query={'where': {'named_file': 'alias/worker.py'}}, workspaces=['test'])
-    assert alias.is_error and rendered(alias)['error']['code'] == 'file_checks_unavailable'
+    for spelling in ('src/worker.py', 'alias/worker.py'):
+        found = served.browse(query={'where': {'named_file': spelling}}, workspaces=['test'])
+        assert not found.is_error and len(rendered(found)['items']) == 3, spelling
 
 
 @pytest.mark.parametrize('changed_workspace', [WS, OTHER])

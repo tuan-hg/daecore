@@ -141,15 +141,17 @@ class NameFileRead:
             return set()
         candidates = {}
         for workspace in self.workspaces:
-            pairs = self.round.alias_pairs(workspace)
-            if pairs is None:
+            listing = self.round.listing(workspace)
+            if listing is None:
                 if not required:
                     continue
-                raise NameFileError('file_checks_unavailable', 'This spelling may use a file alias, and the latest '
-                                    'check could not list that workspace; retry after its next check.')
+                raise NameFileError('file_checks_unavailable', 'This spelling may use a file alias, and no check '
+                                    'has listed that workspace\'s files yet; retry after its next check.')
+            # Logical paths are spelled under the root the listing check used, whatever the registry says now.
+            root, pairs = listing
             for logical, physical in pairs:
                 check_read_budget()
-                candidates[workspace, _path(self.roots[workspace] + '/' + logical)] = (workspace, _path(physical))
+                candidates[workspace, _path(root + '/' + logical)] = (workspace, _path(physical))
         return {candidates[key] for key in _matching_paths(value, candidates)}
 
     def select(self, value, match=None):
@@ -161,8 +163,11 @@ class NameFileRead:
         # An absolute physical path outside every selected logical root
         # cannot be an alias within those roots. Otherwise a completed
         # inventory may reveal an alias colliding with a physical suffix.
+        # A listing's logical paths are under the root its check used, which may differ from the registered one.
+        roots = {_path(root) for workspace in self.workspaces
+                 for root in (self.roots[workspace], self.round.listing_root(workspace)) if root is not None}
         outside = _absolute(normalized) and not any(
-            fold_path(normalized).startswith(fold_path(_path(self.roots[workspace])) + '/') for workspace in self.workspaces)
+            fold_path(normalized).startswith(fold_path(root) + '/') for root in roots)
         if not outside:
             candidates |= self._aliases(value, required=not candidates) & available
         if len(candidates) > 1:

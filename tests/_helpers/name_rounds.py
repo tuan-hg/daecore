@@ -13,7 +13,8 @@ def publish_round(store, at, present=False, *, workspaces=('workspace',), boot='
     target and the workspace. ``unchecked`` maps a workspace the round could not check to the reason,
     ``files`` returns the physical files a check matched for a target in a workspace, and ``witness`` the path
     that proves one; by default a written path with one file is its own witness. ``aliases`` maps a checked
-    workspace to the (logical, physical) path of each file its check listed. Returns the round's
+    workspace to the (logical, physical) path of each file its check listed under the root ``/<workspace>``.
+    Returns the round's
     ``RoundReport``.
     """
     capture = store.capture_name_targets() if capture is None else capture
@@ -23,8 +24,9 @@ def publish_round(store, at, present=False, *, workspaces=('workspace',), boot='
         if workspace in unchecked:
             projects.append(RoundProject(workspace, unchecked=UncheckedReason(unchecked[workspace])))
             continue
-        projects.append(RoundProject(workspace, f'scan-{workspace}-{at}', boot, at, at + 1, coverage_hash,
-                                     alias_paths=tuple(sorted((aliases or {}).get(workspace, ())))))
+        listed = tuple(sorted((aliases or {}).get(workspace, ())))
+        listing = {'alias_paths': listed, 'root': f'/{workspace}'} if listed else {}
+        projects.append(RoundProject(workspace, f'scan-{workspace}-{at}', boot, at, at + 1, coverage_hash, **listing))
         checked.append(workspace)
 
     def found(target, workspace):

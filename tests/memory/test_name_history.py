@@ -193,20 +193,44 @@ def test_explicit_readoption_starts_new_presence_history(store):
     seed_flag(store, record.id, at=at.timestamp() + 3 * ABSENCE_SECONDS)
 
 
-def test_undo_a_reused_winner_restores_its_old_evidence_after_a_fresh_check(store):
+@pytest.mark.parametrize('checked_between', (False, True), ids=('no-check-between', 'a-check-between'))
+def test_undo_a_reused_winner_restores_its_flag_and_its_date_after_a_fresh_check(store, checked_between):
+    """The earlier text comes back with its disappearance and date, through any check published while it was
+    replaced; a check that could not check the project in the meantime is no evidence for it."""
     winner = store.remember('Use `old.py`.', now=NOW).record
     loser = store.remember('The previous advice.', now=NOW).record
     seed_flag(store, winner.id)
+    [before] = name_view(store).missing(store.get(winner.id))
     at = NOW + timedelta(days=1, seconds=200)
     result = supersede_record(store, loser.id, CorrectionRequest(
         reason='Use the existing advice.', now=at,
         expected_revisions=reviewed_revisions(store, loser.id, winner=winner),
     ), replacement=Replacement(winner))
     assert not flags(store, winner.id)
+    if checked_between:
+        assert publish_round(store, at.timestamp() + 5, False).published
     revert_correction(store, result['correction_id'], now=at + timedelta(seconds=10))
     assert not flags(store, winner.id)
+    assert publish_round(store, at.timestamp() + 15, False, unchecked={'workspace': 'scan_incomplete'}).published
+    assert not flags(store, winner.id)
     publish_round(store, at.timestamp() + 20, False)
-    assert flags(store, winner.id) == ('old.py',)
+    [after] = name_view(store).missing(store.get(winner.id))
+    assert (after.name, after.since, after.disappearance) == ('old.py', before.since, before.disappearance)
+
+
+def test_the_latest_release_is_the_one_written_last_whatever_its_time(store):
+    from daecore.memory.records.contracts import MemoryEventType
+
+    record = store.remember('Use `old.py`.', now=NOW).record
+    at = NOW + timedelta(hours=1)
+    for _ in range(2):
+        correction = supersede_record(store, record.id, CorrectionRequest(
+            reason='Retire the advice.', now=at, expected_revisions=reviewed_revisions(store, record.id)))
+        revert_correction(store, correction['correction_id'], now=at)
+    events = store.database.subject_events_for_record(record.id)
+    reverts = [event.event_id for event in events if event.event_type is MemoryEventType.CORRECTION_REVERTED]
+    basis = assertion_basis(store.get(record.id), events, store.database.undone_effects_for_record(record.id))
+    assert len(reverts) == 2 and basis.release == reverts[-1]
 
 
 def _erased_everywhere(store, record_id):
@@ -405,6 +429,49 @@ def test_an_acknowledgment_between_batches_lets_the_round_publish(store, monkeyp
     assert reviewed and flags(store, record.id) == ('other.py',)
 
 
+def test_a_memory_saved_again_between_its_batches_is_dropped_whole(store, monkeypatch):
+    """An assertion split across batches whose memory is saved again in between leaves nothing staged: the round
+    counts its names once, as changed, and the next round decides the new text."""
+    _one_name_per_batch(monkeypatch)
+    record = store.remember('Use `first.py` and `second.py`.', now=NOW).record
+    capture = store.capture_name_targets()
+    write = store.database.write_name_batch
+    saved = []
+
+    def save_again_after_the_first(*args, **kwargs):
+        result = write(*args, **kwargs)
+        if not saved:
+            saved.append(store.remember(record.content, now=NOW + timedelta(hours=1)).disposition.value)
+        return result
+
+    monkeypatch.setattr(store.database, 'write_name_batch', save_again_after_the_first)
+    report = publish_round(store, START + 7200, True, capture=capture)
+    assert saved == ['reaffirmed'] and report.published, report
+    assert report.counts == {'workspace': {'eligible': 2, 'changed': 2}}
+    assert rows(store, (record.id,)) == {}
+
+
+@pytest.mark.parametrize('defect', ['name', 'header'])
+def test_the_seal_counts_from_the_capture_not_from_what_the_round_built(store, monkeypatch, defect):
+    """A defect that leaves a captured name, or the record of its captured text, out of the round's own writes is
+    caught at the seal; without that record readers would show the round's results for text it never held."""
+    store.remember('Use `first.py` and `second.py`.', now=NOW)
+    write = store.database.write_name_batch
+    calls = []
+
+    def left_out(round_id, before, removals, assertions):
+        calls.append(1)
+        if len(calls) == 1:
+            record_id, assertion_id, header, first, names = assertions[0]
+            assertions = [(record_id, assertion_id, header, first, names[1:]) if defect == 'name'
+                          else (record_id, assertion_id, header, False, names), *assertions[1:]]
+        return write(round_id, before, removals, assertions)
+
+    monkeypatch.setattr(store.database, 'write_name_batch', left_out)
+    report = publish_round(store, START + 1, True)
+    assert not report.published and report.missing and published(store) is None
+
+
 @pytest.mark.parametrize('plant', ['missing', 'unexpected'])
 def test_a_round_whose_staged_results_do_not_match_its_names_publishes_nothing(store, monkeypatch, plant):
     """The seal reads back what the round staged and compares it with the names it set out to check, in both
@@ -417,10 +484,10 @@ def test_a_round_whose_staged_results_do_not_match_its_names_publishes_nothing(s
     staged = CanonicalDatabase.name_staged_identities
 
     def planted(reader, round_id):
-        rows, results, dropped = staged(reader, round_id)
+        rows, results, headers, dropped = staged(reader, round_id)
         if plant == 'missing':
-            return set(sorted(rows)[1:]), results, dropped
-        return rows | {(record.id, 'f' * 64, 'f' * 64, 'workspace')}, results, dropped
+            return set(sorted(rows)[1:]), results, headers, dropped
+        return rows | {(record.id, 'f' * 64, 'f' * 64, 'workspace')}, results, headers, dropped
 
     monkeypatch.setattr(CanonicalDatabase, 'name_staged_identities', planted)
     report = publish_round(store, START + 200 + ABSENCE_SECONDS, True)
@@ -462,6 +529,56 @@ def test_rewriting_a_body_that_held_no_names_lets_the_round_publish(store, monke
     monkeypatch.setattr(store.database, 'write_name_batch', refresh_the_import_after_the_first)
     assert publish_round(store, START + 2, True, capture=capture).published
     assert rewritten and store.get(imported.id).content == 'Use `refreshed.py`.'
+
+
+def test_an_erasure_after_the_last_batch_is_a_retry_not_a_miscount(store, monkeypatch):
+    records = [store.remember(f'Use `{name}.py`.', now=NOW).record for name in ('first', 'second')]
+    copy = store.database.copy_name_retained
+
+    def erase_once_copied(*args, **kwargs):
+        after = copy(*args, **kwargs)
+        if after is None:
+            store.database.commit_erasure({records[0].id: records[0].incarnation_id})
+        return after
+
+    monkeypatch.setattr(store.database, 'copy_name_retained', erase_once_copied)
+    report = publish_round(store, START + 1, True)
+    assert (report.published, report.missing, report.unexpected) == (False, 0, 0)
+
+
+def test_cleanup_that_cannot_get_the_store_after_publishing_still_reports_the_round_published(store, monkeypatch):
+    store.remember('Use `first.py`.', now=NOW)
+    retire = store._retire_name_rounds
+    calls = []
+
+    def busy_after_publishing(cancelled):
+        calls.append(cancelled)
+        if len(calls) == 2:
+            raise MemoryStoreLockTimeout('the store is busy')
+        return retire(cancelled)
+
+    monkeypatch.setattr(store, '_retire_name_rounds', busy_after_publishing)
+    report = publish_round(store, START + 1, True)
+    assert len(calls) == 2 and report.published and published(store) is not None
+
+
+def test_cleanup_between_alias_pieces_cannot_take_a_map_still_being_written(store, monkeypatch):
+    monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 2)
+    monkeypatch.setattr(name_state, 'ROUND_BATCH_PAUSE_SECONDS', 0)
+    store.remember('Read `src/a.py`.', now=NOW)
+    listed = tuple((f'link/{index}.py', f'/workspace/src/{index}.py') for index in range(5))
+    write = store.database.write_name_alias_pairs
+
+    def clean_up_between_pieces(*args, **kwargs):
+        result = write(*args, **kwargs)
+        while store.database.retire_name_rounds(1000):
+            pass
+        return result
+
+    monkeypatch.setattr(store.database, 'write_name_alias_pairs', clean_up_between_pieces)
+    assert publish_round(store, START + 1, True, aliases={'workspace': listed}).published
+    project = store.database.name_round_projects(published(store))['workspace']
+    assert len(store.database.name_alias_pairs(project.alias_map)) == len(listed)
 
 
 def test_a_round_published_between_batches_stops_the_one_running(store, monkeypatch):

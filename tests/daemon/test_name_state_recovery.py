@@ -260,8 +260,8 @@ def test_a_refused_publication_is_recorded_and_waits_for_the_next_hourly_check(
     staged = CanonicalDatabase.name_staged_identities
 
     def unexpected(reader, round_id):
-        rows, results, dropped = staged(reader, round_id)
-        return rows, results | {('mem_' + 'f' * 64, 'f' * 64, 'f' * 64)}, dropped
+        rows, results, headers, dropped = staged(reader, round_id)
+        return rows, results | {('mem_' + 'f' * 64, 'f' * 64, 'f' * 64)}, headers, dropped
 
     monkeypatch.setattr(CanonicalDatabase, 'name_staged_identities', unexpected)
     task = name_observation.name_observation_task(config)
@@ -505,5 +505,6 @@ def test_a_name_the_rules_no_longer_find_leaves_with_the_next_scan(
         monkeypatch.setattr(name_state, 'extract_names', lambda _text: ())
         assert roundtrip(config, store, record, 400 + ABSENCE_SECONDS) == []
         assert histories(store, (record.id,)) == {}
-        assert all(not identities for identities in store.database.name_staged_identities(
-            store.database.name_published_round()))
+        rows, results, headers, _dropped = store.database.name_staged_identities(store.database.name_published_round())
+        # The memory's text was captured whole, with no names left in it.
+        assert (rows, results) == (set(), set()) and {record_id for record_id, _assertion in headers} == {record.id}

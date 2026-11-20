@@ -30,13 +30,19 @@ class NameRound:
         times = [value for value in times if value is not None]
         return min(times) if times else None
 
-    def alias_pairs(self, workspace_id):
-        """The logical and physical path of every file ``workspace_id``'s check listed, or None when the round
-        could not check it."""
+    def listing_root(self, workspace_id) -> str | None:
+        """The root the check behind ``workspace_id``'s result listed its files under, if one did."""
         project = self.projects.get(workspace_id)
-        if project is None or project.unchecked is not None:
-            return None
-        return () if project.alias_map is None else self.reader.name_alias_pairs(project.alias_map)
+        return None if project is None else project.root
+
+    def listing(self, workspace_id):
+        """The root and the logical and physical path of every file the check behind ``workspace_id``'s result
+        listed, carried with that result when the round could not check the project; None when no check listed
+        its files."""
+        project = self.projects.get(workspace_id)
+        if project is None or project.alias_map is None:
+            return None if project is None or project.unchecked is not None else (None, ())
+        return project.root, self.reader.name_alias_pairs(project.alias_map)
 
     def binding(self) -> dict:
         """What a paged read of the round's file matches binds."""

@@ -100,6 +100,29 @@ def test_every_listing_counts_the_missing_names_and_inspect_lists_them(served, m
         ('browse', {'query': {'where': {'code_references': 'flagged'}}})]
 
 
+def test_health_counts_a_name_missing_for_under_a_day_while_no_memory_is_flagged(served):
+    tools, _, _ = served
+    remember(served, 'The installer uses `OldInstaller`.')
+    observe(served, present=True, age=ABSENCE_SECONDS)
+    observe(served)
+    assert rendered(tools['health'](include=['code_references']))['code_references'] == {
+        **QUIET, 'recently_missing': 1}
+
+
+def test_a_memory_page_cursor_expires_when_another_check_publishes(served):
+    """A listing's pages show each memory's code reference count, so they all come from one published check."""
+    tools, _, _ = served
+    for number in range(21):
+        remember(served, f'The installer uses `OldInstaller{number}`.')
+    flag(served)
+    arguments = {'query': {'where': {'id_prefix': ['mem_']}}, 'workspaces': 'all'}
+    first = rendered(tools['browse'](**arguments))
+    assert first.get('cursor') and len(first['items']) == 20
+    observe(served, age=-60)
+    stale = rendered(tools['browse'](**arguments, cursor=first['cursor']))
+    assert stale['error']['code'] == 'cursor_stale', stale
+
+
 def test_inspect_watches_no_path_that_no_enabled_project_holds(served):
     tools, _, _ = served
     record = remember(served, 'Edit `~/.codex/config.toml` and `src/old_tool.py`.')

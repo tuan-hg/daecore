@@ -273,7 +273,9 @@ def read_exact_page(request: Request, *, sources: Sources,
     read = _PageRead(request, sources.selection, cursor, limits)
     filters = request.where
     needs = Needs(memory=filters.wants_memory, corpus=filters.wants_sources, links=filters.links is not None,
-                  labels=requires_labels(filters), support=True, names=filters.reads_names, project_origins=request.origin_selector is not None,
+                  # A memory page shows each memory's code reference count, so it binds the published check.
+                  labels=requires_labels(filters), support=True, names=filters.reads_names or filters.wants_memory,
+                  project_origins=request.origin_selector is not None,
                   flagged=filters.code_references is not None)
     def scan(snapshot, stack):
         read.scan(snapshot, stack)

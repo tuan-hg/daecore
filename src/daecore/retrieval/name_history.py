@@ -148,7 +148,8 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
             validated.append((entry, scan))
             finished = scan.finished_at or scan.started_at
             projects.append(RoundProject(workspace_id, scan.scan_id, scan.boot_id, scan.started_at, finished,
-                                         scan.coverage_hash, alias_paths=tuple(sorted(aliases))))
+                                         scan.coverage_hash, alias_paths=tuple(sorted(aliases)),
+                                         root=root.as_posix()))
             for target in tracked:
                 reference = target.reference
                 witness, moved_to = None, None

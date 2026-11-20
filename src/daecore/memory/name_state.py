@@ -47,8 +47,9 @@ class AssertionBasis:
     identity: str
     asserted_at: float
     content_digest: str
-    # The latest arrival, undone correction or released hold since the assertion: results count for the text
-    # only from a check that captured it after this event. None when there is none.
+    # The latest arrival, undone correction or released hold since the assertion, in the order the store wrote
+    # them: results count for the text only from a check that captured it after this event. None when there is
+    # none.
     release: str | None = None
 
 
@@ -80,11 +81,14 @@ def assertion_basis(record, events, undone) -> AssertionBasis:
     anchor = assertions[-1] if assertions else None
     if anchor is not None:
         asserted_at = anchor.created_at.timestamp()
+    # The latest release in the order the store wrote them, never by their times, which a clock set back can
+    # reorder; an arrival comes before every local event.
     releases = [event for event in local
                 if event.event_type in {MemoryEventType.CORRECTION_REVERTED, MemoryEventType.HOLD_RELEASED}]
-    if arrival is not None:
-        releases.append(events[arrival])
-    release = max(releases, key=lambda event: event.created_at).event_id if releases else None
+    if releases:
+        release = releases[-1].event_id
+    else:
+        release = events[arrival].event_id if arrival is not None else None
     digest = hashlib.sha256(record.content.encode('utf-8')).hexdigest()
     identity = hashlib.sha256(json.dumps((record.incarnation_id, digest, written,
                                           events[arrival].event_id if arrival is not None else None,
@@ -199,6 +203,7 @@ class RoundProject:
     detail: str | None = None  # for a scan that ended incomplete, the error's name
     # Each file the scan listed, by its logical path under the root and its physical path, for named_file.
     alias_paths: tuple[tuple[str, str], ...] = ()
+    root: str | None = None  # the root the scan listed those logical paths under
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,7 +216,10 @@ class NameCapture:
     must follow; ``targets`` holds their names; ``rows`` and ``results`` the
     predecessor's rows and results for those names; ``floors`` each project's
     latest check finish on the predecessor's rows; ``carried`` the date of the
-    result each project had in the predecessor.
+    result each project had in the predecessor; ``headers`` the release each
+    captured assertion's results followed in the predecessor, and whether all
+    of its evidence was gathered under that release; ``listings`` each
+    project's file listing in the predecessor, as its alias map and root.
     """
 
     predecessor: int | None
@@ -223,6 +231,8 @@ class NameCapture:
     results: dict[tuple[str, str, str], NameResult] = field(default_factory=dict)
     floors: dict[str, float] = field(default_factory=dict)
     carried: dict[str, float] = field(default_factory=dict)
+    headers: dict[tuple[str, str], tuple[str | None, bool]] = field(default_factory=dict)
+    listings: dict[str, tuple[str, str | None]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -577,8 +587,11 @@ def disappearance_id(target_key: tuple[str, str, str], row: RoundRow) -> str:
 
 
 def _sighting_order(row: RoundRow):
-    # A round's sighting is newer than any converted one; converted sightings order by their times.
-    return (row.sighting_round is not None, row.sighting_round or 0, row.history.last_seen)
+    # A round's sighting is newer than any converted one, and sightings in one round are equally recent whatever
+    # their times; converted sightings order by their times.
+    if row.sighting_round is not None:
+        return (True, row.sighting_round, 0.0)
+    return (False, 0, row.history.last_seen)
 
 
 def _first_check(observation: NameObservation, outcome: str) -> NameHistory:

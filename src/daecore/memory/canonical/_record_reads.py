@@ -423,6 +423,9 @@ class RecordReads:
     def name_round_assertions(self, round_id, record_ids):
         return _name_history.round_assertions(self._connection(), round_id, record_ids)
 
+    def name_round_headers(self, round_id, record_ids):
+        return _name_history.round_headers(self._connection(), round_id, record_ids)
+
     def name_round_names(self, round_id, record_ids):
         return _name_history.round_names(self._connection(), round_id, record_ids)
 
@@ -438,8 +441,11 @@ class RecordReads:
     def name_floors(self, round_id):
         return _name_history.floors(self._connection(), round_id)
 
-    def name_alias_map_written(self, alias_map) -> bool:
-        return _name_history.alias_map_written(self._connection(), alias_map)
+    def name_alias_map_complete(self, alias_map, size) -> bool:
+        return _name_history.alias_map_complete(self._connection(), alias_map, size)
+
+    def name_round_staging(self, round_id, before, removals) -> bool:
+        return _name_history.staging(self._connection(), round_id, before, removals)
 
     def name_staged_identities(self, round_id):
         return _name_history.staged_identities(self._connection(), round_id)

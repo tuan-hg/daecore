@@ -143,11 +143,10 @@ class NamesQueue:
     """The memories a code name gone from every project flags, most recently missing first.
 
     ``complete`` is false until a check has published a result: then no name can be found missing, and the
-    queue is empty. ``recently_missing`` counts names missing from every project for less than 24 hours.
+    queue is empty.
     """
     complete: bool
     flagged: tuple[QueuedMemory, ...] = ()
-    recently_missing: int = 0
     # A digest of every fact the queue was read from, which a listing's cursor binds; None while it is unknown.
     state: str | None = None
 
@@ -319,7 +318,7 @@ class NameSupportRead:
         """
         if not self.complete:
             return NamesQueue(complete=False)
-        flagged, recent = [], 0
+        flagged = []
         candidates = self.reader.name_flag_candidates(self.round.round_id)
         for offset in range(0, len(candidates), 400):
             records = [record for record in map(self.reader.get_record, candidates[offset:offset + 400])
@@ -329,14 +328,13 @@ class NameSupportRead:
                 self.prefetch(records)
                 for record in records:
                     found = self.assess(record)
-                    recent += found.recently_missing
                     if found.gone:
                         flagged.append(QueuedMemory(record.id, max(name.since for name in found.gone),
                                                      tuple(name.name for name in found.gone)))
             finally:
                 self._release()
         flagged.sort(key=lambda memory: (memory.missing_at is None, -(memory.missing_at or 0), memory.id))
-        return NamesQueue(True, tuple(flagged), recent)
+        return NamesQueue(True, tuple(flagged))
 
     def queue_state(self) -> str:
         """A digest of every fact the queue is read from, so an equal state reads an equal queue: the store,

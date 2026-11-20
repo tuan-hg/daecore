@@ -86,7 +86,7 @@ def _names_block(*, telemetry: bool = False) -> dict:
                               'since': shown_epoch(memory.missing_at, calendar()),
                               **({'annotations': notes} if notes is not None else {})})
             counts = count_names(reader, view)
-    block = {'flagged_memories': len(queue.flagged), 'recently_missing': queue.recently_missing,
+    block = {'flagged_memories': len(queue.flagged), 'recently_missing': counts['recently_missing'],
              'complete': queue.complete, **{key: counts[key] for key in figures}}
     if shown:
         block['review'] = shown

@@ -240,9 +240,10 @@ def test_adding_a_project_never_restarts_a_disappearance():
 @pytest.mark.parametrize('same_round', [False, True], ids=['later-sighting', 'tied-sighting'])
 def test_removing_the_project_where_the_name_was_last_present_creates_no_disappearance(same_round):
     """Seen last, or at the same round, in a project that left without seeing it go: no running check saw the
-    loss, whatever order the projects come in."""
+    loss, whatever order the projects come in. Sightings in one round are equally recent, so the leaving
+    project's earlier scan in that round does not make the other project's sighting the latest."""
     rounds = Rounds()
-    rounds.check(a=round_check('a', 101, True), b=round_check('b', 101, True))
+    rounds.check(a=round_check('a', 150, True), b=round_check('b', 101, True))
     if not same_round:
         rounds.check(a=round_check('a', 200, False), b=round_check('b', 200, True))
     assert rounds.check(enabled=('a',), a=round_check('a', 300 + DAY, False)).state == 'not_tracked'
