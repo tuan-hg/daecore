@@ -27,7 +27,8 @@ from daecore.workspace.registry import load_registry
 from tests._helpers.operation_authority import offline_store_operation
 from tests.transfer._harness import DESTINATION_USER, ROOT, SOURCE_USER
 
-BEFORE = ('import-checkpoint-pinned', 'transfer-published-pre-index', 'search-text-catalog-committed', 'import-index-descriptor-committed',
+BEFORE_RETENTION = ('import-rollback-manifest-sealed', 'import-initial-projection-image-sealed')
+BEFORE = (*BEFORE_RETENTION, 'import-checkpoint-pinned', 'transfer-published-pre-index', 'search-text-catalog-committed', 'import-index-descriptor-committed',
           'import-projection-acknowledged', 'import-private-generation-verified', 'import-pointer-activated',
           'transfer-verified-pre-seal', 'interrupted-rollback', 'disk-full')
 SEALED = ('transfer-sealed-pre-reopen', 'maintenance-selected-before-reopen')
@@ -173,6 +174,10 @@ def test_populated_publication_recovery(homes, boundary, topology, request):
     with homes.receiving() as config:
         base = Path(config.index_path)
         key = derive_index_key(homes.destination_master())
+        if boundary in BEFORE_RETENTION:
+            from tests._helpers.checkpoints import seed_governed_state
+            with offline_store_operation(PUBLICATION_OPERATION_TYPE):
+                seed_governed_state(homes.destination, master_key=homes.destination_master())
         if topology == 'retained':
             with offline_store_operation(PUBLICATION_OPERATION_TYPE):
                 rebuild_index(config, load_registry(), cold=True, persist_workspace_availability=False)
@@ -216,6 +221,17 @@ def test_populated_publication_recovery(homes, boundary, topology, request):
     run = child(homes, exported.path, code, crash=None if disk_full else kill,
                 mode='disk-full' if disk_full else 'import')
     assert run.returncode == (2 if disk_full else CRASH_EXIT_CODE), (run.stderr, run.stdout)
+    if boundary in BEFORE_RETENTION:
+        from daecore.daemon.maintenance.identity import capture_installation_identity
+        from daecore.daemon.maintenance.manifest import read_maintenance_manifest
+        from daecore.daemon.maintenance.verification import installation_identity_sha256
+        with homes.as_destination():
+            manifest = read_maintenance_manifest()
+            assert manifest.phase.value == 'fenced'
+            assert installation_identity_sha256(capture_installation_identity(load_config())) == (
+                installation_identity_sha256(manifest.frozen_identity))
+        journal, = (homes.destination / 'work').glob('transfer-rollback-*/payload/manifest.json')
+        checkpoint_id, checkpoint_digest = json.loads(journal.read_bytes())['checkpoint']
     if disk_full:
         assert 'projection write reached ENOSPC' in run.stderr
         assert json.loads(run.stdout.splitlines()[-1])['refusal_code'] == 'publication_failed'
@@ -259,6 +275,17 @@ def test_populated_publication_recovery(homes, boundary, topology, request):
                 for table in ('objects', 'root_objects', 'root_files', 'roots', 'text_atoms'):
                     assert cleaned['catalogs'][name][table] == catalog[table]
         assert not path.exists()
+        if boundary in BEFORE_RETENTION:
+            from daecore.storage.meta_store import open_meta_store
+            with homes.as_destination(), closing(open_meta_store(homes.destination, homes.destination_master(),
+                                                                  read_only=True)) as meta:
+                assert [(e.event_type.value, e.payload['manifest_digest']) for e in meta.assurance_ledger().events()
+                        if e.payload.get('checkpoint_id') == checkpoint_id] == [
+                    ('checkpoint.created', checkpoint_digest), ('checkpoint.verified', checkpoint_digest)]
+            retry = child(homes, exported.path, code)
+            assert retry.returncode == 0, (retry.stdout, retry.stderr)
+            assert json.loads(retry.stdout.splitlines()[-1])['verified'] and path.is_file()
+            assert expected_arrivals <= set(homes.index_memory_ids(homes.destination, DESTINATION_USER))
     else:
         verifications = recovery.stderr.count('entered the fresh verifier')
         assert verifications == int(boundary in SEALED)

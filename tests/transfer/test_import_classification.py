@@ -12,6 +12,7 @@ from daecore.memory.records.citations import CitationInput
 from daecore.memory.records.contracts import memory_id
 from daecore.memory.records.remember import ReadoptionIntent
 from daecore.memory.store import MemoryStore
+from daecore.operations.runtime import yield_operation_admission
 from daecore.security.key_material import derive_memory_key, derive_transfer_key, resolve_master
 from daecore.storage.database import open_encrypted_db
 from daecore.time_utils import utc_now
@@ -172,9 +173,36 @@ def test_a_scratch_proof_cannot_seed_the_installations_store(homes):
         directory = resolve_memory_store_location(config).store_dir
         with (closing(CanonicalDatabase(directory, key)) as db,
               WorkArea(homes.destination).allocate('transfer-candidate', reason='exclusion proof') as work):
-            with pytest.raises(ValueError, match='must belong to the import work group'):
-                db.stage_import(work, ())
+            with (pytest.raises(ValueError, match='must belong to the import work group'),
+                  db.stage_import(work, ())):
+                pytest.fail('a scratch writer opened the live store')
         assert not directory.exists()
+
+
+def test_candidate_writer_only_converges_its_own_open_database(homes):
+    from daecore.memory.canonical.database import CanonicalDatabase
+    from daecore.memory.canonical.location import memory_store_location_for_home
+    from daecore.memory.records.exclusions import Exclusions
+    from daecore.operation_files import WorkArea, WorkError
+    from daecore.operations.errors import OperationAuthorityError
+
+    key = derive_memory_key(homes.destination_master())
+    area = WorkArea(homes.destination)
+    args = (Exclusions({}, ()), None, lambda _: 0)
+    with homes.receiving(), cli_operation('memory import'):
+        with area.allocate('snapshot', reason='unrelated work') as other:
+            with closing(CanonicalDatabase(memory_store_location_for_home(other.payload).store_dir, key)) as db:
+                with pytest.raises(WorkError, match='expected transfer-candidate work'), db.stage_import(other, ()):
+                    pytest.fail('an unrelated group acquired a candidate writer')
+        with area.allocate('transfer-candidate', reason='exclusion proof', exclusive=True) as work:
+            with closing(CanonicalDatabase(memory_store_location_for_home(work.payload).store_dir, key)) as candidate:
+                with candidate.stage_import(work, ()) as write:
+                    write(*args, converted_records=())
+                    with closing(CanonicalDatabase(memory_store_location_for_home(homes.destination).store_dir, key)) as live:
+                        with pytest.raises(OperationAuthorityError, match='canonical_store'):
+                            live.converge_exclusions(*args)
+                with pytest.raises(ValueError, match='writer is closed'):
+                    write(*args, converted_records=())
 
 
 def test_agent_mirror_alone_never_makes_an_owned_identity_a_duplicate(homes):
@@ -366,7 +394,8 @@ def test_wholly_duplicate_history_must_agree_with_this_devices_sealed_undo(homes
         assert group.status == 'wholly_already_here'
 
 
-def test_redirected_successions_to_a_kept_current_memory_count_once_each(homes, tmp_path):
+@pytest.mark.parametrize('local_undo', [False, True], ids=['current', 'current-after-undo'])
+def test_redirected_successions_to_a_kept_current_memory_count_once_each(homes, tmp_path, local_undo):
     from daecore.memory.records.succession import SuccessionEndpoint
 
     homes.seed_source(imported=False, owned=0)
@@ -388,14 +417,16 @@ def test_redirected_successions_to_a_kept_current_memory_count_once_each(homes, 
     exported = exported_file(homes)
     decisions = classify(homes, exported)
     assert statuses(decisions)[quoted.id] == 'new'
-    assert decisions.removed_link_counts == {'superseded_by': 2}
     assert {(link.owner, link.relationship, link.target) for link in decisions.removed_links} == {
         (a.id, 'superseded_by', winner.id), (b.id, 'superseded_by', winner.id)}
-    with homes.as_destination(), closing(MemoryStore(load_config())) as store:
-        retirement = correct(store, 'retire', [kept.id])
-    changed = classify(homes, exported)
-    assert changed.records == decisions.records and changed.groups == decisions.groups
-    assert not changed.removed_links and changed.digest != decisions.digest
+    if local_undo:
+        with homes.as_destination(), closing(MemoryStore(load_config())) as store:
+            retirement = correct(store, 'retire', [kept.id])
+        changed = classify(homes, exported)
+        assert changed.records == decisions.records and changed.groups == decisions.groups
+        assert not changed.removed_links and changed.digest != decisions.digest
+        with homes.as_destination(), closing(MemoryStore(load_config())) as store:
+            revert_correction(store, retirement)
     other = TransferHomes(tmp_path / 'retired')
     other.prepare_destination()
     with other.as_destination(), closing(MemoryStore(load_config())) as store:
@@ -408,11 +439,10 @@ def test_redirected_successions_to_a_kept_current_memory_count_once_each(homes, 
     with other.as_destination(), closing(MemoryStore(load_config())) as store:
         assert store.observe(local.id) == local_before
         assert all(store.get(r.id).succession == route for r in (a, b))
-    with homes.as_destination(), closing(MemoryStore(load_config())) as store:
-        revert_correction(store, retirement)
-    published, result = publish(homes, exported)
-    assert published.removed_link_counts == {'superseded_by': 2}
-    assert set(result.record_ids) == {a.id, b.id, quoted.id}
+    with yield_operation_admission():
+        result = homes.import_file(*exported)
+    assert result.verified and result.removed_links == 2 and result.counts['records'] == 3, result.to_dict()
+    assert set(homes.read_store(homes.destination, DESTINATION_USER)['records']) == {a.id, b.id, quoted.id, kept.id}
     with homes.as_destination(), closing(MemoryStore(load_config())) as store:
         assert store.get(quoted.id).content == quoted.content
         for record in (a, b):
@@ -521,13 +551,16 @@ def test_first_replay_of_an_original_addition_is_silent(homes):
     added = homes.remember_on_source('Exact user text: mem_12345, two spaces  and a newline.\nNext.')
     homes.prepare_destination()
     file = exported_file(homes)
-    _, first = publish(homes, file)
+    with yield_operation_admission():
+        first = homes.import_file(*file)
+    assert first.verified and first.counts['records'] == 1, first.to_dict()
     with homes.as_destination(), closing(MemoryStore(load_config())) as store:
         record = store.observe(added)
         history = store.subject_events_for_record(added)
-    decisions, again = publish(homes, file)
-    assert first.record_ids == [added] and again.record_ids == [] and statuses(decisions) == {added: 'already_here'}
-    assert again.replayed and not first.replayed
+    assert statuses(classify(homes, file)) == {added: 'already_here'}
+    with yield_operation_admission():
+        again = homes.import_file(*file, approve=lambda _: pytest.fail('replay asked for approval'))
+    assert again.verified and again.counts['records'] == 0 and again.already_here == 1, again.to_dict()
     with homes.as_destination(), closing(MemoryStore(load_config())) as store:
         assert store.observe(added) == record
         assert store.subject_events_for_record(added) == history
@@ -700,7 +733,6 @@ def test_citation_of_a_skipped_memory_keeps_its_revision_and_onward_undo(homes, 
         citations_revision_for,
         reduce_citations,
     )
-    from daecore.operations.runtime import yield_operation_admission
     from tests.transfer._harness import DESTINATION_USER, TransferHomes
 
     homes.seed_source(imported=False, owned=0)
@@ -732,11 +764,11 @@ def test_citation_of_a_skipped_memory_keeps_its_revision_and_onward_undo(homes, 
     file = exported_file(homes)
     decisions = classify(homes, file)
     assert any(skipped.id in group.skipped for group in decisions.groups)
-    assert decisions.removed_link_counts == {'citation': 1}
     previews = []
     with yield_operation_admission():
         outcome = homes.import_file(*file, approve=lambda p: previews.append(p) or True)
     assert outcome.verified, outcome.to_dict()
+    assert outcome.removed_links == 1
     preview, = previews
     assert (preview.new_records, preview.already_here, preview.skipped_records,
             preview.withheld_records, preview.removed_links) == (3, 1, 2, 1, 1)

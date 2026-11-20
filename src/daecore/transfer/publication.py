@@ -74,7 +74,6 @@ class PublishedMemories:
     record_ids: list[str]
     current_ids: list[str]
     counts: dict[str, int]
-    replayed: bool = False
     write: Any = None
     _record_digest: Any = field(default_factory=hashlib.sha256, repr=False)
     _event_digest: Any = field(default_factory=hashlib.sha256, repr=False)
@@ -248,12 +247,9 @@ def _arriving_members(store, plan, arrival_ids):
                 continue
             edges = citations.get(item.record_id)
             if edges and item.event_type.value == 'citations_changed':
-                for field in ('added', 'citations'):
-                    if field in item.metadata:
-                        item.metadata[field] = [e for e in item.metadata[field] if e['edge_id'] not in edges]
+                item.metadata['added'] = [e for e in item.metadata['added'] if e['edge_id'] not in edges]
                 for field in ('removed', 'reasserted'):
-                    if field in item.metadata:
-                        item.metadata[field] = [e for e in item.metadata[field] if e not in edges]
+                    item.metadata[field] = [e for e in item.metadata[field] if e not in edges]
         elif kind == MEMBER_CORRECTION:
             yield from arrivals
             arrivals.clear()
@@ -365,16 +361,13 @@ def _converged_candidate(config, home, state, master_key, erasure, validator, *,
     from daecore.memory.exclusion_recovery import SealedUndoConflict, converge_exclusions
     from daecore.memory.store import MemoryStore
     from daecore.operation_files import WorkArea
-    from daecore.operations.contract import Authority, Effect
-    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
-    from daecore.operations.runtime import domain_authority_scope
     from daecore.security.key_material import derive_memory_key
 
     key = derive_memory_key(master_key)
     with (WorkArea(home).allocate('transfer-candidate', reason='import candidate is no longer in use',
-                                  reference=state.manifest.export_id) as work,
-          closing(MemoryStore(replace(config, memory_root=work.payload / 'memory'), encryption_key=key)) as candidate):
-        candidate.database.stage_import(work, _raw_members(state))
+                                  reference=state.manifest.export_id, exclusive=True) as work,
+          closing(MemoryStore(replace(config, memory_root=work.payload / 'memory'), encryption_key=key)) as candidate,
+          candidate.database.stage_import(work, _raw_members(state)) as writer):
         converged = erasure.exclusions
 
         def checked(result):
@@ -385,12 +378,11 @@ def _converged_candidate(config, home, state, master_key, erasure, validator, *,
         proof = nullcontext((None, None))
         if erasure.exclusions.cancellations:
             proof = sources.dependency_view() if sources is not None else dependency_scope(candidate)
-        with proof as (references, deadline), domain_authority_scope(
-                internal_operation_type=INTERNAL_OPERATION_TYPES['canonical-store-mutation'],
-                authority=Authority.CANONICAL_STORE, effect=Effect.MUTATE):
+        with proof as (references, deadline):
             try:
                 converge_exclusions(candidate, erasure.exclusions, source_references=references, deadline=deadline,
-                                    admit=checked, converted_records=validator.converted_record_ids)
+                                    admit=checked, converted_records=validator.converted_record_ids,
+                                    candidate_writer=writer)
             except SealedUndoConflict as exc:
                 raise TransferRefusal('sealed_undo_conflict', str(exc)) from exc
         yield candidate, work, converged
@@ -580,7 +572,4 @@ def apply_publication(database, *, prepared: PreparedPublication) -> PublishedMe
     except ProjectionAlreadyPending as exc:
         raise TransferRefusal('destination_not_ready', f'{exc}. Retry after search has caught up',
                               repair=REPAIR_STATUS) from exc
-    if published.write.counts is None:
-        published.replayed = True
-        published.counts = dict.fromkeys(prepared.expected.counts, 0)
     return published

@@ -331,6 +331,9 @@ class CanonicalDatabase(StoreConnections):
 
     @_requires_store_effect(Effect.MUTATE)
     def converge_exclusions(self, exclusions, prepare_inverse, admit, *, converted_records=()):
+        return self._converge_exclusions(exclusions, prepare_inverse, admit, converted_records=converted_records)
+
+    def _converge_exclusions(self, exclusions, prepare_inverse, admit, *, converted_records):
         """Apply privacy exclusions and composed inverses as one unpublished transition.
 
         Existing intermediates may be read to prove their dependencies, but a
@@ -760,16 +763,38 @@ class CanonicalDatabase(StoreConnections):
             return (reader.erasure_generation_floor(), _transfer.import_matches(conn, identities),
                     _transfer.already_applied(conn, export_id, manifest_digest))
 
+    @contextmanager
     def stage_import(self, work, members):
-        """Seed only the new store under an exclusively allocated work group's payload."""
+        """Lend an exclusion writer for this group's new database until its connection closes."""
+        from daecore.memory.canonical.connections import STORE_FILENAME
         from daecore.memory.canonical.location import memory_store_location_for_home
+        from daecore.memory.canonical.store_schema import _initialize_schema
+        from daecore.private_files import control_directory
+        from daecore.storage.database import open_encrypted_db
 
         require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.MUTATE)
-        if self.memory_dir != memory_store_location_for_home(work.payload).store_dir:
+        payload = work.payload_for('transfer-candidate')
+        directory = memory_store_location_for_home(payload).store_dir
+        path = directory / STORE_FILENAME
+        if self.store_path != path or self._conn is not None or self._mode != 'active':
             raise ValueError('the staged store must belong to the import work group')
-        # Exclusive creation prevents this entry point from populating any existing store.
-        self.memory_dir.mkdir(parents=True, exist_ok=False)
-        self._commit_transfer(members, erasure_generation=0)
+        # Never adopt an existing payload, including one redirected to another store.
+        payload.mkdir(mode=0o700)
+        with control_directory(directory, create=True, trusted=True):
+            conn = self._conn = open_encrypted_db(path, self._key, durability='full')
+            try:
+                _initialize_schema(conn)
+                self._commit_transfer(members, erasure_generation=0)
+
+                def converge(exclusions, prepare_inverse, admit, *, converted_records):
+                    if self._conn is not conn or work.payload_for('transfer-candidate') != payload:
+                        raise ValueError('the staged import writer is closed or its work group changed')
+                    require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.MUTATE)
+                    return self._converge_exclusions(exclusions, prepare_inverse, admit, converted_records=converted_records)
+
+                yield converge
+            finally:
+                self.close()
 
     def iter_transfer_snapshot(self, *, retained_event=None) -> Iterable[tuple[str, Any]]:
         """Yield one coherent snapshot of the transferable families.

@@ -7,7 +7,8 @@ from daecore.memory.records.exclusion_identity import instance_commitment
 from daecore.memory.records.validation import validate_record
 
 
-def converge_exclusions(store, exclusions, *, source_references, deadline, admit, converted_records=()):
+def converge_exclusions(store, exclusions, *, source_references, deadline, admit, converted_records=(),
+                        candidate_writer=None):
     """Reuse the same inverse and cleanup for live recovery, restore and transfer.
 
     The caller owns source proof and store/publication coordination. Admission
@@ -32,7 +33,8 @@ def converge_exclusions(store, exclusions, *, source_references, deadline, admit
             validate_record(record)
         return changed, events
 
-    return store.database.converge_exclusions(exclusions, prepare, admit, converted_records=converted_records)
+    write = store.database.converge_exclusions if candidate_writer is None else candidate_writer
+    return write(exclusions, prepare, admit, converted_records=converted_records)
 
 
 __all__ = ['SealedUndoConflict', 'converge_exclusions']

@@ -89,6 +89,13 @@ class WorkGroup:
         """The owner's recorded retention reason, under this live lease."""
         return self._validate()['reason']
 
+    def payload_for(self, kind: str) -> Path:
+        """Resolve the recorded payload only while this group holds the requested kind of work."""
+        record = self._validate()
+        if record['kind'] != kind:
+            raise WorkError(f'expected {kind} work')
+        return self.path / record['payload']
+
     def _validate(self) -> dict:
         if not self._held:
             raise WorkError("work lease is no longer held")

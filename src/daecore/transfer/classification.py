@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections import Counter, defaultdict
+from collections import defaultdict
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Literal
 
@@ -74,10 +74,6 @@ class ImportDecisions:
         return {'already_here': sum(r.status == 'already_here' for r in self.records),
                 'skipped_records': sum(len(group.skipped) for group in self.groups),
                 'removed_links': len(self.removed_links)}
-
-    @property
-    def removed_link_counts(self) -> dict[str, int]:
-        return dict(Counter(link.relationship for link in self.removed_links))
 
     @property
     def digest(self) -> str:

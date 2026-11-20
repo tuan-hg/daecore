@@ -578,6 +578,7 @@ def test_a_citation_event_is_held_to_the_same_closed_shape_as_the_set_it_replays
         lambda meta: meta.__setitem__('revision', 'z' * 32),
         lambda meta: meta.__setitem__('previous_revision', None),
         lambda meta: meta.__setitem__('operation', 'invented'),
+        lambda meta: meta.__setitem__('citations', meta['added']),
         lambda meta: meta.__setitem__('removed', 'not-a-list'),
         lambda meta: meta.pop('reasserted'),
         lambda meta: meta['added'][0].__setitem__('target_id', record.id),

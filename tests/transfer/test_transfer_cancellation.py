@@ -176,6 +176,33 @@ def test_conflicting_saved_work_refuses_and_leaves_the_destination_unchanged(hom
     assert homes.read_store(homes.destination, DESTINATION_USER)['records'] == {}
 
 
+def test_indexed_document_can_change_the_undo_proof_for_the_same_file_and_ledger(homes, tmp_path):
+    from daecore.retrieval.rebuild import rebuild_index
+    from daecore.transfer.contracts import PUBLICATION_OPERATION_TYPE
+    from daecore.workspace.registry import load_registry
+    from tests._helpers.operation_authority import offline_store_operation
+
+    target, (winner,), old, exclusions = _canceled_source(homes, tmp_path)
+    homes.prepare_destination()
+    homes.seed_destination_record(target.content)
+    ledger = _undone_here(homes, exclusions)
+    kept = homes.read_store(homes.destination, DESTINATION_USER)
+    homes.source = old
+    exported, code = homes.export()
+    assert exported.ok
+    first = homes.import_file(exported.path, code, approve=lambda _: False)
+    assert first.refusal_code == 'declined', first.to_dict()
+
+    (homes.workspace / 'docs' / 'guide.md').write_text(f'# Deployment\n\nFollow {winner.id}.\n', encoding='utf-8')
+    with homes.receiving() as config, offline_store_operation(PUBLICATION_OPERATION_TYPE):
+        rebuild_index(config, load_registry(), cold=True, persist_workspace_availability=False)
+    second = homes.import_file(exported.path, code, approve=lambda _: pytest.fail('unsafe undo reached approval'))
+    assert second.refusal_code == 'sealed_undo_conflict', second.to_dict()
+    assert f'saved work relies on the replacement {winner.id}' in second.detail
+    assert _ledger_here(homes) == ledger
+    assert homes.read_store(homes.destination, DESTINATION_USER) == kept
+
+
 def test_an_unfinished_undo_here_refuses_before_anything_changes(homes, tmp_path):
     """Memory is not served while an undo is pending, and publication never finishes one."""
     _a, _removed, old, exclusions = _canceled_source(homes, tmp_path)

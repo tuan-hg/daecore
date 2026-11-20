@@ -59,6 +59,29 @@ def _population(homes):
             [event.to_dict() for event in current['event_list']])
 
 
+def test_a_missing_journal_retains_only_its_own_job(homes):
+    from dataclasses import replace
+
+    from daecore.transfer.journal import ROLLBACK_FAMILY
+    from daecore.transfer.recovery import TRANSFER_PUBLICATION_RECOVERY_ADAPTER
+
+    _, _, _, _, seal, state, proof = _published(homes)
+    with homes.as_destination(), operation_scope(
+        BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER,
+    ):
+        assert ROLLBACK_FAMILY.release(homes.destination, seal.journal_id).status == 'removed'
+        with open_completed_work(homes.destination, operation_id=seal.operation_id,
+                                 journal_id=seal.journal_id) as (_, completion):
+            release = TRANSFER_PUBLICATION_RECOVERY_ADAPTER.release_verified_work
+            for unrelated in (replace(completion, operation_id='f' * 32),
+                              replace(completion, operation_journal_id='e' * 32)):
+                result, = release(homes.destination, unrelated)
+                assert result.status == 'absent', result
+            result, = release(homes.destination, completion)
+            assert result.status == 'retained', result
+    assert state.exists() and proof.exists()
+
+
 @pytest.mark.parametrize('crash_at', ['import-reopened-pre-result', 'transfer-reopened-pre-consume'])
 def test_background_completion_releases_the_job_after_later_writes(homes, crash_at):
     exported, _, _, _, seal, path, proof = _published(homes, crash_at)

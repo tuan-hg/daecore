@@ -869,6 +869,11 @@ def init_encrypted_schema(conn: Any) -> None:
     """
 
     require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)
+    _initialize_schema(conn)
+
+
+def _initialize_schema(conn: Any) -> None:
+    """Provision or validate the connection admitted by its live or disposable writer."""
     from daecore.memory.canonical._revisions import PUBLICATION_EPOCH_KEY
     conn.execute('BEGIN IMMEDIATE')
     try:

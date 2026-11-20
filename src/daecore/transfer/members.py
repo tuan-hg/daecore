@@ -470,8 +470,7 @@ class MemberValidator:
         if kind == MEMBER_RECORD:
             self._observe_citations(item.id, item.citations)
         elif item.event_type.value == 'citations_changed':
-            for field in ('added', 'citations'):
-                self._observe_citations(item.record_id, item.metadata.get(field, ()))
+            self._observe_citations(item.record_id, item.metadata['added'])
         references = instances - self.succession_references
         self._add_facts(len(references))
         self.succession_references.update(references)

@@ -229,6 +229,7 @@ def _publish_fenced(
                 export_id=manifest.export_id, manifest_digest=manifest_digest, operation_id=fence.manifest.operation_id,
                 checkpoint=checkpoint,
             )
+            crashpoint('import-rollback-manifest-sealed')
             undo = resources.enter_context(ProjectionUndo.create(rollback_work, derive_index_key(master_key),
                                                                  fence.manifest.operation_id))
             rollback_work.retain('resumable', reason='maintenance journal may require the recovery checkpoint',

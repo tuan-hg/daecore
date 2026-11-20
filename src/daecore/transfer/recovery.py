@@ -61,10 +61,12 @@ class _TransferPublicationRecoveryAdapter:
 
     @staticmethod
     def requires_journal_recovery(request, *, selected_identity_sha256, recovery_started_fenced, journal_recovery_started):
-        # A preflight refusal may have no journal. Once publication has a
-        # journal, identity equality cannot prove its seal or its catalog writes.
         from daecore.paths import home
 
+        # Before cutover only work files and checkpoint bookkeeping are written.
+        # Neither belongs to the installation identity, which can still prove a safe reopen.
+        if request.manifest_phase == 'fenced':
+            return False
         if journal_recovery_started or selected_identity_sha256 not in {None, request.frozen_identity_sha256}:
             return True
         return file_probe.path_is_file(
@@ -184,11 +186,11 @@ def _release_completed_transfer(home: Path, completion):
     rollback = journal.ROLLBACK_FAMILY.rollback_dir_path(home, journal_id)
     path = rollback
     try:
-        if file_probe.path_exists(rollback.parent) and area.retention(rollback.parent) == 'ready':
-            return (journal.ROLLBACK_FAMILY.release(home, journal_id),)
         if not file_probe.path_exists(rollback):
-            if has_retained_job(area):
+            if has_retained_job(area, operation_id=completion.operation_id, journal_id=journal_id):
                 return (WorkResult(rollback, 'retained', 'import work exists without its publication journal'),)
+            return (journal.ROLLBACK_FAMILY.release(home, journal_id),)
+        if area.retention(rollback.parent) == 'ready':
             return (journal.ROLLBACK_FAMILY.release(home, journal_id),)
         with journal.ROLLBACK_FAMILY.read(home, journal_id):
             binding = journal.publication_snapshot(home, rollback, journal_id=journal_id).manifest

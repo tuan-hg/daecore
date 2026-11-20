@@ -44,6 +44,8 @@ class ProjectionUndo:
     @classmethod
     @contextmanager
     def create(cls, group, key: bytes, operation: str):
+        from daecore.testing.crashpoints import crashpoint
+
         directory = group.payload
         directory.mkdir(exist_ok=True)
         if file_probe.path_exists(directory / 'projection.sha256'):
@@ -62,6 +64,7 @@ class ProjectionUndo:
                              'PRIMARY KEY(relation,identity)) WITHOUT ROWID')
                 writer = _ProjectionCapture(conn, operation, group, path)
                 writer.publish_image()
+                crashpoint('import-initial-projection-image-sealed')
                 yield writer
 
     @classmethod

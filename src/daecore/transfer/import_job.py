@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from collections.abc import Iterator
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
@@ -15,7 +16,6 @@ from daecore.paths import (
     IMPORT_WORK_KIND,
     import_job_directory,
     import_state_path,
-    import_state_paths,
 )
 from daecore.relay_support.protocol import is_lower_hex
 from daecore.transfer.contracts import TransferRefusal, canonical_json
@@ -49,9 +49,10 @@ def import_owner(home: Path) -> Iterator[WorkArea]:
         yield WorkArea(home)
 
 
-def has_retained_job(area: WorkArea) -> bool:
-    """Whether maintenance still owns the input of a previous publication."""
-    return any(area.retention(state.parent.parent) != 'ready' for state in import_state_paths(area.home))
+def has_retained_job(area: WorkArea, *, operation_id: str, journal_id: str) -> bool:
+    """Whether this publication still owns an encrypted job."""
+    reference = _operation_reference(operation_id, journal_id)
+    return reference in area.retained_references(IMPORT_WORK_KIND, deadline=time.monotonic() + 5)
 
 
 @dataclass(frozen=True)
