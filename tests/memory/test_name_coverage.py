@@ -88,6 +88,27 @@ def test_an_unreadable_file_the_earlier_scan_may_have_read_can_still_hide_a_name
     assert not later.comparable(earlier, CODE)
 
 
+@pytest.mark.parametrize(('change', 'reference', 'reason'), [
+    (lambda old: replace(old, root_identity='other-root'), FILE, 'root_changed'),
+    (lambda old: replace(old, discovery=False), FILE, 'discovery_off'),
+    (lambda old: replace(old, declarations=()), FILE, 'declarations_unproved'),
+    (lambda old: replace(old, recipe='changed'), CODE, 'word_rules_changed'),
+    (lambda old: replace(old, excluded=(('code.py', 'binary'),)), CODE, 'entry_excluded'),
+    (lambda old: replace(old, scopes=coverage('*').scopes, hidden=(('old.py', 'old.py', 'file'),)), FILE,
+     'entry_hidden'),
+    (lambda old: replace(old, scopes=coverage('*').scopes, hidden=None), FILE, 'scope_unknown'),
+    # The first reason that applies is named, and a change no name could be hidden by names none.
+    (lambda old: replace(old, root_identity='other-root', recipe='changed'), CODE, 'root_changed'),
+    (lambda old: replace(old, recipe='changed'), FILE, None),
+    (lambda old: replace(old, excluded=(('code.py', 'binary'),)), FILE, None),
+], ids=['root', 'discovery', 'declarations', 'word-rules', 'excluded', 'hidden', 'unknown', 'first', 'file-words',
+        'file-listed'])
+def test_a_scope_names_the_first_change_that_could_hide_a_name(change, reference, reason):
+    old = replace(coverage(), declarations=(('guide.md', False, False, ()),), hidden=())
+    assert change(old).hidden_by(old, reference) == reason
+    assert change(old).comparable(old, reference) is (reason is None)
+
+
 def test_declared_sources_expand_only_with_retained_selection():
     first = replace(coverage(), discovery=False, declarations=(('guide.md', False, False, ()),))
     more = replace(first, declarations=(*first.declarations, ('code', True, False, scope('*.py'))))

@@ -10,6 +10,7 @@ from daecore.memory.name_state import (
     UNSTABLE,
     NameObservation,
     advance_round,
+    decide_name,
     missing_workspaces,
     outside_every_root,
     root_parts,
@@ -89,6 +90,39 @@ def test_a_name_lost_as_the_scope_changed_waits_until_a_check_can_compare_or_see
     # The earlier scope returns and the name is still missing: lost at this check, not before.
     assert advance(history, observation(300, False))['workspace'].missing_since == 301
     assert advance(history, observation(300, True, coverage='b' * 64))['workspace'].state == 'present'
+
+
+def test_a_held_back_name_says_which_change_could_hide_it():
+    plain = NameCoverage('root', 'recipe', True, (), (), (), ())
+    present = advance({}, observation(101, True, coverage=plain.digest, description=plain))['workspace']
+    moved = replace(plain, root_identity='other-root')
+
+    def hidden_by(row, check):
+        return decide_name(row, check, asserted_at=100, reference=REFERENCE).hidden_by
+
+    assert hidden_by(present, observation(200, False, coverage=moved.digest, description=moved)) == 'root_changed'
+    # A scope with no description proves nothing, and an equal one needs none.
+    assert hidden_by(present, observation(200, False, coverage='b' * 64)) == 'scope_unknown'
+    assert decide_name(present, observation(200, False, coverage=plain.digest), asserted_at=100,
+                       reference=REFERENCE).outcome == CONCLUDED
+
+
+def test_a_row_out_of_view_proves_its_loss_against_the_scope_before_the_change():
+    """A row kept out of view holds the scope of the check before the change: a check comparable with that scope
+    concludes the loss at that check, and any other keeps it out of view."""
+    plain = NameCoverage('root', 'recipe', True, (), (), (), ())
+    moved = replace(plain, root_identity='other-root')
+    present = advance({}, observation(101, True, coverage=plain.digest, description=plain))['workspace']
+    out_of_view = replace(present, state='out_of_view', checked_coverage_hash=moved.digest)
+    back = decide_name(out_of_view, observation(300, False, coverage=plain.digest, description=plain),
+                       asserted_at=100, reference=REFERENCE)
+    assert back.outcome == CONCLUDED and back.row.state == 'absent' and back.row.missing_since == 301
+    still = decide_name(out_of_view, observation(300, False, coverage=moved.digest, description=moved),
+                        asserted_at=100, reference=REFERENCE)
+    assert (still.outcome, still.hidden_by, still.row) == (HELD_BACK, 'root_changed', None)
+    seen = decide_name(out_of_view, observation(300, True, coverage=moved.digest, description=moved),
+                       asserted_at=100, reference=REFERENCE)
+    assert seen.row.state == 'present' and seen.row.first_seen == 101
 
 
 def test_a_row_marked_unknown_after_a_sighting_waits_like_a_present_one():

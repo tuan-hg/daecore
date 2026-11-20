@@ -15,6 +15,12 @@ _WORDS_UNREAD = frozenset({'binary', 'oversized', 'not_code'})
 _BEING_WRITTEN = frozenset({'unstable', 'unresolved'})
 # The kinds of name only a file's words can witness.
 _WORD_KINDS = frozenset({'identifier', 'flag'})
+# Why a later scope could hide a name an earlier one could see, in the order a comparison names the first that
+# applies: the root, discovery or a declared source changed; the word rules no longer find everything they did;
+# a newly unreadable or newly hidden entry could hold it; or, instead of the last, the scan left no record of
+# what its rules hid.
+HIDING_REASONS = ('root_changed', 'discovery_off', 'declarations_unproved', 'word_rules_changed', 'entry_excluded',
+                  'entry_hidden', 'scope_unknown')
 
 
 def _tuple(value):
@@ -97,7 +103,12 @@ class NameCoverage:
         return value
 
     def comparable(self, earlier: NameCoverage, reference) -> bool:
-        """Whether this scope can tell ``reference`` is missing wherever ``earlier`` could.
+        """Whether this scope can tell ``reference`` is missing wherever ``earlier`` could."""
+        return self.hidden_by(earlier, reference) is None
+
+    def hidden_by(self, earlier: NameCoverage, reference) -> str | None:
+        """The first difference from ``earlier`` that could hide ``reference``, one of ``HIDING_REASONS``, or None
+        when this scope can tell it is missing wherever ``earlier`` could.
 
         Every difference must pass: the same root, discovery still on and every
         declared source still selecting at least what it did; for a code name
@@ -108,14 +119,21 @@ class NameCoverage:
         already missing keeps its date (``advance_history``).
         """
         if self == earlier:
-            return True
+            return None
         change = _change(self, earlier)
-        if not change.kept or (reference.kinds & _WORD_KINDS and not change.recipe):
-            return False
-        if change.hidden is None or any(_entry_may_hold(reference, path, reason) for path, reason in change.excluded):
-            return False
-        return not any(hidden_name_possible(reference, logical, physical, is_dir=kind == 'directory')
-                       for logical, physical, kind in change.hidden)
+        if change.lost is not None:
+            return change.lost
+        if reference.kinds & _WORD_KINDS and not change.recipe:
+            return 'word_rules_changed'
+        if any(_entry_may_hold(reference, path, reason) for path, reason in change.excluded):
+            return 'entry_excluded'
+        if change.hidden is None:
+            # The scan did not record what its rules hid, so nothing proves this name is not among it.
+            return 'scope_unknown'
+        if any(hidden_name_possible(reference, logical, physical, is_dir=kind == 'directory')
+               for logical, physical, kind in change.hidden):
+            return 'entry_hidden'
+        return None
 
     def unstable_could_hold(self, earlier: NameCoverage | None, reference) -> bool:
         """Whether a file being written during this scan could hold ``reference`` unseen.
@@ -129,7 +147,9 @@ class NameCoverage:
 @dataclass(frozen=True, slots=True)
 class _Change:
     """What changed between two scopes, independent of any name."""
-    kept: bool  # discovery still on, and every declared source kept
+    # A change that could hide any name: root_changed, discovery_off or declarations_unproved; None when the
+    # root is the same, discovery still on and every declared source kept.
+    lost: str | None
     recipe: bool  # the word rules find every name the earlier ones found
     excluded: tuple  # newly excluded entries, as (path, reason)
     hidden: tuple | None  # newly hidden entries; None when the scan did not record them
@@ -156,8 +176,14 @@ def _declarations_kept(current, earlier):
 @lru_cache(maxsize=1024)
 def _change(current: NameCoverage, earlier: NameCoverage) -> _Change:
     # Computed once for each pair of scopes in a round, however many names it checks.
-    kept = (current.root_identity == earlier.root_identity and (current.discovery or not earlier.discovery)
-            and _declarations_kept(current, earlier))
+    if current.root_identity != earlier.root_identity:
+        lost = 'root_changed'
+    elif earlier.discovery and not current.discovery:
+        lost = 'discovery_off'
+    elif not _declarations_kept(current, earlier):
+        lost = 'declarations_unproved'
+    else:
+        lost = None
     # A file the earlier scan could never read hid nothing from it, whatever now keeps this scan from reading
     # it: a retired ignore line, for one, brings an unreadable file into view without taking any out of it.
     excluded = tuple(sorted(entry for entry in set(current.excluded) - set(earlier.excluded)
@@ -168,7 +194,7 @@ def _change(current: NameCoverage, earlier: NameCoverage) -> _Change:
         hidden = None
     else:
         hidden = _newly_hidden(current, earlier)
-    return _Change(kept, recipe_expands(earlier.recipe, current.recipe), excluded, hidden)
+    return _Change(lost, recipe_expands(earlier.recipe, current.recipe), excluded, hidden)
 
 
 def _never_read(earlier, path, reason):

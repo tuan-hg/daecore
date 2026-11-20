@@ -469,20 +469,31 @@ def _parse_unchecked(value: object) -> dict[str, tuple[UncheckedReason, str | No
     return {workspace_id: (UncheckedReason(why['reason']), why.get('detail')) for workspace_id, why in value.items()}
 
 
-def _comparable(previous: NameHistory, observation: NameObservation, reference: NamedReference) -> bool:
-    """Whether this check sees, for ``reference``, what the last check that concluded about the row saw.
+def _hidden_by(previous: NameHistory, observation: NameObservation, reference: NamedReference) -> str | None:
+    """The first change since the last check that concluded about the row that could hide ``reference`` (one of
+    ``HIDING_REASONS``), or None when this check sees, for it, what that check saw.
 
     Equal scopes need no description; a scope without one proves nothing.
     """
     if previous.coverage_hash is not None and previous.coverage_hash == observation.coverage_hash:
-        return True
-    return (previous.coverage is not None and observation.coverage is not None
-            and observation.coverage.comparable(previous.coverage, reference))
+        return None
+    if previous.coverage is None or observation.coverage is None:
+        return 'scope_unknown'
+    return observation.coverage.hidden_by(previous.coverage, reference)
 
 
-def advance_history(previous: NameHistory | None, observation: NameObservation, *, asserted_at: float,
-                    reference: NamedReference) -> tuple[NameHistory | None, str]:
-    """This observation's row, or None when the earlier row stands, and what the check did.
+@dataclass(frozen=True, slots=True)
+class NameDecision:
+    """What one check concluded about one name in one workspace."""
+
+    outcome: str  # CONCLUDED, UNSTABLE, HELD_BACK or AWAITING
+    row: NameHistory | None = None  # the row after a CONCLUDED check; otherwise the earlier row stands
+    hidden_by: str | None = None  # for HELD_BACK, the first change that could hide the name (HIDING_REASONS)
+
+
+def decide_name(previous: NameHistory | None, observation: NameObservation, *, asserted_at: float,
+                reference: NamedReference) -> NameDecision:
+    """What a finished check concludes about one name in one workspace, its earlier row being ``previous``.
 
     A finished check concludes about every name it can. Found, a name is present.
     Missing, it is absent under the current scope; a name already missing keeps
@@ -490,7 +501,12 @@ def advance_history(previous: NameHistory | None, observation: NameObservation, 
     workspace that never held it only confirms the absence. Two cases wait: a
     file being written could hold the name (``UNSTABLE``), or a name present at
     the row's last check is missing under a scope that changed in a way that
-    could hide it (``HELD_BACK``), until a check can compare again or sees it.
+    could hide it (``HELD_BACK``, with the change), until a check can compare
+    again or sees it. A row already out of view keeps the scope of the check
+    before that change, so its loss is proved against what that check saw.
+
+    ``observation`` is a finished check's: whether it found the name, and its
+    scope, are known.
     """
     first = None if previous is None else previous.first_seen
     last = None if previous is None else previous.last_seen
@@ -499,6 +515,45 @@ def advance_history(previous: NameHistory | None, observation: NameObservation, 
     first_basis = None if previous is None else previous.first_seen_basis
     coverage, description = observation.coverage_hash, observation.coverage
     missing, moved, missing_basis = None, None, None
+    if observation.started_at <= asserted_at:
+        return NameDecision(AWAITING)
+    if observation.present:
+        state = 'present'
+        first_basis = observation.provenance if first is None else first_basis
+        first = observation.started_at if first is None else first
+        last = observation.finished_at
+        path, witness = observation.witness_path, observation.git_witness
+    else:
+        earlier = None if previous is None else previous.coverage
+        if observation.coverage is not None and observation.coverage.unstable_could_hold(earlier, reference):
+            return NameDecision(UNSTABLE)
+        # A row a retired failure path marked unknown after a sighting never saw the name go either.
+        if previous is not None and (previous.state in ('present', 'out_of_view')
+                                     or previous.state == 'unknown' and previous.last_seen is not None):
+            if (reason := _hidden_by(previous, observation, reference)) is not None:
+                return NameDecision(HELD_BACK, hidden_by=reason)
+            missing = observation.finished_at
+        else:
+            missing = (previous.missing_since if previous is not None and previous.state == 'absent'
+                       and previous.missing_since is not None else observation.finished_at)
+        state = 'absent'
+        missing_basis = (previous.missing_basis if previous is not None and previous.missing_since == missing
+                         else observation.provenance)
+        moved = observation.moved_to
+    return NameDecision(CONCLUDED, NameHistory(
+        observation.workspace_id, state, coverage, first, last, missing, observation.started_at,
+        observation.finished_at, observation.scan_id, observation.boot_id, path, witness, moved, first_basis,
+        missing_basis, observation.provenance, observation.coverage_hash, description))
+
+
+def advance_history(previous: NameHistory | None, observation: NameObservation, *, asserted_at: float,
+                    reference: NamedReference) -> tuple[NameHistory | None, str]:
+    """This observation's row, or None when the earlier row stands, and what the check did (``decide_name``).
+
+    An observation without a result or a scope, or one that looks older than the
+    row by its own times, is not used (``UNCHECKED``).
+    """
+    last = None if previous is None else previous.last_seen
     # Retrying one finished scan is the same evidence. Its start naturally
     # precedes its own last-seen finish; that does not make it an older scan.
     same_scan = (previous is not None and previous.scan_id == observation.scan_id
@@ -511,35 +566,8 @@ def advance_history(previous: NameHistory | None, observation: NameObservation, 
             and (previous is None or observation.started_at >= previous.checked_start)
             and (last is None or observation.started_at >= last or same_scan)):
         return None, UNCHECKED
-    if observation.started_at <= asserted_at:
-        return None, AWAITING
-    if observation.present:
-        state = 'present'
-        first_basis = observation.provenance if first is None else first_basis
-        first = observation.started_at if first is None else first
-        last = observation.finished_at
-        path, witness = observation.witness_path, observation.git_witness
-    else:
-        earlier = None if previous is None else previous.coverage
-        if observation.coverage is not None and observation.coverage.unstable_could_hold(earlier, reference):
-            return None, UNSTABLE
-        # A row a retired failure path marked unknown after a sighting never saw the name go either.
-        if previous is not None and (previous.state == 'present'
-                                     or previous.state == 'unknown' and previous.last_seen is not None):
-            if not _comparable(previous, observation, reference):
-                return None, HELD_BACK
-            missing = observation.finished_at
-        else:
-            missing = (previous.missing_since if previous is not None and previous.state == 'absent'
-                       and previous.missing_since is not None else observation.finished_at)
-        state = 'absent'
-        missing_basis = (previous.missing_basis if previous is not None and previous.missing_since == missing
-                         else observation.provenance)
-        moved = observation.moved_to
-    return NameHistory(observation.workspace_id, state, coverage, first, last, missing,
-                       observation.started_at, observation.finished_at, observation.scan_id,
-                       observation.boot_id, path, witness, moved, first_basis, missing_basis,
-                       observation.provenance, observation.coverage_hash, description), CONCLUDED
+    decision = decide_name(previous, observation, asserted_at=asserted_at, reference=reference)
+    return decision.row, decision.outcome
 
 
 def advance_round(previous: dict[str, NameHistory], observations, *, asserted_at: float,
@@ -624,5 +652,6 @@ class NameReview:
 __all__ = ['ABSENCE_SECONDS', 'ROUND_BATCH_PAUSE_SECONDS', 'ROUND_BATCH_ROWS', 'ROUND_RECORD_ROWS', 'AssertionBasis', 'FileNameMatch',
            'assertion_basis', 'NameTarget', 'current_targets', 'read_assertion_targets', 'round_batches',
            'NameObservation', 'NameHistory', 'NameReview', 'NameCapture', 'FinishedNameScan', 'NameObservationMarker', 'FileObservation',
-           'advance_history', 'advance_round', 'countdown_start', 'missing_workspaces', 'CheckRecord',
+           'NameDecision', 'decide_name', 'advance_history', 'advance_round', 'countdown_start', 'missing_workspaces',
+           'CheckRecord',
            'UncheckedReason', 'UnfinishedReason']
