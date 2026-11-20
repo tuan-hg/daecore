@@ -128,6 +128,11 @@ def test_every_repair_recipe_declares_its_resource_class_explicitly() -> None:
     assert set(_REPAIR_RESOURCE_CLASS) == set(REPAIR_OPERATION_TYPES)
 
 
+def test_each_authority_is_claimed_by_a_registered_operation() -> None:
+    claimed = {claim.authority for op in OPERATION_REGISTRY.values() for claim in op.authorities}
+    assert set(Authority) == claimed
+
+
 def test_every_non_safe_descriptor_declares_cross_process_exclusion() -> None:
     for descriptor in OPERATION_REGISTRY.values():
         if descriptor.safe_during_maintenance:

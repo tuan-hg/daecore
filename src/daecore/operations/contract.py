@@ -29,9 +29,6 @@ class Authority(str, Enum):
     RUNTIME = "runtime"
     KEY_MATERIAL = "key_material"
     HOST_INTEGRATION = "host_integration"
-    # Binding a listener or transmitting canonical content over the network.
-    # No live operation observes the network without also using it, so the
-    # only claimed effect today is `mutate`.
 
 
 class Effect(str, Enum):
