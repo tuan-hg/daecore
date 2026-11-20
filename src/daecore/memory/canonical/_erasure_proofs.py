@@ -155,9 +155,13 @@ def store_cancellation(conn, decision, *, generation):
     )
 
 
+def local_family_id(master_key: bytes) -> str:
+    return comparison_family_id(_fingerprint_key(master_key))
+
+
 def ensure_local_family(conn, *, master_key):
     comparison_key = _fingerprint_key(master_key)
-    family = comparison_family_id(comparison_key)
+    family = local_family_id(master_key)
     conn.execute(
         'INSERT OR IGNORE INTO erasure_comparison_families(family_id,comparison_key) VALUES (?,?)',
         (family, comparison_key),

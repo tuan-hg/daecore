@@ -25,6 +25,32 @@ from tests.backup.checkpoint._restore_fixtures import (  # noqa: F401
 )
 
 
+def test_checkpoint_restore_keeps_an_early_forget_permanent(tmp_path, monkeypatch):
+    from daecore.memory.forget import find_request, offer_outstanding_forgets
+
+    home = tmp_path / 'destination'
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    master = bootstrap_master(home=home).key
+    config = _config(home)
+    engine = CanonicalCheckpointEngine(home, master)
+    checkpoint = tmp_path / 'historical'
+    with (operation_scope('daecore.background.due_forget_sweep', initiator=Initiator.SCHEDULER),
+          closing(MemoryStore(config, encryption_key=derive_memory_key(master))) as store):
+        doomed = store.remember('Remove this old setting.').record
+        kept = store.remember('Keep the current setting.').record
+        engine.create_explicit(checkpoint)
+        scheduled = schedule_forget(config, plan_forget(config, reference=doomed.id))
+    offer_outstanding_forgets(config, master_key=master, ask=lambda _: True, progress=lambda *_: None)
+    completed = find_request(config, scheduled.request_id)
+    assert completed.created_at <= completed.early_approved_at <= completed.started_at < scheduled.execute_after
+    _project_with(monkeypatch, tmp_path)
+    result = _restore(engine, config, checkpoint)
+    assert result.erasure_refused_count == 1
+    with closing(MemoryStore(config, create=False, recovery_ro=True)) as restored:
+        assert restored.get(doomed.id) is None and restored.get(kept.id) is not None
+    assert find_request(config, scheduled.request_id) == completed
+
+
 @pytest.mark.parametrize(('successor_in_checkpoint', 'route_unproved'), [(False, False), (True, False), (True, True)])
 def test_restore_preserves_surviving_succession_without_recreating_a_missing_body(
     tmp_path, monkeypatch, successor_in_checkpoint, route_unproved,

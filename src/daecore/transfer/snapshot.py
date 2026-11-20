@@ -289,24 +289,32 @@ REPAIR_FORGET_STATUS = 'daecore forget status'
 
 def _refuse_scheduled_erasure(config: Any) -> None:
     """Refuse export while a forget request is scheduled or executing."""
+    from daecore.memory.canonical.erasure_ledger import ErasureAuthorityError
     from daecore.memory.erasure_selection import ForgetError
     from daecore.memory.forget import unresolved_forget_requests
 
     try:
         unresolved = unresolved_forget_requests(config)
-    except ForgetError as exc:
+    except (ErasureAuthorityError, ForgetError) as exc:
         raise TransferRefusal(
             'source_state_inconsistent',
             f'this device’s forget decisions cannot be read: {exc}',
             repair=REPAIR_DOCTOR,
         ) from exc
     if unresolved:
-        raise TransferRefusal(
-            'source_erasure_pending',
-            f'this device has {term.count(len(unresolved), "unfinished forget request")}. '
-            'Once all requests have run or been undone, run `daecore memory export` again',
-            repair=REPAIR_FORGET_STATUS,
-        )
+        raise pending_forget_refusal(len(unresolved))
+
+
+def pending_forget_refusal(count: int) -> TransferRefusal:
+    if not count:
+        return TransferRefusal('source_erasure_pending', 'forget requests changed during approval. '
+                               'Run `daecore memory export` again', repair=REPAIR_FORGET_STATUS)
+    return TransferRefusal(
+        'source_erasure_pending',
+        f'this device has {term.count(count, "unfinished forget request")}. '
+        'Once all requests have run or been undone, run `daecore memory export` again',
+        repair=REPAIR_FORGET_STATUS,
+    )
 
 
 def _refuse_unapplied_erasure(config: Any, store: Any) -> None:
@@ -907,6 +915,7 @@ __all__ = [
     'ExportStaging',
     'SourceSnapshot',
     'capture_source_snapshot',
+    'pending_forget_refusal',
     'refuse_erasure_after_snapshot',
 ]
 

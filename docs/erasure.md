@@ -5,7 +5,7 @@ corrections, agents use the MCP supersession tools, which preserve history. Eras
 is a CLI operation and is not advertised in normal agent guidance.
 
 **Permanent erasure includes the selected memories and all their older revisions.**
-Daecore waits 24 hours; undo remains available until execution begins. Once erasure
+Daecore normally waits 24 hours. Undo remains available until execution begins. Once erasure
 starts, Daecore cannot restore those memories. Newer replacements are erased only
 if the selector directly includes them, as `--all` can do.
 Copies managed outside Daecore are unaffected.
@@ -87,11 +87,17 @@ daecore forget status REQUEST_ID
 daecore forget undo REQUEST_ID
 ```
 
-The receipt gives the earliest execution time and the undo command. Execution can
+The receipt gives the scheduled execution time and the undo command. Execution can
 start later if Daecore is unavailable. Undo works only while the request remains
 pending; after execution starts, retries finish the same sealed set. Daecore's
 restore, import, replay and rebuild paths cannot revive erased incarnations.
 Deliberately remembering the same words later creates a new incarnation.
+
+During `daecore memory export`, Daecore shows the scope, count and scheduled time of
+each unfinished forget. Answering `y` or `yes` to every offer runs them before the
+export. Starting a scheduled forget ends its undo window immediately, even if you
+later cancel the export. Press Enter at any offer to cancel the export and leave
+all requests on their existing schedules. Running a forget requires Daecore to be enabled.
 
 Forget decisions stay on the device that made them. Export skips agent memory
 when converting it to a saved memory would recreate wording this device forgot.

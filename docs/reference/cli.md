@@ -358,7 +358,7 @@ Permanently erase memory Daecore owns, after a 24-hour undo window
 
 Choose one memory by its mem_ reference, a workspace, a filter or --all. Earlier versions of a corrected memory go with it; newer replacements stay unless selected.
 
-Each request waits 24 hours and can be undone until it runs; after that, nothing in Daecore can bring the memory back.
+Each request waits 24 hours unless you choose to run it early during a memory export. You can undo it until it starts. After that, nothing in Daecore can bring the memory back.
 
 Agent memories and workspace files belong to their sources and cannot be erased here. To fix a memory, run `daecore memory correct` instead. Copies outside Daecore are not affected.
 
@@ -450,7 +450,7 @@ Exit codes: 0 success; 1 failed; 2 invalid usage; 5 Daecore or this workspace is
 
 Save memories in an encrypted export file
 
-Choose a folder outside the Daecore home. Keep the code separate from the file. You need both to add the memories on another device. You can export while Daecore is disabled.
+Choose a folder outside the Daecore home. Keep the code separate from the file. You need both to add the memories on another device. If a permanent forget is scheduled, export asks whether to run it now. Press Enter to keep its undo window and cancel the export. You can export while Daecore is disabled once all forget requests have run or been undone.
 
 | Argument | Meaning |
 |---|---|

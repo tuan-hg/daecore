@@ -81,6 +81,49 @@ def test_disabled_export_saves_the_file_without_starting_a_service(tmp_path, mon
     assert homes.read_store(homes.source, homes.source_user) == before
 
 
+@pytest.mark.parametrize('answer,approved', [('Y', True), ('YeS', True), ('', False), (None, False), ('interrupt', False)])
+def test_only_an_explicit_yes_ends_the_undo_window(answer, approved):
+    screen_stream = StringIO()
+    request = SimpleNamespace(status='pending', execute_after='2026-11-14T09:00:00Z',
+                              record_count=2, scope={'kind': 'workspace', 'workspace_label': 'Atlas'})
+
+    def respond():
+        if answer is None:
+            raise EOFError
+        if answer == 'interrupt':
+            raise KeyboardInterrupt
+        return answer
+
+    with transfer.FileScreen(stream=screen_stream) as screen:
+        assert screen.approve_forget(request, input_fn=respond) is approved
+    shown = screen_stream.getvalue()
+    assert 'Atlas' in shown and '2 memories' in shown and '[y/N]' in shown
+
+
+@pytest.mark.parametrize('answer,ok', [('yes', True), ('', False)])
+def test_json_export_asks_on_the_terminal_without_progress(tmp_path, monkeypatch, capsys, terminal, answer, ok):
+    from functools import partial
+
+    from daecore.cli import main
+    from daecore.transfer.export_file import KdfCost
+    from tests.transfer._harness import TransferHomes
+
+    homes = TransferHomes(tmp_path)
+    doomed, kept = homes.seed_source(imported=False, owned=2)['records']
+    homes.schedule_source_forget(doomed.id)
+    monkeypatch.setattr(transfer, 'export_memories', partial(transfer.export_memories, kdf_cost=KdfCost(64, 1, 1)))
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'memory', 'export', str(homes.exchange), '--json'])
+    with homes.as_source(), terminal(answers=f'{answer}\ny\n'), pytest.raises(SystemExit) as exited:
+        main()
+    streams = capsys.readouterr()
+    assert exited.value.code == (exit_codes.OK if ok else exit_codes.FAILED), streams
+    assert json.loads(streams.out)['ok'] is ok
+    assert "It can't be undone after that. [y/N]" in streams.err
+    assert 'Running permanent forgets' not in streams.err
+    records = homes.read_store(homes.source, homes.source_user)['records']
+    assert kept.id in records and (doomed.id in records) != ok
+
+
 @pytest.fixture
 def import_command(tmp_path, terminal, monkeypatch, capsys):
     from datetime import timedelta, timezone
@@ -239,7 +282,7 @@ def test_operator_sees_one_scope_prompt_and_code_never_enters_json(monkeypatch, 
     monkeypatch.setattr(transfer, 'load_config', lambda: object())
     calls = []
     if name == 'export':
-        def engine(config, *, folder, approve, show_code, progress):
+        def engine(config, *, folder, approve, approve_forget, show_code, progress):
             assert progress is None
             calls.append(folder)
             assert approve(SimpleNamespace(manifest=manifest, folder=folder, withheld_native_records=0))

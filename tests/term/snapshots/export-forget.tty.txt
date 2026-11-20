@@ -1,0 +1,19 @@
+Export memories
+  · Permanent forget — workspace Atlas · 2 memories
+A permanent forget is scheduled for 14 Nov 09:00. Run it now so it isn't left behind? It can't be undone after that. [y/N] y
+  · Memories
+    1,204: 1,180 saved, and 24 from Claude Code and Codex that become saved
+    memories
+  · Not included — documents, settings and agent app connections
+  · Folder — E:\
+Continue? [y/N] y
+
+✓ Export file saved · <t>
+  E:\daecore-memories-2026-11-13.daecore (3 MiB)
+
+Code: amber-lantern-copper-museum-velvet-pebble
+
+  You need this code to import the file. Keep it somewhere safe, apart from the
+  file.
+  It is shown only once. Memories saved on this device from now on are not in
+  this file.

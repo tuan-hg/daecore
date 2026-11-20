@@ -24,9 +24,10 @@ erased intermediate's raw identity or incarnation.
 """
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from contextlib import nullcontext
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -159,6 +160,25 @@ class _LedgerOpening:
                 'state as empty'
             ) from exc
         return conn
+
+
+@dataclass(frozen=True)
+class ExecutionOffer:
+    ledger: Path
+    family: str
+    request: ErasureRequest
+    targets: tuple[ErasureTarget, ...]
+
+    def confirm(self, ask: Callable[[ErasureRequest], bool]) -> _ExecutionApproval | None:
+        if ask(self.request) is True:
+            return _ExecutionApproval(self, datetime.now(UTC))
+        return None
+
+
+@dataclass(frozen=True)
+class _ExecutionApproval:
+    offer: ExecutionOffer
+    at: datetime
 
 
 class ErasureAuthority:
@@ -414,6 +434,21 @@ class ErasureAuthority:
             raise ErasureAuthorityError(f'no forget request matches {request_id}')
         return request_from_row(row)
 
+    def execution_offers(self) -> tuple[ExecutionOffer, ...]:
+        if self._conn is None:
+            return ()
+        with read_snapshot(self._conn):
+            requests = sorted(self.requests(), key=lambda r: (r.execute_after, r.request_id))
+            if not requests:
+                return ()
+            targets = {r.request_id: [] for r in requests}
+            for request_id, identity, incarnation in self._conn.execute(
+                'SELECT request_id, record_id, incarnation_id FROM erasure_request_items ORDER BY request_id, ordinal'
+            ):
+                targets[request_id].append(ErasureTarget(identity, incarnation))
+            path, family = self._path.resolve(), proofs.local_family_id(self._master_key)
+            return tuple(ExecutionOffer(path, family, r, tuple(targets[r.request_id])) for r in requests)
+
     def targets(self, request_id: str) -> tuple[ErasureTarget, ...]:
         validate_request_id(request_id)
         if self._conn is None:
@@ -467,6 +502,8 @@ class ErasureAuthority:
         if self._conn is None:
             raise ErasureAuthorityError('the erasure ledger is not open for writing')
         validate_request(request)
+        if request.status != 'pending':
+            raise ErasureAuthorityError('only a pending forget request can be scheduled')
         ordered = tuple(targets)
         if len(ordered) != request.record_count or not ordered:
             raise ValueError('forget request count does not match its exact targets')
@@ -488,7 +525,7 @@ class ErasureAuthority:
                 'request_id, scope_kind, scope_label, record_count, direct_match_count, shared_origin_count, '
                 'quarantined_count, unattributable_held_count, status, '
                 'created_at, execute_after, started_at, completed_at, undone_at, '
-                'generation, last_error, comparison_family_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                'generation, last_error, early_approved_at, comparison_family_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                 (*request_row(request), family),
             )
             self._conn.executemany(
@@ -560,39 +597,46 @@ class ErasureAuthority:
         *,
         at: datetime,
         successions: dict[str, SuccessionEndpoint] | None = None,
+        approval: _ExecutionApproval | None = None,
     ) -> tuple[ErasureRequest, tuple[ErasureTarget, ...]]:
         """Atomically cross the irreversible boundary for one request."""
 
         require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)
-        request = self.request(request_id)
-        targets = self.targets(request_id)
-        if request.status == 'executing':
-            if not targets:
-                raise ErasureAuthorityError(
-                    f'executing request {request_id} has no durable targets'
-                )
-            return request, targets
-        if request.status != 'pending':
-            raise ErasureAuthorityError(
-                f'forget request {request_id} is {request.status}, not pending'
-            )
-        if request.created_at > at or request.execute_after > at:
-            raise ErasureAuthorityError(
-                f'forget request {request_id} has not reached its fixed deadline'
-            )
-        if len(targets) != request.record_count:
-            raise ErasureAuthorityError(
-                f'forget request {request_id} target set is incomplete'
-            )
+        if self._conn is None:
+            raise ErasureAuthorityError(f'no forget request matches {request_id}')
         self._conn.execute('BEGIN IMMEDIATE')
         try:
+            request = self.request(request_id)
+            targets = self.targets(request_id)
+            if approval is not None:
+                if not isinstance(approval, _ExecutionApproval):
+                    raise ErasureAuthorityError('early execution requires confirmation of this forget request')
+                current = ExecutionOffer(self._path.resolve(), proofs.local_family_id(self._master_key), request, targets)
+                if approval.offer != current:
+                    raise ErasureAuthorityError('the forget request changed after approval')
+            if request.status == 'executing':
+                if not targets:
+                    raise ErasureAuthorityError(f'executing request {request_id} has no durable targets')
+                self._conn.rollback()
+                return request, targets
+            if request.status != 'pending':
+                raise ErasureAuthorityError(f'forget request {request_id} is {request.status}, not pending')
+            if approval is None and at < request.execute_after:
+                raise ErasureAuthorityError(
+                    f'forget request {request_id} has not reached its fixed deadline'
+                )
+            if len(targets) != request.record_count:
+                raise ErasureAuthorityError(f'forget request {request_id} target set is incomplete')
             generation = int(self._meta_value('generation')) + 1
+            early = approval.at if approval is not None and at < request.execute_after else None
+            validate_request(replace(request, status='executing', generation=generation, started_at=at,
+                                     early_approved_at=early))
             family = proofs.ensure_local_family(self._conn, master_key=self._master_key)
             cursor = self._conn.execute(
                 "UPDATE erasure_requests SET status = 'executing', "
-                "started_at = ?, generation = ?, last_error = NULL "
+                "started_at = ?, generation = ?, early_approved_at = ?, last_error = NULL "
                 "WHERE request_id = ? AND status = 'pending'",
-                (format_time(at), generation, request_id),
+                (format_time(at), generation, format_time(early) if early else None, request_id),
             )
             if cursor.rowcount != 1:
                 raise ErasureAuthorityError(

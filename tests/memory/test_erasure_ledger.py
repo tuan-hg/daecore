@@ -28,6 +28,128 @@ _MASTER = b'k' * 32
 _NOW = datetime(2026, 8, 29, 12, tzinfo=UTC)
 
 
+def test_forget_offers_follow_the_deadline_then_the_request_id(tmp_path):
+    with _write_authority(), ErasureAuthority.open(tmp_path, master_key=_MASTER, create=True) as ledger:
+        for digit, hours in [('1', 1), ('4', 0), ('2', 0)]:
+            created = _NOW + timedelta(hours=hours)
+            request = ErasureRequest('fg_' + digit * 32, 'all', None, 1, 1, 0, 0, 0, 'pending',
+                                     created, created + timedelta(days=1))
+            ledger.create_request(request, [_target(digit, digit)])
+        assert [offer.request.request_id for offer in ledger.execution_offers()] == [
+            'fg_' + digit * 32 for digit in ['2', '4', '1']
+        ]
+
+
+@pytest.mark.parametrize('difference', ['approval', 'home', 'key', 'deadline', 'request', 'target', 'incarnation'])
+def test_early_execution_requires_approval_of_this_exact_request(tmp_path, difference):
+    from dataclasses import replace
+
+    now = datetime.now(UTC)
+    request_id = 'fg_' + 'a' * 32
+    created = now - timedelta(minutes=5)
+    request = ErasureRequest(request_id, 'all', None, 1, 1, 0, 0, 0, 'pending', created, created + timedelta(days=1))
+    home = tmp_path / 'left'
+    with _write_authority(), ErasureAuthority.open(home, master_key=_MASTER, create=True) as ledger:
+        ledger.create_request(request, [_target('original', 'a')])
+        offer, = ledger.execution_offers()
+        approval = offer.confirm(lambda r: difference != 'approval')
+        if difference == 'approval':
+            with pytest.raises(ErasureAuthorityError, match='deadline'):
+                ledger.begin_execution(request_id, at=now, approval=approval)
+            with pytest.raises(ErasureAuthorityError, match='requires confirmation'):
+                ledger.begin_execution(request_id, at=now, approval=SimpleNamespace(offer=offer, at=now))
+            assert ledger.request(request_id) == request and ledger.generation() == 0
+            return
+        # Construct competing observations through a second ledger. Reusing the same
+        # path in the other cases isolates the individual facts in the binding.
+    if difference != 'home':
+        home.rename(tmp_path / 'original')
+    else:
+        home = tmp_path / 'right'
+    if difference == 'deadline':
+        request = replace(request, created_at=created - timedelta(seconds=1),
+                          execute_after=request.execute_after - timedelta(seconds=1))
+    if difference == 'request':
+        request = replace(request, request_id='fg_' + 'b' * 32)
+    target = _target('another' if difference == 'target' else 'original', 'b' if difference == 'incarnation' else 'a')
+    key = b'z' * 32 if difference == 'key' else _MASTER
+    with _write_authority(), ErasureAuthority.open(home, master_key=key, create=True) as ledger:
+        ledger.create_request(request, [target])
+        with pytest.raises(ErasureAuthorityError, match='changed after approval'):
+            ledger.begin_execution(request.request_id, at=datetime.now(UTC), approval=approval)
+        assert ledger.request(request.request_id) == request and ledger.generation() == 0
+
+
+@pytest.mark.parametrize('corrupt', ['missing', 'before creation', 'after start', 'ordinary'])
+def test_reopen_checks_the_entire_early_approval_interval(tmp_path, corrupt):
+    from contextlib import closing
+
+    from daecore.security.key_material import derive_erasure_ledger_key
+    from daecore.storage.database import open_encrypted_db
+
+    now = datetime.now(UTC)
+    created = now - timedelta(hours=1)
+    due = created + timedelta(days=1)
+    request = ErasureRequest('fg_' + 'a' * 32, 'all', None, 1, 1, 0, 0, 0, 'pending', created, due)
+    with _write_authority(), ErasureAuthority.open(tmp_path, master_key=_MASTER, create=True) as ledger:
+        ledger.create_request(request, [_target('memory', 'b')])
+        offer, = ledger.execution_offers()
+        approval = offer.confirm(lambda _: True)
+        started, _ = ledger.begin_execution(request.request_id, at=datetime.now(UTC), approval=approval)
+    path = erasure_ledger_path(tmp_path)
+    with closing(open_encrypted_db(path, derive_erasure_ledger_key(_MASTER))) as connection:
+        if corrupt == 'ordinary':
+            connection.execute('UPDATE erasure_requests SET started_at=?', (due.isoformat(),))
+        else:
+            bad = {'missing': None, 'before creation': (created - timedelta(seconds=1)).isoformat(),
+                   'after start': (started.started_at + timedelta(seconds=1)).isoformat()}[corrupt]
+            connection.execute('UPDATE erasure_requests SET early_approved_at=?', (bad,))
+        connection.commit()
+    with pytest.raises(ErasureAuthorityError, match='fixed deadline|early approval time'):
+        ErasureAuthority.open(tmp_path, master_key=_MASTER, read_only=True)
+
+
+@pytest.mark.parametrize('status', ['pending', 'undone'])
+def test_unstarted_request_cannot_hold_an_early_approval(tmp_path, status):
+    from contextlib import closing
+
+    from daecore.security.key_material import derive_erasure_ledger_key
+    from daecore.storage.database import open_encrypted_db
+
+    request = ErasureRequest('fg_' + 'a' * 32, 'all', None, 1, 1, 0, 0, 0, 'pending', _NOW, _NOW + timedelta(days=1))
+    with _write_authority(), ErasureAuthority.open(tmp_path, master_key=_MASTER, create=True) as ledger:
+        ledger.create_request(request, [_target('memory', 'b')])
+        if status == 'undone':
+            ledger.undo_request(request.request_id, at=_NOW)
+    with closing(open_encrypted_db(erasure_ledger_path(tmp_path), derive_erasure_ledger_key(_MASTER))) as conn:
+        with pytest.raises(IntegrityError):
+            conn.execute('UPDATE erasure_requests SET early_approved_at=?', (_NOW.isoformat(),))
+        conn.rollback()
+        conn.execute('PRAGMA ignore_check_constraints=ON')
+        conn.execute('UPDATE erasure_requests SET early_approved_at=?', (_NOW.isoformat(),))
+        conn.commit()
+    with pytest.raises(ErasureAuthorityError):
+        ErasureAuthority.open(tmp_path, master_key=_MASTER, read_only=True)
+
+
+def test_a_request_that_becomes_due_after_approval_keeps_an_ordinary_receipt(tmp_path):
+    created = datetime.now(UTC) - timedelta(hours=23)
+    due = created + timedelta(hours=24)
+    request = ErasureRequest('fg_' + 'a' * 32, 'all', None, 1, 1, 0, 0, 0, 'pending', created, due)
+    with _write_authority(), ErasureAuthority.open(tmp_path, master_key=_MASTER, create=True) as ledger:
+        ledger.create_request(request, [_target('due', 'a')])
+        offer, = ledger.execution_offers()
+        approval = offer.confirm(lambda _: True)
+        assert approval.at < due
+        with pytest.raises(ErasureAuthorityError, match='early approval time'):
+            ledger.begin_execution(request.request_id, at=approval.at - timedelta(seconds=1), approval=approval)
+        assert ledger.request(request.request_id) == request and ledger.marker_count() == 0
+        receipt, _ = ledger.begin_execution(request.request_id, at=due, approval=approval)
+        assert receipt.early_approved_at is None and receipt.started_at == due
+    with ErasureAuthority.open(tmp_path, master_key=_MASTER, read_only=True) as reader:
+        assert reader.request(request.request_id) == receipt
+
+
 def test_completion_clock_rollback_cannot_corrupt_the_durable_request(tmp_path):
     target = _target('clock rollback', 'a')
     request_id = 'fg_' + 'f' * 32
@@ -46,14 +168,19 @@ def test_completion_clock_rollback_cannot_corrupt_the_durable_request(tmp_path):
             assert reopened.complete_request(request_id, at=due + timedelta(seconds=1)).status == 'completed'
 
 
-def test_failed_marker_write_rolls_back_execution_and_can_retry(tmp_path):
+@pytest.mark.parametrize('early', [False, True])
+def test_failed_marker_write_rolls_back_execution_and_can_retry(tmp_path, early):
     target = _target('partial execution', 'a')
     request_id = 'fg_' + 'a' * 32
-    due = _NOW + timedelta(hours=24)
-    request = ErasureRequest(request_id, 'all', None, 1, 1, 0, 0, 0, 'pending', _NOW, due)
+    created = datetime.now(UTC) - timedelta(minutes=5) if early else _NOW
+    due = created + timedelta(hours=24)
+    request = ErasureRequest(request_id, 'all', None, 1, 1, 0, 0, 0, 'pending', created, due)
     with _write_authority():
         with ErasureAuthority.open(tmp_path, master_key=_MASTER, create=True) as authority:
             authority.create_request(request, [target])
+            offer, = authority.execution_offers()
+            approval = offer.confirm(lambda _: early)
+            start = datetime.now(UTC) if early else due
             # Fail after the exact-incarnation insert, using the real database.
             authority._conn.execute(
                 'CREATE TEMP TRIGGER reject_identity BEFORE INSERT ON erasure_markers '
@@ -61,14 +188,15 @@ def test_failed_marker_write_rolls_back_execution_and_can_retry(tmp_path):
                 "BEGIN SELECT RAISE(ABORT, 'injected identity write failure'); END"
             )
             with pytest.raises(IntegrityError, match='injected identity write failure'):
-                authority.begin_execution(request_id, at=due)
+                authority.begin_execution(request_id, at=start, approval=approval)
             assert authority.request(request_id) == request
             assert authority.targets(request_id) == (target,)
             assert authority.generation() == authority.marker_count() == 0
             assert authority.markers() == {}
         with ErasureAuthority.open(tmp_path, master_key=_MASTER) as reopened:
-            started, targets = reopened.begin_execution(request_id, at=due)
+            started, targets = reopened.begin_execution(request_id, at=start, approval=approval)
             assert started.status == 'executing' and started.generation == 1
+            assert started.early_approved_at == (approval.at if early else None)
             assert targets == (target,)
             assert reopened.marker_count() == 2
             reopened.complete_request(request_id, at=due)
@@ -127,7 +255,7 @@ def _mark(home, *targets: ErasureTarget) -> int:
 
 
 def test_absent_ledger_is_empty_only_at_generation_zero(tmp_path):
-    assert ERASURE_LEDGER_SCHEMA_VERSION == 7
+    assert ERASURE_LEDGER_SCHEMA_VERSION == 8
     home = tmp_path / 'home'
     home.mkdir()
     snapshot = erasure_admission(home, generation_floor=0, master_key=_MASTER)
@@ -360,14 +488,15 @@ def test_identity_marker_cannot_stand_in_for_the_exact_incarnation(tmp_path):
         ErasureAuthority.open(home, master_key=_MASTER)
 
 
-def test_predecessor_schema_is_named_before_ddl_comparison(tmp_path):
+@pytest.mark.parametrize('previous', ['2', '7'])
+def test_predecessor_schema_is_named_before_ddl_comparison(tmp_path, previous):
     home = tmp_path / 'home'
     home.mkdir()
     _mark(home, _target('schema cut', 'f'))
     with _write_authority():
         with ErasureAuthority.open(home, master_key=_MASTER) as authority:
             authority._conn.execute(
-                "UPDATE erasure_meta SET value = '2' WHERE key = 'schema_version'"
+                "UPDATE erasure_meta SET value = ? WHERE key = 'schema_version'", (previous,)
             )
             authority._conn.commit()
 

@@ -94,8 +94,8 @@ serve restored memory beside an unfinished index. See
 adds new saved memories alongside the ones already on this device. It works
 without a workspace and while agent memory is connected. You can link projects with the same Git remote or a unique matching name. If several local folders share the remote, run `daecore add FOLDER` on the one you want. An exact match keeps
 its local state, even if the memory is retired. Both commands need an interactive terminal.
-Export is available while Daecore is disabled. Enable Daecore before adding
-memories on this device.
+Export is available while Daecore is disabled if no forget request is outstanding.
+Enable Daecore to run a scheduled forget during export or to add memories on this device.
 
 Agent memory from the exporting device becomes saved memory. Documents,
 settings and agent app connections stay on their original device.

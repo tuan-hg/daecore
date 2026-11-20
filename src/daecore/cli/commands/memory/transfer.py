@@ -170,6 +170,27 @@ class FileScreen(ExitStack):
         self._open('Export memories')
         return approve_export(preview, stream=self.stream, input_fn=input_fn)
 
+    def approve_forget(self, request, *, input_fn=None):
+        from daecore.cli.common import forget_scope_label
+
+        self._open('Export memories')
+        count = term.count(request.record_count, 'memory', 'memories')
+        _row('Permanent forget', f'{forget_scope_label(request.scope)} · {count}', stream=self.stream)
+        when = term.format_when(request.execute_after)
+        if request.status == 'executing':
+            prompt = f'The permanent forget scheduled for {when} has started. Finish it now to continue exporting?'
+        else:
+            prompt = (f'A permanent forget is scheduled for {when}. Run it now so it isn\'t left behind? '
+                      "It can't be undone after that.")
+        try:
+            return term.confirm(prompt, stream=self.stream, input_fn=input_fn)
+        except KeyboardInterrupt:
+            return False
+        except RuntimeError as exc:
+            if isinstance(exc.__cause__, EOFError):
+                return False
+            raise
+
     def approve_link(self, offer, *, input_fn=None):
         from daecore.cli.common import project_link_prompt
 
@@ -256,7 +277,7 @@ def cmd_export(args) -> int:
             outcome = ExportOutcome(False, 'Open an interactive terminal to save an export file.', refusal_code='usage')
         else:
             outcome = export_memories(load_config(), folder=Path(args.folder),
-                                      approve=screen.approve_export, show_code=screen.saved,
+                                      approve=screen.approve_export, approve_forget=screen.approve_forget, show_code=screen.saved,
                                       progress=None if args.json else screen.progress)
         return screen.finish(outcome)
 

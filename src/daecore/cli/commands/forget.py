@@ -1,7 +1,7 @@
 """The `daecore forget` command: schedule, inspect, and undo final erasure.
 
 One leaf owns three actions. A ``mem_`` reference, ``--workspace``, or
-``--all`` schedules permanent erasure after the fixed 24-hour wait; ``forget
+``--all`` schedules permanent erasure with a 24-hour undo window; ``forget
 status [REQUEST]`` reads encrypted request state without executing anything;
 ``forget undo REQUEST`` cancels a still-pending request. The handler is an
 adapter: resolution, approval, the delay, and the state machine live in
@@ -21,7 +21,7 @@ from pathlib import Path
 
 from daecore import exit_codes, term
 from daecore.cli import machine
-from daecore.cli.common import shown_error
+from daecore.cli.common import forget_scope_label, shown_error
 from daecore.cli.content_output import emit_content
 from daecore.config import load_config
 from daecore.evidence_identity import (
@@ -83,19 +83,6 @@ def _render_failure(label: str, exc: Exception, *, fix: str, json_mode: bool,
     return exit_codes.FAILED
 
 
-def _scope_label(scope: dict) -> str:
-    kind = scope.get('kind')
-    if kind == 'record':
-        return f'memory {scope.get("reference", "")}'
-    if kind == 'workspace':
-        from daecore.workspace.project_links import UNKNOWN_PROJECT
-
-        return f'workspace {scope.get("workspace_label") or UNKNOWN_PROJECT}'
-    if kind == 'filter':
-        return f'filtered owned memory · {scope["state"]} revisions'
-    return 'ALL owned memory'
-
-
 def _request_payload(request: ForgetRequest, show) -> dict:
     return {
         'request_id': request.request_id,
@@ -137,7 +124,7 @@ def _render_impact(plan: ForgetPlan) -> None:
     term.step(
         'warn',
         'Permanent erasure request',
-        detail=f'{count} {noun} · {_scope_label(plan.scope)}',
+        detail=f'{count} {noun} · {forget_scope_label(plan.scope)}',
         stream=sys.stdout,
     )
     term.step('info', f"{term.count(plan.direct_match_count, 'direct match', 'direct matches')} · "
@@ -392,7 +379,7 @@ def _status(args, show) -> int:
     term.header('Forget requests', stream=sys.stdout)
     dot = term.glyph('·', sys.stdout)
     for request in requests:
-        what = f"{_scope_label(request.scope)} {dot} {term.count(request.record_count, 'record')}"
+        what = f"{forget_scope_label(request.scope)} {dot} {term.count(request.record_count, 'record')}"
         if request.completed_at:
             detail = f'erased {term.format_when(request.completed_at)} {dot} {what}'
         elif request.undone_at:

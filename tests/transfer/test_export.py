@@ -4,6 +4,269 @@ import pytest
 from tests.transfer._harness import DESTINATION_USER
 
 
+def _forget_state(homes):
+    from daecore.config import load_config
+    from daecore.memory.canonical.erasure_ledger import ErasureAuthority
+
+    with homes.as_source(), ErasureAuthority.open(homes.source, key_config=load_config(), read_only=True) as ledger:
+        return ledger.requests(include_closed=True), ledger.generation(), ledger.marker_count()
+
+
+def interrupt_forget_export(folder, boundary):
+    """Child entry point: stop on a real owner boundary without running cleanup."""
+    import os
+    from pathlib import Path
+    from unittest.mock import patch
+
+    from daecore.config import load_config
+    from daecore.daemon import operation_hooks
+    from daecore.memory.canonical.erasure_ledger import ErasureAuthority
+    from daecore.transfer.export import export_memories
+    from tests.transfer._harness import cli_operation
+
+    operation_hooks.install()
+
+    def stop(*_args, **_kwargs):
+        os._exit(97)
+
+    def report(label, _total):
+        if boundary == 'answered' and label == 'Running permanent forgets':
+            stop()
+
+    original = ErasureAuthority.begin_execution
+
+    def seal(*args, **kwargs):
+        receipt = original(*args, **kwargs)
+        if boundary == 'sealed':
+            stop()
+        return receipt
+
+    finish = ErasureAuthority.complete_request
+
+    def complete(*args, **kwargs):
+        if boundary == 'erased':
+            stop()
+        receipt = finish(*args, **kwargs)
+        if boundary == 'completed':
+            stop()
+        return receipt
+
+    with (cli_operation('memory export'), patch.object(ErasureAuthority, 'begin_execution', seal),
+          patch.object(ErasureAuthority, 'complete_request', complete)):
+        export_memories(load_config(), folder=Path(folder), approve=lambda _: False, approve_forget=lambda _: True,
+                        progress=report, show_code=lambda *_: None)
+
+
+@pytest.mark.parametrize('boundary', ['answered', 'sealed', 'erased', 'completed'])
+def test_interrupted_early_forget_keeps_its_exact_durable_boundary(homes, boundary):
+    import subprocess
+    import sys
+
+    from daecore.config import load_config
+    from daecore.memory.store import MemoryStore
+
+    doomed, kept = homes.seed_source(imported=False, owned=2)['records']
+    homes.schedule_source_forget(doomed.id)
+    child = subprocess.run([sys.executable, '-c',
+                            'import sys; from tests.transfer.test_export import interrupt_forget_export; '
+                            'interrupt_forget_export(*sys.argv[1:])', str(homes.exchange), boundary],
+                           env=homes.env_for(homes.source, homes.source_user), capture_output=True, timeout=60)
+    assert child.returncode == 97, child.stderr
+    (request,), generation, count = _forget_state(homes)
+    assert not list(homes.exchange.glob('*.daecore'))
+    assert request.status == {'answered': 'pending', 'sealed': 'executing',
+                              'erased': 'executing', 'completed': 'completed'}[boundary]
+    assert generation == (boundary != 'answered') and count == generation * 2
+    assert (request.early_approved_at is None) == (boundary == 'answered')
+    records = homes.read_store(homes.source, homes.source_user)['records']
+    assert (doomed.id in records) == (boundary in {'answered', 'sealed'})
+    if boundary in {'answered', 'erased'}:
+        # An ordinary live open respects an unsealed deadline, and resumes a sealed
+        # operation even if its original deadline is still in the future.
+        with homes.as_source():
+            MemoryStore(load_config(), create=False).close()
+        assert _forget_state(homes)[0][0].status == ('pending' if boundary == 'answered' else 'completed')
+    prompts = []
+    result, _ = homes.export(approve_forget=lambda r: prompts.append(r.status) or True)
+    assert result.ok, result.detail
+    assert prompts == {'answered': ['pending'], 'sealed': ['executing'], 'erased': [], 'completed': []}[boundary]
+    assert set(homes.read_store(homes.source, homes.source_user)['records']) == {kept.id}
+    assert _forget_state(homes)[1:] == (1, 2)
+
+
+@pytest.mark.parametrize('accept_all', [False, True])
+def test_export_asks_about_each_forget_before_starting_any(homes, accept_all):
+    records = homes.seed_source(imported=False, owned=3)['records']
+    ids = [homes.schedule_source_forget(r.id) for r in records[:2]]
+    before = _forget_state(homes)
+    offers = []
+
+    def answer(request):
+        assert _forget_state(homes) == before
+        offers.append(request.request_id)
+        return accept_all or len(offers) == 1
+
+    steps = []
+    result, code = homes.export(approve_forget=answer, progress=lambda label, position: steps.append((label, position)))
+    assert offers == ids
+    assert [p for label, p in steps if label == 'Running permanent forgets'] == (
+        [(0, 2), (1, 2), (2, 2)] if accept_all else []
+    )
+    if not accept_all:
+        assert result.refusal_code == 'source_erasure_pending'
+        assert code is None and not list(homes.exchange.iterdir())
+        assert _forget_state(homes) == before
+        return
+    assert result.ok, result.detail
+    assert result.offered_counts['records'] == 1
+    receipts, generation, markers = _forget_state(homes)
+    assert generation == 2 and markers == 4
+    for prior, receipt in zip(before[0], receipts, strict=True):
+        assert receipt.execute_after == prior.execute_after
+        assert receipt.status == 'completed'
+        assert receipt.created_at <= receipt.early_approved_at <= receipt.started_at < receipt.execute_after
+    homes.prepare_destination()
+    added = homes.import_file(result.path, code)
+    assert added.ok, added.detail
+    assert set(homes.read_store(homes.destination, DESTINATION_USER)['records']) == {records[2].id}
+
+
+def test_new_forget_during_prompt_invalidates_all_answers(homes):
+    records = homes.seed_source(imported=False, owned=2)['records']
+    homes.schedule_source_forget(records[0].id)
+
+    def answer(request):
+        homes.schedule_source_forget(records[1].id)
+        return True
+
+    result, code = homes.export(approve_forget=answer)
+    assert result.refusal_code == 'source_erasure_pending' and code is None
+    requests, generation, markers = _forget_state(homes)
+    assert len(requests) == 2 and all(r.status == 'pending' for r in requests)
+    assert generation == markers == 0
+
+
+def test_export_needs_its_key_before_offering_to_shorten_a_forget(homes, monkeypatch):
+    from daecore.security import key_material
+
+    record, = homes.seed_source(imported=False, owned=1)['records']
+    homes.schedule_source_forget(record.id)
+    before = _forget_state(homes)
+
+    def unavailable(**kwargs):
+        raise key_material.KeyMaterialUnavailableError('key unavailable')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(key_material, 'resolve_master', unavailable)
+        result, code = homes.export(approve_forget=lambda _: pytest.fail('asked before key resolution'))
+    assert result.refusal_code == 'key_material_unavailable' and code is None
+    assert _forget_state(homes) == before
+
+
+def test_undo_during_the_offer_wins_and_requires_a_fresh_export(homes):
+    from daecore.config import load_config
+    from daecore.memory.forget import undo_forget
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    record, = homes.seed_source(imported=False, owned=1)['records']
+    request_id = homes.schedule_source_forget(record.id)
+
+    def answer(request):
+        with operation_scope('daecore.cli.forget.undo', initiator=Initiator.CLI):
+            undo_forget(load_config(), request.request_id)
+        return True
+
+    result, code = homes.export(approve_forget=answer)
+    assert result.refusal_code == 'source_erasure_pending' and code is None
+    assert 'changed during approval' in result.detail
+    (receipt,), generation, markers = _forget_state(homes)
+    assert receipt.request_id == request_id and receipt.status == 'undone'
+    assert receipt.early_approved_at is None and generation == markers == 0
+    result, _ = homes.export(approve_forget=lambda _: pytest.fail('an undone request was offered'))
+    assert result.ok and result.offered_counts['records'] == 1
+
+
+@pytest.mark.parametrize('later_forget', [False, True])
+def test_finishing_a_forget_precedes_the_export_decision(homes, later_forget):
+    doomed, kept = homes.seed_source(imported=False, owned=2)['records']
+    initial = homes.schedule_source_forget(doomed.id)
+    shown = []
+
+    def approve_file(preview):
+        assert preview.manifest.counts['records'] == 1
+        if later_forget:
+            homes.schedule_source_forget(kept.id)
+        return later_forget
+
+    result, code = homes.export(approve_forget=lambda r: shown.append(r.request_id) or True, approve=approve_file)
+    assert result.refusal_code == ('source_erasure_pending' if later_forget else 'declined')
+    assert code is None and not list(homes.exchange.glob('*.daecore'))
+    requests, generation, markers = _forget_state(homes)
+    assert shown == [initial] and generation == 1 and markers == 2
+    assert [r.status for r in requests] == (['completed', 'pending'] if later_forget else ['completed'])
+    assert set(homes.read_store(homes.source, homes.source_user)['records']) == {kept.id}
+
+
+def test_running_a_forget_applies_older_sealed_exclusions_before_advancing_the_store(homes):
+    older, scheduled, kept = homes.seed_source(imported=False, owned=3)['records']
+    homes.schedule_source_forget(scheduled.id)
+    homes.seal_source_erasure(older.id, older.incarnation_id)
+    assert older.id in homes.read_store(homes.source, homes.source_user)['records']
+    outcome, _ = homes.export(approve_forget=lambda _: True)
+    assert outcome.ok, outcome.detail
+    assert outcome.offered_counts['records'] == 1
+    assert set(homes.read_store(homes.source, homes.source_user)['records']) == {kept.id}
+
+
+@pytest.mark.parametrize('scope', ['user', 'project'])
+@pytest.mark.parametrize('at_prompt', [False, True])
+def test_disabled_device_cannot_end_a_forget_window(homes, scope, at_prompt):
+    from pathlib import Path
+
+    from daecore.enablement import sentinel_path
+
+    record, = homes.seed_source(imported=False, owned=1)['records']
+    homes.schedule_source_forget(record.id)
+    before = _forget_state(homes)
+    with homes.as_source():
+        sentinel = sentinel_path(scope, Path.cwd())
+    sentinel.parent.mkdir(parents=True, exist_ok=True)
+    if not at_prompt:
+        sentinel.write_text('{}')
+    asked = []
+
+    def answer(request):
+        asked.append(request.request_id)
+        sentinel.write_text('{}')
+        return True
+
+    result, code = homes.export(approve_forget=answer)
+    assert result.refusal_code == 'source_erasure_pending' and code is None
+    assert len(asked) == int(at_prompt)
+    assert _forget_state(homes) == before
+
+
+@pytest.mark.parametrize('unreadable', ['project', 'user'])
+def test_unreadable_enablement_at_admission_preserves_the_undo_window(homes, monkeypatch, unreadable):
+    from daecore import enablement
+
+    record, = homes.seed_source(imported=False, owned=1)['records']
+    homes.schedule_source_forget(record.id)
+    before = _forget_state(homes)
+    probe = enablement.sentinel_state
+
+    def answer(request):
+        def read(*, scope, project_root=None):
+            return 'indeterminate' if scope == unreadable else probe(scope=scope, project_root=project_root)
+        monkeypatch.setattr(enablement, 'sentinel_state', read)
+        return True
+
+    result, code = homes.export(approve_forget=answer)
+    assert result.refusal_code == 'source_erasure_pending' and code is None
+    assert _forget_state(homes) == before
+
+
 def test_successful_export_leaves_only_the_file_and_allows_relocation(homes):
     from daecore.operation_files import WorkArea
 
@@ -166,7 +429,8 @@ def test_an_invalid_destination_is_refused_before_reading_the_store(homes, monke
     monkeypatch.setattr(snapshot, 'capture_source_snapshot', unexpected)
     with homes.as_source(), cli_operation('memory export'):
         for folder in (homes.source, homes.exchange / 'absent'):
-            refused = export_memories(load_config(), folder=folder, approve=unexpected, show_code=unexpected)
+            refused = export_memories(load_config(), folder=folder, approve=unexpected,
+                                      approve_forget=unexpected, show_code=unexpected)
             assert refused.refusal_code == 'export_folder_invalid'
     assert not homes.source_staging_paths()
 

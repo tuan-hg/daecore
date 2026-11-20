@@ -1,7 +1,7 @@
 """Plan, schedule, and execute final delayed owned-memory erasure.
 
-The public workflow is intentionally small: resolve one exact impact, approve
-it, wait 24 hours, optionally undo while pending, then converge forward. All
+Each request holds one exact impact. It can be undone while pending, or
+started at its deadline or by explicit approval during export. All
 durable protocol state lives inside the encrypted erasure authority; this
 module owns domain planning and canonical-store application only.
 """
@@ -81,9 +81,9 @@ def _home(config) -> Path:
     return daecore_home_for(config)
 
 
-def _open_authority(config, *, create: bool = False) -> ErasureAuthority:
+def _open_authority(config, *, create: bool = False, master_key: bytes | None = None) -> ErasureAuthority:
     return ErasureAuthority.open(
-        _home(config), key_config=config, create=create,
+        _home(config), key_config=config, master_key=master_key, create=create,
     )
 
 
@@ -399,6 +399,72 @@ def execute_due_forgets(
     now: datetime | None = None,
     store: MemoryStore | None = None,
 ) -> list[ForgetExecutionResult]:
+    return _execute_forgets(config, now=now, store=store)
+
+
+class ForgetStillPending(ForgetError):
+    def __init__(self, count: int) -> None:
+        self.count = count
+        super().__init__('permanent forget requests are still outstanding')
+
+
+def _enabled_here(config) -> bool:
+    from daecore.enablement import sentinel_state_any
+    from daecore.paths import home
+
+    # The child operation's admission and both disable sentinels belong to the active home.
+    return _home(config).resolve() == home().resolve() and sentinel_state_any(project_root=Path.cwd()) == 'enabled'
+
+
+def _check_approved_set(authority: ErasureAuthority, approvals, store: MemoryStore) -> None:
+    offers = authority.execution_offers()
+    if not _enabled_here(store.authority_config) or offers != tuple(a.offer for a in approvals):
+        raise ForgetStillPending(len(offers))
+    if authority.generation() < store.database.erasure_generation_floor():
+        raise ForgetError('the forget ledger is older than the memory store')
+
+
+def offer_outstanding_forgets(config, *, master_key: bytes, ask: Callable[[ForgetRequest], bool],
+                             progress: Callable[[int, int], None]) -> None:
+    """Collect all answers without a writer, then admit only those exact requests."""
+    from daecore import exception_text
+    from daecore.memory.canonical.access_lock import StoreAccessBusyError
+    from daecore.memory.correction_dependencies import CorrectionIsolationError
+    from daecore.memory.store import (
+        MemoryStore,
+        MemoryStoreIntegrityError,
+        MemoryStoreWriteError,
+        StoreNotProvisionedError,
+    )
+    from daecore.security.key_material import derive_memory_key
+    from daecore.storage.database import EncryptedDbUnavailable, StoreFsUnsafeError
+
+    with ErasureAuthority.open(_home(config), master_key=master_key, read_only=True) as authority:
+        offers = authority.execution_offers()
+    if not offers:
+        return
+    approvals = []
+    for offer in offers:
+        if not _enabled_here(config) or (approval := offer.confirm(ask)) is None:
+            raise ForgetStillPending(len(offers))
+        approvals.append(approval)
+    progress(0, len(approvals))
+    with due_forget_mutation_unit() as admitted:
+        if not admitted or not _enabled_here(config):
+            raise ForgetStillPending(len(offers))
+        # An ordinary active open sweeps due work on construction. This executor
+        # takes publication and the store writer itself before admitting the set.
+        try:
+            with closing(MemoryStore(config, create=False, encryption_key=derive_memory_key(master_key))) as store:
+                _execute_forgets(config, store=store, approvals=approvals, master_key=master_key, progress=progress)
+        except (StoreAccessBusyError, StoreNotProvisionedError, StoreFsUnsafeError, MemoryStoreIntegrityError,
+                MemoryStoreWriteError, CorrectionIsolationError, EncryptedDbUnavailable, OSError, *DB_ERRORS) as exc:
+            raise ForgetError(f'this device could not finish permanent erasure: {exception_text.reason(exc)}') from exc
+
+
+def _execute_forgets(config, *, now: datetime | None = None, store: MemoryStore | None = None,
+                     approvals=None, master_key: bytes | None = None,
+                     progress: Callable[[int, int], None] | None = None) -> list[ForgetExecutionResult]:
     from daecore.memory.publication import exclusive_publication
 
     at = now or _utc_now()
@@ -407,63 +473,81 @@ def execute_due_forgets(
     results: list[ForgetExecutionResult] = []
     first_error: Exception | None = None
     try:
-        with _open_authority(config) as observer:
-            pending_cancellations = observer.pending_cancellations()
-        if pending_cancellations:
-            reconcile_erasure_publication(config, store=store)
         with ExitStack() as resources:
             try:
                 resources.enter_context(exclusive_publication(timeout_seconds=store.lock_wait_seconds()))
             except TimeoutError as exc:
                 raise ForgetError('content publication is busy; retry permanent erasure') from exc
+            authority = resources.enter_context(_open_authority(config, master_key=master_key))
+            needs_recovery = bool(authority.pending_cancellations())
+            if approvals is not None:
+                # This private handle skipped ordinary open-time convergence. Apply
+                # any older sealed exclusions before a new execution advances its floor.
+                needs_recovery |= authority.generation() > store.database.erasure_generation_floor()
+            if needs_recovery and approvals is not None:
+                with store._locked():
+                    _check_approved_set(authority, approvals, store)
+            if needs_recovery:
+                reconcile_erasure_publication(config, store=store)
             with store._locked():
-                with _open_authority(config) as authority:
-                    for request in authority.due_requests(at=at):
-                        try:
-                            targets = authority.targets(request.request_id)
+                if approvals is None:
+                    selected = ((r, None) for r in authority.due_requests(at=at))
+                else:
+                    _check_approved_set(authority, approvals, store)
+                    selected = ((a.offer.request, a) for a in approvals)
+                for request, approval in selected:
+                    try:
+                        targets = approval.offer.targets if approval is not None else authority.targets(request.request_id)
 
-                            def admit(prepared, request_id=request.request_id, targets=targets):
-                                observed = dict(prepared.successions)
-                                executing, _targets = authority.begin_execution(
-                                    request_id, at=at, successions=observed,
-                                )
-                                if executing.generation is None:
-                                    raise ForgetError(f'{request_id} has no erasure generation')
-                                return authority.permission_for(targets, observed,
-                                                                referenced_instances=prepared.referenced_instances)
+                        def admit(prepared, request_id=request.request_id, targets=targets, approval=approval):
+                            observed = dict(prepared.successions)
+                            if approval is not None and not _enabled_here(config):
+                                raise ForgetStillPending(len(approvals))
+                            executing, _targets = authority.begin_execution(
+                                request_id, at=_utc_now() if approval is not None else at,
+                                successions=observed, approval=approval,
+                            )
+                            if executing.generation is None:
+                                raise ForgetError(f'{request_id} has no erasure generation')
+                            return authority.permission_for(targets, observed,
+                                                            referenced_instances=prepared.referenced_instances)
 
-                            counts = store.database.commit_erasure(
-                                {
-                                    target.record_id: target.incarnation_id
-                                    for target in targets
-                                },
-                                retained_successions=authority.successions_for(targets),
-                                admit=admit,
-                            )
-                        except Exception as exc:  # noqa: BLE001 - the sweep raises its first failure after the rest run
-                            _record_request_error(authority, request.request_id, exc)
-                            _invalidate_watermark(config)
-                            if first_error is None:
-                                first_error = exc
-                            continue
-                        try:
-                            authority.complete_request(request.request_id, at=at)
-                        except Exception as exc:  # noqa: BLE001 - erasure is committed; its receipt is retried
-                            # The irreversible marker and canonical deletion are
-                            # already committed. A receipt-finalization failure is
-                            # retryable housekeeping, not grounds to expose a
-                            # deleted incarnation or wedge every unrelated read.
-                            _record_request_error(authority, request.request_id, exc)
-                            _invalidate_watermark(config)
-                            continue
-                        _invalidate_watermark(config)
-                        results.append(
-                            ForgetExecutionResult(
-                                request_id=request.request_id,
-                                records_erased=request.record_count,
-                                events_deleted=counts.events_deleted,
-                            )
+                        counts = store.database.commit_erasure(
+                            {
+                                target.record_id: target.incarnation_id
+                                for target in targets
+                            },
+                            retained_successions=authority.successions_for(targets),
+                            admit=admit,
                         )
+                    except Exception as exc:  # noqa: BLE001 - the sweep raises its first failure after the rest run
+                        if approvals is not None:
+                            raise
+                        _record_request_error(authority, request.request_id, exc)
+                        _invalidate_watermark(config)
+                        if first_error is None:
+                            first_error = exc
+                        continue
+                    try:
+                        authority.complete_request(request.request_id, at=_utc_now() if approval is not None else at)
+                    except Exception as exc:  # noqa: BLE001 - erasure is committed; its receipt is retried
+                        # The irreversible marker and canonical deletion are
+                        # already committed. A receipt-finalization failure is
+                        # retryable housekeeping, not grounds to expose a
+                        # deleted incarnation or wedge every unrelated read.
+                        _record_request_error(authority, request.request_id, exc)
+                        _invalidate_watermark(config)
+                        continue
+                    _invalidate_watermark(config)
+                    results.append(
+                        ForgetExecutionResult(
+                            request_id=request.request_id,
+                            records_erased=request.record_count,
+                            events_deleted=counts.events_deleted,
+                        )
+                    )
+                    if progress is not None:
+                        progress(len(results), len(approvals))
             if first_error is not None:
                 if results:
                     raise ForgetSweepPartialError(
@@ -562,6 +646,7 @@ __all__ = [
     'FORGET_DELAY',
     'ForgetExecutionResult',
     'ForgetRequest',
+    'ForgetStillPending',
     'ForgetSweepPartialError',
     'due_forget_mutation_unit',
     'erasure_convergence_required',
@@ -571,6 +656,7 @@ __all__ = [
     'find_request',
     'forget_watermark',
     'list_requests',
+    'offer_outstanding_forgets',
     'reconcile_erasure_publication',
     'schedule_forget',
     'undo_forget',

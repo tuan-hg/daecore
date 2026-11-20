@@ -255,7 +255,7 @@ def _answer_yes():
     return 'y'
 
 
-def memory_export(*, converted=24, combined=0):
+def memory_export(*, converted=24, combined=0, scheduled=False):
     from daecore.cli.commands.memory.transfer import FileScreen
     from daecore.transfer.contracts import ExportOutcome
     from daecore.transfer.export import ExportPreview
@@ -267,6 +267,12 @@ def memory_export(*, converted=24, combined=0):
                             total_bytes=3565158)
     with FileScreen(stream=sys.stdout) as screen:
         screen.progress('Preparing saved memories', None)
+        if scheduled:
+            request = SimpleNamespace(scope={'kind': 'workspace', 'workspace_label': 'Atlas'}, status='pending',
+                                      record_count=2, execute_after='2026-11-14T09:00:00Z')
+            screen.approve_forget(request, input_fn=_answer_yes)
+            screen.progress('Running permanent forgets', (1, 1))
+            screen.progress('Preparing saved memories', None)
         screen.approve_export(preview, input_fn=_answer_yes)
         screen.progress('Writing the export file', (outcome.total_bytes, outcome.total_bytes))
         screen.saved(parse_code('amber lantern copper museum velvet pebble'), outcome)
@@ -986,6 +992,7 @@ SCREENS = {'front': render_front_door,
            'doctor': doctor, 'doctor-verbose': lambda: doctor(verbose=True), 'memory-health': memory_health,
            'restore': restore, 'export': memory_export, 'export-saved': lambda: memory_export(converted=0),
            'export-duplicates': lambda: memory_export(combined=6),
+           'export-forget': lambda: memory_export(scheduled=True),
            'import': memory_import, 'import-mixed': lambda: memory_import(mixed=True),
            'import-low-space': lambda: memory_import(enough_space=False),
            'import-file-deleted': lambda: memory_import(finish='deleted'),

@@ -104,7 +104,7 @@ def test_screens_show_dates_as_people_read_them_and_close_each_problem_with_one_
     for path in sorted(SNAPSHOTS.glob('*.txt')):
         lines = path.read_text(encoding='utf-8').splitlines()
         for line in lines:
-            if path.name.split('.')[0] in {'export', 'export-saved', 'export-duplicates'}:
+            if path.name.split('.')[0] in {'export', 'export-saved', 'export-duplicates', 'export-forget'}:
                 # The dated filename must be shown verbatim so the operator can find it.
                 line = re.sub(r'daecore-memories-\d{4}-\d{2}-\d{2}(?:-\d+)?\.daecore\b', '<export file>', line)
             assert not _RAW_DATE.search(line), (path.name, line)

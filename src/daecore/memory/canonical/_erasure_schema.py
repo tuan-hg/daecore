@@ -23,7 +23,7 @@ from ._erasure_records import (
     strict_time,
 )
 
-ERASURE_LEDGER_SCHEMA_VERSION = 7
+ERASURE_LEDGER_SCHEMA_VERSION = 8
 
 
 _META_DDL = """
@@ -67,6 +67,7 @@ CREATE TABLE erasure_requests (
     undone_at                 TEXT,
     generation                INTEGER CHECK (generation IS NULL OR generation > 0),
     last_error                TEXT,
+    early_approved_at         TEXT CHECK (early_approved_at IS NULL OR status IN ('executing', 'completed')),
     CHECK (
         (status = 'pending' AND started_at IS NULL AND completed_at IS NULL
             AND undone_at IS NULL AND generation IS NULL)

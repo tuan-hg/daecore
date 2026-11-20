@@ -10,6 +10,19 @@ if TYPE_CHECKING:
     from daecore.memory.action_preflight import MemoryActionRefusal
 
 
+def forget_scope_label(scope: dict) -> str:
+    kind = scope.get('kind')
+    if kind == 'record':
+        return f'memory {scope.get("reference", "")}'
+    if kind == 'workspace':
+        from daecore.workspace.project_links import UNKNOWN_PROJECT
+
+        return f'workspace {scope.get("workspace_label") or UNKNOWN_PROJECT}'
+    if kind == 'filter':
+        return f'filtered owned memory · {scope["state"]} revisions'
+    return 'ALL owned memory'
+
+
 def project_link_prompt(original: str, target: str, reason: str) -> str:
     return f'Link {original} to {target} here ({reason})?'
 

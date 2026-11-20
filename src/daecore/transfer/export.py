@@ -8,7 +8,7 @@ from contextlib import closing
 from dataclasses import dataclass, replace
 from itertools import chain
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from daecore import disk_capacity, file_probe, term
 from daecore._exclusive_lock import LockHeldError
@@ -34,6 +34,9 @@ from daecore.transfer.export_payload import (
     write_export_payload,
 )
 
+if TYPE_CHECKING:
+    from daecore.memory.forget import ForgetRequest
+
 
 @dataclass(frozen=True)
 class ExportPreview:
@@ -53,8 +56,11 @@ def _require_folder_space(folder: Path, file_bytes: int) -> None:
 
 def export_memories(config: Any, *, folder: Path, approve: Callable[[ExportPreview], bool],
                     show_code: Callable[[ExportCode, ExportOutcome], None], progress: Progress | None = None,
+                    approve_forget: Callable[[ForgetRequest], bool] | None = None,
                     kdf_cost: KdfCost = DEFAULT_KDF_COST) -> ExportOutcome:
+    from daecore.memory.canonical.erasure_ledger import ErasureAuthorityError
     from daecore.memory.canonical.location import resolve_memory_store_location
+    from daecore.memory.forget import ForgetError, ForgetStillPending, offer_outstanding_forgets
     from daecore.memory.publication import checked_handoff
     from daecore.security.key_material import (
         KeyMaterialUnavailableError,
@@ -62,7 +68,11 @@ def export_memories(config: Any, *, folder: Path, approve: Callable[[ExportPrevi
         resolve_master,
     )
     from daecore.time_utils import utc_now
-    from daecore.transfer.snapshot import capture_source_snapshot, refuse_erasure_after_snapshot
+    from daecore.transfer.snapshot import (
+        capture_source_snapshot,
+        pending_forget_refusal,
+        refuse_erasure_after_snapshot,
+    )
     from daecore.workspace.project_links import device_label
 
     home = resolve_memory_store_location(config).home.resolve()
@@ -70,14 +80,14 @@ def export_memories(config: Any, *, folder: Path, approve: Callable[[ExportPrevi
     path = None
     report = progress or silent_progress
     try:
-        report('Preparing saved memories', None)
+        report('Checking forget requests' if approve_forget is not None else 'Preparing saved memories', None)
         folder = Path(folder).resolve()
         if folder.is_relative_to(home) or not file_probe.path_is_dir(folder) or not os.access(folder, os.W_OK):
             raise TransferRefusal('export_folder_invalid', 'choose a writable folder outside the Daecore home')
-        at = utc_now()
-        names = export_destinations(folder, at.astimezone().date())
-        first = next(names)
-        area = WorkArea.for_publication(home, first, in_destination=True)
+        # Reclaim this folder's abandoned streams before measuring space or offering
+        # erasure. The published filename uses the date of the eventual snapshot.
+        candidate = next(export_destinations(folder, utc_now().astimezone().date()))
+        area = WorkArea.for_publication(home, candidate, in_destination=True)
         if file_probe.path_exists(area.root):
             for registered in WorkArea(home).publication_areas():
                 if registered.root == area.root:
@@ -88,6 +98,18 @@ def export_memories(config: Any, *, folder: Path, approve: Callable[[ExportPrevi
             key = bytes(resolve_master(config=config, home=home).key)
         except KeyMaterialUnavailableError as exc:
             raise TransferRefusal('key_material_unavailable', str(exc), repair='daecore doctor') from exc
+        if approve_forget is not None:
+            try:
+                offer_outstanding_forgets(config, master_key=key, ask=approve_forget,
+                                          progress=lambda done, total: report('Running permanent forgets', (done, total)))
+            except ForgetStillPending as exc:
+                raise pending_forget_refusal(exc.count) from exc
+            except (ForgetError, ErasureAuthorityError) as exc:
+                raise TransferRefusal('source_state_inconsistent', str(exc), repair='daecore forget status') from exc
+            report('Preparing saved memories', None)
+        at = utc_now()
+        names = export_destinations(folder, at.astimezone().date())
+        first = next(names)
         export_id = secrets.token_hex(16)
         with WorkArea(home).allocate('export', reference=export_id, reason='export snapshot') as work:
             work.payload.mkdir(mode=0o700)

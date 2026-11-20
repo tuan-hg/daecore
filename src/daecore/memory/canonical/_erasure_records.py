@@ -91,6 +91,7 @@ class ErasureRequest:
     undone_at: datetime | None = None
     generation: int | None = None
     last_error: str | None = None
+    early_approved_at: datetime | None = None
 
     @property
     def scope(self) -> dict[str, str]:
@@ -181,10 +182,12 @@ def _validate_state(request: ErasureRequest) -> None:
 
 
 def _validate_execution_times(request: ErasureRequest) -> None:
-    if (
-        request.started_at is not None
-        and request.started_at < request.execute_after
-    ):
+    approval = request.early_approved_at
+    if approval is not None:
+        if (request.status not in {'executing', 'completed'} or request.started_at is None
+                or not request.created_at <= approval <= request.started_at < request.execute_after):
+            raise ErasureAuthorityError('forget request has an invalid early approval time')
+    elif request.started_at is not None and request.started_at < request.execute_after:
         raise ErasureAuthorityError(
             'forget request execution began before its fixed deadline'
         )
@@ -241,6 +244,8 @@ def request_from_row(row: Any) -> ErasureRequest:
         ),
         generation=(None if row['generation'] is None else int(row['generation'])),
         last_error=(None if row['last_error'] is None else str(row['last_error'])),
+        early_approved_at=(None if row['early_approved_at'] is None
+                           else strict_time(row['early_approved_at'], field='early_approved_at')),
     )
     validate_request(request)
     return request
@@ -264,4 +269,5 @@ def request_row(request: ErasureRequest) -> tuple[Any, ...]:
         format_time(request.undone_at) if request.undone_at else None,
         request.generation,
         request.last_error,
+        format_time(request.early_approved_at) if request.early_approved_at else None,
     )
