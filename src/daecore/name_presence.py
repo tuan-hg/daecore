@@ -73,7 +73,7 @@ def matching_policy_digest() -> str:
 
 # Every published recipe, oldest first, with whether it finds every name the one before it found (None for the
 # first, which has no recorded predecessor). A recipe change adds a row: name history compares the recipes its
-# rows were judged under through this table, and a test fails while the current recipe is missing from it.
+# rows were checked under through this table, and a test fails while the current recipe is missing from it.
 RECIPE_HISTORY = (
     # Before 2026-11-13.
     ('7d10894c2931b3b6f7e0757827ef71de4ead903fb64411fbcd1321a3bb37415c', None),

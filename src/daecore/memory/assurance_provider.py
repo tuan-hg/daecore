@@ -633,6 +633,13 @@ def summarize_round_records(records, enabled: Mapping[str, str]) -> tuple[str, d
     return "code_reference_checks_current", counts, ()
 
 
+_LOG_UNREADABLE = (
+    "The daemon log could not be read, or holds a check record of a shape this version does not write, as after "
+    "returning to an older version; such a record stops counting once the log rotates it out."
+)
+_REGISTRY_UNREADABLE = "The project list (workspaces.toml) could not be read."
+
+
 def _enabled_workspaces(home: Path) -> dict[str, str]:
     from daecore.workspace.registry import load_registry
     from daecore.workspace.scope import display_label
@@ -660,11 +667,17 @@ class CodeReferenceChecksProvider:
     def observe(self, health: HealthContract) -> ProviderResult:
         if health.provider_id != self.provider_id:
             raise ValueError("code reference provider received the wrong health contract")
+        # Each source says which one failed, since the remedy differs.
         try:
-            records, enabled = self._records(), self._workspaces()
+            records = self._records()
         except (OSError, ValueError, TimeoutError, UnicodeError):
             return self._result(ObservationVerdict.WARN, "code_reference_records_unavailable",
-                                {"unavailable_sources": 1})
+                                {"unavailable_sources": 1}, (_LOG_UNREADABLE,))
+        try:
+            enabled = self._workspaces()
+        except (OSError, ValueError, TimeoutError, UnicodeError):
+            return self._result(ObservationVerdict.WARN, "code_reference_records_unavailable",
+                                {"unavailable_sources": 1}, (_REGISTRY_UNREADABLE,))
         reason, counts, details = summarize_round_records(records, enabled)
         verdict = ObservationVerdict.PASS if reason in _CHECKS_PASS else ObservationVerdict.WARN
         return self._result(verdict, reason, counts, details)

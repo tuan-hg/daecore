@@ -30,7 +30,9 @@ def checked(*, unaccounted=0, unchecked=(), **workspaces):
 
 
 def unfinished(reason='cancelled'):
-    return {'kind': 'code_references.round_unfinished', 'level': 'info', 'reason': reason}
+    # A check that must run again names the workspaces it could not check, none here.
+    return {'kind': 'code_references.round_unfinished', 'level': 'info', 'reason': reason,
+            **({'unchecked': {}} if reason == 'must_run_again' else {})}
 
 
 def times(count, row):
@@ -241,6 +243,43 @@ def test_no_corrupted_field_makes_doctor_fail(tmp_path):
     assert tried > 150
 
 
+def test_a_record_that_contradicts_itself_cannot_clear_a_stall(tmp_path):
+    # A finished check's record carrying an unfinished check's parts is no finished check.
+    forged = {**checked(), 'reason': 'failed', 'detail': 'OSError'}
+    write_log(tmp_path, [*times(36, unfinished()), forged])
+    result = CodeReferenceChecksProvider(tmp_path, workspaces=lambda: ENABLED).observe(health_contract())
+    assert result.reason_code == 'code_reference_records_unavailable'
+
+
+def test_no_caller_can_build_a_record_that_contradicts_itself():
+    import pytest
+
+    from daecore.memory.name_state import CheckRecord, RoundTally, UncheckedReason, UnfinishedReason
+
+    tally = RoundTally()
+    tally.observed('ws-a', 1)
+    tally.add('ws-a', 'concluded')
+    unreadable = [('ws-a', UncheckedReason.WORKSPACE_UNAVAILABLE, None)]
+    for build in (lambda: CheckRecord.checked(tally, unreadable),
+                  lambda: CheckRecord.unfinished(UnfinishedReason.CANCELLED, unchecked=unreadable),
+                  lambda: CheckRecord.unfinished(UnfinishedReason.CANCELLED, detail='OSError')):
+        with pytest.raises(ValueError):
+            build()
+
+
+def test_doctor_names_which_file_it_could_not_read(tmp_path):
+    def unreadable():
+        raise ValueError('the registry could not be read')
+
+    write_log(tmp_path, [checked(**BOTH)])
+    result = CodeReferenceChecksProvider(tmp_path, workspaces=unreadable).observe(health_contract())
+    assert (result.reason_code, result.details) == (
+        'code_reference_records_unavailable', ('The project list (workspaces.toml) could not be read.',))
+    write_log(tmp_path, [{**checked(**BOTH), 'unaccounted': -1}])
+    result = CodeReferenceChecksProvider(tmp_path, workspaces=lambda: ENABLED).observe(health_contract())
+    assert result.details[0].startswith('The daemon log could not be read, or holds a check record')
+
+
 def test_a_log_rotated_while_doctor_looks_is_still_read(tmp_path, monkeypatch):
     from daecore import path_lock
     from daecore.observability import rotate
@@ -326,7 +365,11 @@ def test_a_check_record_that_cannot_be_read_makes_the_records_unavailable(tmp_pa
                    {**unfinished(), 'reason': []}, {**unfinished(), 'reason': {}},
                    {**good, 'workspaces': {'ws-a': {}}}, {**good, 'workspaces': {'ws-a': {'eligible': 3, 'unstabl': 1}}},
                    {**good, 'unchecked': {'ws-c': {'reason': 'gone_fishing'}}},
-                   {**unfinished(), 'unchecked': {}}):
+                   {**unfinished(), 'unchecked': {}},
+                   # Parts of the other kind of record, or a part the reason never carries.
+                   {**good, 'reason': 'failed', 'detail': 'OSError'}, {**unfinished(), 'workspaces': {}},
+                   {**unfinished(), 'detail': 'OSError'},
+                   {key: value for key, value in unfinished('must_run_again').items() if key != 'unchecked'}):
         write_log(tmp_path, [good, broken])
         result = CodeReferenceChecksProvider(tmp_path, workspaces=lambda: ENABLED).observe(health_contract())
         assert (result.verdict, result.reason_code) == (

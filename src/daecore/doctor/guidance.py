@@ -55,9 +55,7 @@ _REASON_ACTIONS = {
         "rules. Then rerun `daecore doctor` after the next hourly check."
     ),
     "code_reference_records_unavailable": (
-        "Rerun `daecore doctor`. If it repeats, check that Daecore's folder is readable; if it is, a record in the "
-        "daemon log has a shape this version cannot read, as after returning to an older version, and the warning "
-        "clears once the log rotates it out."
+        "Rerun `daecore doctor`. If it repeats, check that the named file in Daecore's folder is readable."
     ),
     "code_reference_round_unaccounted": "Report this with the output of `daecore doctor`; no memory was changed.",
     "code_reference_rounds_unfinished": (

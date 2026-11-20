@@ -137,7 +137,7 @@ class _Change:
 
 @lru_cache(maxsize=1024)
 def _newly_unstable(current: NameCoverage, earlier: NameCoverage | None) -> tuple:
-    # Computed once for each pair of scopes in a round, however many names it judges.
+    # Computed once for each pair of scopes in a round, however many names it checks.
     before = set() if earlier is None else {entry for entry in earlier.excluded if entry[1] in _BEING_WRITTEN}
     return tuple(entry for entry in current.excluded if entry[1] in _BEING_WRITTEN and entry not in before)
 
@@ -155,7 +155,7 @@ def _declarations_kept(current, earlier):
 
 @lru_cache(maxsize=1024)
 def _change(current: NameCoverage, earlier: NameCoverage) -> _Change:
-    # Computed once for each pair of scopes in a round, however many names it judges.
+    # Computed once for each pair of scopes in a round, however many names it checks.
     kept = (current.root_identity == earlier.root_identity and (current.discovery or not earlier.discovery)
             and _declarations_kept(current, earlier))
     excluded = tuple(sorted(set(current.excluded) - set(earlier.excluded)))

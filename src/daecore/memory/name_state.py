@@ -357,7 +357,8 @@ class UnfinishedReason(StrEnum):
 @dataclass(frozen=True, slots=True)
 class CheckRecord:
     """The one record a round leaves in the daemon's log when it ends. The round writes it with ``checked`` or
-    ``unfinished`` and Doctor reads it with ``parse``, which accepts exactly the shapes those can write.
+    ``unfinished`` and Doctor reads it with ``parse``, which accepts the shapes those can write and no record
+    whose parts contradict each other; a zero count written out is the only difference it lets through.
 
     A finished round names each workspace it checked, with its counts, and each enabled workspace it could not
     check, with the reason; an unfinished one names its reason and, when it must run again, the workspaces it
@@ -373,6 +374,17 @@ class CheckRecord:
 
     FINISHED: ClassVar[str] = 'code_references.round_checked'
     UNFINISHED: ClassVar[str] = 'code_references.round_unfinished'
+
+    def __post_init__(self) -> None:
+        # No caller can make a record that contradicts itself, so none is ever written.
+        if self.finished:
+            if self.reason is not None or self.detail is not None or self.workspaces.keys() & self.unchecked.keys():
+                raise ValueError('a finished check names no end reason and no workspace both checked and not')
+        elif (self.workspaces or self.unaccounted or self.reason is None
+              or (self.unchecked and self.reason is not UnfinishedReason.MUST_RUN_AGAIN)
+              or (self.detail is not None and self.reason is not UnfinishedReason.FAILED)):
+            raise ValueError('an unfinished check names only its reason, a failure its error, and a rerun the '
+                             'workspaces it could not check')
 
     @classmethod
     def checked(cls, tally: RoundTally, unchecked) -> CheckRecord:
@@ -409,13 +421,16 @@ class CheckRecord:
         """The record a log row of ``kind`` holds; ValueError for any shape ``fields`` cannot write."""
         if kind == cls.UNFINISHED:
             reason, detail = row.get('reason'), row.get('detail')
+            rerun = reason == UnfinishedReason.MUST_RUN_AGAIN
             if not (isinstance(reason, str) and reason in _UNFINISHED_REASONS and _detail(row)
-                    and ('unchecked' not in row or reason == UnfinishedReason.MUST_RUN_AGAIN)):
+                    and not row.keys() & {'workspaces', 'unaccounted'} and ('unchecked' in row) == rerun):
                 raise ValueError('an unfinished code reference check left a record that cannot be read')
-            return cls(False, unchecked=_parse_unchecked(row.get('unchecked', {})), reason=UnfinishedReason(reason),
-                       detail=detail)
+            return cls(False, unchecked=_parse_unchecked(row['unchecked']) if rerun else {},
+                       reason=UnfinishedReason(reason), detail=detail)
         if kind != cls.FINISHED:
             raise ValueError(f'{kind!r} is not a code reference check record')
+        if row.keys() & {'reason', 'detail'}:
+            raise ValueError('a finished code reference check left a record that cannot be read')
         workspaces, unaccounted = row.get('workspaces'), row.get('unaccounted')
         unchecked = _parse_unchecked(row.get('unchecked'))
         if not (isinstance(workspaces, dict) and _count(unaccounted) and not workspaces.keys() & unchecked.keys()
