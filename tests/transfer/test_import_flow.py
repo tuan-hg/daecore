@@ -124,7 +124,7 @@ def test_delete_offer_only_removes_the_authenticated_export(homes, choice, monke
         if choice == 'unlink-failed':
             unlink = Path.unlink
             def refuse_once(file, *args, **kwargs):
-                if file.name.startswith('withdrawn-'):
+                if file.parent.name == '.withdrawn':
                     monkeypatch.setattr(Path, 'unlink', unlink)
                     raise PermissionError('the file could not be removed')
                 return unlink(file, *args, **kwargs)

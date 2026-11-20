@@ -197,7 +197,6 @@ class _PublicationFile:
         """
         self.handle.flush()
         os.fsync(self.handle.fileno())
-        info = os.fstat(self.handle.fileno())
         with self.publication() as path:
             try:
                 with control_directory(path.parent, trusted=True) as source_parent:
@@ -218,17 +217,18 @@ class _PublicationFile:
                                         exc.errno, 'filesystem supports neither hard-link publication nor an atomic no-replace rename',
                                     ) from exc
                                 raise
+                            # FAT can assign a different file index at the published name.
+                            self.published = destination, destination.lstat()
                             sync_parent(destination)
-                            self.published = destination, info
                             return destination
                 return None
             finally:
                 with contextlib.suppress(OSError):
                     path.unlink(missing_ok=True)
 
-    def withdraw_published(self) -> None:
+    def withdraw_published(self, *, sha256: str) -> None:
         """Withdraw this stream after a failed handoff, preserving a replacement at its name."""
-        self.area.withdraw_if_unchanged(*self.published)
+        self.area.withdraw_if_unchanged(*self.published, sha256=sha256)
 
     def discard(self, *, timeout: float = 10.0) -> None:
         """Remove this unpublished file now, for bytes that must not outlive their use.
@@ -288,55 +288,81 @@ class WorkArea(_WorkRoot):
         return cls(home, root=destination.parent / cls._publication_name(home))
 
 
-    def withdraw_if_unchanged(self, destination: Path, original: os.stat_result, *, sha256: str | None = None,
+    def withdraw_if_unchanged(self, destination: Path, original: os.stat_result, *, sha256: str,
                               on_bytes: Callable[[int, int], None] | None = None) -> bool:
-        """Remove the observed file, checking its contents when a read digest is supplied."""
+        """Withdraw the observed directory entry only if its held bytes still match."""
         from daecore.file_read import FileChangedError
 
-        def matches(info):
-            return (os.path.samestat(original, info) and original.st_size == info.st_size
-                    and original.st_mtime_ns == info.st_mtime_ns)
+        def matches_metadata(info):
+            return original.st_size == info.st_size and original.st_mtime_ns == info.st_mtime_ns
 
+        area = WorkArea.for_publication(self.home, destination, in_destination=True)
         with control_directory(destination.parent) as parent:
             name = destination if os.name == 'nt' else destination.name
             try:
-                if not matches(os.stat(name, dir_fd=parent, follow_symlinks=False)):
+                current = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                if not os.path.samestat(original, current) or not matches_metadata(current):
                     return False
             except FileNotFoundError:
                 return False
             # Move into our guarded directory before unlinking. A last-moment
             # replacement must survive the interval between inspection and rename.
-            with self._publication_guard(create=True):
-                held = self.root / f'withdrawn-{uuid.uuid4().hex}'
-                restore = False
+            with area._publication_guard(create=True):
+                holding = area.root / '.withdrawn'
+                area._restore_withdrawal(holding)
+                holding.mkdir(mode=0o700)
+                sync_parent(holding)
+                held = holding / destination.name
                 try:
                     try:
                         os.rename(name, held, src_dir_fd=parent)
                     except FileNotFoundError:
                         return False
-                    restore = True
-                    if not matches(held.lstat()):
+                    sync_parent(held)
+                    sync_parent(destination)
+                    if not matches_metadata(held.lstat()):
                         return False
-                    if sha256 is not None:
-                        require_preimage(held, sha256, on_bytes=on_bytes)
+                    require_preimage(held, sha256, on_bytes=on_bytes)
                     held.unlink()
-                    restore = False
                     return True
                 except (PreimageChanged, FileChangedError):
                     return False
                 finally:
-                    if restore:
-                        try:
-                            if os.name == 'nt':
-                                os.rename(held, destination)
-                            else:
-                                os.link(held, name, dst_dir_fd=parent, follow_symlinks=False)
-                                held.unlink()
-                        except OSError as exc:
-                            raise WorkError(f'the export file was preserved at {held}') from exc
-                    sync_parent(destination)
+                    area._restore_withdrawal(holding)
                     with contextlib.suppress(OSError, WorkError, LockHeldError):
-                        self._retire_publication_root(deadline=time.monotonic())
+                        area._retire_publication_root(deadline=time.monotonic())
+
+    def _restore_withdrawal(self, holding: Path) -> None:
+        """Under the publication guard, return an interrupted withdrawal to its original name."""
+        try:
+            _directory_identity(holding)
+        except FileNotFoundError:
+            return
+        with os.scandir(holding) as children:
+            entry = next(children, None)
+            if next(children, None) is not None:
+                raise WorkError(f'unexpected files in the withdrawal directory: {holding}')
+        if entry is not None:
+            held = holding / entry.name
+            destination = self.root.parent / entry.name
+            try:
+                with control_directory(destination.parent) as parent:
+                    if os.name == 'nt':
+                        os.rename(held, destination)
+                    else:
+                        try:
+                            os.link(held, destination.name, dst_dir_fd=parent, follow_symlinks=False)
+                        except FileExistsError:
+                            # A previous restore may have linked the file and then stopped.
+                            current = os.stat(destination.name, dir_fd=parent, follow_symlinks=False)
+                            if not os.path.samestat(current, held.lstat()):
+                                raise
+                        held.unlink()
+                sync_parent(destination)
+            except OSError as exc:
+                raise WorkError(f'the export file was preserved at {held}') from exc
+        holding.rmdir()
+        sync_parent(holding)
 
     def publication_areas(self, *, budget=None) -> tuple[WorkArea, ...]:
         """Read only the exact external boundaries registered by publishers."""
@@ -1021,6 +1047,12 @@ class WorkArea(_WorkRoot):
         budget = _Budget(max_entries, time.monotonic() + seconds)
         try:
             with self._publication_guard(deadline=budget.deadline):
+                if self.root != self.home / 'work':
+                    holding = self.root / '.withdrawn'
+                    try:
+                        self._restore_withdrawal(holding)
+                    except (OSError, WorkError) as exc:
+                        results.append(WorkResult(holding, 'failed', str(exc)))
                 results.extend(self._collect_registry_temporaries(budget))
             with self._guard(deadline=budget.deadline):
                 names = self._entries(after=self._cursor(), deadline=budget.deadline)

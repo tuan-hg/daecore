@@ -1,6 +1,9 @@
 """Work publication and reuse retain their selected filesystem authority."""
 import hashlib
 import os
+import shutil
+import subprocess
+import sys
 import tracemalloc
 from pathlib import Path
 
@@ -8,6 +11,83 @@ import pytest
 
 from daecore.operation_files import PreimageChanged, WorkArea, replace_file, require_preimage
 from daecore.private_files import control_descriptor
+
+
+@pytest.mark.parametrize('digest_matches', [True, False])
+def test_withdrawal_proves_the_held_bytes_when_a_move_changes_the_file_index(tmp_path, monkeypatch, digest_matches):
+    path = tmp_path / 'memories.daecore'
+    area = WorkArea.for_publication(tmp_path / 'home', path, in_destination=True)
+    original = b'approved export bytes'
+    moved = []
+
+    def change_index(target):
+        before = target.stat()
+        copy = tmp_path / 'new-directory-entry'
+        shutil.copy2(target, copy)
+        os.replace(copy, target)
+        assert not os.path.samestat(before, target.stat())
+        assert (target.stat().st_size, target.stat().st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+        moved.append(target)
+
+    rename, link = os.rename, os.link
+
+    def rename_entry(source, target, **options):
+        rename(source, target, **options)
+        if Path(target).parent.name == '.withdrawn' or (target == path and Path(source).name.startswith('atomic-file-')):
+            change_index(Path(target))
+
+    def link_entry(source, target, **options):
+        link(source, target, **options)
+        if Path(source).name.startswith('atomic-file-') and target == path.name:
+            change_index(path)
+
+    monkeypatch.setattr(os, 'rename', rename_entry)
+    monkeypatch.setattr(os, 'link', link_entry)
+    with area.atomic_file() as staged:
+        staged.handle.write(original)
+        assert staged.publish_new([path]) == path
+        approved = path.stat()
+        if not digest_matches:
+            path.write_bytes(original.upper())
+            os.utime(path, ns=(approved.st_atime_ns, approved.st_mtime_ns))
+        staged.withdraw_published(sha256=hashlib.sha256(original).hexdigest())
+    assert [entry.parent for entry in moved] == [tmp_path, area.root / '.withdrawn']
+    if digest_matches:
+        assert not path.exists()
+    else:
+        assert path.read_bytes() == original.upper()
+    assert not area.root.exists()
+
+
+@pytest.mark.parametrize('name_reused', [False, True])
+def test_collection_restores_a_file_after_a_process_dies_during_its_deletion_hash(tmp_path, name_reused):
+    home, path = tmp_path / 'home', tmp_path / 'chosen name.daecore'
+    original = b'export file' * 20000
+    path.write_bytes(original)
+    child = subprocess.run([sys.executable, '-c', """
+import os, sys
+from pathlib import Path
+from daecore.operation_files import WorkArea
+home, path = map(Path, sys.argv[1:3])
+def interrupt(done, total):
+    if 0 < done < total:
+        os._exit(97)
+WorkArea(home).withdraw_if_unchanged(path, path.stat(), sha256=sys.argv[3], on_bytes=interrupt)
+""", str(home), str(path), hashlib.sha256(original).hexdigest()], capture_output=True, timeout=30)
+    assert child.returncode == 97, child.stderr
+    assert not path.exists()
+    coordinator = WorkArea(home)
+    area, = coordinator.publication_areas()
+    held = area.root / '.withdrawn' / path.name
+    assert held.read_bytes() == original
+    if name_reused:
+        path.write_bytes(b'another file')
+        assert any(r.status == 'failed' for r in coordinator.collect_publications())
+        assert path.read_bytes() == b'another file' and held.read_bytes() == original
+        path.rename(tmp_path / 'other file')
+    assert all(r.status != 'failed' for r in coordinator.collect_publications())
+    assert path.read_bytes() == original
+    assert not area.root.exists() and not coordinator.publication_areas()
 
 
 @pytest.mark.parametrize('overwrite', [False, True])

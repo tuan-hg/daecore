@@ -11,7 +11,7 @@ from typing import Any
 
 from daecore import disk_capacity, file_probe, term
 from daecore.file_read import open_checked_regular
-from daecore.operation_files import WorkArea, WorkError
+from daecore.operation_files import WorkError
 from daecore.transfer.capacity import check_import_space
 from daecore.transfer.completion import (
     check_result_binding,
@@ -223,7 +223,6 @@ def import_memories(config: Any, *, file: Path, enter_code: Callable[[int, str |
         if reader.file_sha256 is None:
             raise RuntimeError('completed import has no authenticated file digest')
         report('Checking the file before deletion', None)
-        area = WorkArea.for_publication(home, file, in_destination=True)
         removed = area.withdraw_if_unchanged(
             file, original, sha256=reader.file_sha256,
             on_bytes=(lambda done, total: report('Checking the file before deletion', (done, total))) if progress else None,

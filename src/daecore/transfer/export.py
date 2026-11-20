@@ -109,9 +109,8 @@ def export_memories(config: Any, *, folder: Path, approve: Callable[[ExportPrevi
 
                 wrote(0)
                 with area.atomic_file() as staged:
-                    write_export_payload(ExportFileWriter(staged.handle, code, cost=kdf_cost,
-                                                         on_bytes=wrote if progress else None), manifest,
-                                         snapshot.member_lines())
+                    writer = ExportFileWriter(staged.handle, code, cost=kdf_cost, on_bytes=wrote if progress else None)
+                    file_sha256 = write_export_payload(writer, manifest, snapshot.member_lines())
                     report('Saving the export file', None)
                     with checked_handoff(lambda: refuse_erasure_after_snapshot(config, snapshot, master_key=key)):
                         path = staged.publish_new(chain((first,), names))
@@ -125,7 +124,7 @@ def export_memories(config: Any, *, folder: Path, approve: Callable[[ExportPrevi
                     except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001 - report no secret from a display fault
                         reason = f'The terminal could not show the code ({term.error_kind(exc)}).'
                         try:
-                            staged.withdraw_published()
+                            staged.withdraw_published(sha256=file_sha256)
                         except (OSError, WorkError, LockHeldError) as removal:
                             return ExportOutcome(False, f'{reason} Check the export file at {path}. '
                                                  f'Cleanup could not finish ({term.error_kind(removal)}).',

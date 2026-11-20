@@ -235,4 +235,4 @@ def test_failed_code_display_withdraws_only_this_export(homes, replaced):
         assert visible[0].read_bytes() == b'a different file'
     else:
         assert not visible[0].exists()
-    assert not list(homes.exchange.rglob('withdrawn-*'))
+    assert not list(homes.exchange.rglob('.withdrawn'))

@@ -128,7 +128,7 @@ def _checked_members(manifest: ExportManifest, lines: Iterable[bytes]) -> Iterat
         raise TransferRefusal('payload_invalid', 'the member stream does not match the export manifest')
 
 
-def write_export_payload(writer: ExportFileWriter, manifest: ExportManifest, members: Iterable[bytes]) -> None:
+def write_export_payload(writer: ExportFileWriter, manifest: ExportManifest, members: Iterable[bytes]) -> str:
     """Write the manifest and the source snapshot's validated member lines, then seal the file."""
     header = manifest.line()
     ExportManifest.from_line(header)
@@ -139,7 +139,7 @@ def write_export_payload(writer: ExportFileWriter, manifest: ExportManifest, mem
         if not line.endswith(b'\n') or line.find(b'\n') != len(line) - 1:
             raise TransferRefusal('payload_invalid', 'an export member is not one complete line')
         writer.write(line)
-    writer.finish()
+    return writer.finish()
 
 
 def read_export_payload(

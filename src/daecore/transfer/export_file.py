@@ -194,6 +194,7 @@ class ExportFileWriter:
         self._counter = 0
         self._finished = False
         stream.write(self._header)
+        self._file_hash = hashlib.sha256(self._header)
         self._written = len(self._header)
         self._on_bytes = on_bytes
         if on_bytes:
@@ -208,18 +209,22 @@ class ExportFileWriter:
             self._seal(bytes(self._buffer[:self._chunk_bytes]), last=False)
             del self._buffer[:self._chunk_bytes]
 
-    def finish(self) -> None:
+    def finish(self) -> str:
+        """Seal the last chunk and return the digest of the complete ciphertext."""
         if self._finished:
             raise ValueError('the export file is already finished')
         self._seal(bytes(self._buffer), last=True)
         self._buffer.clear()
         self._finished = True
+        return self._file_hash.hexdigest()
 
     def _seal(self, plaintext: bytes, *, last: bool) -> None:
         if self._counter > _MAX_COUNTER:
             raise ValueError('the export file exceeds its chunk-count limit')
         nonce = self._stream_nonce + struct.pack('>IB', self._counter, int(last))
-        self._stream.write(self._aead.encrypt(nonce, plaintext, self._header))
+        sealed = self._aead.encrypt(nonce, plaintext, self._header)
+        self._stream.write(sealed)
+        self._file_hash.update(sealed)
         self._counter += 1
         self._written += len(plaintext) + _TAG_BYTES
         if self._on_bytes:
