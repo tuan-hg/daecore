@@ -91,6 +91,7 @@ def assurance_declarations() -> FeatureDeclarations:
             "authority:store:records_fts_data",
             "authority:store:records_fts_docsize",
             "authority:store:records_fts_idx",
+            "authority:store:workspace_aliases",
         ),
     )
     checks = tuple(
