@@ -571,10 +571,10 @@ class HealthNames(TypedDict, total=False):
     # The first flagged memories, most recently missing first.
     review: list[NamesReview]
     # With the queue or telemetry: references no finished check has reached since the memory was saved,
-    # and references the last check of some workspace could not judge. With telemetry only: references no
+    # and references the last check of some workspace was inconclusive for. With telemetry only: references no
     # workspace ever held.
     awaiting_check: int | None
-    not_judged: int | None
+    inconclusive: int | None
     not_tracked: int | None
 
 

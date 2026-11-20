@@ -25,8 +25,8 @@ from tests.server.test_recall_support import served as served
 pytestmark = pytest.mark.usefixtures('index_and_store_write_authority')
 
 
-# Health's code reference block with nothing flagged, awaiting a check or left unjudged.
-QUIET = {'flagged_memories': 0, 'recently_missing': 0, 'complete': True, 'awaiting_check': 0, 'not_judged': 0}
+# Health's code reference block with nothing flagged, awaiting a check or inconclusive.
+QUIET = {'flagged_memories': 0, 'recently_missing': 0, 'complete': True, 'awaiting_check': 0, 'inconclusive': 0}
 
 
 def missing(count):
@@ -45,7 +45,7 @@ def remember(served, text, *, project=True):
 
 
 def legacy_capture(store, capture, records):
-    """A capture as rounds made it before only owned memories were tracked: ``records``' names judged too."""
+    """A capture as rounds made it before only owned memories were tracked: ``records``' names checked too."""
     from daecore.memory.name_state import assertion_basis, current_targets
 
     added = []
@@ -217,7 +217,7 @@ def test_lost_coverage_suppresses_the_warning_and_counts_the_name_as_awaiting_a_
     assert lost_health['code_references'] == {**QUIET, 'complete': False, 'awaiting_check': 1}
     assert 'missing_code_references' not in [notice['code'] for notice in lost_health.get('notices', ())]
     assert rendered(tools['health'](include=['telemetry']))['code_references'] == {
-        'awaiting_check': 1, 'not_judged': 0, 'not_tracked': 0}
+        'awaiting_check': 1, 'inconclusive': 0, 'not_tracked': 0}
 
 
 def test_exact_names_continue_without_duplicates_and_reject_changed_evidence(served):
@@ -285,11 +285,11 @@ def test_operator_count_requires_the_published_live_daemon_and_matches_mcp(serve
     remember(served, 'The installer uses `OldInstaller`.')
     flag(served)
     assert build_memory_health(store=store)['code_references'] == {'state': 'available', 'flagged_memories': None, 'recently_missing': None,
-                                                       'awaiting_check': None, 'not_judged': None, 'not_tracked': None,
+                                                       'awaiting_check': None, 'inconclusive': None, 'not_tracked': None,
                                                        'recently_missing_references': None}
     publish()
     assert build_memory_health(store=store)['code_references'] == {'state': 'available', 'flagged_memories': 1, 'recently_missing': 0,
-                                                       'awaiting_check': 0, 'not_judged': 0, 'not_tracked': 0,
+                                                       'awaiting_check': 0, 'inconclusive': 0, 'not_tracked': 0,
                                                        'recently_missing_references': []}
     assert rendered(tools['health'](include=['code_references']))['code_references']['flagged_memories'] == 1
 
@@ -323,7 +323,7 @@ def test_only_owned_memories_flag_and_due_erasure_bounds_the_health_count(served
         index_projection.project_record(index, imported, [1., 0., 0.])
         index.commit()
     owned = remember(served, 'The owned installer uses `OldInstaller` from `installer/setup.py`.')
-    # Rounds from before only owned memories were tracked judged the import too, and a reader acknowledged
+    # Rounds from before only owned memories were tracked checked the import too, and a reader acknowledged
     # one of its disappearances: rows that stay in the store but that no reader or review action uses.
     flag(served, legacy=(imported,))
     basis = assertion_basis(imported, store.subject_events_for_record(imported.id),
@@ -599,7 +599,7 @@ def test_acknowledged_names_page_after_missing_ones_within_the_budget(served):
     assert missing == expected[50:] and acknowledged == expected[:50] and pages > 2
 
 
-def test_inspect_judges_each_name_once_and_details_only_what_it_shows(served, monkeypatch):
+def test_inspect_reads_each_name_once_and_details_only_what_it_shows(served, monkeypatch):
     from daecore.memory import name_support
 
     tools, _, _ = served
@@ -678,7 +678,7 @@ def test_health_explains_its_review_once_and_reads_every_figure_with_its_queue(s
     # The explanation describes the review; it never changes how the service itself is doing.
     assert both['outcome'] == rendered(tools['health']())['outcome']
     figures = rendered(tools['health'](include=['telemetry']))
-    assert figures['code_references'] == {'awaiting_check': 0, 'not_judged': 0, 'not_tracked': 0}
+    assert figures['code_references'] == {'awaiting_check': 0, 'inconclusive': 0, 'not_tracked': 0}
     assert explained(figures) == 0
 
 
@@ -736,12 +736,12 @@ def test_the_queue_takes_in_what_a_round_commits_before_it_finishes(served, monk
 
     assert listed() == {shown(record.id) for record in records}
     # A new scan publishes and the queue is read before the store records what it saw: nothing can be
-    # judged against it yet. The round then dies after its first batch, before it finishes.
+    # checked against it yet. The round then dies after its first batch, before it finishes.
     seen, checks = [], iter([False, True])
     with pytest.raises(InterruptedError):
         observe(served, cancelled=lambda: next(checks), before_commit=lambda: seen.append(listed()))
     assert seen == [set()]
-    # The batch it did commit judges one memory against the new scan, and the queue shows it.
+    # The batch it did commit checks one memory against the new scan, and the queue shows it.
     assert len(listed()) == 1
 
 

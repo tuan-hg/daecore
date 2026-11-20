@@ -46,7 +46,7 @@ _CODE_REFERENCE_COUNTS = (
     ("unaccounted", "name off in a check's counts", "names off in a check's counts", False),
     ("unfinished_checks", "unfinished check since the last finished one", "unfinished checks since the last finished one",
      False),
-    ("unjudged_workspaces", "project unchecked", "projects unchecked", False),
+    ("unchecked_workspaces", "project unchecked", "projects unchecked", False),
     ("blocked_workspaces", "project held back by files being written", "projects held back by files being written",
      False),
 )
@@ -93,7 +93,7 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
     # Every code reference condition's count shows under whichever one Doctor names first.
     **{reason: _CODE_REFERENCE_COUNTS for reason in (
         "code_reference_round_unaccounted", "code_reference_rounds_unfinished",
-        "code_reference_workspace_unjudged", "code_reference_files_unstable")},
+        "code_reference_workspace_unchecked", "code_reference_files_unstable")},
     "memory_consistency_failed": (
         ("consistency_faults", "consistency fault", "consistency faults", False),
         ("records", "record", "records", False),
@@ -188,15 +188,15 @@ _REASON_MESSAGES = {
     "live_updates_degraded": "Some file changes are not reaching search.",
     "live_updates_state_invalid": "The saved record of paused live updates is damaged.",
     "code_reference_files_unstable": (
-        "In each of the last 24 code reference checks that could read a project, a file being written kept "
-        "some names from being judged."
+        "In each of the last 24 code reference checks that could read a project, a file being written left "
+        "some names inconclusive."
     ),
     "code_reference_records_unavailable": "The records of the code reference checks could not be read.",
     "code_reference_round_unaccounted": (
         "A code reference check finished with name counts that do not add up: a Daecore defect."
     ),
     "code_reference_rounds_unfinished": "Code reference checks keep ending before they finish.",
-    "code_reference_workspace_unjudged": "The last 24 finished code reference checks could not check a project.",
+    "code_reference_workspace_unchecked": "The last 24 finished code reference checks could not check a project.",
     "configuration_authority_invalid": "The settings file is invalid.",
     "configuration_keys_ignored": "The settings file has keys this release ignores.",
     "configuration_authority_missing": "The Daecore configuration file is missing.",

@@ -60,7 +60,7 @@ _REASON_ACTIONS = {
         "If an update or an index rebuild is running, let it finish; otherwise run `daecore restart`. Then rerun "
         "`daecore doctor` after the next hourly check."
     ),
-    "code_reference_workspace_unjudged": (
+    "code_reference_workspace_unchecked": (
         "Run `daecore status` to see whether the project is available, then rerun `daecore doctor` after the "
         "next hourly check."
     ),

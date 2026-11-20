@@ -97,7 +97,7 @@ def test_lost_registration_or_availability_invalidates_prior_coverage(installed_
         assert task() is None  # Unavailable workspaces do not accelerate healthy scans.
 
 
-def test_cancelled_observation_judges_nothing_and_keeps_the_last_scan(installed_workspace):
+def test_cancelled_observation_checks_nothing_and_keeps_the_last_scan(installed_workspace):
     config, _, entry = installed_workspace
 
     def last_scan():
@@ -108,7 +108,7 @@ def test_cancelled_observation_judges_nothing_and_keeps_the_last_scan(installed_
     finished = last_scan()
     stop = threading.Event()
     stop.set()
-    # A cancelled round yields no scan to judge with, and the finished one stays current.
+    # A cancelled round yields no scan to check names with, and the finished one stays current.
     with pytest.raises(InterruptedError):
         run(config, stop_event=stop)
     assert last_scan() == finished
@@ -134,7 +134,7 @@ def test_a_walk_cancelled_in_the_last_workspace_ends_the_round(installed_workspa
     assert not scan.complete and scan.error == 'InterruptedError'
 
 
-def test_a_round_without_memories_judges_each_project_with_no_names(installed_workspace, tmp_path):
+def test_a_round_without_memories_checks_each_project_with_no_names(installed_workspace, tmp_path):
     import json
 
     config, home, entry = installed_workspace
@@ -146,9 +146,9 @@ def test_a_round_without_memories_judges_each_project_with_no_names(installed_wo
         assert task() is None
     events = [json.loads(line) for line in (home / 'daemon_events.jsonl').read_text(encoding='utf-8').splitlines()]
     # The round leaves one record that names both projects, with the same reason a round with memories
-    # gives: no store must not hide a project it could not judge.
+    # gives: no store must not hide a project it could not check.
     (record,) = [event for event in events if event['kind'].startswith('code_references.')]
-    assert (record['kind'], record['level'], record['workspaces'], record['unjudged'], record['unaccounted']) == (
+    assert (record['kind'], record['level'], record['workspaces'], record['unchecked'], record['unaccounted']) == (
         'code_references.round_checked', 'warn', {'ws-names': {'eligible': 0}},
         {'ws-away': {'reason': 'workspace_unavailable'}}, 0)
 

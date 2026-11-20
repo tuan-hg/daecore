@@ -1,4 +1,4 @@
-"""Doctor judges the code reference checks from the one record each check leaves in the daemon's log."""
+"""Doctor reads the code reference checks from the one record each check leaves in the daemon's log."""
 import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -6,26 +6,26 @@ from types import SimpleNamespace
 from daecore.assurance.providers import ObservationVerdict
 from daecore.memory.assurance_provider import (
     CodeReferenceChecksProvider,
-    judge_round_records,
     read_round_records,
+    summarize_round_records,
 )
 
-CLEAN = {'eligible': 3, 'judged': 3}
-BLOCKED = {'eligible': 3, 'judged': 2, 'unstable': 1}
+CLEAN = {'eligible': 3, 'concluded': 3}
+BLOCKED = {'eligible': 3, 'concluded': 2, 'unstable': 1}
 BOTH = {'ws_a': CLEAN, 'ws_b': CLEAN}
 ENABLED = {'ws-a': 'Alpha', 'ws-b': 'Beta'}
 CURRENT = 'code_reference_checks_current'
 STALLED = 'code_reference_rounds_unfinished'
-UNCHECKED = 'code_reference_workspace_unjudged'
+UNCHECKED = 'code_reference_workspace_unchecked'
 UNSTABLE = 'code_reference_files_unstable'
 # The hourly check's own fixtures: a registered workspace with a published index, and no memory store.
 pytest_plugins = ('tests.daemon.test_name_observation',)
 
 
-def checked(*, unaccounted=0, unjudged=(), **workspaces):
-    """A finished check's record: the workspaces it judged, and those it could not."""
+def checked(*, unaccounted=0, unchecked=(), **workspaces):
+    """A finished check's record: the workspaces it checked, and those it could not."""
     return {'kind': 'code_references.round_checked', 'level': 'info', 'unaccounted': unaccounted,
-            'unjudged': {workspace: {'reason': 'workspace_unavailable'} for workspace in unjudged},
+            'unchecked': {workspace: {'reason': 'workspace_unavailable'} for workspace in unchecked},
             'workspaces': {key.replace('_', '-'): value for key, value in workspaces.items()}}
 
 
@@ -45,9 +45,9 @@ def write_log(home, rows, name='daemon_events.jsonl', *, start=1_000_000_000):
     (home / name).write_text(''.join(json.dumps(row) + '\n' for row in stamped), encoding='utf-8')
 
 
-def judge(home, rows, enabled=ENABLED):
+def assess(home, rows, enabled=ENABLED):
     write_log(home, rows)
-    return judge_round_records(read_round_records(home), enabled)
+    return summarize_round_records(read_round_records(home), enabled)
 
 
 def health_contract():
@@ -60,40 +60,40 @@ def health_contract():
 def test_ordinary_checks_are_current_even_with_a_file_being_written_now_and_then(tmp_path):
     rows = [checked(ws_a=CLEAN, ws_b=BLOCKED if index % 5 else CLEAN) for index in range(48)]
     rows[10:12] = [unfinished(), unfinished('must_run_again')]
-    assert judge(tmp_path, rows) == (CURRENT, {'finished_checks': 24, 'unaccounted': 0, 'unfinished_checks': 0,
-                                               'unjudged_workspaces': 0, 'blocked_workspaces': 0}, ())
+    assert assess(tmp_path, rows) == (CURRENT, {'finished_checks': 24, 'unaccounted': 0, 'unfinished_checks': 0,
+                                               'unchecked_workspaces': 0, 'blocked_workspaces': 0}, ())
 
 
 def test_before_any_check_ends_doctor_says_none_is_recorded(tmp_path):
     none_yet = ('code_reference_checks_not_recorded', {}, ())
-    assert judge_round_records(read_round_records(tmp_path / 'no-log'), ENABLED) == none_yet
+    assert summarize_round_records(read_round_records(tmp_path / 'no-log'), ENABLED) == none_yet
     # Other lines, including the per-project notices an older release wrote, are no record of a check.
     notices = [{'kind': 'code_references.workspace_unjudged', 'level': 'warn', 'workspace_id': 'ws-b',
                 'reason': 'workspace_unavailable'}, {'kind': 'operation.completed', 'level': 'info'}]
-    assert judge(tmp_path, notices * 30) == none_yet
+    assert assess(tmp_path, notices * 30) == none_yet
     provider = CodeReferenceChecksProvider(tmp_path, workspaces=lambda: ENABLED)
     result = provider.observe(health_contract())
     assert (result.verdict, result.reason_code) == (ObservationVerdict.PASS, 'code_reference_checks_not_recorded')
 
 
 def test_a_name_left_unaccounted_for_warns_until_24_more_checks_finish(tmp_path):
-    lost = checked(unaccounted=1, ws_a={'eligible': 3, 'judged': 2}, ws_b=CLEAN)
-    reason, counts, _details = judge(tmp_path, [lost, *times(23, checked(**BOTH))])
+    lost = checked(unaccounted=1, ws_a={'eligible': 3, 'concluded': 2}, ws_b=CLEAN)
+    reason, counts, _details = assess(tmp_path, [lost, *times(23, checked(**BOTH))])
     assert (reason, counts['unaccounted'], counts['finished_checks']) == ('code_reference_round_unaccounted', 1, 24)
     # Unfinished checks do not push it out of the last 24 finished ones.
-    assert judge(tmp_path, [lost, *times(23, checked(**BOTH)), *times(40, unfinished())])[0] == (
+    assert assess(tmp_path, [lost, *times(23, checked(**BOTH)), *times(40, unfinished())])[0] == (
         'code_reference_round_unaccounted')
-    assert judge(tmp_path, [lost, *times(24, checked(**BOTH))])[0] == CURRENT
+    assert assess(tmp_path, [lost, *times(24, checked(**BOTH))])[0] == CURRENT
 
 
 def test_checks_that_stop_finishing_warn_after_36_in_a_row(tmp_path):
-    reason, counts, details = judge(tmp_path, [checked(**BOTH), *times(36, unfinished())])
+    reason, counts, details = assess(tmp_path, [checked(**BOTH), *times(36, unfinished())])
     assert (reason, counts['unfinished_checks']) == (STALLED, 36)
     assert details == ('The latest check was cancelled, as a stop, an update or an index rebuild does.',)
-    assert judge(tmp_path, [checked(**BOTH), *times(35, unfinished())])[0] == CURRENT
+    assert assess(tmp_path, [checked(**BOTH), *times(35, unfinished())])[0] == CURRENT
     # One finished check starts the count again, and a log with none counts from its first record.
-    assert judge(tmp_path, [*times(30, unfinished()), checked(**BOTH), *times(30, unfinished())])[0] == CURRENT
-    assert judge(tmp_path, [*times(35, unfinished()), unfinished('failed')])[2] == (
+    assert assess(tmp_path, [*times(30, unfinished()), checked(**BOTH), *times(30, unfinished())])[0] == CURRENT
+    assert assess(tmp_path, [*times(35, unfinished()), unfinished('failed')])[2] == (
         'The latest check failed with an error; the daemon log names it.',)
 
 
@@ -104,64 +104,64 @@ def test_doctor_follows_the_order_the_daemon_wrote_not_the_clock(tmp_path):
     write_log(tmp_path, rows[:-1], start=2_000_000_000)
     with (tmp_path / 'daemon_events.jsonl').open('a', encoding='utf-8') as log:
         log.write(json.dumps({'timestamp': '2001-01-01T00:00:00+00:00', **rows[-1]}) + '\n')
-    assert judge_round_records(read_round_records(tmp_path), ENABLED)[0] == CURRENT
+    assert summarize_round_records(read_round_records(tmp_path), ENABLED)[0] == CURRENT
     # And unfinished checks written after it count, however old they claim to be.
     with (tmp_path / 'daemon_events.jsonl').open('a', encoding='utf-8') as log:
         log.writelines(json.dumps({'timestamp': '2001-01-01T00:00:00+00:00', **unfinished()}) + '\n'
                        for _ in range(36))
-    assert judge_round_records(read_round_records(tmp_path), ENABLED)[0] == STALLED
+    assert summarize_round_records(read_round_records(tmp_path), ENABLED)[0] == STALLED
 
 
 def test_a_project_no_finished_check_could_check_24_times_in_a_row_warns_and_names_it(tmp_path):
-    alpha_only = checked(unjudged=('ws-b',), ws_a=CLEAN)
-    assert judge(tmp_path, times(23, alpha_only))[0] == CURRENT
-    reason, counts, details = judge(tmp_path, times(24, alpha_only))
-    assert (reason, details, counts['unjudged_workspaces']) == (UNCHECKED, ('Beta',), 1)
+    alpha_only = checked(unchecked=('ws-b',), ws_a=CLEAN)
+    assert assess(tmp_path, times(23, alpha_only))[0] == CURRENT
+    reason, counts, details = assess(tmp_path, times(24, alpha_only))
+    assert (reason, details, counts['unchecked_workspaces']) == (UNCHECKED, ('Beta',), 1)
     # Unfinished checks in between neither add to the count nor reset it.
-    assert judge(tmp_path, [*times(12, alpha_only), *times(20, unfinished()), *times(12, alpha_only)])[0] == UNCHECKED
-    # One check that judged it starts the count again.
-    assert judge(tmp_path, [*times(12, alpha_only), checked(**BOTH), *times(12, alpha_only)])[0] == CURRENT
+    assert assess(tmp_path, [*times(12, alpha_only), *times(20, unfinished()), *times(12, alpha_only)])[0] == UNCHECKED
+    # One check that could check it starts the count again.
+    assert assess(tmp_path, [*times(12, alpha_only), checked(**BOTH), *times(12, alpha_only)])[0] == CURRENT
     # A disabled or removed project is not checked at all, and one just added has no record yet.
-    assert judge(tmp_path, times(24, alpha_only), enabled={'ws-a': 'Alpha'})[0] == CURRENT
+    assert assess(tmp_path, times(24, alpha_only), enabled={'ws-a': 'Alpha'})[0] == CURRENT
     added = times(24, checked(ws_a=CLEAN))
-    assert judge(tmp_path, added, enabled={'ws-a': 'Alpha', 'ws-c': 'Gamma'})[0] == CURRENT
+    assert assess(tmp_path, added, enabled={'ws-a': 'Alpha', 'ws-c': 'Gamma'})[0] == CURRENT
 
 
 def test_a_re_enabled_project_starts_its_count_again(tmp_path):
     # Unchecked for a while, then disabled for checks that do not name it, then enabled again and still
     # not available.
-    rows = [*times(20, checked(unjudged=('ws-b',), ws_a=CLEAN)), *times(30, checked(ws_a=CLEAN)),
-            *times(23, checked(unjudged=('ws-b',), ws_a=CLEAN))]
-    assert judge(tmp_path, rows)[0] == CURRENT
+    rows = [*times(20, checked(unchecked=('ws-b',), ws_a=CLEAN)), *times(30, checked(ws_a=CLEAN)),
+            *times(23, checked(unchecked=('ws-b',), ws_a=CLEAN))]
+    assert assess(tmp_path, rows)[0] == CURRENT
 
 
-def test_files_being_written_through_24_judgments_in_a_row_warn_and_name_the_project(tmp_path):
+def test_files_being_written_through_24_checks_in_a_row_warn_and_name_the_project(tmp_path):
     blocked = checked(ws_a=BLOCKED, ws_b=CLEAN)
-    reason, counts, details = judge(tmp_path, times(24, blocked))
+    reason, counts, details = assess(tmp_path, times(24, blocked))
     assert (reason, details, counts['blocked_workspaces']) == (UNSTABLE, ('Alpha',), 1)
-    assert judge(tmp_path, times(23, blocked))[0] == CURRENT
-    # One judgment of the run that held nothing back ends it.
-    assert judge(tmp_path, [*times(12, blocked), checked(**BOTH), *times(12, blocked)])[0] == CURRENT
+    assert assess(tmp_path, times(23, blocked))[0] == CURRENT
+    # One check of the run that held nothing back ends it.
+    assert assess(tmp_path, [*times(12, blocked), checked(**BOTH), *times(12, blocked)])[0] == CURRENT
     # A project added after many clean checks elsewhere does not inherit them.
-    assert judge(tmp_path, [*times(30, checked(ws_a=CLEAN)), checked(ws_a=CLEAN, ws_b=BLOCKED)])[0] == CURRENT
+    assert assess(tmp_path, [*times(30, checked(ws_a=CLEAN)), checked(ws_a=CLEAN, ws_b=BLOCKED)])[0] == CURRENT
 
 
 def test_only_checks_that_read_a_project_say_anything_about_its_files(tmp_path):
-    offline = checked(unjudged=('ws-a',), ws_b=CLEAN)
-    # A file being written once, a day offline, and once more is two judgments, not a day of them.
-    assert judge(tmp_path, [checked(ws_a=BLOCKED, ws_b=CLEAN), *times(23, offline),
+    offline = checked(unchecked=('ws-a',), ws_b=CLEAN)
+    # A file being written once, a day offline, and once more is two checks, not a day of them.
+    assert assess(tmp_path, [checked(ws_a=BLOCKED, ws_b=CLEAN), *times(23, offline),
                             checked(ws_a=BLOCKED, ws_b=CLEAN)])[0] == CURRENT
-    # Nor does an offline stretch end a run: 24 held-back judgments around it are still 24 in a row.
+    # Nor does an offline stretch end a run: 24 held-back checks around it are still 24 in a row.
     blocked = checked(ws_a=BLOCKED, ws_b=CLEAN)
-    assert judge(tmp_path, [*times(12, blocked), *times(5, offline), *times(12, blocked)])[0] == UNSTABLE
+    assert assess(tmp_path, [*times(12, blocked), *times(5, offline), *times(12, blocked)])[0] == UNSTABLE
 
 
 def test_a_stall_still_shows_under_a_miscount(tmp_path):
     from daecore.doctor.render import detail_for_counts
 
     # Checks that keep failing never finish one that could push the miscount out of the last 24.
-    lost = checked(unaccounted=1, ws_a={'eligible': 3, 'judged': 2}, ws_b=CLEAN)
-    reason, counts, details = judge(tmp_path, [lost, *times(36, unfinished('must_run_again'))])
+    lost = checked(unaccounted=1, ws_a={'eligible': 3, 'concluded': 2}, ws_b=CLEAN)
+    reason, counts, details = assess(tmp_path, [lost, *times(36, unfinished('must_run_again'))])
     assert reason == 'code_reference_round_unaccounted'
     assert details[0].startswith('The latest check could not save its results')
     assert detail_for_counts(reason, counts) == (
@@ -184,16 +184,16 @@ def test_a_log_rotated_while_doctor_looks_is_still_read(tmp_path, monkeypatch):
         return () if len(listings) == 1 else rotated_log_paths(base, **options)
 
     monkeypatch.setattr(rotate, 'rotated_log_paths', listed)
-    assert judge_round_records(read_round_records(tmp_path), ENABLED)[0] == CURRENT
+    assert summarize_round_records(read_round_records(tmp_path), ENABLED)[0] == CURRENT
 
 
 def test_every_retained_generation_is_read_oldest_first(tmp_path):
     # The finished check and most of the unfinished ones are a generation behind the newest.
     write_log(tmp_path, [checked(**BOTH), *times(35, unfinished())], name='daemon_events.jsonl.1')
     write_log(tmp_path, [unfinished()])
-    assert judge_round_records(read_round_records(tmp_path), ENABLED)[0] == STALLED
+    assert summarize_round_records(read_round_records(tmp_path), ENABLED)[0] == STALLED
     write_log(tmp_path, [checked(**BOTH)])
-    assert judge_round_records(read_round_records(tmp_path), ENABLED)[0] == CURRENT
+    assert summarize_round_records(read_round_records(tmp_path), ENABLED)[0] == CURRENT
 
 
 def test_doctor_reads_what_the_hourly_check_writes(installed_workspace, tmp_path):
@@ -211,20 +211,20 @@ def test_doctor_reads_what_the_hourly_check_writes(installed_workspace, tmp_path
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
         assert name_observation.name_observation_task(config)() is None
     (record,) = read_round_records(home)
-    assert (record.finished, dict(record.workspaces), record.unjudged, record.unaccounted) == (
+    assert (record.finished, dict(record.workspaces), record.unchecked, record.unaccounted) == (
         True, {'ws-names': {'eligible': 0}}, frozenset({'ws-away'}), 0)
     enabled = {entry.workspace_id: 'Names', 'ws-away': 'Away'}
-    assert judge_round_records(read_round_records(home), enabled)[0] == CURRENT
+    assert summarize_round_records(read_round_records(home), enabled)[0] == CURRENT
 
 
-def test_the_provider_judges_the_records_the_daemon_log_holds():
+def test_the_provider_reads_the_records_the_daemon_log_holds():
     from daecore.observability.event_log import append_daemon_event
     from daecore.paths import home
 
     provider = CodeReferenceChecksProvider(home(), workspaces=lambda: {'ws-a': 'Alpha'})
     assert provider.observe(health_contract()).reason_code == 'code_reference_checks_not_recorded'
-    append_daemon_event('code_references.round_checked', 'warn', workspaces={'ws-a': {'eligible': 2, 'judged': 1}},
-                        unjudged={}, unaccounted=1)
+    append_daemon_event('code_references.round_checked', 'warn', workspaces={'ws-a': {'eligible': 2, 'concluded': 1}},
+                        unchecked={}, unaccounted=1)
     result = provider.observe(health_contract())
     assert (result.verdict, result.reason_code, result.counts['unaccounted']) == (
         ObservationVerdict.WARN, 'code_reference_round_unaccounted', 1)
@@ -236,19 +236,19 @@ def test_the_provider_judges_the_records_the_daemon_log_holds():
     assert blind.observe(health_contract()).reason_code == 'code_reference_records_unavailable'
 
 
-def test_a_check_record_that_cannot_be_judged_makes_the_records_unavailable(tmp_path):
+def test_a_check_record_that_cannot_be_read_makes_the_records_unavailable(tmp_path):
     good = checked(**BOTH)
     # The event schema checks only the outer types; anything else must not crash Doctor or be guessed at.
-    for broken in ({**good, 'workspaces': {'ws-a': None}}, {**good, 'unjudged': ['ws-b']},
-                   {**good, 'unjudged': {'ws-b': 'workspace_unavailable'}}, {**good, 'unaccounted': -1},
-                   {key: value for key, value in good.items() if key != 'unjudged'},
+    for broken in ({**good, 'workspaces': {'ws-a': None}}, {**good, 'unchecked': ['ws-b']},
+                   {**good, 'unchecked': {'ws-b': 'workspace_unavailable'}}, {**good, 'unaccounted': -1},
+                   {key: value for key, value in good.items() if key != 'unchecked'},
                    {key: value for key, value in unfinished().items() if key != 'reason'},
                    {**unfinished(), 'reason': 5}, {**unfinished(), 'reason': ''}, {**unfinished(), 'reason': 'paused'},
                    {**unfinished('failed'), 'detail': 7},
-                   {**unfinished('must_run_again'), 'unjudged': {'ws-b': {'reason': 3}}},
-                   {**good, 'unjudged': {'ws-b': {'reason': 'scan_incomplete', 'detail': None}}},
+                   {**unfinished('must_run_again'), 'unchecked': {'ws-b': {'reason': 3}}},
+                   {**good, 'unchecked': {'ws-b': {'reason': 'scan_incomplete', 'detail': None}}},
                    # One project cannot be both checked and not checked by one check.
-                   {**good, 'unjudged': {'ws-a': {'reason': 'workspace_unavailable'}}}):
+                   {**good, 'unchecked': {'ws-a': {'reason': 'workspace_unavailable'}}}):
         write_log(tmp_path, [good, broken])
         result = CodeReferenceChecksProvider(tmp_path, workspaces=lambda: ENABLED).observe(health_contract())
         assert (result.verdict, result.reason_code) == (
@@ -263,14 +263,14 @@ def test_other_lines_that_cannot_be_read_are_skipped(tmp_path):
                   '{"kind": ["code_references.round_checked"]}\n'
                   # Too deeply nested for the decoder.
                   + '{"kind": "code_references.round_checked", "x": ' + '[' * 100_000 + ']' * 100_000 + '}\n')
-    assert judge_round_records(read_round_records(tmp_path), ENABLED)[0] == CURRENT
+    assert summarize_round_records(read_round_records(tmp_path), ENABLED)[0] == CURRENT
 
 
 def test_doctor_states_what_it_counted():
     from daecore.doctor.render import detail_for_counts, message_for_reason
 
     assert detail_for_counts(STALLED, {'unfinished_checks': 40}) == '40 unfinished checks since the last finished one'
-    # The thresholds the judge applies are the ones the messages name.
+    # The thresholds Doctor applies are the ones the messages name.
     assert '24' in message_for_reason(UNCHECKED) and '24' in message_for_reason(UNSTABLE)
 
 
@@ -284,7 +284,7 @@ def test_doctor_reads_the_registry_of_the_home_it_examines(tmp_path, monkeypatch
         register_workspace(WorkspaceEntry(workspace_id=workspace_id, display_name=name,
                                           root_path=str(tmp_path / workspace_id)))
     # This process's home is the other one; no check could check the examined home's project.
-    write_log(examined, times(24, checked(unjudged=('ws-examined',))))
+    write_log(examined, times(24, checked(unchecked=('ws-examined',))))
     result = CodeReferenceChecksProvider(examined).observe(health_contract())
     assert (result.reason_code, result.details) == (UNCHECKED, ('Examined',))
 
@@ -309,6 +309,6 @@ def test_a_line_written_while_doctor_runs_leaves_the_check_subject_unchanged(tmp
     with (tmp_path / 'daemon_events.jsonl').open('a', encoding='utf-8') as log:
         log.write(json.dumps({'timestamp': '2001-09-09T02:00:00+00:00', **checked(**BOTH)}) + '\n')
     assert provider.plan(health).identity_digest == before
-    # A registry change does change what the check judges.
+    # A registry change does change what the check covers.
     register_workspace(WorkspaceEntry(workspace_id='ws-new', display_name='New', root_path=str(tmp_path / 'new')))
     assert provider.plan(health).identity_digest != before

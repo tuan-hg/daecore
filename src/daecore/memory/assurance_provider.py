@@ -546,10 +546,10 @@ class RoundRecord:
     """One code reference check that ended, as its own record in the daemon's log describes it."""
 
     finished: bool
-    # A finished check: each workspace it judged, by id, with what it did with the names it observed, and
-    # the enabled workspaces it could not judge.
+    # A finished check: each workspace it checked, by id, with what it did with the names it observed, and
+    # the enabled workspaces it could not check.
     workspaces: Mapping[str, Mapping[str, int]] = field(default_factory=dict)
-    unjudged: frozenset[str] = frozenset()
+    unchecked: frozenset[str] = frozenset()
     unaccounted: int = 0
     # Why an unfinished check ended.
     reason: str | None = None
@@ -557,9 +557,9 @@ class RoundRecord:
 
 def read_round_records(home: Path | str) -> tuple[RoundRecord, ...]:
     """Every check that ended in the daemon's retained log, in the order the daemon wrote them: oldest
-    generation first, then line by line. Each check leaves one record that holds everything Doctor judges,
+    generation first, then line by line. Each check leaves one record that holds everything Doctor counts,
     so no other line is read. A line that is not JSON is skipped, as the event-schema check reports it; a
-    check's record of another shape cannot be judged, so it is an error."""
+    check's record of another shape cannot be counted, so it is an error."""
     from daecore import path_lock
     from daecore.observability.event_log import DAEMON_EVENTS_FILENAME
     from daecore.observability.rotate import rotated_log_paths
@@ -595,7 +595,7 @@ def _count(value: object) -> bool:
 
 
 def _skipped(value: object) -> bool:
-    """Whether ``value`` maps workspace ids to why a check could not judge each: a reason, and optionally
+    """Whether ``value`` maps workspace ids to why a check could not check each: a reason, and optionally
     the error's name."""
     return isinstance(value, dict) and all(
         isinstance(why, dict) and set(why) <= {"reason", "detail"} and isinstance(why.get("reason"), str)
@@ -606,45 +606,45 @@ def _round_record(kind: str, row: Mapping[str, Any]) -> RoundRecord:
     if kind == "code_references.round_unfinished":
         reason = row.get("reason")
         if not (reason in _UNFINISHED and isinstance(row.get("detail", ""), str)
-                and _skipped(row.get("unjudged", {}))):
+                and _skipped(row.get("unchecked", {}))):
             raise ValueError("an unfinished code reference check left a record that cannot be read")
         return RoundRecord(False, reason=reason)
-    workspaces, unjudged, unaccounted = row.get("workspaces"), row.get("unjudged"), row.get("unaccounted")
-    if not (isinstance(workspaces, dict) and _skipped(unjudged) and _count(unaccounted)
-            and not workspaces.keys() & unjudged.keys()
+    workspaces, unchecked, unaccounted = row.get("workspaces"), row.get("unchecked"), row.get("unaccounted")
+    if not (isinstance(workspaces, dict) and _skipped(unchecked) and _count(unaccounted)
+            and not workspaces.keys() & unchecked.keys()
             and all(isinstance(counts, dict) and all(isinstance(key, str) and _count(value)
                                                      for key, value in counts.items())
                     for counts in workspaces.values())):
         raise ValueError("a finished code reference check left a record that cannot be read")
-    return RoundRecord(True, workspaces=workspaces, unjudged=frozenset(unjudged), unaccounted=unaccounted)
+    return RoundRecord(True, workspaces=workspaces, unchecked=frozenset(unchecked), unaccounted=unaccounted)
 
 
 def _in_a_row(finished, workspace_id: str) -> tuple[int, int]:
     """One workspace since it was last enabled: how many finished checks in a row, up to the latest, could
-    not judge it, and how many of its judgments in a row, up to its latest, held names back for files being
-    written. A finished check names every enabled workspace, judged or not, so one that names it neither way
-    ran while it was disabled or removed, and both counts start again after it. A check that could not judge
-    it saw none of its files, so it neither adds to nor ends a run of held-back judgments."""
-    unjudged = held_back = 0
+    not check it, and how many of its checks in a row, up to its latest, held names back for files being
+    written. A finished check names every enabled workspace, checked or not, so one that names it neither way
+    ran while it was disabled or removed, and both counts start again after it. A check that could not check
+    it saw none of its files, so it neither adds to nor ends a run of held-back checks."""
+    unchecked = held_back = 0
     for record in finished:
         counts = record.workspaces.get(workspace_id)
-        if counts is None and workspace_id not in record.unjudged:
-            unjudged = held_back = 0
+        if counts is None and workspace_id not in record.unchecked:
+            unchecked = held_back = 0
         elif counts is None:
-            unjudged += 1
+            unchecked += 1
         else:
-            unjudged, held_back = 0, held_back + 1 if counts.get(UNSTABLE, 0) else 0
-    return unjudged, held_back
+            unchecked, held_back = 0, held_back + 1 if counts.get(UNSTABLE, 0) else 0
+    return unchecked, held_back
 
 
-def judge_round_records(records, enabled: Mapping[str, str]) -> tuple[str, dict[str, int], tuple[str, ...]]:
+def summarize_round_records(records, enabled: Mapping[str, str]) -> tuple[str, dict[str, int], tuple[str, ...]]:
     """Doctor's reason, counts and details for the code reference checks, from their records in the order
     they were written.
 
     ``enabled`` maps each enabled workspace's id to the name an operator knows it by. Most severe first: one
     of the last ``_RECENT_CHECKS`` finished checks did not account for the names it observed; the last
-    ``_UNFINISHED_IN_A_ROW`` checks did not finish; that many finished checks in a row could not judge a
-    workspace; that many of a workspace's judgments in a row held names back for files being written. The
+    ``_UNFINISHED_IN_A_ROW`` checks did not finish; that many finished checks in a row could not check a
+    workspace; that many of a workspace's checks in a row held names back for files being written. The
     counts hold every condition, and a stall's latest reason shows even under a more severe one, since checks
     that keep failing never finish one that could clear it.
     """
@@ -654,22 +654,22 @@ def judge_round_records(records, enabled: Mapping[str, str]) -> tuple[str, dict[
     recent = finished[-_RECENT_CHECKS:]
     unaccounted = sum(record.unaccounted for record in recent)
     unfinished = next((index for index, record in enumerate(reversed(records)) if record.finished), len(records))
-    unjudged, blocked = [], []
+    unchecked, blocked = [], []
     for workspace_id, label in sorted(enabled.items(), key=lambda item: item[1]):
         skipped, held_back = _in_a_row(finished, workspace_id)
         if skipped >= _RECENT_CHECKS:
-            unjudged.append(label)
+            unchecked.append(label)
         elif held_back >= _RECENT_CHECKS:
             blocked.append(label)
     counts = {"finished_checks": len(recent), "unaccounted": unaccounted, "unfinished_checks": unfinished,
-              "unjudged_workspaces": len(unjudged), "blocked_workspaces": len(blocked)}
+              "unchecked_workspaces": len(unchecked), "blocked_workspaces": len(blocked)}
     stall = (_UNFINISHED[records[-1].reason],) if unfinished >= _UNFINISHED_IN_A_ROW else ()
     if unaccounted:
         return "code_reference_round_unaccounted", counts, stall
     if stall:
         return "code_reference_rounds_unfinished", counts, stall
-    if unjudged:
-        return "code_reference_workspace_unjudged", counts, tuple(unjudged)
+    if unchecked:
+        return "code_reference_workspace_unchecked", counts, tuple(unchecked)
     if blocked:
         return "code_reference_files_unstable", counts, tuple(blocked)
     return "code_reference_checks_current", counts, ()
@@ -685,7 +685,7 @@ def _enabled_workspaces(home: Path) -> dict[str, str]:
 
 class CodeReferenceChecksProvider:
     """Code reference checks: each finished check accounts for every name it observed, checks finish, every
-    enabled project is judged, and files being written do not keep names from being judged check after
+    enabled project is checked, and files being written do not leave names inconclusive check after
     check. It reads the checks' records in the daemon's log and the registry, never the store."""
 
     provider_id = "memory.code-references.provider"
@@ -707,7 +707,7 @@ class CodeReferenceChecksProvider:
         except (OSError, ValueError, TimeoutError, UnicodeError):
             return self._result(ObservationVerdict.WARN, "code_reference_records_unavailable",
                                 {"unavailable_sources": 1})
-        reason, counts, details = judge_round_records(records, enabled)
+        reason, counts, details = summarize_round_records(records, enabled)
         verdict = ObservationVerdict.PASS if reason in _CHECKS_PASS else ObservationVerdict.WARN
         return self._result(verdict, reason, counts, details)
 
@@ -735,6 +735,6 @@ __all__ = [
     "inspect_memory_connection",
     "inspect_memory_lifecycle",
     "inspect_memory_lifecycle_full",
-    "judge_round_records",
+    "summarize_round_records",
     "read_round_records",
 ]

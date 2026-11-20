@@ -235,8 +235,8 @@ the same condition.
 `code_references` it counts the flagged memories, the references missing
 everywhere for less than a day, the references awaiting a check
 (`awaiting_check`), which no finished check has reached since the memory was
-saved or Daecore started, and those the last check could not judge
-(`not_judged`), because a file being saved could hold them or what the check can
+saved or Daecore started, and those the last check was inconclusive for
+(`inconclusive`), because a file being saved could hold them or what the check can
 see changed in a way that could hide them. It shows the first five flagged
 memories, most recently missing first, each with its count and date, explains
 the flag once in `notices`, and says `complete: false` while some workspace has

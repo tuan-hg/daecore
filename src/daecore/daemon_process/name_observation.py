@@ -23,12 +23,12 @@ def name_observation_task(config, *, stop_event=None):
 
         store = None
         # A round that fails or cannot run writes nothing: every row keeps the scan
-        # that last judged it, which readers already treat as unresolved.
+        # that last concluded about it, which readers already treat as unresolved.
         try:
             try:
                 store = MemoryStore(config, create=False)
             except StoreNotProvisionedError:
-                pass  # No memory exists to name anything: each workspace is judged with no names.
+                pass  # No memory exists to name anything: each workspace is checked with no names.
             cancelled = _cancellation_probe(stop_event)
             capture = store.capture_name_targets(cancelled=cancelled) if store is not None else None
             registry = load_registry()
@@ -36,24 +36,24 @@ def name_observation_task(config, *, stop_event=None):
             if results is None:
                 _record('code_references.round_unfinished', 'info', reason='index_unavailable')
                 return 300.0
-            unjudged, tally = [], RoundTally()
+            unchecked, tally = [], RoundTally()
             published = reconcile_name_history(
                 store, config, results, registry=registry, boot_id=boot_id, cancelled=cancelled, capture=capture,
-                unjudged=unjudged, tally=tally,
+                unchecked=unchecked, tally=tally,
             ) is not None
-            # Each enabled workspace it could not judge, and why, even when the round must run again.
+            # Each enabled workspace it could not check, and why, even when the round must run again.
             skipped = {workspace_id: {'reason': reason, **({'detail': detail} if detail else {})}
-                       for workspace_id, reason, detail in unjudged}
+                       for workspace_id, reason, detail in unchecked}
             if not published:
                 # The registry, policy or index changed, or a newer publication won.
                 _record('code_references.round_unfinished', 'warn' if skipped else 'info', reason='must_run_again',
-                        unjudged=skipped)
+                        unchecked=skipped)
                 return 300.0
             # A workspace left out stays unresolved until the ordinary hourly
             # pass; one offline workspace cannot accelerate healthy scans.
             unaccounted = tally.unaccounted()
             _record('code_references.round_checked', 'warn' if unaccounted or skipped else 'info',
-                    workspaces=tally.summary(), unjudged=skipped, unaccounted=unaccounted)
+                    workspaces=tally.summary(), unchecked=skipped, unaccounted=unaccounted)
             return None
         except InterruptedError:
             # An update, a stop or a manual build began: expected, not a failure, so try again soon.
@@ -71,7 +71,7 @@ def name_observation_task(config, *, stop_event=None):
 
 def _record(kind: str, level: str, **fields) -> None:
     """Record how a round ended, once per round: a finished one with what it did with each name and which
-    workspaces it could not judge and why, or an unfinished one with the reason. Doctor reads these;
+    workspaces it could not check and why, or an unfinished one with the reason. Doctor reads these;
     without them a round that checked nothing looks the same as one that checked everything. A record that
     cannot be written must not fail the check."""
     from daecore.observability.event_log import append_daemon_event

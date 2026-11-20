@@ -1618,7 +1618,7 @@ citation, its file, the repair tool and its revision tokens, as recall's
 `support` shows them. `code_references` counts `flagged_memories`, owned
 memories whose written code names no check has found for 24 hours,
 `recently_missing` names gone for less, names `awaiting_check` and names
-the last check could not judge (`not_judged`); `complete` is false while
+the last check was inconclusive for (`inconclusive`); `complete` is false while
 some workspace has no current full scan, when nothing can be flagged
 yet. `review` gives the first five flagged memories, most recently
 missing first, with how many names each is `missing` and `since` when;

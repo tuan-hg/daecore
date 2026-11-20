@@ -336,9 +336,9 @@ def test_a_round_writes_without_extracting_names_again(store, monkeypatch):
     assert store.name_histories((record.id,))
 
 
-def test_a_name_no_check_judged_is_stored_once_and_then_takes_no_writer_turn(store, monkeypatch):
+def test_a_name_no_check_concluded_about_is_stored_once_and_then_takes_no_writer_turn(store, monkeypatch):
     """Every name of the current text is stored, so reads can trust the stored names whichever projects are
-    enabled. Once stored, one no check judges, such as a path outside every project, has nothing to write."""
+    enabled. Once stored, one no check concludes about, such as a path outside every project, has nothing to write."""
     record = store.remember('Run `/elsewhere/tool.py`.', now=NOW).record
     assert store.commit_name_observations(store.capture_name_targets(), {}) == 0
     assert [target.reference.value for target in store.database.name_targets()] == ['/elsewhere/tool.py']
@@ -373,7 +373,7 @@ def test_a_round_accounts_for_names_whose_memory_moved_on_while_it_ran(store, mo
     tally.observed('workspace', len(capture.targets))
     assert store.commit_name_observations(capture, {target: (observed,) for target in capture.targets},
                                           tally=tally) is not None
-    assert tally.summary() == {'workspace': {'eligible': 3, 'judged': 1, 'changed': 1, 'retired': 1}}
+    assert tally.summary() == {'workspace': {'eligible': 3, 'concluded': 1, 'changed': 1, 'retired': 1}}
     assert tally.unaccounted() == 0
 
 
@@ -584,7 +584,7 @@ def test_a_round_finds_unused_coverage_with_the_lease_free(store, monkeypatch):
     assert seen == [True] and store.name_histories((record.id,))
 
 
-def test_a_round_stopped_partway_leaves_the_rest_as_last_judged(store, monkeypatch):
+def test_a_round_stopped_partway_leaves_the_rest_as_last_checked(store, monkeypatch):
     _one_name_per_batch(monkeypatch)
     records = [store.remember(f'Use `{name}.py`.', now=NOW).record for name in ('first', 'second')]
     capture_and_observe(store, NOW.timestamp() + 1, True)
@@ -595,7 +595,7 @@ def test_a_round_stopped_partway_leaves_the_rest_as_last_judged(store, monkeypat
     with pytest.raises(InterruptedError):
         store.commit_name_observations(capture, observations, cancelled=lambda: next(checks))
 
-    # Nothing clears what the stopped round did not reach: it stays bound to the scan that judged it.
+    # Nothing clears what the stopped round did not reach: it stays bound to the scan that concluded about it.
     histories = store.name_histories(record.id for record in records)
     assert sorted((row.state, row.checked_start) for rows in histories.values() for row in rows.values()) == [
         ('absent', NOW.timestamp() + 2), ('present', NOW.timestamp() + 1)]

@@ -284,7 +284,7 @@ def test_the_operator_figures_appear_only_on_request_while_their_notices_always_
     assert not set(TELEMETRY) & default.keys() and set(TELEMETRY) <= full.keys()
     # The names figures come from a pass over every memory, so only a request for them reads it.
     assert 'code_references' not in default
-    assert full.pop('code_references') == {'awaiting_check': 0, 'not_judged': 0, 'not_tracked': 0}
+    assert full.pop('code_references') == {'awaiting_check': 0, 'inconclusive': 0, 'not_tracked': 0}
     assert {key: value for key, value in full.items() if key not in (*TELEMETRY, 'duration_ms')} == {
         key: value for key, value in default.items() if key != 'duration_ms'}
     # A problem the figures reveal is still named without them.

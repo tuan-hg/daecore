@@ -27,7 +27,7 @@ _HISTORY_COLUMNS = tuple(field.name for field in fields(NameHistory) if field.na
 _TARGET_COLUMNS = 'record_id,incarnation_id,assertion_id,asserted_at,content_digest,value,kinds,name_key'
 _REVISION_KEY = 'name_history_revision'
 # Rises with each authored assertion, which restarts its memory's name checks. Name rounds do not guard on it:
-# a round's stale assertion is judged unchecked, never flagged.
+# a round's stale assertion counts as unchecked, never flagged.
 _ASSERTION_KEY = 'name_assertion_revision'
 _UNUSED_COVERAGE = ('SELECT coverage_hash FROM name_coverage WHERE coverage_hash NOT IN '
                     '(SELECT coverage_hash FROM name_observations WHERE coverage_hash IS NOT NULL)')
@@ -88,7 +88,7 @@ def _advance_observations(conn, changed, *, completed=()) -> bool:
 def missing_everywhere(conn, workspace_ids) -> list[str]:
     """The memories that can hold a name missing from every workspace: one some workspace once held, now
     absent, and seen present by none of ``workspace_ids``. Each flagged memory is among them; a reader still
-    judges each against the current scans."""
+    checks each against the current scans."""
     marks = ','.join('?' for _ in workspace_ids)
     return [row[0] for row in conn.execute(
         "SELECT DISTINCT o.record_id FROM name_observations o "
@@ -345,14 +345,14 @@ def apply_batch(conn, targets, observations, *, extracted, record_reader, event_
     and undo. A newly captured assertion that changed before this transaction
     cannot start history under an obsolete binding. Reads trust the stored names
     of a current assertion, so one the extraction rules no longer find leaves here,
-    and every one they find is stored, judged or not, whichever projects are enabled.
+    and every one they find is stored, checked or not, whichever projects are enabled.
 
     An unchanged assertion means unchanged text, so ``extracted`` still answers
     which names it holds. Extracting them again here would only make every other
     writer wait for the same answer.
 
     ``tally`` (a ``RoundTally``) receives, for each observation of each name, how
-    the round judged it or why it wrote nothing.
+    the round treated it or why it wrote nothing.
     """
     def account(target, reason):
         if tally is not None:

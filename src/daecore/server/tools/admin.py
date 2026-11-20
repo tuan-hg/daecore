@@ -56,7 +56,7 @@ def _citation_block(resolved_index_path) -> dict:
 
 def _names_block(resolved_index_path, *, telemetry: bool = False) -> dict:
     """The owned memories a code name gone from every workspace flags, the first of them shown, most recently
-    missing first, and the references awaiting a check or the last check could not judge, all from one
+    missing first, and the references awaiting a check or the last check was inconclusive for, all from one
     snapshot; with ``telemetry``, also the references no workspace ever held. The queue is reused while every
     fact it was read from is unchanged."""
     from daecore.memory.name_support import flagged_queue
@@ -65,7 +65,7 @@ def _names_block(resolved_index_path, *, telemetry: bool = False) -> dict:
     from daecore.retrieval.name_history import count_names, current_name_support
     from daecore.time_utils import calendar, shown_epoch
 
-    figures = ('awaiting_check', 'not_judged', *(('not_tracked',) if telemetry else ()))
+    figures = ('awaiting_check', 'inconclusive', *(('not_tracked',) if telemetry else ()))
     context = get_context()
     shown = []
     with context.inspection_store() as store:
@@ -95,17 +95,17 @@ def _names_block(resolved_index_path, *, telemetry: bool = False) -> dict:
 
 def _names_coverage(resolved_index_path) -> dict:
     """The operator's names figures without the review queue, from a pass over every memory: references
-    awaiting a check, references the last check of some workspace could not judge, and references no
+    awaiting a check, references the last check of some workspace was inconclusive for, and references no
     workspace ever held."""
     from daecore.retrieval.name_history import current_observation_epoch, read_names_upkeep
 
     context = get_context()
     with context.inspection_store() as store:
         if store is None:
-            return {'awaiting_check': 0, 'not_judged': 0, 'not_tracked': 0}
+            return {'awaiting_check': 0, 'inconclusive': 0, 'not_tracked': 0}
         totals = read_names_upkeep(store, resolved_index_path, config=context.config(),
                                    boot_id=current_observation_epoch())
-    return {key: totals[key] for key in ('awaiting_check', 'not_judged', 'not_tracked')}
+    return {key: totals[key] for key in ('awaiting_check', 'inconclusive', 'not_tracked')}
 
 
 def _returnable_passages(resolved_index_path) -> int | None:
@@ -214,7 +214,7 @@ def health(
     `support` shows them. `code_references` counts `flagged_memories`, owned
     memories whose written code names no check has found for 24 hours,
     `recently_missing` names gone for less, names `awaiting_check` and names
-    the last check could not judge (`not_judged`); `complete` is false while
+    the last check was inconclusive for (`inconclusive`); `complete` is false while
     some workspace has no current full scan, when nothing can be flagged
     yet. `review` gives the first five flagged memories, most recently
     missing first, with how many names each is `missing` and `since` when;

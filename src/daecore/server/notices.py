@@ -60,7 +60,7 @@ _MESSAGES = {
         'still be right. Verify advice that depends on those names; inspect lists them.'
     ),
     'code_references_incomplete': (
-        'Some workspace has no current full scan, so no code name can be judged missing yet; memories '
+        'Some workspace has no current full scan, so no code name can be found missing yet; memories '
         'flagged for missing code names are unknown here, not absent.'
     ),
     'files_unchecked': ('Some paths lack a completed file scan. They remain unresolved until a scan can '

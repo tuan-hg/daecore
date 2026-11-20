@@ -120,7 +120,7 @@ def outside_every_root(reference: NamedReference, roots) -> bool:
 
     A check places each file under its project's registered root and matches a
     path's parts exactly, never expanding ``~`` or resolving ``..``. Such a path
-    is set aside: kept, with any history it has, but neither judged nor counted
+    is set aside: kept, with any history it has, but neither checked nor counted
     while no check could find it. ``roots`` comes from ``root_parts``.
     """
     if 'path' not in reference.kinds:
@@ -231,8 +231,8 @@ class NameCapture:
     file_counts: dict[tuple[str, str, str, str], int] = field(default_factory=dict)
 
     def to_write(self, observations) -> tuple[NameTarget, ...]:
-        """The targets a round has work for: those a check judged, those not stored yet, and stored ones the
-        extraction rules no longer find. A stored name that is still found and no check judged, such as a
+        """The targets a round has work for: those a check concluded about, those not stored yet, and stored ones
+        the extraction rules no longer find. A stored name that is still found and no check concluded about, such as a
         path outside every enabled project, has nothing to write."""
         return tuple(target for target in self.targets
                      if observations.get(target) or (key := (target.record_id, target.assertion_id, target.key))
@@ -275,19 +275,20 @@ def round_batches(targets, observations, *, file_counts=None) -> tuple[tuple[Nam
     return tuple(batches)
 
 
-# How one round's check of one workspace treated one name: it judged the name, or why the row stands as it was.
-JUDGED = 'judged'
+# How one round's check of one workspace treated one name: it concluded whether the name is there, or why the
+# row stands as it was.
+CONCLUDED = 'concluded'
 UNSTABLE = 'unstable'  # a file being written during the scan could hold the name
 HELD_BACK = 'held_back'  # present before, missing now, under a scope that changed in a way that could hide it
 AWAITING = 'awaiting'  # the scan started before the memory's text was asserted
-UNJUDGED = 'unjudged'  # the observation carries no judgment, or comes from a scan older than the row
+UNCHECKED = 'unchecked'  # the observation carries no result, or comes from a scan older than the row
 # Why a round wrote nothing for a name it observed, the memory having moved on while it ran.
 CHANGED = 'changed'  # the memory's instance or text changed
 ERASED = 'erased'  # the memory was erased
 RETIRED = 'retired'  # the extraction rules no longer find the name
-# Every way a finished round accounts for a name it observed in a workspace it judged. A complete
-# scan always carries a judgment, so a name left unjudged is not accounted for.
-ACCOUNTED = (JUDGED, UNSTABLE, HELD_BACK, AWAITING, CHANGED, ERASED, RETIRED)
+# Every way a finished round accounts for a name it observed in a workspace it checked. A complete
+# scan always carries a result, so a name left unchecked is not accounted for.
+ACCOUNTED = (CONCLUDED, UNSTABLE, HELD_BACK, AWAITING, CHANGED, ERASED, RETIRED)
 
 
 @dataclass
@@ -312,19 +313,19 @@ class RoundTally:
     def summary(self) -> dict[str, dict[str, int]]:
         """The tally as the round's record shows it: each workspace's observed names and nonzero reasons."""
         return {workspace_id: {'eligible': counts['eligible'],
-                               **{reason: counts[reason] for reason in (*ACCOUNTED, UNJUDGED) if counts[reason]}}
+                               **{reason: counts[reason] for reason in (*ACCOUNTED, UNCHECKED) if counts[reason]}}
                 for workspace_id, counts in sorted(self.counts.items())}
 
     def _counts(self, workspace_id: str) -> dict[str, int]:
         counts = self.counts.get(workspace_id)
         if counts is None:
-            # Observing a workspace with no names still enters it: the round judged it.
-            counts = self.counts[workspace_id] = dict.fromkeys(('eligible', *ACCOUNTED, UNJUDGED), 0)
+            # Observing a workspace with no names still enters it: the round checked it.
+            counts = self.counts[workspace_id] = dict.fromkeys(('eligible', *ACCOUNTED, UNCHECKED), 0)
         return counts
 
 
 def _comparable(previous: NameHistory, observation: NameObservation, reference: NamedReference) -> bool:
-    """Whether this check sees, for ``reference``, what the row's last judging check saw.
+    """Whether this check sees, for ``reference``, what the last check that concluded about the row saw.
 
     Equal scopes need no description; a scope without one proves nothing.
     """
@@ -338,7 +339,7 @@ def advance_history(previous: NameHistory | None, observation: NameObservation, 
                     reference: NamedReference) -> tuple[NameHistory | None, str]:
     """This observation's row, or None when the earlier row stands, and what the check did.
 
-    A finished check judges every name it can. Found, a name is present.
+    A finished check concludes about every name it can. Found, a name is present.
     Missing, it is absent under the current scope; a name already missing keeps
     the date it went missing whatever changed in what the check can see, and a
     workspace that never held it only confirms the absence. Two cases wait: a
@@ -364,7 +365,7 @@ def advance_history(previous: NameHistory | None, observation: NameObservation, 
             and observation.finished_at >= observation.started_at
             and (previous is None or observation.started_at >= previous.checked_start)
             and (last is None or observation.started_at >= last or same_scan)):
-        return None, UNJUDGED
+        return None, UNCHECKED
     if observation.started_at <= asserted_at:
         return None, AWAITING
     if observation.present:
@@ -393,16 +394,16 @@ def advance_history(previous: NameHistory | None, observation: NameObservation, 
     return NameHistory(observation.workspace_id, state, coverage, first, last, missing,
                        observation.started_at, observation.finished_at, observation.scan_id,
                        observation.boot_id, path, witness, moved, first_basis, missing_basis,
-                       observation.provenance, observation.coverage_hash, description), JUDGED
+                       observation.provenance, observation.coverage_hash, description), CONCLUDED
 
 
 def advance_round(previous: dict[str, NameHistory], observations, *, asserted_at: float,
                   reference: NamedReference) -> tuple[dict[str, NameHistory], dict[str, str]]:
-    """The rows this round judged, and what it did in each workspace.
+    """The rows this round concluded about, and what it did in each workspace.
 
-    Each workspace is judged on its own; then a presence in any of them ends
-    the missing interval of every row the round judged. A row it could not
-    judge keeps its interval, which the latest sighting outdates
+    Each workspace is checked on its own; then a presence in any of them ends
+    the missing interval of every row the round concluded about. A row it could
+    not conclude about keeps its interval, which the latest sighting outdates
     (``countdown_start``).
     """
     updated, outcomes = {}, {}
@@ -434,7 +435,7 @@ def unobserved_loss(history, workspace_ids) -> bool:
     if not seen:
         return False
     latest = max(row.last_seen for row in seen)
-    # Workspaces that saw it at the same moment are judged together, whatever order their rows come in.
+    # Workspaces that saw it at the same moment count together, whatever order their rows come in.
     return any(row.last_seen == latest and row.workspace_id not in workspace_ids and row.state == 'present'
                for row in seen)
 

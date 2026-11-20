@@ -30,18 +30,18 @@ from daecore.storage.index.pointer import resolve_index_path
 
 
 def reconcile_name_history(store, config, scans, *, registry, boot_id: str, cancelled=None, capture=None,
-                           unjudged: list | None = None, tally=None):
+                           unchecked: list | None = None, tally=None):
     """No filesystem walk or store writer lock spans the matching work.
 
     The registry captured before scanning still owns the source paths. A
     workspace whose scan, registry entry, policy or root this round cannot
-    vouch for is not judged at all: nothing is written for it, so its rows keep
-    the scan that last judged them and its absence intervals resume later.
-    ``unjudged`` receives ``(workspace_id, reason, detail)`` for each
+    vouch for is not checked at all: nothing is written for it, so its rows keep
+    the scan that last concluded about them and its absence intervals resume later.
+    ``unchecked`` receives ``(workspace_id, reason, detail)`` for each
     registered, enabled workspace left out, for the caller to record, and
-    ``tally`` (a ``RoundTally``) the names observed in each judged workspace
+    ``tally`` (a ``RoundTally``) the names observed in each checked workspace
     and what the round did with each of them. Without a store, no memory
-    names anything: each workspace is judged with no names and nothing is
+    names anything: each workspace is checked with no names and nothing is
     written.
     """
     from daecore.workspace.filesystem import root_identity
@@ -131,8 +131,8 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
                 except (OSError, ValueError, IndexError, *DB_ERRORS):
                     reason = 'inventory_unreadable'
             if reason is not None:
-                if unjudged is not None:
-                    unjudged.append((workspace_id, reason, scan.error if reason == 'scan_incomplete' else None))
+                if unchecked is not None:
+                    unchecked.append((workspace_id, reason, scan.error if reason == 'scan_incomplete' else None))
                 continue
             validated.append((entry, scan))
             if tally is not None:
@@ -164,7 +164,7 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
     except (OSError, ValueError):
         valid = False
     if not valid:
-        # The registry, policy, index or a root changed while this round matched: it judged nothing.
+        # The registry, policy, index or a root changed while this round matched: it concluded nothing.
         return None
     if store is None:
         return 0
@@ -236,7 +236,7 @@ def read_names_upkeep(store, index_path, *, config, boot_id, recent: list | None
 def count_names(reader, view, *, recent: list | None = None) -> NamesHealth:
     """``read_names_upkeep``'s counts, within a snapshot ``view`` already reads: every count None when the
     observations could not be read."""
-    totals = dict.fromkeys(('flagged_memories', 'recently_missing', 'awaiting_check', 'not_judged', 'not_tracked'))
+    totals = dict.fromkeys(('flagged_memories', 'recently_missing', 'awaiting_check', 'inconclusive', 'not_tracked'))
     if view is None or not view.readable:
         return totals
     totals = dict.fromkeys(totals, 0)

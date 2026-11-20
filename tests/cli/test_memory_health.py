@@ -23,7 +23,7 @@ SHOWN_IDS = dict(zip((item['id'] for item in FLAGGED),
 REPORT = {
     'observed_at': '2026-10-27T17:00:00-05:00',
     'code_references': {'state': 'available', 'flagged_memories': 0, 'recently_missing': 0, 'awaiting_check': 0,
-                        'not_judged': 0, 'not_tracked': 0},
+                        'inconclusive': 0, 'not_tracked': 0},
     'citations': {'state': 'available', 'memories': FLAGGED,
                   'counts': {'needs_rechecking': 6, 'gone': 2, 'changed': 4, 'unresolved': 0, 'moved': 0, 'pending': 0,
                              'current': 20, 'checked': 26}},
@@ -98,7 +98,7 @@ def test_missing_names_are_distinct_from_citation_repairs():
 
 def test_unknown_name_coverage_is_not_displayed_as_zero():
     lines = _screen(_changed(code_references={'state': 'available', 'flagged_memories': None, 'recently_missing': None,
-                                    'awaiting_check': None, 'not_judged': None, 'not_tracked': None},
+                                    'awaiting_check': None, 'inconclusive': None, 'not_tracked': None},
         citations={'state': 'available', 'memories': [], 'counts': dict.fromkeys(REPORT['citations']['counts'], 0)}))
     assert any('Code reference count unknown' in line for line in lines)
     assert not any('0 memories with missing code references' in line for line in lines)
@@ -106,14 +106,14 @@ def test_unknown_name_coverage_is_not_displayed_as_zero():
     assert 'nothing to recheck' not in lines[-1] and not lines[-1].startswith('✓')
 
 
-def test_names_not_judged_yet_or_missing_under_a_day_are_shown_and_leave_health_green():
+def test_names_inconclusive_or_missing_under_a_day_are_shown_and_leave_health_green():
     quiet = {'state': 'available', 'memories': [], 'counts': dict.fromkeys(REPORT['citations']['counts'], 0)}
-    names = {**REPORT['code_references'], 'recently_missing': 2, 'awaiting_check': 5, 'not_judged': 3,
+    names = {**REPORT['code_references'], 'recently_missing': 2, 'awaiting_check': 5, 'inconclusive': 3,
              'not_tracked': 7}
     lines = _screen(_changed(code_references=names, citations=quiet))
     assert any('2 code references missing for under a day' in line for line in lines)
     assert any('5 code references awaiting a check' in line for line in lines)
-    assert any('3 code references the last check could not judge' in line for line in lines)
+    assert any('3 code references the last check was inconclusive for' in line for line in lines)
     # Names no workspace ever held are the operator's detail, never a problem.
     assert not any('not tracked' in line for line in lines)
     assert lines[-1].startswith('✓') and 'nothing to recheck' in lines[-1]

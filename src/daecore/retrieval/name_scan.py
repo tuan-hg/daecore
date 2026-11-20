@@ -136,7 +136,7 @@ def scan_workspace(conn, *, root: Path, workspace_id: str, policy_hash: str,
             A file removed since it was listed is not there now. One that changed
             while it was read is read once more; if it is still changing, it stays
             out of the inventory and the coverage says so, which keeps this scan
-            from judging a name that file could hold missing but lets it finish.
+            from finding a name that file could hold missing but lets it finish.
             """
             check_cancelled()
             try:
@@ -255,7 +255,7 @@ def scan_workspace(conn, *, root: Path, workspace_id: str, policy_hash: str,
         if isinstance(exc, InterruptedError) or (isinstance(exc, TraversalIncompleteError)
                                                 and exc.report.error == 'TraversalCancelled'):
             # A cancelled round stops here, whichever walk saw it: this workspace's scan is recorded as
-            # unfinished, and the round ends instead of going on to judge with it.
+            # unfinished, and the round ends instead of going on to check names with it.
             writer.finish(finished_at=clock(), coverage_hash=None, error='InterruptedError', files_read=files_read)
             raise InterruptedError('name scan cancelled') from exc
         error = exception_text.type_name(exc)

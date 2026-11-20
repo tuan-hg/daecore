@@ -56,14 +56,14 @@ def git_root(root):
     (root / '.git/config').write_text('[core]\nignorecase = false\n')
 
 
-def roundtrip(config, store, record, offset, *, incomplete=(), unjudged=None):
+def roundtrip(config, store, record, offset, *, incomplete=(), unchecked=None):
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
         registry = load_registry()
         scans = observe_names(config, boot_id='scan-boot', registry=registry,
                               clock=lambda: NOW.timestamp() + offset)
         assert {scan.workspace_id for scan in scans if not scan.complete} == set(incomplete)
         changed = reconcile_name_history(store, config, scans, registry=registry, boot_id='scan-boot',
-                                         unjudged=unjudged)
+                                         unchecked=unchecked)
         assert changed is not None
     with store.database.query_snapshot() as reader, closing(open_db_readonly(
         config.index_path, allow_wal=True, metadata_only=True, require_current_schema=True,
@@ -197,7 +197,7 @@ def test_a_path_no_enabled_project_holds_is_set_aside_until_one_does(prepared_wo
         assert set(stored) == {guide, 'local.py'}
         assert {key[2] for key in store.name_histories((record.id,))} == {stored['local.py']}
         counted = read_names_upkeep(store, config.index_path, config=config, boot_id='scan-boot')
-        assert counted == {'flagged_memories': 0, 'recently_missing': 0, 'awaiting_check': 0, 'not_judged': 0,
+        assert counted == {'flagged_memories': 0, 'recently_missing': 0, 'awaiting_check': 0, 'inconclusive': 0,
                            'not_tracked': 0}
         second_workspace(config, home, entry, tmp_path)
         # Until the new project's first check, the guide awaits one.
@@ -208,7 +208,7 @@ def test_a_path_no_enabled_project_holds_is_set_aside_until_one_does(prepared_wo
         assert rows['ws-other'].state == 'present'
 
 
-def test_a_round_that_must_run_again_still_says_which_workspaces_it_could_not_judge(
+def test_a_round_that_must_run_again_still_says_which_workspaces_it_could_not_check(
         prepared_workspace, canonical_store_authority, monkeypatch):
 
     from daecore.daemon_process import name_observation
@@ -218,18 +218,18 @@ def test_a_round_that_must_run_again_still_says_which_workspaces_it_could_not_ju
     with closing(MemoryStore(config)):
         pass
 
-    def registry_changed(*_args, unjudged, **_kwargs):
-        unjudged.append((entry.workspace_id, 'registry_changed', None))
-        return None  # The round judged nothing and asks to run again.
+    def registry_changed(*_args, unchecked, **_kwargs):
+        unchecked.append((entry.workspace_id, 'registry_changed', None))
+        return None  # The round concluded nothing and asks to run again.
 
     monkeypatch.setattr(name_observation, 'observe_names', lambda *_args, **_kwargs: ())
     monkeypatch.setattr(name_history, 'reconcile_name_history', registry_changed)
     task = name_observation.name_observation_task(config)
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
         assert task() == 300.0
-    # The round did not finish, and its one record says so and why it could not judge the workspace.
+    # The round did not finish, and its one record says so and why it could not check the workspace.
     (recorded,) = round_events(home, 'code_references.round_unfinished')
-    assert (recorded['reason'], recorded['unjudged']) == (
+    assert (recorded['reason'], recorded['unchecked']) == (
         'must_run_again', {entry.workspace_id: {'reason': 'registry_changed'}})
     assert round_events(home, 'code_references.round_checked') == []
 
@@ -247,7 +247,7 @@ def test_a_finished_round_records_what_it_did_with_every_name_it_observed(prepar
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
         assert task() is None
     (checked,) = round_events(home, 'code_references.round_checked')
-    assert checked['workspaces'] == {entry.workspace_id: {'eligible': 2, 'judged': 2}}
+    assert checked['workspaces'] == {entry.workspace_id: {'eligible': 2, 'concluded': 2}}
     assert (checked['unaccounted'], checked['level']) == (0, 'info')
     assert round_events(home, 'code_references.round_unfinished') == []
 
@@ -343,14 +343,14 @@ def test_one_workspace_failing_for_an_hour_keeps_every_flag(prepared_workspace, 
                 raise PermissionError(str(path))
             return scandir(path)
 
-        unjudged = []
+        unchecked = []
         with monkeypatch.context() as hour:
             hour.setattr(filesystem_walk.os, 'scandir', other_unreadable)
-            # While one workspace is unjudged nothing can be proved missing everywhere.
+            # While one workspace is unchecked nothing can be proved missing everywhere.
             assert not roundtrip(config, store, record, 3700 + ABSENCE_SECONDS, incomplete={'ws-other'},
-                                 unjudged=unjudged)
-            assert unjudged == [('ws-other', 'scan_incomplete', 'TraversalIncompleteError')]
-            # Its rows are exactly as the last check that judged them left them.
+                                 unchecked=unchecked)
+            assert unchecked == [('ws-other', 'scan_incomplete', 'TraversalIncompleteError')]
+            # Its rows are exactly as the last check that concluded about them left them.
             during = store.name_histories((record.id,))
             assert {key: rows['ws-other'] for key, rows in during.items()} == {
                 key: rows['ws-other'] for key, rows in before.items()}
@@ -362,7 +362,7 @@ def test_one_workspace_failing_for_an_hour_keeps_every_flag(prepared_workspace, 
         assert {key: row.missing_since for key, row in rows.items()} == {
             key: row.missing_since for key, row in earlier.items()}
 
-        # The scheduled task records the workspace it could not judge. It runs on the real clock, so it comes last.
+        # The scheduled task records the workspace it could not check. It runs on the real clock, so it comes last.
         with monkeypatch.context() as hour:
             hour.setattr(filesystem_walk.os, 'scandir', other_unreadable)
             task = name_observation.name_observation_task(config)
@@ -370,10 +370,10 @@ def test_one_workspace_failing_for_an_hour_keeps_every_flag(prepared_workspace, 
                 assert task() is None
         events = [json.loads(line) for line in (home / 'daemon_events.jsonl').read_text(encoding='utf-8').splitlines()]
         (recorded,) = [event for event in events if event['kind'] == 'code_references.round_checked']
-        assert recorded['unjudged'] == {'ws-other': {'reason': 'scan_incomplete', 'detail': 'TraversalIncompleteError'}}
+        assert recorded['unchecked'] == {'ws-other': {'reason': 'scan_incomplete', 'detail': 'TraversalIncompleteError'}}
 
 
-def test_a_name_no_scan_can_judge_is_shown_and_leaves_health_green(prepared_workspace, canonical_store_authority):
+def test_an_inconclusive_name_is_shown_and_leaves_health_green(prepared_workspace, canonical_store_authority):
     import copy
 
     from daecore.cli.commands.memory.health import render_memory_health
@@ -395,11 +395,11 @@ def test_a_name_no_scan_can_judge_is_shown_and_leaves_health_green(prepared_work
         (root / '.gitignore').write_text('other/\ncode.py\n')
         roundtrip(config, store, record, 100)
         roundtrip(config, store, record, 100 + ABSENCE_SECONDS)
-        # The scans that could no longer see the file judged nothing, so the row is still the first scan's.
+        # The scans that could no longer see the file concluded nothing, so the row is still the first scan's.
         assert all(item.state == 'present' and item.checked_start == NOW.timestamp() + 1
                    for rows in store.name_histories((record.id,)).values() for item in rows.values())
         names = read_names_upkeep(store, config.index_path, config=config, boot_id='scan-boot')
-        assert names == {'flagged_memories': 0, 'recently_missing': 0, 'awaiting_check': 0, 'not_judged': 1,
+        assert names == {'flagged_memories': 0, 'recently_missing': 0, 'awaiting_check': 0, 'inconclusive': 1,
                          'not_tracked': 0}
         # The remaining report sections are benign renderer inputs. The name
         # count above came from the real store/index path, not a mocked result.
@@ -410,8 +410,8 @@ def test_a_name_no_scan_can_judge_is_shown_and_leaves_health_green(prepared_work
         screen = Utf8Pipe()
         render_memory_health(report, stream=screen)
         lines = screen.getvalue().splitlines()
-        # A name no check could judge says so, and leaves its memory as good as it was.
-        assert any('1 code reference the last check could not judge' in line for line in lines)
+        # A name no check could conclude about says so, and leaves its memory as good as it was.
+        assert any('1 code reference the last check was inconclusive for' in line for line in lines)
         assert 'nothing to recheck' in lines[-1]
 
 
@@ -436,7 +436,7 @@ def test_a_scanned_memory_is_assessed_without_extracting_its_names_again(
         flagged_memory(config, store)
         monkeypatch.setattr(name_state, 'extract_names', lambda _text: pytest.fail('stored names were extracted again'))
         names = read_names_upkeep(store, config.index_path, config=config, boot_id='scan-boot')
-    assert names == {'flagged_memories': 1, 'recently_missing': 0, 'awaiting_check': 0, 'not_judged': 0,
+    assert names == {'flagged_memories': 1, 'recently_missing': 0, 'awaiting_check': 0, 'inconclusive': 0,
                      'not_tracked': 0}
 
 
@@ -446,7 +446,7 @@ def test_a_memory_saved_after_the_last_scan_is_unresolved_not_clean(prepared_wor
         flagged_memory(config, store)
         store.remember('Use `later_name`.', now=NOW)
         names = read_names_upkeep(store, config.index_path, config=config, boot_id='scan-boot')
-    assert names == {'flagged_memories': 1, 'recently_missing': 0, 'awaiting_check': 1, 'not_judged': 0,
+    assert names == {'flagged_memories': 1, 'recently_missing': 0, 'awaiting_check': 1, 'inconclusive': 0,
                      'not_tracked': 0}
 
 

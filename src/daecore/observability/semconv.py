@@ -297,31 +297,31 @@ _DAEMON_EVENTS = {
     # Retained logs from the preceding runtime still pass through the event
     # verifier. Remove this read contract only after rotation or an explicit
     # conversion has retired every retained row; there is no live producer:
-    # each round's own record now names the workspaces it could not judge.
+    # each round's own record now names the workspaces it could not check.
     'code_references.workspace_unjudged': _schema({
         'workspace_id': STR,
         'reason': STR,
     }, {'detail': STR}),
     # Each scheduled check of code references leaves exactly one of the two
-    # records below when it ends, and Doctor judges the checks from them
+    # records below when it ends, and Doctor counts the checks from them
     # alone, in the order they were written.
     #
-    # A check finished. Content-free: for each workspace it judged, by id, a
+    # A check finished. Content-free: for each workspace it checked, by id, a
     # map of non-negative counts: the names it observed (`eligible`) and what
     # it did with them, by closed reason; for each enabled workspace it could
-    # not judge, by id, a closed `reason` and, for a scan that ended
-    # incomplete, the `detail` naming the error that ended it (`unjudged`);
+    # not check, by id, a closed `reason` and, for a scan that ended
+    # incomplete, the `detail` naming the error that ended it (`unchecked`);
     # and `unaccounted`, the net count discrepancy. Doctor refuses a record
     # whose nested values have another shape.
     'code_references.round_checked': _schema({
         'workspaces': DICT,
-        'unjudged': DICT,
+        'unchecked': DICT,
         'unaccounted': INT,
     }),
     # A check ended without finishing: a closed reason; for one that failed,
     # the name of the error (`detail`); and for one that must run again, the
-    # workspaces it could not judge, as a finished check names them.
-    'code_references.round_unfinished': _schema({'reason': STR}, {'detail': STR, 'unjudged': DICT}),
+    # workspaces it could not check, as a finished check names them.
+    'code_references.round_unfinished': _schema({'reason': STR}, {'detail': STR, 'unchecked': DICT}),
     'operation.started': _schema({
         'operation_type': STR,
         'operation_correlation_id': STR,

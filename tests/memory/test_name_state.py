@@ -1,12 +1,12 @@
-"""Every finished check judges what it can; a disappearance has one date, kept across changes in what checks see."""
+"""Every finished check concludes what it can; a disappearance has one date, kept across changes in what checks see."""
 from dataclasses import replace
 
 import pytest
 
 from daecore.memory.name_state import (
     ABSENCE_SECONDS,
+    CONCLUDED,
     HELD_BACK,
-    JUDGED,
     UNSTABLE,
     NameObservation,
     advance_round,
@@ -29,7 +29,7 @@ def observation(at, present, *, workspace='workspace', coverage='a' * 64, boot='
 
 
 def advance(previous, *observations, reference=REFERENCE):
-    # What the store holds after a round: a workspace the round did not judge keeps its row.
+    # What the store holds after a round: a workspace the round did not check keeps its row.
     rows, _outcomes = advance_round(previous, observations, asserted_at=100, reference=reference)
     return {**previous, **rows}
 
@@ -62,17 +62,17 @@ def test_a_name_never_seen_after_assertion_is_never_flagged():
         assert not flagged(history)
 
 
-def test_a_scan_that_cannot_judge_leaves_the_absence_interval_running():
+def test_a_scan_that_cannot_conclude_leaves_the_absence_interval_running():
     history = advance({}, observation(101, True))
     history = advance(history, observation(200, False))
-    unjudged = advance(history, observation(300, None, coverage=None))
-    assert unjudged == history
-    after = advance(unjudged, observation(201 + ABSENCE_SECONDS, False))
+    unchecked = advance(history, observation(300, None, coverage=None))
+    assert unchecked == history
+    after = advance(unchecked, observation(201 + ABSENCE_SECONDS, False))
     assert after['workspace'].missing_since == 201 and flagged(after)
 
 
 def test_an_established_disappearance_keeps_its_date_across_any_lasting_change():
-    """A name already missing stays judged whatever changed in what a check can see or how it reads."""
+    """A name already missing stays missing whatever changed in what a check can see or how it reads."""
     history = advance({}, observation(101, True))
     history = advance(history, observation(200, False))
     changed = advance(history, observation(300, False, coverage='b' * 64))
@@ -98,7 +98,7 @@ def test_a_row_marked_unknown_after_a_sighting_waits_like_a_present_one():
     changed = observation(200, False, coverage='b' * 64)
     assert outcomes({'workspace': unknown}, changed) == {'workspace': HELD_BACK}
     never_held = replace(unknown, first_seen=None, last_seen=None, first_seen_basis=None)
-    assert outcomes({'workspace': never_held}, changed) == {'workspace': JUDGED}
+    assert outcomes({'workspace': never_held}, changed) == {'workspace': CONCLUDED}
 
 
 def test_a_file_being_written_holds_back_only_the_names_it_could_hold():
@@ -108,16 +108,16 @@ def test_a_file_being_written_holds_back_only_the_names_it_could_hold():
     during = observation(200, False, coverage=writing.digest, description=writing)
     assert outcomes(advance({}, before), during) == {'workspace': UNSTABLE}
     unrelated = NamedReference('guide.md', frozenset({'filename'}))
-    assert outcomes(advance({}, before, reference=unrelated), during, reference=unrelated) == {'workspace': JUDGED}
+    assert outcomes(advance({}, before, reference=unrelated), during, reference=unrelated) == {'workspace': CONCLUDED}
 
 
-def test_each_workspace_is_judged_on_its_own_whichever_comes_first():
+def test_each_workspace_is_checked_on_its_own_whichever_comes_first():
     history = advance({}, observation(101, True, workspace='a'), observation(101, True, workspace='b'))
     hidden_from_a = observation(200, False, workspace='a', coverage='b' * 64)
     seen_in_b = observation(200, True, workspace='b')
     after = advance(history, hidden_from_a, seen_in_b)
     assert after == advance(history, seen_in_b, hidden_from_a)
-    # 'a' keeps its last judgment until it can compare again; 'b' still holds the name.
+    # 'a' keeps its last result until it can compare again; 'b' still holds the name.
     assert after['a'] == history['a'] and after['b'].state == 'present'
 
 
@@ -132,10 +132,10 @@ def test_a_name_seen_again_starts_a_new_interval_after_a_gap():
 
 
 def test_the_latest_loss_dates_the_disappearance_whichever_workspace_saw_it():
-    """A workspace the check could not judge keeps its old interval; a later sighting and loss elsewhere date it."""
+    """A workspace the check could not check keeps its old interval; a later sighting and loss elsewhere date it."""
     history = advance({}, observation(101, True, workspace='a'), observation(101, True, workspace='b'))
     history = advance(history, observation(200, False, workspace='a'), observation(200, False, workspace='b'))
-    # 'a' cannot be judged this hour while 'b' sees the name; 'b' then loses it and leaves the registry.
+    # 'a' cannot be checked this hour while 'b' sees the name; 'b' then loses it and leaves the registry.
     seen = 150 + ABSENCE_SECONDS
     history = advance(history, observation(seen, True, workspace='b'))
     assert history['a'].missing_since == 201

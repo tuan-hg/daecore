@@ -48,7 +48,7 @@ def observed(store, tmp_path):
 
 
 def round_(state, at, present, *, publish=True, provenance='scan'):
-    """One round as the daemon runs it: each enabled workspace's scan judges every name a check could find."""
+    """One round as the daemon runs it: each enabled workspace's scan checks every name a check could find."""
     enabled = [entry for entry in state.registry.workspaces if not entry.disabled]
     roots = root_parts(entry.root_path for entry in enabled)
     scans = {}
@@ -67,7 +67,7 @@ def round_(state, at, present, *, publish=True, provenance='scan'):
     return scans
 
 
-def judge_names(state, at, present):
+def check_names(state, at, present):
     """One round in which every scan found exactly the names in ``present``."""
     scans = round_(state, at, True, publish=False)
     capture = state.store.capture_name_targets()
@@ -102,9 +102,9 @@ def counts(state, **options):
     return _view(state, lambda reader, view: view.counts((reader.get_record(state.record.id),)), **options)
 
 
-def states(flagged=0, recently_missing=0, awaiting=0, not_judged=0, not_tracked=0):
+def states(flagged=0, recently_missing=0, awaiting=0, inconclusive=0, not_tracked=0):
     return {'flagged_memories': flagged, 'recently_missing': recently_missing, 'awaiting_check': awaiting,
-            'not_judged': not_judged,
+            'inconclusive': inconclusive,
             'not_tracked': not_tracked}
 
 
@@ -206,10 +206,10 @@ def test_the_queue_lists_the_most_recent_disappearance_first_by_the_date_listing
     """A memory's place in the review queue is the date its count shows: when the last of its names went."""
     earlier = observed.store.remember('Use `old_a.py`.', now=NOW).record
     later = observed.store.remember('Use `old_b.py`.', now=NOW).record
-    judge_names(observed, NOW.timestamp() + 1, {'old.py', 'OldAPI', 'old_a.py', 'old_b.py'})
-    judge_names(observed, NOW.timestamp() + 100, {'old_b.py'})
-    judge_names(observed, NOW.timestamp() + 200, set())
-    judge_names(observed, NOW.timestamp() + 201 + ABSENCE_SECONDS, set())
+    check_names(observed, NOW.timestamp() + 1, {'old.py', 'OldAPI', 'old_a.py', 'old_b.py'})
+    check_names(observed, NOW.timestamp() + 100, {'old_b.py'})
+    check_names(observed, NOW.timestamp() + 200, set())
+    check_names(observed, NOW.timestamp() + 201 + ABSENCE_SECONDS, set())
     queue = _view(observed, lambda reader, view: view.queue())
     assert [(memory.id, memory.missing_at) for memory in queue.flagged] == [
         (later.id, NOW.timestamp() + 201),
@@ -218,9 +218,9 @@ def test_the_queue_lists_the_most_recent_disappearance_first_by_the_date_listing
     assert shown == {'missing': 1, 'since': '2026-10-20T00:03:21Z'}
 
 
-def test_names_await_a_check_until_its_round_finishes_and_then_say_it_could_not_judge_them(observed):
-    """Between a scan's end and its round's last write, that scan has judged nothing, so each name awaits it.
-    Once the round finishes, a name it left as it was is one the last check could not judge."""
+def test_names_await_a_check_until_its_round_finishes_and_then_are_inconclusive(observed):
+    """Between a scan's end and its round's last write, that scan has concluded nothing, so each name awaits it.
+    Once the round finishes, a name it left as it was is one the last check was inconclusive for."""
     from daecore.memory.name_state import FinishedNameScan
 
     def commit(scans, present):
@@ -234,27 +234,27 @@ def test_names_await_a_check_until_its_round_finishes_and_then_say_it_could_not_
     assert counts(observed) == states()
     scans = round_(observed, NOW.timestamp() + 100, True, publish=False)
     assert counts(observed) == states(awaiting=2)
-    # The round finishes without judging either name, as when a file being saved could hold them.
+    # The round finishes without concluding about either name, as when a file being saved could hold them.
     commit(scans, None)
-    assert counts(observed) == states(not_judged=2)
+    assert counts(observed) == states(inconclusive=2)
 
 
 def test_a_count_is_dated_by_its_latest_disappearance_and_inspect_dates_each_name(observed):
     record = observed.store.remember('Use `old_a.py` and `old_b.py`.', now=NOW).record
-    judge_names(observed, NOW.timestamp() + 1, {'old_a.py', 'old_b.py'})
-    judge_names(observed, NOW.timestamp() + 100, {'old_b.py'})
-    judge_names(observed, NOW.timestamp() + 200, set())
-    judge_names(observed, NOW.timestamp() + 201 + ABSENCE_SECONDS, set())
+    check_names(observed, NOW.timestamp() + 1, {'old_a.py', 'old_b.py'})
+    check_names(observed, NOW.timestamp() + 100, {'old_b.py'})
+    check_names(observed, NOW.timestamp() + 200, set())
+    check_names(observed, NOW.timestamp() + 201 + ABSENCE_SECONDS, set())
     gone = names(observed, record.id)
     assert names_count(gone) == {'missing': 2, 'since': '2026-10-20T00:03:21Z'}
     assert [(item['reference'], item['since']) for item in names_details(gone)['items']] == [
         ('old_a.py', '2026-10-20T00:01:41Z'), ('old_b.py', '2026-10-20T00:03:21Z')]
 
 
-def test_a_name_whose_first_check_a_file_being_written_blocked_is_one_that_check_could_not_judge(observed):
-    """A file being written during the memory's first check could hold its code name, so that check judged
-    neither it nor wrote any history for it. Once the round finishes, the name says the check could not judge
-    it, not that it still awaits one; the file name, which no such file could hold, was judged."""
+def test_a_name_whose_first_check_a_file_being_written_blocked_is_inconclusive(observed):
+    """A file being written during the memory's first check could hold its code name, so that check concluded
+    nothing about it and wrote no history for it. Once the round finishes, the name says the check was
+    inconclusive for it, not that it still awaits one; the file name, which no such file could hold, was concluded."""
     from daecore.memory.name_state import FinishedNameScan
     from tests.memory.test_name_coverage import coverage
 
@@ -272,7 +272,7 @@ def test_a_name_whose_first_check_a_file_being_written_blocked_is_one_that_check
         completed=tuple(FinishedNameScan(key, scan.scan_id, scan.finished_at) for key, scan in scans.items()))
     assert not any(target.reference.value == 'OldAPI' for key in observed.store.name_histories((observed.record.id,))
                    for target in observed.store.database.name_targets() if target.key == key[2])
-    assert counts(observed) == states(not_judged=1, not_tracked=1)
+    assert counts(observed) == states(inconclusive=1, not_tracked=1)
 
 
 def test_a_view_reads_the_round_markers_once(observed, monkeypatch):
@@ -334,7 +334,7 @@ def test_a_project_removed_while_it_held_a_name_stops_tracking_it(observed, lost
     left, _right = observed.registry.workspaces
     round_(observed, NOW.timestamp() + 1, True)
     round_(observed, NOW.timestamp() + 100, False)
-    # This hour the left workspace cannot be judged while the right one sees the names.
+    # This hour the left workspace cannot be checked while the right one sees the names.
     seen = NOW.timestamp() + 150 + ABSENCE_SECONDS
 
     def right_only(at, present):
@@ -391,7 +391,7 @@ def test_each_name_is_counted_in_exactly_one_state(observed):
     assert counts(observed) == states(recently_missing=2)
     round_(observed, NOW.timestamp() + 101 + ABSENCE_SECONDS, False)
     assert counts(observed) == states(flagged=1)
-    # A workspace whose check is running judges nothing, so nothing can be gone everywhere.
+    # A workspace whose check is running concludes nothing, so nothing can be gone everywhere.
     InventoryWriter(observed.index, left.workspace_id, started_at=NOW.timestamp() + 200 + ABSENCE_SECONDS,
                     boot_id='boot', policy_hash='policy', root_identity=left.root_identity)
     assert counts(observed) == states(awaiting=2)
