@@ -414,7 +414,7 @@ def inspection_view(packet: dict, *, include: frozenset[str], extras: Inspection
 
 
 def _exact_metadata(packet: dict) -> dict:
-    return {field: packet[field] for field in ('files_checked_at', 'files_published_at')
+    return {field: packet[field] for field in ('files_checked_at', 'checks_published_at')
             if packet.get(field) is not None}
 
 

@@ -5,6 +5,7 @@ import json
 import time
 from datetime import timedelta
 from types import SimpleNamespace
+from unittest.mock import ANY
 
 import pytest
 
@@ -87,7 +88,7 @@ def test_names_upkeep_stops_after_a_record_batch_and_remains_readable(served, mo
     assert batches == [128]
     recovered = read_names_upkeep(served.store, config=served.config)
     assert recovered == {'flagged_memories': 0, 'recently_missing': 0, 'awaiting_check': 0, 'inconclusive': 0,
-                         'not_tracked': 129, 'out_of_view': 0}
+                         'not_tracked': 129, 'out_of_view': 0, 'published_at': ANY}
 
 
 def test_counts_match_what_fetch_stats_gives_agents(served):

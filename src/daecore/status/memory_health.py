@@ -116,6 +116,9 @@ def _names(store, config) -> dict:
                 'not_tracked': 0, 'out_of_view': 0, 'recently_missing_references': []}
     recent = []
     totals = read_names_upkeep(store, config=config, recent=recent)
+    published = totals.pop('published_at')
+    if published is not None:
+        totals['published_at'] = calendar().show(datetime.fromtimestamp(published, UTC))
     # The operator's view of each countdown: what is missing, and since when, the first
     # to flag first. Unknown, like the count, when the names cannot be read.
     return {**totals, 'recently_missing_references': None if totals['recently_missing'] is None else [

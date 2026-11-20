@@ -236,19 +236,19 @@ def read_names_upkeep(store, *, config, recent: list | None = None) -> NamesHeal
 
 
 def count_names(reader, view, *, recent: list | None = None) -> NamesHealth:
-    """``read_names_upkeep``'s counts, within a snapshot ``view`` already reads: every count None when the
-    results could not be read."""
+    """``read_names_upkeep``'s counts, within a snapshot ``view`` already reads, with when the check they
+    come from was published: every count None when the results could not be read."""
     totals = dict.fromkeys(('flagged_memories', 'recently_missing', 'awaiting_check', 'inconclusive', 'not_tracked',
                             'out_of_view'))
     if view is None:
-        return totals
+        return {**totals, 'published_at': None}
     totals = dict.fromkeys(totals, 0)
     for batch in reader.iter_record_batches(batch_size=128):
         check_read_budget()
         page = view.counts((record for record in batch if record.is_current and not record.pending_winner_for),
                            recent=recent)
         totals = {key: totals[key] + page[key] for key in totals}
-    return totals
+    return {**totals, 'published_at': view.round.published_at()}
 
 
 # Readers' acknowledgments that a memory stays valid although written names

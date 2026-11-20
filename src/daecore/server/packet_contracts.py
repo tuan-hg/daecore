@@ -228,7 +228,7 @@ class BrowsePacket(ToolPacket):
     totals: NotRequired[dict[str, Any]]
     notices: NotRequired[list[Notice]]
     files_checked_at: NotRequired[str]
-    files_published_at: NotRequired[str]
+    checks_published_at: NotRequired[str]
 
 
 class StatsPacket(ToolPacket):
@@ -247,7 +247,7 @@ class StatsPacket(ToolPacket):
     groups: NotRequired[dict[str, Any]]
     notices: NotRequired[list[Notice]]
     files_checked_at: NotRequired[str]
-    files_published_at: NotRequired[str]
+    checks_published_at: NotRequired[str]
 
 
 # Bytes of the rendered browse reply, full text included; full text can be
@@ -766,7 +766,8 @@ class InspectionPayload(TypedDict, total=False):
     memory_revisions: dict[str, str]
     read_facts: dict[str, Any]
     read_state: list[Any]
-    # The published code name check a page of ``code_references`` binds; never shown.
+    # The published code name check a page of ``code_references`` binds. Replies leave it out; the raw payload
+    # ``search --inspect --json`` prints carries it, as it carries ``read_state``.
     names_binding: dict[str, Any] | None
     kind: str
     lane: str

@@ -86,11 +86,10 @@ def _names_block(*, telemetry: bool = False) -> dict:
                               'since': shown_epoch(memory.missing_at, calendar()),
                               **({'annotations': notes} if notes is not None else {})})
             counts = count_names(reader, view)
-            published_at = view.round.published_at()
     block = {'flagged_memories': len(queue.flagged), 'recently_missing': counts['recently_missing'],
              'complete': queue.complete, **{key: counts[key] for key in figures}}
-    if published_at is not None:
-        block['published_at'] = shown_epoch(published_at, calendar())
+    if counts['published_at'] is not None:
+        block['published_at'] = shown_epoch(counts['published_at'], calendar())
     if shown:
         block['review'] = shown
     return block
@@ -101,6 +100,7 @@ def _names_coverage() -> dict:
     awaiting a check, references the last check of some project was inconclusive for, references no project
     ever held, and references out of view."""
     from daecore.retrieval.name_history import read_names_upkeep
+    from daecore.time_utils import calendar, shown_epoch
 
     figures = ('awaiting_check', 'inconclusive', 'not_tracked', 'out_of_view')
     context = get_context()
@@ -108,7 +108,9 @@ def _names_coverage() -> dict:
         if store is None:
             return dict.fromkeys(figures, 0)
         totals = read_names_upkeep(store, config=context.config())
-    return {key: totals[key] for key in figures}
+    published = {} if totals['published_at'] is None else {
+        'published_at': shown_epoch(totals['published_at'], calendar())}
+    return {**{key: totals[key] for key in figures}, **published}
 
 
 def _returnable_passages(resolved_index_path) -> int | None:

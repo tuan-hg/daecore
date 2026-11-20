@@ -121,7 +121,7 @@ def render(packet: dict, view: ReplyView | None = None) -> dict:
     paths = (*facts, *(('items', '[]', *path) for path in facts),
              *(('pending', '[]', *path) for path in facts),
              ('lineage', 'events', '[]', 'at'), ('lineage', 'corrections_with_forgotten_predecessors', '[]', 'at'),
-             ('recorded_at',), ('files_checked_at',), ('files_published_at',),
+             ('recorded_at',), ('files_checked_at',), ('checks_published_at',),
              ('items', '[]', 'recorded_at'), ('pending', '[]', 'recorded_at'))
     body = shown_times(body, paths, view.calendar or UTC_CALENDAR)
     line = _evidence_line(packet)

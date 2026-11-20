@@ -205,7 +205,5 @@ class NameFileRead:
 
     def metadata(self):
         self.prepare()
-        published = self.round.published_at()
         return {'files_checked_at': format_time(datetime.fromtimestamp(self._as_of, UTC)) if self._as_of is not None else None,
-                'files_published_at': format_time(datetime.fromtimestamp(published, UTC)) if published is not None else None,
                 'files_unchecked': len(self._unchecked)}

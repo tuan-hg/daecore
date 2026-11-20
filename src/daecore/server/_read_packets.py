@@ -47,7 +47,7 @@ def _browse_excess(packet: dict, view: ReplyView | None) -> int:
 
 def _name_metadata(packet, source):
     """Publish the same freshness and counted uncertainty on both exact tools."""
-    for field in ('files_checked_at', 'files_published_at'):
+    for field in ('files_checked_at', 'checks_published_at'):
         if source.get(field) is not None:
             packet[field] = source[field]
     if count := source.get('files_unchecked'):

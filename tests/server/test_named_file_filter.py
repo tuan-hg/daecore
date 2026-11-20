@@ -81,7 +81,7 @@ def test_each_spelling_finds_the_same_file_without_other_workspaces_bare_names(s
         shown(named_files[name]) for name in ('qualified', 'alias', 'bare')
     }
     # When the oldest evidence used was gathered, and when the check holding it was published.
-    assert packet.get('files_checked_at') is not None and packet.get('files_published_at') is not None
+    assert packet.get('files_checked_at') is not None and packet.get('checks_published_at') is not None
     # Only a path makes a match clear; the bare name may mean a file elsewhere.
     assert {item['id']: item['named_file_match'] for item in packet['items']} == {
         shown(named_files['qualified']): 'clear', shown(named_files['alias']): 'clear',

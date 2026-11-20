@@ -4,6 +4,7 @@ from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import ANY
 
 import pytest
 
@@ -192,7 +193,7 @@ def test_a_path_no_enabled_project_holds_is_set_aside_until_one_does(prepared_wo
         assert set(stored) == {guide, 'local.py'}
         assert {key[2] for key in histories(store, (record.id,))} == {stored['local.py']}
         quiet = {'flagged_memories': 0, 'recently_missing': 0, 'awaiting_check': 0, 'inconclusive': 0,
-                 'not_tracked': 0, 'out_of_view': 0}
+                 'not_tracked': 0, 'out_of_view': 0, 'published_at': ANY}
         assert read_names_upkeep(store, config=config) == quiet
         second_workspace(config, home, entry, tmp_path)
         # Until the next round decides, the published result stands: the guide is still set aside.
@@ -445,7 +446,7 @@ def test_an_out_of_view_name_is_shown_and_leaves_health_green(prepared_workspace
                    for rows in histories(store, (record.id,)).values() for item in rows.values())
         names = read_names_upkeep(store, config=config)
         assert names == {'flagged_memories': 0, 'recently_missing': 0, 'awaiting_check': 0, 'inconclusive': 0,
-                         'not_tracked': 0, 'out_of_view': 1}
+                         'not_tracked': 0, 'out_of_view': 1, 'published_at': ANY}
         # The remaining report sections are benign renderer inputs. The name
         # count above came from the real store/index path, not a mocked result.
         report = copy.deepcopy(REPORT)
@@ -482,7 +483,7 @@ def test_a_scanned_memory_is_assessed_without_extracting_its_names_again(
         monkeypatch.setattr(name_state, 'extract_names', lambda _text: pytest.fail('stored names were extracted again'))
         names = read_names_upkeep(store, config=config)
     assert names == {'flagged_memories': 1, 'recently_missing': 0, 'awaiting_check': 0, 'inconclusive': 0,
-                     'not_tracked': 0, 'out_of_view': 0}
+                     'not_tracked': 0, 'out_of_view': 0, 'published_at': ANY}
 
 
 def test_a_memory_saved_after_the_last_scan_is_unresolved_not_clean(prepared_workspace, canonical_store_authority):
@@ -492,7 +493,7 @@ def test_a_memory_saved_after_the_last_scan_is_unresolved_not_clean(prepared_wor
         store.remember('Use `later_name`.', now=NOW)
         names = read_names_upkeep(store, config=config)
     assert names == {'flagged_memories': 1, 'recently_missing': 0, 'awaiting_check': 1, 'inconclusive': 0,
-                     'not_tracked': 0, 'out_of_view': 0}
+                     'not_tracked': 0, 'out_of_view': 0, 'published_at': ANY}
 
 
 def test_a_name_the_rules_no_longer_find_leaves_with_the_next_scan(

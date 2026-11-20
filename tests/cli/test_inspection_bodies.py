@@ -56,12 +56,13 @@ def test_missing_code_references_say_since_when_no_check_found_each_name():
         'id': record.id, 'lane': 'owned_memory',
         'record': {**record.to_dict(), 'current': True, 'revision_identity': record.correction_revision_identity,
                    'memory_revision': observation_fixture(record).memory_revision, 'governance': 'owned'},
-        'code_references': {'total': 2, 'items': [
+        'code_references': {'total': 2, 'published_at': '2026-11-04T09:00:00-05:00', 'items': [
             {'reference': name, 'kinds': ['identifier'], 'since': since, 'workspaces': [
                 {'workspace': 'daecore', 'missing_since': since}]}
             for name, since in (('old_name', '2026-11-01T09:00:00-05:00'), ('other_name', '2026-11-03T09:00:00-05:00'))]},
     }
     shown = render_inspection_markdown(payload)
     assert '## Missing code references (2)' in shown and 'does not make the memory wrong' in shown
+    assert 'As of the check published `2026-11-04T09:00:00-05:00`.' in shown
     assert '- `old_name`, not found since `2026-11-01T09:00:00-05:00`' in shown
     assert '- `other_name`, not found since `2026-11-03T09:00:00-05:00`' in shown

@@ -89,6 +89,8 @@ class NamesHealth(TypedDict):
     not_tracked: NotRequired[int | None]
     # References a lasting change in what a check sees may hide: quiet, so only the operator's figures carry it.
     out_of_view: NotRequired[int | None]
+    # When the published check these counts come from was published, as a timestamp; None before any has.
+    published_at: NotRequired[float | None]
 
 
 NAME_DETAILS_TIME_PATHS = (('code_references', 'published_at'), ('code_references', 'items', '[]', 'since'),

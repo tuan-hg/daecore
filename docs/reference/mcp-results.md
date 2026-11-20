@@ -74,8 +74,9 @@ may mean a file of that name elsewhere. Add `named_file_match: clear` or
 both numbers and run from the most clear matches down; a memory naming the same
 file several times counts once, with a clear match taking precedence.
 
-`files_checked_at` gives the oldest file check used, and `files_published_at`
-when the result holding it was published. A `files_unchecked`
+`files_checked_at` gives the oldest file check used. `checks_published_at`
+says when the code name check behind a file filter or `code_references:
+flagged` was published, even when nothing matched. A `files_unchecked`
 notice counts memories that need a completed check, including fresh saves.
 These memories are not proof that a file is absent. Without a completed scan,
 the request returns retryable `file_checks_unavailable`. A file name matching

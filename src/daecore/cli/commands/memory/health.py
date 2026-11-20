@@ -133,6 +133,8 @@ def render_memory_health(report, *, verbose: bool = False, stream=None) -> None:
     # reference awaiting a check, one the last check was inconclusive for, one out
     # of view or one missing for under a day leaves its memory as good as it was.
     names_unknown = names['state'] == 'available' and flagged is None
+    if names.get('published_at'):
+        term.step('info', 'Code references as of the published check', detail=names['published_at'], stream=stream)
     if names['state'] == 'unavailable':
         term.step('warn', 'Code reference count unavailable', detail=names['error'], stream=stream)
     elif flagged is None:

@@ -127,6 +127,26 @@ def test_a_memory_page_cursor_expires_when_another_check_publishes(served):
     assert stale['error']['code'] == 'cursor_stale', stale
 
 
+def test_a_flagged_listing_or_count_says_when_its_check_was_published(served):
+    """browse and fetch_stats under the flagged condition say once when the check behind the flags was
+    published, as health and the operator's report do, and so does a reply that finds nothing flagged."""
+    from daecore.status.memory_health import build_memory_health
+
+    tools, _, store = served
+    remember(served, 'The installer uses `OldInstaller`.')
+    observe(served, present=True, age=ABSENCE_SECONDS * 2.5)
+    flagged = {'where': {'code_references': 'flagged'}}
+    nothing = rendered(tools['browse'](query=flagged))
+    assert nothing.get('items', []) == [] and nothing['checks_published_at']
+    flag(served)
+    listing = rendered(tools['browse'](query=flagged))
+    counted = rendered(tools['fetch_stats'](query=flagged))
+    health = rendered(tools['health'](include=['code_references']))['code_references']
+    assert len(listing['items']) == 1
+    assert listing['checks_published_at'] == counted['checks_published_at'] == health['published_at']
+    assert build_memory_health(store=store)['code_references']['published_at']
+
+
 def test_inspect_pages_a_flagged_name_no_project_reports_a_missing_interval_for(served):
     """A flag carried while the only project that saw the loss is disabled and another, which saw the name only
     while the first still held it, cannot be read: the name still takes a row, so it can be read and
@@ -239,7 +259,7 @@ def test_a_project_the_next_round_could_not_check_keeps_the_published_flag(serve
     assert health['code_references'] == {**QUIET, 'flagged_memories': 1,
                                          'review': [{'id': shown(record.id), 'missing': 1, 'since': ANY}]}
     assert rendered(tools['health'](include=['telemetry']))['code_references'] == {
-        'awaiting_check': 0, 'inconclusive': 0, 'not_tracked': 0, 'out_of_view': 0}
+        'awaiting_check': 0, 'inconclusive': 0, 'not_tracked': 0, 'out_of_view': 0, 'published_at': ANY}
 
 
 def test_exact_names_continue_without_duplicates_and_expire_with_a_later_check(served, monkeypatch):
@@ -315,7 +335,7 @@ def test_the_operator_count_reads_the_published_check_and_matches_mcp(served):
     # No daemon runs here: the published check is in the store, so the operator reads it directly.
     assert build_memory_health(store=store)['code_references'] == {
         'state': 'available', 'flagged_memories': 1, 'recently_missing': 0, 'awaiting_check': 0, 'inconclusive': 0,
-        'not_tracked': 0, 'out_of_view': 0, 'recently_missing_references': []}
+        'not_tracked': 0, 'out_of_view': 0, 'recently_missing_references': [], 'published_at': ANY}
     assert rendered(tools['health'](include=['code_references']))['code_references']['flagged_memories'] == 1
 
 
@@ -766,7 +786,7 @@ def test_health_explains_its_review_once_and_reads_every_figure_with_its_queue(s
     assert both['outcome'] == rendered(tools['health']())['outcome']
     figures = rendered(tools['health'](include=['telemetry']))
     assert figures['code_references'] == {'awaiting_check': 0, 'inconclusive': 0, 'not_tracked': 0,
-                                          'out_of_view': 0}
+                                          'out_of_view': 0, 'published_at': ANY}
     assert explained(figures) == 0
 
 

@@ -508,7 +508,7 @@ class BrowseView(TypedDict, total=False):
     more: list[str]
     next: list[NextCall]
     files_checked_at: str
-    files_published_at: str
+    checks_published_at: str
 
 
 class StatsView(TypedDict, total=False):
@@ -526,4 +526,4 @@ class StatsView(TypedDict, total=False):
     snapshot: dict[str, Any]
     more: list[str]
     files_checked_at: str
-    files_published_at: str
+    checks_published_at: str

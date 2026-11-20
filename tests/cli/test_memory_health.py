@@ -96,6 +96,14 @@ def test_missing_names_are_distinct_from_citation_repairs():
     assert '3 memories with missing code references' in lines[-1]
 
 
+def test_code_references_say_which_published_check_they_come_from():
+    names = {**REPORT['code_references'], 'flagged_memories': 3, 'published_at': '2026-11-20T09:00:00-06:00'}
+    lines = _screen(_changed(code_references=names))
+    assert any('Code references as of the published check' in line and '2026-11-20T09:00:00-06:00' in line
+               for line in lines)
+    assert not any('as of the published check' in line for line in _screen(REPORT))
+
+
 def test_unknown_name_coverage_is_not_displayed_as_zero():
     lines = _screen(_changed(code_references={'state': 'available', 'flagged_memories': None, 'recently_missing': None,
                                     'awaiting_check': None, 'inconclusive': None, 'not_tracked': None},

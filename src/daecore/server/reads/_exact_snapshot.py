@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from daecore import file_probe, read_posture
@@ -16,7 +17,7 @@ from daecore.server.reads.pagination import (
     digest,
 )
 from daecore.server.reads.retries import retry_read
-from daecore.time_utils import sortable_time
+from daecore.time_utils import format_time, sortable_time
 
 
 @dataclass(frozen=True)
@@ -284,7 +285,15 @@ class Snapshot:
         return self._flagged
 
     def name_metadata(self):
-        return self._name_read.metadata() if self._name_read is not None and self._name_read.ready else None
+        """The code name check facts this reply states: the file filter's oldest evidence date and the memories it
+        could not count, and, once for a file filter or the flagged condition alike, when the check behind them was
+        published."""
+        metadata = dict(self._name_read.metadata()) if self._name_read is not None and self._name_read.ready else {}
+        if (metadata or self._flagged is not None) and self.name_round is not None:
+            published = self.name_round.published_at()
+            if published is not None:
+                metadata['checks_published_at'] = format_time(datetime.fromtimestamp(published, UTC))
+        return metadata or None
 
     def recheck(self, *, binding=None) -> None:
         from daecore.classifier.labels import current_contract
