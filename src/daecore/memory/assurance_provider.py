@@ -548,7 +548,7 @@ def read_round_records(home: Path | str) -> tuple[CheckRecord, ...]:
     check's record of a shape the check cannot write is an error."""
     from daecore import path_lock
     from daecore.observability.event_log import DAEMON_EVENTS_FILENAME
-    from daecore.observability.rotate import rotated_log_paths
+    from daecore.observability.rotate import decode_line, rotated_log_paths
     from daecore.private_files import control_descriptor
 
     base = Path(home) / DAEMON_EVENTS_FILENAME
@@ -567,8 +567,8 @@ def read_round_records(home: Path | str) -> tuple[CheckRecord, ...]:
                     if '"code_references.round_' not in line:
                         continue
                     try:
-                        row = json.loads(line)
-                    except (ValueError, RecursionError):
+                        row = decode_line(line)
+                    except ValueError:
                         continue
                     kind = row.get("kind") if isinstance(row, dict) else None
                     if isinstance(kind, str) and kind in _ROUND_ENDS:

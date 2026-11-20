@@ -15,6 +15,7 @@ its rolls.
 """
 from __future__ import annotations
 
+import json
 import os
 import stat
 from collections.abc import Callable
@@ -209,6 +210,15 @@ def rotated_log_paths(
     return tuple(reversed(existing)) if newest_first else existing
 
 
+def decode_line(text: str) -> object:
+    """One retained log line as JSON. A line nested too deeply for the decoder cannot be decoded, like any
+    other bad JSON, so it raises ValueError too, never RecursionError."""
+    try:
+        return json.loads(text)
+    except RecursionError as exc:
+        raise ValueError('the line is nested too deeply to decode') from exc
+
+
 def read_rotated_lines(
     path: Path,
     *,
@@ -245,6 +255,7 @@ def read_rotated_lines(
 
 
 __all__ = [
+    'decode_line',
     'DEFAULT_MAX_BYTES',
     'DEFAULT_MAX_ROLLS',
     'append_with_rotation',

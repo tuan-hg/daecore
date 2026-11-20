@@ -716,6 +716,18 @@ def test_retained_worker_busy_events_still_pass_log_verification(tmp_path):
     assert report.ok and report.records_checked == 1
 
 
+def test_a_line_nested_too_deeply_to_decode_is_reported_and_the_next_one_still_checked(tmp_path):
+    from daecore.observability.semconv import verify_event_logs
+
+    deep = '{"kind": "lifecycle.started", "x": ' + '[' * 100_000 + ']' * 100_000 + '}'
+    row = {'timestamp': '2026-11-12T00:00:00Z', 'kind': 'code_references.round_unfinished', 'level': 'info',
+           'reason': 'cancelled'}
+    (tmp_path / 'daemon_events.jsonl').write_text(deep + '\n' + json.dumps(row) + '\n', encoding='utf-8')
+    report = verify_event_logs(tmp_path)
+    assert [(issue.code, issue.line) for issue in report.issues] == [('invalid_json', 1)]
+    assert report.records_checked == 2
+
+
 def test_retained_code_reference_project_notices_still_pass_log_verification(tmp_path):
     from daecore.observability.semconv import verify_event_logs
 

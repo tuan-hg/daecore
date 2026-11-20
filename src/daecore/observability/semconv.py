@@ -1,7 +1,6 @@
 """Semantic conventions for Daecore event logs."""
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from itertools import chain
@@ -9,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from daecore.observability.rotate import (
+    decode_line,
     read_rotated_lines,
     rotated_log_paths,
 )
@@ -936,8 +936,8 @@ def verify_event_logs(
                     continue
                 line_text = opened
             try:
-                row = json.loads(line_text)
-            except json.JSONDecodeError as exc:
+                row = decode_line(line_text)
+            except ValueError as exc:
                 record_issues.append(_issue(
                     log_name,
                     'invalid_json',

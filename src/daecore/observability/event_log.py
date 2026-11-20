@@ -28,7 +28,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from daecore import exception_text, path_lock, read_posture
-from daecore.observability.rotate import append_with_rotation, read_rotated_lines
+from daecore.observability.rotate import append_with_rotation, decode_line, read_rotated_lines
 from daecore.observability.semconv import runtime_issues_for_path
 from daecore.relay_support.diagnostics import stderr_note
 
@@ -206,7 +206,7 @@ def recent_model_evidence(home: Path) -> list[bool]:
     reported: list[bool] = []
     for _path, _number, line in lines:
         try:
-            row = json.loads(line)
+            row = decode_line(line)
         except ValueError:
             continue
         if (isinstance(row, dict) and row.get("kind") == "write_audit"

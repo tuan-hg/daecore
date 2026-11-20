@@ -21,7 +21,7 @@ from daecore.assurance.providers import (
     ProviderResult,
     digest_evidence,
 )
-from daecore.observability.rotate import read_rotated_lines
+from daecore.observability.rotate import decode_line, read_rotated_lines
 from daecore.time_utils import parse_time, utc_now
 
 _EVENT_LOG = "mcp_events.jsonl"
@@ -752,8 +752,8 @@ class McpContinuityProvider:
             errors="strict",
         ):
             try:
-                row = json.loads(line)
-            except json.JSONDecodeError as exc:
+                row = decode_line(line)
+            except ValueError as exc:
                 raise ContinuityEvidenceError("continuity log contains invalid JSON") from exc
             if not isinstance(row, dict):
                 raise ContinuityEvidenceError("continuity log row must be an object")

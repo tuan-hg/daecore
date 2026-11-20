@@ -38,6 +38,7 @@ def read_operation_status() -> dict:
     result; a start whose owner has gone, or a lost line, stays unknown.
     """
     from daecore.lifecycle_gate import process_start_identity, read_lifecycle_decision
+    from daecore.observability.rotate import decode_line
     from daecore.paths import home
 
     path = home() / COMMAND_HISTORY_FILENAME
@@ -54,8 +55,8 @@ def read_operation_status() -> dict:
             continue
         for line in data.splitlines(keepends=True):
             try:
-                event = json.loads(line)
-            except (ValueError, RecursionError):
+                event = decode_line(line)
+            except ValueError:
                 gaps = True
                 continue
             correlation = event.get('operation_correlation_id') if isinstance(event, dict) else None
