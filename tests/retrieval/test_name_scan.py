@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.config import SourceConfig
+from daecore.config import SourceConfig, packaged_default_ignore_patterns
 from daecore.name_presence import MAX_CODE_BYTES, NameMatcher
 from daecore.named_references import NamedReference, extract_names
 from daecore.retrieval import name_scan
@@ -135,6 +135,19 @@ def test_deletion_keeps_coverage_but_new_ineligibility_changes_it(workspace):
     write(root, 'kept.py', b'\0new_binary')
     third = observe(workspace)
     assert third.complete and third.coverage_hash != second.coverage_hash
+
+
+def test_the_shipped_ignore_lines_leave_test_fixture_and_template_folders_in_view(workspace):
+    """A name moved into a test, fixture or template folder still exists; the name check must see it there."""
+    root, _ = workspace
+    for rel in ('tests/test_worker.py', 'test/helper.py', 'fixtures/sample.py', 'templates/page.py',
+                'node_modules/pkg/index.py'):
+        write(root, rel)
+    scan = observe(workspace, ignore_patterns=packaged_default_ignore_patterns())
+    assert scan.complete
+    assert set(files(workspace, scan)) == {
+        'tests/test_worker.py', 'test/helper.py', 'fixtures/sample.py', 'templates/page.py',
+    }
 
 
 def test_ignore_rules_and_declared_overrides_share_membership(workspace):

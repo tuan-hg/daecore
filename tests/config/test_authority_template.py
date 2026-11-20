@@ -43,7 +43,7 @@ def test_commented_workspace_example_works_when_uncommented(tmp_path) -> None:
     assert doc.unknown_keys == ()
     stanza = doc.stanzas['ws-example']
     assert stanza.ignore_patterns == (
-        'docs/private/', '!/tests/', '/tests/*', '!/tests/knowledge-fixtures/',
+        'docs/private/', '!/vendor/', '/vendor/*', '!/vendor/our-docs/',
     )
     # The source hint does what its comment says.
     [source] = stanza.sources

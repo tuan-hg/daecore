@@ -19,17 +19,21 @@ from daecore.admission.discovery import (
 )
 from daecore.ignore_policy import WorkspaceIgnore
 
-# Bring the root tests folder back, exclude its contents again, then bring
+# Bring the root vendor folder back, exclude its contents again, then bring
 # back the one folder wanted inside it.
-_KEEP_FIXTURES = ['!/tests/', '/tests/*', '!/tests/knowledge-fixtures/']
+_KEEP_OUR_DOCS = ['!/vendor/', '/vendor/*', '!/vendor/our-docs/']
 
 
 def _repo(tmp_path: Path) -> Path:
     root = tmp_path / 'repo'
     for rel in (
         'docs/readme.md',
-        'tests/knowledge-fixtures/keep.md',
-        'tests/unit/skip.md',
+        'vendor/our-docs/keep.md',
+        'vendor/pkg/skip.md',
+        'tests/unit/case.md',
+        'test/notes.md',
+        'fixtures/sample.md',
+        'templates/page.md',
         'node_modules/pkg/readme.md',
         '.git/notes.md',
         '.daecore/state.md',
@@ -49,34 +53,33 @@ def test_intrinsic_set_is_vcs_and_daecore_state_only() -> None:
         {'.git', '.svn', '.hg', '.bzr', '.jj', '.daecore'}
     )
     assert 'node_modules/' in DEFAULT_NOISE_IGNORE_PATTERNS
-    assert 'tests/' in DEFAULT_NOISE_IGNORE_PATTERNS
 
 
 def test_reincluded_folder_comes_back_while_its_siblings_stay_pruned(tmp_path: Path) -> None:
     root = _repo(tmp_path)
-    rules = WorkspaceIgnore(root, (*DEFAULT_NOISE_IGNORE_PATTERNS, *_KEEP_FIXTURES))
+    rules = WorkspaceIgnore(root, (*DEFAULT_NOISE_IGNORE_PATTERNS, *_KEEP_OUR_DOCS))
     candidates, excluded, report = discover_candidates_with_report(
         root, ignore_rules=rules
     )
     rels = _rel_paths(candidates)
     assert 'docs/readme.md' in rels
-    assert 'tests/knowledge-fixtures/keep.md' in rels
-    assert 'tests/unit/skip.md' not in rels
+    assert 'vendor/our-docs/keep.md' in rels
+    assert 'vendor/pkg/skip.md' not in rels
     assert 'node_modules/pkg/readme.md' not in rels
     assert report.complete
     pruned = {e.rel_path for e in excluded if 'ignore policy' in e.reason}
-    assert 'tests/unit' in pruned
+    assert 'vendor/pkg' in pruned
     assert 'node_modules' in pruned
 
 
 def test_nothing_inside_an_excluded_folder_comes_back(tmp_path: Path) -> None:
     root = _repo(tmp_path)
-    rules = WorkspaceIgnore(root, (*DEFAULT_NOISE_IGNORE_PATTERNS, '!tests/knowledge-fixtures/'))
+    rules = WorkspaceIgnore(root, (*DEFAULT_NOISE_IGNORE_PATTERNS, '!vendor/our-docs/'))
     candidates, excluded, _report = discover_candidates_with_report(
         root, ignore_rules=rules
     )
-    assert 'tests/knowledge-fixtures/keep.md' not in _rel_paths(candidates)
-    assert 'tests' in {e.rel_path for e in excluded if 'ignore policy' in e.reason}
+    assert 'vendor/our-docs/keep.md' not in _rel_paths(candidates)
+    assert 'vendor' in {e.rel_path for e in excluded if 'ignore policy' in e.reason}
 
 
 def test_intrinsic_dirs_resist_negation(tmp_path: Path) -> None:
@@ -98,7 +101,7 @@ def test_empty_rules_walk_everything_but_intrinsic(tmp_path: Path) -> None:
     rels = _rel_paths(candidates)
     # Noise exclusion is configuration now, not code: no rules, no pruning.
     assert 'node_modules/pkg/readme.md' in rels
-    assert 'tests/unit/skip.md' in rels
+    assert 'vendor/pkg/skip.md' in rels
     assert '.git/notes.md' not in rels
 
 
@@ -107,20 +110,23 @@ def test_fallback_rules_preserve_noise_defaults(tmp_path: Path) -> None:
     candidates, _excluded, _report = discover_candidates_with_report(root)
     rels = _rel_paths(candidates)
     assert 'node_modules/pkg/readme.md' not in rels
-    assert 'tests/unit/skip.md' not in rels
+    assert 'vendor/pkg/skip.md' not in rels
+    # Test, fixture and template folders hold the project's own files: search and the name check read them.
+    assert {'tests/unit/case.md', 'test/notes.md', 'fixtures/sample.md', 'templates/page.md'} <= rels
     assert 'docs/readme.md' in rels
 
 
 def test_single_file_path_agrees_with_the_walk(tmp_path: Path) -> None:
     root = _repo(tmp_path)
-    rules = WorkspaceIgnore(root, (*DEFAULT_NOISE_IGNORE_PATTERNS, *_KEEP_FIXTURES))
+    rules = WorkspaceIgnore(root, (*DEFAULT_NOISE_IGNORE_PATTERNS, *_KEEP_OUR_DOCS))
     walked = _rel_paths(
         discover_candidates_with_report(root, ignore_rules=rules)[0]
     )
     for rel in (
         'docs/readme.md',
-        'tests/knowledge-fixtures/keep.md',
-        'tests/unit/skip.md',
+        'vendor/our-docs/keep.md',
+        'vendor/pkg/skip.md',
+        'tests/unit/case.md',
         'node_modules/pkg/readme.md',
         '.daecore/state.md',
     ):

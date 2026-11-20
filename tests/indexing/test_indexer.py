@@ -521,7 +521,8 @@ class DiscoveryInventoryPublicationTests:
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            skipped = root / 'tests'
+            # A folder the shipped ignore lines exclude, so only the declaration reaches the note.
+            skipped = root / 'vendor'
             skipped.mkdir()
             note = skipped / 'note.md'
             original = '# Original\n\nDECLARED_NON_WALKER_A\n'
@@ -532,7 +533,7 @@ class DiscoveryInventoryPublicationTests:
                 'ws-declarednonwalker': (
                     '[[workspace."ws-declarednonwalker".sources]]\n'
                     'name = "declared"\n'
-                    'path = "tests/note.md"'
+                    'path = "vendor/note.md"'
                 ),
             })
             entry = WorkspaceEntry(

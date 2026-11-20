@@ -171,9 +171,9 @@ the path from the workspace root, written with forward slashes:
 - A `!` pattern brings back a path that an earlier pattern excluded, but
   nothing inside an excluded folder can come back until the folder does.
   Above, `docs/drafts/*` excludes the folder's contents rather than the
-  folder, so `review-notes.md` can return. To keep `tests/knowledge-fixtures/`
-  while the shipped defaults exclude every `tests` folder, use `"!/tests/"`,
-  `"/tests/*"` and `"!/tests/knowledge-fixtures/"`.
+  folder, so `review-notes.md` can return. To keep `vendor/our-docs/`
+  while the shipped defaults exclude every `vendor` folder, use `"!/vendor/"`,
+  `"/vendor/*"` and `"!/vendor/our-docs/"`.
 - A pattern starting with `#` is a comment, and unescaped trailing spaces are
   dropped. A `\` makes the next character literal, as in `'\#notes.md'`; write
   such patterns as TOML literal strings, in single quotes.

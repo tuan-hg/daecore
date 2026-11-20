@@ -94,11 +94,6 @@ patterns = [
     ".idea/",
     ".vscode/",
     ".vs/",
-    # Scaffolding and test inputs.
-    "templates/",
-    "fixtures/",
-    "tests/",
-    "test/",
 ]
 
 # Workspace example (commented out; edit your existing stanza):
@@ -113,9 +108,9 @@ patterns = [
 # [workspace."ws-example".ignore]
 # patterns = [
 #     "docs/private/",                # a "/" inside anchors to the workspace root
-#     "!/tests/",                     # bring the root tests folder back,
-#     "/tests/*",                     # exclude its contents again,
-#     "!/tests/knowledge-fixtures/",  # and keep this one folder inside it
+#     "!/vendor/",                    # bring the root vendor folder back,
+#     "/vendor/*",                    # exclude its contents again,
+#     "!/vendor/our-docs/",           # and keep this one folder inside it
 # ]
 #
 # # A declared source takes one file, or a folder and the files it lists in

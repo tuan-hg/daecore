@@ -37,7 +37,7 @@ Design invariants:
     decided it (see `AdmissionReport`).
 
 Folders that the repository's ignore files or the operator's patterns
-exclude, such as test fixtures under the shipped defaults, are pruned by the
+exclude, such as dependency folders under the shipped defaults, are pruned by the
 walker before Stage 1. A directory name alone is not evidence of junk.
 
 The three-band decision thresholds (`AdmissionBands`, in `prototypes`) are

@@ -65,9 +65,9 @@ def test_skips_dot_git(tmp_path):
 
 def test_evaluation_folders_are_discovered_like_any_other_folder(tmp_path):
     # A folder name carries no meaning: documents under evaluation folders are
-    # found unless an ignore file or pattern excludes them. Plain text, logs and
-    # raw records stay outside automatic discovery by format, and test fixtures
-    # by the shipped defaults.
+    # found unless an ignore file or pattern excludes them, test and fixture
+    # folders included. Plain text, logs and raw records stay outside automatic
+    # discovery by format.
     _seed(tmp_path, {
         "docs/real.md": "# real",
         "docs/private/guide.md": "# private deployment guide",
@@ -94,15 +94,15 @@ def test_evaluation_folders_are_discovered_like_any_other_folder(tmp_path):
         "eval/results/run/notes.mdx",
         "eval/_Private_Runs/labels.md",
         "eval/corpus/source.md",
+        "eval/fixtures/lessons.md",
+        "tests/data/decisions.md",
+        "test/notes.md",
     } <= paths
     assert {
         "eval/results/run/raw.jsonl",
         "eval/results/run/timing.log",
         "eval/research/notes.txt",
         "logs/runtime.log",
-        "eval/fixtures/lessons.md",
-        "tests/data/decisions.md",
-        "test/notes.md",
     }.isdisjoint(paths)
     assert traversal.complete is True
 
@@ -125,8 +125,6 @@ def test_a_repository_gitignore_keeps_its_folders_out_of_discovery(tmp_path):
 def test_the_shipped_defaults_leave_evaluation_folders_alone():
     assert "eval" not in INTRINSIC_SKIP_DIRS
     assert "eval/" not in DEFAULT_NOISE_IGNORE_PATTERNS
-    for d in ("tests", "test", "fixtures", "templates"):
-        assert f"{d}/" in DEFAULT_NOISE_IGNORE_PATTERNS
     # `archive` is intentionally NOT skipped: archived knowledge (compacted-out
     # logs, historical docs) is recallable temporal memory, gated per-content by
     # the admission cascade rather than dropped by a blunt dir-name skip.

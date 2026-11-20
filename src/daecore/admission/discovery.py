@@ -37,7 +37,7 @@ from daecore.source_capture import capture_source
 # above): never walked, never configurable, and a `!` negation in ignore
 # policy cannot re-allow them. VCS metadata plus Daecore's own mutable
 # workspace state, shared with the declared-source lane. Everything that is
-# merely NOISE (dependencies, build output, caches, test scaffolding) lives
+# merely NOISE (dependencies, build output, caches, editor state) lives
 # in editable ignore policy instead — see DEFAULT_NOISE_IGNORE_PATTERNS.
 
 # Configurable noise defaults have one authoring surface: the packaged

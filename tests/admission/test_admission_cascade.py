@@ -126,34 +126,6 @@ def test_folder_name_cannot_bypass_a_noise_content_decision(tmp_path, monkeypatc
     assert verdict.stage == "stage3"
 
 
-def test_knowledge_shaped_fixture_under_eval_rejected_by_path(tmp_path):
-    # The probe's only blind spot: a fixture byte-identical to a real lesson
-    # log. It must be rejected BY PATH at the walker, so it never reaches the
-    # embedding gate. Same content under docs/ admits.
-    lesson_body = (
-        "# Lessons\n\n"
-        "- TRAP (2026-06-20): a real-looking lesson entry with a root cause and\n"
-        "  a fix that reads exactly like a genuine knowledge doc would.\n"
-        "- PATTERN (2026-06-20): another plausible reusable-approach entry.\n"
-    )
-    _write(tmp_path, "eval/fixtures/lessons.md", lesson_body)
-    _write(tmp_path, "tests/data/lessons.md", lesson_body)
-    _write(tmp_path, "docs/lessons.md", lesson_body)
-
-    report = classify_workspace(tmp_path, embed_fn=None, bands=RELEASE_BANDS)
-    all_seen = (
-        {v.rel_path for v in report.admitted}
-        | {v.rel_path for v in report.rejected}
-    )
-    # The fixture and tests copies are pruned at the walker, so they
-    # are neither admitted nor an admission-stage reject -- they never become
-    # candidates at all.
-    assert "eval/fixtures/lessons.md" not in all_seen
-    assert "tests/data/lessons.md" not in all_seen
-    # The docs/ copy is admitted.
-    assert "docs/lessons.md" in {v.rel_path for v in report.admitted}
-
-
 # ---------------------------------------------------------------------------
 # Aligned markdown tables must not read as a machine dump
 # ---------------------------------------------------------------------------
@@ -915,8 +887,8 @@ def test_tomlless_workspace_indexes_nonzero_chunks(tmp_path, controlled_embedder
 
     A registered workspace with NO daecore.toml must still index its knowledge
     docs (convention discovery via the admission cascade), while an
-    operator-excluded text file and a knowledge-shaped evaluation fixture are
-    filtered out.
+    operator-excluded text file is filtered out. A fixture folder is read like
+    any other folder: its name carries no meaning.
     """
     from daecore.config import load_config
     from daecore.workspace.registry import load_registry, register_workspace
@@ -936,12 +908,12 @@ def test_tomlless_workspace_indexes_nonzero_chunks(tmp_path, controlled_embedder
         "\n".join(f'{{"ts": {i}, "event": "x"}}' for i in range(40)),
         encoding="utf-8",
     )
-    # Knowledge-shaped evaluation fixture -- path-rejected at the walker.
+    # A knowledge-shaped evaluation fixture: indexed like the guide.
     evald = repo / "eval" / "fixtures"
     evald.mkdir(parents=True)
     (evald / "fixture.md").write_text(
-        "# Fixture\n\nByte-plausible knowledge content that must be path-rejected\n"
-        "so it never reaches the index.\n",
+        "# Fixture\n\nByte-plausible knowledge content in a fixture folder, which\n"
+        "the shipped ignore lines no longer leave out of the index.\n",
         encoding="utf-8",
     )
     # NO stanza sources declared — pure convention discovery.
@@ -951,7 +923,7 @@ def test_tomlless_workspace_indexes_nonzero_chunks(tmp_path, controlled_embedder
     from daecore.paths import home
     from tests._authority_fixtures import write_authority
     # The packaged template ships the noise defaults as the installation
-    # [ignore] layer; mirror that here so `fixtures/` is policy-excluded.
+    # [ignore] layer; mirror that here.
     write_authority(
         home(),
         workspace_ids=("ws-a",),
@@ -972,8 +944,7 @@ def test_tomlless_workspace_indexes_nonzero_chunks(tmp_path, controlled_embedder
     by_wsid = _chunks_by_workspace(cfg.index_path)
     assert by_wsid.get("ws-a", 0) >= 1, "toml-less workspace must index its docs"
 
-    # The junk .txt and the eval/ fixture must not have contributed chunks:
-    # the only indexed source_path should be the guide.
+    # The excluded .txt must not have contributed chunks; the fixture did.
     from daecore.storage.index import connections
     conn = connections.open_db_readonly(cfg.index_path, encryption_key=_INDEX_KEY)
     try:
@@ -987,7 +958,7 @@ def test_tomlless_workspace_indexes_nonzero_chunks(tmp_path, controlled_embedder
         conn.close()
     joined = " ".join(paths)
     assert "telemetry.txt" not in joined
-    assert "fixture.md" not in joined
+    assert "guide.md" in joined and "fixture.md" in joined
 
 
 def test_declared_stanza_sources_win_over_admission(tmp_path, controlled_embedder_assets):
