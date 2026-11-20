@@ -41,27 +41,26 @@ def name_observation_task(config, *, stop_event=None):
                 store, config, results, registry=registry, boot_id=boot_id, cancelled=cancelled, capture=capture,
                 unjudged=unjudged, tally=tally,
             ) is not None
-            # Say why a workspace went unjudged even when the round must run again.
-            for workspace_id, reason, detail in unjudged:
-                _record('code_references.workspace_unjudged', 'warn', workspace_id=workspace_id, reason=reason,
-                        **({'detail': detail} if detail else {}))
+            # Each enabled workspace it could not judge, and why, even when the round must run again.
+            skipped = {workspace_id: {'reason': reason, **({'detail': detail} if detail else {})}
+                       for workspace_id, reason, detail in unjudged}
             if not published:
                 # The registry, policy or index changed, or a newer publication won.
-                _record('code_references.round_unfinished', 'info', reason='must_run_again')
+                _record('code_references.round_unfinished', 'warn' if skipped else 'info', reason='must_run_again',
+                        unjudged=skipped)
                 return 300.0
             # A workspace left out stays unresolved until the ordinary hourly
             # pass; one offline workspace cannot accelerate healthy scans.
             unaccounted = tally.unaccounted()
-            _record('code_references.round_checked', 'warn' if unaccounted else 'info',
-                    workspaces=tally.summary(), unaccounted=unaccounted)
+            _record('code_references.round_checked', 'warn' if unaccounted or skipped else 'info',
+                    workspaces=tally.summary(), unjudged=skipped, unaccounted=unaccounted)
             return None
         except InterruptedError:
             # An update, a stop or a manual build began: expected, not a failure, so try again soon.
             _record('code_references.round_unfinished', 'info', reason='cancelled')
             return 300.0
         except Exception as exc:
-            _record('code_references.round_unfinished', 'warn', reason='failed',
-                    detail=exception_text.type_name(exc))
+            _record('code_references.round_unfinished', 'warn', reason='failed', detail=exception_text.type_name(exc))
             raise
         finally:
             if store is not None:
@@ -71,10 +70,10 @@ def name_observation_task(config, *, stop_event=None):
 
 
 def _record(kind: str, level: str, **fields) -> None:
-    """Record how a round went: a finished one with what it did with each name, one that could not judge
-    a workspace and why, or one that ended unfinished. Doctor reads these; without them a round that
-    checked nothing looks the same as one that checked everything. A record that cannot be written must
-    not fail the check."""
+    """Record how a round ended, once per round: a finished one with what it did with each name and which
+    workspaces it could not judge and why, or an unfinished one with the reason. Doctor reads these;
+    without them a round that checked nothing looks the same as one that checked everything. A record that
+    cannot be written must not fail the check."""
     from daecore.observability.event_log import append_daemon_event
 
     try:

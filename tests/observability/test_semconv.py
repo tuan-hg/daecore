@@ -714,3 +714,14 @@ def test_retained_worker_busy_events_still_pass_log_verification(tmp_path):
     (tmp_path / 'mcp_events.jsonl.1').write_text(json.dumps(row) + '\n', encoding='utf-8')
     report = verify_event_logs(tmp_path)
     assert report.ok and report.records_checked == 1
+
+
+def test_retained_code_reference_project_notices_still_pass_log_verification(tmp_path):
+    from daecore.observability.semconv import verify_event_logs
+
+    # An earlier release wrote one of these for each project a check could not judge.
+    row = {'timestamp': '2026-11-12T00:00:00Z', 'kind': 'code_references.workspace_unjudged', 'level': 'warn',
+           'workspace_id': 'ws-away', 'reason': 'scan_incomplete', 'detail': 'TraversalIncompleteError'}
+    (tmp_path / 'daemon_events.jsonl.1').write_text(json.dumps(row) + '\n', encoding='utf-8')
+    report = verify_event_logs(tmp_path)
+    assert report.ok and report.records_checked == 1

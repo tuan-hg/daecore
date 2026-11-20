@@ -145,11 +145,12 @@ def test_a_round_without_memories_judges_each_project_with_no_names(installed_wo
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
         assert task() is None
     events = [json.loads(line) for line in (home / 'daemon_events.jsonl').read_text(encoding='utf-8').splitlines()]
-    # The same reasons a round with memories gives: no store must not hide a project it could not judge.
-    assert [(event['workspace_id'], event['reason']) for event in events
-            if event['kind'] == 'code_references.workspace_unjudged'] == [('ws-away', 'workspace_unavailable')]
-    assert [(event['workspaces'], event['unaccounted']) for event in events
-            if event['kind'] == 'code_references.round_checked'] == [({'ws-names': {'eligible': 0}}, 0)]
+    # The round leaves one record that names both projects, with the same reason a round with memories
+    # gives: no store must not hide a project it could not judge.
+    (record,) = [event for event in events if event['kind'].startswith('code_references.')]
+    assert (record['kind'], record['level'], record['workspaces'], record['unjudged'], record['unaccounted']) == (
+        'code_references.round_checked', 'warn', {'ws-names': {'eligible': 0}},
+        {'ws-away': {'reason': 'workspace_unavailable'}}, 0)
 
 
 def test_an_installation_with_nothing_to_check_finishes_its_rounds(tmp_path, monkeypatch):

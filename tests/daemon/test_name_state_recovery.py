@@ -227,10 +227,10 @@ def test_a_round_that_must_run_again_still_says_which_workspaces_it_could_not_ju
     task = name_observation.name_observation_task(config)
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
         assert task() == 300.0
-    (recorded,) = round_events(home, 'code_references.workspace_unjudged')
-    assert (recorded['workspace_id'], recorded['reason']) == (entry.workspace_id, 'registry_changed')
-    # The round itself did not finish, and says so.
-    assert [event['reason'] for event in round_events(home, 'code_references.round_unfinished')] == ['must_run_again']
+    # The round did not finish, and its one record says so and why it could not judge the workspace.
+    (recorded,) = round_events(home, 'code_references.round_unfinished')
+    assert (recorded['reason'], recorded['unjudged']) == (
+        'must_run_again', {entry.workspace_id: {'reason': 'registry_changed'}})
     assert round_events(home, 'code_references.round_checked') == []
 
 
@@ -369,9 +369,8 @@ def test_one_workspace_failing_for_an_hour_keeps_every_flag(prepared_workspace, 
             with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
                 assert task() is None
         events = [json.loads(line) for line in (home / 'daemon_events.jsonl').read_text(encoding='utf-8').splitlines()]
-        (recorded,) = [event for event in events if event['kind'] == 'code_references.workspace_unjudged']
-        assert (recorded['workspace_id'], recorded['reason'], recorded['detail']) == (
-            'ws-other', 'scan_incomplete', 'TraversalIncompleteError')
+        (recorded,) = [event for event in events if event['kind'] == 'code_references.round_checked']
+        assert recorded['unjudged'] == {'ws-other': {'reason': 'scan_incomplete', 'detail': 'TraversalIncompleteError'}}
 
 
 def test_a_name_no_scan_can_judge_is_shown_and_leaves_health_green(prepared_workspace, canonical_store_authority):

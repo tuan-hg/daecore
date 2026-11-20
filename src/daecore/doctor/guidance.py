@@ -56,7 +56,10 @@ _REASON_ACTIONS = {
     ),
     "code_reference_records_unavailable": "Rerun `daecore doctor`; if it repeats, check that Daecore's folder is readable.",
     "code_reference_round_unaccounted": "Report this with the output of `daecore doctor`; no memory was changed.",
-    "code_reference_rounds_unfinished": "Run `daecore restart`, then rerun `daecore doctor` after the next hourly check.",
+    "code_reference_rounds_unfinished": (
+        "If an update or an index rebuild is running, let it finish; otherwise run `daecore restart`. Then rerun "
+        "`daecore doctor` after the next hourly check."
+    ),
     "code_reference_workspace_unjudged": (
         "Run `daecore status` to see whether the project is available, then rerun `daecore doctor` after the "
         "next hourly check."

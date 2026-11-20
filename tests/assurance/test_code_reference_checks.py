@@ -1,4 +1,4 @@
-"""Doctor judges the code reference checks from what the daemon's log says about them."""
+"""Doctor judges the code reference checks from the one record each check leaves in the daemon's log."""
 import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -6,72 +6,48 @@ from types import SimpleNamespace
 from daecore.assurance.providers import ObservationVerdict
 from daecore.memory.assurance_provider import (
     CodeReferenceChecksProvider,
-    judge_check_history,
-    read_check_history,
+    judge_round_records,
+    read_round_records,
 )
 
-HOUR = 3600.0
-NOW = 1_000_000_000.0
 CLEAN = {'eligible': 3, 'judged': 3}
 BLOCKED = {'eligible': 3, 'judged': 2, 'unstable': 1}
 BOTH = {'ws_a': CLEAN, 'ws_b': CLEAN}
 ENABLED = {'ws-a': 'Alpha', 'ws-b': 'Beta'}
 CURRENT = 'code_reference_checks_current'
+STALLED = 'code_reference_rounds_unfinished'
+UNCHECKED = 'code_reference_workspace_unjudged'
+UNSTABLE = 'code_reference_files_unstable'
+# The hourly check's own fixtures: a registered workspace with a published index, and no memory store.
+pytest_plugins = ('tests.daemon.test_name_observation',)
 
 
-def line(at, kind, **fields):
-    return {'timestamp': datetime.fromtimestamp(at, UTC).isoformat(), 'kind': kind, 'level': 'info', **fields}
+def checked(*, unaccounted=0, unjudged=(), **workspaces):
+    """A finished check's record: the workspaces it judged, and those it could not."""
+    return {'kind': 'code_references.round_checked', 'level': 'info', 'unaccounted': unaccounted,
+            'unjudged': {workspace: {'reason': 'workspace_unavailable'} for workspace in unjudged},
+            'workspaces': {key.replace('_', '-'): value for key, value in workspaces.items()}}
 
 
-def work(start, end):
-    """The daemon's own background work, every five minutes from ``start`` through ``end``."""
-    return [line(at, 'operation.completed', operation_type='daecore.background.artifact_prune',
-                 operation_correlation_id=f'op-{at}', operation_initiator='scheduler', operation_posture='live')
-            for at in (start + step * 300 for step in range(int((end - start) // 300) + 1))]
+def unfinished(reason='cancelled'):
+    return {'kind': 'code_references.round_unfinished', 'level': 'info', 'reason': reason}
 
 
-def checked(at, *, unaccounted=0, **workspaces):
-    return line(at, 'code_references.round_checked', unaccounted=unaccounted,
-                workspaces={key.replace('_', '-'): value for key, value in workspaces.items()})
+def times(count, row):
+    return [row] * count
 
 
-def unfinished(at, reason='cancelled'):
-    return line(at, 'code_references.round_unfinished', reason=reason)
-
-
-def unjudged(at, workspace_id):
-    # A round names a workspace it could not judge just before the record that ends it.
-    return line(at - 0.5, 'code_references.workspace_unjudged', workspace_id=workspace_id,
-                reason='workspace_unavailable')
-
-
-def started(at):
-    return line(at, 'lifecycle.boot_stage', pid=1, stage='config_load', duration_ms=1.0)
-
-
-def stopped(at):
-    return line(at, 'lifecycle.stopped', pid=1, reason='stop request', version='0', runtime_fingerprint='0')
-
-
-def hourly(hours, make):
-    """One round every hour, the last of them now."""
-    return [row for hour in range(hours, -1, -1) for row in make(NOW - hour * HOUR)]
-
-
-def stamp(row):
-    return datetime.fromisoformat(row['timestamp']).timestamp()
-
-
-def write_log(home, rows, name='daemon_events.jsonl'):
+def write_log(home, rows, name='daemon_events.jsonl', *, start=1_000_000_000):
+    """Rows in the order given, an hour apart unless a row carries its own timestamp."""
     home.mkdir(parents=True, exist_ok=True)
-    (home / name).write_text(''.join(json.dumps(row) + '\n' for row in sorted(rows, key=stamp)), encoding='utf-8')
+    stamped = [{'timestamp': datetime.fromtimestamp(start + 3600 * index, UTC).isoformat(timespec='seconds'), **row}
+               for index, row in enumerate(rows)]
+    (home / name).write_text(''.join(json.dumps(row) + '\n' for row in stamped), encoding='utf-8')
 
 
-def judge(home, rows, enabled=ENABLED, *, awake=True):
-    """Judge a log holding ``rows`` and, while ``awake``, the daemon's work from the first of them until now."""
-    first = min(map(stamp, rows), default=NOW)
-    write_log(home, [*rows, *(work(first, NOW) if awake else ())])
-    return judge_check_history(read_check_history(home, now=NOW), enabled, NOW)
+def judge(home, rows, enabled=ENABLED):
+    write_log(home, rows)
+    return judge_round_records(read_round_records(home), enabled)
 
 
 def health_contract():
@@ -81,123 +57,133 @@ def health_contract():
                 if contract.provider_id == CodeReferenceChecksProvider.provider_id)
 
 
-def test_ordinary_rounds_are_current_even_with_a_file_being_written_now_and_then(tmp_path):
-    rounds = hourly(48, lambda at: [checked(at, ws_a=CLEAN, ws_b=BLOCKED if int(at / HOUR) % 5 else CLEAN)])
-    reason, counts, details = judge(tmp_path, rounds)
-    assert (reason, details) == (CURRENT, ())
-    assert counts == {'rounds': 25, 'unaccounted': 0, 'stalled': 0, 'unjudged_workspaces': 0, 'blocked_workspaces': 0}
-    assert judge(tmp_path, [])[0] == CURRENT
-    assert judge_check_history(read_check_history(tmp_path / 'no-log', now=NOW), ENABLED, NOW)[0] == CURRENT
+def test_ordinary_checks_are_current_even_with_a_file_being_written_now_and_then(tmp_path):
+    rows = [checked(ws_a=CLEAN, ws_b=BLOCKED if index % 5 else CLEAN) for index in range(48)]
+    rows[10:12] = [unfinished(), unfinished('must_run_again')]
+    assert judge(tmp_path, rows) == (CURRENT, {'finished_checks': 24, 'unaccounted': 0, 'unfinished_checks': 0,
+                                               'unjudged_workspaces': 0, 'blocked_workspaces': 0}, ())
 
 
-def test_a_round_that_left_a_name_unaccounted_for_warns_for_a_day(tmp_path):
-    rounds = hourly(30, lambda at: [checked(at, **BOTH)])
-    lost = checked(NOW - 2 * HOUR + 1, unaccounted=1, ws_a={'eligible': 3, 'judged': 2}, ws_b=CLEAN)
-    reason, counts, _details = judge(tmp_path, [*rounds, lost])
-    assert (reason, counts['unaccounted']) == ('code_reference_round_unaccounted', 1)
-    older = checked(NOW - 25 * HOUR + 1, unaccounted=1, ws_a={'eligible': 3, 'judged': 2}, ws_b=CLEAN)
-    assert judge(tmp_path, [*rounds, older])[0] == CURRENT
+def test_before_any_check_ends_doctor_says_none_is_recorded(tmp_path):
+    none_yet = ('code_reference_checks_not_recorded', {}, ())
+    assert judge_round_records(read_round_records(tmp_path / 'no-log'), ENABLED) == none_yet
+    # Other lines, including the per-project notices an older release wrote, are no record of a check.
+    notices = [{'kind': 'code_references.workspace_unjudged', 'level': 'warn', 'workspace_id': 'ws-b',
+                'reason': 'workspace_unavailable'}, {'kind': 'operation.completed', 'level': 'info'}]
+    assert judge(tmp_path, notices * 30) == none_yet
+    provider = CodeReferenceChecksProvider(tmp_path, workspaces=lambda: ENABLED)
+    result = provider.observe(health_contract())
+    assert (result.verdict, result.reason_code) == (ObservationVerdict.PASS, 'code_reference_checks_not_recorded')
 
 
-def test_rounds_that_stop_finishing_warn_after_three_hours_of_running_and_not_before(tmp_path):
-    stalled = [checked(NOW - 3 * HOUR, **BOTH), *(unfinished(NOW - hour * HOUR) for hour in (2, 1, 0))]
-    reason, _counts, details = judge(tmp_path, stalled)
-    assert reason == 'code_reference_rounds_unfinished'
-    assert len(details) == 1 and details[0].startswith('The latest check was cancelled')
-    early = [checked(NOW - 2.5 * HOUR, **BOTH), unfinished(NOW - 1.5 * HOUR), unfinished(NOW - 0.5 * HOUR)]
-    assert judge(tmp_path, early)[0] == CURRENT
-    # Retries five minutes apart for a quarter of an hour are not three hours.
-    retries = [checked(NOW - 20 * 60, **BOTH), *(unfinished(NOW - step * 300) for step in (3, 2, 1, 0))]
-    assert judge(tmp_path, retries)[0] == CURRENT
-    # A daemon asleep since its last finished round missed nothing.
-    assert judge(tmp_path, [checked(NOW - 10 * HOUR, **BOTH), unfinished(NOW)], awake=False)[0] == CURRENT
-    # With no finished round in the log, running time counts from the first round that ended.
-    assert judge(tmp_path, [unfinished(NOW - hour * HOUR) for hour in (3, 2, 1, 0)])[0] == (
-        'code_reference_rounds_unfinished')
+def test_a_name_left_unaccounted_for_warns_until_24_more_checks_finish(tmp_path):
+    lost = checked(unaccounted=1, ws_a={'eligible': 3, 'judged': 2}, ws_b=CLEAN)
+    reason, counts, _details = judge(tmp_path, [lost, *times(23, checked(**BOTH))])
+    assert (reason, counts['unaccounted'], counts['finished_checks']) == ('code_reference_round_unaccounted', 1, 24)
+    # Unfinished checks do not push it out of the last 24 finished ones.
+    assert judge(tmp_path, [lost, *times(23, checked(**BOTH)), *times(40, unfinished())])[0] == (
+        'code_reference_round_unaccounted')
+    assert judge(tmp_path, [lost, *times(24, checked(**BOTH))])[0] == CURRENT
 
 
-def test_a_check_that_falls_silent_while_the_daemon_works_warns(tmp_path):
-    # The daemon kept working for ten hours after its last finished round, and no round ended since.
-    assert judge(tmp_path, [checked(NOW - 10 * HOUR, **BOTH)]) == (
-        'code_reference_rounds_unfinished',
-        {'rounds': 1, 'unaccounted': 0, 'stalled': 1, 'unjudged_workspaces': 0, 'blocked_workspaces': 0}, ())
+def test_checks_that_stop_finishing_warn_after_36_in_a_row(tmp_path):
+    reason, counts, details = judge(tmp_path, [checked(**BOTH), *times(36, unfinished())])
+    assert (reason, counts['unfinished_checks']) == (STALLED, 36)
+    assert details == ('The latest check was cancelled, as a stop, an update or an index rebuild does.',)
+    assert judge(tmp_path, [checked(**BOTH), *times(35, unfinished())])[0] == CURRENT
+    # One finished check starts the count again, and a log with none counts from its first record.
+    assert judge(tmp_path, [*times(30, unfinished()), checked(**BOTH), *times(30, unfinished())])[0] == CURRENT
+    assert judge(tmp_path, [*times(35, unfinished()), unfinished('failed')])[2] == (
+        'The latest check failed with an error; the daemon log names it.',)
 
 
-def test_short_daemon_sessions_are_not_hours_of_running(tmp_path):
-    for clean_stop in (True, False):
-        rows = [checked(NOW - 10 * HOUR, **BOTH)]
-        # Four sessions an hour apart, each stopped, or ended without a stop record, during its round.
-        for hour in (4, 3, 2, 1):
-            begin = NOW - hour * HOUR
-            rows += [started(begin), *work(begin + 60, begin + 360), unfinished(begin + 400),
-                     *([stopped(begin + 420)] if clean_stop else [])]
-        assert judge(tmp_path, rows, awake=False)[0] == CURRENT
+def test_doctor_follows_the_order_the_daemon_wrote_not_the_clock(tmp_path):
+    # A clock set back: the newest records carry the oldest times. The finished check written last ends
+    # the run of unfinished ones, whatever its timestamp says.
+    rows = [*times(36, unfinished()), checked(**BOTH)]
+    write_log(tmp_path, rows[:-1], start=2_000_000_000)
+    with (tmp_path / 'daemon_events.jsonl').open('a', encoding='utf-8') as log:
+        log.write(json.dumps({'timestamp': '2001-01-01T00:00:00+00:00', **rows[-1]}) + '\n')
+    assert judge_round_records(read_round_records(tmp_path), ENABLED)[0] == CURRENT
+    # And unfinished checks written after it count, however old they claim to be.
+    with (tmp_path / 'daemon_events.jsonl').open('a', encoding='utf-8') as log:
+        log.writelines(json.dumps({'timestamp': '2001-01-01T00:00:00+00:00', **unfinished()}) + '\n'
+                       for _ in range(36))
+    assert judge_round_records(read_round_records(tmp_path), ENABLED)[0] == STALLED
 
 
-def test_records_from_before_the_checks_kept_rounds_are_no_history(tmp_path):
-    # An older release named unjudged workspaces but never recorded a round's end.
-    assert judge(tmp_path, hourly(30, lambda at: [unjudged(at, 'ws-b')])) == (
-        CURRENT, {'rounds': 0, 'unaccounted': 0, 'stalled': 0, 'unjudged_workspaces': 0, 'blocked_workspaces': 0},
-        ())
-
-
-def test_a_project_unchecked_for_a_day_of_running_warns_and_names_it(tmp_path):
-    def alpha_only(hours):
-        return hourly(hours, lambda at: [checked(at, ws_a=CLEAN), unjudged(at, 'ws-b')])
-
-    # Two finished rounds without Beta are no warning; a day of them is.
-    assert judge(tmp_path, alpha_only(1))[0] == CURRENT
-    reason, counts, details = judge(tmp_path, alpha_only(24))
-    assert (reason, details, counts['unjudged_workspaces']) == ('code_reference_workspace_unjudged', ('Beta',), 1)
-    # Rounds more than a day apart, the daemon asleep between, are not a day of running.
-    asleep = [checked(NOW - 30 * HOUR, ws_a=CLEAN), unjudged(NOW - 30 * HOUR, 'ws-b'),
-              checked(NOW, ws_a=CLEAN), unjudged(NOW, 'ws-b')]
-    assert judge(tmp_path, asleep, awake=False)[0] == CURRENT
+def test_a_project_no_finished_check_could_check_24_times_in_a_row_warns_and_names_it(tmp_path):
+    alpha_only = checked(unjudged=('ws-b',), ws_a=CLEAN)
+    assert judge(tmp_path, times(23, alpha_only))[0] == CURRENT
+    reason, counts, details = judge(tmp_path, times(24, alpha_only))
+    assert (reason, details, counts['unjudged_workspaces']) == (UNCHECKED, ('Beta',), 1)
+    # Unfinished checks in between neither add to the count nor reset it.
+    assert judge(tmp_path, [*times(12, alpha_only), *times(20, unfinished()), *times(12, alpha_only)])[0] == UNCHECKED
+    # One check that judged it starts the count again.
+    assert judge(tmp_path, [*times(12, alpha_only), checked(**BOTH), *times(12, alpha_only)])[0] == CURRENT
     # A disabled or removed project is not checked at all, and one just added has no record yet.
-    assert judge(tmp_path, alpha_only(24), enabled={'ws-a': 'Alpha'})[0] == CURRENT
-    added = hourly(24, lambda at: [checked(at, ws_a=CLEAN)])
+    assert judge(tmp_path, times(24, alpha_only), enabled={'ws-a': 'Alpha'})[0] == CURRENT
+    added = times(24, checked(ws_a=CLEAN))
     assert judge(tmp_path, added, enabled={'ws-a': 'Alpha', 'ws-c': 'Gamma'})[0] == CURRENT
-    # A project judged once and then unavailable for a day of running warns from that last judgment.
-    lapsed = [checked(NOW - 25 * HOUR, **BOTH), *alpha_only(24)]
-    assert judge(tmp_path, lapsed)[2] == ('Beta',)
 
 
-def test_a_project_re_enabled_after_a_day_starts_its_day_again(tmp_path):
-    # Judged two days ago, then disabled for a day of rounds that do not name it, then enabled again and
-    # not yet available.
-    rows = [checked(NOW - 50 * HOUR, **BOTH),
-            *(checked(NOW - hour * HOUR, ws_a=CLEAN) for hour in range(48, 1, -1)),
-            *hourly(1, lambda at: [checked(at, ws_a=CLEAN), unjudged(at, 'ws-b')])]
+def test_a_re_enabled_project_starts_its_count_again(tmp_path):
+    # Unchecked for a while, then disabled for checks that do not name it, then enabled again and still
+    # not available.
+    rows = [*times(20, checked(unjudged=('ws-b',), ws_a=CLEAN)), *times(30, checked(ws_a=CLEAN)),
+            *times(23, checked(unjudged=('ws-b',), ws_a=CLEAN))]
     assert judge(tmp_path, rows)[0] == CURRENT
 
 
-def test_files_being_written_through_a_whole_day_of_rounds_warn_and_name_the_project(tmp_path):
-    day = hourly(24, lambda at: [checked(at, ws_a=BLOCKED, ws_b=CLEAN)])
-    reason, counts, details = judge(tmp_path, day)
-    assert (reason, details, counts['blocked_workspaces']) == ('code_reference_files_unstable', ('Alpha',), 1)
-    # One round of the day judged everything it observed.
-    assert judge(tmp_path, [*day[:-1], checked(NOW, **BOTH)])[0] == CURRENT
-    # Two hours of running, blocked throughout, are not a day of it.
-    assert judge(tmp_path, hourly(2, lambda at: [checked(at, ws_a=BLOCKED, ws_b=CLEAN)]))[0] == CURRENT
-    # A project added after a day of clean rounds elsewhere does not inherit that day.
-    added = [*hourly(24, lambda at: [checked(at, ws_a=CLEAN)])[:-1], checked(NOW, ws_a=CLEAN, ws_b=BLOCKED)]
-    assert judge(tmp_path, added)[0] == CURRENT
+def test_files_being_written_through_24_judgments_in_a_row_warn_and_name_the_project(tmp_path):
+    blocked = checked(ws_a=BLOCKED, ws_b=CLEAN)
+    reason, counts, details = judge(tmp_path, times(24, blocked))
+    assert (reason, details, counts['blocked_workspaces']) == (UNSTABLE, ('Alpha',), 1)
+    assert judge(tmp_path, times(23, blocked))[0] == CURRENT
+    # One judgment of the run that held nothing back ends it.
+    assert judge(tmp_path, [*times(12, blocked), checked(**BOTH), *times(12, blocked)])[0] == CURRENT
+    # A project added after many clean checks elsewhere does not inherit them.
+    assert judge(tmp_path, [*times(30, checked(ws_a=CLEAN)), checked(ws_a=CLEAN, ws_b=BLOCKED)])[0] == CURRENT
 
 
-def test_older_log_generations_are_read_only_as_far_as_the_rules_look(tmp_path):
-    # The newest generations hold nine hours; a round that lost a name 20 hours ago is two back.
-    write_log(tmp_path, [*work(NOW - 22 * HOUR, NOW - 10 * HOUR),
-                         checked(NOW - 20 * HOUR, unaccounted=1, ws_a={'eligible': 1}, ws_b=CLEAN)],
-              name='daemon_events.jsonl.2')
-    write_log(tmp_path, [*work(NOW - 10 * HOUR, NOW - 2 * HOUR), checked(NOW - 3 * HOUR, **BOTH)],
-              name='daemon_events.jsonl.1')
-    write_log(tmp_path, [*work(NOW - 2 * HOUR, NOW), checked(NOW - HOUR, **BOTH)])
-    history = read_check_history(tmp_path, now=NOW)
-    assert judge_check_history(history, ENABLED, NOW)[0] == 'code_reference_round_unaccounted'
-    # Once the newest holds a round that ended and more than a day of running, older ones are not read.
-    write_log(tmp_path, [*work(NOW - 30 * HOUR, NOW), *hourly(30, lambda at: [checked(at, **BOTH)])])
-    write_log(tmp_path, [checked(NOW - 40 * HOUR, unaccounted=1, ws_a=None)], name='daemon_events.jsonl.1')
-    assert judge_check_history(read_check_history(tmp_path, now=NOW), ENABLED, NOW)[0] == CURRENT
+def test_only_checks_that_read_a_project_say_anything_about_its_files(tmp_path):
+    offline = checked(unjudged=('ws-a',), ws_b=CLEAN)
+    # A file being written once, a day offline, and once more is two judgments, not a day of them.
+    assert judge(tmp_path, [checked(ws_a=BLOCKED, ws_b=CLEAN), *times(23, offline),
+                            checked(ws_a=BLOCKED, ws_b=CLEAN)])[0] == CURRENT
+    # Nor does an offline stretch end a run: 24 held-back judgments around it are still 24 in a row.
+    blocked = checked(ws_a=BLOCKED, ws_b=CLEAN)
+    assert judge(tmp_path, [*times(12, blocked), *times(5, offline), *times(12, blocked)])[0] == UNSTABLE
+
+
+def test_every_retained_generation_is_read_oldest_first(tmp_path):
+    # The finished check and most of the unfinished ones are a generation behind the newest.
+    write_log(tmp_path, [checked(**BOTH), *times(35, unfinished())], name='daemon_events.jsonl.1')
+    write_log(tmp_path, [unfinished()])
+    assert judge_round_records(read_round_records(tmp_path), ENABLED)[0] == STALLED
+    write_log(tmp_path, [checked(**BOTH)])
+    assert judge_round_records(read_round_records(tmp_path), ENABLED)[0] == CURRENT
+
+
+def test_doctor_reads_what_the_hourly_check_writes(installed_workspace, tmp_path):
+    from daecore.daemon_process import name_observation
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from tests._authority_fixtures import write_authority
+
+    config, home, entry = installed_workspace
+    register_workspace(WorkspaceEntry(workspace_id='ws-away', display_name='Away',
+                                      root_path=str(tmp_path / 'away'), availability='missing'))
+    write_authority(home, workspace_ids=(entry.workspace_id, 'ws-away'))
+    with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
+        assert name_observation.name_observation_task(config)() is None
+    (record,) = read_round_records(home)
+    assert (record.finished, dict(record.workspaces), record.unjudged, record.unaccounted) == (
+        True, {'ws-names': {'eligible': 0}}, frozenset({'ws-away'}), 0)
+    enabled = {entry.workspace_id: 'Names', 'ws-away': 'Away'}
+    assert judge_round_records(read_round_records(home), enabled)[0] == CURRENT
 
 
 def test_the_provider_judges_the_records_the_daemon_log_holds():
@@ -205,9 +191,9 @@ def test_the_provider_judges_the_records_the_daemon_log_holds():
     from daecore.paths import home
 
     provider = CodeReferenceChecksProvider(home(), workspaces=lambda: {'ws-a': 'Alpha'})
-    assert provider.observe(health_contract()).reason_code == CURRENT
-    append_daemon_event('code_references.round_checked', 'warn',
-                        workspaces={'ws-a': {'eligible': 2, 'judged': 1}}, unaccounted=1)
+    assert provider.observe(health_contract()).reason_code == 'code_reference_checks_not_recorded'
+    append_daemon_event('code_references.round_checked', 'warn', workspaces={'ws-a': {'eligible': 2, 'judged': 1}},
+                        unjudged={}, unaccounted=1)
     result = provider.observe(health_contract())
     assert (result.verdict, result.reason_code, result.counts['unaccounted']) == (
         ObservationVerdict.WARN, 'code_reference_round_unaccounted', 1)
@@ -219,22 +205,35 @@ def test_the_provider_judges_the_records_the_daemon_log_holds():
     assert blind.observe(health_contract()).reason_code == 'code_reference_records_unavailable'
 
 
-def test_a_record_that_cannot_be_judged_makes_the_records_unavailable(tmp_path):
-    # The event schema checks only that `workspaces` is a map; a map of something else must not crash Doctor.
-    write_log(tmp_path, [*work(NOW - HOUR, NOW), checked(NOW - HOUR, ws_a=CLEAN, ws_b=None)])
-    provider = CodeReferenceChecksProvider(tmp_path, workspaces=lambda: ENABLED,
-                                           clock=lambda: datetime.fromtimestamp(NOW, UTC))
-    result = provider.observe(health_contract())
-    assert (result.verdict, result.reason_code) == (ObservationVerdict.WARN, 'code_reference_records_unavailable')
+def test_a_check_record_that_cannot_be_judged_makes_the_records_unavailable(tmp_path):
+    good = checked(**BOTH)
+    # The event schema checks only the outer types; anything else must not crash Doctor or be guessed at.
+    for broken in ({**good, 'workspaces': {'ws-a': None}}, {**good, 'unjudged': ['ws-b']},
+                   {**good, 'unjudged': {'ws-b': 'workspace_unavailable'}}, {**good, 'unaccounted': -1},
+                   {key: value for key, value in good.items() if key != 'unjudged'},
+                   {key: value for key, value in unfinished().items() if key != 'reason'},
+                   {**unfinished(), 'reason': 5}):
+        write_log(tmp_path, [good, broken])
+        result = CodeReferenceChecksProvider(tmp_path, workspaces=lambda: ENABLED).observe(health_contract())
+        assert (result.verdict, result.reason_code) == (
+            ObservationVerdict.WARN, 'code_reference_records_unavailable'), broken
 
 
 def test_other_lines_that_cannot_be_read_are_skipped(tmp_path):
-    write_log(tmp_path, [*work(NOW - 2 * HOUR, NOW), checked(NOW - HOUR, **BOTH)])
+    write_log(tmp_path, times(2, checked(**BOTH)))
     with (tmp_path / 'daemon_events.jsonl').open('a', encoding='utf-8') as log:
         # The event-schema check reports these; they say nothing about the code reference checks.
-        log.write('not json\n[1, 2]\n{"kind": 5}\n')
-        log.write(json.dumps(line(NOW, 'operation.started', operation_initiator=['scheduler'])) + '\n')
-    assert judge_check_history(read_check_history(tmp_path, now=NOW), ENABLED, NOW)[0] == CURRENT
+        log.write('not json\n[1, 2]\n{"kind": 5}\n{"kind": "code_references.round_checked"\n'
+                  '{"kind": ["code_references.round_checked"]}\n')
+    assert judge_round_records(read_round_records(tmp_path), ENABLED)[0] == CURRENT
+
+
+def test_doctor_states_what_it_counted():
+    from daecore.doctor.render import detail_for_counts, message_for_reason
+
+    assert detail_for_counts(STALLED, {'unfinished_checks': 40}) == '40 checks in a row did not finish'
+    # The thresholds the judge applies are the ones the messages name.
+    assert '24' in message_for_reason(UNCHECKED) and '24' in message_for_reason(UNSTABLE)
 
 
 def test_doctor_reads_the_registry_of_the_home_it_examines(tmp_path, monkeypatch):
@@ -246,12 +245,10 @@ def test_doctor_reads_the_registry_of_the_home_it_examines(tmp_path, monkeypatch
         monkeypatch.setenv('DAECORE_HOME', str(home))
         register_workspace(WorkspaceEntry(workspace_id=workspace_id, display_name=name,
                                           root_path=str(tmp_path / workspace_id)))
-    # This process's home is the other one; the examined home's project went a day unchecked.
-    write_log(examined, [*work(NOW - 25 * HOUR, NOW),
-                         *hourly(24, lambda at: [checked(at), unjudged(at, 'ws-examined')])])
-    provider = CodeReferenceChecksProvider(examined, clock=lambda: datetime.fromtimestamp(NOW, UTC))
-    result = provider.observe(health_contract())
-    assert (result.reason_code, result.details) == ('code_reference_workspace_unjudged', ('Examined',))
+    # This process's home is the other one; no check could check the examined home's project.
+    write_log(examined, times(24, checked(unjudged=('ws-examined',))))
+    result = CodeReferenceChecksProvider(examined).observe(health_contract())
+    assert (result.reason_code, result.details) == (UNCHECKED, ('Examined',))
 
 
 def test_a_line_written_while_doctor_runs_leaves_the_check_subject_unchanged(tmp_path, monkeypatch):
@@ -261,7 +258,7 @@ def test_a_line_written_while_doctor_runs_leaves_the_check_subject_unchanged(tmp
     from daecore.workspace.registry import WorkspaceEntry, register_workspace
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    write_log(tmp_path, work(NOW - HOUR, NOW))
+    write_log(tmp_path, times(2, checked(**BOTH)))
     catalog = build_builtin_catalog()
     providers = build_assurance_provider_set(
         home=tmp_path, config=SimpleNamespace(resources=ResourcesConfig(), index_path=tmp_path / 'index.db'),
@@ -272,7 +269,7 @@ def test_a_line_written_while_doctor_runs_leaves_the_check_subject_unchanged(tmp
     health = catalog.health_contracts['memory.code-references.health']
     before = provider.plan(health).identity_digest
     with (tmp_path / 'daemon_events.jsonl').open('a', encoding='utf-8') as log:
-        log.write(json.dumps(line(NOW, 'operation.started', operation_initiator='scheduler')) + '\n')
+        log.write(json.dumps({'timestamp': '2001-09-09T02:00:00+00:00', **checked(**BOTH)}) + '\n')
     assert provider.plan(health).identity_digest == before
     # A registry change does change what the check judges.
     register_workspace(WorkspaceEntry(workspace_id='ws-new', display_name='New', root_path=str(tmp_path / 'new')))
