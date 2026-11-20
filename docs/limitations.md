@@ -77,7 +77,7 @@ what a particular machine can process.
 
 Workspace selection scopes documents. Saved memories and connected agent memory are shared across
 the installation, even when its metadata records an originating workspace.
-Removing a workspace does not erase those memories. Disconnecting an agent memory source
+Removing a workspace keeps those memories. Adding the folder again offers to link them to its new registration. Disconnecting an agent memory source
 removes Daecore's mirror without deleting the original host files. Separate
 installations are needed when saved memory must remain isolated.
 

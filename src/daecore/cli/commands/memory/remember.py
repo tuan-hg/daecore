@@ -89,7 +89,7 @@ def _retirement_message(state: dict) -> str:
     return detail
 
 
-def _render_success(result: RememberWriteResult, *, json_mode: bool, flow=None) -> None:
+def _render_success(result: RememberWriteResult, *, json_mode: bool, flow=None, workspace=None) -> None:
     """Render the saved memory: its rows inside ``flow``, then the verdict that closes it."""
     payload = result.as_payload()
     if json_mode:
@@ -102,26 +102,27 @@ def _render_success(result: RememberWriteResult, *, json_mode: bool, flow=None) 
         RememberDisposition.CREATED: "New memory saved",
         RememberDisposition.REAFFIRMED: "Existing memory reaffirmed",
     }
-    term.step('info', 'Workspace', detail=_workspace_label(payload['workspace_id']), persistent=True,
+    term.step('info', 'Workspace', detail=workspace or _workspace_label(payload['workspace_id']), persistent=True,
               stream=sys.stdout)
     for warning in result.warnings:
         term.step("warn", "Remembered with degraded policy", detail=warning, stream=sys.stdout)
     flow.finish('complete', title=labels[result.disposition], detail=payload['memory_id'])
 
 
-def _workspace_label(workspace_id: str | None) -> str:
+def _workspace_label(workspace_id: str | None, *, store=None) -> str:
     """The workspace a memory was saved in, as ordinary output names it; its id stays in --json."""
     if workspace_id is None:
         return 'none'
+    from daecore.workspace.project_links import UNKNOWN_PROJECT, ProjectView
     from daecore.workspace.registry import load_registry_cached
-    from daecore.workspace.scope import display_label
 
     try:
         registry = load_registry_cached()
-    except Exception:  # noqa: BLE001 - the memory is saved; only its workspace's name is unknown
-        return workspace_id
-    entry = registry.get(workspace_id)
-    return display_label(entry, registry) if entry is not None else workspace_id
+        if store is not None and registry.get(workspace_id) is None:
+            return store.database.project_view(registry).label(workspace_id) or UNKNOWN_PROJECT
+        return ProjectView(registry).label(workspace_id) or UNKNOWN_PROJECT
+    except Exception:  # noqa: BLE001 - naming a saved memory is optional enrichment
+        return UNKNOWN_PROJECT
 
 
 def cmd_remember(args) -> int:
@@ -166,6 +167,8 @@ def cmd_remember(args) -> int:
             title="memory input failed",
         )
 
+    workspace = None
+
     def _write() -> RememberWriteResult:
         scope = current_process_scope()
         from daecore.inference.memory_budget import pin_gpu_reserve_mb
@@ -175,11 +178,15 @@ def cmd_remember(args) -> int:
         store = MemoryStore(config)
 
         def action():
+            nonlocal workspace
             preparation.enter_context(preparation_scope(config, store))
-            return store.remember(
+            result = store.remember(
                 content,
                 author=MemoryAuthor(producer_id="cli", workspace_id=scope.workspace_id if scope.resolved else None),
             )
+            if not json_mode:
+                workspace = _workspace_label(result.workspace_id, store=store)
+            return result
         result, warning = complete_memory_write(store, action)
         return replace(result, warnings=(*result.warnings, warning)) if warning is not None else result
 
@@ -255,7 +262,7 @@ def cmd_remember(args) -> int:
             else:
                 flow.finish('complete', title='Memory saved',
                             detail='Its state changed before the result could be shown; inspect the current memory.')
-        emit_content(lambda: _render_success(result, json_mode=json_mode, flow=flow), unavailable)
+        emit_content(lambda: _render_success(result, json_mode=json_mode, flow=flow, workspace=workspace), unavailable)
     return exit_codes.OK
 
 

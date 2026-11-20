@@ -7,8 +7,8 @@ import pytest
 from daecore.config import load_authority_document
 from daecore.memory.index_projection import project_record
 from daecore.retrieval.workspace_withdrawal import finish_removal, plan_removal
+from daecore.security.key_material import bootstrap_master
 from daecore.storage.index import chunk_projection, connections, metadata
-from daecore.storage.index import key as index_key
 from daecore.storage.index.payloads import verify_payloads
 from daecore.workspace import config_transaction
 from daecore.workspace.availability import RemovalDeferred, request_removal
@@ -18,7 +18,6 @@ from tests._helpers.chunks import projected_chunk, write_source_document
 from tests._helpers.records import make_record
 
 pytestmark = pytest.mark.usefixtures('absorb_authority')
-KEY = b'w' * 32
 
 
 @pytest.fixture
@@ -26,8 +25,7 @@ def installation(tmp_path, monkeypatch):
     target_home = tmp_path / 'home'
     target_home.mkdir()
     monkeypatch.setenv('DAECORE_HOME', str(target_home))
-    monkeypatch.setattr(index_key, 'key_for_open', lambda **_: KEY)
-    monkeypatch.setattr(index_key, 'resolve_index_key', lambda **_: KEY)
+    bootstrap_master(home=target_home)
     first_root, second_root = tmp_path / 'first', tmp_path / 'second'
     first_root.mkdir()
     second_root.mkdir()
@@ -39,7 +37,7 @@ def installation(tmp_path, monkeypatch):
                     top_level='# preserve this operator comment')
     base = target_home / 'index.db'
     memory = make_record('a retained memory', workspace_id=first.workspace_id)
-    with closing(connections.open_db(base, encryption_key=KEY)) as conn:
+    with closing(connections.open_db(base)) as conn:
         chunk_projection.init_schema(conn, embed_dim=3)
         for entry in (first, second):
             chunk = projected_chunk(
@@ -58,7 +56,7 @@ def test_unregister_preserves_memory_other_workspace_shared_payload_and_source(i
 
     first, second, base, memory = installation
     (Path(second.root_path) / 'code.py').write_text('other_workspace_name', encoding='utf-8')
-    with closing(connections.open_db(base, encryption_key=KEY)) as conn:
+    with closing(connections.open_db(base)) as conn:
         for entry in (first, second):
             assert scan_workspace(conn, root=Path(entry.root_path), workspace_id=entry.workspace_id,
                                   policy_hash='policy', boot_id='test').complete
@@ -72,7 +70,7 @@ def test_unregister_preserves_memory_other_workspace_shared_payload_and_source(i
     assert set(load_authority_document().stanzas) == {second.workspace_id}
     assert '# preserve this operator comment' in (base.parent / 'daecore.toml').read_text()
     assert (base.parent.parent / 'first' / 'source.md').read_text() == 'original document'
-    with closing(connections.open_db(base, encryption_key=KEY)) as conn:
+    with closing(connections.open_db(base)) as conn:
         rows = conn.execute('SELECT workspace_id,memory_id FROM chunks').fetchall()
         assert sorted(tuple(row) for row in rows) == sorted([
             (first.workspace_id, memory.id), (second.workspace_id, None),
@@ -82,7 +80,7 @@ def test_unregister_preserves_memory_other_workspace_shared_payload_and_source(i
         assert [row[0] for row in conn.execute('SELECT workspace_id FROM documents')] == [second.workspace_id]
         assert [row[0] for row in conn.execute('SELECT workspace_id FROM name_scans')] == [second.workspace_id]
         assert [tuple(row) for row in conn.execute('SELECT workspace_id,path FROM name_files')] == [(second.workspace_id, 'code.py')]
-    with closing(connections.open_db_readonly(before, encryption_key=KEY, allow_wal=True)) as conn:
+    with closing(connections.open_db_readonly(before, allow_wal=True)) as conn:
         assert conn.execute('SELECT count(*) FROM chunks').fetchone()[0] == 3
         assert conn.execute('SELECT count(*) FROM documents').fetchone()[0] == 2
         verify_payloads(conn)
@@ -94,7 +92,7 @@ def test_withdrawal_never_attests_an_unapplied_policy(installation, pending_othe
 
     first, _second, base, _memory = installation
     applied_hash = load_config().registry_signature
-    with closing(connections.open_db(base, encryption_key=KEY)) as conn:
+    with closing(connections.open_db(base)) as conn:
         metadata.set_meta(conn, 'config_hash', applied_hash)
         conn.commit()
     if pending_other_policy:
@@ -103,7 +101,7 @@ def test_withdrawal_never_attests_an_unapplied_policy(installation, pending_othe
             output.write('\n[workspace."ws-ijklmnop".ignore]\npatterns = ["drafts/**"]\n')
         assert load_config().registry_signature != applied_hash
     finish_removal(first)
-    with closing(connections.open_db_readonly(base, encryption_key=KEY, allow_wal=True)) as conn:
+    with closing(connections.open_db_readonly(base, allow_wal=True)) as conn:
         actual = metadata.get_meta(conn, 'config_hash')
     if pending_other_policy:
         assert actual == applied_hash
@@ -117,7 +115,7 @@ def test_withdrawal_marks_the_index_as_rewritten(installation):
     first, _second, base, _memory = installation
 
     def stamps():
-        with closing(connections.open_db_readonly(base, encryption_key=KEY, allow_wal=True)) as conn:
+        with closing(connections.open_db_readonly(base, allow_wal=True)) as conn:
             return metadata.get_meta(conn, 'rebuild_nonce'), metadata.get_meta(conn, 'indexed_at_micro')
 
     before = stamps()
@@ -172,7 +170,7 @@ def test_removal_finishes_after_a_crash_between_authority_and_registry(installat
         assert config_transaction.recover_config_transaction().status == 'completed'
     assert [entry.workspace_id for entry in load_registry().workspaces] == [second.workspace_id]
     assert set(load_authority_document().stanzas) == {second.workspace_id}
-    with closing(connections.open_db(base, encryption_key=KEY)) as conn:
+    with closing(connections.open_db(base)) as conn:
         assert conn.execute('SELECT count(*) FROM chunks WHERE memory_id IS NULL').fetchone()[0] == 1
 
 
@@ -188,7 +186,7 @@ def test_automatic_removal_cannot_publish_without_a_new_absence_check(installati
     with pytest.raises(RemovalDeferred, match='fresh confirmed absence'):
         finish_removal(pending, confirm_absence=lambda _entry: False)
     assert load_registry().get(first.workspace_id) is not None
-    with closing(connections.open_db(base, encryption_key=KEY)) as conn:
+    with closing(connections.open_db(base)) as conn:
         assert conn.execute('SELECT count(*) FROM chunks').fetchone()[0] == 3
 
 
@@ -217,7 +215,7 @@ def test_declined_removal_leaves_registration_and_corpus_intact(installation):
 
     assert finish_removal(first, approve=decline)['cancelled']
     assert load_registry().get(first.workspace_id) == first
-    with closing(connections.open_db(base, encryption_key=KEY)) as conn:
+    with closing(connections.open_db(base)) as conn:
         assert conn.execute('SELECT count(*) FROM chunks').fetchone()[0] == 3
 
 
@@ -232,7 +230,7 @@ def test_approved_removal_refuses_a_changed_inventory_or_cancelled_intent(instal
 
         assert cancel_removal(pending)
     else:
-        with closing(connections.open_db(base, encryption_key=KEY)) as conn:
+        with closing(connections.open_db(base)) as conn:
             if change == 'chunk':
                 chunk = projected_chunk('newly indexed passage', workspace_id=first.workspace_id)
                 chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1., 0., 0.], now_epoch=2)
@@ -242,7 +240,7 @@ def test_approved_removal_refuses_a_changed_inventory_or_cancelled_intent(instal
     with pytest.raises((ValueError, RemovalDeferred), match='changed after removal approval'):
         finish_removal(pending, plan=plan)
     assert load_registry().get(first.workspace_id) is not None
-    with closing(connections.open_db_readonly(base, encryption_key=KEY, allow_wal=True)) as conn:
+    with closing(connections.open_db_readonly(base, allow_wal=True)) as conn:
         assert conn.execute('SELECT count(*) FROM chunks WHERE workspace_id=? AND memory_id IS NULL',
                             (first.workspace_id,)).fetchone()[0] == (2 if change == 'chunk' else 1)
 

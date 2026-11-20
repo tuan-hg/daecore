@@ -64,6 +64,8 @@ Exit codes: 0 success; 1 failed; 2 invalid usage; 3 the new index is incomplete;
 
 Add a workspace's files to Daecore
 
+When a removed project matches this folder, you can link its saved memories to this workspace. With --yes, links stay available to review the next time you run daecore add interactively.
+
 | Argument | Meaning |
 |---|---|
 | `-h, --help` | Show help |
@@ -85,7 +87,7 @@ Exit codes: 0 success; 1 failed; 2 invalid usage; 4 workspace added but indexing
 
 Remove a workspace's files from Daecore; keep saved memories
 
-Removes the workspace's indexed files from Daecore and stops syncing it. Saved memories keep their source details, and the files on disk are untouched.
+Removes the workspace's indexed files from Daecore and stops syncing it. Saved memories keep their project names, and the files on disk are untouched. Removing the workspace clears its project links. You can link the memories again with daecore add FOLDER.
 
 | Argument | Meaning |
 |---|---|

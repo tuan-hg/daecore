@@ -405,6 +405,10 @@ def prompts():
 
     term.confirm('Apply the previewed changes?', input_fn=lambda: 'n')
     term.block('n')
+    from daecore.cli.commands.add import project_link_prompt
+
+    term.confirm(project_link_prompt('Atlas (removed)', 'Atlas', 'same name'), input_fn=lambda: 'n')
+    term.block('n')
     term.typed_confirm('Confirm permanent erasure', expected='FORGET', input_fn=lambda: 'cancel')
     term.block('cancel')
     term.header('Host checklist (static preview)')

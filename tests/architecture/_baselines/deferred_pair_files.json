@@ -104,7 +104,6 @@
  "retrieval->workspace": [
   "retrieval/build/discovery.py",
   "retrieval/build/global_build.py",
-  "retrieval/build/memory.py",
   "retrieval/build/publication.py",
   "retrieval/build/source_selection.py",
   "retrieval/build/workspace_build.py",
@@ -206,11 +205,16 @@
   "transfer/publication.py"
  ],
  "transfer->workspace": [
+  "transfer/export.py",
   "transfer/publication.py"
  ],
  "workspace->config": [
   "workspace/config_transaction.py",
-  "workspace/intake.py"
+  "workspace/intake.py",
+  "workspace/project_membership.py"
+ ],
+ "workspace->memory": [
+  "workspace/project_membership.py"
  ],
  "workspace->retrieval": [
   "workspace/intake.py"

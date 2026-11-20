@@ -244,7 +244,7 @@ class _CountRead:
             links=filters.links is not None or request.link_split is not None,
             labels=requires_labels(filters) or bool(set(include) & {'classification', 'labels'})
                    or bool(set(group_by) & {'label', 'strict_label'}),
-            support='links' in include, withdrawals_only=True,
+            support='links' in include, withdrawals_only=True, project_origins=request.origin_selector is not None,
             names=filters.wants_memory and (filters.reads_names or 'named_file' in group_by),
             flagged=filters.wants_memory and filters.code_references is not None)
 
@@ -252,7 +252,7 @@ class _CountRead:
         """The reply's counts, groups and reports, read inside ``snapshot``."""
         if self.decoded is not None and self.decoded['state'] != snapshot.state:
             raise PageError('cursor_stale', 'data or access changed; restart the groups without a cursor')
-        asked = self.request.at(self.now_text)
+        asked = snapshot.resolve_origins(self.request.at(self.now_text))
         count = count_population(snapshot, asked, self.selection, now_text=self.now_text, deadline=self.deadline,
                                  clock=self.clock)
         result = self._result(snapshot, count)

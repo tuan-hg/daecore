@@ -1177,15 +1177,19 @@ def test_repo_local_files_never_reach_the_observer(tmp_path):
 
 def test_a_paused_rebuild_names_its_workspace_and_never_waits_on_the_name(monkeypatch):
     # The pause message names the workspace a person knows; a registry that
-    # cannot be read names it by id instead of failing the pause.
+    # cannot be read leaves the name unknown and still reports the pause.
     from daecore.server import scoping
     from daecore.workspace.registry import RegistryRenameRequiredError
 
     register_workspace(WorkspaceEntry(workspace_id='ws-a', display_name='Atlas', root_path='C:/p/ws-a'))
+    def refuse_store(*_args, **_kwargs):
+        pytest.fail('a watcher label opened canonical memory')
+
+    monkeypatch.setattr('daecore.memory.store.MemoryStore', refuse_store)
     assert scoping.workspace_label('ws-a') == 'Atlas'
 
     def refuse():
         raise RegistryRenameRequiredError('rename config.toml to daecore.toml')
 
     monkeypatch.setattr(scoping, 'load_registry_or_none', refuse)
-    assert scoping.workspace_label('ws-a') == 'ws-a'
+    assert scoping.workspace_label('ws-a') == 'Unknown project'

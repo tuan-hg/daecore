@@ -27,17 +27,19 @@ from pathlib import Path
 
 from daecore.workspace import registry as workspace_registry
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 _RECORD_KEYS = frozenset({
     'schema_version',
     'transaction_id',
     'phase',
     'workspace_id',
     'entry',
+    'descriptor',
     'authority_existed',
     'authority_preimage_sha256',
     'authority_preimage_b64',
     'authority_postimage_sha256',
+    'authority_postimage_b64',
     'registry_preimage_signature',
 })
 _ENTRY_KEYS = frozenset({
@@ -243,6 +245,28 @@ def _entry_from_payload(payload: dict):
     )
 
 
+def _finish_project(record, registry):
+    from daecore.workspace.project_links import ProjectDescriptor
+    from daecore.workspace.project_membership import apply_project
+
+    descriptor = ProjectDescriptor(**record['descriptor'])
+    if descriptor.original_id != record['workspace_id']:
+        raise ValueError('workspace journal names a different project descriptor')
+    from daecore.config import (
+        authority_config_path,
+        config_from_authority,
+        parse_authority_document,
+    )
+
+    payload = base64.b64decode(record['authority_postimage_b64'], validate=True)
+    if _sha256(payload) != record['authority_postimage_sha256']:
+        raise ValueError('the configuration journal postimage changed')
+    config = config_from_authority(parse_authority_document(payload, source=authority_config_path()),
+                                   registry=registry)
+    apply_project(registry, descriptor, removed=record['entry'] is None, config=config)
+    config_transaction_path().unlink(missing_ok=True)
+
+
 def _sha256(payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest()
 
@@ -301,6 +325,11 @@ def _run_membership_transaction(
             # operation. Releasing these locks between the two would let a
             # concurrent intake create a fresh journal that this process could
             # then overwrite.
+            if remove:
+                from daecore import file_probe
+
+                if file_probe.path_exists(config_transaction_path()):
+                    raise OSError('an earlier workspace change needs recovery before removal')
             outcome = _recover_config_transaction_unlocked()
             if outcome.status == 'corrupt':
                 raise OSError(
@@ -338,8 +367,12 @@ def _run_membership_transaction(
             doc = parse_authority_document(new_payload, source=active_path)
             validate_authority_document(doc, updated)
             from daecore._atomic_file import atomic_write_bytes
+            from daecore.workspace.project_links import ProjectDescriptor
+            from daecore.workspace.project_membership import local_descriptor
 
+            descriptor = ProjectDescriptor.local(entry, None) if remove else local_descriptor(entry)
             record = {
+                'descriptor': asdict(descriptor),
                 'schema_version': SCHEMA_VERSION,
                 'transaction_id': uuid.uuid4().hex,
                 'phase': 'prepared',
@@ -356,6 +389,7 @@ def _run_membership_transaction(
                     else None
                 ),
                 'authority_postimage_sha256': _sha256(new_payload),
+                'authority_postimage_b64': base64.b64encode(new_payload).decode('ascii'),
                 'registry_preimage_signature': current.signature(),
             }
             _write_record(record)
@@ -366,11 +400,18 @@ def _run_membership_transaction(
                 raise OSError(f'could not write {active_path}')
             record['phase'] = 'stanza_appended'
             _write_record(record)
+            from daecore.testing.crashpoints import crashpoint
+
+            crashpoint('workspace-before-registry')
             workspace_registry.save_registry_unlocked(updated)
+            crashpoint('workspace-registry-committed')
             record['phase'] = 'registered'
             _write_record(record)
             update_recovery_copy(new_payload, recovery_copy_path())
-            config_transaction_path().unlink(missing_ok=True)
+            # Withdrawal still owns the generation lease. Its caller settles the
+            # durable registry result as soon as it releases that lease.
+            if not remove:
+                _finish_project(record, updated)
             return updated
 
 
@@ -537,7 +578,7 @@ def _recover_config_transaction_unlocked() -> RecoveryOutcome:
                 update_recovery_copy(current_payload, recovery_copy_path())
             except (AuthorityConfigError, OSError) as exc:
                 return RecoveryOutcome('corrupt', str(exc))
-            config_transaction_path().unlink(missing_ok=True)
+            _finish_project(record, registry)
             return RecoveryOutcome('completed', 'membership already published')
         if registry.signature() == record.get('registry_preimage_signature'):
             if entry is None:
@@ -555,7 +596,7 @@ def _recover_config_transaction_unlocked() -> RecoveryOutcome:
                 update_recovery_copy(current_payload, recovery_copy_path())
             except (AuthorityConfigError, OSError, ValueError) as exc:
                 return RecoveryOutcome('corrupt', str(exc))
-            config_transaction_path().unlink(missing_ok=True)
+            _finish_project(record, updated)
             return RecoveryOutcome(
                 'completed', f'membership completed: {workspace_id}',
             )
@@ -620,10 +661,21 @@ def _recover_config_transaction_unlocked() -> RecoveryOutcome:
                     update_recovery_copy(current_payload, recovery_copy_path())
         except (AssertionError, AuthorityConfigError, KeyError, OSError, TypeError, ValueError) as exc:
             return RecoveryOutcome('corrupt', str(exc))
-        config_transaction_path().unlink(missing_ok=True)
-        return RecoveryOutcome('released', 'both writes were durable')
+        _finish_project(record, registry)
+        return RecoveryOutcome('released', 'project membership is durable')
 
     return RecoveryOutcome('corrupt', f'unknown intake journal phase {phase!r}')
+
+
+def refresh_registered(entry, descriptor, accepted=()):
+    from daecore.workspace.project_membership import apply_project
+    from daecore.workspace.registry import load_registry
+
+    with configuration_writer_locks(recover=True):
+        registry = load_registry()
+        if registry.get(entry.workspace_id) != entry:
+            raise ValueError('the registered folder changed; review it again')
+        apply_project(registry, descriptor, accepted=accepted)
 
 
 def set_workspace_disabled(workspace_id: str, disabled: bool) -> workspace_registry.WorkspaceEntry:
@@ -677,6 +729,7 @@ def set_workspace_disabled(workspace_id: str, disabled: bool) -> workspace_regis
 def replace_workspace_if_current(
     expected: workspace_registry.WorkspaceEntry,
     replacement: workspace_registry.WorkspaceEntry,
+    *, recover: bool = True,
 ) -> bool:
     """Publish one observed transition without overwriting an operator or another probe."""
     from daecore.operations.contract import Authority, Effect
@@ -689,7 +742,12 @@ def replace_workspace_if_current(
         internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
         authority=Authority.CONFIGURATION, effect=Effect.MUTATE,
     ):
-        with configuration_writer_locks(recover=True):
+        with configuration_writer_locks(recover=recover):
+            if not recover:
+                from daecore import file_probe
+
+                if file_probe.path_exists(config_transaction_path()):
+                    return False
             registry = workspace_registry.load_registry()
             if registry.get(expected.workspace_id) != expected:
                 return False

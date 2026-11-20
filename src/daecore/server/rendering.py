@@ -72,8 +72,8 @@ def capture_view(view: ReplyView | None = None) -> ReplyView:
                    publication_ticket=view.publication_ticket if view.publication_ticket is not None else current_stamp() is not None)
 
 
-def reply_view(workspaces, workspace_ids, **fields) -> ReplyView:
-    """A reply view naming every workspace by public name, from one registry read.
+def reply_view(workspaces, workspace_ids, *, names=None, **fields) -> ReplyView:
+    """Render project names from the reader's snapshot, or name registered folders.
 
     A request for the ``current`` workspace also names the one it resolved
     to, so the caller sees which source documents counted. Any other request
@@ -83,7 +83,8 @@ def reply_view(workspaces, workspace_ids, **fields) -> ReplyView:
     from daecore.server.scoping import workspace_names
     from daecore.time_utils import calendar
 
-    names = workspace_names()
+    if names is None:
+        names = workspace_names()
     current = None
     if workspaces == 'current' and len(workspace_ids) == 1 and workspace_ids[0] in names:
         current = (workspace_ids[0], names[workspace_ids[0]])

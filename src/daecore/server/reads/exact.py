@@ -28,24 +28,24 @@ from ._exact_types import (
 )
 
 
-def read_exact_page(request: Request, *, searcher, memory_database, selection, policy_snapshot,
+def read_exact_page(request: Request, *, searcher, memory_database, selection, policy_snapshot, on_projects=None,
                     cursor: str | None = None, limits: PageLimits = DEFAULT_PAGE_LIMITS) -> ExactPage | LinkPage:
     """One detached page at the common confirmed frontier of all active lanes; of links when asked."""
     with read_budget():
         return _exact_paging.read_exact_page(
-            request, sources=_exact_snapshot.Sources(searcher, memory_database, selection, policy_snapshot),
+            request, sources=_exact_snapshot.Sources(searcher, memory_database, selection, policy_snapshot, on_projects),
             cursor=cursor, limits=limits,
         )
 
 
-def fetch_stats(request: Request, *, searcher, memory_database, selection, policy_snapshot,
+def fetch_stats(request: Request, *, searcher, memory_database, selection, policy_snapshot, on_projects=None,
                 cursor: str | None = None,
                 limits: StatsLimits = DEFAULT_STATS_LIMITS,
                 clock: Callable[[], float] = time.monotonic) -> CompleteStatsRead | IncompleteStatsRead:
     """Exact counts over the eligible population, plus its groups and reports."""
     with read_budget(clock=clock) as budget:
         return _exact_statistics.fetch_stats(
-            request, sources=_exact_snapshot.Sources(searcher, memory_database, selection, policy_snapshot),
+            request, sources=_exact_snapshot.Sources(searcher, memory_database, selection, policy_snapshot, on_projects),
             cursor=cursor, limits=limits, clock=budget.clock,
         )
 

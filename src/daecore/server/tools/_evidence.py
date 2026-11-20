@@ -102,7 +102,7 @@ def judge_document_citations(entries: Sequence[dict]) -> list[str | None]:
                 raise CitationError('citation_lookup_failed',
                                     'no serving source index is available; retry when the index is ready',
                                     retryable=True)
-            roots = workspace_roots(require_registry())
+            roots = workspace_roots(require_registry(), store=get_context().memory_store(prepare=False))
             with searcher.read_snapshot(include_memory=False, include_vectors=False):
                 return judge_document_entries(searcher.conn, entries, roots=roots)
         except RetrievalStateChanged:

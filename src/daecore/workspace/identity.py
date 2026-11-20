@@ -62,6 +62,7 @@ class RootProvenance:
 
     git_remote: str | None = None
     is_linked_worktree: bool = False
+    portable_remote: str | None = None
 
     def describe(self) -> str:
         """One short human clause, or '' when the root carries no Git facts."""
@@ -126,17 +127,47 @@ def _normalize_remote(url: str) -> str:
     return u.lower()
 
 
+def portable_remote(url: str | None) -> str | None:
+    """Return only a network host and path, with credentials and URL suffixes removed."""
+    from urllib.parse import urlsplit
+
+    if not url or not url.isprintable() or '\\' in url:
+        return None
+    value = url.strip()
+    if re.match(r'^(?:[A-Za-z]|file):', value, re.IGNORECASE):
+        return None
+    if '://' not in value:
+        match = re.fullmatch(r'(?:[^/@:\s]+@)?([^/@:\s]+):([^?#]+)(?:[?#].*)?', value)
+        if match is None:
+            return None
+        value = f'ssh://{match[1]}/{match[2].lstrip("/")}'
+    try:
+        parsed = urlsplit(value)
+        host = parsed.hostname
+        if parsed.scheme not in {'ssh', 'https', 'http', 'git'} or not host:
+            return None
+        host = f'[{host}]' if ':' in host else host
+        if parsed.port is not None:
+            host += f':{parsed.port}'
+    except ValueError:
+        return None
+    path = parsed.path.strip('/').lower().removesuffix('.git')
+    if not path or any(c.isspace() for c in host) or any(part in {'', '.', '..'} for part in path.split('/')):
+        return None
+    return f'{host}/{path}'.lower()
+
+
 def _git_remote_url(root: Path) -> str | None:
     url = _run_git(root, "remote", "get-url", "origin")
     if url:
-        return _normalize_remote(url)
+        return url
     remotes = _run_git(root, "remote")
     if remotes:
         first = remotes.splitlines()[0].strip()
         if first:
             url = _run_git(root, "remote", "get-url", first)
             if url:
-                return _normalize_remote(url)
+                return url
     return None
 
 
@@ -163,8 +194,10 @@ def root_key(root: str | Path) -> str:
 def describe_root(root: str | Path) -> RootProvenance:
     """Collect the Git facts that explain a root. Fail-soft everywhere."""
     resolved = normalize_root(root)
+    raw = _git_remote_url(resolved)
     return RootProvenance(
-        git_remote=_git_remote_url(resolved),
+        git_remote=_normalize_remote(raw) if raw else None,
+        portable_remote=portable_remote(raw),
         is_linked_worktree=linked_worktree_common_dir(resolved) is not None,
     )
 
@@ -178,7 +211,7 @@ def default_display_name(root: str | Path) -> str:
 def mint_workspace_id(taken: Container[str] = ()) -> str:
     """Mint one fresh workspace identity that is not already ``taken``.
 
-    ``taken`` is normally the registry's current id set. Exhausting the
+    ``taken`` includes registered and retained project identities. Exhausting the
     attempts means the entropy source is broken, not that the installation
     outgrew the namespace, so it raises rather than widening the id.
     """

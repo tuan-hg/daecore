@@ -153,10 +153,11 @@
     },
     "workspace": {
       "owner": "workspace intake and reattachment",
-      "reason": "Intake validates the approved source plan and invokes the ordinary retrieval builder after registration moves.",
+      "reason": "Workspace membership journals publish project descriptors through the memory-store writer. Intake validates the source plan and invokes the retrieval builder after registration moves.",
       "remove_when": "Remove each target when its live composition dependency is removed or moved below both package interfaces.",
       "targets": [
         "config",
+        "memory",
         "retrieval"
       ]
     },

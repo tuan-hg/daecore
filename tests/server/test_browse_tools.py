@@ -156,7 +156,7 @@ def test_later_pages_carry_the_first_pages_totals_instead_of_counting_again(popu
     assert second['totals'] == first['totals'] and counted == [1]
 
 
-def test_items_name_their_workspace_publicly_and_a_removed_one_by_its_id(population):
+def test_items_show_unknown_project_when_its_name_was_lost(population):
     from daecore.workspace.identity import mint_workspace_id
     from tests._helpers.replies import rendered
 
@@ -164,7 +164,7 @@ def test_items_name_their_workspace_publicly_and_a_removed_one_by_its_id(populat
     kept = population.store.remember('kept after its workspace was removed', author=MemoryAuthor(workspace_id=removed)).record
     reply = rendered(population.tools['browse'](query={'where': {'id_prefix': ['mem_']}}, workspaces='all'))
     # Its id is the one name that still selects the memory, as origin_workspace.
-    assert {item['id']: item.get('workspace') for item in reply['items']}[shown(kept.id)] == removed
+    assert {item['id']: item.get('workspace') for item in reply['items']}[shown(kept.id)] == 'Unknown project'
     assert 'workspace_id' not in json.dumps(reply)
 
 
@@ -577,7 +577,7 @@ def test_rendered_group_pages_fit_multibyte_names_without_losing_buckets(populat
     initial = _call(tool, query={'where': MEMORY_ONLY, 'group': ['creator_model']}, workspaces='all')
     expected = {json.dumps(bucket['key'], sort_keys=True): bucket['records'] for bucket in initial['groups']['buckets']}
     for index in range(60):
-        model = '字' * 85 + str(index)
+        model = 'å­—' * 85 + str(index)
         population.store.remember(f'A separate grouped fact number {index}.', author=MemoryAuthor(model=model))
         expected[json.dumps({'creator_model': model}, sort_keys=True)] = 1
     cursor, found, pages = None, {}, 0
@@ -646,7 +646,7 @@ def test_a_multibyte_aggregate_is_bounded_in_bytes_not_characters():
 
     result = stats_packet({'complete': True, 'totals': {'records': 100}, 'groups': {
         'dimensions': ['creator_model'], 'overlapping': False,
-        'buckets': [{'key': {'creator_model': '字' * 60 + str(index)}, 'records': 1} for index in range(100)]}},
+        'buckets': [{'key': {'creator_model': 'å­—' * 60 + str(index)}, 'records': 1} for index in range(100)]}},
         duration_ms=0)
     body = text_of(PendingToolResult(result).serialize(time.perf_counter()))
     assert json.loads(body)['error']['code'] == 'response_limit'
@@ -1102,3 +1102,87 @@ def test_a_cursor_continues_when_only_the_optional_sections_change():
     listed = [item['id'] for item in first['items']] + [row['id'] for row in second['full_text']]
     assert sorted(listed) == sorted(shown(record.id) for record in records)
     assert second['totals']
+
+
+@pytest.mark.parametrize('tool', ['browse', 'fetch_stats'])
+def test_project_name_filter_uses_the_population_snapshot(population, monkeypatch, tool):
+    from daecore.workspace.registry import load_registry
+
+    db = population.store.database
+    snapshot = db.query_snapshot
+    opened = []
+
+    @contextmanager
+    def track(**kwargs):
+        with snapshot(**kwargs) as reader:
+            opened.append(reader)
+            yield reader
+
+    monkeypatch.setattr(db, 'query_snapshot', track)
+    name = load_registry().workspaces[0].display_name
+    result = _call(population.tools[tool], query={'where': {**MEMORY_ONLY, 'origin_workspace': name}}, workspaces='all')
+    assert result['ok'], result
+    assert len(opened) == 1
+
+
+def test_running_service_observes_project_links_changed_in_another_process(population, tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    from daecore.config import load_config
+    from daecore.memory.forget import plan_forget
+    from daecore.testing.launch import activate
+    from daecore.workspace.project_links import ProjectDescriptor
+    from daecore.workspace.registry import WorkspaceEntry, load_registry
+    from tests._helpers.replies import rendered
+
+    registry = load_registry()
+    local = registry.workspaces[0]
+    old = WorkspaceEntry('ws-older', local.display_name, str(tmp_path / 'old'))
+    store = population.store
+    store.update_project(registry, ProjectDescriptor.local(old, None), removed=True)
+    direct = store.remember('Published project note.', author=MemoryAuthor(workspace_id=old.workspace_id)).record
+    both = store.remember('Decision retained on both folders.', author=MemoryAuthor(workspace_id=local.workspace_id)).record
+    store.remember(both.content, author=MemoryAuthor(workspace_id=old.workspace_id))
+    corroborated = store.remember('An independent note.', author=MemoryAuthor(workspace_id='ws-unrelated')).record
+    store.remember(corroborated.content, author=MemoryAuthor(workspace_id=old.workspace_id))
+    for n in range(PAGE_SIZE):
+        store.remember(f'Unrelated note number {n}.')
+    browse = population.tools['browse']
+    stats = population.tools['fetch_stats']
+    where = {'id_prefix': ['mem_'], 'origin_workspace': local.display_name}
+    before = rendered(browse(query={'where': MEMORY_ONLY}, workspaces='all'))
+    assert before['cursor']
+    initial = plan_forget(load_config(), workspace=local.display_name)
+    assert direct.id not in initial.record_ids and corroborated.id not in initial.record_ids
+    with activate(tmp_path) as admission:
+        env = {**os.environ, **admission}
+        for command in (['link'], ['remove', local.workspace_id, '--yes']):
+            done = subprocess.run([sys.executable, '-m', 'tests.workspace.project_membership_drill', *command],
+                                  capture_output=True, timeout=40, env=env)
+            assert done.returncode == 0, done.stderr
+            if command == ['link']:
+                assert _call(browse, query={'where': MEMORY_ONLY}, cursor=before['cursor'], workspaces='all')['code'] == 'cursor_stale'
+                report = rendered(browse(query={'where': where}, workspaces='all'))
+                assert {shown(r.id) for r in (direct, corroborated, both)} <= {r['id'] for r in report['items']}
+                assert next(row for row in report['items'] if row['id'] == shown(direct.id))['workspace'] == local.display_name
+                counted = rendered(stats(query={'where': where, 'group': ['origin_workspace']}, workspaces='all'))
+                local_buckets = [b['records'] for b in counted['groups']['buckets']
+                                 if b['key']['origin_workspace'] == local.display_name]
+                assert local_buckets == [counted['totals']['mem_']]
+                current = plan_forget(load_config(), workspace=local.display_name)
+                assert {direct.id, corroborated.id, both.id} <= set(current.record_ids)
+                assert current.shared_origin_count == 1
+                inspected = rendered(population.tools['inspect'](id=direct.id))
+                assert inspected['workspace'] == local.display_name
+                preview = subprocess.run([sys.executable, '-m', 'tests.workspace.project_membership_drill',
+                                          'forget', '--workspace', local.display_name, '--dry-run', '--json'],
+                                         capture_output=True, timeout=40, env=env)
+                assert preview.returncode == 0, preview.stderr
+                impact = json.loads(preview.stdout)
+                assert set(impact['record_ids']) == set(current.record_ids)
+                assert impact['shared_origin_count'] == 1
+            else:
+                result = rendered(browse(query={'where': {**where, 'origin_workspace': old.workspace_id}}, workspaces='all'))
+                assert 'removed' in next(item for item in result['items'] if item['id'] == shown(direct.id))['workspace']

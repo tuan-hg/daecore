@@ -128,6 +128,7 @@ def project_memory_records(
     embedder,
     embedder_factory=None,
     embed_batch_size: int,
+    citation_roots=None,
     delete_batch_size: int = 256,
     now_epoch: int,
     on_progress: Callable[[MemoryProjectionMetrics], None] | None = None,
@@ -138,9 +139,10 @@ def project_memory_records(
     therefore leaves no partial memory surface in a publishable candidate.
     """
     projected = 0
-    from daecore.workspace.registry import load_registry_cached
+    from daecore.memory.citation_upkeep import workspace_roots
 
-    citation_roots = {entry.workspace_id: entry.root_path for entry in load_registry_cached().workspaces if entry.root_path}
+    if citation_roots is None:
+        citation_roots = workspace_roots()
     reused = 0
     embedded = 0
 

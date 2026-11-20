@@ -153,7 +153,7 @@ class RemovalDeferred(RuntimeError):
     """The sampled registration changed or an automatic absence is unproven."""
 
 
-def request_removal(entry, *, automatic: bool = False):
+def request_removal(entry, *, automatic: bool = False, recover: bool = True):
     """Durably fence one exact registration; explicit removal cancels any timer."""
     if automatic and (entry.disabled or entry.availability != 'missing' or not entry.missing_since):
         raise RemovalDeferred('workspace is no longer eligible for automatic removal')
@@ -163,7 +163,7 @@ def request_removal(entry, *, automatic: bool = False):
         entry, availability='removing', missing_since=entry.missing_since if automatic else 0.0,
         availability_revision=entry.availability_revision + 1,
     )
-    if not replace_workspace_if_current(entry, pending):
+    if not replace_workspace_if_current(entry, pending, recover=recover):
         raise RemovalDeferred('workspace changed before removal was admitted')
     return pending
 

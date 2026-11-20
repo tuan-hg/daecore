@@ -21,18 +21,19 @@ identity and every source reference exactly.
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from daecore import file_probe
 from daecore.workspace.config_transaction import _entry_from_payload, _entry_payload
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 _RECORD_KEYS = frozenset({
     'schema_version',
     'transaction_id',
     'phase',
     'workspace_id',
+    'descriptor',
     'entry_preimage',
     'entry_postimage',
     'old_root',
@@ -289,6 +290,7 @@ def run_reattach(plan: ReattachPlan, *, build_corpus=None) -> dict:
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
     from daecore.operations.runtime import domain_authority_scope
     from daecore.workspace.config_transaction import configuration_writer_locks
+    from daecore.workspace.project_membership import apply_project, local_descriptor
     from daecore.workspace.registry import (
         Registry,
         load_registry,
@@ -296,11 +298,13 @@ def run_reattach(plan: ReattachPlan, *, build_corpus=None) -> dict:
     )
 
     postimage_entry = _entry_from_payload(plan.entry_postimage)
+    descriptor = local_descriptor(postimage_entry)
     record = {
         'schema_version': SCHEMA_VERSION,
         'transaction_id': uuid.uuid4().hex,
         'phase': 'prepared',
         'workspace_id': plan.workspace_id,
+        'descriptor': asdict(descriptor),
         'entry_preimage': plan.entry_preimage,
         'entry_postimage': plan.entry_postimage,
         'old_root': plan.old_root,
@@ -337,6 +341,7 @@ def run_reattach(plan: ReattachPlan, *, build_corpus=None) -> dict:
                 registry_version=current.registry_version,
             )
             save_registry_unlocked(updated)
+            apply_project(updated, descriptor)
             reattach_journal_path().unlink(missing_ok=True)
 
     # The corpus rebuild runs outside the configuration locks: it is long, it
@@ -416,6 +421,13 @@ def recover_reattach() -> ReattachRecovery:
                     registry, workspaces=tuple(pending if item == live else item
                                                for item in registry.workspaces),
                 ))
+            from daecore.workspace.project_links import ProjectDescriptor
+            from daecore.workspace.project_membership import apply_project
+
+            descriptor = ProjectDescriptor(**record['descriptor'])
+            if descriptor.original_id != live.workspace_id:
+                return ReattachRecovery('corrupt', 'workspace journal names a different project descriptor')
+            apply_project(load_registry(), descriptor)
             # Retire this exact journal while its writer lock is held. A slow
             # corpus build cannot later unlink another workspace's journal.
             reattach_journal_path().unlink(missing_ok=True)

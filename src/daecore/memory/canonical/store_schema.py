@@ -60,7 +60,8 @@ from daecore.sqlite_identity import sql_contract_tokens
 # Store 35 indexes the memory IDs written in text and the words of notes.
 # Store 36 keeps corrections, their participants, effects and cancellations as canonical rows.
 # Store 37 records carried dates on standing corrections, routes on targets and undo time and attribution.
-ENCRYPTED_SCHEMA_VERSION = 37
+# Store 38 retains project descriptors and confirmed links across folder removal.
+ENCRYPTED_SCHEMA_VERSION = 38
 
 def _table_name(value: str) -> str:
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) is None:
@@ -496,7 +497,22 @@ CREATE TABLE IF NOT EXISTS facet_label_attempts (
 ) WITHOUT ROWID
 """
 
+WORKSPACE_ALIASES_DDL = """
+CREATE TABLE IF NOT EXISTS workspace_aliases (
+    original_id TEXT PRIMARY KEY NOT NULL,
+    display_name TEXT NOT NULL CHECK(length(display_name) > 0),
+    remote TEXT,
+    from_label TEXT NOT NULL CHECK(length(from_label) > 0),
+    first_export_id TEXT,
+    linked_id TEXT REFERENCES workspace_aliases(original_id),
+    minted_here INTEGER NOT NULL CHECK(minted_here IN (0, 1)),
+    CHECK(linked_id IS NULL OR linked_id <> original_id),
+    CHECK((first_export_id IS NULL) = (minted_here = 1))
+)
+""".strip()
+
 CURRENT_DDL = (
+    WORKSPACE_ALIASES_DDL,
     EVENTS_DDL,
     META_DDL,
     PROJECTION_OUTBOX_DDL,
@@ -524,6 +540,7 @@ REFERENCE_INDEXES = (
 )
 
 INDEX_DDL = (
+    "CREATE INDEX IF NOT EXISTS idx_workspace_aliases_linked ON workspace_aliases(linked_id)",
     *REFERENCE_INDEXES,
     *CORRECTION_INDEXES,
     *QUERY_INDEX_DDL,
@@ -545,6 +562,7 @@ INDEX_DDL = (
 
 EXPECTED_ENCRYPTED_TABLES = frozenset(
     {
+        "workspace_aliases",
         "records",
         "events",
         "daecore_meta",
@@ -743,6 +761,9 @@ def validate_encrypted_structure(conn: Any) -> None:
     from daecore.memory.canonical._revisions import PUBLICATION_EPOCH_KEY, checked_epoch
     from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 
+    revision = conn.execute("SELECT value FROM daecore_meta WHERE key='project_link_revision'").fetchone()
+    if revision is None or not isinstance(revision[0], str) or not revision[0].isascii() or not revision[0].isdecimal():
+        raise EncryptedSchemaMismatchError('encrypted store has an invalid project link revision')
     epoch = conn.execute('SELECT value FROM daecore_meta WHERE key=?', (PUBLICATION_EPOCH_KEY,)).fetchone()
     try:
         checked_epoch(epoch[0] if epoch is not None else None)
@@ -802,6 +823,7 @@ def validate_encrypted_structure(conn: Any) -> None:
         ("notes_fts", NOTES_FTS_DDL.replace('IF NOT EXISTS ', '', 1)),
         ("record_queries", RECORD_QUERIES_DDL.replace('IF NOT EXISTS ', '', 1)),
         ("event_activity", EVENT_ACTIVITY_DDL.replace('IF NOT EXISTS ', '', 1)),
+        ("workspace_aliases", WORKSPACE_ALIASES_DDL.replace('IF NOT EXISTS ', '', 1)),
         ("canonical_citations", CITATION_INDEX_DDL.replace('IF NOT EXISTS ', '', 1)),
         ("projection_outbox", projection_outbox_ddl(if_not_exists=False)),
         ("stamp_ledger", stamp_ledger_ddl(if_not_exists=False)),
@@ -890,6 +912,7 @@ def _initialize_schema(conn: Any) -> None:
                 "INSERT INTO daecore_meta(key, value) VALUES (?, ?)",
                 (("encrypted_schema_version", str(ENCRYPTED_SCHEMA_VERSION)),
                  ("memory_schema_version", str(MEMORY_SCHEMA_VERSION)),
+                 ("project_link_revision", "0"),
                  (PUBLICATION_EPOCH_KEY, secrets.token_hex(32))),
             )
             validate_encrypted_schema(conn)

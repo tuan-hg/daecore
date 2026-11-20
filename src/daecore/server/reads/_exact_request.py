@@ -44,6 +44,8 @@ class Request:
     desc: bool = True
     measure: tuple[str, str] | None = None
     link_split: Mapping[str, Any] | None = None
+    # A name the request must expand under the same read transaction as the population.
+    origin_selector: str | None = None
 
     @property
     def of_links(self) -> bool:
@@ -74,12 +76,12 @@ class Request:
         return replace(self, where=at_read_day(self.where, self.today(now_text), self.calendar))
 
 
-def compile_request(tool: str, raw: Any, *, resolve_workspace, calendar: Calendar | None = None) -> Request:
+def compile_request(tool: str, raw: Any, *, resolve_workspace=None, calendar: Calendar | None = None) -> Request:
     """Validate the request ``tool`` takes, as agents and programs both write it.
 
-    A key left out or null takes its default. ``resolve_workspace`` and
-    ``calendar`` resolve the selection's workspace name and dates. A refusal
-    carries the code the tool reports.
+    A key left out or null takes its default. The population snapshot resolves
+    project names unless the caller supplies a resolver. Dates use ``calendar``.
+    A refusal carries the code the tool reports.
     """
     from daecore.server.reply_contracts import IncludeError, validate_include
 
@@ -100,7 +102,9 @@ def compile_request(tool: str, raw: Any, *, resolve_workspace, calendar: Calenda
                 compiled[key] = validate_include(tool, given.get(key), key=key)
             except IncludeError as exc:
                 raise PageError('invalid_request', str(exc), field=f'query.{key}') from exc
-    compiled['where'] = compile_filters(given.get('where'), resolve_workspace=resolve_workspace, calendar=calendar)
+    compiled['where'] = compile_filters(given.get('where'), resolve_workspace=resolve_workspace or str, calendar=calendar)
+    if resolve_workspace is None:
+        compiled['origin_selector'] = compiled['where'].origin_workspace
     if 'from' in given:
         if given['from'] not in vocabulary.ROWS:
             raise PageError('invalid_request', 'from must be one of ' + ', '.join(vocabulary.ROWS), field='query.from')

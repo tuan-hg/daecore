@@ -283,6 +283,11 @@ class MemoryStore:
         """Release database-owned database resources."""
         self._database.close()
 
+    @_canonical_store_mutation
+    def update_project(self, registry, descriptor, *, removed=False, accepted=()):
+        with self._locked():
+            self.database.update_project(registry, descriptor, removed=removed, accepted=accepted)
+
     def read_identity_snapshot(self) -> dict[str, object]:
         """Read semantic store identity without exposing key material."""
         return dict(self._database.read_identity_snapshot())

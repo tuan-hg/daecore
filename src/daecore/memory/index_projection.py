@@ -268,7 +268,7 @@ def project_record(
     return written
 
 
-def project_links(conn, record: MemoryRecord, *, consent: dict | None = None) -> bool:
+def project_links(conn, record: MemoryRecord, *, consent: dict | None = None, citation_roots=None) -> bool:
     """Refresh a projected record's written links and cited statuses after its
     citations or notes changed while its text, and so its index row and
     vector, did not. Advances the links revision its readers walk, since its
@@ -288,7 +288,7 @@ def project_links(conn, record: MemoryRecord, *, consent: dict | None = None) ->
     ).fetchone()
     if projected is None:
         return False
-    _project_links(conn, record)
+    _project_links(conn, record, roots=citation_roots)
     links_changed(conn, links_key(citing_scope(record)))
     return True
 
@@ -513,7 +513,7 @@ def converge_projection(
         return {'memory_records': 0, 'completed_obligations': completed, 'vector_sha256': hashlib.sha256(b'').hexdigest()}
     from daecore.memory.citation_upkeep import workspace_roots
 
-    citation_roots = workspace_roots()
+    citation_roots = workspace_roots(store=store)
     for record_id, record in expected.items():
         if not _projection_matches(
             record, indexed.get(record_id), links.get(record_id, {}), statuses.get(record_id, {}),
@@ -546,7 +546,7 @@ def converge_projection(
         with generation_lease(config.index_path):
             conn = connections.open_db(config.index_path)
             try:
-                project_record(conn, record, vector, consent=consent)
+                project_record(conn, record, vector, consent=consent, citation_roots=citation_roots)
                 conn.commit()
             finally:
                 conn.close()
@@ -564,7 +564,7 @@ def converge_projection(
         with generation_lease(config.index_path):
             conn = connections.open_db(config.index_path)
             try:
-                project_links(conn, record, consent=consent)
+                project_links(conn, record, consent=consent, citation_roots=citation_roots)
                 conn.commit()
             finally:
                 conn.close()

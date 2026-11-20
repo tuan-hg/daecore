@@ -331,7 +331,7 @@ def _history_start(documents, reader, *, consent, origins, workspace_ids) -> dic
 
 
 def recent_context_snapshot(*, searcher, memory_database, selection, policy_snapshot, cursor=None,
-                            open_names_index=None, kinds=('mem_', 'imp_', 'doc_'), since=None, fits=None):
+                            open_names_index=None, kinds=('mem_', 'imp_', 'doc_'), since=None, fits=None, on_projects=None):
     """Return a bounded current view and refuse a mixed read after mutation.
 
     ``kinds`` names what is listed: owned (``mem_``) and imported (``imp_``)
@@ -385,8 +385,14 @@ def recent_context_snapshot(*, searcher, memory_database, selection, policy_snap
                 index = searcher.conn
                 if 'doc_' in kinds:
                     documents = index
+            roots = None
             if present and origins:
+                from daecore.server.reads.links import project_roots
+
                 reader = stack.enter_context(memory_database.query_snapshot(include_activity=True))
+                roots = project_roots(reader, policy)
+                if on_projects is not None:
+                    on_projects(roots.projects)
             # The corpus page is the costly read (a per-workspace scan of the
             # newest occurrences) and its watermark is read inside the snapshot,
             # so a cached page is exactly the page that snapshot would produce.
@@ -412,7 +418,7 @@ def recent_context_snapshot(*, searcher, memory_database, selection, policy_snap
 
                 names_index = index if index is not None else (
                     stack.enter_context(open_names_index()) if open_names_index is not None else None)
-                memory_read = MemoryRead(reader, citations=support_view(index, selection.workspace_ids, policy),
+                memory_read = MemoryRead(reader, citations=support_view(index, selection.workspace_ids, policy, roots=roots),
                                          names=current_name_support(reader, names_index),
                                          admit=lambda record: record_is_consented(record, policy['consent']))
                 memory, unreadable, stale = _memory_activity(
@@ -436,7 +442,7 @@ def recent_context_snapshot(*, searcher, memory_database, selection, policy_snap
                 lanes = _history_start(documents, reader, consent=policy['consent'], origins=origins,
                                        workspace_ids=selection.workspace_ids)
                 history = {lane: start for lane, start in lanes.items() if start > since}
-            state = digest([access_binding(policy)])
+            state = digest([access_binding(policy), roots.projects.version if roots is not None and roots.projects.descriptors else None])
             if resumed and resumed['state'] != state:
                 raise PageError('cursor_stale', 'workspace access or consent changed; restart without the cursor')
             if (access_binding(policy_snapshot()) != access_binding(policy)

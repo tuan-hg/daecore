@@ -431,6 +431,7 @@ def complete_publication(
     config, *, home, master_key, prepared: PreparedPublication, report: Progress, undo,
 ):
     """Publish and project the selected additions, then check both from a fresh process."""
+    from daecore.memory.citation_upkeep import workspace_roots
     from daecore.memory.store import MemoryStore
     from daecore.retrieval.rebuild import project_additions
     from daecore.security.key_material import derive_index_key, derive_memory_key
@@ -461,7 +462,7 @@ def complete_publication(
                 updated(projected)
 
         generation = project_additions(config, lambda: database.import_projection_records(obligations),
-                                       encryption_key=derive_index_key(master_key), undo=undo,
+                                       encryption_key=derive_index_key(master_key), undo=undo, roots=workspace_roots(store=store),
                                        on_embed=embedded if report is not silent_progress else None,
                                        on_projected=updated if report is not silent_progress else None)
         database.acknowledge_import_projection(obligations)

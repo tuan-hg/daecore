@@ -338,7 +338,7 @@ def cmd_memory_correct(args):
                         flow.finish('skipped', title='Nothing corrected')
                         return exit_codes.OK
                 revisions = {full: current.memory_revision for full, current in zip(ids, observed, strict=True)}
-                judge = index_document_judge(load_config().index_path)
+                judge = index_document_judge(load_config().index_path, store=store)
 
                 def action():
                     resources.enter_context(preparation_scope(store.authority_config, store))

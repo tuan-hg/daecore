@@ -36,6 +36,31 @@ def _add(root: Path, **kw) -> int:
         return cmd_add(args)
 
 
+def test_json_add_keeps_diagnostics_and_reports_failure_without_progress(tmp_path, monkeypatch, capsys):
+    import json
+
+    from daecore import term
+    from daecore.workspace import intake
+
+    def fail(*args, **kwargs):
+        with term.task('Checking files', stream=sys.stderr):
+            with term.Progress('Reading files', 1, stream=sys.stderr) as progress:
+                progress.update(1)
+        term.step('warn', 'A source could not be read', stream=sys.stderr)
+        raise OSError('directory unavailable')
+
+    monkeypatch.setattr(intake, 'resolve_intake', fail)
+    monkeypatch.setattr('daecore.workspace.recovery.recover_workspace_configuration',
+                        lambda: SimpleNamespace(status='pending', detail='workspace is busy'))
+    assert _add(tmp_path, json=True) == exit_codes.FAILED
+    captured = capsys.readouterr()
+    packet = json.loads(captured.out)
+    assert packet['ok'] is False and packet['error'] == 'directory unavailable'
+    assert packet['fix'] == 'daecore add --help'
+    assert 'workspace is busy' in captured.err and 'A source could not be read' in captured.err
+    assert 'Checking files' not in captured.err and 'Reading files' not in captured.err
+
+
 @pytest.mark.parametrize('with_documents', [False, True])
 def test_public_intake_preview_never_provisions_or_runs_recovery(tmp_path, monkeypatch, capsys, with_documents):
     import json
@@ -367,7 +392,8 @@ def test_add_refuses_a_disabled_registered_workspace_before_planning(
     assert f"daecore enable {default_display_name(root)}" in rendered
 
 
-def test_add_build_failure_keeps_registry_and_returns_partial(tmp_path, capsys):
+@pytest.mark.parametrize('as_json', [False, True])
+def test_add_build_failure_keeps_registry_and_returns_partial(tmp_path, capsys, as_json):
     # An index-build failure must NOT roll back the registry entry: the
     # registry is the durable record of the operator's deliberate intake intent
     # and indexing is retryable via `daecore refresh`. The command surfaces the
@@ -379,7 +405,7 @@ def test_add_build_failure_keeps_registry_and_returns_partial(tmp_path, capsys):
         body="# Alpha\n\nThe alpha workspace documentation, with enough body "
              "content for the section parser to index it as a real chunk.\n",
     )
-    args = SimpleNamespace(path=str(root), yes=True)
+    args = SimpleNamespace(path=str(root), yes=True, json=as_json)
     with mock.patch.object(
         workspace_build, "build_workspace_index", side_effect=RuntimeError("boom"),
     ):
@@ -389,10 +415,17 @@ def test_add_build_failure_keeps_registry_and_returns_partial(tmp_path, capsys):
     registry = load_registry()
     assert registry is not None and len(registry.workspaces) == 1
     out = capsys.readouterr().out
-    assert "Workspace registration retained" in out
-    assert "Indexing failed" in out
-    assert "workspace registered; its files are not searchable yet" in out
-    assert "Indexing failed" in out        # build failure surfaced, not a traceback
+    if as_json:
+        import json
+
+        packet = json.loads(out)
+        assert not packet['ok'] and packet['registered']
+        assert packet['reason'] == 'boom' and packet['fix'] == 'daecore refresh'
+        assert 'its files are not searchable yet' in packet['error']
+    else:
+        assert "Workspace registration retained" in out
+        assert "Indexing failed" in out
+        assert "workspace registered; its files are not searchable yet" in out
 
 
 def test_repeat_absorb_repairs_a_registered_workspace_without_a_publication(

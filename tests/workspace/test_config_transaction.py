@@ -7,9 +7,10 @@ reverts to its exact preimage bytes, comments included.
 """
 from __future__ import annotations
 
+import base64
 import json
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import asdict, replace
 
 import pytest
 
@@ -78,7 +79,10 @@ def _write_registered_journal(
     entry: WorkspaceEntry, *, phase: str = 'registered',
 ) -> None:
     active = (home() / 'daecore.toml').read_bytes()
+    from daecore.workspace.project_links import ProjectDescriptor
+
     txn._write_record({
+        'descriptor': asdict(ProjectDescriptor.local(entry, None)),
         'schema_version': txn.SCHEMA_VERSION,
         'transaction_id': 'drill',
         'phase': phase,
@@ -88,6 +92,7 @@ def _write_registered_journal(
         'authority_preimage_sha256': 'x' * 64,
         'authority_preimage_b64': '',
         'authority_postimage_sha256': txn._sha256(active),
+        'authority_postimage_b64': base64.b64encode(active).decode('ascii'),
         'registry_preimage_signature': 'z',
     })
 

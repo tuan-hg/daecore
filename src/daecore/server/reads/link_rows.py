@@ -221,7 +221,7 @@ class HolderLinks:
         while True:
             rows, after, _examined = incoming_citations(
                 self, self.conn, holder.id, visible_scopes=self.scopes, consent=self.consent,
-                after=after, limit=1, examine=64, documents=self.documents,
+                after=after, limit=1, examine=64, documents=self.documents, citations=self.citations,
             )
             for citation in rows:
                 yield LinkRow('cites', 'in', citation.memory_id, holder.id, owner=citation.owner)

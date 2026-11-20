@@ -42,6 +42,19 @@ from daecore.term.safety import safe_text
 _OBSERVER: ContextVar = ContextVar('daecore_progress_observer', default=None)
 
 
+_OUTPUT: ContextVar = ContextVar('daecore_progress_output', default=None)
+
+
+@contextmanager
+def progress_output(stream):
+    """Route nested loaders and bars to this stream while keeping diagnostics on stderr."""
+    token = _OUTPUT.set(stream)
+    try:
+        yield
+    finally:
+        _OUTPUT.reset(token)
+
+
 @contextmanager
 def observe_progress(callback):
     """Send this context's progress to ``callback(label, done, total, note)``.
@@ -77,7 +90,7 @@ class _Task:
 
     def __init__(self, label: str, *, stream=None) -> None:
         self.label = safe_text(label)
-        self._s = _resolve(stream)
+        self._s = _OUTPUT.get() or _resolve(stream)
         self._t0 = 0.0
         self._done = False
         self._animate = use_color(self._s) and use_unicode(self._s)
@@ -329,7 +342,7 @@ class Progress:
         # Display physical items; optionally estimate time from their unequal costs.
         self._work_total = self.total if work_total is None else max(0, int(work_total))
         self._work_done = 0
-        self.stream = stream if stream is not None else sys.stderr
+        self.stream = _OUTPUT.get() or (stream if stream is not None else sys.stderr)
         # Each frame fits the current width; all text remains available on resize.
         self._width = LiveDimensions(self.stream)
         self._requested_width = width

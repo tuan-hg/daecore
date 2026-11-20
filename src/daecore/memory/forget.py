@@ -221,6 +221,17 @@ def schedule_forget(
     store = _open_store(config)
     try:
         with store._locked():
+            if plan.origin_selection:
+                from daecore.memory.erasure_selection import resolve_forget_workspace
+
+                token, approved_origins = plan.origin_selection
+                with store.database.metadata_snapshot() as connection:
+                    try:
+                        current_origins, _ = resolve_forget_workspace(connection, token)
+                    except ValueError as exc:
+                        raise ForgetError('project links changed after approval; review and approve a new erasure impact') from exc
+                if current_origins != approved_origins:
+                    raise ForgetError('project links changed after approval; review and approve a new erasure impact')
             current = store.database.record_incarnations(plan.record_ids)
             planned = dict(zip(
                 plan.record_ids, plan.incarnation_ids, strict=True,

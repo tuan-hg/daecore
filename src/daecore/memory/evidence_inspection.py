@@ -73,7 +73,7 @@ class InspectionOptions:
     show: Callable | None = None
     classifier_installed: bool | None = None
     lineage_after: int | str | None = None
-    citations: Any = None
+    citations_factory: Callable | None = None
     names_factory: Callable | None = None
     sections: frozenset[str] | None = None
     bodies_after: str = ''
@@ -152,7 +152,7 @@ def _memory_view(page: dict[str, Any], options: InspectionOptions) -> MemoryView
         include_bodies=options.include_bodies,
         show=options.show,
         lineage_after=options.lineage_after,
-        citations=options.citations,
+        citations_factory=options.citations_factory,
         names_factory=options.names_factory,
         sections=options.sections,
         bodies_after=options.bodies_after,

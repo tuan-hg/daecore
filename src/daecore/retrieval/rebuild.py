@@ -209,14 +209,13 @@ def addition_index_target(base):
     return None
 
 
-def project_additions(config, records, *, encryption_key, undo, on_embed=None, on_projected=None):
+def project_additions(config, records, *, encryption_key, undo, roots, on_embed=None, on_projected=None):
     """Project the selected canonical rows under one generation lease, then return the generation verified."""
     from contextlib import closing
     from itertools import batched
     from pathlib import Path
 
     from daecore.config import registry_signature
-    from daecore.memory.citation_upkeep import workspace_roots
     from daecore.memory.index_projection import (
         project_selected,
         require_projection_profile,
@@ -235,7 +234,6 @@ def project_additions(config, records, *, encryption_key, undo, on_embed=None, o
 
     base = Path(config.index_path)
     dimensions = model_policy.infer_embed_dim(config.embedder_model)
-    roots = workspace_roots()
     with generations.generation_lease(base):
         serving = addition_index_target(base)
         first = serving is None

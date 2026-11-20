@@ -12,6 +12,11 @@ class MemoryProjection:
         self._store = store
         self._embedding_handoff = handoff
 
+    def _citation_roots(self, record):
+        from daecore.memory.citation_upkeep import workspace_roots
+
+        return workspace_roots(store=self._store()) if record.citations else None
+
     def upsert(self, record) -> None:
         """Outbox consumer: upsert one flushed memory record's index row.
 
@@ -67,6 +72,7 @@ class MemoryProjection:
             embedding = model.embed([record.content], batch_size=1, parallel=None)
             vec = next(iter(embedding))
         vec = vec.tolist() if hasattr(vec, 'tolist') else list(vec)
+        roots = self._citation_roots(record)
         with gens.generation_lease(cfg.index_path):
             if not gens.index_exists(cfg.index_path):
                 raise ProjectionDeferred('serving index disappeared before projection')
@@ -75,7 +81,7 @@ class MemoryProjection:
                 from daecore.storage.index.search_atoms import chunk_vector_relation
 
                 chunk_vector_relation(conn)
-                index_projection.project_record(conn, record, vec)
+                index_projection.project_record(conn, record, vec, citation_roots=roots)
                 conn.commit()
             finally:
                 try:
@@ -92,12 +98,13 @@ class MemoryProjection:
         from daecore.storage.index import generations as gens
 
         cfg = self.config()
+        roots = self._citation_roots(record)
         with gens.generation_lease(cfg.index_path):
             if not gens.index_exists(cfg.index_path):
                 raise ProjectionDeferred('no serving index exists yet')
             conn = connections.open_db(str(cfg.index_path))
             try:
-                index_projection.project_links(conn, record)
+                index_projection.project_links(conn, record, citation_roots=roots)
                 conn.commit()
             finally:
                 conn.close()

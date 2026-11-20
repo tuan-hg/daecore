@@ -30,11 +30,8 @@ def _publish_index_bytes(base, payload: bytes, generation: int) -> Path:
 
 
 @pytest.fixture(autouse=True)
-def _offline_restore_host(tmp_path, monkeypatch):
+def _offline_restore_host(tmp_path, monkeypatch, offline_restore_transport):
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "destination"))
-    from daecore.relay_support import identity
-
-    monkeypatch.setattr(identity, 'tcp_alive', lambda *_args, **_kwargs: False)
 
 
 def _project_with(monkeypatch, tmp_path, rebuild=None, *, workspaces: bool = True):

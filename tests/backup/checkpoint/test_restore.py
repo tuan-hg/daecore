@@ -1020,7 +1020,10 @@ def test_trusted_restore_boundary_clears_a_stale_external_breach(
 ) -> None:
     from daecore.assurance.integrity.breach import BreachWatcher
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+    from daecore.security.key_material import resolve_master
     from daecore.storage.meta_store import open_meta_store
+    from daecore.workspace.project_membership import read_projects
+    from daecore.workspace.registry import load_registry
 
     home = tmp_path / "destination"
     checkpoint = tmp_path / "checkpoint"
@@ -1031,7 +1034,8 @@ def test_trusted_restore_boundary_clears_a_stale_external_breach(
             write_signed_checkpoint,
         )
 
-        store = open_meta_store(home, MASTER_KEY)
+        master = resolve_master(home=home).key
+        store = open_meta_store(home, master)
         ledger = store.assurance_ledger()
         ledger.append(
             AssuranceEventType.DECISION_COMMITTED,
@@ -1041,11 +1045,11 @@ def test_trusted_restore_boundary_clears_a_stale_external_breach(
         write_signed_checkpoint(
             meta_store=store,
             ledger=ledger,
-            signing_seed=derive_signing_seed(MASTER_KEY),
+            signing_seed=derive_signing_seed(master),
             checkpoint_id="restore-test",
         )
         store.close()
-        engine = CanonicalCheckpointEngine(home, MASTER_KEY)
+        engine = CanonicalCheckpointEngine(home, master)
         engine.create_explicit(checkpoint)
     watcher = BreachWatcher(home)
     watcher.record_integrity_failure("assurance_integrity_failed")
@@ -1055,6 +1059,7 @@ def test_trusted_restore_boundary_clears_a_stale_external_breach(
     _restore(engine, _config(home), checkpoint)
 
     assert watcher.current_state().active is False
+    assert read_projects(load_registry(), config=_config(home)).descriptors['ws-restore'].minted_here
 
 
 def test_rollback_restores_keys_before_it_reads_the_index_snapshot(tmp_path, monkeypatch) -> None:

@@ -383,7 +383,7 @@ class IndexGraph:
     def _cites_in(self, target: str, document: WalkDocument | None, resume: Any, examine: int) -> Expanded:
         found, after, examined = incoming_citations(
             self._store, self._conn, target, visible_scopes=self._scopes, consent=self._consent,
-            after=resume, limit=examine, examine=examine, documents=self._view,
+            after=resume, limit=examine, examine=examine, documents=self._view, citations=self._citations,
         )
         return Expanded(tuple(self._citing(citation, document) for citation in found), max(1, examined), after)
 

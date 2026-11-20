@@ -366,8 +366,14 @@ def resolve_intake(path=None, *, reattach=None, preview=False):
         swallowed = workspaces_under_root(registry, root)
         if swallowed:
             raise ValueError('this path contains registered workspaces: ' + ', '.join(display_label(w, registry) for w in swallowed))
+    root_config = load_config()
+    if registered is None:
+        from daecore.workspace.project_membership import read_projects
+
+        retained = read_projects(registry, config=root_config)
+        taken = retained.registered.keys() | retained.descriptors.keys()
     entry = registered or WorkspaceEntry(
-        workspace_id=mint_workspace_id({w.workspace_id for w in registry.workspaces}),
+        workspace_id=mint_workspace_id(taken),
         display_name=default_display_name(root), root_path=str(root), git_remote=describe_root(root).git_remote,
         added_at=datetime.now(UTC).strftime('%Y-%m-%dT%H:%M:%SZ'), root_identity=root_identity(root),
     )
@@ -376,7 +382,6 @@ def resolve_intake(path=None, *, reattach=None, preview=False):
         authority_payload = authority_path.read_bytes()
     except FileNotFoundError:
         authority_payload = None
-    root_config = load_config()
     policy = None if registered else prospective_workspace_policy(load_authority('exact'), entry.workspace_id, (), None)
     with ExitStack() as resources:
         if registered:

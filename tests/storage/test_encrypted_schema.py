@@ -204,6 +204,7 @@ def test_fresh_schema_writes_current_versions_and_disabled_future_seams() -> Non
 
     assert metadata == {
         "encrypted_schema_version": str(ENCRYPTED_SCHEMA_VERSION),
+        "project_link_revision": "0",
         "memory_publication_epoch": metadata['memory_publication_epoch'],
         "memory_schema_version": str(MEMORY_SCHEMA_VERSION),
     }

@@ -143,7 +143,7 @@ class _PageRead:
         if self.decoded and self.decoded['state'] != snapshot.state:
             raise PageError('cursor_stale', 'data or access changed; restart without a cursor')
         self.now_text = self.decoded['now'] if self.decoded else read_instant()
-        self.asked = self.request.at(self.now_text)
+        self.asked = snapshot.resolve_origins(self.request.at(self.now_text))
         matcher = stack.enter_context(TextMatcher()) if self.query else None
         connections = (snapshot.reader._connection() if snapshot.reader else None,
                        snapshot.searcher.conn if snapshot.searcher else None)
@@ -273,7 +273,7 @@ def read_exact_page(request: Request, *, sources: Sources,
     read = _PageRead(request, sources.selection, cursor, limits)
     filters = request.where
     needs = Needs(memory=filters.wants_memory, corpus=filters.wants_sources, links=filters.links is not None,
-                  labels=requires_labels(filters), support=True, names=filters.reads_names,
+                  labels=requires_labels(filters), support=True, names=filters.reads_names, project_origins=request.origin_selector is not None,
                   flagged=filters.code_references is not None)
     def scan(snapshot, stack):
         read.scan(snapshot, stack)

@@ -502,7 +502,7 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
         "": {
             "claims": _claims(
                 (Authority.CONFIGURATION, Effect.MUTATE),
-                (Authority.CANONICAL_STORE, Effect.OBSERVE),
+                (Authority.CANONICAL_STORE, Effect.MUTATE),
                 (Authority.INDEX_GENERATION, Effect.REPLACE),
             ),
             "resource": "model-heavy",
@@ -513,7 +513,7 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
         "": {
             "claims": _claims(
                 (Authority.CONFIGURATION, Effect.MUTATE),
-                (Authority.CANONICAL_STORE, Effect.OBSERVE),
+                (Authority.CANONICAL_STORE, Effect.MUTATE),
                 (Authority.INDEX_GENERATION, Effect.REPLACE),
                 (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
             ),
@@ -811,7 +811,7 @@ def _build_registry() -> dict[str, OperationDescriptor]:
             if name in {"release-notice", "workspace-availability"}
             else _claims(
                 (Authority.CONFIGURATION, Effect.MUTATE),
-                (Authority.CANONICAL_STORE, Effect.OBSERVE),
+                (Authority.CANONICAL_STORE, Effect.MUTATE),
                 (Authority.INDEX_GENERATION, Effect.REPLACE),
                 (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
             )
@@ -973,7 +973,7 @@ def _build_registry() -> dict[str, OperationDescriptor]:
     descriptors[INTERNAL_OPERATION_TYPES["configuration-mutation"]] = _descriptor(
         INTERNAL_OPERATION_TYPES["configuration-mutation"],
         initiator=Initiator.INTERNAL,
-        claims=_claims((Authority.CONFIGURATION, Effect.MUTATE)),
+        claims=_claims((Authority.CONFIGURATION, Effect.MUTATE), (Authority.CANONICAL_STORE, Effect.MUTATE)),
     )
     descriptors[
         INTERNAL_OPERATION_TYPES["memory-import-publication"]

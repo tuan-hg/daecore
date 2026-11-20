@@ -64,43 +64,16 @@ def _read_context(workspaces, ctx):
         registry = read_registry()
         if resolve_workspace_selection(workspaces, cwd=cwd) != selection:
             raise PageError('cursor_stale', 'workspace access changed; restart without a cursor')
-        return {'registry': dataclasses.asdict(registry), 'consent': consent_state()}
+        if registry != initial:
+            raise PageError('cursor_stale', 'project registrations changed; restart without a cursor')
+        return {'registry': dataclasses.asdict(registry), 'consent': consent_state(),
+                'project_registry': registry}
 
-    def resolve_workspace(name: str) -> str:
-        from daecore.memory.filter_request import resolve_origin_workspace
-        from daecore.memory.filter_sql import retained_origin_exists
-        from daecore.workspace.scope import (
-            AmbiguousWorkspaceError,
-            WorkspaceSuffixCollision,
-            display_label,
-            named_workspaces,
-        )
+    from daecore.workspace.project_links import ProjectView
 
-        def retained_origin(workspace_id):
-            store = get_context().memory_store(prepare=False)
-            if store is None:
-                raise PageError('metadata_unavailable', 'retained workspace provenance could not be read')
-            with store.database.metadata_snapshot() as connection:
-                return retained_origin_exists(connection, workspace_id)
-
-        registry = read_registry()
-        try:
-            workspace_id, _label = resolve_origin_workspace(registry, name, retained_origin=retained_origin)
-        except PageError:
-            raise
-        except WorkspaceSuffixCollision as exc:
-            raise PageError(WorkspaceRegistryUnavailable.code,
-                            'the workspace registry is damaged; run `daecore doctor`') from exc
-        except AmbiguousWorkspaceError as exc:
-            names = ', '.join(sorted(display_label(entry, registry) for entry in exc.matches))
-            raise PageError('invalid_filter', f'origin_workspace names more than one workspace: {names}') from exc
-        except ValueError as exc:
-            names = named_workspaces(tuple(sorted(display_label(entry, registry) for entry in registry.workspaces)))
-            raise PageError('invalid_filter',
-                            f'origin_workspace names no workspace; registered workspaces: {names}') from exc
-        return workspace_id
-
-    return selection, policy_snapshot, resolve_workspace
+    initial = read_registry()
+    names = ProjectView(initial).labels
+    return selection, policy_snapshot, names
 
 
 def _lanes(filters, *, linked: bool, reported: bool = False, support: bool = False, names: bool = False):
@@ -117,7 +90,7 @@ def _lanes(filters, *, linked: bool, reported: bool = False, support: bool = Fal
 
     store = None
     # Links of whole documents include the citations memory makes of them.
-    if filters.wants_memory or linked:
+    if filters.wants_memory or linked or filters.origin_workspace is not None:
         store = get_context().memory_store(prepare=False)
     elif current_contract() is not None:
         try:
@@ -230,13 +203,14 @@ def browse(
                                               field=field))
 
     try:
-        selection, policy_snapshot, resolve_workspace = _read_context(workspaces, ctx)
-        request = compile_request('browse', query, resolve_workspace=resolve_workspace, calendar=calendar)
+        selection, policy_snapshot, names = _read_context(workspaces, ctx)
+        request = compile_request('browse', query, calendar=calendar)
         store, searcher = _lanes(request.where, linked=request.where.links is not None, support=True)
         page = read_exact_page(
             request, searcher=searcher, memory_database=store.database if store else None,
-            selection=selection, policy_snapshot=policy_snapshot, cursor=cursor,
+            selection=selection, policy_snapshot=policy_snapshot, cursor=cursor, on_projects=names.update,
         )
+        view = reply_view(workspaces, selection.workspace_ids, names=names, include=request.include)
     except (PageError, FilterError, NameFileError) as exc:
         return failed(exc.code, str(exc), getattr(exc, 'field', None))
     except ReadBudgetExceeded:
@@ -247,7 +221,6 @@ def browse(
         if not read_posture.active():
             logger.exception('browse metadata read failed')
         return failed('metadata_unavailable', 'metadata could not be read; run daecore doctor')
-    view = reply_view(workspaces, selection.workspace_ids, include=request.include)
     if request.of_links:
         packet = fitted_browse_packet(lambda count: links_projection(page.prefix(count)), len(page.links),
                                       duration_ms=(time.perf_counter() - started) * 1000, view=view)
@@ -347,8 +320,8 @@ def fetch_stats(
                                              field=field))
 
     try:
-        selection, policy_snapshot, resolve_workspace = _read_context(workspaces, ctx)
-        request = compile_request('fetch_stats', query, resolve_workspace=resolve_workspace,
+        selection, policy_snapshot, names = _read_context(workspaces, ctx)
+        request = compile_request('fetch_stats', query,
                                   calendar=process_calendar())
         selected = request.where
         store, searcher = _lanes(selected, linked=selected.links is not None or request.link_split is not None,
@@ -356,8 +329,9 @@ def fetch_stats(
                                  names=selected.reads_names or 'named_file' in request.group)
         result = _fetch_stats(
             request, searcher=searcher, memory_database=store.database if store else None,
-            selection=selection, policy_snapshot=policy_snapshot, cursor=cursor,
+            selection=selection, policy_snapshot=policy_snapshot, cursor=cursor, on_projects=names.update,
         )
+        view = reply_view(workspaces, selection.workspace_ids, names=names, include=request.reports)
     except (PageError, FilterError, NameFileError) as exc:
         return failed(exc.code, str(exc), getattr(exc, 'field', None))
     except ReadBudgetExceeded:
@@ -368,7 +342,6 @@ def fetch_stats(
         if not read_posture.active():
             logger.exception('fetch_stats metadata read failed')
         return failed('metadata_unavailable', 'metadata could not be read; run daecore doctor')
-    view = reply_view(workspaces, selection.workspace_ids, include=request.reports)
     return PendingToolResult(stats_packet(result, duration_ms=(time.perf_counter() - started) * 1000, view=view),
                              audit={'records_read': _rows_read(result.get('totals') or {})}, view=view)
 

@@ -51,6 +51,7 @@ class ForgetPlan:
     quarantined_count: int = 0
     unattributable_held_count: int = 0
     exclusion_generation: int = 0
+    origin_selection: tuple[str, tuple[str, ...]] | None = None
 
     def __post_init__(self):
         if type(self.exclusion_generation) is not int or self.exclusion_generation < 0:
@@ -199,14 +200,19 @@ def _notes_known(payload, predicate) -> bool:
     )
 
 
-def _resolve_workspace(connection, token):
+def _projects(connection):
+    from daecore.memory.canonical.project_links import project_view
     from daecore.workspace.registry import load_registry
 
-    return resolve_origin_workspace(load_registry(), token,
+    return project_view(connection, load_registry())
+
+
+def resolve_forget_workspace(connection, token, *, projects=None):
+    return resolve_origin_workspace(projects or _projects(connection), token,
                                     retained_origin=lambda value: retained_origin_exists(connection, value))
 
 
-def _compile(connection, raw):
+def _compile(connection, raw, *, projects=None):
     from daecore.memory.filter_request import compile_filters
 
     if not isinstance(raw, dict) or not raw:
@@ -228,7 +234,7 @@ def _compile(connection, raw):
 
     # Its dates are local days, as an agent's filter dates are.
     return compile_filters({**raw, 'id_prefix': ['mem_']},
-                           resolve_workspace=lambda token: _resolve_workspace(connection, token)[0],
+                           resolve_workspace=lambda token: resolve_forget_workspace(connection, token, projects=projects)[0],
                            calendar=calendar())
 
 
@@ -343,18 +349,21 @@ def _unknown_held_attribution(connection, filters, deadline, held_ids):
 def capture_forget_plan(connection, *, reference, workspace, filters, at, deadline):
     from daecore.memory.reference import resolve_erasure_reference
 
+    if filters is not None:
+        reject_classifier_selectors(filters)
+    projects = _projects(connection)
     excluded = set()
     if reference is not None:
         record_id = resolve_erasure_reference(connection, reference)
         direct = (record_id,)
         scope = {'kind': 'record', 'reference': record_id}
     elif workspace is not None:
-        workspace_id, label = _resolve_workspace(connection, workspace)
-        compiled = _compile(connection, {'origin_workspace': workspace_id, 'state': 'all'})
+        (workspace_id, *_), label = resolve_forget_workspace(connection, workspace, projects=projects)
+        compiled = _compile(connection, {'origin_workspace': workspace_id, 'state': 'all'}, projects=projects)
         direct, excluded = _direct_matches(connection, compiled, at=at, deadline=deadline, workspace_scope=True)
         scope = {'kind': 'workspace', 'workspace_id': workspace_id, 'workspace_label': label}
     elif filters is not None:
-        compiled = _compile(connection, filters)
+        compiled = _compile(connection, filters, projects=projects)
         direct, excluded = _direct_matches(connection, compiled, at=at, deadline=deadline, workspace_scope=False)
         # No text predicate or contributor value enters durable request metadata.
         scope = {'kind': 'filter', 'state': compiled.state}
@@ -383,11 +392,14 @@ def capture_forget_plan(connection, *, reference, workspace, filters, at, deadli
                 origins = _origins(_payload(row['payload'], row['id']))
                 if origins is None:
                     known = False
-                elif len(origins - {None}) > 1:
+                elif len({projects.scope(origin) for origin in origins if origin is not None}) > 1:
                     shared += 1
     if not set(direct) <= targets.keys():
         raise ForgetError('no owned memory matches the requested reference')
     ordered = tuple(dict.fromkeys((*direct, *targets)))
+    token = workspace or (filters or {}).get('origin_workspace')
+    selection = (token, resolve_forget_workspace(connection, token, projects=projects)[0]) if token else None
     return ForgetPlan(scope, ordered, tuple(targets[rid] for rid in ordered),
                       required_confirmation_phrase(len(ordered), all_records=scope['kind'] == 'all'),
-                      len(direct), shared if known else None, int(held), len(excluded - targets.keys()))
+                      len(direct), shared if known else None, int(held), len(excluded - targets.keys()),
+                      origin_selection=selection)

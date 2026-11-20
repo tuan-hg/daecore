@@ -43,10 +43,11 @@ def test_inspect_reports_its_read_count_for_the_audit(monkeypatch) -> None:
     monkeypatch.setattr(
         read_execution,
         'execute_inspection',
-        lambda _request, **_options: SimpleNamespace(
-            response=SimpleNamespace(inspection={'id': identity, 'kind': 'evidence_inspection',
-                                                 'lane': 'owned_memory',
-                                                 'record': with_recording_date({'id': identity, 'content': 'A memory.'})}),
+        lambda request, **_options: read_execution.RetrievalExecution(
+            request=request, response=SimpleNamespace(inspection={
+                'id': identity, 'kind': 'evidence_inspection', 'lane': 'owned_memory',
+                'record': with_recording_date({'id': identity, 'content': 'A memory.'}),
+            }),
         ),
     )
     monkeypatch.setattr(

@@ -68,6 +68,7 @@ def incoming_citations(
     limit: int,
     examine: int | None = None,
     documents: IndexLinkView | None = None,
+    citations: IndexCitationView | None = None,
 ) -> tuple[tuple[IncomingCitation, ...], Resume | None, int]:
     """A page, its next position, and the number of citations examined.
 
@@ -79,11 +80,12 @@ def incoming_citations(
     if limit < 1 or examine < 1:
         raise ValueError('an incoming page holds and examines at least one citation')
     document = parse_lookup(target).kind is EvidenceKind.DOCUMENT
-    view = IndexCitationView(conn, visible_scopes, documents=documents)
+    view = citations or IndexCitationView(conn, visible_scopes, documents=documents)
+    other_ids = ()
     moved = None
     if document:
         row = conn.execute(
-            'SELECT d.workspace_id, COALESCE(o.subtree_fingerprint, d.input_sha256_bytes) '
+            'SELECT d.workspace_id, COALESCE(o.subtree_fingerprint, d.input_sha256_bytes), d.source_path '
             'FROM documents d LEFT JOIN document_outline o ON o.document_id = d.id AND o.ordinal = 0 '
             'WHERE d.id = ? AND d.workspace_id IN (SELECT value FROM json_each(?))',
             (target, json.dumps(sorted(visible_scopes))),
@@ -93,11 +95,16 @@ def incoming_citations(
             eligible, parameters = policy.sql()
             if conn.execute(f'SELECT 1 FROM documents WHERE id = ? AND {eligible}', (target, *parameters)).fetchone() is None:
                 return (), None, 0
-            moved = str(row[0]), bytes(row[1])
+            from daecore.documents.identity import document_id
+
+            scope = str(row[0])
+            scopes = view.projects.originals(scope) if view.projects is not None else (scope,)
+            other_ids = tuple(document_id(alias, row[2]) for alias in scopes[1:])
+            moved = scopes, bytes(row[1])
         else:
             return (), None, 0
     candidates = store.database.incoming_citation_candidates(
-        target, document=document, moved=moved, after=after, limit=examine + 1, consent=dict(consent),
+        target, document=document, moved=moved, after=after, limit=examine + 1, consent=dict(consent), other_ids=other_ids,
     )
     found = []
     count = 0

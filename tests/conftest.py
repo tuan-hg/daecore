@@ -313,6 +313,14 @@ def control_plane_authority():
 
 
 @pytest.fixture
+def offline_restore_transport(monkeypatch):
+    """Restore exercises the offline fence without contacting a service on the host."""
+    from daecore.relay_support import identity
+
+    monkeypatch.setattr(identity, 'tcp_alive', lambda *_args, **_kwargs: False)
+
+
+@pytest.fixture
 def isolated_daecore_home(tmp_path, monkeypatch):
     """A fresh DAECORE_HOME under the test's own temporary directory."""
     home = tmp_path / 'home'

@@ -286,13 +286,13 @@ class RecordReads:
         """Canonical graph changes visible to these scopes, independent of indexing."""
         return _rows.links_revision(self._connection(), scopes)
 
-    def incoming_citation_candidates(self, target_id: str, *, document, moved, after, limit, consent):
+    def incoming_citation_candidates(self, target_id: str, *, document, moved, after, limit, consent, other_ids=()):
         """The citations current memories make of one target, a page at a time."""
         from daecore.memory.canonical.citation_index import incoming_candidates
         from daecore.memory.policy import canonical_selection_sql
 
         return incoming_candidates(
-            self._connection(), target_id, document=document, moved=moved, after=after, limit=limit,
+            self._connection(), target_id, document=document, moved=moved, after=after, limit=limit, other_ids=other_ids,
             selection=canonical_selection_sql(consent, current=True),
         )
 

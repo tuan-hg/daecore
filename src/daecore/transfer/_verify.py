@@ -52,12 +52,12 @@ def verify(home: Path, expected: dict[str, Any]) -> dict[str, Any]:
     event_digest = hashlib.sha256()
     correction_digest = hashlib.sha256()
     batch = []
-    roots = workspace_roots()
     dimensions = infer_embed_dim(config.embedder_model)
     master = resolve_master(config=config, home=location.home)
     with ExitStack() as resources:
         store = resources.enter_context(closing(MemoryStore(
             config, create=False, recovery_ro=True, encryption_key=derive_memory_key(bytes(master.key)))))
+        roots = workspace_roots(store=store)
         index_path = resolve_index_path(Path(config.index_path))
         if identity_sha256((index_path.name,)) != expected['index_generation_sha256']:
             return {'ok': False, 'detail': 'a different index generation is serving'}

@@ -68,7 +68,7 @@ class MemoryView:
     include_bodies: bool = False
     show: Callable | None = None
     lineage_after: int | str | None = None
-    citations: Any = None
+    citations_factory: Callable | None = None
     names_factory: Callable | None = None
     sections: frozenset[str] | None = None
     bodies_after: str = ''
@@ -115,7 +115,8 @@ def inspect_memory(store, observation, view: MemoryView) -> dict[str, Any]:
     if creator is not None:
         payload['created_by'] = creator
     consent = consent_state()
-    read = MemoryRead(store, citations=view.citations, names=names,
+    citations = view.citations_factory(store) if view.citations_factory is not None else None
+    read = MemoryRead(store, citations=citations, names=names,
                       admit=lambda item: record_is_consented(item, consent))
     payload['read_facts'] = read.facts(observation)
     # A current memory's citations as the index last judged them, which `support` reads too; a retired

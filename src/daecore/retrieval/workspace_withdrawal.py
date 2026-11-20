@@ -185,9 +185,15 @@ def finish_removal(entry, *, confirm_absence=None, approve=None, plan: RemovalPl
     from dataclasses import replace
 
     from daecore.workspace.availability import RemovalDeferred, request_removal
-    from daecore.workspace.config_transaction import run_removal_transaction
+    from daecore.workspace.config_transaction import (
+        recover_config_transaction,
+        run_removal_transaction,
+    )
     from daecore.workspace.registry import load_registry
 
+    prior = recover_config_transaction()
+    if prior.status == 'corrupt':
+        raise RemovalDeferred(prior.detail)
     registry = load_registry()
     if registry.get(entry.workspace_id) is None:
         return {'workspace_id': entry.workspace_id, 'removed_chunks': 0, 'already_removed': True}
@@ -210,7 +216,8 @@ def finish_removal(entry, *, confirm_absence=None, approve=None, plan: RemovalPl
         # Index preparation finishes before the durable fence. A failure here
         # leaves the registration unchanged and ordinary refreshes unblocked.
         if entry.availability != 'removing' or approve is not None:
-            entry = request_removal(entry)
+            # A previous journal can need the canonical writer. Settle it outside this index lease.
+            entry = request_removal(entry, recover=False)
             registry = replace(registry, workspaces=tuple(
                 entry if item.workspace_id == entry.workspace_id else item
                 for item in registry.workspaces
@@ -224,5 +231,8 @@ def finish_removal(entry, *, confirm_absence=None, approve=None, plan: RemovalPl
             entry, expected_registry=registry, compose_authority=compose,
             before_publish=withdrawal.commit,
         )
+    settled = recover_config_transaction()
+    if settled.status == 'corrupt':
+        raise RemovalDeferred(settled.detail)
     return {'workspace_id': entry.workspace_id, 'removed_chunks': withdrawal.removed_chunks,
             'already_removed': False}

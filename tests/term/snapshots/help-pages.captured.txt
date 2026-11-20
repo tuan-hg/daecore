@@ -74,6 +74,11 @@ Options
   --yes                 Approve the resolved changes without prompting
   --json                Emit a JSON result; applying changes requires --yes
 
+Notes
+  When a removed project matches this folder, you can link its saved memories to
+  this workspace. With --yes, links stay available to review the next time you
+  run daecore add interactively.
+
 Examples
   daecore add .
   daecore add ../notes --dry-run
@@ -103,7 +108,9 @@ Options
 
 Notes
   Removes the workspace's indexed files from Daecore and stops syncing it. Saved
-  memories keep their source details, and the files on disk are untouched.
+  memories keep their project names, and the files on disk are untouched.
+  Removing the workspace clears its project links. You can link the memories
+  again with daecore add FOLDER.
 
 Examples
   daecore remove Atlas --dry-run

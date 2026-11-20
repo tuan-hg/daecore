@@ -61,8 +61,7 @@ another qualifying memory predicate; use the explicit `--all` selector when
 erasing all owned memory is intended.
 
 Workspace selection matches every recorded origin, including workspaces that later saved the same text.
-After workspace removal, use its full stable origin ID from retained memory metadata.
-No stale workspace registration is kept. The preview discloses memories attributed
+A workspace name also selects the origins linked to that workspace. A full historical project ID selects only that origin. The preview discloses memories attributed
 to more than one workspace because erasure removes them everywhere.
 
 ### Reading the preview

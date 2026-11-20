@@ -110,7 +110,7 @@ record that can be admitted.
 
 | Action | Boundary |
 |---|---|
-| Remove a workspace | Removes its registration and indexed documents; original files and saved memory remain. |
+| Remove a workspace | Removes its registration, indexed documents and project links. Original files and saved memory remain. Daecore retains the project name and portable Git remote for future link offers. |
 | Disconnect agent memory | Revokes that source and removes Daecore's mirror; original host files remain. |
 | `forget` | Erases the approved saved-memory records and cleans up associated database history; does not remove query logs, source-owned agent memory, documents or external copies. |
 | Ordinary uninstall | Retains an encrypted memory bundle and the key material needed for later setup. |

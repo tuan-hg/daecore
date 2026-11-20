@@ -2,6 +2,7 @@
 contributions, sizes and labels it reads to decide."""
 from __future__ import annotations
 
+import json
 import string
 from collections.abc import Iterable
 from typing import Any
@@ -77,17 +78,17 @@ def range_sql(expression: str, bounds: tuple[int | None, int | None]) -> tuple[s
 
 
 def workspace_origin_sql() -> str:
-    """Attribution over a canonical payload named rec, with two bound origin IDs."""
-    return ("(json_extract(rec.payload, '$.workspace_id') = ? OR EXISTS ("
+    """Attribution over a canonical payload named rec, with the selected origin ids bound as JSON."""
+    return ("(json_extract(rec.payload, '$.workspace_id') IN (SELECT value FROM json_each(?)) OR EXISTS ("
             "SELECT 1 FROM json_each(rec.payload, '$.metadata.corroboration_origins') o "
-            "WHERE o.type = 'text' AND o.value = ?))")
+            "WHERE o.type = 'text' AND o.value IN (SELECT value FROM json_each(?))))")
 
 
 def retained_origin_exists(connection, workspace_id: str) -> bool:
     return connection.execute(
         "WITH origins AS (SELECT CASE WHEN json_valid(payload) THEN payload ELSE '{}' END AS payload "
         "FROM records) SELECT 1 FROM origins rec WHERE " + workspace_origin_sql() + ' LIMIT 1',
-        (workspace_id, workspace_id),
+        (json.dumps([workspace_id]),) * 2,
     ).fetchone() is not None
 
 
@@ -278,7 +279,7 @@ def _origin(where: _Where, filters: Filters) -> None:
         # Only an import names the tool it came from; the read holds no other kind.
         where.add("json_extract(rec.payload, '$.metadata._daecore_source_kind') = ?", [filters.source_provider])
     if filters.origin_workspace is not None:
-        where.add(workspace_origin_sql(), (filters.origin_workspace, filters.origin_workspace))
+        where.add(workspace_origin_sql(), (json.dumps((filters.origin_workspace, *filters.linked_origins)),) * 2)
 
 
 def _retirement(where: _Where, filters: Filters, database: str) -> None:

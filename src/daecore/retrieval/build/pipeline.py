@@ -190,6 +190,7 @@ def _project_memories(
     now_epoch: int,
     reuse_inference_artifacts: bool,
 ) -> MemoryProjectionMetrics:
+    from daecore.memory.citation_upkeep import workspace_roots
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
 
     cache_source = (
@@ -207,7 +208,7 @@ def _project_memories(
         with task("Updating memory search", stream=sys.stderr) as progress:
             return project_memory_records(
                 conn,
-                serving=cache_source,
+                serving=cache_source, citation_roots=workspace_roots(store=store),
                 # `include_inactive=True` hands the projector EVERY record and lets
                 # `_projectable` admit current records whose source is consented.
                 # The reader's default drops DORMANT records, and dormancy is an

@@ -353,9 +353,9 @@ def read_citation_upkeep(store, index_path, *, config, flagged: list[FlaggedMemo
     registry = load_registry_cached()
     scopes = frozenset((*consented_source_ids(consent),
                         *(entry.workspace_id for entry in registry.serving_workspaces())))
-    roots = {entry.workspace_id: entry.root_path for entry in registry.workspaces if entry.root_path}
     found: list[FlaggedMemory] = []
     with upkeep_snapshot(store, index_path, config=config, withdrawals_only=True) as (reader, conn):
+        roots = reader.project_view(registry).roots()
         counts = citation_backlog(reader._connection(), conn, scopes=scopes, roots=roots,
                                   consent=consent, flagged=found, observe=reader.observe_record)
     if flagged is not None:
@@ -364,7 +364,7 @@ def read_citation_upkeep(store, index_path, *, config, flagged: list[FlaggedMemo
     return counts
 
 
-def workspace_roots(registry=None) -> dict[str, str]:
+def workspace_roots(registry=None, *, store=None) -> dict[str, str]:
     """Each registered workspace's root, which decides the workspace owning a path.
 
     ``registry`` is one a caller already read; without it the registry is read here.
@@ -373,7 +373,9 @@ def workspace_roots(registry=None) -> dict[str, str]:
         from daecore.workspace.registry import load_registry_cached
 
         registry = load_registry_cached()
-    return {entry.workspace_id: entry.root_path for entry in registry.workspaces if entry.root_path}
+    from daecore.workspace.project_links import ProjectView
+
+    return (store.database.project_view(registry) if store is not None else ProjectView(registry)).roots()
 
 
 def judge_document_entries(index_conn, entries, *, roots) -> list[str | None]:
@@ -390,7 +392,7 @@ def judge_document_entries(index_conn, entries, *, roots) -> list[str | None]:
             for entry in entries]
 
 
-def index_document_judge(index_path):
+def index_document_judge(index_path, *, store=None):
     """Judge document citations against the published index without a server.
 
     Each call reads one read-only snapshot, as the server's judge reads its
@@ -407,7 +409,7 @@ def index_document_judge(index_path):
             if not profile.exists:
                 raise CitationError('citation_lookup_failed',
                                     'no source index has been built yet; build it, then retry', retryable=True)
-            roots = workspace_roots()
+            roots = workspace_roots(store=store)
             conn = connections.open_db_readonly(profile.resolved_index_path, allow_wal=True, require_current_schema=True)
         except CitationError:
             raise

@@ -324,7 +324,7 @@ def walk_page(
     *,
     cursor: str | None,
     open_graph: Callable[[], AbstractContextManager[WalkGraph]],
-    epoch: str,
+    epoch: str | Callable[[], str],
     generation: str,
     cache: ContinuationCache,
     validate_page: Callable[[WalkPage], None] | None = None,
@@ -341,14 +341,16 @@ def walk_page(
     their rendered form while the page's snapshot is open.
     """
     with read_budget(clock=clock):
-        walk = _resume(request, cursor, cache=cache, epoch=epoch, generation=generation)
+        walk = None
         for attempt in range(2):
-            state = walk.copy() if walk is not None else None
             try:
                 with open_graph() as graph:
+                    observed = epoch() if callable(epoch) else epoch
+                    walk = _resume(request, cursor, cache=cache, epoch=observed, generation=generation)
+                    state = walk.copy() if walk is not None else None
                     if state is None:
                         with graph.reading():
-                            state = _begin(request, graph, epoch=epoch, generation=generation)
+                            state = _begin(request, graph, epoch=observed, generation=generation)
                     page = _Page(request, state, graph, limits, ceilings, measure_page).read()
                 break
             except SnapshotRetired:

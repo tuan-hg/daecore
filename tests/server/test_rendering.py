@@ -83,8 +83,8 @@ def test_an_item_names_its_workspace_publicly_unless_the_reply_does():
 
     # The reply's own workspace goes unsaid, and an item in none says so. A
     # removed workspace's id still selects its memory; an import scope is no workspace.
-    assert [item.get('workspace', '-') for item in named['items']] == ['-', 'other', None, removed, None]
-    assert [item.get('workspace', '-') for item in unnamed['items']] == ['test', 'other', '-', removed, None]
+    assert [item.get('workspace', '-') for item in named['items']] == ['-', 'other', None, 'Unknown project', None]
+    assert [item.get('workspace', '-') for item in unnamed['items']] == ['test', 'other', '-', 'Unknown project', None]
     assert not any('workspace_id' in item for item in [*named['items'], *unnamed['items']])
     assert packet['items'] == items
 
@@ -98,9 +98,9 @@ def test_a_memory_names_the_workspaces_that_saved_it_publicly():
 
     body = render(packet, ReplyView(workspace_names={'ws-test': 'test', 'ws-other': 'other'}))
 
-    # Names sort; a removed workspace's id still names it. An import scope is no workspace;
+    # Names sort; a project whose name was lost is shown as unknown. An import scope is no workspace;
     # the one known origin still appears when there is no primary workspace label.
-    assert [item.get('origin_workspaces') for item in body['items']] == [['other', 'test', removed], ['test']]
+    assert [item.get('origin_workspaces') for item in body['items']] == [['Unknown project', 'other', 'test'], ['test']]
     assert not any('origin_workspace_ids' in item for item in body['items'])
 
 

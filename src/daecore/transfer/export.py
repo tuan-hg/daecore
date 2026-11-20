@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import platform
 import secrets
 from collections.abc import Callable
 from contextlib import closing
@@ -64,6 +63,7 @@ def export_memories(config: Any, *, folder: Path, approve: Callable[[ExportPrevi
     )
     from daecore.time_utils import utc_now
     from daecore.transfer.snapshot import capture_source_snapshot, refuse_erasure_after_snapshot
+    from daecore.workspace.project_links import device_label
 
     home = resolve_memory_store_location(config).home.resolve()
     work = None
@@ -95,8 +95,7 @@ def export_memories(config: Any, *, folder: Path, approve: Callable[[ExportPrevi
                                                staging_path=work.payload / 'snapshot.enc',
                                                transfer_key=derive_transfer_key(key), master_key=key)
             with closing(snapshot.staging):
-                label = ''.join(c for c in platform.node() if c.isprintable()).strip() or 'Device'
-                manifest = ExportManifest.for_snapshot(snapshot, device_label=label)
+                manifest = ExportManifest.for_snapshot(snapshot, device_label=device_label())
                 plaintext = len(manifest.line()) + snapshot.total_bytes
                 size = HEADER_BYTES + plaintext + 16 * ((plaintext + CHUNK_BYTES - 1) // CHUNK_BYTES)
                 _require_folder_space(folder, size)

@@ -88,9 +88,9 @@ def _scope_label(scope: dict) -> str:
     if kind == 'record':
         return f'memory {scope.get("reference", "")}'
     if kind == 'workspace':
-        return (
-            f'workspace {scope.get("workspace_label") or scope.get("workspace_id")}'
-        )
+        from daecore.workspace.project_links import UNKNOWN_PROJECT
+
+        return f'workspace {scope.get("workspace_label") or UNKNOWN_PROJECT}'
     if kind == 'filter':
         return f'filtered owned memory · {scope["state"]} revisions'
     return 'ALL owned memory'

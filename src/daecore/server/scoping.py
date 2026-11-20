@@ -183,46 +183,39 @@ def resolve_workspace_selection(workspaces='current', *, cwd=None) -> CorpusWork
 
 
 def workspace_names() -> dict[str, str]:
-    """Every registered workspace's public name by id; empty when the registry cannot be read."""
-    from daecore.workspace.scope import display_label
+    """Name registered folders without acquiring a canonical reader."""
+    from daecore.workspace.project_links import ProjectView
 
-    registry = load_registry_or_none()
-    if registry is None:
-        return {}
-    return {entry.workspace_id: display_label(entry, registry) for entry in registry.workspaces}
+    return ProjectView(load_registry_or_none()).labels
 
 
 def workspace_name(workspace_id: str | None, names: Mapping[str, str]) -> str | None:
-    """How a reply names a workspace: by its public name, never its internal id.
+    from daecore.workspace.project_links import project_label
 
-    A removed workspace's id is the one name that still selects its retained
-    memory, so it stands for itself; any other scope, such as an import
-    source's, is no workspace.
-    """
-    from daecore.workspace.identity import is_workspace_id
-
-    if workspace_id is None:
-        return None
-    if workspace_id in names:
-        return names[workspace_id]
-    return workspace_id if is_workspace_id(workspace_id) else None
+    return project_label(workspace_id, names)
 
 
 def workspace_label(workspace_id: str) -> str:
-    """How a message names one workspace: its public name, or its id when the registry cannot name it.
-
-    A registry that waits for its rename refuses to be read; naming never fails the message.
-    """
+    from daecore.workspace.project_links import UNKNOWN_PROJECT
     from daecore.workspace.registry import RegistryRenameRequiredError
 
     try:
-        names = workspace_names()
+        return workspace_name(workspace_id, workspace_names()) or UNKNOWN_PROJECT
     except RegistryRenameRequiredError:
-        return workspace_id
-    return workspace_name(workspace_id, names) or workspace_id
+        return UNKNOWN_PROJECT
 
 
 def origin_workspace_names(origin_ids: Iterable[str | None], names: Mapping[str, str], *, include_single=False) -> list[str]:
     """Sorted origin labels; include a single label when no primary origin is known."""
-    shown = sorted({name for origin in origin_ids if (name := workspace_name(origin, names)) is not None})
+    # Known aliases share one qualified label. Different lost origins still count separately.
+    known = set()
+    unknown = []
+    for origin in set(origin_ids):
+        label = workspace_name(origin, names)
+        if label is not None:
+            if origin in names:
+                known.add(label)
+            else:
+                unknown.append(label)
+    shown = sorted((*known, *unknown))
     return shown if len(shown) > 1 or include_single else []

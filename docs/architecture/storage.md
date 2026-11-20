@@ -13,7 +13,7 @@ and the [approval reference](../reference/approvals.md).
 ## Which files own the data
 
 The [memory location owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/memory/canonical/location.py)
-places saved memory in one installation-wide encrypted store. A workspace root
+places saved memory in one installation-wide encrypted store. The same store keeps project names and confirmed links, so a memory retains its original project identity when its folder is removed or linked again. A workspace root
 records where documents come from; it does not select a separate memory database.
 The encrypted metadata store holds installation records used by integrity and
 recovery checks. Neither is interchangeable with the retrieval index. Rebuilding

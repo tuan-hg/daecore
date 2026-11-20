@@ -115,6 +115,11 @@ def test_two_proven_moves_handoff_independently_without_manual_refresh(installat
         assert dispatched == [first.workspace_id]
     finally:
         monitor.close()
+    from daecore.workspace.project_membership import read_projects
+
+    descriptors = read_projects(load_registry()).descriptors
+    for key, path in destinations.items():
+        assert descriptors[key].display_name == Path(path).name
 
 
 def test_maintenance_defers_a_move_without_losing_its_queue_entry(installation):

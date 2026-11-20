@@ -220,12 +220,13 @@ def inspect(
             from daecore.time_utils import calendar as process_calendar
 
             calendar = process_calendar()
-            payload = execute_inspection(
+            execution = execute_inspection(
                 request, show=calendar.show, lineage_after=pager.lineage_after, sections=sections,
                 bodies_after=pager.bodies_after, bodies_limit=pager.bodies_limit,
-            ).response.inspection or {}
+            )
+            payload = execution.response.inspection or {}
             require_observed_revision((payload.get('record') or {}).get('memory_revision'), memory_revision)
-            extras = read_inspection_extras(payload)
+            extras = read_inspection_extras(payload, names=execution.project_names)
             hits = 1
     except MemoryRevisionError as exc:
         failure, field = (exc.code, str(exc)), exc.field

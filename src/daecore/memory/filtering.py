@@ -67,6 +67,7 @@ class Filters:
     lifecycle: str | None = None
     tier: str | None = None
     origin_workspace: str | None = None
+    linked_origins: tuple[str, ...] = ()
     query: CompiledQuery | None = None
     # The compiled link conditions (see compile_links), each of which a
     # record's citations, written links or corrections must meet.

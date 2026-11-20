@@ -656,15 +656,26 @@ def _prepare_restored_memory(config: Any, master_key: bytes | None) -> None:
     """
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
     from daecore.security.key_material import derive_memory_key
+    from daecore.workspace.project_membership import local_descriptor
+    from daecore.workspace.registry import load_registry
 
     if master_key is None:
         return
+    registry = load_registry()
+    entries = registry.workspaces if registry is not None else ()
     try:
-        store = MemoryStore(config, encryption_key=derive_memory_key(master_key), create=False)
+        store = MemoryStore(config, encryption_key=derive_memory_key(master_key), create=bool(entries))
     except StoreNotProvisionedError:
         return
     try:
-        store.database.rotate_publication_epoch()
+        missing_entries = entries
+        if entries and file_probe.path_exists(store.database.store_path):
+            existing = store.database.project_view(registry).descriptors
+            missing_entries = [entry for entry in entries if entry.workspace_id not in existing]
+        # Only a fresh observation can distinguish a network remote from a local Git path.
+        missing = [local_descriptor(entry) for entry in missing_entries]
+        store.database.rotate_publication_epoch(registered_projects=tuple(e.workspace_id for e in entries),
+                                                missing_descriptors=missing)
         store.purge_facet_labels()
     finally:
         store.close()

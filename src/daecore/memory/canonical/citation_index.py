@@ -150,7 +150,7 @@ def cited_targets(conn, references, *, selection, database: str = '') -> set[str
     )}
 
 
-def incoming_candidates(conn, target_id, *, document, moved, after, limit, selection):
+def incoming_candidates(conn, target_id, *, document, moved, after, limit, selection, other_ids=()):
     """At most ``limit`` unique entries, in citing-memory then edge order.
 
     Each indexed target lane is bounded before lanes are merged, and an entry
@@ -158,7 +158,11 @@ def incoming_candidates(conn, target_id, *, document, moved, after, limit, selec
     """
     lanes = [('c.document_id = ?' if document else 'c.target_id = ?', (target_id,))]
     if document and moved is not None:
-        lanes.append(('c.scope = ? AND c.file_fingerprint = ?', moved))
+        scopes, fingerprint = moved
+        if other_ids:
+            lanes.append(('c.document_id IN (SELECT value FROM json_each(?))', (json.dumps(other_ids),)))
+        lanes.append(('c.scope IN (SELECT value FROM json_each(?)) AND c.file_fingerprint = ?',
+                      (json.dumps(scopes), fingerprint)))
     pages = [_page(conn, clause, params, after=after, limit=limit, selection=selection)
              for clause, params in lanes]
     merged = heapq.merge(*pages, key=lambda entry: entry.key)

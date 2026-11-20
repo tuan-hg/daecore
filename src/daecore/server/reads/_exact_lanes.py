@@ -44,7 +44,7 @@ class MemoryLane:
         self.positions = positions
         self.memory_read = MemoryRead(snapshot.reader, citations=support_view(
             snapshot.searcher.conn if snapshot.searcher is not None else None,
-            selection.workspace_ids, snapshot.policy),
+            selection.workspace_ids, snapshot.policy, roots=snapshot.link_roots()),
             names=current_name_support(snapshot.reader, snapshot.searcher.conn if snapshot.searcher is not None else None),
             admit=lambda record: record_is_consented(record, snapshot.policy['consent']))
         self.link_read = snapshot.link_read(request.where, selection, counting='link_counts' in request.include)

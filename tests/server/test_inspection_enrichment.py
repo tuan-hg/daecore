@@ -67,10 +67,20 @@ def test_an_owned_memory_names_its_creator_from_the_inspection_snapshot(tmp_path
     assert payload['created_by'] == expected == {'client': 'Codex', 'model': 'model-a'}
 
 
+def test_unknown_origins_keep_their_count_and_linked_origins_share_their_name():
+    from daecore.server.scoping import origin_workspace_names
+
+    retained = {'ws-one': 'Atlas', 'ws-two': 'Atlas'}
+    old = 'ws-' + 'a' * 26
+    other = 'ws-' + 'b' * 26
+    assert origin_workspace_names([old, other, old, *retained], retained) == [
+        'Atlas', 'Unknown project', 'Unknown project']
+
+
 def test_workspace_names_need_no_store_and_a_failing_registry_leaves_them_out(monkeypatch):
     from daecore.server import scoping
 
-    monkeypatch.setattr(scoping, 'workspace_names', lambda: {'ws-a': 'alpha', 'ws-b': 'beta'})
+    monkeypatch.setattr(scoping, 'workspace_names', lambda store=None: {'ws-a': 'alpha', 'ws-b': 'beta'})
 
     def extras(origins):
         record = {'id': mem_ref(), 'workspace_id': 'ws-b', 'metadata': {'corroboration_origins': origins}}
@@ -80,7 +90,7 @@ def test_workspace_names_need_no_store_and_a_failing_registry_leaves_them_out(mo
     assert extras(['ws-b']) == InspectionExtras(workspace='beta')
     assert read_inspection_extras({'record': {'id': mem_ref()}}) == InspectionExtras()
 
-    def unavailable():
+    def unavailable(store=None):
         raise OSError('registry unavailable')
 
     monkeypatch.setattr(scoping, 'workspace_names', unavailable)

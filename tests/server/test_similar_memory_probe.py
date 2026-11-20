@@ -409,9 +409,9 @@ def test_the_lookup_hands_the_saved_text_vector_to_projection(handoff_context, m
     published = []
     project = index_projection.project_record
 
-    def observed(conn, record, value):
+    def observed(conn, record, value, **options):
         published.append(np.asarray(value, dtype=np.float32).tobytes())
-        return project(conn, record, value)
+        return project(conn, record, value, **options)
 
     monkeypatch.setattr(index_projection, 'project_record', observed)
     result, packet = saved(context, store, content)
@@ -560,9 +560,9 @@ def test_an_ordinary_save_hands_its_vector_to_its_publication(handoff_context, m
     published = []
     project = index_projection.project_record
 
-    def observed(conn, record, value):
+    def observed(conn, record, value, **options):
         published.append(np.asarray(value, dtype=np.float32).tobytes())
-        return project(conn, record, value)
+        return project(conn, record, value, **options)
 
     monkeypatch.setattr(index_projection, 'project_record', observed)
     record = saved(context, store, 'ordinary asynchronous remember')[0].record

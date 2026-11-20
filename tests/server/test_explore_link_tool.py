@@ -335,6 +335,9 @@ def test_a_change_the_reader_cannot_see_leaves_the_walk_unchanged(tool):
     save_registry(replace(registry, workspaces=(
         entry, WorkspaceEntry('ws-inner', 'inner', entry.root_path + '/vendor/inner'),
     )))
+    from tests._authority_fixtures import sync_authority_with_registry
+
+    sync_authority_with_registry()
     _citing(tool, 65)
 
     def continuation(change=None):

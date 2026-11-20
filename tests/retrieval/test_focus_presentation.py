@@ -293,7 +293,10 @@ def test_origin_attribution_keeps_a_bounded_list_count_and_recovery_route():
     origins = ['ws-' + base64.b32encode(index.to_bytes(16)).decode().rstrip('=').lower() for index in range(64)]
     items = [{**atom(index), 'chunk_id': None, 'memory_id': mem_ref(str(index)), 'kind': 'owned_memory',
               'channel': 'memory', 'origin_workspace_ids': origins} for index in range(20)]
-    reply = packaged(compose(items))
+    from daecore.server.rendering import ReplyView
+
+    names = {origin: f'Engineering project number {i:02}' for i, origin in enumerate(origins)}
+    reply = packaged(compose(items), view=ReplyView(workspace_names=names))
     assert len(reply['items']) == 20
     for item in reply['items']:
         assert len(item['origin_workspaces']) == 4 and item['origin_workspaces_total'] == 64

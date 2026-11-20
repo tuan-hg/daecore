@@ -106,6 +106,7 @@ class MemoryFacts:
         self.population, self.filters = population, filters
         self.link_read, self.name_read = population.link_read, population.name_read
         self.dimensions, self.measured, self.link_rows = dimensions, measured, link_rows
+        self.projects = population.snapshot.link_roots().projects
         self.projection = _MemoryFactProjection(include, dimensions, population.now_text, dates, measured,
                                                 sized=filters.size is not None)
         # A memory's lineage is read from its correction history, one component at a time.
@@ -156,6 +157,8 @@ class MemoryFacts:
         if filters.lineage_members is not None and not within(members, filters.lineage_members):
             return None
         fact = self.projection.project(row)
+        if fact is not None:
+            fact['workspace_ids'] = frozenset(self.projects.scope(origin) for origin in fact['workspace_ids'])
         if fact is None:
             raise IncompleteCount('a memory record could not be read')
         if 'lineage_members' in self.dimensions:

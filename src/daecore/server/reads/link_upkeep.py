@@ -132,6 +132,7 @@ def add_mutation_link_summary(packet, *, store, context, cwd) -> None:
     if searcher is None:
         raise RuntimeError('no index is available for link summaries')
     with link_snapshot(searcher, store, access) as (conn, snapshot):
+        access = access.at_snapshot(snapshot)
         if tool == 'remember':
             record = snapshot.get(packet['id'])
             if record is not None and record.is_current and access.admit(record):

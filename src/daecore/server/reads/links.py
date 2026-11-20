@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from daecore.request_deadline import ReadBudgetExceeded, read_budget
@@ -68,6 +68,12 @@ class LinkAccess:
     consent: Mapping[str, Any]
     epoch: str
 
+    def at_snapshot(self, snapshot):
+        if isinstance(snapshot, _NoMemory):
+            return self
+        projects = snapshot.database.project_view(self.roots.projects.registry)
+        return replace(self, roots=projects.roots(), epoch=digest([self.epoch, projects.version]))
+
     def admit(self, record) -> bool:
         """Whether the reader may see a memory the store returned. Held and
         erased memories never come back from the store at all."""
@@ -81,7 +87,9 @@ def link_access(workspace_ids: Sequence[str], registry, consent: Mapping[str, An
     from daecore.memory.policy import consented_source_ids
 
     workspaces = tuple(workspace_ids)
-    roots = {entry.workspace_id: entry.root_path for entry in registry.workspaces if entry.root_path}
+    from daecore.memory.citation_upkeep import workspace_roots
+
+    roots = workspace_roots(registry)
     sources = tuple(sorted(consented_source_ids(dict(consent))))
     return LinkAccess(
         workspaces=workspaces,
@@ -92,15 +100,25 @@ def link_access(workspace_ids: Sequence[str], registry, consent: Mapping[str, An
     )
 
 
-def support_view(conn, workspaces, policy):
+def project_roots(reader, policy):
+    """Read link and root visibility from the same observations as the rest of the request."""
+    from daecore.workspace.project_links import ProjectView
+    from daecore.workspace.registry import load_registry_cached
+
+    registry = policy['project_registry'] if 'project_registry' in policy else load_registry_cached()
+    projects = reader.project_view(registry) if reader else ProjectView(registry)
+    paths = {entry['workspace_id']: entry['root_path'] for entry in (policy.get('registry') or {}).get('workspaces', ())
+             if entry.get('root_path')}
+    return projects.roots(paths)
+
+
+def support_view(conn, workspaces, policy, *, roots):
     """Cached citation judgments for an already admitted index and policy snapshot."""
     if conn is None:
         return None
     from daecore.memory.policy import consented_source_ids
     from daecore.storage.index.citation_reading import IndexCitationView
 
-    roots = {entry['workspace_id']: entry['root_path'] for entry in
-             (policy.get('registry') or {}).get('workspaces', ()) if entry.get('root_path')}
     scopes = (*workspaces, *consented_source_ids(policy['consent']))
     return IndexCitationView(conn, scopes, roots=roots)
 
@@ -232,13 +250,17 @@ def explore_page(
 ) -> WalkPage:
     """One page of a walk, each page read in its own pair of snapshots."""
 
+    observed = access
+
     @contextmanager
     def open_graph():
+        nonlocal observed
         with link_snapshot(searcher, store, access) as (conn, snapshot):
-            yield _graph(conn, snapshot, request, access)
+            observed = access.at_snapshot(snapshot)
+            yield _graph(conn, snapshot, request, observed)
 
     return walk_page(
-        request, cursor=cursor, open_graph=open_graph, epoch=access.epoch,
+        request, cursor=cursor, open_graph=open_graph, epoch=lambda: observed.epoch,
         generation=index_generation(searcher), cache=cache, validate_page=validate_page, measure_page=measure_page,
     )
 
@@ -261,21 +283,20 @@ def inspect_links(reference: str, *, cursor: str | None, searcher, store, access
     id is resolved as inspection resolves it; one that names nothing raises the
     evidence identity error inspection raises.
     """
-    state = digest([access.epoch, index_generation(searcher)])
     try:
         page = decode_cursor(cursor, kind=INSPECTION_CURSOR, frozen_time=True)
     except PageError as exc:
         raise LinkReadError(exc.code, str(exc), field=exc.field) from exc
-    if page is not None and page['state'] != state:
-        raise LinkReadError(
-            'cursor_stale', 'workspace access, consent or the index changed; restart without a cursor',
-        )
     start = (int(page['after'][0]), json.loads(page['after'][1])) if page is not None else (0, None)
     for attempt in range(2):
         try:
             with link_snapshot(searcher, store, access) as (conn, snapshot):
                 request = WalkRequest(reference, workspaces=access.workspaces)
-                graph = _graph(conn, snapshot, request, access)
+                observed = access.at_snapshot(snapshot)
+                state = digest([observed.epoch, index_generation(searcher)])
+                if page is not None and page['state'] != state:
+                    raise LinkReadError('cursor_stale', 'workspace access, consent or the index changed; restart without a cursor')
+                graph = _graph(conn, snapshot, request, observed)
                 # Retired memory is a visible root as well.
                 exact = graph.resolve_reference(reference, memory_available=store is not None, current=False)
                 request_key = digest(['inspect_links', exact, list(access.workspaces)])
@@ -388,7 +409,7 @@ def _row(item: str, step: Step) -> dict[str, Any]:
 @read_budget()
 def recall_support(
     references: Sequence[str], *, searcher, get_store: Callable[[], Any], access: LinkAccess,
-    expected_revisions: Mapping[str, str] | None = None,
+    expected_revisions: Mapping[str, str] | None = None, names=None,
 ) -> tuple[dict[str, dict], dict[str, dict[str, str]]]:
     """Support flags for returned memories, and the connections each returned item has.
 
@@ -417,6 +438,9 @@ def recall_support(
     # The store is opened only for a reply that holds a memory.
     holds_memory = any(reference.startswith(('mem_', 'imp_')) for reference in references)
     with link_snapshot(searcher, get_store() if holds_memory else None, access) as (conn, snapshot):
+        access = access.at_snapshot(snapshot)
+        if names is not None:
+            names.update(access.roots.projects.labels)
         hint = RecallHint(conn, snapshot, access, reader=None if isinstance(snapshot, _NoMemory) else snapshot.database)
         hint.read(references, expected_revisions)
     return hint.flags, {reference: hint.connections[reference] for reference in references if reference in hint.connections}
@@ -425,7 +449,7 @@ def recall_support(
 # -- remember: the uncited-files notice ----------------------------------------
 
 
-def read_support(references: Sequence[str], revisions: Mapping[str, str], *, workspaces, cwd,
+def read_support(references: Sequence[str], revisions: Mapping[str, str], *, workspaces, cwd, names=None,
                  ) -> tuple[dict[str, dict], dict[str, dict[str, str]]] | None:
     """Support flags and connections for returned items, as ``recall_support`` reads them, under the
     request's workspace access: checked again once read, and read again when the snapshot retired because
@@ -451,7 +475,7 @@ def read_support(references: Sequence[str], revisions: Mapping[str, str], *, wor
 
         def read():
             check_access()
-            result = recall_support(references, searcher=searcher, access=access, expected_revisions=revisions,
+            result = recall_support(references, searcher=searcher, access=access, expected_revisions=revisions, names=names,
                                     get_store=lambda: get_context().memory_store(prepare=False))
             check_access()
             return result

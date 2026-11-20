@@ -1,7 +1,9 @@
 """Workspace intake: review one resolved plan, approve it, and report its actual outcome."""
 from __future__ import annotations
 
+import os
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 from daecore import exit_codes, term
@@ -95,18 +97,21 @@ def _apply_intake(plan, flow, out) -> tuple[int, str, dict]:
         term.step('fail', 'Index build requires exclusive maintenance', detail=str(exc), stream=out)
         term.fix_hint('daecore refresh', stream=out)
         return (exit_codes.FAILED if plan.is_update else exit_codes.PARTIAL,
-                'workspace registered; index build deferred to offline maintenance', {'registered': True})
+                'workspace registered; index build deferred to offline maintenance',
+                {'registered': True, 'reason': str(exc), 'fix': 'daecore refresh'})
     except Exception as exc:  # noqa: BLE001 - registration is durable; corpus build is retryable
         term.step('fail', 'Indexing failed', detail=term.reason(exc), stream=out)
         term.step('warn', 'Workspace registration retained', detail=entry.display_name, stream=out)
         term.fix_hint('daecore refresh', stream=out)
         return (exit_codes.FAILED if plan.is_update else exit_codes.PARTIAL,
-                'workspace registered; its files are not searchable yet', {'registered': True})
+                'workspace registered; its files are not searchable yet',
+                {'registered': True, 'reason': term.reason(exc), 'fix': 'daecore refresh'})
     pending = stats.get('publication_incomplete') or stats.get('corpus_pending') or stats.get('unavailable_workspaces')
     if pending:
         term.step('warn', 'Publication did not complete', detail=str(pending), stream=out)
         term.fix_hint('daecore refresh', stream=out)
-        return exit_codes.PARTIAL, 'workspace registered; index publication remains incomplete', {'registered': True, 'publication_complete': False}
+        return (exit_codes.PARTIAL, 'workspace registered; index publication remains incomplete',
+                {'registered': True, 'publication_complete': False, 'reason': str(pending), 'fix': 'daecore refresh'})
     from daecore.workspace.scope import selector_argument
 
     term.step('info', 'Ingestion evidence', detail=f'daecore sources --workspace {selector_argument(entry, registry)}', stream=out)
@@ -139,13 +144,47 @@ def _apply_reattach(plan, flow, out) -> tuple[int, str, dict]:
         moved = current is not None and root_key(current.root_path) == root_key(plan.new_root)
         term.step('fail', 'Reattachment did not complete', detail=str(exc), stream=out)
         return (exit_codes.PARTIAL if moved else exit_codes.FAILED,
-                'workspace root moved; corpus rebuild pending' if moved else 'workspace root was not moved', {'root_moved': moved})
+                'workspace root moved; corpus rebuild pending' if moved else 'workspace root was not moved',
+                {'root_moved': moved, 'reason': str(exc)})
     pending = stats.get('publication_incomplete') or stats.get('corpus_pending') or stats.get('unavailable_workspaces')
     if pending:
         return exit_codes.PARTIAL, 'workspace root moved; corpus catch-up is pending', {'root_moved': True, 'publication_complete': False}
     return exit_codes.OK, f"{plan.display_name} now lives at {plan.new_root} ({term.count(stats.get('chunk_count', 0), 'chunk')})", {
         'root_moved': True, 'publication_complete': True, 'chunk_count': stats.get('chunk_count', 0),
     }
+
+
+def project_link_prompt(original: str, target: str, reason: str) -> str:
+    return f'Link {original} to {target} here ({reason})?'
+
+
+def _project_offers(entry, *, preview, assume_yes, as_json, flow, out, newly_registered=False):
+    from daecore.approval import approve_binary
+    from daecore.workspace.config_transaction import refresh_registered
+    from daecore.workspace.project_membership import local_descriptor, read_projects
+    from daecore.workspace.registry import load_registry
+
+    with term.loading('Checking project links', flow=flow):
+        registry = load_registry()
+        descriptor = local_descriptor(entry)
+        view = read_projects(registry)
+        offers = view.offers(entry, descriptor.remote)
+    accepted = []
+    results = []
+    for original, label, reason in offers:
+        approved = False
+        if preview and not as_json:
+            term.step('info', f'{label} can link to {entry.display_name}', detail=reason, stream=out)
+        if not preview and not assume_yes and not as_json:
+            approved = approve_binary(prompt=project_link_prompt(label, entry.display_name, reason),
+                                      assume_yes=False, dry_run=False, stream=out).approved
+        if approved:
+            accepted.append((original, label, reason))
+        results.append(dict(project=label, reason=reason, linked=approved))
+    if not preview and (accepted or (not newly_registered and view.descriptors.get(entry.workspace_id) != descriptor)):
+        with term.loading('Saving project links', flow=flow):
+            refresh_registered(entry, descriptor, accepted)
+    return results
 
 
 def _run(args, flow, out) -> tuple[int, str, dict]:
@@ -164,16 +203,22 @@ def _run(args, flow, out) -> tuple[int, str, dict]:
     if not preview:
         recovery = recover_workspace_configuration()
         if recovery.status == 'pending':
-            term.step('warn', 'Prior reattachment is still pending', detail=recovery.detail, stream=out)
+            term.step('warn', 'Prior reattachment is still pending', detail=recovery.detail,
+                      stream=sys.stderr if as_json else out)
     flow.stage('preflight', 'Resolving workspace intake', detail=str(getattr(args, 'path', '') or 'current directory'))
     with intake.resolve_intake(getattr(args, 'path', None), reattach=getattr(args, 'reattach', None), preview=preview) as plan:
         payload = _plan_payload(plan)
         if isinstance(plan, intake.UnchangedIntake):
+            payload['project_links'] = _project_offers(plan.entry, preview=preview, assume_yes=assume_yes,
+                                                      as_json=as_json, flow=flow, out=out)
             return exit_codes.OK if plan.complete else exit_codes.PARTIAL, plan.detail, payload
         flow.stage('resolved', 'Resolved workspace intake', detail=str(Path(payload['root'])))
         if not as_json:
             _render_plan(plan, payload, out)
         if preview:
+            if isinstance(plan, intake.WorkspaceIntakePlan):
+                payload['project_links'] = _project_offers(plan.entry, preview=True, assume_yes=assume_yes,
+                                                          as_json=as_json, flow=flow, out=out)
             return exit_codes.OK, 'Preview only; nothing registered or indexed.', payload
         if isinstance(plan, intake.WorkspaceIntakePlan) and plan.is_update:
             term.step('info', 'Workspace is registered but has no published corpus',
@@ -191,6 +236,9 @@ def _run(args, flow, out) -> tuple[int, str, dict]:
         flow.approval_granted(detail='--yes approval recorded' if assume_yes else 'interactive approval granted')
         code, detail, result = (_apply_reattach(plan, flow, out) if isinstance(plan, ReattachPlan)
                                 else _apply_intake(plan, flow, out))
+        if isinstance(plan, intake.WorkspaceIntakePlan) and (result.get('registered') or plan.is_update):
+            payload['project_links'] = _project_offers(plan.entry, preview=False, assume_yes=assume_yes,
+                                                      as_json=as_json, flow=flow, out=out, newly_registered=not plan.is_update)
         return code, detail, {**payload, **result, 'complete': code == exit_codes.OK}
 
 
@@ -198,15 +246,21 @@ def cmd_add(args) -> int:
     as_json, preview = bool(getattr(args, 'json', False)), bool(getattr(args, 'dry_run', False))
     root = Path(getattr(args, 'path', None) or '.').absolute()
     # The JSON result owns stdout; human output keeps the flow beside the prompt there.
-    out = sys.stderr if as_json else sys.stdout
+    with (open(os.devnull, 'w') if as_json else nullcontext(sys.stdout)) as out, (
+        term.progress_output(out) if as_json else nullcontext()
+    ):
+        return _execute(args, out, root, as_json, preview)
+
+
+def _execute(args, out, root, as_json, preview):
     with term.lifecycle(f"{'Previewing' if preview else 'Adding'} {root}", stream=out) as flow:
         try:
             code, detail, payload = _run(args, flow, out)
         except intake.WorkspaceIntakeDisabled as exc:
             code, detail, payload = exit_codes.DISABLED, str(exc), {}
         except Exception as exc:  # noqa: BLE001 - preserve the command's one result boundary
-            code, detail, payload = exit_codes.FAILED, str(exc), {}
-            term.fix_hint('daecore add --help', stream=out)
+            code, detail, payload = exit_codes.FAILED, str(exc), {'fix': 'daecore add --help'}
+            term.fix_hint(payload['fix'], stream=out)
         if code != exit_codes.OK and not flow.finished:
             term.step('warn' if code == exit_codes.PARTIAL else 'fail', detail, stream=out)
         flow.finish('complete' if preview and code == exit_codes.OK else 'ready' if code == exit_codes.OK

@@ -1,4 +1,5 @@
 Apply the previewed changes? [y/N] n
+Link Atlas (removed) to Atlas here (same name)? [y/N] n
 Confirm permanent erasure
   type 'FORGET' to proceed, anything else aborts
 > cancel

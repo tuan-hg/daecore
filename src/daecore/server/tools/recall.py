@@ -66,7 +66,7 @@ def _date_notices(recorded_to: str | None, calendar) -> list[dict]:
     return []
 
 
-def _mark_support(bundle: dict, *, workspaces, cwd) -> list[dict]:
+def _mark_support(bundle: dict, *, workspaces, cwd, names) -> list[dict]:
     """Flag each returned memory whose cited support changed, is gone or
     probably moved, and name each item's connections; ranking and excerpts
     stay as they are. Returns the notice saying the flags could not be read,
@@ -83,7 +83,7 @@ def _mark_support(bundle: dict, *, workspaces, cwd) -> list[dict]:
                  if atom.get('memory_revision') is not None}
     revisions.update((item['memory_id'], item['memory_revision']) for item in pending)
     read = read_support([*(evidence_reference(atom) for atom in bundle['items']), *(item['memory_id'] for item in pending)],
-                        revisions, workspaces=workspaces, cwd=cwd)
+                        revisions, workspaces=workspaces, cwd=cwd, names=names)
     if read is None:
         return [tool_notice('link_support_unavailable')]
     flags, connections = read
@@ -265,8 +265,9 @@ def recall(
     from daecore.retrieval.prefix_selection import MAX_SELECTED
     from daecore.server.recall_handoff import recall_next
 
-    support_notices = _mark_support(bundle, workspaces=workspaces, cwd=request_cwd)
-    view = reply_view(workspaces, corpus_selection.workspace_ids if corpus_selection is not None else ())
+    names = {}
+    support_notices = _mark_support(bundle, workspaces=workspaces, cwd=request_cwd, names=names)
+    view = reply_view(workspaces, corpus_selection.workspace_ids if corpus_selection is not None else (), names=names or None)
     status = (execution.response.selection or {}).get('status')
     # Reranking turned off always ranks unconfirmed, so it counts as settled. A settled
     # recall offers the exact search only when empty or full, since a full set may leave matches out.
@@ -514,7 +515,7 @@ def recent_context(
             if current != selection:
                 raise ActivityChanged('workspace access changed; retry the request')
             registry = load_registry_or_none()
-            return {'registry': dataclasses.asdict(registry) if registry is not None else None,
+            return {'registry': dataclasses.asdict(registry) if registry is not None else None, 'project_registry': registry,
                     'consent': consent_state()}
 
         # Documents alone need no memory store, so a store that cannot open leaves them readable.
@@ -529,13 +530,16 @@ def recent_context(
                 # the independently derived corpus index cannot be opened.
                 pass
         from daecore.server.reads.links import optional_support_index
+        from daecore.workspace.project_links import ProjectView
 
-        view = reply_view(workspaces, selection.workspace_ids)
+        registry = load_registry_or_none()
+        names = ProjectView(registry).labels
+        view = reply_view(workspaces, selection.workspace_ids, names=names)
         page = recent_context_snapshot(
             searcher=searcher,
             memory_database=store.database if store else None,
             selection=selection, policy_snapshot=policy_snapshot, cursor=cursor,
-            open_names_index=optional_support_index, kinds=kinds, since=oldest,
+            open_names_index=optional_support_index, kinds=kinds, since=oldest, on_projects=lambda view: names.update(view.labels),
             fits=lambda candidate: activity_fits(candidate, calendar=calendar, view=view),
         )
     except (InvalidField, WorkspaceRegistryUnavailable) as exc:

@@ -73,6 +73,7 @@ class RetrievalExecution:
     page: Any = None
     # The request argument a refused search names; MCP recall shows it, the HTTP adapter does not.
     failure_field: str | None = None
+    project_names: dict[str, str] | None = None
 
 
 class _SearchEnded(Exception):
@@ -684,16 +685,18 @@ def _visible_passages(config) -> tuple[str, tuple]:
     return current + f" AND workspace_id IN ({','.join('?' * len(enabled))})", tuple(enabled)
 
 
-def _inspection_document_scope(conn, config):
+def _inspection_document_scope(conn, config, *, projects=None):
     """Exact-handle reads share one admitted document population."""
     from daecore.memory.consent import consent_state
     from daecore.memory.policy import consented_source_ids
 
     roots = {}
     if getattr(config, 'is_global', False):
-        registry = require_registry()
-        enabled = [entry.workspace_id for entry in registry.workspaces if not entry.disabled]
-        roots = {entry.workspace_id: entry.root_path for entry in registry.workspaces if entry.root_path}
+        from daecore.workspace.project_links import ProjectView
+
+        projects = projects if projects is not None else ProjectView(require_registry())
+        enabled = [entry.workspace_id for entry in projects.registered.values() if not entry.disabled]
+        roots = projects.roots()
     else:
         enabled = [str(row[0]) for row in conn.execute("SELECT DISTINCT workspace_id FROM documents WHERE origin='corpus'")]
     return enabled, roots, tuple(consented_source_ids(consent_state()))
@@ -714,7 +717,20 @@ class _InspectionReaders:
     store: Any = None
     index: Any = None
     names_index: Any = None
-    citations: Any = None
+    project_names: dict[str, str] | None = None
+
+    def citations(self, reader):
+        from daecore.storage.index.citation_reading import IndexCitationView
+
+        registry = load_registry_or_none()
+        if registry is None:
+            return None
+        projects = reader.project_view(registry)
+        self.project_names = projects.labels
+        if self.names_index is not None:
+            enabled, roots, imports = _inspection_document_scope(self.names_index, get_context().config(), projects=projects)
+            return IndexCitationView(self.names_index, (*enabled, *imports), roots=roots)
+        return None
 
 
 def _memory_readers(readers: ExitStack) -> _InspectionReaders:
@@ -726,15 +742,10 @@ def _memory_readers(readers: ExitStack) -> _InspectionReaders:
     opened = _InspectionReaders(store=readers.enter_context(get_context().inspection_store()))
     try:
         from daecore.server.reads.links import optional_support_index
-        from daecore.storage.index.citation_reading import IndexCitationView
 
-        support = readers.enter_context(optional_support_index())
-        opened.names_index = support
-        if support is not None:
-            enabled, roots, imports = _inspection_document_scope(support, get_context().config())
-            opened.citations = IndexCitationView(support, (*enabled, *imports), roots=roots)
+        opened.names_index = readers.enter_context(optional_support_index())
     except Exception:  # noqa: BLE001 -- exact memory remains readable without source judgments
-        opened.citations = None
+        opened.names_index = None
     return opened
 
 
@@ -815,7 +826,7 @@ def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: i
                     sections=sections,
                     bodies_after=bodies_after,
                     bodies_limit=bodies_limit,
-                    citations=opened.citations,
+                    citations_factory=opened.citations,
                     names_factory=lambda reader: current_name_support(reader, opened.names_index),
                     selections=_visible_evidence(kind, opened.index),
                 ),
@@ -827,7 +838,8 @@ def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: i
             occurrence['workspace_root'] = _inspection_workspace_root(
                 get_context().config(), occurrence.get('workspace_id'),
             )
-    return RetrievalExecution(request=request, response=RetrievalResponse.success_inspection(request, payload))
+    return RetrievalExecution(request=request, response=RetrievalResponse.success_inspection(request, payload),
+                              project_names=opened.project_names)
 
 
 def execute_retrieval(request: RetrievalRequest) -> RetrievalExecution:

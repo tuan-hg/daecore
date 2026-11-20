@@ -120,13 +120,32 @@ class CanonicalDatabase(StoreConnections):
     assurance ledger, separate from this installation-wide memory database.
     """
 
+    def project_view(self, registry):
+        from daecore.memory.canonical.project_links import project_view
+
+        if self._pooled_admission is not None:
+            return project_view(self._connection(), registry)
+        with self.query_snapshot() as reader:
+            return reader.project_view(registry)
+
     @_requires_store_effect(Effect.MUTATE)
-    def rotate_publication_epoch(self) -> None:
+    def update_project(self, registry, descriptor, *, removed=False, accepted=()):
+        from daecore.memory.canonical.project_links import update_local
+
+        with self._worker_transaction() as conn:
+            update_local(conn, registry, descriptor, removed=removed, accepted=accepted)
+
+    @_requires_store_effect(Effect.MUTATE)
+    def rotate_publication_epoch(self, *, registered_projects=None, missing_descriptors=()) -> None:
         """Retire old edit handles when a fenced replacement becomes publishable."""
         from daecore.memory.canonical._revisions import rotate_publication_epoch
 
         with mutation_transaction(self, [], []) as conn:
             rotate_publication_epoch(conn)
+            if registered_projects is not None:
+                from daecore.memory.canonical.project_links import reconcile_restored_projects
+
+                reconcile_restored_projects(conn, registered_projects, missing_descriptors)
 
 
 

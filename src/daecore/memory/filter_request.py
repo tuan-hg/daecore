@@ -167,7 +167,7 @@ class _Written:
     """A written selection while it is compiled: what each field compiled to, and how the request is echoed."""
 
     raw: Mapping[str, Any]
-    resolve_workspace: Callable[[str], str]
+    resolve_workspace: Callable[[str], str | tuple[str, ...]]
     calendar: Calendar
     values: dict[str, Any] = field(default_factory=dict)
     public: dict[str, Any] = field(default_factory=dict)
@@ -207,7 +207,12 @@ class _Written:
 
     def workspace(self, row: vocabulary.Field, value: Any) -> None:
         self.public[row.name] = _text(value, row.name, limit=row.limit)
-        self.values[row.name] = self.resolve_workspace(self.public[row.name])
+        selected = self.resolve_workspace(self.public[row.name])
+        if isinstance(selected, tuple):
+            self.values[row.name], *others = selected
+            self.values['linked_origins'] = tuple(others)
+        else:
+            self.values[row.name] = selected
 
     def author(self, row: vocabulary.Field, value: Any) -> None:
         self.values[row.name], _ = _attribution(value, row.name, vocabulary.AUTHOR, self.calendar)
@@ -402,13 +407,17 @@ def compile_link_split(dimensions: Collection[str]) -> Mapping[str, Any]:
     return _link_condition(given)[0]
 
 
-def resolve_origin_workspace(registry, token: str, *, retained_origin) -> tuple[str, str]:
-    """Resolve registration names or a full historical ID proved by retained memory."""
+def resolve_origin_workspace(projects, token: str, *, retained_origin) -> tuple[tuple[str, ...], str]:
+    """A registered name selects its origins. A historical id selects that origin alone."""
     from daecore.workspace.identity import is_workspace_id
-    from daecore.workspace.scope import display_label, resolve_selector
+    from daecore.workspace.scope import resolve_selector
 
     text = token.strip()
-    if is_workspace_id(text) and registry.get(text) is None and retained_origin(text):
-        return text, text
-    entry = resolve_selector(registry, text)
-    return entry.workspace_id, display_label(entry, registry)
+    if text not in projects.registered:
+        if is_workspace_id(text) and (text in projects.descriptors or retained_origin(text)):
+            return (text,), projects.label(text)
+        for key, label in projects.labels.items():
+            if key not in projects.links and key not in projects.registered and text == label:
+                return (key,), label
+    entry = resolve_selector(projects.registry, text)
+    return projects.originals(entry.workspace_id), projects.label(entry.workspace_id)

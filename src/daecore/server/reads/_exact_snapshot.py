@@ -26,6 +26,7 @@ class Sources:
     memory_database: Any
     selection: Any
     policy_snapshot: Callable[[], dict]
+    on_projects: Callable | None = None
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,7 @@ class Needs:
     labels: bool = False
     support: bool = False
     withdrawals_only: bool = False
+    project_origins: bool = False
     names: bool = False
     # Selecting the memories a missing code name flags: a cursor binds the queue's own state.
     flagged: bool = False
@@ -65,6 +67,8 @@ def read_snapshot(sources: Sources, needs: Needs, read, *, retry=True, may_retry
             snapshot.recheck(binding=binding)
             result = read(snapshot, stack)
             snapshot.recheck()
+            if sources.on_projects is not None:
+                sources.on_projects(snapshot.link_roots().projects.labels)
         return result
 
     return retry_read(attempt, retryable=lambda exc: isinstance(exc, (MemoryQueryChanged, RetrievalDataChanged)),
@@ -82,7 +86,7 @@ class Snapshot:
         self.degradations: list[str] = []
         index_state = self._open_index(stack, needs)
         # Link conditions read memory's citations of whole documents as well.
-        reads_store = needs.memory or needs.links or self.contract is not None
+        reads_store = needs.memory or needs.links or needs.project_origins or self.contract is not None
         database = sources.memory_database
         present = reads_store and database is not None and file_probe.path_exists(database.store_path)
         self._open_memory(stack, needs, present)
@@ -91,6 +95,7 @@ class Snapshot:
         self.memory_store_revision = (self.reader.record_revision() if self.reader and (needs.memory or needs.links)
                                       else None)
         self.name_markers = self.reader.name_observation_markers(sources.selection.workspace_ids) if needs.names and self.reader else None
+        self._root_view = None
         self._name_read = None
         self._flagged = None
         flagged_state = self.flagged_names().state if needs.flagged else None
@@ -98,7 +103,7 @@ class Snapshot:
 
         self.state = digest([index_state, self.memory_store_revision, self.contract, self.label_revision, self._access,
                              {key: asdict(value) for key, value in self.name_markers.items()} if self.name_markers is not None else None,
-                             flagged_state])
+                             flagged_state, self.link_roots().projects.version if needs.project_origins else None])
         self.index_revision = index_state[2] if index_state else None
         self._memory_database = database if reads_store else None
         self._policy_snapshot = sources.policy_snapshot
@@ -206,9 +211,50 @@ class Snapshot:
                             roots=self.link_roots())
         return LinkFilterRead(links, conditions=filters.links or (), counting=counting, split=split)
 
+    def resolve_origins(self, request):
+        """Expand an origin name using the same snapshot that selects and counts the records."""
+        if request.origin_selector is None:
+            return request
+        from dataclasses import replace
+
+        from daecore.memory.filter_request import resolve_origin_workspace
+        from daecore.memory.filter_sql import retained_origin_exists
+        from daecore.server.scoping import WorkspaceRegistryUnavailable
+        from daecore.workspace.scope import (
+            AmbiguousWorkspaceError,
+            WorkspaceSuffixCollision,
+            display_label,
+            named_workspaces,
+        )
+
+        projects = self.link_roots().projects
+        registry = projects.registry
+
+        def retained_origin(workspace_id):
+            if self.reader is None:
+                raise PageError('metadata_unavailable', 'retained workspace provenance could not be read')
+            return retained_origin_exists(self.reader._connection(), workspace_id)
+
+        try:
+            ids, _label = resolve_origin_workspace(projects, request.origin_selector, retained_origin=retained_origin)
+        except WorkspaceSuffixCollision as exc:
+            raise PageError(WorkspaceRegistryUnavailable.code,
+                            'the workspace registry is damaged; run `daecore doctor`') from exc
+        except AmbiguousWorkspaceError as exc:
+            names = ', '.join(sorted(display_label(entry, registry) for entry in exc.matches))
+            raise PageError('invalid_filter', f'origin_workspace names more than one workspace: {names}') from exc
+        except ValueError as exc:
+            names = named_workspaces(tuple(sorted(display_label(entry, registry) for entry in registry.workspaces)))
+            raise PageError('invalid_filter',
+                            f'origin_workspace names no workspace; registered workspaces: {names}') from exc
+        return replace(request, where=replace(request.where, origin_workspace=ids[0], linked_origins=ids[1:]))
+
     def link_roots(self) -> dict[str, str]:
-        return {entry['workspace_id']: entry['root_path'] for entry in self.policy['registry']['workspaces']
-                if entry.get('root_path')}
+        if self._root_view is None:
+            from daecore.server.reads.links import project_roots
+
+            self._root_view = project_roots(self.reader, self.policy)
+        return self._root_view
 
     def name_read(self, filters, *, grouped=False):
         from daecore.memory.name_files import NameFileRead

@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from daecore.workspace.identity import mint_workspace_id, qualified_name
+from daecore.workspace.project_links import ProjectDescriptor
 from daecore.workspace.reattach import (
     ReattachAlreadyAtRoot,
     ReattachRefused,
@@ -47,7 +48,10 @@ def _register(root: Path, name: str, *, wsid: str | None = None) -> WorkspaceEnt
         root_path=str(root.resolve()),
         added_at="2026-06-20T00:00:00Z",
     )
+    from tests._authority_fixtures import sync_authority_with_registry
+
     register_workspace(entry)
+    sync_authority_with_registry()
     return entry
 
 
@@ -235,6 +239,9 @@ class TestExecution:
         assert moved.workspace_id == entry.workspace_id
         assert builder.calls == [entry.workspace_id]
         assert stats["chunk_count"] == 7
+        from daecore.workspace.project_membership import read_projects
+
+        assert read_projects(load_registry()).descriptors[entry.workspace_id].display_name == 'new'
 
     def test_the_journal_is_released_on_success(self, tmp_path):
         _entry, plan = self._planned(tmp_path)
@@ -348,6 +355,7 @@ class TestRecovery:
         _write_record({
             "schema_version": SCHEMA_VERSION, "transaction_id": "t1",
             "phase": "prepared", "workspace_id": plan.workspace_id,
+            "descriptor": vars(ProjectDescriptor.local(WorkspaceEntry(**plan.entry_postimage), None)),
             "entry_preimage": plan.entry_preimage, "entry_postimage": plan.entry_postimage,
             "old_root": plan.old_root, "new_root": plan.new_root,
         })
