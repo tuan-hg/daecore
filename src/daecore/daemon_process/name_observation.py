@@ -16,7 +16,7 @@ def name_observation_task(config, *, stop_event=None):
     boot_id = current_observation_epoch() or ''
 
     def run():
-        from daecore.memory.name_state import RoundTally
+        from daecore.memory.name_state import CheckRecord, RoundTally, UnfinishedReason
         from daecore.memory.store import MemoryStore, StoreNotProvisionedError
         from daecore.retrieval.name_history import reconcile_name_history
         from daecore.workspace.registry import load_registry
@@ -34,33 +34,28 @@ def name_observation_task(config, *, stop_event=None):
             registry = load_registry()
             results = observe_names(config, boot_id=boot_id, registry=registry, cancelled=cancelled)
             if results is None:
-                _record('code_references.round_unfinished', 'info', reason='index_unavailable')
+                _record(CheckRecord.unfinished(UnfinishedReason.INDEX_UNAVAILABLE))
                 return 300.0
             unchecked, tally = [], RoundTally()
             published = reconcile_name_history(
                 store, config, results, registry=registry, boot_id=boot_id, cancelled=cancelled, capture=capture,
                 unchecked=unchecked, tally=tally,
             ) is not None
-            # Each enabled workspace it could not check, and why, even when the round must run again.
-            skipped = {workspace_id: {'reason': reason, **({'detail': detail} if detail else {})}
-                       for workspace_id, reason, detail in unchecked}
             if not published:
-                # The registry, policy or index changed, or a newer publication won.
-                _record('code_references.round_unfinished', 'warn' if skipped else 'info', reason='must_run_again',
-                        unchecked=skipped)
+                # The registry, a policy or the index changed, a newer publication won, or the store was busy.
+                # The record still names each workspace it could not check, and why.
+                _record(CheckRecord.unfinished(UnfinishedReason.MUST_RUN_AGAIN, unchecked=unchecked))
                 return 300.0
             # A workspace left out stays unresolved until the ordinary hourly
             # pass; one offline workspace cannot accelerate healthy scans.
-            unaccounted = tally.unaccounted()
-            _record('code_references.round_checked', 'warn' if unaccounted or skipped else 'info',
-                    workspaces=tally.summary(), unchecked=skipped, unaccounted=unaccounted)
+            _record(CheckRecord.checked(tally, unchecked))
             return None
         except InterruptedError:
             # An update, a stop or a manual build began: expected, not a failure, so try again soon.
-            _record('code_references.round_unfinished', 'info', reason='cancelled')
+            _record(CheckRecord.unfinished(UnfinishedReason.CANCELLED))
             return 300.0
         except Exception as exc:
-            _record('code_references.round_unfinished', 'warn', reason='failed', detail=exception_text.type_name(exc))
+            _record(CheckRecord.unfinished(UnfinishedReason.FAILED, detail=exception_text.type_name(exc)))
             raise
         finally:
             if store is not None:
@@ -69,15 +64,14 @@ def name_observation_task(config, *, stop_event=None):
     return run
 
 
-def _record(kind: str, level: str, **fields) -> None:
-    """Record how a round ended, once per round: a finished one with what it did with each name and which
-    workspaces it could not check and why, or an unfinished one with the reason. Doctor reads these;
-    without them a round that checked nothing looks the same as one that checked everything. A record that
-    cannot be written must not fail the check."""
+def _record(record) -> None:
+    """Record how a round ended, once per round, as ``CheckRecord`` describes it. Doctor reads these;
+    without them a round that checked nothing looks the same as one that checked everything. Writing is
+    best effort: a record that cannot be written must not fail the check."""
     from daecore.observability.event_log import append_daemon_event
 
     try:
-        append_daemon_event(kind, level, **fields)
+        append_daemon_event(record.kind, record.level, **record.fields())
     except Exception:  # noqa: BLE001 - a record that cannot be written must not fail the check
         pass
 

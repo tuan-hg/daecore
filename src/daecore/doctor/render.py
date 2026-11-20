@@ -43,7 +43,8 @@ _PRESENTATION = {
 }
 
 _CODE_REFERENCE_COUNTS = (
-    ("unaccounted", "name off in a check's counts", "names off in a check's counts", False),
+    ("miscounted_checks", "recent finished check whose counts do not add up",
+     "recent finished checks whose counts do not add up", False),
     ("unfinished_checks", "unfinished check since the last finished one", "unfinished checks since the last finished one",
      False),
     ("unchecked_workspaces", "project unchecked", "projects unchecked", False),

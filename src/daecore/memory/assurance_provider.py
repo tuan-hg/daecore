@@ -5,7 +5,7 @@ import json
 import os
 import threading
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +21,7 @@ from daecore.assurance.providers import (
     ProviderResult,
     digest_evidence,
 )
-from daecore.memory.name_state import UNSTABLE
+from daecore.memory.name_state import UNSTABLE, CheckRecord, UnfinishedReason
 from daecore.time_utils import utc_now
 
 
@@ -519,7 +519,7 @@ class MemorySearchUpdatesProvider(_MemoryCheck):
         return ObservationVerdict.PASS, "memory_search_updates_current"
 
 
-_ROUND_ENDS = frozenset({"code_references.round_checked", "code_references.round_unfinished"})
+_ROUND_ENDS = frozenset({CheckRecord.FINISHED, CheckRecord.UNFINISHED})
 # Doctor counts checks, never time: the log's timestamps cannot say how long the daemon ran, since it can
 # sleep, restart or have its clock changed between two lines. In ordinary operation a check finishes hourly,
 # and once more each time the daemon starts, so the last 24 finished checks span about a day of running;
@@ -531,35 +531,21 @@ _UNFINISHED_IN_A_ROW = 36
 _CHECKS_PASS = frozenset({"code_reference_checks_current", "code_reference_checks_not_recorded"})
 # How an unfinished check ended, for the reader of a stall.
 _UNFINISHED = {
-    "cancelled": "The latest check was cancelled, as a stop, an update or an index rebuild does.",
-    "failed": "The latest check failed with an error; the daemon log names it.",
-    "index_unavailable": "The latest check could not open the search index.",
-    "must_run_again": (
+    UnfinishedReason.CANCELLED: "The latest check was cancelled, as a stop, an update or an index rebuild does.",
+    UnfinishedReason.FAILED: "The latest check failed with an error; the daemon log names it.",
+    UnfinishedReason.INDEX_UNAVAILABLE: "The latest check could not open the search index.",
+    UnfinishedReason.MUST_RUN_AGAIN: (
         "The latest check could not save its results, because projects, settings or the index changed while it "
         "ran or the memory store was busy, so it must run again."
     ),
 }
 
 
-@dataclass(frozen=True, slots=True)
-class RoundRecord:
-    """One code reference check that ended, as its own record in the daemon's log describes it."""
-
-    finished: bool
-    # A finished check: each workspace it checked, by id, with what it did with the names it observed, and
-    # the enabled workspaces it could not check.
-    workspaces: Mapping[str, Mapping[str, int]] = field(default_factory=dict)
-    unchecked: frozenset[str] = frozenset()
-    unaccounted: int = 0
-    # Why an unfinished check ended.
-    reason: str | None = None
-
-
-def read_round_records(home: Path | str) -> tuple[RoundRecord, ...]:
+def read_round_records(home: Path | str) -> tuple[CheckRecord, ...]:
     """Every check that ended in the daemon's retained log, in the order the daemon wrote them: oldest
     generation first, then line by line. Each check leaves one record that holds everything Doctor counts,
     so no other line is read. A line that is not JSON is skipped, as the event-schema check reports it; a
-    check's record of another shape cannot be counted, so it is an error."""
+    check's record of a shape the check cannot write is an error."""
     from daecore import path_lock
     from daecore.observability.event_log import DAEMON_EVENTS_FILENAME
     from daecore.observability.rotate import rotated_log_paths
@@ -586,37 +572,8 @@ def read_round_records(home: Path | str) -> tuple[RoundRecord, ...]:
                         continue
                     kind = row.get("kind") if isinstance(row, dict) else None
                     if isinstance(kind, str) and kind in _ROUND_ENDS:
-                        records.append(_round_record(kind, row))
+                        records.append(CheckRecord.parse(kind, row))
     return tuple(records)
-
-
-def _count(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
-
-
-def _skipped(value: object) -> bool:
-    """Whether ``value`` maps workspace ids to why a check could not check each: a reason, and optionally
-    the error's name."""
-    return isinstance(value, dict) and all(
-        isinstance(why, dict) and set(why) <= {"reason", "detail"} and isinstance(why.get("reason"), str)
-        and bool(why["reason"]) and isinstance(why.get("detail", ""), str) for why in value.values())
-
-
-def _round_record(kind: str, row: Mapping[str, Any]) -> RoundRecord:
-    if kind == "code_references.round_unfinished":
-        reason = row.get("reason")
-        if not (reason in _UNFINISHED and isinstance(row.get("detail", ""), str)
-                and _skipped(row.get("unchecked", {}))):
-            raise ValueError("an unfinished code reference check left a record that cannot be read")
-        return RoundRecord(False, reason=reason)
-    workspaces, unchecked, unaccounted = row.get("workspaces"), row.get("unchecked"), row.get("unaccounted")
-    if not (isinstance(workspaces, dict) and _skipped(unchecked) and _count(unaccounted)
-            and not workspaces.keys() & unchecked.keys()
-            and all(isinstance(counts, dict) and all(isinstance(key, str) and _count(value)
-                                                     for key, value in counts.items())
-                    for counts in workspaces.values())):
-        raise ValueError("a finished code reference check left a record that cannot be read")
-    return RoundRecord(True, workspaces=workspaces, unchecked=frozenset(unchecked), unaccounted=unaccounted)
 
 
 def _in_a_row(finished, workspace_id: str) -> tuple[int, int]:
@@ -652,19 +609,20 @@ def summarize_round_records(records, enabled: Mapping[str, str]) -> tuple[str, d
         return "code_reference_checks_not_recorded", {}, ()
     finished = [record for record in records if record.finished]
     recent = finished[-_RECENT_CHECKS:]
-    unaccounted = sum(record.unaccounted for record in recent)
+    miscounted = sum(1 for record in recent if record.unaccounted)
     unfinished = next((index for index, record in enumerate(reversed(records)) if record.finished), len(records))
     unchecked, blocked = [], []
     for workspace_id, label in sorted(enabled.items(), key=lambda item: item[1]):
         skipped, held_back = _in_a_row(finished, workspace_id)
+        # Both can hold at once: a project held back through its last 24 checks may since have gone unread.
         if skipped >= _RECENT_CHECKS:
             unchecked.append(label)
-        elif held_back >= _RECENT_CHECKS:
+        if held_back >= _RECENT_CHECKS:
             blocked.append(label)
-    counts = {"finished_checks": len(recent), "unaccounted": unaccounted, "unfinished_checks": unfinished,
+    counts = {"finished_checks": len(recent), "miscounted_checks": miscounted, "unfinished_checks": unfinished,
               "unchecked_workspaces": len(unchecked), "blocked_workspaces": len(blocked)}
     stall = (_UNFINISHED[records[-1].reason],) if unfinished >= _UNFINISHED_IN_A_ROW else ()
-    if unaccounted:
+    if miscounted:
         return "code_reference_round_unaccounted", counts, stall
     if stall:
         return "code_reference_rounds_unfinished", counts, stall
@@ -691,7 +649,7 @@ class CodeReferenceChecksProvider:
     provider_id = "memory.code-references.provider"
     provider_version = "1"
 
-    def __init__(self, home: Path | str, *, records: Callable[[], tuple[RoundRecord, ...]] | None = None,
+    def __init__(self, home: Path | str, *, records: Callable[[], tuple[CheckRecord, ...]] | None = None,
                  workspaces: Callable[[], Mapping[str, str]] | None = None, clock=utc_now) -> None:
         self._home = Path(home)
         self._records = records or (lambda: read_round_records(self._home))
@@ -720,7 +678,7 @@ class CodeReferenceChecksProvider:
             counts=counts,
             observed_at=self._clock(),
             # Which workspaces, or how the latest check ended, for the reader; the counts are the health facts.
-            details=tuple(row[:512] for row in details[:20] if row.isprintable()),
+            details=tuple(row[:512] for row in details[:20] if row and row.isprintable()),
         )
 
 
@@ -731,7 +689,6 @@ __all__ = [
     "MemoryReading",
     "MemorySearchUpdatesProvider",
     "MemoryWordIndexProvider",
-    "RoundRecord",
     "inspect_memory_connection",
     "inspect_memory_lifecycle",
     "inspect_memory_lifecycle_full",

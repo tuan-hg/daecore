@@ -14,6 +14,7 @@ from daecore.memory.name_state import (
     FinishedNameScan,
     NameCapture,
     NameObservation,
+    UncheckedReason,
     outside_every_root,
     root_parts,
 )
@@ -69,15 +70,15 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
     def unscanned(scan, entry) -> str | None:
         """Why this workspace has no scan this round can use, before its inventory is opened."""
         if not same_registry:
-            return 'registry_changed'
+            return UncheckedReason.REGISTRY_CHANGED
         if entry.availability != 'available':
-            return 'workspace_unavailable'
+            return UncheckedReason.WORKSPACE_UNAVAILABLE
         if scan is None:
-            return 'not_scanned'
+            return UncheckedReason.NOT_SCANNED
         if not scan.complete:
-            return 'scan_incomplete'
+            return UncheckedReason.SCAN_INCOMPLETE
         if scan.boot_id != boot_id:
-            return 'scan_from_earlier_start'
+            return UncheckedReason.SCAN_FROM_EARLIER_START
         return None
 
     opened_path = resolve_index_path(config.index_path)
@@ -98,11 +99,11 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
             if reason is None:
                 try:
                     if resolve_workspace_policy(authority, workspace_id).policy_hash != scan.policy_hash:
-                        reason = 'policy_changed'
+                        reason = UncheckedReason.POLICY_CHANGED
                     elif root_identity(Path(entry.root_path)) != scan.root_identity:
-                        reason = 'root_changed'
+                        reason = UncheckedReason.ROOT_CHANGED
                     elif read_scan(connection, workspace_id) != scan:
-                        reason = 'scan_replaced'
+                        reason = UncheckedReason.SCAN_REPLACED
                     else:
                         root = lexical_path(entry.root_path)
                         resolved_root = lexical_path(root.resolve())
@@ -129,10 +130,10 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
                 except InterruptedError:
                     raise
                 except (OSError, ValueError, IndexError, *DB_ERRORS):
-                    reason = 'inventory_unreadable'
+                    reason = UncheckedReason.INVENTORY_UNREADABLE
             if reason is not None:
                 if unchecked is not None:
-                    unchecked.append((workspace_id, reason, scan.error if reason == 'scan_incomplete' else None))
+                    unchecked.append((workspace_id, reason, scan.error if reason is UncheckedReason.SCAN_INCOMPLETE else None))
                 continue
             validated.append((entry, scan))
             if tally is not None:

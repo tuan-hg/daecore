@@ -4,9 +4,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
+from enum import StrEnum
 from pathlib import PurePosixPath
-from typing import Literal
+from typing import ClassVar, Literal
 
 from daecore.file_read import lexical_path
 from daecore.memory.records.continuity_provenance import is_native_absorption
@@ -320,8 +322,136 @@ class RoundTally:
         counts = self.counts.get(workspace_id)
         if counts is None:
             # Observing a workspace with no names still enters it: the round checked it.
-            counts = self.counts[workspace_id] = dict.fromkeys(('eligible', *ACCOUNTED, UNCHECKED), 0)
+            counts = self.counts[workspace_id] = dict.fromkeys(TALLY_KEYS, 0)
         return counts
+
+
+# The counts a round's record gives for each workspace it checked: the names it observed, then each way it
+# treated them.
+TALLY_KEYS = ('eligible', *ACCOUNTED, UNCHECKED)
+
+
+class UncheckedReason(StrEnum):
+    """Why a round could not check an enabled workspace."""
+
+    REGISTRY_CHANGED = 'registry_changed'
+    WORKSPACE_UNAVAILABLE = 'workspace_unavailable'
+    NOT_SCANNED = 'not_scanned'
+    SCAN_INCOMPLETE = 'scan_incomplete'
+    SCAN_FROM_EARLIER_START = 'scan_from_earlier_start'
+    POLICY_CHANGED = 'policy_changed'
+    ROOT_CHANGED = 'root_changed'
+    SCAN_REPLACED = 'scan_replaced'
+    INVENTORY_UNREADABLE = 'inventory_unreadable'
+
+
+class UnfinishedReason(StrEnum):
+    """Why a round ended without finishing."""
+
+    INDEX_UNAVAILABLE = 'index_unavailable'
+    MUST_RUN_AGAIN = 'must_run_again'  # the registry, a policy or the index changed, or the store was busy
+    CANCELLED = 'cancelled'  # a stop, an update or an index rebuild
+    FAILED = 'failed'
+
+
+@dataclass(frozen=True, slots=True)
+class CheckRecord:
+    """The one record a round leaves in the daemon's log when it ends. The round writes it with ``checked`` or
+    ``unfinished`` and Doctor reads it with ``parse``, which accepts exactly the shapes those can write.
+
+    A finished round names each workspace it checked, with its counts, and each enabled workspace it could not
+    check, with the reason; an unfinished one names its reason and, when it must run again, the workspaces it
+    could not check. A failed round's ``detail`` names the error.
+    """
+
+    finished: bool
+    workspaces: Mapping[str, Mapping[str, int]] = field(default_factory=dict)
+    unchecked: Mapping[str, tuple[UncheckedReason, str | None]] = field(default_factory=dict)
+    unaccounted: int = 0
+    reason: UnfinishedReason | None = None
+    detail: str | None = None
+
+    FINISHED: ClassVar[str] = 'code_references.round_checked'
+    UNFINISHED: ClassVar[str] = 'code_references.round_unfinished'
+
+    @classmethod
+    def checked(cls, tally: RoundTally, unchecked) -> CheckRecord:
+        """A finished round: ``unchecked`` holds ``(workspace_id, reason, detail)`` for each workspace it could not
+        check."""
+        return cls(True, workspaces=tally.summary(), unchecked=_why_unchecked(unchecked),
+                   unaccounted=tally.unaccounted())
+
+    @classmethod
+    def unfinished(cls, reason: UnfinishedReason, *, detail: str | None = None, unchecked=()) -> CheckRecord:
+        return cls(False, unchecked=_why_unchecked(unchecked), reason=UnfinishedReason(reason), detail=detail or None)
+
+    @property
+    def kind(self) -> str:
+        return self.FINISHED if self.finished else self.UNFINISHED
+
+    @property
+    def level(self) -> str:
+        """A warning when the round left names unaccounted for, could not check a workspace, or failed."""
+        return 'warn' if self.unaccounted or self.unchecked or self.reason is UnfinishedReason.FAILED else 'info'
+
+    def fields(self) -> dict:
+        """The record's fields as the daemon's log stores them."""
+        unchecked = {workspace_id: {'reason': str(reason), **({'detail': detail} if detail else {})}
+                     for workspace_id, (reason, detail) in sorted(self.unchecked.items())}
+        if self.finished:
+            return {'workspaces': {key: dict(counts) for key, counts in self.workspaces.items()},
+                    'unchecked': unchecked, 'unaccounted': self.unaccounted}
+        return {'reason': str(self.reason), **({'detail': self.detail} if self.detail else {}),
+                **({'unchecked': unchecked} if self.reason is UnfinishedReason.MUST_RUN_AGAIN else {})}
+
+    @classmethod
+    def parse(cls, kind: str, row: Mapping) -> CheckRecord:
+        """The record a log row of ``kind`` holds; ValueError for any shape ``fields`` cannot write."""
+        if kind == cls.UNFINISHED:
+            reason, detail = row.get('reason'), row.get('detail')
+            if not (isinstance(reason, str) and reason in _UNFINISHED_REASONS and _detail(row)
+                    and ('unchecked' not in row or reason == UnfinishedReason.MUST_RUN_AGAIN)):
+                raise ValueError('an unfinished code reference check left a record that cannot be read')
+            return cls(False, unchecked=_parse_unchecked(row.get('unchecked', {})), reason=UnfinishedReason(reason),
+                       detail=detail)
+        if kind != cls.FINISHED:
+            raise ValueError(f'{kind!r} is not a code reference check record')
+        workspaces, unaccounted = row.get('workspaces'), row.get('unaccounted')
+        unchecked = _parse_unchecked(row.get('unchecked'))
+        if not (isinstance(workspaces, dict) and _count(unaccounted) and not workspaces.keys() & unchecked.keys()
+                and all(_tally(counts) for counts in workspaces.values())):
+            raise ValueError('a finished code reference check left a record that cannot be read')
+        return cls(True, workspaces=workspaces, unchecked=unchecked, unaccounted=unaccounted)
+
+
+_UNFINISHED_REASONS = frozenset(UnfinishedReason)
+_UNCHECKED_REASONS = frozenset(UncheckedReason)
+
+
+def _why_unchecked(unchecked) -> dict[str, tuple[UncheckedReason, str | None]]:
+    return {workspace_id: (UncheckedReason(reason), detail or None) for workspace_id, reason, detail in unchecked}
+
+
+def _count(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _detail(fields: Mapping) -> bool:
+    """Whether ``fields`` has no error name, or a non-empty one, as a record is written."""
+    return 'detail' not in fields or isinstance(fields['detail'], str) and bool(fields['detail'])
+
+
+def _tally(counts: object) -> bool:
+    return (isinstance(counts, dict) and 'eligible' in counts
+            and all(key in TALLY_KEYS and _count(value) for key, value in counts.items()))
+
+
+def _parse_unchecked(value: object) -> dict[str, tuple[UncheckedReason, str | None]]:
+    if not (isinstance(value, dict) and all(
+            isinstance(why, dict) and set(why) <= {'reason', 'detail'} and isinstance(why.get('reason'), str)
+            and why['reason'] in _UNCHECKED_REASONS and _detail(why) for why in value.values())):
+        raise ValueError('a code reference check left a record that cannot be read')
+    return {workspace_id: (UncheckedReason(why['reason']), why.get('detail')) for workspace_id, why in value.items()}
 
 
 def _comparable(previous: NameHistory, observation: NameObservation, reference: NamedReference) -> bool:
@@ -479,4 +609,5 @@ class NameReview:
 __all__ = ['ABSENCE_SECONDS', 'ROUND_BATCH_PAUSE_SECONDS', 'ROUND_BATCH_ROWS', 'ROUND_RECORD_ROWS', 'AssertionBasis', 'FileNameMatch',
            'assertion_basis', 'NameTarget', 'current_targets', 'read_assertion_targets', 'round_batches',
            'NameObservation', 'NameHistory', 'NameReview', 'NameCapture', 'FinishedNameScan', 'NameObservationMarker', 'FileObservation',
-           'advance_history', 'advance_round', 'countdown_start', 'missing_workspaces']
+           'advance_history', 'advance_round', 'countdown_start', 'missing_workspaces', 'CheckRecord',
+           'UncheckedReason', 'UnfinishedReason']
