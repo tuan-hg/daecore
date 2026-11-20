@@ -538,6 +538,10 @@ _UNFINISHED = {
         "The latest check could not save its results, because projects, settings or the index changed while it "
         "ran or the memory store was busy, so it must run again."
     ),
+    UnfinishedReason.UNACCOUNTED: (
+        "The latest check's results did not match the names it set out to check, so it published nothing and "
+        "the previous results still show."
+    ),
 }
 
 
@@ -599,7 +603,7 @@ def summarize_round_records(records, enabled: Mapping[str, str]) -> tuple[str, d
     they were written.
 
     ``enabled`` maps each enabled workspace's id to the name an operator knows it by. Most severe first: one
-    of the last ``_RECENT_CHECKS`` finished checks did not account for the names it observed; the last
+    of the last ``_RECENT_CHECKS`` checks did not account for the names it set out to check; the last
     ``_UNFINISHED_IN_A_ROW`` checks did not finish; that many finished checks in a row could not check a
     workspace; that many of a workspace's checks in a row held names back for files being written. The
     counts hold every condition, and a stall's latest reason shows even under a more severe one, since checks
@@ -609,7 +613,7 @@ def summarize_round_records(records, enabled: Mapping[str, str]) -> tuple[str, d
         return "code_reference_checks_not_recorded", {}, ()
     finished = [record for record in records if record.finished]
     recent = finished[-_RECENT_CHECKS:]
-    miscounted = sum(1 for record in recent if record.unaccounted)
+    miscounted = sum(1 for record in records[-_RECENT_CHECKS:] if record.miscounted)
     unfinished = next((index for index, record in enumerate(reversed(records)) if record.finished), len(records))
     unchecked, blocked = [], []
     for workspace_id, label in sorted(enabled.items(), key=lambda item: item[1]):
@@ -649,7 +653,7 @@ def _enabled_workspaces(home: Path) -> dict[str, str]:
 
 
 class CodeReferenceChecksProvider:
-    """Code reference checks: each finished check accounts for every name it observed, checks finish, every
+    """Code reference checks: each check's results match the names it set out to check, checks finish, every
     enabled project is checked, and files being written do not leave names inconclusive check after
     check. It reads the checks' records in the daemon's log and the registry, never the store."""
 

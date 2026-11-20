@@ -8,16 +8,13 @@ from unittest.mock import ANY
 
 import pytest
 
-from daecore.config import load_authority, resolve_workspace_policy
 from daecore.memory import index_projection, name_state
-from daecore.memory.name_state import ABSENCE_SECONDS, NameObservation
-from daecore.retrieval.name_history import current_observation_epoch
+from daecore.memory.name_state import ABSENCE_SECONDS, outside_every_root, root_parts, target_key
 from daecore.storage.index import connections
-from daecore.storage.index.name_inventory import InventoryWriter
 from daecore.time_utils import utc_now
-from daecore.workspace.filesystem import root_identity
 from daecore.workspace.registry import Registry, load_registry, save_registry
 from tests._helpers.evidence_ids import shown
+from tests._helpers.name_rounds import publish_round
 from tests._helpers.replies import rendered
 from tests.server.test_memory_read_facts import _views
 from tests.server.test_recall_support import served as served
@@ -44,52 +41,24 @@ def remember(served, text, *, project=True):
     return record
 
 
-def legacy_capture(store, capture, records):
-    """A capture as rounds made it before only owned memories were tracked: ``records``' names checked too."""
-    from daecore.memory.name_state import assertion_basis, current_targets
-
-    added = []
-    for record in records:
-        basis = assertion_basis(record, store.subject_events_for_record(record.id),
-                                store.database.undone_effects_for_record(record.id))
-        added.extend(current_targets(record, basis))
-    targets = (*capture.targets, *added)
-    return replace(capture, targets=targets, histories=store.name_histories({target.record_id for target in targets}),
-                   extracted=capture.extracted | {(target.record_id, target.assertion_id, target.key) for target in added})
-
-
-def observe(served, *, present=False, age=0, boot=None, complete=True, cancelled=None, before_commit=None, legacy=()):
-    _, base, store = served
-    registry = load_registry()
-    registry = Registry(tuple(replace(entry, root_identity=root_identity(Path(entry.root_path)))
-                              for entry in registry.workspaces))
-    save_registry(registry)
-    authority = load_authority('ordinary')
-    scans = []
-    start = utc_now().timestamp() - age
-    with closing(connections.open_db(base)) as conn:
-        for entry in registry.workspaces:
-            writer = InventoryWriter(conn, entry.workspace_id, started_at=start,
-                boot_id=boot or current_observation_epoch(), root_identity=entry.root_identity,
-                policy_hash=resolve_workspace_policy(authority, entry.workspace_id).policy_hash)
-            scans.append(writer.finish(finished_at=start + .01, coverage_hash='a' * 64,
-                         error=None if complete else 'interrupted', files_read=0))
-    # The scan is published; the store has not yet recorded what it saw.
-    if before_commit is not None:
-        before_commit()
+def observe(served, *, present=False, age=0, unchecked=None, cancelled=None):
+    """One hourly check of every enabled project, which publishes unless stopped: each check found every name
+    or none (``present``), ``unchecked`` maps a project it could not check to the reason, and a path no enabled
+    project's root holds is set aside, as the daemon's round does."""
+    _, _base, store = served
+    enabled = [entry for entry in load_registry().workspaces if not entry.disabled]
+    roots = root_parts(entry.root_path for entry in enabled)
     capture = store.capture_name_targets()
-    if legacy:
-        capture = legacy_capture(store, capture, legacy)
-    store.commit_name_observations(capture, {target: tuple(NameObservation(
-        scan.workspace_id, scan.scan_id, scan.boot_id, scan.started_at, scan.finished_at,
-        scan.coverage_hash, present if scan.complete else None) for scan in scans) for target in capture.targets},
-        cancelled=cancelled)
+    aside = frozenset(target_key(target) for target in capture.targets if outside_every_root(target.reference, roots))
+    return publish_round(store, utc_now().timestamp() - age, present, capture=capture, set_aside=aside,
+                         workspaces=tuple(entry.workspace_id for entry in enabled), unchecked=unchecked,
+                         cancelled=cancelled)
 
 
-def flag(served, *, legacy=()):
-    observe(served, present=True, age=ABSENCE_SECONDS * 2, legacy=legacy)
-    observe(served, age=ABSENCE_SECONDS + 100, legacy=legacy)
-    observe(served, legacy=legacy)
+def flag(served):
+    observe(served, present=True, age=ABSENCE_SECONDS * 2)
+    observe(served, age=ABSENCE_SECONDS + 100)
+    observe(served)
 
 
 def test_every_listing_counts_the_missing_names_and_inspect_lists_them(served, monkeypatch):
@@ -119,7 +88,7 @@ def test_every_listing_counts_the_missing_names_and_inspect_lists_them(served, m
     latest = max(workspace['missing_since'] for name in inspected['code_references']['items']
                  for workspace in name['workspaces'])
     assert latest.endswith('-05:00') and all(count['since'] == latest for count in counts)
-    assert inspected['code_references']['items'][0]['workspaces'][0]['first_seen_basis'] == 'scan'
+    assert inspected['code_references']['items'][0]['workspaces'][0]['first_seen'].endswith('-05:00')
     assert inspected['code_references']['items'][0]['workspaces'][0]['checked_at'].endswith('-05:00')
     health = rendered(tools['health'](include=['code_references']))
     assert health['code_references'] == {**QUIET, 'flagged_memories': 1,
@@ -182,42 +151,47 @@ def test_presence_clears_every_view_without_changing_revisions_or_recall_order(s
     assert rendered(tools['health'](include=['code_references']))['code_references'] == QUIET
 
 
-def test_a_round_cut_short_flags_no_stale_name_and_the_next_round_finishes_it(served, monkeypatch):
+def test_a_round_cut_short_changes_nothing_until_the_next_round_publishes(served, monkeypatch):
     monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 1)
     monkeypatch.setattr(name_state, 'ROUND_BATCH_PAUSE_SECONDS', 0)
     tools, _, _ = served
     records = [remember(served, f'The installer uses `OldInstaller{number}`.') for number in range(2)]
     flag(served)
-    assert rendered(tools['health'](include=['code_references']))['code_references']['flagged_memories'] == 2
+    flagged = {'query': {'where': {'code_references': 'flagged'}}, 'workspaces': 'all'}
 
-    # The names came back, but the job dies after one batch, so no cleanup runs.
-    checks = iter([False, True])
+    def listed():
+        return {item['id'] for item in rendered(tools['browse'](**flagged)).get('items', ())}
+
+    assert listed() == {shown(record.id) for record in records}
+    # The names came back, but the round stops after its first batch: readers keep the published result.
+    checks = iter([False] * 4 + [True])
     with pytest.raises(InterruptedError):
         observe(served, present=True, cancelled=lambda: next(checks))
-
-    # The batch it never wrote still holds the older absence, which must not stand.
+    assert listed() == {shown(record.id) for record in records}
     for record in records:
         for name, item in _views(tools, record.id):
-            assert 'code_references' not in item.get('support', {}), name
+            if name != 'explore_link':
+                assert item['support']['code_references'] == missing(1), name
     observe(served, present=True)
+    assert not listed()
     assert rendered(tools['health'](include=['code_references']))['code_references'] == QUIET
 
 
-@pytest.mark.parametrize('lost', ['boot', 'partial'])
-def test_lost_coverage_suppresses_the_warning_and_counts_the_name_as_awaiting_a_check(served, lost):
+def test_a_project_the_next_round_could_not_check_keeps_the_published_flag(served):
+    """A scan that ends unfinished leaves its project unchecked: the round carries the project's result, so the
+    flag stands. Reads take nothing from the daemon's process or its scans, so a restart changes nothing either."""
     tools, _, _ = served
     record = remember(served, 'The installer uses `OldInstaller`.')
     flag(served)
-    observe(served, boot='previous-process' if lost == 'boot' else None, complete=lost != 'partial')
+    observe(served, unchecked={entry.workspace_id: 'scan_incomplete' for entry in load_registry().workspaces})
     for name, item in _views(tools, record.id):
-        assert 'code_references' not in item.get('support', {}), name
-    # Nothing can be flagged until every workspace has a current full scan; health counts the name as
-    # awaiting a check, and says nothing to explain.
-    lost_health = rendered(tools['health'](include=['code_references']))
-    assert lost_health['code_references'] == {**QUIET, 'complete': False, 'awaiting_check': 1}
-    assert 'missing_code_references' not in [notice['code'] for notice in lost_health.get('notices', ())]
+        if name != 'explore_link':
+            assert item['support']['code_references'] == missing(1), name
+    health = rendered(tools['health'](include=['code_references']))
+    assert health['code_references'] == {**QUIET, 'flagged_memories': 1,
+                                         'review': [{'id': shown(record.id), 'missing': 1, 'since': ANY}]}
     assert rendered(tools['health'](include=['telemetry']))['code_references'] == {
-        'awaiting_check': 1, 'inconclusive': 0, 'not_tracked': 0}
+        'awaiting_check': 0, 'inconclusive': 0, 'not_tracked': 0, 'out_of_view': 0}
 
 
 def test_exact_names_continue_without_duplicates_and_reject_changed_evidence(served):
@@ -277,20 +251,16 @@ def test_memory_flag_does_not_depend_on_resolving_a_document_workspace(served, t
         assert item['support']['code_references'] == missing(1), (tool, page)
 
 
-def test_operator_count_requires_the_published_live_daemon_and_matches_mcp(served):
+def test_the_operator_count_reads_the_published_check_and_matches_mcp(served):
     from daecore.status.memory_health import build_memory_health
-    from tests.daemon.test_name_reader_identity import publish
 
     tools, _, store = served
     remember(served, 'The installer uses `OldInstaller`.')
     flag(served)
-    assert build_memory_health(store=store)['code_references'] == {'state': 'available', 'flagged_memories': None, 'recently_missing': None,
-                                                       'awaiting_check': None, 'inconclusive': None, 'not_tracked': None,
-                                                       'recently_missing_references': None}
-    publish()
-    assert build_memory_health(store=store)['code_references'] == {'state': 'available', 'flagged_memories': 1, 'recently_missing': 0,
-                                                       'awaiting_check': 0, 'inconclusive': 0, 'not_tracked': 0,
-                                                       'recently_missing_references': []}
+    # No daemon runs here: the published check is in the store, so the operator reads it directly.
+    assert build_memory_health(store=store)['code_references'] == {
+        'state': 'available', 'flagged_memories': 1, 'recently_missing': 0, 'awaiting_check': 0, 'inconclusive': 0,
+        'not_tracked': 0, 'out_of_view': 0, 'recently_missing_references': []}
     assert rendered(tools['health'](include=['code_references']))['code_references']['flagged_memories'] == 1
 
 
@@ -299,7 +269,6 @@ def test_only_owned_memories_flag_and_due_erasure_bounds_the_health_count(served
 
     from daecore.memory.consent import consent_state
     from daecore.memory.forget import FORGET_DELAY, plan_forget, schedule_forget
-    from daecore.memory.name_state import NameReview, assertion_basis, current_targets
     from daecore.memory.records.coordinates import Origin
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
@@ -308,7 +277,6 @@ def test_only_owned_memories_flag_and_due_erasure_bounds_the_health_count(served
     from daecore.sync.consent import grant_install_sources
     from tests._helpers.memory_state import set_exact_record_state
     from tests._helpers.records import make_record
-    from tests.daemon.test_name_reader_identity import publish
 
     tools, base, store = served
     source = tmp_path / 'imported'
@@ -323,18 +291,7 @@ def test_only_owned_memories_flag_and_due_erasure_bounds_the_health_count(served
         index_projection.project_record(index, imported, [1., 0., 0.])
         index.commit()
     owned = remember(served, 'The owned installer uses `OldInstaller` from `installer/setup.py`.')
-    # Rounds from before only owned memories were tracked checked the import too, and a reader acknowledged
-    # one of its disappearances: rows that stay in the store but that no reader or review action uses.
-    flag(served, legacy=(imported,))
-    basis = assertion_basis(imported, store.subject_events_for_record(imported.id),
-                            store.database.undone_effects_for_record(imported.id))
-    path = next(target for target in current_targets(imported, basis) if target.reference.value == 'installer/setup.py')
-    seen = max(row.last_seen for row in store.name_histories((imported.id,))[imported.id, basis.identity, path.key].values())
-    store.database.change_name_reviews(imported.id, memory_revision=store.observe(imported.id).memory_revision,
-                                       assertion_id=basis.identity,
-                                       entries={path.key: NameReview(seen, 'Kept by its agent.', seen + 1, None, None)})
-    kept = store.database.name_reviews((imported.id,))
-    publish()
+    flag(served)
     # The agent that wrote the import keeps it, so the same vanished names flag the owned memory alone, and
     # inspect leaves the import's code-name section and watched files out, not empty.
     assert rendered(tools['inspect'](id=owned.id))['support']['code_references'] == missing(2)
@@ -346,11 +303,11 @@ def test_only_owned_memories_flag_and_due_erasure_bounds_the_health_count(served
     names = rendered(tools['health'](include=['code_references']))['code_references']
     assert names['flagged_memories'] == 1
     assert [item['id'] for item in names['review']] == [shown(owned.id)]
-    # Neither acknowledging nor withdrawing reaches the import's stored acknowledgment.
+    # The import has no names to acknowledge or withdraw.
     for operation in ('acknowledge', 'withdraw'):
         refused = _acknowledge(tools, imported, store, ['installer/setup.py'], operation=operation)
         assert refused['error']['code'] == 'code_references_not_flagged', refused
-    assert store.database.name_reviews((imported.id,)) == kept != {}
+    assert store.database.name_reviews((imported.id,)) == {}
     config = get_context().config()
     asked = utc_now() - FORGET_DELAY - timedelta(minutes=1)
     with operation_scope('daecore.cli.forget.schedule', initiator=Initiator.CLI):
@@ -372,7 +329,7 @@ def test_one_name_can_page_its_complete_workspace_group(served, tmp_path):
         root = tmp_path / str(number)
         root.mkdir()
         entries.append(WorkspaceEntry(workspace_id=f'ws-{number:03}', display_name=f'Project {number:03}',
-                                      root_path=str(root), root_identity=root_identity(root)))
+                                      root_path=str(root)))
     save_registry(Registry(tuple(entries)))
     write_authority(home(), workspace_ids=tuple(entry.workspace_id for entry in entries))
     record = remember(served, 'The installer uses `OldInstaller`.')
@@ -417,21 +374,20 @@ def test_a_memory_not_yet_searchable_counts_its_missing_names_as_a_ranked_one_do
     assert rendered(tools['inspect'](id=record.id))['support']['code_references'] == missing(1)
 
 
-def test_unreadable_names_inventory_keeps_all_memory_views_readable(served, monkeypatch):
+def test_an_unreadable_project_list_leaves_the_review_queue_unknown(served, monkeypatch):
     tools, _, _ = served
     record = remember(served, 'The installer uses `OldInstaller`.')
     flag(served)
 
     def unavailable(*_args, **_kwargs):
-        raise OSError('derived inventory read failed')
+        raise OSError('the project list could not be read')
 
-    monkeypatch.setattr('daecore.storage.index.name_inventory.read_scan', unavailable)
-    for tool, item in _views(tools, record.id):
-        assert item['content'] == record.content, tool
-        assert 'code_references' not in item.get('support', {}), tool
+    monkeypatch.setattr('daecore.workspace.registry.load_registry_cached', unavailable)
     unknown = rendered(tools['health'](include=['code_references']))
     assert 'code_references' not in unknown
     assert 'code_reference_queue_unavailable' in {notice['code'] for notice in unknown['notices']}
+    inspected = rendered(tools['inspect'](id=record.id))
+    assert inspected['content'] == record.content and 'code_references' not in inspected.get('support', {}), inspected
 
 
 def test_unreadable_canonical_history_is_still_an_inspection_failure(served, monkeypatch):
@@ -445,7 +401,7 @@ def test_unreadable_canonical_history_is_still_an_inspection_failure(served, mon
     def unreadable(*_args, **_kwargs):
         raise MemoryStoreIntegrityError('canonical history is damaged')
 
-    monkeypatch.setattr(CanonicalDatabase, 'name_histories', unreadable)
+    monkeypatch.setattr(CanonicalDatabase, 'name_round_names', unreadable)
     page = rendered(tools['inspect'](id=record.id))
     assert page['outcome'] == 'error' and page['error']['code'] == 'memory_store_integrity'
 
@@ -456,14 +412,9 @@ def _acknowledge(tools, record, store, names, *, operation='acknowledge', conten
                                              memory_revision=store.observe(record.id).memory_revision, **arguments))
 
 
-def test_acknowledging_before_any_index_exists_is_a_typed_refusal(served, monkeypatch):
-    from types import SimpleNamespace
-
-    from daecore.storage.index import profiles
-
+def test_acknowledging_before_any_check_publishes_is_a_typed_refusal(served):
     tools, _, store = served
     record = remember(served, 'The installer uses `OldInstaller`.')
-    monkeypatch.setattr(profiles, 'read_index_profile', lambda _path: SimpleNamespace(exists=False))
 
     reply = _acknowledge(tools, record, store, ['OldInstaller'])
 
@@ -527,7 +478,7 @@ def test_an_acknowledgment_covers_only_names_flagged_now_and_only_their_sighting
 
 def test_a_withdrawn_acknowledgment_counts_its_name_only_if_flagged_again(served):
     """Withdrawing returns a name to its state now, which need not be flagged: here the only
-    workspace that ever held the name is disabled, so no workspace tracks it any more."""
+    workspace that ever held the name is disabled, so after the next check no workspace tracks it."""
     from daecore.paths import home
     from daecore.workspace.registry import WorkspaceEntry, register_workspace
 
@@ -543,6 +494,7 @@ def test_a_withdrawn_acknowledgment_counts_its_name_only_if_flagged_again(served
     observe(served)
     save_registry(Registry(tuple(replace(entry, disabled=True) if entry.workspace_id == 'ws-test' else entry
                                  for entry in load_registry().workspaces)))
+    observe(served)
 
     reply = _acknowledge(tools, record, store, ['OldInstaller'], operation='withdraw')
 
@@ -672,26 +624,29 @@ def test_health_explains_its_review_once_and_reads_every_figure_with_its_queue(s
         return [notice['code'] for notice in reply.get('notices', ())].count('missing_code_references')
 
     both = rendered(tools['health'](include=['code_references', 'telemetry']))
-    assert both['code_references'] == {**QUIET, 'flagged_memories': 1, 'not_tracked': 0,
+    assert both['code_references'] == {**QUIET, 'flagged_memories': 1, 'not_tracked': 0, 'out_of_view': 0,
                                        'review': [{'id': shown(record.id), 'missing': 1, 'since': ANY}]}
     assert explained(both) == 1
     # The explanation describes the review; it never changes how the service itself is doing.
     assert both['outcome'] == rendered(tools['health']())['outcome']
     figures = rendered(tools['health'](include=['telemetry']))
-    assert figures['code_references'] == {'awaiting_check': 0, 'inconclusive': 0, 'not_tracked': 0}
+    assert figures['code_references'] == {'awaiting_check': 0, 'inconclusive': 0, 'not_tracked': 0,
+                                          'out_of_view': 0}
     assert explained(figures) == 0
 
 
-def test_the_flagged_condition_says_flags_are_unknown_while_a_workspace_lacks_a_full_scan(served):
+def test_the_flagged_condition_says_flags_are_unknown_until_a_check_publishes(served):
     tools, _, _ = served
-    remember(served, 'The installer uses `OldInstaller`.')
-    flag(served)
-    observe(served, complete=False)
+    record = remember(served, 'The installer uses `OldInstaller`.')
+    flagged = {'query': {'where': {'code_references': 'flagged'}}, 'workspaces': 'all'}
 
-    page = rendered(tools['browse'](query={'where': {'code_references': 'flagged'}}, workspaces='all'))
-
+    page = rendered(tools['browse'](**flagged))
     assert not page.get('items')
     assert 'code_references_incomplete' in [notice['code'] for notice in page['notices']]
+    flag(served)
+    page = rendered(tools['browse'](**flagged))
+    assert [item['id'] for item in page['items']] == [shown(record.id)]
+    assert 'code_references_incomplete' not in [notice['code'] for notice in page['notices']]
 
 
 def test_the_flagged_queue_is_read_once_until_a_memory_or_its_names_change(served, monkeypatch):
@@ -721,28 +676,6 @@ def test_the_flagged_queue_is_read_once_until_a_memory_or_its_names_change(serve
     assert _acknowledge(tools, record, store, ['OldInstaller'])['outcome'] == 'acknowledged'
     assert not rendered(tools['browse'](**flagged)).get('items')
     assert len(reads) == 3
-
-
-def test_the_queue_takes_in_what_a_round_commits_before_it_finishes(served, monkeypatch):
-    monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 1)
-    monkeypatch.setattr(name_state, 'ROUND_BATCH_PAUSE_SECONDS', 0)
-    tools, _, _ = served
-    records = [remember(served, f'The installer uses `OldInstaller{number}`.') for number in range(2)]
-    flag(served)
-    flagged = {'query': {'where': {'code_references': 'flagged'}}, 'workspaces': 'all'}
-
-    def listed():
-        return {item['id'] for item in rendered(tools['browse'](**flagged)).get('items', ())}
-
-    assert listed() == {shown(record.id) for record in records}
-    # A new scan publishes and the queue is read before the store records what it saw: nothing can be
-    # checked against it yet. The round then dies after its first batch, before it finishes.
-    seen, checks = [], iter([False, True])
-    with pytest.raises(InterruptedError):
-        observe(served, cancelled=lambda: next(checks), before_commit=lambda: seen.append(listed()))
-    assert seen == [set()]
-    # The batch it did commit checks one memory against the new scan, and the queue shows it.
-    assert len(listed()) == 1
 
 
 def test_saving_a_flagged_memory_again_waits_for_a_new_check_of_its_names(served):

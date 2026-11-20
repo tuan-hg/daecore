@@ -22,17 +22,26 @@ UNSTABLE = 'code_reference_files_unstable'
 pytest_plugins = ('tests.daemon.test_name_observation',)
 
 
-def checked(*, unaccounted=0, unchecked=(), **workspaces):
-    """A finished check's record: the workspaces it checked, and those it could not."""
-    return {'kind': 'code_references.round_checked', 'level': 'info', 'unaccounted': unaccounted,
+def checked(*, unaccounted=None, unchecked=(), **workspaces):
+    """A finished check's record: the workspaces it checked, and those it could not. ``unaccounted`` is the net
+    count discrepancy records written before release 2 carried."""
+    return {'kind': 'code_references.round_checked', 'level': 'info',
+            **({} if unaccounted is None else {'unaccounted': unaccounted}),
             'unchecked': {workspace: {'reason': 'workspace_unavailable'} for workspace in unchecked},
             'workspaces': {key.replace('_', '-'): value for key, value in workspaces.items()}}
 
 
 def unfinished(reason='cancelled'):
-    # A check that must run again names the workspaces it could not check, none here.
+    # A check that must run again names the workspaces it could not check, none here; a refused one counts the
+    # results it missed and those it did not expect.
     return {'kind': 'code_references.round_unfinished', 'level': 'info', 'reason': reason,
-            **({'unchecked': {}} if reason == 'must_run_again' else {})}
+            **({'unchecked': {}} if reason == 'must_run_again' else {}),
+            **({'missing': 1, 'unexpected': 0} if reason == 'unaccounted' else {})}
+
+
+def refused():
+    """A check whose staged results did not match the names it set out to check, so it published nothing."""
+    return {**unfinished('unaccounted'), 'level': 'warn'}
 
 
 def times(count, row):
@@ -78,15 +87,17 @@ def test_before_any_check_ends_doctor_says_none_is_recorded(tmp_path):
     assert (result.verdict, result.reason_code) == (ObservationVerdict.PASS, 'code_reference_checks_not_recorded')
 
 
-def test_a_name_left_unaccounted_for_warns_until_24_more_checks_finish(tmp_path):
-    lost = checked(unaccounted=1, ws_a={'eligible': 3, 'concluded': 2}, ws_b=CLEAN)
-    reason, counts, _details = assess(tmp_path, [lost, *times(23, checked(**BOTH))])
+def test_a_refused_publication_warns_while_it_is_one_of_the_last_24_checks(tmp_path):
+    reason, counts, _details = assess(tmp_path, [refused(), *times(23, checked(**BOTH))])
     assert (reason, counts['miscounted_checks'], counts['finished_checks']) == (
-        'code_reference_round_unaccounted', 1, 24)
-    # Unfinished checks do not push it out of the last 24 finished ones.
-    assert assess(tmp_path, [lost, *times(23, checked(**BOTH)), *times(40, unfinished())])[0] == (
-        'code_reference_round_unaccounted')
-    assert assess(tmp_path, [lost, *times(24, checked(**BOTH))])[0] == CURRENT
+        'code_reference_round_unaccounted', 1, 23)
+    # The next hourly check runs again, and any 24 checks since leave it behind, finished or not.
+    assert assess(tmp_path, [refused(), *times(24, checked(**BOTH))])[0] == CURRENT
+    assert assess(tmp_path, [refused(), *times(24, unfinished())])[0] == CURRENT
+    # A record from before release 2 whose counts did not add up warns the same way.
+    legacy = checked(unaccounted=1, ws_a={'eligible': 3, 'concluded': 2}, ws_b=CLEAN)
+    assert assess(tmp_path, [legacy, *times(23, checked(**BOTH))])[0] == 'code_reference_round_unaccounted'
+    assert assess(tmp_path, [legacy, *times(24, checked(**BOTH))])[0] == CURRENT
 
 
 def test_checks_that_stop_finishing_warn_after_36_in_a_row(tmp_path):
@@ -162,13 +173,14 @@ def test_only_checks_that_read_a_project_say_anything_about_its_files(tmp_path):
 def test_a_stall_still_shows_under_a_miscount(tmp_path):
     from daecore.doctor.render import detail_for_counts
 
-    # Checks that keep failing never finish one that could push the miscount out of the last 24.
-    lost = checked(unaccounted=1, ws_a={'eligible': 3, 'concluded': 2}, ws_b=CLEAN)
-    reason, counts, details = assess(tmp_path, [lost, *times(36, unfinished('must_run_again'))])
+    # A refusal among checks that keep ending unfinished: the stall's latest reason still shows.
+    rows = [checked(**BOTH), *times(13, unfinished('must_run_again')), refused(),
+            *times(22, unfinished('must_run_again'))]
+    reason, counts, details = assess(tmp_path, rows)
     assert reason == 'code_reference_round_unaccounted'
     assert details[0].startswith('The latest check could not save its results')
     assert detail_for_counts(reason, counts) == (
-        "1 recent finished check whose counts do not add up · 36 unfinished checks since the last finished one")
+        "1 recent check whose results did not match its names · 36 unfinished checks since the last finished one")
 
 
 def test_a_project_both_held_back_and_then_unreadable_counts_as_both(tmp_path):
@@ -182,19 +194,18 @@ def test_a_project_both_held_back_and_then_unreadable_counts_as_both(tmp_path):
 
 
 def test_every_record_the_check_writes_reads_back_the_same():
-    from daecore.memory.name_state import CheckRecord, RoundTally, UncheckedReason, UnfinishedReason
+    from daecore.memory.name_state import CheckRecord, UncheckedReason, UnfinishedReason
 
-    tally = RoundTally()
-    tally.observed('ws-a', 3)
-    for reason in ('concluded', 'unstable', 'held_back'):
-        tally.add('ws-a', reason)
-    tally.observed('ws-empty', 0)
+    counts = {'ws-a': {'eligible': 4, 'concluded': 1, 'unstable': 1, 'out_of_view': 1, 'changed': 1},
+              'ws-empty': {'eligible': 0}}
     skipped = [('ws-b', UncheckedReason.SCAN_INCOMPLETE, 'TraversalIncompleteError'),
                ('ws-c', UncheckedReason.WORKSPACE_UNAVAILABLE, None)]
-    records = [CheckRecord.checked(tally, skipped), CheckRecord.checked(RoundTally(), ()),
-               *(CheckRecord.unfinished(reason) for reason in UnfinishedReason),
+    records = [CheckRecord.checked(counts, skipped), CheckRecord.checked({}, ()),
+               *(CheckRecord.unfinished(reason) for reason in UnfinishedReason
+                 if reason is not UnfinishedReason.UNACCOUNTED),
                CheckRecord.unfinished(UnfinishedReason.MUST_RUN_AGAIN, unchecked=skipped),
-               CheckRecord.unfinished(UnfinishedReason.FAILED, detail='OSError')]
+               CheckRecord.unfinished(UnfinishedReason.FAILED, detail='OSError'),
+               CheckRecord.unfinished(UnfinishedReason.UNACCOUNTED, missing=2, unexpected=1)]
     for record in records:
         stored = json.loads(json.dumps({'kind': record.kind, **record.fields()}))
         assert CheckRecord.parse(stored['kind'], stored) == record
@@ -209,15 +220,13 @@ def test_every_way_a_check_can_end_unfinished_has_its_words(tmp_path):
 
 
 def test_no_corrupted_field_makes_doctor_fail(tmp_path):
-    from daecore.memory.name_state import CheckRecord, RoundTally, UncheckedReason, UnfinishedReason
+    from daecore.memory.name_state import CheckRecord, UncheckedReason, UnfinishedReason
 
-    tally = RoundTally()
-    tally.observed('ws-a', 2)
-    tally.add('ws-a', 'concluded')
-    tally.add('ws-a', 'unstable')
     skipped = [('ws-b', UncheckedReason.SCAN_INCOMPLETE, 'OSError')]
-    bases = [CheckRecord.checked(tally, skipped), CheckRecord.unfinished(UnfinishedReason.FAILED, detail='OSError'),
-             CheckRecord.unfinished(UnfinishedReason.MUST_RUN_AGAIN, unchecked=skipped)]
+    bases = [CheckRecord.checked({'ws-a': {'eligible': 2, 'concluded': 1, 'unstable': 1}}, skipped),
+             CheckRecord.unfinished(UnfinishedReason.FAILED, detail='OSError'),
+             CheckRecord.unfinished(UnfinishedReason.MUST_RUN_AGAIN, unchecked=skipped),
+             CheckRecord.unfinished(UnfinishedReason.UNACCOUNTED, missing=1, unexpected=2)]
     values = (None, True, -1, 1.5, '', 'x', [], {}, [1], {'x': 1})
 
     def mutants(fields):
@@ -239,8 +248,8 @@ def test_no_corrupted_field_makes_doctor_fail(tmp_path):
             result = provider.observe(health_contract())
             assert result.verdict in (ObservationVerdict.PASS, ObservationVerdict.WARN), fields
             tried += 1
-    # Every field of all three records, nested ones included, was tried.
-    assert tried > 150
+    # Every field of all four records, nested ones included, was tried.
+    assert tried > 180
 
 
 def test_a_record_that_contradicts_itself_cannot_clear_a_stall(tmp_path):
@@ -254,15 +263,14 @@ def test_a_record_that_contradicts_itself_cannot_clear_a_stall(tmp_path):
 def test_no_caller_can_build_a_record_that_contradicts_itself():
     import pytest
 
-    from daecore.memory.name_state import CheckRecord, RoundTally, UncheckedReason, UnfinishedReason
+    from daecore.memory.name_state import CheckRecord, UncheckedReason, UnfinishedReason
 
-    tally = RoundTally()
-    tally.observed('ws-a', 1)
-    tally.add('ws-a', 'concluded')
     unreadable = [('ws-a', UncheckedReason.WORKSPACE_UNAVAILABLE, None)]
-    for build in (lambda: CheckRecord.checked(tally, unreadable),
+    for build in (lambda: CheckRecord.checked({'ws-a': {'eligible': 1, 'concluded': 1}}, unreadable),
                   lambda: CheckRecord.unfinished(UnfinishedReason.CANCELLED, unchecked=unreadable),
-                  lambda: CheckRecord.unfinished(UnfinishedReason.CANCELLED, detail='OSError')):
+                  lambda: CheckRecord.unfinished(UnfinishedReason.CANCELLED, detail='OSError'),
+                  lambda: CheckRecord.unfinished(UnfinishedReason.CANCELLED, missing=1),
+                  lambda: CheckRecord.unfinished(UnfinishedReason.UNACCOUNTED)):
         with pytest.raises(ValueError):
             build()
 
@@ -323,8 +331,8 @@ def test_doctor_reads_what_the_hourly_check_writes(installed_workspace, tmp_path
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
         assert name_observation.name_observation_task(config)() is None
     (record,) = read_round_records(home)
-    assert (record.finished, dict(record.workspaces), record.unchecked, record.unaccounted) == (
-        True, {'ws-names': {'eligible': 0}}, {'ws-away': ('workspace_unavailable', None)}, 0)
+    assert (record.finished, dict(record.workspaces), record.unchecked, record.miscounted) == (
+        True, {'ws-names': {'eligible': 0}}, {'ws-away': ('workspace_unavailable', None)}, False)
     enabled = {entry.workspace_id: 'Names', 'ws-away': 'Away'}
     assert summarize_round_records(read_round_records(home), enabled)[0] == CURRENT
 
@@ -335,8 +343,7 @@ def test_the_provider_reads_the_records_the_daemon_log_holds():
 
     provider = CodeReferenceChecksProvider(home(), workspaces=lambda: {'ws-a': 'Alpha'})
     assert provider.observe(health_contract()).reason_code == 'code_reference_checks_not_recorded'
-    append_daemon_event('code_references.round_checked', 'warn', workspaces={'ws-a': {'eligible': 2, 'concluded': 1}},
-                        unchecked={}, unaccounted=1)
+    append_daemon_event('code_references.round_unfinished', 'warn', reason='unaccounted', missing=1, unexpected=0)
     result = provider.observe(health_contract())
     assert (result.verdict, result.reason_code, result.counts['miscounted_checks']) == (
         ObservationVerdict.WARN, 'code_reference_round_unaccounted', 1)
@@ -369,7 +376,10 @@ def test_a_check_record_that_cannot_be_read_makes_the_records_unavailable(tmp_pa
                    # Parts of the other kind of record, or a part the reason never carries.
                    {**good, 'reason': 'failed', 'detail': 'OSError'}, {**unfinished(), 'workspaces': {}},
                    {**unfinished(), 'detail': 'OSError'},
-                   {key: value for key, value in unfinished('must_run_again').items() if key != 'unchecked'}):
+                   {key: value for key, value in unfinished('must_run_again').items() if key != 'unchecked'},
+                   # A refusal names how many results it missed and did not expect, and only a refusal does.
+                   {**refused(), 'missing': -1}, {key: value for key, value in refused().items() if key != 'unexpected'},
+                   {**refused(), 'missing': 0, 'unexpected': 0}, {**unfinished(), 'missing': 1, 'unexpected': 0}):
         write_log(tmp_path, [good, broken])
         result = CodeReferenceChecksProvider(tmp_path, workspaces=lambda: ENABLED).observe(health_contract())
         assert (result.verdict, result.reason_code) == (

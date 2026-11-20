@@ -13,12 +13,7 @@ import pytest
 
 from daecore.config import SourceConfig, UpdatesConfig, load_authority, resolve_workspace_policy
 from daecore.daemon_process import name_observation
-from daecore.memory.name_state import (
-    ABSENCE_SECONDS,
-    assertion_basis,
-    current_targets,
-    missing_workspaces,
-)
+from daecore.memory.name_state import ABSENCE_SECONDS, assertion_basis, current_targets
 from daecore.memory.store import MemoryStore
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
@@ -28,6 +23,7 @@ from daecore.storage.index.name_inventory import decode_tokens, inventory_files,
 from daecore.workspace.registry import Registry, WorkspaceEntry, register_workspace, save_registry
 from tests._authority_fixtures import write_authority
 from tests._helpers.git import run_git
+from tests._helpers.name_rounds import flags, histories
 from tests.retrieval._workspace_manifest_support import persist_workspace_manifest
 
 
@@ -148,9 +144,9 @@ def test_a_round_without_memories_checks_each_project_with_no_names(installed_wo
     # The round leaves one record that names both projects, with the same reason a round with memories
     # gives: no store must not hide a project it could not check.
     (record,) = [event for event in events if event['kind'].startswith('code_references.')]
-    assert (record['kind'], record['level'], record['workspaces'], record['unchecked'], record['unaccounted']) == (
-        'code_references.round_checked', 'warn', {'ws-names': {'eligible': 0}},
-        {'ws-away': {'reason': 'workspace_unavailable'}}, 0)
+    assert {key: record[key] for key in ('kind', 'level', 'workspaces', 'unchecked')} == {
+        'kind': 'code_references.round_checked', 'level': 'warn', 'workspaces': {'ws-names': {'eligible': 0}},
+        'unchecked': {'ws-away': {'reason': 'workspace_unavailable'}}}
 
 
 def test_an_installation_with_nothing_to_check_finishes_its_rounds(tmp_path, monkeypatch):
@@ -198,11 +194,12 @@ def test_completed_scan_is_published_even_when_no_memory_names_a_file(installed_
             registry = load_registry()
             scans = name_observation.observe_names(config, boot_id='empty-store', registry=registry)
             assert scans[0].complete
-            assert reconcile_name_history(store, config, scans, registry=registry, boot_id='empty-store') == 0
-        marker = store.database.name_observation_markers((entry.workspace_id,))[entry.workspace_id]
-        assert marker.scan_id == scans[0].scan_id
-        assert marker.finished_at == scans[0].finished_at
-        assert store.database.name_targets() == ()
+            report = reconcile_name_history(store, config, scans, registry=registry, boot_id='empty-store')
+        assert report.published
+        published = store.database.name_published_round()
+        project = store.database.name_round_projects(published)[entry.workspace_id]
+        assert (project.scan_id, project.scan_finished) == (scans[0].scan_id, scans[0].finished_at)
+        assert all(not identities for identities in store.database.name_staged_identities(published))
 
 
 def test_scan_keeps_multiple_files_and_separates_a_file_from_code_name_evidence(
@@ -225,12 +222,18 @@ def test_scan_keeps_multiple_files_and_separates_a_file_from_code_name_evidence(
             registry = load_registry()
             scans = name_observation.observe_names(config, boot_id='possible-files', registry=registry)
             assert scans[0].complete
-            reconcile_name_history(store, config, scans, registry=registry, boot_id='possible-files')
-        assert list(store.database.name_file_matches((ambiguous.id,)).values()) == [
+            assert reconcile_name_history(store, config, scans, registry=registry, boot_id='possible-files').published
+        published = store.database.name_published_round()
+
+        def files(record_id):
+            return [row.files for rows in store.database.name_round_rows(published, (record_id,), files=True).values()
+                    for row in rows.values()]
+
+        assert files(ambiguous.id) == [
             tuple((root / path).resolve().as_posix() for path in ('alpha/config.py', 'beta/config.py'))]
-        assert list(store.database.name_file_matches((mixed.id,)).values()) == [((root / 'Type.method').resolve().as_posix(),)]
+        assert files(mixed.id) == [((root / 'Type.method').resolve().as_posix(),)]
         for record in (ambiguous, mixed):
-            history = next(iter(store.name_histories((record.id,)).values()))[entry.workspace_id]
+            history = next(iter(histories(store, (record.id,)).values()))[entry.workspace_id]
             assert history.state == 'present' and history.witness_path is None
 
 
@@ -259,10 +262,9 @@ def test_real_inventory_records_absence_and_clears_it_when_a_file_returns(instal
                 scans = name_observation.observe_names(config, boot_id='integration-boot', registry=registry,
                                                        clock=lambda: instant.timestamp() + at)
                 assert scans[0].complete
-                reconcile_name_history(store, config, scans, registry=registry, boot_id='integration-boot')
-            rows = store.name_histories((record.id,))[(record.id, basis.identity, target.key)].values()
-            return missing_workspaces(rows, workspace_ids=(entry.workspace_id,),
-                                      boot_id='integration-boot', recheck_after=basis.recheck_after)
+                assert reconcile_name_history(store, config, scans, registry=registry,
+                                              boot_id='integration-boot').published
+            return flags(store, record.id)
 
         assert not observe(1)
         path = root / 'code.py'
@@ -273,8 +275,9 @@ def test_real_inventory_records_absence_and_clears_it_when_a_file_returns(instal
         else:
             path.unlink()
         assert not observe(100)
-        flagged, = observe(100 + ABSENCE_SECONDS)
-        assert flagged.moved_to == ('new.py' if change == 'exact_move' else None)
+        assert observe(100 + ABSENCE_SECONDS) == ('code.py',)
+        history = histories(store, (record.id,))[(record.id, basis.identity, target.key)][entry.workspace_id]
+        assert history.moved_to == ('new.py' if change == 'exact_move' else None)
         path.write_text('code_only_name', encoding='utf-8')
         assert not observe(200 + ABSENCE_SECONDS)
 

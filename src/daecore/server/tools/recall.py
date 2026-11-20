@@ -529,7 +529,6 @@ def recent_context(
                 # Current activity can still read canonical memory when
                 # the independently derived corpus index cannot be opened.
                 pass
-        from daecore.server.reads.links import optional_support_index
         from daecore.workspace.project_links import ProjectView
 
         registry = load_registry_or_none()
@@ -539,7 +538,7 @@ def recent_context(
             searcher=searcher,
             memory_database=store.database if store else None,
             selection=selection, policy_snapshot=policy_snapshot, cursor=cursor,
-            open_names_index=optional_support_index, kinds=kinds, since=oldest, on_projects=lambda view: names.update(view.labels),
+            kinds=kinds, since=oldest, on_projects=lambda view: names.update(view.labels),
             fits=lambda candidate: activity_fits(candidate, calendar=calendar, view=view),
         )
     except (InvalidField, WorkspaceRegistryUnavailable) as exc:

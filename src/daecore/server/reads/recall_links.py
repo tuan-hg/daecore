@@ -33,8 +33,8 @@ class RecallHint:
         # canonical identity once, within the same read snapshot.
         self.observe = cache(snapshot.observe)
         self.view = IndexCitationView(conn, access.scopes, roots=access.roots)
-        # Code names are judged against every workspace's scan, whatever documents the reply selected.
-        self.names = current_name_support(reader, conn) if reader is not None else None
+        # Code names are judged by the published check of every project, whatever documents the reply selected.
+        self.names = current_name_support(reader) if reader is not None else None
         self.flags: dict[str, dict] = {}
         self.connections: dict[str, dict[str, str]] = {}
 

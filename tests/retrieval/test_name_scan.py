@@ -519,7 +519,7 @@ def git_case(root, value):
 def test_a_file_reached_through_an_alias_holds_back_both_spellings_while_it_changes(workspace, monkeypatch):
     """A file being written is left out under the path the scan listed and the one it resolves to."""
     from daecore.file_read import FileChangedError
-    from daecore.memory.name_state import UNSTABLE, NameObservation, advance_round
+    from daecore.memory.name_state import UNSTABLE, NameObservation, decide_name
     from tests.core.test_rooted_file_read import _alias
 
     root, _ = workspace
@@ -542,9 +542,8 @@ def test_a_file_reached_through_an_alias_holds_back_both_spellings_while_it_chan
                                scan.coverage_hash, present, coverage=scan.coverage)
 
     physical = NamedReference('real/worker.py', frozenset({'path'}))
-    rows, _ = advance_round({}, (seen(before, True),), asserted_at=0, reference=physical)
-    assert advance_round(rows, (seen(during, False),), asserted_at=0, reference=physical)[1] == {
-        'ws-example': UNSTABLE}
+    row = decide_name(None, seen(before, True), asserted_at=0, reference=physical).row
+    assert decide_name(row, seen(during, False), asserted_at=0, reference=physical).outcome == UNSTABLE
 
 
 def test_declared_case_narrowing_after_restart_changes_coverage(workspace):

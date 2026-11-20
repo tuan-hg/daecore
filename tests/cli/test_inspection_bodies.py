@@ -58,7 +58,7 @@ def test_missing_code_references_say_since_when_no_check_found_each_name():
                    'memory_revision': observation_fixture(record).memory_revision, 'governance': 'owned'},
         'code_references': {'total': 2, 'items': [
             {'reference': name, 'kinds': ['identifier'], 'since': since, 'workspaces': [
-                {'workspace': 'daecore', 'missing_since': since, 'missing_basis': 'scan'}]}
+                {'workspace': 'daecore', 'missing_since': since}]}
             for name, since in (('old_name', '2026-11-01T09:00:00-05:00'), ('other_name', '2026-11-03T09:00:00-05:00'))]},
     }
     shown = render_inspection_markdown(payload)

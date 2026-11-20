@@ -333,7 +333,7 @@ def apply(conn, prepared: PreparedErasure, *, erasure_generation) -> ErasureComm
         if not batch:
             continue
         placeholders = ','.join('?' for _ in batch)
-        _name_history.remove_records(conn, batch)
+        _name_history.remove_records(conn, batch, erased=True)
         # Select in SQLite before removing the events: history length must
         # never expand a bounded record batch into an unbounded parameter list.
         conn.execute(

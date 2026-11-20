@@ -564,18 +564,19 @@ class NamesReview(TypedDict):
 
 class HealthNames(TypedDict, total=False):
     # The review queue, when asked for: owned memories a code reference gone from every workspace for
-    # 24 hours flags, references gone for less, and whether every workspace has a current full scan.
+    # 24 hours flags, references gone for less, and whether a check has published a result yet.
     flagged_memories: int
     recently_missing: int
     complete: bool
     # The first flagged memories, most recently missing first.
     review: list[NamesReview]
-    # With the queue or telemetry: references no finished check has reached since the memory was saved,
-    # and references the last check of some workspace was inconclusive for. With telemetry only: references no
-    # workspace ever held.
+    # With the queue or telemetry: references no published check has reached since the memory's text was
+    # saved, and references the last check of some workspace was inconclusive for. With telemetry only:
+    # references no workspace ever held, and references a lasting change in what a check sees may hide.
     awaiting_check: int | None
     inconclusive: int | None
     not_tracked: int | None
+    out_of_view: int | None
 
 
 class HealthPacket(ToolPacket):

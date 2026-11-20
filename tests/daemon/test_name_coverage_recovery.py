@@ -4,6 +4,7 @@ from pathlib import Path
 
 from daecore.memory.name_state import ABSENCE_SECONDS
 from daecore.memory.store import MemoryStore
+from tests._helpers.name_rounds import histories
 from tests.daemon.test_name_state_recovery import NOW, git_root, roundtrip
 
 pytest_plugins = ('tests.daemon.test_name_state_recovery',)
@@ -28,7 +29,7 @@ def test_an_ignore_edit_keeps_an_established_warning_whatever_it_hides_later(
         assert roundtrip(config, store, record, 100 + ABSENCE_SECONDS) == ['old_name']
 
     with closing(MemoryStore(config)) as store:
-        history, = next(iter(store.name_histories((record.id,)).values())).values()
+        history, = next(iter(histories(store, (record.id,)).values())).values()
         # The row follows the scope of the check that judged it, so the next change compares with this one.
         assert history.coverage.digest == history.coverage_hash == history.checked_coverage_hash
         missing_since = history.missing_since
@@ -37,5 +38,5 @@ def test_an_ignore_edit_keeps_an_established_warning_whatever_it_hides_later(
         (ignored / 'hidden.py').write_text('old_name = True\n')
         # The name now sits in a folder the ignore rules hide, outside what checks look at: the warning stays.
         assert roundtrip(config, store, record, 200 + ABSENCE_SECONDS) == ['old_name']
-        history, = next(iter(store.name_histories((record.id,)).values())).values()
+        history, = next(iter(histories(store, (record.id,)).values())).values()
         assert history.missing_since == missing_since

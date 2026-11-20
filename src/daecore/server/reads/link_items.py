@@ -87,7 +87,9 @@ class WalkItems:
         from daecore.memory.read_facts import MemoryRead
         from daecore.retrieval.name_history import current_name_support
 
-        self.memory_read = MemoryRead(store.database, citations=self.citations, admit=self._admit, names=current_name_support(store.database, conn))
+        # With no memory store, nothing names code, so no check result is read.
+        self.memory_read = MemoryRead(store.database, citations=self.citations, admit=self._admit,
+                                      names=current_name_support(store.database) if memory_available else None)
         self.observations = {}
         self._documents: dict[str, WalkDocument | None] = {}
         self._stored: dict[str, StoredDocument | None] = {}

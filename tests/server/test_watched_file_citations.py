@@ -223,22 +223,20 @@ def test_a_correction_watches_a_file_its_new_text_names(workspace):
 
 
 def test_inspect_lists_the_files_the_name_watch_stored_for_a_memorys_text(workspace, monkeypatch):
-    from daecore.memory.name_state import NameObservation
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
     from daecore.operations.runtime import operation_scope
     from daecore.server.tools import inspect as inspect_tool
+    from tests._helpers.name_rounds import publish_round
     from tests._helpers.replies import rendered
 
     store, _inventory = workspace('src/app.py')
     record = store.remember('The pool size lives in src/app.py and `.env`; `worker.run` reads it.').record
     assert 'watched_files' not in rendered(inspect_tool.inspect(id=record.id)), 'none until the watch read it'
 
-    # One name round over the workspace stores the names the watch tracks for the text.
-    capture = store.capture_name_targets()
-    seen = NameObservation('ws-test', 'scan', 'boot', 1.0, 2.0, 'a' * 64, True)
+    # One published name round over the workspace stores the names the watch tracks for the text.
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
-        assert store.commit_name_observations(capture, {target: [seen] for target in capture.targets}) is not None
+        assert publish_round(store, record.created_at.timestamp() + 1, True, workspaces=('ws-test',)).published
     # The names are read as the watch stored them, never extracted from the text again.
     monkeypatch.setattr('daecore.memory.name_state.extract_names', lambda _text: pytest.fail('extracted again'))
     shown = rendered(inspect_tool.inspect(id=record.id))

@@ -46,8 +46,10 @@ ROUND_BATCH_PAUSE_SECONDS = 0.06
 class AssertionBasis:
     identity: str
     asserted_at: float
-    recheck_after: float
     content_digest: str
+    # The latest arrival, undone correction or released hold since the assertion: results count for the text
+    # only from a check that captured it after this event. None when there is none.
+    release: str | None = None
 
 
 def _authored_assertion(event) -> bool:
@@ -78,18 +80,17 @@ def assertion_basis(record, events, undone) -> AssertionBasis:
     anchor = assertions[-1] if assertions else None
     if anchor is not None:
         asserted_at = anchor.created_at.timestamp()
-    recheck_after = max([asserted_at, *(
-        event.created_at.timestamp() for event in local
-        if event.event_type in {MemoryEventType.CORRECTION_REVERTED, MemoryEventType.HOLD_RELEASED}
-    )])
+    releases = [event for event in local
+                if event.event_type in {MemoryEventType.CORRECTION_REVERTED, MemoryEventType.HOLD_RELEASED}]
     if arrival is not None:
-        recheck_after = max(recheck_after, events[arrival].created_at.timestamp())
+        releases.append(events[arrival])
+    release = max(releases, key=lambda event: event.created_at).event_id if releases else None
     digest = hashlib.sha256(record.content.encode('utf-8')).hexdigest()
     identity = hashlib.sha256(json.dumps((record.incarnation_id, digest, written,
                                           events[arrival].event_id if arrival is not None else None,
                                           anchor.event_id if anchor is not None else None),
                                          separators=(',', ':')).encode()).hexdigest()
-    return AssertionBasis(identity, asserted_at, recheck_after, digest)
+    return AssertionBasis(identity, asserted_at, digest, release)
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,11 +150,6 @@ def current_targets(record, basis) -> tuple[NameTarget, ...]:
                             basis.content_digest, reference) for reference in extract_names(record.content))
 
 
-def read_assertion_targets(record, basis, stored):
-    """Reuse names bound to the current assertion; extract only when none were saved."""
-    return stored.get((record.id, basis.identity)) or current_targets(record, basis)
-
-
 @dataclass(frozen=True, slots=True)
 class NameObservation:
     workspace_id: str
@@ -166,34 +162,8 @@ class NameObservation:
     witness_path: str | None = None
     git_witness: str | None = None
     moved_to: str | None = None
-    provenance: str = 'scan'
     coverage: NameCoverage | None = None
     file_paths: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True, slots=True)
-class FinishedNameScan:
-    """A validated workspace scan whose reconciliation reached its end."""
-    workspace_id: str
-    scan_id: str
-    finished_at: float
-
-
-@dataclass(frozen=True, slots=True)
-class NameObservationMarker:
-    """A workspace's paging revision and last completely reconciled scan."""
-    revision: int | None = None
-    scan_id: str | None = None
-    finished_at: float | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class FileObservation:
-    """The finished name check used by file presence, independent of warning coverage."""
-    state: str
-    finished_at: float
-    scan_id: str
-    witness_path: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,62 +181,82 @@ class NameHistory:
     witness_path: str | None = None
     git_witness: str | None = None
     moved_to: str | None = None
-    first_seen_basis: str | None = None
-    missing_basis: str | None = None
-    checked_basis: str = 'scan'
     checked_coverage_hash: str | None = None
     coverage: NameCoverage | None = None
 
 
 @dataclass(frozen=True, slots=True)
+class RoundProject:
+    """One project enabled when a round began: the scan the round checked there, or why it could not check it."""
+
+    workspace_id: str
+    scan_id: str | None = None
+    boot_id: str | None = None
+    started_at: float | None = None
+    finished_at: float | None = None
+    coverage_hash: str | None = None
+    unchecked: UncheckedReason | None = None
+    detail: str | None = None  # for a scan that ended incomplete, the error's name
+    # Each file the scan listed, by its logical path under the root and its physical path, for named_file.
+    alias_paths: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class NameCapture:
+    """What a round starts from, read in one store snapshot.
+
+    ``predecessor`` is the published round, or the converted baseline before
+    the first publication; ``assertions`` maps each current assertion of a
+    tracked memory, one with no names included, to the release its results
+    must follow; ``targets`` holds their names; ``rows`` and ``results`` the
+    predecessor's rows and results for those names; ``floors`` each project's
+    latest check finish on the predecessor's rows; ``carried`` the date of the
+    result each project had in the predecessor.
+    """
+
+    predecessor: int | None
+    # How many times names have left the store, when captured: a round staged across a change publishes nothing.
+    removals: int
+    assertions: dict[tuple[str, str], str | None]
     targets: tuple[NameTarget, ...]
-    histories: dict[tuple[str, str, str], dict[str, NameHistory]]
-    erasure_generation: int
-    history_revision: int
-    # Record, assertion and name of every target the extraction rules found. An
-    # assertion binds a record's instance and text, so while it stands this
-    # answer stands too, and committing need not extract names again.
-    extracted: frozenset[tuple[str, str, str]]
-    # Record, assertion and name of every target already stored.
-    stored: frozenset[tuple[str, str, str]]
-    file_counts: dict[tuple[str, str, str, str], int] = field(default_factory=dict)
-
-    def to_write(self, observations) -> tuple[NameTarget, ...]:
-        """The targets a round has work for: those a check concluded about, those not stored yet, and stored ones
-        the extraction rules no longer find. A stored name that is still found and no check concluded about, such as a
-        path outside every enabled project, has nothing to write."""
-        return tuple(target for target in self.targets
-                     if observations.get(target) or (key := (target.record_id, target.assertion_id, target.key))
-                     not in self.stored or key not in self.extracted)
+    rows: dict[tuple[str, str, str], dict[str, RoundRow]] = field(default_factory=dict)
+    results: dict[tuple[str, str, str], NameResult] = field(default_factory=dict)
+    floors: dict[str, float] = field(default_factory=dict)
+    carried: dict[str, float] = field(default_factory=dict)
 
 
-def _round_units(targets, observations, file_counts):
-    """What one transaction must keep together, with its cost in rows.
+@dataclass(frozen=True, slots=True)
+class RoundReport:
+    """How a round ended at the store: whether it published, its counts by checked project (``TALLY_KEYS``),
+    and, when what it staged did not match the names it set out to check, how many were missing and unexpected.
+    Neither published nor miscounted, it must run again."""
 
-    A record stays whole, because a read trusts the names stored for it. One too
-    long for any transaction splits by name instead, so each workspace's evidence
-    for a name still lands together; if the round stops partway, reads of that
-    record see only the names reached until the next round finishes it.
+    published: bool
+    counts: dict[str, dict[str, int]] = field(default_factory=dict)
+    missing: int = 0
+    unexpected: int = 0
+
+
+def target_key(target: NameTarget) -> tuple[str, str, str]:
+    return target.record_id, target.assertion_id, target.key
+
+
+def round_batches(targets, costs) -> tuple[tuple[NameTarget, ...], ...]:
+    """Split a round's names into short transactions by the rows each writes (``costs`` by ``target_key``).
+
+    A record stays whole, so a reader never sees part of an assertion's names
+    from one round; one too long for any transaction splits by name instead.
     """
     records: dict[str, list[NameTarget]] = {}
     for target in targets:
         records.setdefault(target.record_id, []).append(target)
+    units = []
     for names in records.values():
-        costs = [max(1, sum(1 + len(observation.file_paths)
-                           + file_counts.get((name.record_id, name.assertion_id, name.key, observation.workspace_id), 0)
-                           for observation in observations.get(name, ()))) for name in names]
-        whole = sum(costs) + ROUND_RECORD_ROWS
-        if whole <= ROUND_BATCH_ROWS:
-            yield names, whole
-        else:
-            yield from zip(([name] for name in names), costs, strict=True)
-
-
-def round_batches(targets, observations, *, file_counts=None) -> tuple[tuple[NameTarget, ...], ...]:
-    """Split a round for short transactions by what each one reads and writes."""
+        each = [max(1, costs.get(target_key(name), 1)) for name in names]
+        whole = sum(each) + ROUND_RECORD_ROWS
+        units.extend([(names, whole)] if whole <= ROUND_BATCH_ROWS else zip(([name] for name in names), each, strict=True))
     batches, batch, rows = [], [], 0
-    for names, cost in _round_units(targets, observations, file_counts or {}):
+    for names, cost in units:
         if batch and rows + cost > ROUND_BATCH_ROWS:
             batches.append(tuple(batch))
             batch, rows = [], 0
@@ -277,58 +267,19 @@ def round_batches(targets, observations, *, file_counts=None) -> tuple[tuple[Nam
     return tuple(batches)
 
 
-# How one round's check of one workspace treated one name: it concluded whether the name is there, or why the
-# row stands as it was.
+# How a round's own check treated one name in one project (``decide_name``).
 CONCLUDED = 'concluded'
 UNSTABLE = 'unstable'  # a file being written during the scan could hold the name
 HELD_BACK = 'held_back'  # present before, missing now, under a scope that changed in a way that could hide it
 AWAITING = 'awaiting'  # the scan started before the memory's text was asserted
-UNCHECKED = 'unchecked'  # the observation carries no result, or comes from a scan older than the row
-# Why a round wrote nothing for a name it observed, the memory having moved on while it ran.
-CHANGED = 'changed'  # the memory's instance or text changed
-ERASED = 'erased'  # the memory was erased
-RETIRED = 'retired'  # the extraction rules no longer find the name
-# Every way a finished round accounts for a name it observed in a workspace it checked. A complete
-# scan always carries a result, so a name left unchecked is not accounted for.
-ACCOUNTED = (CONCLUDED, UNSTABLE, HELD_BACK, AWAITING, CHANGED, ERASED, RETIRED)
-
-
-@dataclass
-class RoundTally:
-    """What one round did with each name it observed, by workspace and reason. A workspace's names are
-    accounted for when its reasons add up to the names the round observed there."""
-
-    counts: dict[str, dict[str, int]] = field(default_factory=dict)
-
-    def observed(self, workspace_id: str, names: int) -> None:
-        self._counts(workspace_id)['eligible'] += names
-
-    def add(self, workspace_id: str, reason: str) -> None:
-        self._counts(workspace_id)[reason] += 1
-
-    def unaccounted(self) -> int:
-        """The net count discrepancy: in each workspace, how far the reasons given fall short of or exceed
-        the names the round observed there. A name counted twice and another left out cancel."""
-        return sum(abs(counts['eligible'] - sum(counts[reason] for reason in ACCOUNTED))
-                   for counts in self.counts.values())
-
-    def summary(self) -> dict[str, dict[str, int]]:
-        """The tally as the round's record shows it: each workspace's observed names and nonzero reasons."""
-        return {workspace_id: {'eligible': counts['eligible'],
-                               **{reason: counts[reason] for reason in (*ACCOUNTED, UNCHECKED) if counts[reason]}}
-                for workspace_id, counts in sorted(self.counts.items())}
-
-    def _counts(self, workspace_id: str) -> dict[str, int]:
-        counts = self.counts.get(workspace_id)
-        if counts is None:
-            # Observing a workspace with no names still enters it: the round checked it.
-            counts = self.counts[workspace_id] = dict.fromkeys(TALLY_KEYS, 0)
-        return counts
-
-
-# The counts a round's record gives for each workspace it checked: the names it observed, then each way it
-# treated them.
-TALLY_KEYS = ('eligible', *ACCOUNTED, UNCHECKED)
+# A round wrote nothing for a name it set out to check: the memory was saved again, or its text or instance
+# changed, while it ran. An erasure, or a rewrite that removes names already stored, stops the round instead.
+CHANGED = 'changed'
+# A finished round's counts for each project it checked: the names it set out to check there, then each way it
+# treated them. Records written before release 2 also counted names held back, unchecked, no longer found or
+# erased; Doctor reads those until the log rotates them away.
+TALLY_KEYS = ('eligible', 'concluded', 'unstable', 'out_of_view', 'awaiting', CHANGED)
+_RETIRED_TALLY_KEYS = ('held_back', 'unchecked', 'retired', 'erased')
 
 
 class UncheckedReason(StrEnum):
@@ -343,26 +294,33 @@ class UncheckedReason(StrEnum):
     ROOT_CHANGED = 'root_changed'
     SCAN_REPLACED = 'scan_replaced'
     INVENTORY_UNREADABLE = 'inventory_unreadable'
+    # The project's scan began before the latest check its stored rows record, as after the clock was set
+    # back; its rows keep their order of dates by waiting until the clock passes that check.
+    CLOCK_SET_BACK = 'clock_set_back'
 
 
 class UnfinishedReason(StrEnum):
-    """Why a round ended without finishing."""
+    """Why a round ended without publishing."""
 
     INDEX_UNAVAILABLE = 'index_unavailable'
     MUST_RUN_AGAIN = 'must_run_again'  # the registry, a policy or the index changed, or the store was busy
     CANCELLED = 'cancelled'  # a stop, an update or an index rebuild
     FAILED = 'failed'
+    # Its results did not match the names it set out to check: a defect, so it published nothing.
+    UNACCOUNTED = 'unaccounted'
 
 
 @dataclass(frozen=True, slots=True)
 class CheckRecord:
     """The one record a round leaves in the daemon's log when it ends. The round writes it with ``checked`` or
-    ``unfinished`` and Doctor reads it with ``parse``, which accepts the shapes those can write and no record
-    whose parts contradict each other; a zero count written out is the only difference it lets through.
+    ``unfinished`` and Doctor reads it with ``parse``, which accepts the shapes those can write, and those earlier
+    releases wrote, and no record whose parts contradict each other; a zero count written out is the only
+    difference it lets through.
 
-    A finished round names each workspace it checked, with its counts, and each enabled workspace it could not
-    check, with the reason; an unfinished one names its reason and, when it must run again, the workspaces it
-    could not check. A failed round's ``detail`` names the error.
+    A finished round names each project it checked, with its counts, and each enabled project it could not
+    check, with the reason; an unfinished one names its reason and, when it must run again, the projects it
+    could not check. A failed round's ``detail`` names the error; an unaccounted one counts the results missing
+    and those it did not expect. ``unaccounted`` is the net count discrepancy records before release 2 carried.
     """
 
     finished: bool
@@ -371,6 +329,8 @@ class CheckRecord:
     unaccounted: int = 0
     reason: UnfinishedReason | None = None
     detail: str | None = None
+    missing: int = 0
+    unexpected: int = 0
 
     FINISHED: ClassVar[str] = 'code_references.round_checked'
     UNFINISHED: ClassVar[str] = 'code_references.round_unfinished'
@@ -378,33 +338,44 @@ class CheckRecord:
     def __post_init__(self) -> None:
         # No caller can make a record that contradicts itself, so none is ever written.
         if self.finished:
-            if self.reason is not None or self.detail is not None or self.workspaces.keys() & self.unchecked.keys():
+            if (self.reason is not None or self.detail is not None or self.missing or self.unexpected
+                    or self.workspaces.keys() & self.unchecked.keys()):
                 raise ValueError('a finished check names no end reason and no workspace both checked and not')
         elif (self.workspaces or self.unaccounted or self.reason is None
               or (self.unchecked and self.reason is not UnfinishedReason.MUST_RUN_AGAIN)
-              or (self.detail is not None and self.reason is not UnfinishedReason.FAILED)):
-            raise ValueError('an unfinished check names only its reason, a failure its error, and a rerun the '
-                             'workspaces it could not check')
+              or (self.detail is not None and self.reason is not UnfinishedReason.FAILED)
+              or ((self.missing or self.unexpected) and self.reason is not UnfinishedReason.UNACCOUNTED)
+              or (self.reason is UnfinishedReason.UNACCOUNTED and not (self.missing or self.unexpected))):
+            raise ValueError('an unfinished check names only its reason, a failure its error, a rerun the '
+                             'workspaces it could not check, and an unaccounted one what it missed')
 
     @classmethod
-    def checked(cls, tally: RoundTally, unchecked) -> CheckRecord:
-        """A finished round: ``unchecked`` holds ``(workspace_id, reason, detail)`` for each workspace it could not
-        check."""
-        return cls(True, workspaces=tally.summary(), unchecked=_why_unchecked(unchecked),
-                   unaccounted=tally.unaccounted())
+    def checked(cls, counts, unchecked) -> CheckRecord:
+        """A finished round: ``counts`` maps each project it checked to its counts (``TALLY_KEYS``), and
+        ``unchecked`` holds ``(workspace_id, reason, detail)`` for each project it could not check."""
+        return cls(True, workspaces={key: {name: value for name, value in value.items() if value or name == 'eligible'}
+                                     for key, value in sorted(counts.items())},
+                   unchecked=_why_unchecked(unchecked))
 
     @classmethod
-    def unfinished(cls, reason: UnfinishedReason, *, detail: str | None = None, unchecked=()) -> CheckRecord:
-        return cls(False, unchecked=_why_unchecked(unchecked), reason=UnfinishedReason(reason), detail=detail or None)
+    def unfinished(cls, reason: UnfinishedReason, *, detail: str | None = None, unchecked=(), missing: int = 0,
+                   unexpected: int = 0) -> CheckRecord:
+        return cls(False, unchecked=_why_unchecked(unchecked), reason=UnfinishedReason(reason), detail=detail or None,
+                   missing=missing, unexpected=unexpected)
 
     @property
     def kind(self) -> str:
         return self.FINISHED if self.finished else self.UNFINISHED
 
     @property
+    def miscounted(self) -> bool:
+        """Whether the round's results did not match the names it set out to check."""
+        return bool(self.unaccounted) or self.reason is UnfinishedReason.UNACCOUNTED
+
+    @property
     def level(self) -> str:
-        """A warning when the round left names unaccounted for, could not check a workspace, or failed."""
-        return 'warn' if self.unaccounted or self.unchecked or self.reason is UnfinishedReason.FAILED else 'info'
+        """A warning when the round miscounted, could not check a workspace, or failed."""
+        return 'warn' if self.miscounted or self.unchecked or self.reason is UnfinishedReason.FAILED else 'info'
 
     def fields(self) -> dict:
         """The record's fields as the daemon's log stores them."""
@@ -412,26 +383,33 @@ class CheckRecord:
                      for workspace_id, (reason, detail) in sorted(self.unchecked.items())}
         if self.finished:
             return {'workspaces': {key: dict(counts) for key, counts in self.workspaces.items()},
-                    'unchecked': unchecked, 'unaccounted': self.unaccounted}
+                    'unchecked': unchecked}
         return {'reason': str(self.reason), **({'detail': self.detail} if self.detail else {}),
-                **({'unchecked': unchecked} if self.reason is UnfinishedReason.MUST_RUN_AGAIN else {})}
+                **({'unchecked': unchecked} if self.reason is UnfinishedReason.MUST_RUN_AGAIN else {}),
+                **({'missing': self.missing, 'unexpected': self.unexpected}
+                   if self.reason is UnfinishedReason.UNACCOUNTED else {})}
 
     @classmethod
     def parse(cls, kind: str, row: Mapping) -> CheckRecord:
-        """The record a log row of ``kind`` holds; ValueError for any shape ``fields`` cannot write."""
+        """The record a log row of ``kind`` holds; ValueError for any shape ``fields`` cannot write, now or before
+        release 2."""
         if kind == cls.UNFINISHED:
             reason, detail = row.get('reason'), row.get('detail')
             rerun = reason == UnfinishedReason.MUST_RUN_AGAIN
+            counted = reason == UnfinishedReason.UNACCOUNTED
             if not (isinstance(reason, str) and reason in _UNFINISHED_REASONS and _detail(row)
-                    and not row.keys() & {'workspaces', 'unaccounted'} and ('unchecked' in row) == rerun):
+                    and not row.keys() & {'workspaces', 'unaccounted'} and ('unchecked' in row) == rerun
+                    and (counted == ('missing' in row) == ('unexpected' in row))
+                    and (not counted or (_count(row['missing']) and _count(row['unexpected'])))):
                 raise ValueError('an unfinished code reference check left a record that cannot be read')
             return cls(False, unchecked=_parse_unchecked(row['unchecked']) if rerun else {},
-                       reason=UnfinishedReason(reason), detail=detail)
+                       reason=UnfinishedReason(reason), detail=detail,
+                       missing=row.get('missing', 0), unexpected=row.get('unexpected', 0))
         if kind != cls.FINISHED:
             raise ValueError(f'{kind!r} is not a code reference check record')
-        if row.keys() & {'reason', 'detail'}:
+        if row.keys() & {'reason', 'detail', 'missing', 'unexpected'}:
             raise ValueError('a finished code reference check left a record that cannot be read')
-        workspaces, unaccounted = row.get('workspaces'), row.get('unaccounted')
+        workspaces, unaccounted = row.get('workspaces'), row.get('unaccounted', 0)
         unchecked = _parse_unchecked(row.get('unchecked'))
         if not (isinstance(workspaces, dict) and _count(unaccounted) and not workspaces.keys() & unchecked.keys()
                 and all(_tally(counts) for counts in workspaces.values())):
@@ -458,7 +436,7 @@ def _detail(fields: Mapping) -> bool:
 
 def _tally(counts: object) -> bool:
     return (isinstance(counts, dict) and 'eligible' in counts
-            and all(key in TALLY_KEYS and _count(value) for key, value in counts.items()))
+            and all(key in (*TALLY_KEYS, *_RETIRED_TALLY_KEYS) and _count(value) for key, value in counts.items()))
 
 
 def _parse_unchecked(value: object) -> dict[str, tuple[UncheckedReason, str | None]]:
@@ -512,14 +490,12 @@ def decide_name(previous: NameHistory | None, observation: NameObservation, *, a
     last = None if previous is None else previous.last_seen
     path = None if previous is None else previous.witness_path
     witness = None if previous is None else previous.git_witness
-    first_basis = None if previous is None else previous.first_seen_basis
     coverage, description = observation.coverage_hash, observation.coverage
-    missing, moved, missing_basis = None, None, None
+    missing, moved = None, None
     if observation.started_at <= asserted_at:
         return NameDecision(AWAITING)
     if observation.present:
         state = 'present'
-        first_basis = observation.provenance if first is None else first_basis
         first = observation.started_at if first is None else first
         last = observation.finished_at
         path, witness = observation.witness_path, observation.git_witness
@@ -537,121 +513,213 @@ def decide_name(previous: NameHistory | None, observation: NameObservation, *, a
             missing = (previous.missing_since if previous is not None and previous.state == 'absent'
                        and previous.missing_since is not None else observation.finished_at)
         state = 'absent'
-        missing_basis = (previous.missing_basis if previous is not None and previous.missing_since == missing
-                         else observation.provenance)
         moved = observation.moved_to
     return NameDecision(CONCLUDED, NameHistory(
         observation.workspace_id, state, coverage, first, last, missing, observation.started_at,
-        observation.finished_at, observation.scan_id, observation.boot_id, path, witness, moved, first_basis,
-        missing_basis, observation.provenance, observation.coverage_hash, description))
+        observation.finished_at, observation.scan_id, observation.boot_id, path, witness, moved,
+        observation.coverage_hash, description))
 
 
-def advance_history(previous: NameHistory | None, observation: NameObservation, *, asserted_at: float,
-                    reference: NamedReference) -> tuple[NameHistory | None, str]:
-    """This observation's row, or None when the earlier row stands, and what the check did (``decide_name``).
+# How one round decides each code name's rows and result. A round builds a complete result from the
+# published round before it (its predecessor). For each name it keeps one row per project: decided afresh in
+# each project it checked (``decide_name``), carried from the predecessor in an enabled project it could not
+# check, and retained for a project no longer enabled. From those rows it works out the name's one result,
+# which readers show once live eligibility, acknowledgments and fresh-check rules apply. Which evidence is
+# newer follows the order of rounds, never their times: a round's own scans are newer than anything its
+# predecessor rests on, and the latest sighting across projects is the one from the latest round. Times only
+# date a disappearance and run its 24-hour wait.
 
-    An observation without a result or a scope, or one that looks older than the
-    row by its own times, is not used (``UNCHECKED``).
+# A row's outcome in a round: what that round's own check concluded or why it could not conclude, or why the row
+# stands as an earlier round left it (``carried`` for an enabled project the round could not check, ``retained``
+# for one no longer enabled).
+OUTCOMES = {CONCLUDED: 'concluded', UNSTABLE: 'unstable', HELD_BACK: 'out_of_view', AWAITING: 'awaiting'}
+FRESH_OUTCOMES = frozenset(OUTCOMES.values())
+CARRIED, RETAINED = 'carried', 'retained'
+# A name's result in a round, before live eligibility, acknowledgments and fresh-check rules apply.
+RESULT_STATES = ('present', 'gone', 'recently_missing', 'awaiting', 'inconclusive', 'out_of_view', 'not_tracked',
+                 'set_aside')
+# Doctor counts a name blocked by a file being written in this many published checks in a row.
+UNSTABLE_LIMIT = 24
+
+
+@dataclass(frozen=True, slots=True)
+class RoundRow:
+    """One name's row in one project, as a round keeps it."""
+
+    history: NameHistory  # state 'present', 'absent', 'out_of_view' or 'unknown' (nothing concluded yet)
+    outcome: str  # one of FRESH_OUTCOMES, CARRIED or RETAINED
+    reason: str | None = None  # why the name is out of view, from the change that first hid it
+    sighting_round: int | None = None  # the round of ``history.last_seen``; None for a converted sighting
+    unstable_run: int = 0  # published checks in a row a file being written blocked it, up to UNSTABLE_LIMIT
+    files: tuple[str, ...] = ()  # the physical files the check that found the name matched, while present
+
+
+@dataclass(frozen=True, slots=True)
+class NameResult:
+    """One name's result in a round, before live eligibility, acknowledgments and fresh-check rules apply.
+
+    A disappearance keeps its ``since`` date and ``disappearance`` identity through any later round that cannot
+    show the name, until a check sees it again.
     """
-    last = None if previous is None else previous.last_seen
-    # Retrying one finished scan is the same evidence. Its start naturally
-    # precedes its own last-seen finish; that does not make it an older scan.
-    same_scan = (previous is not None and previous.scan_id == observation.scan_id
-                 and previous.boot_id == observation.boot_id
-                 and previous.checked_start == observation.started_at
-                 and previous.checked_finish == observation.finished_at
-                 and previous.checked_coverage_hash == observation.coverage_hash)
-    if not (observation.present is not None and observation.coverage_hash is not None
-            and observation.finished_at >= observation.started_at
-            and (previous is None or observation.started_at >= previous.checked_start)
-            and (last is None or observation.started_at >= last or same_scan)):
-        return None, UNCHECKED
-    decision = decide_name(previous, observation, asserted_at=asserted_at, reference=reference)
-    return decision.row, decision.outcome
+
+    state: str  # present, gone, recently_missing, awaiting, inconclusive, out_of_view, not_tracked or set_aside
+    since: float | None = None  # when the disappearance began
+    disappearance: str | None = None  # identifies the latest published sighting before the loss
+    evidence_start: float | None = None  # the earliest start among the scans behind the result
 
 
-def advance_round(previous: dict[str, NameHistory], observations, *, asserted_at: float,
-                  reference: NamedReference) -> tuple[dict[str, NameHistory], dict[str, str]]:
-    """The rows this round concluded about, and what it did in each workspace.
+def disappearance_id(target_key: tuple[str, str, str], row: RoundRow) -> str:
+    """An opaque identity for the disappearance following ``row``'s sighting of the name ``target_key`` names
+    (record, assertion, name): the round that saw it, or, for a converted sighting, its time."""
+    sighting = ['round', row.sighting_round] if row.sighting_round is not None else ['time', row.history.last_seen]
+    material = json.dumps([*target_key, *sighting], separators=(',', ':'))
+    return hashlib.sha256(material.encode('utf-8')).hexdigest()[:16]
 
-    Each workspace is checked on its own; then a presence in any of them ends
-    the missing interval of every row the round concluded about. A row it could
-    not conclude about keeps its interval, which the latest sighting outdates
-    (``countdown_start``).
+
+def _sighting_order(row: RoundRow):
+    # A round's sighting is newer than any converted one; converted sightings order by their times.
+    return (row.sighting_round is not None, row.sighting_round or 0, row.history.last_seen)
+
+
+def _first_check(observation: NameObservation, outcome: str) -> NameHistory:
+    """A row for a name no check has concluded about yet, recording this check."""
+    return NameHistory(observation.workspace_id, 'unknown', None, None, None, None, observation.started_at,
+                       observation.finished_at, observation.scan_id, observation.boot_id,
+                       checked_coverage_hash=observation.coverage_hash)
+
+
+def _decide_row(previous: RoundRow | None, observation: NameObservation, *, round_id: int, asserted_at: float,
+                reference: NamedReference) -> RoundRow:
+    decision = decide_name(None if previous is None else previous.history, observation, asserted_at=asserted_at,
+                           reference=reference)
+    outcome = OUTCOMES[decision.outcome]
+    if decision.outcome == CONCLUDED:
+        row = decision.row
+        present = row.state == 'present'
+        sighting = round_id if present else None if previous is None else previous.sighting_round
+        return RoundRow(row, outcome, sighting_round=sighting,
+                        files=tuple(sorted(set(observation.file_paths))) if present else ())
+    if previous is None:
+        # Nothing concluded about the name yet: the row records this check and, for a file being written, the run.
+        return RoundRow(_first_check(observation, outcome), outcome,
+                        unstable_run=1 if decision.outcome == UNSTABLE else 0)
+    if decision.outcome == UNSTABLE:
+        # The row stands; only the run of blocked checks grows.
+        return replace(previous, outcome=outcome, unstable_run=min(UNSTABLE_LIMIT, previous.unstable_run + 1))
+    if decision.outcome == HELD_BACK:
+        # Out of view: the scope before the change stays the anchor, and the first change that hid it the reason;
+        # this check's scope and times are recorded as the latest.
+        history = replace(previous.history, state='out_of_view', missing_since=None, moved_to=None,
+                          checked_start=observation.started_at, checked_finish=observation.finished_at,
+                          scan_id=observation.scan_id, boot_id=observation.boot_id,
+                          checked_coverage_hash=observation.coverage_hash)
+        reason = previous.reason if previous.history.state == 'out_of_view' else decision.hidden_by
+        return RoundRow(history, outcome, reason=reason, sighting_round=previous.sighting_round)
+    return replace(previous, outcome=outcome)  # awaiting: the check began before the memory's text was asserted
+
+
+def decide_rows(previous: dict[str, RoundRow], checks: dict[str, NameObservation | None], *, round_id: int,
+                asserted_at: float, reference: NamedReference) -> dict[str, RoundRow]:
+    """One name's rows in this round, by project.
+
+    ``previous`` holds the predecessor's rows; ``checks`` each enabled project's admitted observation, or None
+    for one the round could not check. A sighting anywhere ends the missing interval and move hint of every row
+    this round concluded about.
     """
-    updated, outcomes = {}, {}
-    for item in observations:
-        row, outcomes[item.workspace_id] = advance_history(previous.get(item.workspace_id), item,
-                                                           asserted_at=asserted_at, reference=reference)
-        if row is not None:
-            updated[item.workspace_id] = row
-    if any(row.state == 'present' for row in updated.values()):
-        updated = {key: replace(row, missing_since=None, missing_basis=None, moved_to=None) for key, row in updated.items()}
-    return updated, outcomes
+    rows = {}
+    for workspace_id, row in previous.items():
+        if workspace_id not in checks:
+            rows[workspace_id] = replace(row, outcome=RETAINED)
+        elif checks[workspace_id] is None:
+            rows[workspace_id] = replace(row, outcome=CARRIED)
+    for workspace_id, observation in checks.items():
+        if observation is not None:
+            rows[workspace_id] = _decide_row(previous.get(workspace_id), observation, round_id=round_id,
+                                             asserted_at=asserted_at, reference=reference)
+    if any(_sighted(row) for row in rows.values()):
+        rows = {key: replace(row, history=replace(row.history, missing_since=None, moved_to=None))
+                if row.outcome == 'concluded' else row for key, row in rows.items()}
+    return rows
 
 
-def countdown_start(history) -> float:
-    """When a missing name's day began: the latest missing-since among the workspaces that held it,
-    never before its latest sighting in any of them. Removed and disabled workspaces' rows count too;
-    a workspace that never held the name only confirms its absence."""
-    return max([row.missing_since for row in history if row.first_seen is not None and row.missing_since is not None]
-               + [row.last_seen for row in history if row.last_seen is not None])
+def _sighted(row: RoundRow) -> bool:
+    """Whether this round's own check found the name: a row it concluded present."""
+    return row.outcome == 'concluded' and row.history.state == 'present'
 
 
-def unobserved_loss(history, workspace_ids) -> bool:
-    """Whether the name was last seen in a workspace no longer among ``workspace_ids`` that still held it.
+def decide_result(rows: dict[str, RoundRow], previous: NameResult | None, *, enabled, target_key,
+                  set_aside: bool = False) -> NameResult:
+    """One name's result from its rows in this round (``decide_rows``) and its predecessor's result.
 
-    No running check saw it go, so removing or disabling the project where it
-    was last present creates no disappearance: the name is not tracked.
+    ``enabled`` holds the projects enabled when the round began; ``set_aside`` says no enabled project's root
+    could hold the name. A sighting this round makes it present. Otherwise a disappearance whose latest sighting
+    was in a project that left without seeing the name go, or that no enabled project ever held, is not tracked.
+    A blocker this round's own checks met comes next: a file being written, a lasting change in what a check sees,
+    a check that began before the text. When the only obstacle is a project the round could not check, the
+    predecessor's result stands, since an old result can never mature a new flag. With every project checked and
+    the name absent from each, it is missing, and gone once the earliest of those checks began 24 hours after
+    the disappearance.
     """
-    seen = [row for row in history if row.last_seen is not None]
-    if not seen:
-        return False
-    latest = max(row.last_seen for row in seen)
-    # Workspaces that saw it at the same moment count together, whatever order their rows come in.
-    return any(row.last_seen == latest and row.workspace_id not in workspace_ids and row.state == 'present'
-               for row in seen)
-
-
-def missing_workspaces(history, *, workspace_ids, boot_id: str | None, recheck_after: float):
-    """A flag needs every current workspace known absent, one of them a workspace that held the name,
-    since at least 24 hours after its disappearance (``countdown_start``)."""
-    ids = frozenset(workspace_ids)
-    if not ids or not boot_id:
-        return ()
-    history = tuple(history)
-    rows = {row.workspace_id: row for row in history if row.workspace_id in ids}
-    if set(rows) != ids or any(row.state != 'absent' or row.boot_id != boot_id or row.checked_start <= recheck_after
-                               for row in rows.values()):
-        return ()
-    held = tuple(sorted((row for row in rows.values() if row.first_seen is not None), key=lambda row: row.workspace_id))
-    if not held or unobserved_loss(history, ids):
-        return ()
-    if min(row.checked_start for row in rows.values()) - countdown_start(history) < ABSENCE_SECONDS:
-        return ()
-    return held
+    carried = previous if previous is not None and previous.state != 'present' else None
+    episode = {} if carried is None else {'since': carried.since, 'disappearance': carried.disappearance}
+    if set_aside:
+        return NameResult('set_aside', **episode)
+    if not enabled:
+        return NameResult('not_tracked', **episode)
+    fresh = [row for key, row in rows.items() if key in enabled and row.outcome in FRESH_OUTCOMES]
+    start = min((row.history.checked_start for row in fresh), default=None)
+    if any(_sighted(row) for row in fresh):
+        return NameResult('present', evidence_start=start)
+    sighted = [row for row in rows.values() if row.history.last_seen is not None]
+    if sighted:
+        latest = max(map(_sighting_order, sighted))
+        left = [row for key, row in rows.items() if key not in enabled and row.history.last_seen is not None
+                and _sighting_order(row) == latest]
+        # A project that held the latest sighting and left without a check confirming the loss saw no loss, and
+        # with no enabled project holding the name, no running check can see it go.
+        if any(row.history.state != 'absent' for row in left) or not any(
+                key in enabled for key, row in rows.items() if row.history.last_seen is not None):
+            return NameResult('not_tracked', **episode)
+    outcomes = {row.outcome for row in fresh}
+    for outcome, state in (('unstable', 'inconclusive'), ('out_of_view', 'out_of_view'), ('awaiting', 'awaiting')):
+        if outcome in outcomes:
+            return NameResult(state, evidence_start=start, **episode)
+    if len(fresh) < len(enabled):
+        # Only a project the round could not check stands in the way.
+        return previous if previous is not None else NameResult('awaiting')
+    if not sighted:
+        return NameResult('not_tracked', evidence_start=start)
+    holder = max(sighted, key=_sighting_order)
+    identity = disappearance_id(target_key, holder)
+    if carried is not None and carried.disappearance == identity and carried.since is not None:
+        since = carried.since
+    else:
+        since = max(max(row.history.checked_finish for row in fresh),
+                    max(row.history.last_seen for row in sighted))
+    state = 'gone' if start >= since + ABSENCE_SECONDS else 'recently_missing'
+    return NameResult(state, since=since, disappearance=identity, evidence_start=start)
 
 
 @dataclass(frozen=True, slots=True)
 class NameReview:
     """A reader's acknowledgment that one disappearance leaves a memory valid.
 
-    ``last_seen`` names the disappearance: the name's latest sighting before it
-    went missing, in any workspace that held it. Only seeing the name again
-    moves it, so a later disappearance is new, while a failed or narrower
-    check, or a workspace added or removed, leaves it alone.
+    ``disappearance`` names it by identity: the name's latest published
+    sighting before it went missing. Only seeing the name again changes it, so
+    a later disappearance is new, while a failed or narrower check, or a
+    project added or removed, leaves it alone.
     """
 
-    last_seen: float
+    disappearance: str
     reason: str
     reviewed_at: float
     client: str | None
     model: str | None
 
 
-__all__ = ['ABSENCE_SECONDS', 'ROUND_BATCH_PAUSE_SECONDS', 'ROUND_BATCH_ROWS', 'ROUND_RECORD_ROWS', 'AssertionBasis', 'FileNameMatch',
-           'assertion_basis', 'NameTarget', 'current_targets', 'read_assertion_targets', 'round_batches',
-           'NameObservation', 'NameHistory', 'NameReview', 'NameCapture', 'FinishedNameScan', 'NameObservationMarker', 'FileObservation',
-           'NameDecision', 'decide_name', 'advance_history', 'advance_round', 'countdown_start', 'missing_workspaces',
-           'CheckRecord',
-           'UncheckedReason', 'UnfinishedReason']
+__all__ = ['ABSENCE_SECONDS', 'ROUND_BATCH_PAUSE_SECONDS', 'ROUND_BATCH_ROWS', 'ROUND_RECORD_ROWS', 'AssertionBasis',
+           'FileNameMatch', 'assertion_basis', 'NameTarget', 'current_targets',
+           'round_batches', 'target_key', 'NameObservation', 'NameHistory', 'NameReview', 'NameCapture', 'RoundProject', 'RoundReport',
+           'NameDecision', 'decide_name', 'RoundRow', 'NameResult', 'decide_rows', 'decide_result', 'disappearance_id',
+           'UNSTABLE_LIMIT', 'RESULT_STATES', 'FRESH_OUTCOMES', 'CARRIED', 'RETAINED',
+           'CheckRecord', 'UncheckedReason', 'UnfinishedReason', 'TALLY_KEYS', 'CHANGED']

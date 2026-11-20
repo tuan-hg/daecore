@@ -61,7 +61,7 @@ from daecore.sqlite_identity import sql_contract_tokens
 # Store 36 keeps corrections, their participants, effects and cancellations as canonical rows.
 # Store 37 records carried dates on standing corrections, routes on targets and undo time and attribution.
 # Store 38 retains project descriptors and confirmed links across folder removal.
-ENCRYPTED_SCHEMA_VERSION = 38
+ENCRYPTED_SCHEMA_VERSION = 39
 
 def _table_name(value: str) -> str:
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) is None:

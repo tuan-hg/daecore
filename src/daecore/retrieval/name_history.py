@@ -11,12 +11,14 @@ from pathlib import Path
 from daecore.config import load_authority, resolve_workspace_policy
 from daecore.file_read import lexical_path
 from daecore.memory.name_state import (
-    FinishedNameScan,
     NameCapture,
     NameObservation,
+    RoundProject,
+    RoundReport,
     UncheckedReason,
     outside_every_root,
     root_parts,
+    target_key,
 )
 from daecore.memory.name_support import NamesHealth
 from daecore.memory.records.authorship import MemoryAuthor
@@ -31,44 +33,47 @@ from daecore.storage.index.pointer import resolve_index_path
 
 
 def reconcile_name_history(store, config, scans, *, registry, boot_id: str, cancelled=None, capture=None,
-                           unchecked: list | None = None, tally=None):
-    """No filesystem walk or store writer lock spans the matching work.
+                           unchecked: list | None = None, clock=time.time) -> RoundReport:
+    """Match one round's scans against the names memories hold, then publish the round.
 
-    The registry captured before scanning still owns the source paths. A
-    workspace whose scan, registry entry, policy or root this round cannot
-    vouch for is not checked at all: nothing is written for it, so its rows keep
-    the scan that last concluded about them and its absence intervals resume later.
-    ``unchecked`` receives ``(workspace_id, reason, detail)`` for each
-    registered, enabled workspace left out, for the caller to record, and
-    ``tally`` (a ``RoundTally``) the names observed in each checked workspace
-    and what the round did with each of them. Without a store, no memory
-    names anything: each workspace is checked with no names and nothing is
-    written.
+    No filesystem walk or store writer lock spans the matching work. The
+    registry captured before scanning still owns the source paths. A project
+    whose scan, registry entry, policy or root this round cannot vouch for, or
+    whose scan began before the latest check its rows record, is not checked:
+    its rows carry their earlier result. ``unchecked`` receives ``(workspace_id,
+    reason, detail)`` for each, for the caller to record. The round publishes
+    only if the registry, policies, roots and index it used still stand at its
+    last step. Without a store, no memory names anything: each project is
+    checked with no names and nothing is written.
     """
     from daecore.workspace.filesystem import root_identity
     from daecore.workspace.registry import load_registry
 
+    started = clock()
     if capture is None:
         capture = (store.capture_name_targets(cancelled=cancelled) if store is not None
-                   else NameCapture((), {}, 0, 0, frozenset(), frozenset()))
+                   else NameCapture(None, 0, {}, ()))
     entries = {} if registry is None else {entry.workspace_id: entry for entry in registry.workspaces}
     enabled = sorted((workspace_id, entry) for workspace_id, entry in entries.items() if not entry.disabled)
-    # A path no enabled project's root holds is set aside: no observation, so no new row, and its history stays.
+    # A path no enabled project's root holds is set aside: no project checks it, and its history stays.
     roots = root_parts(entry.root_path for _workspace_id, entry in enabled)
-    tracked = tuple(target for target in capture.targets if not outside_every_root(target.reference, roots))
+    set_aside = frozenset(target_key(target) for target in capture.targets
+                          if outside_every_root(target.reference, roots))
+    tracked = tuple(target for target in capture.targets if target_key(target) not in set_aside)
     references = frozenset(target.reference for target in tracked)
     matcher = NameMatcher(references)
-    observations = {target: [] for target in capture.targets}
+    observations = {target: {} for target in tracked}
     by_workspace = {scan.workspace_id: scan for scan in scans}
     same_registry = load_registry() == registry
     authority = load_authority('ordinary')
+    projects, validated = [], []
 
     def check_cancelled():
         if cancelled is not None and cancelled():
             raise InterruptedError('name history observation cancelled')
 
     def unscanned(scan, entry) -> str | None:
-        """Why this workspace has no scan this round can use, before its inventory is opened."""
+        """Why this project has no scan this round can use, before its inventory is opened."""
         if not same_registry:
             return UncheckedReason.REGISTRY_CHANGED
         if entry.availability != 'available':
@@ -79,10 +84,12 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
             return UncheckedReason.SCAN_INCOMPLETE
         if scan.boot_id != boot_id:
             return UncheckedReason.SCAN_FROM_EARLIER_START
+        floor = capture.floors.get(entry.workspace_id)
+        if floor is not None and scan.started_at < floor:
+            return UncheckedReason.CLOCK_SET_BACK
         return None
 
     opened_path = resolve_index_path(config.index_path)
-    validated = []
     with ExitStack() as stack:
         if enabled:
             # Only an enabled project needs the index: a fresh installation may have none yet.
@@ -94,7 +101,7 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
         for workspace_id, entry in enabled:
             check_cancelled()
             scan = by_workspace.get(workspace_id)
-            matched, eligible_paths, file_matches = {}, set(), {}
+            matched, eligible_paths, file_matches, aliases = {}, set(), {}, []
             reason = unscanned(scan, entry)
             if reason is None:
                 try:
@@ -110,6 +117,7 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
                         for item in inventory_files(connection, scan) if references else ():
                             check_cancelled()
                             physical = lexical_path(json.loads(item.signature)[1])
+                            aliases.append((item.path, physical.as_posix()))
                             # Inventory producer already checked containment;
                             # malformed cached identity cannot supply a witness.
                             actual = physical.relative_to(resolved_root).as_posix()
@@ -132,12 +140,15 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
                 except (OSError, ValueError, IndexError, *DB_ERRORS):
                     reason = UncheckedReason.INVENTORY_UNREADABLE
             if reason is not None:
+                detail = scan.error if reason is UncheckedReason.SCAN_INCOMPLETE else None
+                projects.append(RoundProject(workspace_id, unchecked=reason, detail=detail))
                 if unchecked is not None:
-                    unchecked.append((workspace_id, reason, scan.error if reason is UncheckedReason.SCAN_INCOMPLETE else None))
+                    unchecked.append((workspace_id, reason, detail))
                 continue
             validated.append((entry, scan))
-            if tally is not None:
-                tally.observed(workspace_id, len(tracked))
+            finished = scan.finished_at or scan.started_at
+            projects.append(RoundProject(workspace_id, scan.scan_id, scan.boot_id, scan.started_at, finished,
+                                         scan.coverage_hash, alias_paths=tuple(sorted(aliases))))
             for target in tracked:
                 reference = target.reference
                 witness, moved_to = None, None
@@ -145,34 +156,39 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
                 if path is not None:
                     witness = moves.witness(resolved_root, path)
                 elif reference not in matched:
-                    previous = capture.histories.get((target.record_id, target.assertion_id, target.key), {}).get(workspace_id)
+                    previous = capture.rows.get(target_key(target), {}).get(workspace_id)
                     if previous is not None:
-                        moved_to = moves.moved_to(resolved_root, previous.git_witness, eligible_paths=eligible_paths)
-                observations[target].append(NameObservation(
-                    workspace_id, scan.scan_id, scan.boot_id, scan.started_at, scan.finished_at or scan.started_at,
+                        moved_to = moves.moved_to(resolved_root, previous.history.git_witness,
+                                                  eligible_paths=eligible_paths)
+                observations[target][workspace_id] = NameObservation(
+                    workspace_id, scan.scan_id, scan.boot_id, scan.started_at, finished,
                     scan.coverage_hash, reference in matched, witness_path=matched.get(reference),
                     git_witness=witness, moved_to=moved_to, coverage=scan.coverage,
                     file_paths=tuple(sorted(file_matches.get(reference, ()))),
-                ))
+                )
         if enabled:
             connection.rollback()
     check_cancelled()
-    current = load_authority('ordinary')
-    try:
-        valid = (load_registry() == registry and resolve_index_path(config.index_path) == opened_path
-                 and all(resolve_workspace_policy(current, entry.workspace_id).policy_hash == scan.policy_hash
-                         and root_identity(Path(entry.root_path)) == scan.root_identity for entry, scan in validated))
-    except (OSError, ValueError):
-        valid = False
-    if not valid:
-        # The registry, policy, index or a root changed while this round matched: it concluded nothing.
-        return None
+
+    def still_valid() -> bool:
+        """Whether the registry, policies, roots and index this round used still stand."""
+        current = load_authority('ordinary')
+        try:
+            return (load_registry() == registry and resolve_index_path(config.index_path) == opened_path
+                    and all(resolve_workspace_policy(current, entry.workspace_id).policy_hash == scan.policy_hash
+                            and root_identity(Path(entry.root_path)) == scan.root_identity
+                            for entry, scan in validated))
+        except (OSError, ValueError):
+            return False
+
     if store is None:
-        return 0
-    completed = tuple(FinishedNameScan(scan.workspace_id, scan.scan_id, scan.finished_at)
-                      for _entry, scan in validated)
-    return store.commit_name_observations(capture, observations, cancelled=cancelled, completed=completed,
-                                          tally=tally)
+        return RoundReport(still_valid(), {project.workspace_id: {'eligible': 0} for project in projects
+                                           if project.unchecked is None})
+    authorities = {'index': str(opened_path),
+                   'projects': {entry.workspace_id: [scan.policy_hash, scan.root_identity] for entry, scan in validated}}
+    return store.publish_name_round(capture, tuple(projects), observations, started_at=started,
+                                    authorities=authorities, set_aside=set_aside, still_valid=still_valid,
+                                    cancelled=cancelled, clock=clock)
 
 
 def observation_epoch(pid: int, start_token: str | None) -> str | None:
@@ -188,57 +204,42 @@ def current_observation_epoch() -> str | None:
     return observation_epoch(pid, process_start_token(pid))
 
 
-def read_name_support(reader, index, *, boot_id):
-    """Bind an optional index read to current registered discovery policy.
-
-    The caller owns the process-identity proof. Central policy/registry reads
-    are local control reads; no workspace path is probed on this path.
-    """
-    if index is None or boot_id is None:
-        return None
+def current_name_support(reader):
+    """The published code name results a read sees, within its store snapshot; None when the project registry
+    cannot be read. No workspace path is probed on this path."""
     from daecore.memory.name_support import NameSupportRead
     from daecore.workspace.registry import load_registry_cached
 
     try:
         registry = load_registry_cached()
-        authority = load_authority('ordinary')
-        policies = {entry.workspace_id: resolve_workspace_policy(authority, entry.workspace_id).policy_hash
-                    for entry in registry.workspaces if not entry.disabled}
     except (OSError, ValueError):
-        # An incomplete configuration observation is unknown coverage.
         return None
-    return NameSupportRead(reader, index, registry=registry, policy_hashes=policies, boot_id=boot_id)
-
-
-def current_name_support(reader, index):
-    """A serving reader requires observations from this process incarnation."""
-    if index is None:
-        return None
-    return read_name_support(reader, index, boot_id=current_observation_epoch())
+    return NameSupportRead(reader, registry=registry)
 
 
 @read_budget()
-def read_names_upkeep(store, index_path, *, config, boot_id, recent: list | None = None) -> NamesHealth:
+def read_names_upkeep(store, *, config, recent: list | None = None) -> NamesHealth:
     """Count current, visible memories' names by state with the ordinary read predicate.
 
     ``recent`` receives ``(record_id, name, since)`` for each recently missing name.
-    Every count is None when the configuration or index cannot be read. Only owned
+    Every count is None when the project registry cannot be read. Only owned
     memories are tracked, and a reader may always see them, so no import consent
     bounds the count.
     """
     from daecore.memory.support_reads import upkeep_snapshot
 
-    with upkeep_snapshot(store, index_path, config=config, withdrawals_only=True) as (reader, index):
-        totals = count_names(reader, read_name_support(reader, index, boot_id=boot_id), recent=recent)
+    with upkeep_snapshot(store, None, config=config, withdrawals_only=True) as (reader, _index):
+        totals = count_names(reader, current_name_support(reader), recent=recent)
     check_read_budget()
     return totals
 
 
 def count_names(reader, view, *, recent: list | None = None) -> NamesHealth:
     """``read_names_upkeep``'s counts, within a snapshot ``view`` already reads: every count None when the
-    observations could not be read."""
-    totals = dict.fromkeys(('flagged_memories', 'recently_missing', 'awaiting_check', 'inconclusive', 'not_tracked'))
-    if view is None or not view.readable:
+    results could not be read."""
+    totals = dict.fromkeys(('flagged_memories', 'recently_missing', 'awaiting_check', 'inconclusive', 'not_tracked',
+                            'out_of_view'))
+    if view is None:
         return totals
     totals = dict.fromkeys(totals, 0)
     for batch in reader.iter_record_batches(batch_size=128):
@@ -264,13 +265,12 @@ class NameReviewError(ValueError):
 
 
 def _coverage_unknown() -> NameReviewError:
-    return NameReviewError('code_references_unavailable', 'current code reference coverage is unknown, so no '
-                           'disappearance can be acknowledged now; retry after the next complete scan')
+    return NameReviewError('code_references_unavailable', 'no code reference check has finished yet, so no '
+                           'disappearance can be acknowledged now; retry after the next check')
 
 
 def change_name_reviews(
     store,
-    index_path,
     record_id: str,
     *,
     memory_revision: str,
@@ -279,7 +279,6 @@ def change_name_reviews(
     withdraw: bool,
     author: MemoryAuthor,
     config,
-    boot_id: str | None,
     now: datetime,
 ) -> dict:
     """Acknowledge flagged names, or withdraw their acknowledgments, on one reviewed memory.
@@ -289,14 +288,11 @@ def change_name_reviews(
     now is refused, as every name is on a memory that is no longer current.
     """
     from daecore.memory.name_state import NameReview, assertion_basis, current_targets
-    from daecore.memory.name_support import latest_sighting
     from daecore.memory.support_reads import upkeep_snapshot
 
     requested = list(dict.fromkeys(names))
-    if index_path is None:
-        raise _coverage_unknown()
-    with upkeep_snapshot(store, index_path, config=config) as (reader, index):
-        view = read_name_support(reader, index, boot_id=boot_id)
+    with upkeep_snapshot(store, None, config=config) as (reader, _index):
+        view = current_name_support(reader)
         record = reader.get_record(record_id)
         if view is None or not view.complete or record is None:
             raise _coverage_unknown()
@@ -322,7 +318,7 @@ def change_name_reviews(
         entries, withdrawn = {}, [keys[name] for name in requested if name in acknowledged]
     else:
         reviewed_at = now.timestamp()
-        entries = {keys[name]: NameReview(latest_sighting(flagged.get(name) or acknowledged[name]),
+        entries = {keys[name]: NameReview((flagged.get(name) or acknowledged[name]).disappearance,
                                           reason, reviewed_at, author.client, author.model)
                    for name in requested}
         withdrawn = []
@@ -332,5 +328,4 @@ def change_name_reviews(
 
 
 __all__ = ['reconcile_name_history', 'observation_epoch', 'current_observation_epoch',
-           'read_name_support', 'current_name_support', 'read_names_upkeep', 'count_names',
-           'NameReviewError', 'change_name_reviews']
+           'current_name_support', 'read_names_upkeep', 'count_names', 'NameReviewError', 'change_name_reviews']

@@ -54,30 +54,30 @@ def _citation_block(resolved_index_path) -> dict:
     return block
 
 
-def _names_block(resolved_index_path, *, telemetry: bool = False) -> dict:
-    """The owned memories a code name gone from every workspace flags, the first of them shown, most recently
+def _names_block(*, telemetry: bool = False) -> dict:
+    """The owned memories a code name gone from every project flags, the first of them shown, most recently
     missing first, and the references awaiting a check or the last check was inconclusive for, all from one
-    snapshot; with ``telemetry``, also the references no workspace ever held. The queue is reused while every
-    fact it was read from is unchanged."""
+    snapshot of the published check; with ``telemetry``, also the references no project ever held and those a
+    lasting change in what a check sees may hide. The queue is reused while every fact it was read from is
+    unchanged."""
     from daecore.memory.name_support import flagged_queue
     from daecore.memory.records.annotations import annotation_previews, note_preview_block
     from daecore.memory.support_reads import upkeep_snapshot
     from daecore.retrieval.name_history import count_names, current_name_support
     from daecore.time_utils import calendar, shown_epoch
 
-    figures = ('awaiting_check', 'inconclusive', *(('not_tracked',) if telemetry else ()))
+    figures = ('awaiting_check', 'inconclusive', *(('not_tracked', 'out_of_view') if telemetry else ()))
     context = get_context()
     shown = []
     with context.inspection_store() as store:
         if store is None:
             # No memory yet writes a code name.
             return {'flagged_memories': 0, 'recently_missing': 0, 'complete': True, **dict.fromkeys(figures, 0)}
-        with upkeep_snapshot(store, resolved_index_path, config=context.config(), withdrawals_only=True) as (
-                reader, index):
-            view = current_name_support(reader, index)
-            if view is None or not view.readable:
-                # Scans that cannot be read leave the queue unknown, which is not an empty one.
-                raise RuntimeError('the code reference scans could not be read')
+        with upkeep_snapshot(store, None, config=context.config(), withdrawals_only=True) as (reader, _index):
+            view = current_name_support(reader)
+            if view is None:
+                # A project registry that cannot be read leaves the queue unknown, which is not an empty one.
+                raise RuntimeError('the project registry could not be read')
             queue = flagged_queue(view)
             for memory in queue.flagged[:QUEUE_SHOWN]:
                 observation = reader.observe_record(memory.id)
@@ -93,19 +93,19 @@ def _names_block(resolved_index_path, *, telemetry: bool = False) -> dict:
     return block
 
 
-def _names_coverage(resolved_index_path) -> dict:
+def _names_coverage() -> dict:
     """The operator's names figures without the review queue, from a pass over every memory: references
-    awaiting a check, references the last check of some workspace was inconclusive for, and references no
-    workspace ever held."""
-    from daecore.retrieval.name_history import current_observation_epoch, read_names_upkeep
+    awaiting a check, references the last check of some project was inconclusive for, references no project
+    ever held, and references out of view."""
+    from daecore.retrieval.name_history import read_names_upkeep
 
+    figures = ('awaiting_check', 'inconclusive', 'not_tracked', 'out_of_view')
     context = get_context()
     with context.inspection_store() as store:
         if store is None:
-            return {'awaiting_check': 0, 'inconclusive': 0, 'not_tracked': 0}
-        totals = read_names_upkeep(store, resolved_index_path, config=context.config(),
-                                   boot_id=current_observation_epoch())
-    return {key: totals[key] for key in ('awaiting_check', 'inconclusive', 'not_tracked')}
+            return dict.fromkeys(figures, 0)
+        totals = read_names_upkeep(store, config=context.config())
+    return {key: totals[key] for key in figures}
 
 
 def _returnable_passages(resolved_index_path) -> int | None:
@@ -214,8 +214,8 @@ def health(
     `support` shows them. `code_references` counts `flagged_memories`, owned
     memories whose written code names no check has found for 24 hours,
     `recently_missing` names gone for less, names `awaiting_check` and names
-    the last check was inconclusive for (`inconclusive`); `complete` is false while
-    some workspace has no current full scan, when nothing can be flagged
+    the last check was inconclusive for (`inconclusive`); `complete` is false
+    until the first check publishes its results, when nothing can be flagged
     yet. `review` gives the first five flagged memories, most recently
     missing first, with how many names each is `missing` and `since` when;
     one notice then explains the flag.
@@ -411,7 +411,7 @@ def _models(packet: dict, notices: list) -> None:
 # Each review queue: its reader, and the notice naming it when it cannot be read.
 # Each block's reader takes the index and every requested block.
 _QUEUES = (('citations', lambda path, _blocks: _citation_block(path), 'citation_queue_unavailable'),
-           ('code_references', lambda path, blocks: _names_block(path, telemetry='telemetry' in blocks),
+           ('code_references', lambda _path, blocks: _names_block(telemetry='telemetry' in blocks),
             'code_reference_queue_unavailable'))
 
 
@@ -446,7 +446,7 @@ def _queues(packet: dict, blocks: frozenset[str], index_path, notices: list, *, 
             unread('code_reference_queue_unavailable', unreadable)
         else:
             try:
-                packet['code_references'] = _names_coverage(index_path)
+                packet['code_references'] = _names_coverage()
             except (ReadBudgetExceeded, Exception) as exc:  # noqa: BLE001 - an operator figure never hides the rest
                 if not read_posture.active():
                     logger.warning('code reference coverage could not be read', exc_info=True)

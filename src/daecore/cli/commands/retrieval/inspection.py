@@ -193,8 +193,7 @@ def render_inspection_markdown(payload: dict) -> str:
                 lines.append(f"- `{name['reference']}`, not found since `{name['since']}`")
                 for workspace in name['workspaces']:
                     move = f"; moved to `{workspace['moved_to']}`" if 'moved_to' in workspace else ''
-                    lines.append(f"  {workspace['workspace']}: missing since `{workspace['missing_since']}` "
-                                 f"({workspace['missing_basis']}){move}")
+                    lines.append(f"  {workspace['workspace']}: missing since `{workspace['missing_since']}`{move}")
             lines.append('')
         if correction:
             lines += ['## Corrections', '', f"- successor resolution: {correction['resolution']}"]

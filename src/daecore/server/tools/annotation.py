@@ -50,23 +50,16 @@ class _NoteRequest:
 
 
 def _change_name_reviews(request: _NoteRequest):
-    """Acknowledge flagged code references, or withdraw acknowledgments, against the scans health reads."""
+    """Acknowledge flagged code references, or withdraw acknowledgments, against the published check health
+    reads."""
     from daecore.memory.records.schema import utc_now
-    from daecore.retrieval.name_history import (
-        NameReviewError,
-        change_name_reviews,
-        current_observation_epoch,
-    )
-    from daecore.storage.index import profiles
+    from daecore.retrieval.name_history import NameReviewError, change_name_reviews
 
     withdraw = request.operation == 'withdraw'
-    config = get_context().config()
-    profile = profiles.read_index_profile(config.index_path)
     try:
         result = change_name_reviews(
-            request.store, profile.resolved_index_path if profile.exists else None, request.memory_id,
-            memory_revision=request.memory_revision, names=request.references, reason=request.content,
-            withdraw=withdraw, author=request.author, config=config, boot_id=current_observation_epoch(),
+            request.store, request.memory_id, memory_revision=request.memory_revision, names=request.references,
+            reason=request.content, withdraw=withdraw, author=request.author, config=get_context().config(),
             now=utc_now(),
         )
     except NameReviewError as exc:
@@ -231,7 +224,7 @@ def annotate_memory(
     again. An unknown note (`annotation_unknown`): copy its `note_id` from
     inspect's `notes`.
     References neither flagged nor acknowledged now
-    (`code_references_not_flagged`) or unknown while scan coverage is
+    (`code_references_not_flagged`) or unknown before the first check publishes
     (`code_references_unavailable`): the refusal lists them in `references`;
     inspect with include ["code_references"] again.
     """

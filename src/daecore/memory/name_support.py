@@ -4,23 +4,20 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
+from collections import Counter
 from dataclasses import dataclass, replace
-from typing import Literal, NotRequired, TypedDict
+from typing import NotRequired, TypedDict
 
 from daecore.documents.excerpts import bounded_prefix
-from daecore.memory.name_round import NameRound, assertion_targets
+from daecore.memory.name_round import NameRound
 from daecore.memory.name_state import (
     NameHistory,
     assertion_basis,
-    countdown_start,
-    missing_workspaces,
+    current_targets,
     outside_every_root,
-    read_assertion_targets,
     root_parts,
     tracks_code_references,
-    unobserved_loss,
 )
-from daecore.named_references import extract_names
 from daecore.time_utils import epoch_instant, format_time
 from daecore.workspace.scope import display_label
 
@@ -36,9 +33,7 @@ class NamesCount(TypedDict):
 class MissingWorkspaceDetail(TypedDict):
     workspace: str
     missing_since: str
-    missing_basis: Literal['scan', 'git']
     first_seen: str
-    first_seen_basis: Literal['scan', 'git']
     last_seen: str
     checked_at: str
     moved_to: NotRequired[str]
@@ -77,15 +72,16 @@ class NamesHealth(TypedDict):
     flagged_memories: int | None
     # References, not memories: missing from every workspace for less than 24 hours.
     recently_missing: int | None
-    # References no finished check of some workspace has reached yet: since the memory was saved, this
-    # process started or a running check began.
+    # References no published check has reached yet: the memory was saved, or its text asserted, undone or
+    # released from a hold, since the published check captured it, or that check began before its text.
     awaiting_check: int | None
-    # References the last check of some workspace was inconclusive for: a file being written could hold
-    # them, or what that check can see changed in a way that could hide them.
+    # References the last check of some workspace was inconclusive for: a file being written could hold them.
     inconclusive: int | None
     # References no current workspace has ever held: never a problem, so only the
     # operator's figures carry this count.
     not_tracked: NotRequired[int | None]
+    # References a lasting change in what a check sees may hide: quiet, so only the operator's figures carry it.
+    out_of_view: NotRequired[int | None]
 
 
 NAME_DETAILS_TIME_PATHS = (('code_references', 'items', '[]', 'since'),
@@ -104,22 +100,17 @@ class MissingWorkspace:
 class MissingName:
     name: str
     kinds: frozenset[str]
-    workspaces: tuple[MissingWorkspace, ...]
-    # The disappearance itself: the latest sighting in any workspace that held
-    # the name, registered now or not, so a registry change cannot move it.
-    last_seen: float | None = None
-    # When its disappearance began (`countdown_start`), for a name gone 24 hours.
+    # The projects that held the name, each with its row; filled only for a memory's details.
+    workspaces: tuple[MissingWorkspace, ...] = ()
+    # Identifies the disappearance: the name's latest published sighting before the loss.
+    disappearance: str | None = None
+    # When its disappearance began.
     since: float | None = None
-
-
-def latest_sighting(name: MissingName) -> float | None:
-    """The disappearance a name's acknowledgment covers: its latest sighting anywhere."""
-    return name.last_seen
 
 
 @dataclass(frozen=True, slots=True)
 class NamesAssessment:
-    """One memory's names, each in exactly one state; present ones are not counted.
+    """One memory's names, each in exactly one state; present and set-aside ones are not counted.
 
     ``gone`` lists the names that flag the memory. An acknowledged name is in
     none of these: the read's ``acknowledged`` map holds it.
@@ -131,6 +122,7 @@ class NamesAssessment:
     not_tracked: int = 0
     # Each recently missing name with the moment its day began.
     recent: tuple[tuple[str, float], ...] = ()
+    out_of_view: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,11 +135,10 @@ class QueuedMemory:
 
 @dataclass(frozen=True, slots=True)
 class NamesQueue:
-    """The memories a code name gone from every workspace flags, most recently missing first.
+    """The memories a code name gone from every project flags, most recently missing first.
 
-    ``complete`` is false while some workspace has no current full scan or the scans cannot be read: then no
-    name can be found missing, and the queue is empty. ``recently_missing`` counts names missing from every
-    workspace for less than 24 hours.
+    ``complete`` is false until a check has published a result: then no name can be found missing, and the
+    queue is empty. ``recently_missing`` counts names missing from every project for less than 24 hours.
     """
     complete: bool
     flagged: tuple[QueuedMemory, ...] = ()
@@ -161,52 +152,55 @@ class NamesQueue:
 
 
 class NameSupportRead:
-    """One read's installation-wide coverage, independent of document selection.
+    """One read's code name results, from the published check in the read's store snapshot.
 
-    The caller supplies already captured registry, effective policy hashes and
-    the verified serving process epoch. No source path or Git history is read.
-    Each workspace counts only through its own current complete scan: one
-    that has none leaves its names awaiting a check instead of hiding every count,
-    and no name can be missing everywhere until every workspace has one.
+    A memory's names show the published result for its current text once live
+    rules apply: only current, tracked memories have any; an acknowledgment
+    covers the disappearance it names; and a text asserted, undone, released
+    from a hold or arrived since the check captured it awaits the next one.
+    No source path, index or Git history is read.
     """
 
-    def __init__(self, reader, index, *, registry, policy_hashes, boot_id):
-        self.reader, self.boot_id = reader, boot_id
+    def __init__(self, reader, *, registry):
+        self.reader = reader
         self.entries = {entry.workspace_id: entry for entry in registry.workspaces if not entry.disabled}
         self.roots = root_parts(entry.root_path for entry in self.entries.values())
-        self.labels = {key: display_label(entry, registry) for key, entry in self.entries.items()}
-        self.events, self.histories, self.reviews, self.targets = {}, {}, {}, {}
+        self.labels = {entry.workspace_id: display_label(entry, registry) for entry in registry.workspaces}
+        self.round = NameRound(reader)
+        self.events, self.undone, self.names, self.assertions, self.reviews = {}, {}, {}, {}, {}
         # Per record: names whose current disappearance a reader acknowledged.
         self.acknowledged = {}
-        self.undone = {}
         self._missing = {}
-        # Which stored results are current: name_round owns that rule.
-        self.round = NameRound(reader, index, entries=self.entries, policy_hashes=policy_hashes, boot_id=boot_id)
-
-    @property
-    def readable(self) -> bool:
-        """False when the scans could not be read, as distinct from not finished: then no count can be given,
-        and memory reads go on without warnings."""
-        return self.round.readable
+        # Records whose captured assertions were read; only those the check captured had their history read too.
+        self._looked = set()
 
     @property
     def complete(self) -> bool:
-        """Whether every workspace has a current complete scan, so a name can be missing everywhere."""
+        """Whether a check has published a result, so a name can be missing everywhere."""
         return self.round.complete
 
-    def prefetch(self, records) -> None:
-        """Share bounded canonical history reads across an already admitted batch; only tracked memories have any."""
-        if not self.entries:
-            return
+    def prefetch(self, records, *, exhaustive: bool = False) -> None:
+        """Share bounded store reads across an already admitted batch; only tracked memories have any.
+
+        A memory's history is read only when the published check captured some text of it, since no other has
+        a result to show, or for a count (``exhaustive``), which counts the names awaiting a check too.
+        """
         ids = tuple(dict.fromkeys(record.id for record in records
-                                  if record.id not in self.events and tracks_code_references(record)))
+                                  if record.id not in self.events and tracks_code_references(record)
+                                  and (exhaustive or record.id not in self._looked)))
         for offset in range(0, len(ids), 400):
             batch = ids[offset:offset + 400]
-            self.events.update(self.reader.subject_events_for_records(batch))
-            self.undone.update(self.reader.undone_effects(batch))
-            self.histories.update(self.reader.name_histories(batch))
-            self.reviews.update(self.reader.name_reviews(batch))
-            self.targets.update(assertion_targets(self.reader, batch))
+            if any(record_id not in self._looked for record_id in batch):
+                self.assertions.update(self.reader.name_round_assertions(self.round.round_id, batch))
+                self._looked.update(batch)
+            captured = {record_id for record_id, _assertion in self.assertions}
+            needed = batch if exhaustive else tuple(record_id for record_id in batch if record_id in captured)
+            if not needed:
+                continue
+            self.events.update(self.reader.subject_events_for_records(needed))
+            self.undone.update(self.reader.undone_effects(needed))
+            self.names.update(self.reader.name_round_names(self.round.round_id, needed))
+            self.reviews.update(self.reader.name_reviews(needed))
 
     def missing(self, record) -> tuple[MissingName, ...]:
         """The record's names missing everywhere, assessed once per record in this read."""
@@ -216,23 +210,20 @@ class NameSupportRead:
             self._missing[record.id] = self.assess(record).gone
         return self._missing[record.id]
 
+    def captured(self, record, basis) -> bool:
+        """Whether the published check captured this text as it stands, after any undo, released hold or
+        arrival since it was asserted."""
+        key = (record.id, basis.identity)
+        return key in self.assertions and self.assertions[key] == basis.release
+
     def assess(self, record, *, exhaustive: bool = False, without_reviews: frozenset = frozenset()) -> NamesAssessment:
-        """Each name's state against the current scans of every workspace.
+        """Each name's state from the published check's result for the memory's current text.
 
         ``without_reviews`` names target keys whose acknowledgments are set
-        aside, as withdrawing them would leave the state.
-
-        Present: some workspace's current scan holds it. Acknowledged, and in
-        no count: a reader acknowledged its disappearance and nothing has seen
-        it since. Awaiting a check, or inconclusive: some workspace's current
-        scan has not concluded about it since the memory was last asserted. Not
-        tracked: every workspace checked it and none ever held it. Otherwise it
-        is missing everywhere: gone once 24 hours have passed since its latest
-        disappearance or sighting, by the earliest current scan, and recently
-        missing before that. Only a count (``exhaustive``) tells awaiting from
-        inconclusive, and counts names a stopped check never stored. A memory
-        whose names are not tracked, such as an imported one, has none of
-        these states and counts nowhere.
+        aside, as withdrawing them would leave the state. A text no published
+        check has captured as it stands has all its names awaiting one; only a
+        count (``exhaustive``) counts them. A memory whose names are not
+        tracked, such as an imported one, has none of these states.
         """
         from daecore.request_deadline import check_read_budget
 
@@ -240,77 +231,68 @@ class NameSupportRead:
         if (record is None or not record.is_current or record.pending_winner_for
                 or not tracks_code_references(record)):
             return NamesAssessment()
-        if not self.entries:
-            # With no workspace at all, no name can ever be checked.
-            return NamesAssessment(not_tracked=sum(not outside_every_root(reference, ())
-                                                   for reference in extract_names(record.content)))
-        self.prefetch((record,))
-        events = self.events[record.id]
-        basis = assertion_basis(record, events, self.undone[record.id])
-        targets = self._tracked(read_assertion_targets(record, basis, self.targets))
-        stored = {target.key for target in self.targets.get((record.id, basis.identity), ())}
-        gone, acknowledged, recent = [], [], []
-        awaiting = inconclusive = untracked = 0
-        for target in targets:
-            check_read_budget()
-            rows = self.histories.get((record.id, basis.identity, target.key), {})
-            concluded = {key: row for key, row in self.round.current(rows).items()
-                         if row.state != 'unknown' and row.checked_start > basis.recheck_after}
-            if any(row.state == 'present' for row in concluded.values()):
+        self.prefetch((record,), exhaustive=exhaustive)
+        if record.id not in self.events:
+            return NamesAssessment()  # the published check captured no text of it, and no count asked
+        basis = assertion_basis(record, self.events[record.id], self.undone[record.id])
+        if not self.complete or not self.captured(record, basis):
+            if not exhaustive:
+                return NamesAssessment()
+            return NamesAssessment(awaiting_check=sum(not outside_every_root(target.reference, self.roots)
+                                                      for target in current_targets(record, basis)))
+        gone, acknowledged, recent, counts = [], [], [], Counter()
+        for target, result in self.names.get((record.id, basis.identity), ()):
+            if result.state in ('present', 'set_aside'):
                 continue
-            held = sorted((row for row in concluded.values() if row.first_seen is not None),
-                          key=lambda row: row.workspace_id)
-            sightings = [row.last_seen for row in rows.values() if row.last_seen is not None]
-            name = MissingName(target.reference.value, target.reference.kinds,
-                               tuple(MissingWorkspace(self.labels[row.workspace_id], row) for row in held),
-                               max(sightings) if sightings else None)
+            missing = MissingName(target.reference.value, target.reference.kinds,
+                                  disappearance=result.disappearance, since=result.since)
             review = None if target.key in without_reviews else self.reviews.get((record.id, basis.identity, target.key))
-            if review is not None and review.last_seen == latest_sighting(name):
-                # The acknowledged disappearance, unchanged: nothing has seen the name since,
-                # however long ago, whatever workspace was added and whatever still awaits a check.
-                acknowledged.append((name, review))
-            elif len(concluded) < len(self.entries):
-                # Some workspace's latest finished check was inconclusive for it, or no finished check since the
-                # memory was saved (or this process started) has reached it yet. Only a count tells them apart.
-                if exhaustive:
-                    if any(self.round.inconclusive(key, target.reference, rows.get(key),
-                                                   recheck_after=basis.recheck_after, stored=target.key in stored)
-                           for key in self.entries if key not in concluded):
-                        inconclusive += 1
-                    else:
-                        awaiting += 1
-            elif not held or unobserved_loss(rows.values(), self.entries):
-                # No enabled workspace ever held it, or it was last present in a project
-                # since removed or disabled, so no running check saw it go.
-                untracked += 1
-            # Every row, a removed workspace's included, so its sightings and losses still count.
-            elif missing_workspaces(rows.values(), workspace_ids=self.entries,
-                                    boot_id=self.boot_id, recheck_after=basis.recheck_after):
-                gone.append(replace(name, since=countdown_start(rows.values())))
+            if review is not None and result.disappearance is not None and review.disappearance == result.disappearance:
+                # The acknowledged disappearance, unchanged: nothing has seen the name since, however long ago,
+                # whatever project was added and whatever still awaits a check.
+                acknowledged.append((missing, review))
+            elif result.state == 'gone':
+                gone.append(missing)
+            elif result.state == 'recently_missing':
+                recent.append((missing.name, result.since))
             else:
-                recent.append((name.name, countdown_start(rows.values())))
-        if exhaustive and self.targets.get((record.id, basis.identity)) and not self.round.settled():
-            every = self._tracked(read_assertion_targets(record, basis, {}))
-            awaiting += len({target.key for target in every} - {target.key for target in targets})
+                counts[result.state] += 1
         self.acknowledged[record.id] = tuple(sorted(acknowledged, key=lambda item: item[0].name))
-        return NamesAssessment(tuple(sorted(gone, key=lambda item: item.name)), len(recent), awaiting, inconclusive,
-                               untracked, tuple(sorted(recent)))
+        return NamesAssessment(tuple(sorted(gone, key=lambda item: item.name)), len(recent), counts['awaiting'],
+                               counts['inconclusive'], counts['not_tracked'], tuple(sorted(recent)),
+                               counts['out_of_view'])
 
-    def _tracked(self, targets):
-        """The names a check can look for: a path no enabled project's root holds is set aside, in no count."""
-        return [target for target in targets if not outside_every_root(target.reference, self.roots)]
+    def details(self, record) -> NamesDetails:
+        """Every missing name of the memory with each project that held it, and its acknowledged names."""
+        missing = self.missing(record)
+        if not missing and not self.acknowledged.get(record.id):
+            return names_details(())
+        basis = assertion_basis(record, self.events[record.id], self.undone[record.id])
+        rows = self.reader.name_round_rows(self.round.round_id, [record.id])
+        keys = {target.reference.value: target.key for target, _result in self.names.get((record.id, basis.identity), ())}
+
+        def held(name):
+            found = rows.get((record.id, basis.identity, keys[name.name]), {})
+            return replace(name, workspaces=tuple(
+                MissingWorkspace(self.labels.get(workspace_id, workspace_id), row.history)
+                for workspace_id, row in sorted(found.items())
+                if workspace_id in self.round.projects and row.history.first_seen is not None
+                and row.history.state == 'absent'))
+
+        return names_details([held(name) for name in missing],
+                             [(held(name), review) for name, review in self.acknowledged.get(record.id, ())])
 
     def counts(self, records, *, recent: list | None = None) -> NamesHealth:
-        """Count an admitted page, then release its decoded event/history data.
+        """Count an admitted page, then release its decoded event and result data.
 
         ``recent`` receives ``(record_id, name, since)`` for each recently missing
         name, ``since`` being when its day began.
         """
         records = tuple(records)
         totals = dict.fromkeys(('flagged_memories', 'recently_missing', 'awaiting_check', 'inconclusive',
-                                'not_tracked'), 0)
+                                'not_tracked', 'out_of_view'), 0)
         try:
-            self.prefetch(records)
+            self.prefetch(records, exhaustive=True)
             for record in records:
                 found = self.assess(record, exhaustive=True)
                 totals['flagged_memories'] += bool(found.gone)
@@ -320,22 +302,21 @@ class NameSupportRead:
                 totals['awaiting_check'] += found.awaiting_check
                 totals['inconclusive'] += found.inconclusive
                 totals['not_tracked'] += found.not_tracked
+                totals['out_of_view'] += found.out_of_view
             return totals
         finally:
             self._release()
 
     def queue(self) -> NamesQueue:
-        """The review queue, worked out only for the memories that can hold a name missing everywhere.
+        """The review queue, worked out only for the memories the published check found a name gone for.
 
         Only owned memories are tracked, and a reader may always see them, so no import consent bounds it.
         """
-        if not self.readable or not self.complete:
+        if not self.complete:
             return NamesQueue(complete=False)
         flagged, recent = [], 0
-        candidates = self.reader.name_flag_candidates(tuple(self.entries))
+        candidates = self.reader.name_flag_candidates(self.round.round_id)
         for offset in range(0, len(candidates), 400):
-            # A retired or imported memory's observations stay in the store but never flag it: skip reading
-            # its history.
             records = [record for record in map(self.reader.get_record, candidates[offset:offset + 400])
                        if record is not None and record.is_current and not record.pending_winner_for
                        and tracks_code_references(record)]
@@ -354,21 +335,18 @@ class NameSupportRead:
 
     def queue_state(self) -> str:
         """A digest of every fact the queue is read from, so an equal state reads an equal queue: the store,
-        its text and eligibility, its name history (rounds and acknowledgments), the assertions names are
-        checked for, each workspace's observations so far, even of a round not yet finished, the serving
-        process and the workspaces with their current scans."""
+        its text and eligibility, the assertions names are checked for, the published check and the
+        acknowledgments."""
         reader = self.reader
-        facts = (reader.publication_epoch(), reader.query_revision(), reader.name_history_revision(),
-                 reader.name_assertion_revision(), *self.round.facts())
+        facts = (reader.publication_epoch(), reader.query_revision(), reader.name_assertion_revision(),
+                 self.round.round_id, reader.name_review_revision())
         return hashlib.sha256(json.dumps(facts, sort_keys=True, default=str).encode('utf-8')).hexdigest()
 
     def _release(self) -> None:
-        """Drop a page's decoded event and history data."""
-        self.events.clear()
-        self.histories.clear()
-        self.reviews.clear()
-        self.targets.clear()
-        self.acknowledged.clear()
+        """Drop a page's decoded event and result data."""
+        for cache in (self.events, self.undone, self.names, self.assertions, self.reviews, self.acknowledged,
+                      self._looked):
+            cache.clear()
 
 
 _reused: NamesQueue | None = None
@@ -378,10 +356,10 @@ _reuse_lock = threading.Lock()
 def flagged_queue(view: NameSupportRead | None) -> NamesQueue:
     """``view``'s review queue, reused while every fact it was read from is unchanged.
 
-    ``view`` is None when no index or serving process can check names, which leaves the queue unknown.
+    ``view`` is None when no project registry can be read, which leaves the queue unknown.
     """
     global _reused
-    if view is None or not view.readable or not view.complete:
+    if view is None or not view.complete:
         return NamesQueue(complete=False)
     state = view.queue_state()
     with _reuse_lock:
@@ -403,16 +381,15 @@ def _date(value):
 def _workspace(item):
     history = item.history
     return {'workspace': item.workspace, 'missing_since': _date(history.missing_since),
-            'missing_basis': history.missing_basis,
             **({'moved_to': history.moved_to} if history.moved_to is not None else {})}
 
 
 def names_details(missing, acknowledged=()) -> NamesDetails:
-    """Every exact spelling and workspace, with the provenance of its dates."""
+    """Every exact spelling and workspace, with its dates."""
     details = {'total': len(missing), 'items': [
         {'reference': name.name, 'kinds': sorted(name.kinds), 'since': _date(name.since), 'workspaces': [
             {**_workspace(item), 'first_seen': _date(item.history.first_seen),
-             'first_seen_basis': item.history.first_seen_basis, 'last_seen': _date(item.history.last_seen),
+             'last_seen': _date(item.history.last_seen),
              'checked_at': _date(item.history.checked_finish)} for item in name.workspaces]}
         for name in missing]}
     if acknowledged:

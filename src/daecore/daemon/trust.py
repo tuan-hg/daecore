@@ -390,24 +390,6 @@ def published_start_token(pid: int) -> str | None:
     return token
 
 
-def owned_daemon_start() -> tuple[int, str] | None:
-    """The running installation daemon, bound to its native process start.
-
-    Passive observation reuses routing's home/environment ownership checks;
-    a live PID alone does not make a retained scan current.
-    """
-    record = pidfile_record()
-    if record is None or record.state != 'running' or not record.complete_current_identity:
-        return None
-    fields = record.fields
-    if not _pidfile_claims_daemon(fields['host'], fields['port'], adopt_compatible=True, record=record):
-        return None
-    token = fields.get('process_start_token')
-    if not processes.valid_process_start_token(token) or processes.process_start_token(record.pid) != token:
-        return None
-    return record.pid, token
-
-
 def serving_version() -> str | None:
     """The Daecore version the next daemon spawn would serve, or ``None``.
 
@@ -463,7 +445,6 @@ __all__ = [
     'endpoint_taken',
     'daemon_trusted',
     'owned_daemon_pid',
-    'owned_daemon_start',
     'pidfile_path',
     'pidfile_record',
     'proof_health',

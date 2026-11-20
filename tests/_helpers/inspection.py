@@ -62,8 +62,10 @@ class CurrentInspectionStore:
     def undone_effects_for_record(self, identity):
         return self.undone_effects((identity,))[identity]
 
-    def name_assertion_targets(self, _record_ids, *, assertion_ids=None):
-        # No name pass has read this record yet.
+    def name_published_round(self):
+        return None  # No code name check has published a result yet.
+
+    def name_round_names(self, _round_id, _record_ids):
         return {}
 
     def timeline_participants(self, _events):

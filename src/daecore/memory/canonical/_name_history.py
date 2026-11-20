@@ -1,168 +1,329 @@
-"""Name history row access inside the canonical database's owned snapshots."""
+"""Code name check rounds inside the canonical database's owned snapshots.
+
+A round is staged under its own id in short transactions, sealed against the
+names it set out to check, and published by moving one pointer; the round it
+replaces is retired at once and its rows deleted in short batches. Readers
+read the published round only. Acknowledgments are live, outside every round.
+"""
 from __future__ import annotations
 
+import hashlib
 import json
-import math
 from collections import defaultdict
-from dataclasses import fields
+from typing import NamedTuple
 
-from daecore.memory.canonical._revisions import next_revision
 from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 from daecore.memory.name_state import (
-    CHANGED,
-    ERASED,
-    RETIRED,
-    FileObservation,
+    FRESH_OUTCOMES,
     NameHistory,
-    NameObservationMarker,
+    NameResult,
     NameReview,
     NameTarget,
-    advance_round,
-    assertion_basis,
+    RoundRow,
 )
 from daecore.name_coverage import NameCoverage
 from daecore.named_references import NamedReference
 
-_HISTORY_COLUMNS = tuple(field.name for field in fields(NameHistory) if field.name != 'coverage')
-_TARGET_COLUMNS = 'record_id,incarnation_id,assertion_id,asserted_at,content_digest,value,kinds,name_key'
-_REVISION_KEY = 'name_history_revision'
-# Rises with each authored assertion, which restarts its memory's name checks. Name rounds do not guard on it:
-# a round's stale assertion counts as unchecked, never flagged.
+_PUBLISHED_KEY = 'name_published_round'
+_COUNTER_KEY = 'name_round_counter'
+# Rises with every acknowledgment change, which changes the review queue within one published round.
+_REVIEW_KEY = 'name_review_revision'
+# Rises with each authored assertion, which restarts its memory's name checks.
 _ASSERTION_KEY = 'name_assertion_revision'
-_UNUSED_COVERAGE = ('SELECT coverage_hash FROM name_coverage WHERE coverage_hash NOT IN '
-                    '(SELECT coverage_hash FROM name_observations WHERE coverage_hash IS NOT NULL)')
-_NAME_KEY_COLUMNS = 'record_id,assertion_id,name_key,workspace_id'
-_OBSERVATION_PREFIX = 'name_observation:'
-_ASSERTION_TABLES = ('name_file_matches', 'name_observations', 'name_targets', 'name_reviews')
+# Rises with every erasure, and with a body rewrite that takes a memory's names out of the rounds: a round
+# staged across either must not publish.
+_REMOVAL_KEY = 'name_removal_revision'
+_TARGET_COLUMNS = 'record_id,incarnation_id,assertion_id,asserted_at,content_digest,value,kinds,name_key'
+_HISTORY_COLUMNS = ('workspace_id', 'state', 'coverage_hash', 'first_seen', 'last_seen', 'missing_since',
+                    'checked_start', 'checked_finish', 'scan_id', 'boot_id', 'witness_path', 'git_witness', 'moved_to',
+                    'checked_coverage_hash')
+_ROW_COLUMNS = (*_HISTORY_COLUMNS, 'out_of_view_reason', 'sighting_round', 'outcome', 'unstable_run', 'match_set')
+_PROJECT_COLUMNS = ('workspace_id', 'scan_id', 'boot_id', 'scan_started', 'scan_finished', 'coverage_hash', 'unchecked',
+                    'carried_since', 'latest_finish', 'alias_map')
+_CHUNK = 400
 
 
-def observation_markers(conn, workspace_ids):
-    """Read only selected workspaces; ordinary memory revisions do not cover these rows."""
-    selected = tuple(dict.fromkeys(workspace_ids))
-    result = dict.fromkeys(selected, NameObservationMarker())
-    for offset in range(0, len(selected), 400):
-        batch = selected[offset:offset + 400]
-        keys = tuple(_OBSERVATION_PREFIX + workspace for workspace in batch)
-        for key, encoded in conn.execute(
-            f'SELECT key,value FROM runtime_state WHERE key IN ({",".join("?" for _ in keys)})', keys,
-        ):
-            try:
-                value = json.loads(encoded)
-                if not isinstance(value, dict) or set(value) != {'revision', 'scan_id', 'finished_at'}:
-                    raise ValueError('unexpected fields')
-                marker = NameObservationMarker(**value)
-                if marker.revision is None:
-                    raise ValueError('stored marker has no revision')
-                next_revision(marker.revision, changed=False)
-                if marker.scan_id is None:
-                    if marker.finished_at is not None:
-                        raise ValueError('finish without a scan')
-                elif (not isinstance(marker.scan_id, str) or not marker.scan_id
-                      or type(marker.finished_at) not in (int, float)
-                      or not math.isfinite(marker.finished_at) or marker.finished_at < 0):
-                    raise ValueError('invalid finished scan')
-            except (TypeError, ValueError) as exc:
-                raise MemoryStoreIntegrityError('name observation marker is malformed') from exc
-            result[key[len(_OBSERVATION_PREFIX):]] = marker
-    return result
+class StoredProject(NamedTuple):
+    """One project of a stored round: the scan it checked there, or why it could not, with the date of the result
+    it carried, the latest check finish on the project's rows, and its alias map."""
+
+    workspace_id: str
+    scan_id: str | None
+    boot_id: str | None
+    scan_started: float | None
+    scan_finished: float | None
+    coverage_hash: str | None
+    unchecked: str | None
+    carried_since: float | None
+    latest_finish: float | None
+    alias_map: str | None
 
 
-def _advance_observations(conn, changed, *, completed=()) -> bool:
-    finished = {scan.workspace_id: scan for scan in completed}
-    selected = set(changed) | finished.keys()
-    advanced = False
-    for workspace, marker in observation_markers(conn, sorted(selected)).items():
-        scan = finished.get(workspace)
-        scan_id, at = (scan.scan_id, scan.finished_at) if scan else (marker.scan_id, marker.finished_at)
-        if workspace not in changed and (scan_id, at) == (marker.scan_id, marker.finished_at):
-            continue
-        value = {'revision': next_revision(marker.revision, changed=True),
-                 'scan_id': scan_id, 'finished_at': at}
-        conn.execute('INSERT INTO runtime_state(key,value) VALUES(?,?) '
-                     'ON CONFLICT(key) DO UPDATE SET value=excluded.value',
-                     (_OBSERVATION_PREFIX + workspace, json.dumps(value, separators=(',', ':'))))
-        advanced = True
-    return advanced
-
-
-def missing_everywhere(conn, workspace_ids) -> list[str]:
-    """The memories that can hold a name missing from every workspace: one some workspace once held, now
-    absent, and seen present by none of ``workspace_ids``. Each flagged memory is among them; a reader still
-    checks each against the current scans."""
-    marks = ','.join('?' for _ in workspace_ids)
-    return [row[0] for row in conn.execute(
-        "SELECT DISTINCT o.record_id FROM name_observations o "
-        "WHERE o.state='absent' AND o.missing_since IS NOT NULL AND o.first_seen IS NOT NULL "
-        "AND NOT EXISTS (SELECT 1 FROM name_observations p WHERE p.record_id=o.record_id "
-        "AND p.assertion_id=o.assertion_id AND p.name_key=o.name_key AND p.state='present' "
-        f"AND p.workspace_id IN ({marks})) ORDER BY o.record_id", tuple(workspace_ids))]
-
-
-def revision(conn) -> int:
-    row = conn.execute('SELECT value FROM runtime_state WHERE key=?', (_REVISION_KEY,)).fetchone()
+def _number(conn, key) -> int:
+    row = conn.execute('SELECT value FROM runtime_state WHERE key=?', (key,)).fetchone()
     if row is None:
         return 0
-    value = row[0]
-    if not isinstance(value, str) or not value.isascii() or not value.isdigit() or str(int(value)) != value:
-        raise MemoryStoreIntegrityError('name history revision is malformed')
-    return next_revision(int(value), changed=False)
+    if not str(row[0]).isdecimal():
+        raise MemoryStoreIntegrityError(f'{key} is malformed')
+    return int(row[0])
+
+
+def _set_number(conn, key, value: int) -> None:
+    conn.execute('INSERT INTO runtime_state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+                 (key, str(value)))
+
+
+def digest(values) -> str:
+    """The identity of an immutable set of paths or path pairs."""
+    return hashlib.sha256(json.dumps(sorted(values), separators=(',', ':')).encode('utf-8')).hexdigest()
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# Revisions a read binds
+
+
+def published_round(conn) -> int | None:
+    value = _number(conn, _PUBLISHED_KEY)
+    return value or None
+
+
+def review_revision(conn) -> int:
+    return _number(conn, _REVIEW_KEY)
+
+
+def removal_revision(conn) -> int:
+    return _number(conn, _REMOVAL_KEY)
 
 
 def assertion_changed(conn) -> None:
     """Record that an authored assertion restarted its memory's name checks."""
-    conn.execute('INSERT INTO runtime_state(key,value) VALUES(?,?) '
-                 'ON CONFLICT(key) DO UPDATE SET value=CAST(runtime_state.value AS INTEGER)+1',
-                 (_ASSERTION_KEY, '1'))
+    _set_number(conn, _ASSERTION_KEY, _number(conn, _ASSERTION_KEY) + 1)
 
 
 def assertion_revision(conn) -> int:
     """How many authored assertions have restarted name checks; 0 before the first."""
-    row = conn.execute('SELECT value FROM runtime_state WHERE key=?', (_ASSERTION_KEY,)).fetchone()
-    if row is None:
+    return _number(conn, _ASSERTION_KEY)
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# A round's life: begin, stage, seal, publish, retire
+
+
+def predecessor(conn) -> int | None:
+    """The round a new one builds from: the published round, or the converted baseline before the first."""
+    published = published_round(conn)
+    if published is not None:
+        return published
+    row = conn.execute("SELECT round_id FROM name_rounds WHERE state='baseline'").fetchone()
+    return None if row is None else row[0]
+
+
+def begin_round(conn, *, started_at: float, authorities: dict) -> tuple[int, int | None]:
+    """Start a round under a new id, retiring any earlier round left unfinished; its id and predecessor."""
+    conn.execute("UPDATE name_rounds SET state='retired' WHERE state IN ('staging','sealed')")
+    newest = conn.execute('SELECT max(round_id) FROM name_rounds').fetchone()[0] or 0
+    round_id = max(_number(conn, _COUNTER_KEY), newest) + 1
+    _set_number(conn, _COUNTER_KEY, round_id)
+    before = predecessor(conn)
+    conn.execute("INSERT INTO name_rounds(round_id,predecessor,state,started_at,published_at,authorities) "
+                 "VALUES(?,?,'staging',?,NULL,?)",
+                 (round_id, before, started_at, json.dumps(authorities, sort_keys=True, separators=(',', ':'))))
+    return round_id, before
+
+
+def staging(conn, round_id: int, before: int | None, removals: int) -> bool:
+    """Whether round ``round_id`` may still write: it is being staged, nothing replaced its predecessor, and no
+    memory's names left the store since it captured them (``removals``)."""
+    row = conn.execute('SELECT state FROM name_rounds WHERE round_id=?', (round_id,)).fetchone()
+    return (row is not None and row[0] == 'staging' and predecessor(conn) == before
+            and removal_revision(conn) == removals)
+
+
+def alias_map_written(conn, alias_map: str) -> bool:
+    """Whether a kept round refers to ``alias_map``, which proves it complete."""
+    return conn.execute('SELECT 1 FROM name_round_projects WHERE alias_map=? LIMIT 1', (alias_map,)).fetchone() is not None
+
+
+def write_alias_pairs(conn, alias_map: str, pairs) -> None:
+    conn.executemany('INSERT OR IGNORE INTO name_alias_maps(alias_map,logical,physical) VALUES(?,?,?)',
+                     ((alias_map, logical, physical) for logical, physical in pairs))
+
+
+def write_projects(conn, round_id: int, projects) -> None:
+    """Each project enabled when the round began, as ``_PROJECT_COLUMNS`` tuples."""
+    conn.executemany(f"INSERT INTO name_round_projects(round_id,{','.join(_PROJECT_COLUMNS)}) "
+                     f"VALUES(?,{','.join('?' for _ in _PROJECT_COLUMNS)})",
+                     ((round_id, *project) for project in projects))
+
+
+def _intern_targets(conn, targets) -> dict[tuple[str, str, str], int]:
+    """Each target's id, storing those no round has stored yet."""
+    for target in targets:
+        conn.execute(f'INSERT OR IGNORE INTO name_targets({_TARGET_COLUMNS}) VALUES(?,?,?,?,?,?,?,?)',
+                     (target.record_id, target.incarnation_id, target.assertion_id, target.asserted_at,
+                      target.content_digest, target.reference.value, ','.join(sorted(target.reference.kinds)),
+                      target.key))
+    ids = {}
+    for target in targets:
+        row = conn.execute('SELECT target_id FROM name_targets WHERE record_id=? AND assertion_id=? AND name_key=?',
+                           (target.record_id, target.assertion_id, target.key)).fetchone()
+        ids[target.record_id, target.assertion_id, target.key] = row[0]
+    return ids
+
+
+def _match_set(conn, files) -> str | None:
+    if not files:
+        return None
+    identity = digest(files)
+    if conn.execute('SELECT 1 FROM name_rows WHERE match_set=? LIMIT 1', (identity,)).fetchone() is None:
+        conn.executemany('INSERT OR IGNORE INTO name_match_sets(match_set,path) VALUES(?,?)',
+                         ((identity, path) for path in files))
+    return identity
+
+
+def _coverage(conn, history: NameHistory) -> None:
+    if history.coverage is not None and history.coverage_hash is not None:
+        if history.coverage.digest != history.coverage_hash:
+            raise ValueError('name observation coverage does not match its identity')
+        conn.execute('INSERT OR IGNORE INTO name_coverage VALUES(?,?)', (history.coverage_hash, history.coverage.encode()))
+
+
+def write_names(conn, round_id: int, decided, assertions) -> None:
+    """Stage one batch: ``decided`` holds ``(target, rows, result)`` for each name, ``assertions`` each captured
+    assertion of the batch's memories with the release its results follow."""
+    ids = _intern_targets(conn, [target for target, _rows, _result in decided])
+    for target, rows, result in decided:
+        target_id = ids[target.record_id, target.assertion_id, target.key]
+        for row in rows.values():
+            _coverage(conn, row.history)
+            conn.execute(f"INSERT INTO name_rows(round_id,target_id,{','.join(_ROW_COLUMNS)}) "
+                         f"VALUES(?,?,{','.join('?' for _ in _ROW_COLUMNS)})",
+                         (round_id, target_id, *(getattr(row.history, column) for column in _HISTORY_COLUMNS),
+                          row.reason, row.sighting_round, row.outcome, row.unstable_run,
+                          _match_set(conn, row.files)))
+        conn.execute('INSERT INTO name_results(round_id,target_id,state,since,disappearance,evidence_start) '
+                     'VALUES(?,?,?,?,?,?)', (round_id, target_id, result.state, result.since, result.disappearance,
+                                             result.evidence_start))
+    conn.executemany('INSERT INTO name_round_assertions(round_id,record_id,assertion_id,release_event) VALUES(?,?,?,?)',
+                     ((round_id, record_id, assertion_id, release)
+                      for (record_id, assertion_id), release in assertions.items()))
+
+
+def write_dropped(conn, round_id: int, dropped) -> None:
+    """Assertions the round wrote nothing more for, as ``(record_id, assertion_id)``, their memory having been saved
+    again or its text or instance having changed: one split across batches can change between them."""
+    conn.executemany('INSERT OR IGNORE INTO name_round_dropped(round_id,record_id,assertion_id) VALUES(?,?,?)',
+                     ((round_id, *entry) for entry in dropped))
+
+
+def copy_retained(conn, round_id: int, before: int | None, after: int, limit: int) -> int | None:
+    """Carry up to ``limit`` names' rows from the predecessor, past target ``after``, for the earlier assertions
+    an undo can restore. A name of an assertion the round captured is never carried: one the extraction rules no
+    longer find leaves with its history. The last target looked at, or None when none is left."""
+    if before is None:
+        return None
+    upto = conn.execute('SELECT max(target_id) FROM (SELECT DISTINCT target_id FROM name_rows WHERE round_id=? '
+                        'AND target_id>? ORDER BY target_id LIMIT ?)', (before, after, limit)).fetchone()[0]
+    if upto is None:
+        return None
+    columns = ','.join(_ROW_COLUMNS)
+    carried = ','.join("'retained'" if column == 'outcome' else f'p.{column}' for column in _ROW_COLUMNS)
+    conn.execute(f'INSERT INTO name_rows(round_id,target_id,{columns}) SELECT ?,p.target_id,{carried} '
+                 'FROM name_rows p JOIN name_targets t ON t.target_id=p.target_id '
+                 'WHERE p.round_id=? AND p.target_id>? AND p.target_id<=? AND NOT EXISTS '
+                 '(SELECT 1 FROM name_round_assertions a WHERE a.round_id=? AND a.record_id=t.record_id '
+                 'AND a.assertion_id=t.assertion_id) AND NOT EXISTS '
+                 '(SELECT 1 FROM name_round_dropped d WHERE d.round_id=? AND d.record_id=t.record_id '
+                 'AND d.assertion_id=t.assertion_id)',
+                 (round_id, before, after, upto, round_id, round_id))
+    return upto
+
+
+def staged_identities(conn, round_id: int):
+    """What round ``round_id`` staged, read back: each ``(record, assertion, name, project)`` its own checks
+    decided, each ``(record, assertion, name)`` it gave a result, and each ``(record, assertion)`` it dropped."""
+    rows = {tuple(row) for row in conn.execute(
+        'SELECT t.record_id,t.assertion_id,t.name_key,r.workspace_id FROM name_rows r '
+        'JOIN name_targets t ON t.target_id=r.target_id WHERE r.round_id=? AND r.outcome IN '
+        f"({','.join('?' for _ in FRESH_OUTCOMES)})", (round_id, *sorted(FRESH_OUTCOMES)))}
+    results = {tuple(row) for row in conn.execute('SELECT t.record_id,t.assertion_id,t.name_key FROM name_results n '
+                                                  'JOIN name_targets t ON t.target_id=n.target_id WHERE n.round_id=?',
+                                                  (round_id,))}
+    dropped = {tuple(row) for row in conn.execute(
+        'SELECT record_id,assertion_id FROM name_round_dropped WHERE round_id=?', (round_id,))}
+    return rows, results, dropped
+
+
+def outcome_counts(conn, round_id: int) -> dict[str, dict[str, int]]:
+    """How many names each project's check concluded about, or met each blocker for."""
+    counts = defaultdict(dict)
+    for workspace_id, outcome, count in conn.execute(
+            'SELECT workspace_id,outcome,count(*) FROM name_rows WHERE round_id=? AND outcome IN '
+            f"({','.join('?' for _ in FRESH_OUTCOMES)}) GROUP BY workspace_id,outcome",
+            (round_id, *sorted(FRESH_OUTCOMES))):
+        counts[workspace_id][outcome] = count
+    return dict(counts)
+
+
+def seal(conn, round_id: int) -> None:
+    conn.execute("UPDATE name_rounds SET state='sealed' WHERE round_id=? AND state='staging'", (round_id,))
+
+
+def publish(conn, round_id: int, before: int | None, removals: int, *, published_at: float) -> bool:
+    """Make sealed round ``round_id`` the one readers see, if its predecessor still stands and no memory's
+    names left the store since it captured them; the round it replaces, and a converted baseline, are retired
+    at once."""
+    row = conn.execute('SELECT state FROM name_rounds WHERE round_id=?', (round_id,)).fetchone()
+    if row is None or row[0] != 'sealed' or predecessor(conn) != before or removal_revision(conn) != removals:
+        return False
+    conn.execute("UPDATE name_rounds SET state='retired' WHERE state IN ('published','baseline')")
+    conn.execute("UPDATE name_rounds SET state='published',published_at=? WHERE round_id=?", (published_at, round_id))
+    _set_number(conn, _PUBLISHED_KEY, round_id)
+    return True
+
+
+def retire_step(conn, limit: int) -> int:
+    """Delete up to ``limit`` rows of retired rounds, then what no kept round refers to; how many went."""
+    row = conn.execute("SELECT round_id FROM name_rounds WHERE state='retired' ORDER BY round_id LIMIT 1").fetchone()
+    if row is not None:
+        round_id = row[0]
+        for table in ('name_rows', 'name_results'):
+            if deleted := _delete_round_rows(conn, table, round_id, limit):
+                return deleted
+        for table in ('name_round_assertions', 'name_round_dropped', 'name_round_projects'):
+            conn.execute(f'DELETE FROM {table} WHERE round_id=?', (round_id,))
+        conn.execute('DELETE FROM name_rounds WHERE round_id=?', (round_id,))
+        return 1
+    removed = conn.execute(
+        'DELETE FROM name_match_sets WHERE match_set IN (SELECT DISTINCT m.match_set FROM name_match_sets m '
+        'WHERE NOT EXISTS (SELECT 1 FROM name_rows r WHERE r.match_set=m.match_set) LIMIT ?)', (limit,)).rowcount
+    removed += conn.execute(
+        'DELETE FROM name_alias_maps WHERE alias_map IN (SELECT DISTINCT a.alias_map FROM name_alias_maps a '
+        'WHERE NOT EXISTS (SELECT 1 FROM name_round_projects p WHERE p.alias_map=a.alias_map) LIMIT ?)',
+        (limit,)).rowcount
+    removed += conn.execute(
+        'DELETE FROM name_coverage WHERE coverage_hash IN (SELECT c.coverage_hash FROM name_coverage c '
+        'WHERE NOT EXISTS (SELECT 1 FROM name_rows r WHERE r.coverage_hash=c.coverage_hash) LIMIT ?)',
+        (limit,)).rowcount
+    removed += conn.execute(
+        'DELETE FROM name_targets WHERE target_id IN (SELECT t.target_id FROM name_targets t '
+        'WHERE NOT EXISTS (SELECT 1 FROM name_rows r WHERE r.target_id=t.target_id) '
+        'AND NOT EXISTS (SELECT 1 FROM name_results n WHERE n.target_id=t.target_id) LIMIT ?)', (limit,)).rowcount
+    return removed
+
+
+def _delete_round_rows(conn, table: str, round_id: int, limit: int) -> int:
+    keys = 'target_id,workspace_id' if table == 'name_rows' else 'target_id'
+    victims = conn.execute(f'SELECT {keys} FROM {table} WHERE round_id=? LIMIT ?', (round_id, limit)).fetchall()
+    if not victims:
         return 0
-    if not str(row[0]).isdecimal():
-        raise MemoryStoreIntegrityError('the name assertion revision is malformed')
-    return int(row[0])
+    where = 'target_id=? AND workspace_id=?' if table == 'name_rows' else 'target_id=?'
+    conn.executemany(f'DELETE FROM {table} WHERE round_id=? AND {where}', ((round_id, *key) for key in victims))
+    return len(victims)
 
 
-def _advance_revision(conn) -> None:
-    value = next_revision(revision(conn) or None, changed=True)
-    conn.execute('INSERT INTO runtime_state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
-                 (_REVISION_KEY, str(value)))
-
-
-def remove_records(conn, record_ids) -> None:
-    """Erase all assertions' observations and acknowledgments, including an absent record's."""
-    ids = tuple(set(record_ids))
-    changed = 0
-    workspaces = set()
-    for offset in range(0, len(ids), 400):
-        batch = ids[offset:offset + 400]
-        marks = ','.join('?' for _ in batch)
-        workspaces.update(row[0] for row in conn.execute(
-            f'SELECT DISTINCT workspace_id FROM name_observations WHERE record_id IN ({marks})', batch))
-        for table in _ASSERTION_TABLES:
-            changed += conn.execute(f'DELETE FROM {table} WHERE record_id IN ({marks})', batch).rowcount
-    if changed:
-        _advance_observations(conn, workspaces)
-        _prune_coverage(conn)
-        _advance_revision(conn)
-
-
-def _prune_coverage(conn):
-    conn.execute(f'DELETE FROM name_coverage WHERE coverage_hash IN ({_UNUSED_COVERAGE})')
-
-
-def unused_coverage(conn) -> tuple[str, ...]:
-    """Coverage nothing refers to. Finding it reads every observation, so a round asks before taking the lease."""
-    return tuple(row[0] for row in conn.execute(_UNUSED_COVERAGE))
-
-
-def replace_body(conn, record) -> None:
-    """A new imported body or privacy rewrite cannot retain old textual names."""
-    row = conn.execute('SELECT incarnation_id,content FROM records WHERE id=?', (record.id,)).fetchone()
-    if row is not None and (row[0] != record.incarnation_id or row[1] != record.content):
-        remove_records(conn, (record.id,))
+# ----------------------------------------------------------------------------------------------------------------
+# Reading one round
 
 
 def _target(row) -> NameTarget:
@@ -172,64 +333,130 @@ def _target(row) -> NameTarget:
     return target
 
 
-def read_targets(conn):
-    for row in conn.execute(f'SELECT {_TARGET_COLUMNS} FROM name_targets '
-                            'ORDER BY record_id,assertion_id,name_key'):
-        yield _target(row)
-
-
-def _whole_records(record_ids, *, assertion_ids=None):
-    """Each SQL condition, with its values, that reads everything of these records."""
+def _records(record_ids):
     ids = tuple(dict.fromkeys(record_ids))
-    for offset in range(0, len(ids), 400):
-        batch = ids[offset:offset + 400]
-        if assertion_ids is None:
-            yield f"record_id IN ({','.join('?' for _ in batch)})", batch
-        else:
-            pairs = [(record_id, assertion_ids[record_id]) for record_id in batch]
-            yield ("(record_id,assertion_id) IN (SELECT json_extract(value,'$[0]'),"
-                   "json_extract(value,'$[1]') FROM json_each(?))", (json.dumps(pairs),))
+    for offset in range(0, len(ids), _CHUNK):
+        yield ids[offset:offset + _CHUNK]
 
 
-def _named_rows(targets):
-    """Each SQL condition, with its values, that reads only these names.
-
-    A very long record spans batches, and reading all of it for each one would
-    make every batch as slow as the record is long.
-    """
-    names = defaultdict(list)
-    for target in targets:
-        names[target.record_id, target.assertion_id].append(target.key)
-    for (record_id, assertion_id), keys in names.items():
-        for offset in range(0, len(keys), 400):
-            batch = keys[offset:offset + 400]
-            yield (f"record_id=? AND assertion_id=? AND name_key IN ({','.join('?' for _ in batch)})",
-                   (record_id, assertion_id, *batch))
+def round_projects(conn, round_id: int | None) -> dict[str, StoredProject]:
+    """Each project of the round, by project."""
+    if round_id is None:
+        return {}
+    return {row[0]: StoredProject(*row) for row in conn.execute(
+        f"SELECT {','.join(_PROJECT_COLUMNS)} FROM name_round_projects WHERE round_id=? ORDER BY workspace_id",
+        (round_id,))}
 
 
-def _targets_where(conn, conditions) -> dict[tuple[str, str], list[NameTarget]]:
+def round_assertions(conn, round_id: int | None, record_ids) -> dict[tuple[str, str], str | None]:
+    """The assertions the round captured whole for these memories, with the release their results follow."""
+    result = {}
+    if round_id is None:
+        return result
+    for batch in _records(record_ids):
+        result.update(((row[0], row[1]), row[2]) for row in conn.execute(
+            'SELECT record_id,assertion_id,release_event FROM name_round_assertions WHERE round_id=? AND record_id '
+            f"IN ({','.join('?' for _ in batch)})", (round_id, *batch)))
+    return result
+
+
+def round_names(conn, round_id: int | None, record_ids) -> dict[tuple[str, str], list[tuple[NameTarget, NameResult]]]:
+    """Each captured assertion's names with their results in the round, by record and assertion."""
     result = defaultdict(list)
-    for condition, values in conditions:
-        for row in conn.execute(f'SELECT {_TARGET_COLUMNS} FROM name_targets WHERE {condition}', values):
-            target = _target(row)
-            result[target.record_id, target.assertion_id].append(target)
+    if round_id is None:
+        return {}
+    for batch in _records(record_ids):
+        for row in conn.execute(
+                f"SELECT {','.join('t.' + column for column in _TARGET_COLUMNS.split(','))},"
+                'n.state,n.since,n.disappearance,n.evidence_start FROM name_results n '
+                'JOIN name_targets t ON t.target_id=n.target_id WHERE n.round_id=? AND t.record_id IN '
+                f"({','.join('?' for _ in batch)}) ORDER BY t.record_id,t.assertion_id,t.name_key",
+                (round_id, *batch)):
+            target = _target(row[:8])
+            result[target.record_id, target.assertion_id].append((target, NameResult(*row[8:])))
     return dict(result)
 
 
-def assertion_targets(conn, record_ids, *, assertion_ids=None) -> dict[tuple[str, str], list[NameTarget]]:
-    """Stored names by record and assertion, so a read need not extract them again."""
-    return _targets_where(conn, _whole_records(record_ids, assertion_ids=assertion_ids))
+def _read_coverage(conn, digests, descriptions) -> None:
+    unread = tuple(digests - descriptions.keys())
+    for offset in range(0, len(unread), _CHUNK):
+        batch = unread[offset:offset + _CHUNK]
+        for identity, text in conn.execute('SELECT coverage_hash,description FROM name_coverage WHERE coverage_hash '
+                                           f"IN ({','.join('?' for _ in batch)})", batch):
+            try:
+                descriptions[identity] = NameCoverage.decode(text, identity)
+            except (ValueError, TypeError) as exc:
+                raise MemoryStoreIntegrityError('stored name coverage is malformed') from exc
+
+
+def round_rows(conn, round_id: int | None, record_ids, *, files: bool = False):
+    """Every row the round keeps for these memories' names, by ``(record, assertion, name)`` then project;
+    ``files`` reads each row's matched files too."""
+    result = defaultdict(dict)
+    if round_id is None:
+        return {}
+    descriptions = {}
+    for batch in _records(record_ids):
+        rows = conn.execute(
+            f"SELECT t.record_id,t.assertion_id,t.name_key,{','.join('r.' + column for column in _ROW_COLUMNS)} "
+            'FROM name_rows r JOIN name_targets t ON t.target_id=r.target_id WHERE r.round_id=? AND t.record_id IN '
+            f"({','.join('?' for _ in batch)})", (round_id, *batch)).fetchall()
+        _read_coverage(conn, {row[5] for row in rows if row[5] is not None}, descriptions)
+        sets = match_set_paths(conn, {row[-1] for row in rows if row[-1] is not None}) if files else {}
+        width = len(_HISTORY_COLUMNS)
+        for row in rows:
+            history = NameHistory(*row[3:3 + width], coverage=descriptions.get(row[5]))
+            reason, sighting, outcome, run, match_set = row[3 + width:]
+            result[row[0], row[1], row[2]][history.workspace_id] = RoundRow(
+                history, outcome, reason=reason, sighting_round=sighting, unstable_run=run,
+                files=sets.get(match_set, ()) if files else ())
+    return dict(result)
+
+
+def match_set_paths(conn, identities) -> dict[str, tuple[str, ...]]:
+    result = defaultdict(list)
+    ordered = tuple(identities)
+    for offset in range(0, len(ordered), _CHUNK):
+        batch = ordered[offset:offset + _CHUNK]
+        for identity, path in conn.execute('SELECT match_set,path FROM name_match_sets WHERE match_set IN '
+                                           f"({','.join('?' for _ in batch)}) ORDER BY match_set,path", batch):
+            result[identity].append(path)
+    return {identity: tuple(paths) for identity, paths in result.items()}
+
+
+def alias_pairs(conn, alias_map: str):
+    """Each logical and physical path a project's listing held, for one alias map."""
+    return conn.execute('SELECT logical,physical FROM name_alias_maps WHERE alias_map=? ORDER BY logical',
+                        (alias_map,)).fetchall()
+
+
+def flag_candidates(conn, round_id: int | None) -> list[str]:
+    """The memories the round found a name gone from every project for; each flagged memory is among them."""
+    if round_id is None:
+        return []
+    return [row[0] for row in conn.execute(
+        "SELECT DISTINCT t.record_id FROM name_results n JOIN name_targets t ON t.target_id=n.target_id "
+        "WHERE n.round_id=? AND n.state='gone' ORDER BY t.record_id", (round_id,))]
+
+
+def floors(conn, round_id: int | None) -> dict[str, float]:
+    """Each project's latest check finish on the round's rows."""
+    if round_id is None:
+        return {}
+    return dict(conn.execute('SELECT workspace_id,max(checked_finish) FROM name_rows WHERE round_id=? '
+                             'GROUP BY workspace_id', (round_id,)).fetchall())
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# Acknowledgments and erasure, live across rounds
 
 
 def reviews(conn, record_ids) -> dict[tuple[str, str, str], NameReview]:
-    """Current acknowledgments, keyed like ``histories`` by record, assertion and name."""
+    """Current acknowledgments, keyed by record, assertion and name."""
     result = {}
-    ids = tuple(dict.fromkeys(record_ids))
-    for offset in range(0, len(ids), 400):
-        batch = ids[offset:offset + 400]
-        marks = ','.join('?' for _ in batch)
-        for row in conn.execute('SELECT record_id,assertion_id,name_key,last_seen,reason,reviewed_at,client,model '
-                                f'FROM name_reviews WHERE record_id IN ({marks})', batch):
+    for batch in _records(record_ids):
+        for row in conn.execute('SELECT record_id,assertion_id,name_key,disappearance,reason,reviewed_at,client,model '
+                                f"FROM name_reviews WHERE record_id IN ({','.join('?' for _ in batch)})", batch):
             result[(row[0], row[1], row[2])] = NameReview(*row[3:])
     return result
 
@@ -238,12 +465,12 @@ def record_reviews(conn, record_id: str, assertion_id: str, entries: dict[str, N
     """Store acknowledgments for one assertion's names, replacing earlier ones."""
     for name_key, review in entries.items():
         conn.execute('INSERT INTO name_reviews VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(record_id,assertion_id,name_key) '
-                     'DO UPDATE SET last_seen=excluded.last_seen,reason=excluded.reason,'
+                     'DO UPDATE SET disappearance=excluded.disappearance,reason=excluded.reason,'
                      'reviewed_at=excluded.reviewed_at,client=excluded.client,model=excluded.model',
-                     (record_id, assertion_id, name_key, review.last_seen, review.reason, review.reviewed_at,
+                     (record_id, assertion_id, name_key, review.disappearance, review.reason, review.reviewed_at,
                       review.client, review.model))
     if entries:
-        _advance_revision(conn)
+        _set_number(conn, _REVIEW_KEY, review_revision(conn) + 1)
     return len(entries)
 
 
@@ -252,189 +479,33 @@ def withdraw_reviews(conn, record_id: str, assertion_id: str, name_keys) -> int:
     changed = sum(conn.execute('DELETE FROM name_reviews WHERE record_id=? AND assertion_id=? AND name_key=?',
                                (record_id, assertion_id, key)).rowcount for key in dict.fromkeys(name_keys))
     if changed:
-        _advance_revision(conn)
+        _set_number(conn, _REVIEW_KEY, review_revision(conn) + 1)
     return changed
 
 
-def _read_coverage(conn, digests, descriptions) -> None:
-    unread = tuple(digests - descriptions.keys())
-    for offset in range(0, len(unread), 400):
-        batch = unread[offset:offset + 400]
-        marks = ','.join('?' for _ in batch)
-        for digest, text in conn.execute(f'SELECT coverage_hash,description FROM name_coverage '
-                                         f'WHERE coverage_hash IN ({marks})', batch):
-            try:
-                descriptions[digest] = NameCoverage.decode(text, digest)
-            except (ValueError, TypeError) as exc:
-                raise MemoryStoreIntegrityError('stored name coverage is malformed') from exc
+def remove_records(conn, record_ids, *, erased: bool) -> None:
+    """Remove these memories' names, with their rows, results, assertions and acknowledgments, from every round.
 
-
-def _histories_where(conn, conditions):
-    result = defaultdict(dict)
-    descriptions = {}
-    for condition, values in conditions:
-        rows = conn.execute(f'SELECT record_id,assertion_id,name_key,{",".join(_HISTORY_COLUMNS)} '
-                            f'FROM name_observations WHERE {condition}', values).fetchall()
-        _read_coverage(conn, {row[5] for row in rows if row[5] is not None}, descriptions)
-        for row in rows:
-            history = NameHistory(*row[3:], coverage=descriptions.get(row[5]))
-            result[(row[0], row[1], row[2])][history.workspace_id] = history
-    return dict(result)
-
-
-def histories(conn, record_ids):
-    """All retained assertion histories, grouped without rereading source files."""
-    return _histories_where(conn, _whole_records(record_ids))
-
-
-def file_matches(conn, conditions):
-    """Physical file candidates, keyed by the exact observation that owns them."""
-    result = defaultdict(list)
-    for condition, values in conditions:
-        for row in conn.execute(f'SELECT {_NAME_KEY_COLUMNS},path FROM name_file_matches WHERE {condition} '
-                                f'ORDER BY {_NAME_KEY_COLUMNS},path', values):
-            result[tuple(row[:4])].append(row[4])
-    return {key: tuple(paths) for key, paths in result.items()}
-
-
-def _in_workspaces(conditions, workspace_ids):
-    for condition, values in conditions:
-        if workspace_ids is None:
-            yield condition, values
-        else:
-            yield f'({condition}) AND workspace_id IN (SELECT value FROM json_each(?))', (*values, json.dumps(list(workspace_ids)))
-
-
-def read_file_matches(conn, record_ids, *, workspace_ids=None, assertion_ids=None):
-    return file_matches(conn, _in_workspaces(_whole_records(record_ids, assertion_ids=assertion_ids), workspace_ids))
-
-
-def file_observations(conn, record_ids, workspace_ids, *, assertion_ids=None):
-    result = {}
-    for condition, values in _in_workspaces(_whole_records(record_ids, assertion_ids=assertion_ids), workspace_ids):
-        for row in conn.execute(f'SELECT {_NAME_KEY_COLUMNS},state,checked_finish,scan_id,witness_path '
-                                f'FROM name_observations WHERE {condition}', values):
-            result[tuple(row[:4])] = FileObservation(*row[4:])
-    return result
-
-
-def file_counts(conn, record_ids):
-    result = {}
-    for condition, values in _whole_records(record_ids):
-        result.update((tuple(row[:4]), row[4]) for row in conn.execute(
-            f'SELECT {_NAME_KEY_COLUMNS},COUNT(*) FROM name_file_matches WHERE {condition} '
-            f'GROUP BY {_NAME_KEY_COLUMNS}', values))
-    return result
-
-
-def _replace_files(conn, key, paths):
-    conn.execute('DELETE FROM name_file_matches WHERE record_id=? AND assertion_id=? AND name_key=? AND workspace_id=?', key)
-    conn.executemany('INSERT INTO name_file_matches VALUES(?,?,?,?,?)', ((*key, path) for path in paths))
-
-
-def _forget_name(conn, key) -> int:
-    return sum(conn.execute(f'DELETE FROM {table} WHERE record_id=? AND assertion_id=? AND name_key=?', key).rowcount
-               for table in _ASSERTION_TABLES)
-
-
-def apply_batch(conn, targets, observations, *, extracted, record_reader, event_reader, read_undone,
-                tally=None) -> int:
-    """Commit one batch of captured evidence while its record instance/text still exists.
-
-    Previously tracked assertions keep their evidence through later assertions
-    and undo. A newly captured assertion that changed before this transaction
-    cannot start history under an obsolete binding. Reads trust the stored names
-    of a current assertion, so one the extraction rules no longer find leaves here,
-    and every one they find is stored, checked or not, whichever projects are enabled.
-
-    An unchanged assertion means unchanged text, so ``extracted`` still answers
-    which names it holds. Extracting them again here would only make every other
-    writer wait for the same answer.
-
-    ``tally`` (a ``RoundTally``) receives, for each observation of each name, how
-    the round treated it or why it wrote nothing.
+    A round staging stops, to run again, when this removes anything it may have staged, and always for an
+    erasure: the round captured those memories and can write nothing about an erased one.
     """
-    def account(target, reason):
-        if tally is not None:
-            for observation in observations.get(target, ()):
-                tally.add(observation.workspace_id, reason)
-
-    by_record = defaultdict(list)
-    for target in targets:
-        by_record[target.record_id].append(target)
-    named = tuple(_named_rows(targets))
-    old = _histories_where(conn, named)
-    old_files = file_matches(conn, named)
-    existing = {(target.record_id, target.assertion_id, target.key): target
-                for stored in _targets_where(conn, named).values() for target in stored}
-    changed = 0
-    workspaces = set()
-    undone = read_undone(by_record)
-    for record_id, selected in by_record.items():
-        record = record_reader(record_id)
-        if record is None:
-            for target in selected:
-                account(target, ERASED)
-            continue
-        basis = assertion_basis(record, event_reader(record_id), undone[record_id])
-        for target in selected:
-            key = (record_id, target.assertion_id, target.key)
-            unchanged = target.assertion_id == basis.identity
-            if unchanged and key not in extracted:
-                account(target, RETIRED)
-                changed += _forget_name(conn, key)
-                workspaces.update(old.get(key, {}))
-                continue
-            if (target.incarnation_id != record.incarnation_id or target.content_digest != basis.content_digest
-                    or target != existing.get(key, target if unchanged else None)):
-                account(target, CHANGED)
-                continue
-            if key not in existing:
-                conn.execute('INSERT INTO name_targets VALUES(?,?,?,?,?,?,?,?)',
-                             (record_id, target.incarnation_id, target.assertion_id, target.asserted_at,
-                              target.content_digest, target.key, target.reference.value, ','.join(sorted(target.reference.kinds))))
-                existing[key] = target
-            received = observations.get(target, ())
-            if not received:
-                continue
-            previous = old.get(key, {})
-            updated, outcomes = advance_round(previous, received, asserted_at=target.asserted_at,
-                                              reference=target.reference)
-            if tally is not None:
-                for workspace_id, outcome in outcomes.items():
-                    tally.add(workspace_id, outcome)
-            incoming = {observation.workspace_id: observation for observation in received}
-            for workspace_id, history in updated.items():
-                file_key = (*key, workspace_id)
-                observed = incoming.get(workspace_id)
-                paths = (tuple(sorted(set(observed.file_paths))) if observed is not None
-                         and history.state == 'present' and history.scan_id == observed.scan_id else ())
-                if previous.get(workspace_id) == history and old_files.get(file_key, ()) == paths:
-                    continue
-                if history.coverage is not None:
-                    if history.coverage.digest != history.coverage_hash:
-                        raise ValueError('name observation coverage does not match its identity')
-                    conn.execute('INSERT OR IGNORE INTO name_coverage VALUES(?,?)',
-                                 (history.coverage_hash, history.coverage.encode()))
-                conn.execute('INSERT INTO name_observations(record_id,assertion_id,name_key,'
-                             + ','.join(_HISTORY_COLUMNS) + ') VALUES('
-                             + ','.join('?' for _ in range(3 + len(_HISTORY_COLUMNS))) + ') '
-                             'ON CONFLICT(record_id,assertion_id,name_key,workspace_id) DO UPDATE SET '
-                             + ','.join(f'{column}=excluded.{column}' for column in _HISTORY_COLUMNS[1:]),
-                             (*key, *(getattr(history, column) for column in _HISTORY_COLUMNS)))
-                if old_files.get(file_key, ()) != paths:
-                    _replace_files(conn, file_key, paths)
-                changed += 1
-                workspaces.add(workspace_id)
-    _advance_observations(conn, workspaces)
-    return changed
+    for batch in _records(record_ids):
+        marks = ','.join('?' for _ in batch)
+        targets = f'SELECT target_id FROM name_targets WHERE record_id IN ({marks})'
+        changed = 0
+        for table in ('name_rows', 'name_results'):
+            changed += conn.execute(f'DELETE FROM {table} WHERE target_id IN ({targets})', batch).rowcount
+        for table in ('name_targets', 'name_round_assertions', 'name_round_dropped', 'name_reviews'):
+            changed += conn.execute(f'DELETE FROM {table} WHERE record_id IN ({marks})', batch).rowcount
+        if changed:
+            _set_number(conn, _REVIEW_KEY, review_revision(conn) + 1)
+        if changed or erased:
+            _set_number(conn, _REMOVAL_KEY, removal_revision(conn) + 1)
 
 
-def finish_round(conn, changed: int, unused, *, completed=()) -> None:
-    """Close a round. Its batches share one revision, so each can check nothing newer ran."""
-    completed_changed = _advance_observations(conn, (), completed=completed)
-    if changed or completed_changed:
-        for offset in range(0, len(unused), 400):
-            batch = unused[offset:offset + 400]
-            conn.execute(f"DELETE FROM name_coverage WHERE coverage_hash IN ({','.join('?' for _ in batch)})", batch)
-        _advance_revision(conn)
+def replace_body(conn, record) -> None:
+    """A rewritten body cannot keep the names its old text held. One that held none, as an imported memory's
+    never does, leaves a staging round alone: if the round captured it, it drops the changed text."""
+    row = conn.execute('SELECT incarnation_id,content FROM records WHERE id=?', (record.id,)).fetchone()
+    if row is not None and (row[0] != record.incarnation_id or row[1] != record.content):
+        remove_records(conn, (record.id,), erased=False)

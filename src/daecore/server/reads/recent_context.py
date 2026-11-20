@@ -331,7 +331,7 @@ def _history_start(documents, reader, *, consent, origins, workspace_ids) -> dic
 
 
 def recent_context_snapshot(*, searcher, memory_database, selection, policy_snapshot, cursor=None,
-                            open_names_index=None, kinds=('mem_', 'imp_', 'doc_'), since=None, fits=None, on_projects=None):
+                            kinds=('mem_', 'imp_', 'doc_'), since=None, fits=None, on_projects=None):
     """Return a bounded current view and refuse a mixed read after mutation.
 
     ``kinds`` names what is listed: owned (``mem_``) and imported (``imp_``)
@@ -416,10 +416,8 @@ def recent_context_snapshot(*, searcher, memory_database, selection, policy_snap
                 from daecore.retrieval.name_history import current_name_support
                 from daecore.server.reads.links import support_view
 
-                names_index = index if index is not None else (
-                    stack.enter_context(open_names_index()) if open_names_index is not None else None)
                 memory_read = MemoryRead(reader, citations=support_view(index, selection.workspace_ids, policy, roots=roots),
-                                         names=current_name_support(reader, names_index),
+                                         names=current_name_support(reader),
                                          admit=lambda record: record_is_consented(record, policy['consent']))
                 memory, unreadable, stale = _memory_activity(
                     reader, policy['consent'], after, memory_read=memory_read, origins=origins, since=since,

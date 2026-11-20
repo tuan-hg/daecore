@@ -16,7 +16,7 @@ from daecore.operations.contract import Initiator
 from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope
 from daecore.retrieval.name_history import (
-    read_name_support,
+    current_name_support,
     read_names_upkeep,
     reconcile_name_history,
 )
@@ -25,6 +25,7 @@ from daecore.storage.index.metadata import get_meta, set_meta
 from daecore.workspace.filesystem import root_identity
 from daecore.workspace.registry import Registry, WorkspaceEntry, load_registry, save_registry
 from tests._authority_fixtures import write_authority
+from tests._helpers.name_rounds import histories
 from tests.retrieval._workspace_manifest_support import persist_workspace_manifest
 
 pytest_plugins = ('tests.daemon.test_name_observation',)
@@ -62,17 +63,11 @@ def roundtrip(config, store, record, offset, *, incomplete=(), unchecked=None):
         scans = observe_names(config, boot_id='scan-boot', registry=registry,
                               clock=lambda: NOW.timestamp() + offset)
         assert {scan.workspace_id for scan in scans if not scan.complete} == set(incomplete)
-        changed = reconcile_name_history(store, config, scans, registry=registry, boot_id='scan-boot',
-                                         unchecked=unchecked)
-        assert changed is not None
-    with store.database.query_snapshot() as reader, closing(open_db_readonly(
-        config.index_path, allow_wal=True, metadata_only=True, require_current_schema=True,
-    )) as index:
-        index.execute('BEGIN')
-        view = read_name_support(reader, index, boot_id='scan-boot')
-        names = [item.name for item in view.missing(reader.get_record(record.id))]
-        index.rollback()
-    return names
+        report = reconcile_name_history(store, config, scans, registry=registry, boot_id='scan-boot',
+                                        unchecked=unchecked)
+        assert report.published, report
+    with store.database.query_snapshot() as reader:
+        return [item.name for item in current_name_support(reader).missing(reader.get_record(record.id))]
 
 
 @pytest.mark.parametrize('own_ignore', (False, True), ids=('plain-deletion-control', 'deleted-folder-ignore'))
@@ -192,19 +187,18 @@ def test_a_path_no_enabled_project_holds_is_set_aside_until_one_does(prepared_wo
         record = store.remember(f'Read `{guide}` beside `local.py`.', now=NOW).record
         roundtrip(config, store, record, 1)
         # No check could find the guide, so it gets no row and counts nowhere, not even as never seen. It is
-        # stored with the memory's other names all the same, so reads know of it once a project could hold it.
-        stored = {target.reference.value: target.key for target in store.database.name_targets()}
+        # captured with the memory's other names all the same, so a round checks it once a project could hold it.
+        stored = {target.reference.value: target.key for target in store.capture_name_targets().targets}
         assert set(stored) == {guide, 'local.py'}
-        assert {key[2] for key in store.name_histories((record.id,))} == {stored['local.py']}
-        counted = read_names_upkeep(store, config.index_path, config=config, boot_id='scan-boot')
-        assert counted == {'flagged_memories': 0, 'recently_missing': 0, 'awaiting_check': 0, 'inconclusive': 0,
-                           'not_tracked': 0}
+        assert {key[2] for key in histories(store, (record.id,))} == {stored['local.py']}
+        quiet = {'flagged_memories': 0, 'recently_missing': 0, 'awaiting_check': 0, 'inconclusive': 0,
+                 'not_tracked': 0, 'out_of_view': 0}
+        assert read_names_upkeep(store, config=config) == quiet
         second_workspace(config, home, entry, tmp_path)
-        # Until the new project's first check, the guide awaits one.
-        counted = read_names_upkeep(store, config.index_path, config=config, boot_id='scan-boot')
-        assert counted['awaiting_check'] == 1
+        # Until the next round decides, the published result stands: the guide is still set aside.
+        assert read_names_upkeep(store, config=config) == quiet
         roundtrip(config, store, record, 100)
-        rows = next(rows for key, rows in store.name_histories((record.id,)).items() if key[2] == stored[guide])
+        rows = next(rows for key, rows in histories(store, (record.id,)).items() if key[2] == stored[guide])
         assert rows['ws-other'].state == 'present'
 
 
@@ -212,6 +206,7 @@ def test_a_round_that_must_run_again_still_says_which_workspaces_it_could_not_ch
         prepared_workspace, canonical_store_authority, monkeypatch):
 
     from daecore.daemon_process import name_observation
+    from daecore.memory.name_state import RoundReport
     from daecore.retrieval import name_history
 
     config, home, entry = prepared_workspace
@@ -220,7 +215,7 @@ def test_a_round_that_must_run_again_still_says_which_workspaces_it_could_not_ch
 
     def registry_changed(*_args, unchecked, **_kwargs):
         unchecked.append((entry.workspace_id, 'registry_changed', None))
-        return None  # The round concluded nothing and asks to run again.
+        return RoundReport(False)  # The round published nothing and asks to run again.
 
     monkeypatch.setattr(name_observation, 'observe_names', lambda *_args, **_kwargs: ())
     monkeypatch.setattr(name_history, 'reconcile_name_history', registry_changed)
@@ -248,8 +243,58 @@ def test_a_finished_round_records_what_it_did_with_every_name_it_observed(prepar
         assert task() is None
     (checked,) = round_events(home, 'code_references.round_checked')
     assert checked['workspaces'] == {entry.workspace_id: {'eligible': 2, 'concluded': 2}}
-    assert (checked['unaccounted'], checked['level']) == (0, 'info')
+    assert checked['level'] == 'info' and 'unaccounted' not in checked
     assert round_events(home, 'code_references.round_unfinished') == []
+
+
+def test_a_refused_publication_is_recorded_and_waits_for_the_next_hourly_check(
+        prepared_workspace, canonical_store_authority, monkeypatch):
+    from daecore.daemon_process import name_observation
+    from daecore.memory.canonical.database import CanonicalDatabase
+
+    config, home, _entry = prepared_workspace
+    git_root(config.repo_root)
+    (config.repo_root / 'code.py').write_text('old_name = True\n')
+    with closing(MemoryStore(config)) as store:
+        store.remember('Use `old_name`.', now=NOW)
+    staged = CanonicalDatabase.name_staged_identities
+
+    def unexpected(reader, round_id):
+        rows, results, dropped = staged(reader, round_id)
+        return rows, results | {('mem_' + 'f' * 64, 'f' * 64, 'f' * 64)}, dropped
+
+    monkeypatch.setattr(CanonicalDatabase, 'name_staged_identities', unexpected)
+    task = name_observation.name_observation_task(config)
+    with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
+        # An immediate rerun would repeat a defect: the next try is the ordinary hourly one.
+        assert task() is None
+    (refused,) = round_events(home, 'code_references.round_unfinished')
+    assert (refused['reason'], refused['missing'], refused['unexpected'], refused['level']) == (
+        'unaccounted', 0, 1, 'warn')
+    assert round_events(home, 'code_references.round_checked') == []
+    with closing(MemoryStore(config)) as store:
+        assert store.database.name_published_round() is None
+
+
+def test_a_scan_that_began_before_the_latest_check_waits_for_the_clock(prepared_workspace, canonical_store_authority):
+    """A clock set back: the project's new scan began before the check its rows record. The round leaves the
+    project unchecked, so its rows keep their dates in order, and checks it again once the clock passes."""
+    config, _, entry = prepared_workspace
+    git_root(config.repo_root)
+    code = config.repo_root / 'code.py'
+    code.write_text('old_name = True\n')
+    with closing(MemoryStore(config)) as store:
+        record = store.remember('Use `old_name`.', now=NOW).record
+        assert not roundtrip(config, store, record, 1000)
+        code.write_text('new_name = True\n')
+        unchecked = []
+        assert not roundtrip(config, store, record, 500, unchecked=unchecked)
+        assert unchecked == [(entry.workspace_id, 'clock_set_back', None)]
+        ((row,),) = (rows.values() for rows in histories(store, (record.id,)).values())
+        assert (row.state, row.checked_start) == ('present', NOW.timestamp() + 1000)
+        assert not roundtrip(config, store, record, 2000)
+        ((row,),) = (rows.values() for rows in histories(store, (record.id,)).values())
+        assert (row.state, row.missing_since) == ('absent', NOW.timestamp() + 2000)
 
 
 def test_a_round_that_ends_unfinished_says_why(prepared_workspace, canonical_store_authority, monkeypatch):
@@ -334,7 +379,7 @@ def test_one_workspace_failing_for_an_hour_keeps_every_flag(prepared_workspace, 
         code.write_text('new_name = True\n')
         assert not roundtrip(config, store, record, 100)
         assert roundtrip(config, store, record, 100 + ABSENCE_SECONDS) == ['old_name']
-        before = store.name_histories((record.id,))
+        before = histories(store, (record.id,))
 
         scandir = filesystem_walk.os.scandir
 
@@ -346,18 +391,18 @@ def test_one_workspace_failing_for_an_hour_keeps_every_flag(prepared_workspace, 
         unchecked = []
         with monkeypatch.context() as hour:
             hour.setattr(filesystem_walk.os, 'scandir', other_unreadable)
-            # While one workspace is unchecked nothing can be proved missing everywhere.
-            assert not roundtrip(config, store, record, 3700 + ABSENCE_SECONDS, incomplete={'ws-other'},
-                                 unchecked=unchecked)
+            # While one workspace is unchecked no new loss can be proved, and the published flag stands.
+            assert roundtrip(config, store, record, 3700 + ABSENCE_SECONDS, incomplete={'ws-other'},
+                             unchecked=unchecked) == ['old_name']
             assert unchecked == [('ws-other', 'scan_incomplete', 'TraversalIncompleteError')]
             # Its rows are exactly as the last check that concluded about them left them.
-            during = store.name_histories((record.id,))
+            during = histories(store, (record.id,))
             assert {key: rows['ws-other'] for key, rows in during.items()} == {
                 key: rows['ws-other'] for key, rows in before.items()}
 
         # The next good hour finds the name still missing: its interval resumes, and the flag is back at once.
         assert roundtrip(config, store, record, 7300 + ABSENCE_SECONDS) == ['old_name']
-        (rows,) = store.name_histories((record.id,)).values()
+        (rows,) = histories(store, (record.id,)).values()
         (earlier,) = before.values()
         assert {key: row.missing_since for key, row in rows.items()} == {
             key: row.missing_since for key, row in earlier.items()}
@@ -373,7 +418,7 @@ def test_one_workspace_failing_for_an_hour_keeps_every_flag(prepared_workspace, 
         assert recorded['unchecked'] == {'ws-other': {'reason': 'scan_incomplete', 'detail': 'TraversalIncompleteError'}}
 
 
-def test_an_inconclusive_name_is_shown_and_leaves_health_green(prepared_workspace, canonical_store_authority):
+def test_an_out_of_view_name_is_shown_and_leaves_health_green(prepared_workspace, canonical_store_authority):
     import copy
 
     from daecore.cli.commands.memory.health import render_memory_health
@@ -395,12 +440,12 @@ def test_an_inconclusive_name_is_shown_and_leaves_health_green(prepared_workspac
         (root / '.gitignore').write_text('other/\ncode.py\n')
         roundtrip(config, store, record, 100)
         roundtrip(config, store, record, 100 + ABSENCE_SECONDS)
-        # The scans that could no longer see the file concluded nothing, so the row is still the first scan's.
-        assert all(item.state == 'present' and item.checked_start == NOW.timestamp() + 1
-                   for rows in store.name_histories((record.id,)).values() for item in rows.values())
-        names = read_names_upkeep(store, config.index_path, config=config, boot_id='scan-boot')
-        assert names == {'flagged_memories': 0, 'recently_missing': 0, 'awaiting_check': 0, 'inconclusive': 1,
-                         'not_tracked': 0}
+        # The scans that could no longer see the file left the name out of view, last seen by the first one.
+        assert all(item.state == 'out_of_view' and item.last_seen == NOW.timestamp() + 1
+                   for rows in histories(store, (record.id,)).values() for item in rows.values())
+        names = read_names_upkeep(store, config=config)
+        assert names == {'flagged_memories': 0, 'recently_missing': 0, 'awaiting_check': 0, 'inconclusive': 0,
+                         'not_tracked': 0, 'out_of_view': 1}
         # The remaining report sections are benign renderer inputs. The name
         # count above came from the real store/index path, not a mocked result.
         report = copy.deepcopy(REPORT)
@@ -410,8 +455,8 @@ def test_an_inconclusive_name_is_shown_and_leaves_health_green(prepared_workspac
         screen = Utf8Pipe()
         render_memory_health(report, stream=screen)
         lines = screen.getvalue().splitlines()
-        # A name no check could conclude about says so, and leaves its memory as good as it was.
-        assert any('1 code reference the last check was inconclusive for' in line for line in lines)
+        # A name a check can no longer see says so, and leaves its memory as good as it was.
+        assert any('1 code reference out of view' in line for line in lines)
         assert 'nothing to recheck' in lines[-1]
 
 
@@ -435,9 +480,9 @@ def test_a_scanned_memory_is_assessed_without_extracting_its_names_again(
     with closing(MemoryStore(config)) as store:
         flagged_memory(config, store)
         monkeypatch.setattr(name_state, 'extract_names', lambda _text: pytest.fail('stored names were extracted again'))
-        names = read_names_upkeep(store, config.index_path, config=config, boot_id='scan-boot')
+        names = read_names_upkeep(store, config=config)
     assert names == {'flagged_memories': 1, 'recently_missing': 0, 'awaiting_check': 0, 'inconclusive': 0,
-                     'not_tracked': 0}
+                     'not_tracked': 0, 'out_of_view': 0}
 
 
 def test_a_memory_saved_after_the_last_scan_is_unresolved_not_clean(prepared_workspace, canonical_store_authority):
@@ -445,9 +490,9 @@ def test_a_memory_saved_after_the_last_scan_is_unresolved_not_clean(prepared_wor
     with closing(MemoryStore(config)) as store:
         flagged_memory(config, store)
         store.remember('Use `later_name`.', now=NOW)
-        names = read_names_upkeep(store, config.index_path, config=config, boot_id='scan-boot')
+        names = read_names_upkeep(store, config=config)
     assert names == {'flagged_memories': 1, 'recently_missing': 0, 'awaiting_check': 1, 'inconclusive': 0,
-                     'not_tracked': 0}
+                     'not_tracked': 0, 'out_of_view': 0}
 
 
 def test_a_name_the_rules_no_longer_find_leaves_with_the_next_scan(
@@ -456,8 +501,9 @@ def test_a_name_the_rules_no_longer_find_leaves_with_the_next_scan(
     config, _, _ = prepared_workspace
     with closing(MemoryStore(config)) as store:
         record = flagged_memory(config, store)
-        assert store.database.name_targets()
+        assert histories(store, (record.id,))
         monkeypatch.setattr(name_state, 'extract_names', lambda _text: ())
         assert roundtrip(config, store, record, 400 + ABSENCE_SECONDS) == []
-        assert store.database.name_targets() == ()
-        assert store.name_histories((record.id,)) == {}
+        assert histories(store, (record.id,)) == {}
+        assert all(not identities for identities in store.database.name_staged_identities(
+            store.database.name_published_round()))

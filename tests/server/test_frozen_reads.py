@@ -616,7 +616,8 @@ def test_a_frozen_health_report_adds_the_operator_figures_only_on_request(frozen
     full = internal_packet(world.view.call('health', include=['telemetry']))
     assert not set(TELEMETRY) & default.keys() and {'performance', 'faults', 'storage'} <= full.keys()
     # The names figures are the operator's too.
-    assert 'code_references' not in default and set(full.pop('code_references')) == {'awaiting_check', 'inconclusive', 'not_tracked'}
+    assert 'code_references' not in default and set(full.pop('code_references')) == {
+        'awaiting_check', 'inconclusive', 'not_tracked', 'out_of_view'}
     # Only the figures and the timing differ, and neither report reads a review queue.
     assert ({key: value for key, value in full.items() if key not in (*TELEMETRY, 'duration_ms')}
             == {key: value for key, value in default.items() if key != 'duration_ms'})

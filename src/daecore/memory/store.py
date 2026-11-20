@@ -58,6 +58,59 @@ def _canonical_store_mutation(method):
     return guarded
 
 
+
+def _round_entries(capture, decided):
+    """The round's writes in batches for short transactions: each captured assertion with its decided names, a
+    long one split across batches, which write its assertion once."""
+    from daecore.memory.name_state import (
+        ROUND_BATCH_ROWS,
+        ROUND_RECORD_ROWS,
+        round_batches,
+        target_key,
+    )
+
+    names = {}
+    for target, _rows, _result in decided.values():
+        names.setdefault((target.record_id, target.assertion_id), []).append(target)
+    costs = {key: 1 + sum(1 + len(row.files) for row in rows.values())
+             for key, (_target, rows, _result) in decided.items()}
+    written, batches = set(), []
+    for batch in round_batches([target for targets in names.values() for target in targets], costs):
+        entries = {}
+        for target in batch:
+            entries.setdefault((target.record_id, target.assertion_id), []).append(decided[target_key(target)])
+        entry_list = []
+        for (record_id, assertion_id), entry in entries.items():
+            first = (record_id, assertion_id) not in written
+            written.add((record_id, assertion_id))
+            entry_list.append((record_id, assertion_id, capture.assertions[record_id, assertion_id], first, entry))
+        batches.append(entry_list)
+    # Assertions with no names still mark their memory as captured whole.
+    empty = [(record_id, assertion_id, release, True, []) for (record_id, assertion_id), release in
+             capture.assertions.items() if (record_id, assertion_id) not in names]
+    size = max(1, ROUND_BATCH_ROWS // ROUND_RECORD_ROWS)
+    for offset in range(0, len(empty), size):
+        batches.append(empty[offset:offset + size])
+    return batches
+
+
+def _round_report(decided, expected_rows, checked, rows, results, dropped, fresh):
+    """Compare what a round staged, read back from the store, with what it set out to check."""
+    from daecore.memory.name_state import CHANGED, RoundReport
+
+    expected_targets = set(decided)
+    staged_rows = rows | {identity for identity in expected_rows if identity[:2] in dropped}
+    staged_targets = results | {key for key in expected_targets if key[:2] in dropped}
+    missing = len(expected_rows - staged_rows) + len(expected_targets - staged_targets)
+    unexpected = len(staged_rows - expected_rows) + len(staged_targets - expected_targets)
+    counts = {workspace_id: {'eligible': 0, **fresh.get(workspace_id, {})} for workspace_id in checked}
+    for identity in expected_rows:
+        counts[identity[3]]['eligible'] += 1
+        if identity[:2] in dropped:
+            counts[identity[3]][CHANGED] = counts[identity[3]].get(CHANGED, 0) + 1
+    return RoundReport(False, counts, missing=missing, unexpected=unexpected)
+
+
 def _writer_name() -> str:
     """The running operation in words, so a waiter and health can name the holder."""
     context = current_operation_context()
@@ -596,16 +649,16 @@ class MemoryStore:
         )
 
     def capture_name_targets(self, *, cancelled=None):
-        """Capture tracked memories' current assertions and retained local name histories together.
+        """What a code name round starts from, read in one snapshot (``NameCapture``).
 
-        Only memories whose names are tracked take part, on both sides: a stored
-        name left out of the extraction would otherwise read as one the rules no
-        longer find, and the round would delete its history.
+        Every tracked memory takes part, a retired one too, so file filters can still find it: each one's current
+        assertion and the names it holds, with the rows and results the round it builds from keeps for them.
         """
         from daecore.memory.name_state import (
             NameCapture,
             assertion_basis,
             current_targets,
+            target_key,
             tracks_code_references,
         )
 
@@ -614,9 +667,9 @@ class MemoryStore:
                 raise InterruptedError('name target capture cancelled')
 
         with self._observation_snapshot() as reader:
-            generation = reader.erasure_generation_floor()
-            history_revision = reader.name_history_revision()
-            targets, extracted, stored = {}, set(), set()
+            removals = reader.name_removal_revision()
+            before = reader.name_predecessor_round()
+            assertions, targets = {}, []
             for batch in reader.iter_record_batches(batch_size=256):
                 check_cancelled()
                 batch = [record for record in batch if tracks_code_references(record)]
@@ -625,26 +678,21 @@ class MemoryStore:
                 ids = [record.id for record in batch]
                 events = reader.subject_events_for_records(ids)
                 undone = reader.undone_effects(ids)
-                # Every assertion's stored names, earlier ones included, so an undo finds its history.
-                for names in reader.name_assertion_targets(ids).values():
-                    found = {(target.record_id, target.assertion_id, target.key): target for target in names}
-                    targets.update(found)
-                    stored.update(found)
                 for record in batch:
-                    check_cancelled()
-                    found = {(target.record_id, target.assertion_id, target.key): target
-                             for target in current_targets(record, assertion_basis(record, events[record.id], undone[record.id]))}
-                    targets.update(found)
-                    extracted.update(found)
-            values = tuple(targets.values())
-            histories = reader.name_histories(target.record_id for target in values)
-            counts = reader.name_file_counts(target.record_id for target in values)
-            return NameCapture(values, histories, generation, history_revision, frozenset(extracted), frozenset(stored),
-                               counts)
-
-    def name_histories(self, record_ids):
-        with self._observation_snapshot() as reader:
-            return reader.name_histories(record_ids)
+                    basis = assertion_basis(record, events[record.id], undone[record.id])
+                    assertions[record.id, basis.identity] = basis.release
+                    targets.extend(current_targets(record, basis))
+            keys = {target_key(target) for target in targets}
+            records = {record_id for record_id, _assertion in assertions}
+            rows = {key: value for key, value in reader.name_round_rows(before, records, files=True).items()
+                    if key in keys}
+            results = {target_key(target): result for names in reader.name_round_names(before, records).values()
+                       for target, result in names if target_key(target) in keys}
+            carried = {workspace_id: project.scan_finished if project.unchecked is None else project.carried_since
+                       for workspace_id, project in reader.name_round_projects(before).items()}
+            return NameCapture(before, removals, assertions, tuple(targets), rows, results,
+                               reader.name_floors(before), {key: value for key, value in carried.items()
+                                                            if value is not None})
 
     def _name_turn(self, position: int, cancelled):
         """The lease for one step of a name round, after a pause that lets a waiting writer in."""
@@ -656,44 +704,115 @@ class MemoryStore:
             raise InterruptedError('name history publication cancelled')
         return self._locked()
 
-    def _finish_name_round(self, changed: int, guards, position: int, *, completed=()) -> int | None:
-        with self._observation_snapshot() as reader:
-            unused = reader.unused_name_coverage() if changed else ()
-        with self._name_turn(position, None):
-            return self._database.finish_name_round(changed, unused=unused, completed=completed, **guards)
+    def _retire_name_rounds(self, cancelled) -> None:
+        """Delete, in short steps, what retired rounds left."""
+        from daecore.memory import name_state
+
+        position = 0
+        while True:
+            with self._name_turn(position, cancelled):
+                if not self._database.retire_name_rounds(name_state.ROUND_BATCH_ROWS):
+                    return
+            position += 1
 
     @_canonical_store_mutation
-    def commit_name_observations(self, capture, observations, *, cancelled=None, completed=(),
-                                 tally=None) -> int | None:
-        """Publish one round in short transactions, so other writers pass between them.
+    def publish_name_round(self, capture, projects, observations, *, started_at: float, authorities: dict,
+                           set_aside=frozenset(), still_valid=lambda: True, cancelled=None, clock=time.time):
+        """Decide, stage, seal and publish one round in short transactions, so other writers pass between them.
 
-        Each transaction rechecks the round's erasure and history guards. ``None``
-        asks for a new capture: something newer ran, or the lease stayed out of
-        reach. What earlier batches wrote stands, because reads treat a record
-        this round has not reached as unresolved. ``tally`` receives what each
-        batch did with each name it observed; it describes the round only once
-        the round finishes.
+        ``projects`` holds a ``RoundProject`` for each enabled project, ``observations`` each target's admitted
+        observation by checked project, and ``set_aside`` the targets no enabled project's root could hold.
+        Readers keep the previous result until the last step moves the published pointer, which happens only
+        when the round's staged results match the names it set out to check, in both directions, and
+        ``still_valid()`` confirms the authorities it captured. The returned ``RoundReport`` says whether it
+        published, and if not, whether it must simply run again or miscounted.
         """
-        from daecore.memory import name_state
-        from daecore.memory.canonical.access_lock import StoreAccessBusyError
+        from dataclasses import replace
 
-        guards = {'erasure_generation': capture.erasure_generation,
-                  'history_revision': capture.history_revision}
-        changed = 0
-        batches = name_state.round_batches(capture.to_write(observations), observations,
-                                           file_counts=capture.file_counts)
+        from daecore.memory import name_state
+        from daecore.memory.canonical import _name_history
+        from daecore.memory.canonical.access_lock import StoreAccessBusyError
+        from daecore.memory.name_state import RoundReport, decide_result, decide_rows, target_key
+
+        again = RoundReport(False)
         try:
-            for position, targets in enumerate(batches):
+            with self._name_turn(0, cancelled):
+                round_id, before = self._database.begin_name_round(started_at=started_at, authorities=authorities)
+            # Beginning retired any round left unfinished; what it and replaced rounds left goes before staging.
+            self._retire_name_rounds(cancelled)
+            if before != capture.predecessor:
+                return again  # another round published since this one captured its names
+            enabled = {project.workspace_id for project in projects}
+            checked = {project.workspace_id for project in projects if project.unchecked is None}
+            decided = {}
+            for target in capture.targets:
+                key = target_key(target)
+                aside = key in set_aside
+                seen = observations.get(target, {})
+                checks = {workspace_id: None if aside or workspace_id not in checked else seen.get(workspace_id)
+                          for workspace_id in enabled}
+                rows = decide_rows(capture.rows.get(key, {}), checks, round_id=round_id,
+                                   asserted_at=target.asserted_at, reference=target.reference)
+                decided[key] = (target, rows, decide_result(rows, capture.results.get(key), enabled=enabled,
+                                                            target_key=key, set_aside=aside))
+            expected_rows = {(*key, workspace_id) for key in decided if key not in set_aside
+                             for workspace_id in checked}
+            fence = (round_id, before, capture.removals)
+            stored = []
+            for project in projects:
+                alias_map = None
+                if project.unchecked is None and project.alias_paths:
+                    alias_map = _name_history.digest(project.alias_paths)
+                    with self._observation_snapshot() as reader:
+                        written = reader.name_alias_map_written(alias_map)
+                    pairs = () if written else tuple(project.alias_paths)
+                    for offset in range(0, len(pairs), name_state.ROUND_BATCH_ROWS):
+                        with self._name_turn(offset + 1, cancelled):
+                            if not self._database.write_name_alias_pairs(
+                                    *fence, alias_map, pairs[offset:offset + name_state.ROUND_BATCH_ROWS]):
+                                return again
+                floor = capture.floors.get(project.workspace_id)
+                latest = floor if project.unchecked is not None else max(
+                    value for value in (floor, project.finished_at) if value is not None)
+                stored.append((project.workspace_id, project.scan_id, project.boot_id, project.started_at,
+                               project.finished_at, project.coverage_hash,
+                               None if project.unchecked is None else str(project.unchecked),
+                               capture.carried.get(project.workspace_id) if project.unchecked is not None else None,
+                               latest, alias_map))
+            with self._name_turn(1, cancelled):
+                if not self._database.write_name_projects(*fence, stored):
+                    return again
+            for position, batch in enumerate(_round_entries(capture, decided), start=1):
                 with self._name_turn(position, cancelled):
-                    written = self._database.commit_name_observations(
-                        targets, observations, extracted=capture.extracted, tally=tally, **guards,
-                    )
-                if written is None:
-                    return None
-                changed += written
-            return self._finish_name_round(changed, guards, len(batches), completed=completed)
+                    if not self._database.write_name_batch(*fence, batch):
+                        return again
+            after, position = 0, 1
+            while True:
+                with self._name_turn(position, cancelled):
+                    after = self._database.copy_name_retained(*fence, after, max(1, name_state.ROUND_BATCH_ROWS // 4))
+                if after is False:
+                    return again
+                if after is None:
+                    break
+                position += 1
+            with self._observation_snapshot() as reader:
+                rows, results, dropped = reader.name_staged_identities(round_id)
+                fresh = reader.name_outcome_counts(round_id)
+            report = _round_report(decided, expected_rows, checked, rows, results, dropped, fresh)
+            if report.missing or report.unexpected:
+                return report
+            with self._name_turn(1, cancelled):
+                if not self._database.seal_name_round(*fence):
+                    return again
+            if not still_valid():
+                return again
+            with self._name_turn(1, None):
+                if not self._database.publish_name_round(*fence, published_at=clock()):
+                    return again
+            self._retire_name_rounds(None)
+            return replace(report, published=True)
         except (StoreAccessBusyError, MemoryStoreLockTimeout):
-            return None
+            return again
 
     @_canonical_store_mutation
     def repair_word_index(self, *, rebuild: bool) -> dict[str, Any]:

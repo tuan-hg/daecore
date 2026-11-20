@@ -1,4 +1,4 @@
-"""Finished-scan file presence shared by exact filters and grouped counts."""
+"""The published check's file matches, shared by exact filters and grouped counts."""
 from __future__ import annotations
 
 import posixpath
@@ -6,17 +6,11 @@ import re
 from datetime import UTC, datetime
 
 from daecore.documents.resolution import fold_path
-from daecore.memory.name_round import (
-    alias_paths,
-    assertion_targets,
-    file_evidence_current,
-    round_markers,
-)
+from daecore.memory.name_round import NameRound
 from daecore.memory.name_state import (
     ASSERTION_BASIS_EVENT_TYPES,
     assertion_basis,
-    outside_every_root,
-    read_assertion_targets,
+    current_targets,
     tracks_code_references,
 )
 from daecore.request_deadline import check_read_budget
@@ -53,30 +47,27 @@ def _matching_paths(value, candidates):
 
 
 class NameFileRead:
-    """One snapshot's clear and possible files, with exact assertion ownership.
+    """One snapshot's clear and possible files, from the published check, with exact assertion ownership.
 
-    Stored assertion names avoid repeating extraction across the whole store.
-    Partial rounds re-extract their affected records so a partly published
-    long memory cannot hide its still-unchecked names. Nothing reads live file
-    contents, and an ordinary count never constructs this view.
+    A memory's files count only when the published check captured its text as it stands, after any undo,
+    released hold or arrival; otherwise its names await the next check. Nothing reads live file contents, and an
+    ordinary count never constructs this view.
     """
 
-    def __init__(self, reader, *, workspaces, roots, tracked_roots, consent, state='current', index=None,
-                 markers=None):
-        """``roots`` maps each registered workspace to its root; ``tracked_roots`` are the enabled
-        projects' roots (``root_parts``), outside which a path is set aside."""
+    def __init__(self, reader, *, workspaces, roots, consent, state='current', round=None):
+        """``roots`` maps each registered workspace to its root; ``round`` is the read's ``NameRound``."""
         if reader is None:
             raise NameFileError('file_checks_unavailable', 'File-name observations need the memory store; retry when it is ready.')
         self.reader, self.workspaces, self.roots = reader, tuple(workspaces), roots
-        self.tracked_roots = tracked_roots
-        self.consent, self.state, self.index = consent, state, index
-        self.markers = round_markers(reader, self.workspaces) if markers is None else markers
-        if any(marker.scan_id is None for marker in self.markers.values()):
-            raise NameFileError('file_checks_unavailable', 'A selected workspace has no finished name scan yet; '
-                                'retry after background scanning finishes, usually a few minutes after startup.')
+        self.consent, self.state = consent, state
+        self.round = NameRound(reader) if round is None else round
+        if not self.round.complete or any(workspace not in self.round.projects for workspace in self.workspaces):
+            raise NameFileError('file_checks_unavailable', 'A selected workspace is not in the published name '
+                                'check yet; retry after the next check, which runs hourly and a few minutes after '
+                                'Daecore starts.')
         self._records = None
         self._unchecked = set()
-        self._as_of = min((marker.finished_at for marker in self.markers.values()), default=None)
+        self._as_of = self.round.finished_at(self.workspaces)
         self._selected = None
         self._match = None
 
@@ -96,6 +87,7 @@ class NameFileRead:
         if not self.workspaces:
             self._records = records
             return
+        round_id = self.round.round_id
         for batch in self.reader.iter_record_batches(batch_size=128, consent=self.consent, current_only=self.state == 'current'):
             check_read_budget()
             batch = [record for record in batch if not record.pending_winner_for and tracks_code_references(record)
@@ -105,42 +97,37 @@ class NameFileRead:
             ids = [record.id for record in batch]
             events = self.reader.subject_events_for_records(ids, event_types=ASSERTION_BASIS_EVENT_TYPES)
             undone = self.reader.undone_effects(ids)
-            bases = {record.id: assertion_basis(record, events[record.id], undone[record.id]) for record in batch}
-            assertions = {key: basis.identity for key, basis in bases.items()}
-            stored = assertion_targets(self.reader, ids, assertion_ids=assertions)
-            observations = self.reader.name_file_observations(ids, self.workspaces, assertion_ids=assertions)
-            files = self.reader.name_file_matches(ids, workspace_ids=self.workspaces, assertion_ids=assertions)
+            captured = self.reader.name_round_assertions(round_id, ids)
+            names = self.reader.name_round_names(round_id, ids)
+            rows = self.reader.name_round_rows(round_id, ids, files=True)
             for record in batch:
                 check_read_budget()
-                basis = bases[record.id]
-                targets = self._tracked(read_assertion_targets(record, basis, stored))
-                # A finished round proves the complete saved target set. A
-                # partly published assertion does not, even if its first name
-                # has already been observed successfully.
-                if any((observation := observations.get((record.id, basis.identity, target.key, workspace))) is None
-                       or not file_evidence_current(observation, self.markers[workspace])
-                       for target in targets for workspace in self.workspaces):
-                    targets = self._tracked(read_assertion_targets(record, basis, {}))
+                basis = assertion_basis(record, events[record.id], undone[record.id])
+                assertion = (record.id, basis.identity)
+                if assertion not in captured or captured[assertion] != basis.release:
+                    # No published check has captured this text as it stands: its file names await one.
+                    if any(target.reference.kinds & {'path', 'filename'} for target in current_targets(record, basis)):
+                        unchecked.add(record.id)
+                    continue
                 matched = {}
-                for target in targets:
-                    if not target.reference.kinds & {'path', 'filename'}:
+                for target, result in names.get(assertion, ()):
+                    if not target.reference.kinds & {'path', 'filename'} or result.state == 'set_aside':
                         continue
+                    found = rows.get((*assertion, target.key), {})
                     for workspace in self._scopes(record, target):
-                        key = (record.id, basis.identity, target.key, workspace)
-                        observation = observations.get(key)
-                        if observation is None or observation.state == 'unknown':
+                        row = found.get(workspace)
+                        if row is None or row.history.state == 'unknown':
                             unchecked.add(record.id)
                             continue
-                        as_of = observation.finished_at if as_of is None else min(as_of, observation.finished_at)
-                        if observation.state != 'present':
+                        as_of = row.history.checked_finish if as_of is None else min(as_of, row.history.checked_finish)
+                        if row.history.state != 'present':
                             continue
-                        paths = files.get(key, ())
-                        if not paths and (not target.reference.kinds & {'identifier', 'flag'}
-                                          or not file_evidence_current(observation, self.markers[workspace])):
+                        paths = row.files
+                        if not paths and not target.reference.kinds & {'identifier', 'flag'}:
                             unchecked.add(record.id)
                         # A bare file name stays possible even when its own workspace holds one such
                         # file: the memory may mean a same-named file somewhere else.
-                        clear = 'path' in target.reference.kinds and len(paths) == 1 and observation.witness_path is not None
+                        clear = 'path' in target.reference.kinds and len(paths) == 1 and row.history.witness_path is not None
                         match = 'clear' if clear else 'possible'
                         for path in paths:
                             file = (workspace, path)
@@ -149,38 +136,20 @@ class NameFileRead:
                 records[record.id] = matched
         self._records, self._unchecked, self._as_of = records, unchecked, as_of
 
-    def _tracked(self, targets):
-        # A path no enabled project's root holds is set aside, so it is neither matched nor unchecked.
-        return [target for target in targets if not outside_every_root(target.reference, self.tracked_roots)]
-
     def _aliases(self, value, *, required):
-        from daecore.storage.database import DB_ERRORS
-
         if not self.workspaces:
             return set()
-        if self.index is None:
-            if not required:
-                return set()
-            raise NameFileError('file_checks_unavailable', 'Resolving this file spelling needs a finished file inventory; '
-                                'retry when workspace scanning is available.')
         candidates = {}
-        try:
-            for workspace in self.workspaces:
-                paths = alias_paths(self.index, workspace)
-                if paths is None:
-                    if not required:
-                        continue
-                    raise NameFileError('file_checks_unavailable', 'This spelling may use a file alias; retry after the running '
-                                        'workspace scan finishes.')
-                for logical, physical in paths:
-                    check_read_budget()
-                    candidates[workspace, _path(self.roots[workspace] + '/' + logical)] = (workspace, _path(physical))
-        except (OSError, ValueError, IndexError, *DB_ERRORS) as exc:
-            if not required:
-                return set()
-            if isinstance(exc, NameFileError):
-                raise
-            raise NameFileError('file_checks_unavailable', 'The completed file inventory could not be read; retry after scanning.') from exc
+        for workspace in self.workspaces:
+            pairs = self.round.alias_pairs(workspace)
+            if pairs is None:
+                if not required:
+                    continue
+                raise NameFileError('file_checks_unavailable', 'This spelling may use a file alias, and the latest '
+                                    'check could not list that workspace; retry after its next check.')
+            for logical, physical in pairs:
+                check_read_budget()
+                candidates[workspace, _path(self.roots[workspace] + '/' + logical)] = (workspace, _path(physical))
         return {candidates[key] for key in _matching_paths(value, candidates)}
 
     def select(self, value, match=None):

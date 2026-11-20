@@ -116,7 +116,7 @@ class NameCoverage:
         hidden entry unable to hold the reference. Passing one difference
         excuses no other. A reattached root is a different folder that could
         lack what the old one held, so a first loss there waits, while a name
-        already missing keeps its date (``advance_history``).
+        already missing keeps its date (``decide_name``).
         """
         if self == earlier:
             return None

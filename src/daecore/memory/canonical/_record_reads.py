@@ -401,27 +401,51 @@ class RecordReads:
         ).fetchone()
         return row is not None
 
-    def name_targets(self):
-        """Every stored name of every assertion; a round reads its batches' names instead."""
-        return tuple(_name_history.read_targets(self._connection()))
+    def name_published_round(self) -> int | None:
+        return _name_history.published_round(self._connection())
 
-    def name_assertion_targets(self, record_ids, *, assertion_ids=None):
-        return _name_history.assertion_targets(self._connection(), record_ids, assertion_ids=assertion_ids)
+    def name_predecessor_round(self) -> int | None:
+        """The round a new one builds from: the published round, or the converted baseline before the first."""
+        return _name_history.predecessor(self._connection())
 
-    def name_histories(self, record_ids):
-        return _name_history.histories(self._connection(), record_ids)
+    def name_review_revision(self) -> int:
+        return _name_history.review_revision(self._connection())
 
-    def unused_name_coverage(self):
-        return _name_history.unused_coverage(self._connection())
-
-    def name_history_revision(self):
-        return _name_history.revision(self._connection())
+    def name_removal_revision(self) -> int:
+        return _name_history.removal_revision(self._connection())
 
     def name_assertion_revision(self) -> int:
         return _name_history.assertion_revision(self._connection())
 
-    def name_flag_candidates(self, workspace_ids):
-        return _name_history.missing_everywhere(self._connection(), workspace_ids)
+    def name_round_projects(self, round_id):
+        return _name_history.round_projects(self._connection(), round_id)
+
+    def name_round_assertions(self, round_id, record_ids):
+        return _name_history.round_assertions(self._connection(), round_id, record_ids)
+
+    def name_round_names(self, round_id, record_ids):
+        return _name_history.round_names(self._connection(), round_id, record_ids)
+
+    def name_round_rows(self, round_id, record_ids, *, files: bool = False):
+        return _name_history.round_rows(self._connection(), round_id, record_ids, files=files)
+
+    def name_alias_pairs(self, alias_map):
+        return _name_history.alias_pairs(self._connection(), alias_map)
+
+    def name_flag_candidates(self, round_id):
+        return _name_history.flag_candidates(self._connection(), round_id)
+
+    def name_floors(self, round_id):
+        return _name_history.floors(self._connection(), round_id)
+
+    def name_alias_map_written(self, alias_map) -> bool:
+        return _name_history.alias_map_written(self._connection(), alias_map)
+
+    def name_staged_identities(self, round_id):
+        return _name_history.staged_identities(self._connection(), round_id)
+
+    def name_outcome_counts(self, round_id):
+        return _name_history.outcome_counts(self._connection(), round_id)
 
     def publication_epoch(self) -> str:
         """The store's identity across a restore or transfer, which rotates it."""
@@ -430,19 +454,6 @@ class RecordReads:
         row = self._connection().execute('SELECT value FROM daecore_meta WHERE key=?',
                                          (PUBLICATION_EPOCH_KEY,)).fetchone()
         return checked_epoch(row[0] if row is not None else None)
-
-    def name_observation_markers(self, workspace_ids):
-        return _name_history.observation_markers(self._connection(), workspace_ids)
-
-    def name_file_matches(self, record_ids, *, workspace_ids=None, assertion_ids=None):
-        return _name_history.read_file_matches(self._connection(), record_ids, workspace_ids=workspace_ids,
-                                               assertion_ids=assertion_ids)
-
-    def name_file_observations(self, record_ids, workspace_ids, *, assertion_ids=None):
-        return _name_history.file_observations(self._connection(), record_ids, workspace_ids, assertion_ids=assertion_ids)
-
-    def name_file_counts(self, record_ids):
-        return _name_history.file_counts(self._connection(), record_ids)
 
     def name_reviews(self, record_ids):
         return _name_history.reviews(self._connection(), record_ids)

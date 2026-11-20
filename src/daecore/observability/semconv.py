@@ -308,20 +308,23 @@ _DAEMON_EVENTS = {
     #
     # A check finished. Content-free: for each workspace it checked, by id, a
     # map of non-negative counts: the names it observed (`eligible`) and what
-    # it did with them, by closed reason; for each enabled workspace it could
-    # not check, by id, a closed `reason` and, for a scan that ended
-    # incomplete, the `detail` naming the error that ended it (`unchecked`);
-    # and `unaccounted`, the net count discrepancy. Doctor refuses a record
-    # whose nested values have another shape.
+    # it did with them, by closed reason; and for each enabled workspace it
+    # could not check, by id, a closed `reason` and, for a scan that ended
+    # incomplete, the `detail` naming the error that ended it (`unchecked`).
+    # Doctor refuses a record whose nested values have another shape. Retained
+    # rows from the preceding runtime also carry `unaccounted`, the net count
+    # discrepancy; nothing writes it now.
     'code_references.round_checked': _schema({
         'workspaces': DICT,
         'unchecked': DICT,
-        'unaccounted': INT,
-    }),
+    }, {'unaccounted': INT}),
     # A check ended without finishing: a closed reason; for one that failed,
-    # the name of the error (`detail`); and for one that must run again, the
-    # workspaces it could not check, as a finished check names them.
-    'code_references.round_unfinished': _schema({'reason': STR}, {'detail': STR, 'unchecked': DICT}),
+    # the name of the error (`detail`); for one that must run again, the
+    # workspaces it could not check, as a finished check names them; and for
+    # one whose results did not match the names it set out to check, how many
+    # it missed and how many it did not expect (`missing`, `unexpected`).
+    'code_references.round_unfinished': _schema({'reason': STR}, {
+        'detail': STR, 'unchecked': DICT, 'missing': INT, 'unexpected': INT}),
     'operation.started': _schema({
         'operation_type': STR,
         'operation_correlation_id': STR,

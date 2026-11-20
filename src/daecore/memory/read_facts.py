@@ -236,10 +236,7 @@ class MemoryRead:
     def names_details(self, record):
         from daecore.memory.name_support import names_details
 
-        if self.names is None:
-            return names_details(())
-        missing = self.names.missing(record)
-        return names_details(missing, self.names.acknowledged.get(record.id, ()))
+        return names_details(()) if self.names is None else self.names.details(record)
 
     def summary(self, record) -> CorrectionSummary | None:
         rows = self.reader.correction_relationships(record.id, limit=SUMMARY_RELATIONSHIPS, newest=True)

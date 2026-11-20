@@ -4,7 +4,8 @@ from contextlib import closing, contextmanager
 
 @contextmanager
 def upkeep_snapshot(store, index_path, *, config, withdrawals_only=False):
-    """One passive support read, refused while erasure is owed or advances."""
+    """One passive support read, refused while erasure is owed or advances; with no ``index_path`` it reads
+    the store alone and yields no index."""
     from daecore.memory.forget import erasure_convergence_required
     from daecore.storage.database import sql_read_budget
     from daecore.storage.index import connections
@@ -15,14 +16,19 @@ def upkeep_snapshot(store, index_path, *, config, withdrawals_only=False):
         return store.database.erasure_generation_floor()
 
     before = applied()
-    with store.database.query_snapshot(withdrawals_only=withdrawals_only) as reader, closing(connections.open_db_readonly(
-            index_path, allow_wal=True, require_current_schema=True, metadata_only=True)) as index:
-        index.execute('BEGIN')
-        try:
-            with sql_read_budget((reader._connection(), index)):
-                yield reader, index
-        finally:
-            index.rollback()
+    with store.database.query_snapshot(withdrawals_only=withdrawals_only) as reader:
+        if index_path is None:
+            with sql_read_budget((reader._connection(),)):
+                yield reader, None
+        else:
+            with closing(connections.open_db_readonly(index_path, allow_wal=True, require_current_schema=True,
+                                                      metadata_only=True)) as index:
+                index.execute('BEGIN')
+                try:
+                    with sql_read_budget((reader._connection(), index)):
+                        yield reader, index
+                finally:
+                    index.rollback()
     if applied() != before:
         raise RuntimeError('a forget changed the support read; retry')
 

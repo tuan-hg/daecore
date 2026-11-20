@@ -43,8 +43,8 @@ _PRESENTATION = {
 }
 
 _CODE_REFERENCE_COUNTS = (
-    ("miscounted_checks", "recent finished check whose counts do not add up",
-     "recent finished checks whose counts do not add up", False),
+    ("miscounted_checks", "recent check whose results did not match its names",
+     "recent checks whose results did not match their names", False),
     ("unfinished_checks", "unfinished check since the last finished one", "unfinished checks since the last finished one",
      False),
     ("unchecked_workspaces", "project unchecked", "projects unchecked", False),
@@ -194,7 +194,8 @@ _REASON_MESSAGES = {
     ),
     "code_reference_records_unavailable": "The records of the code reference checks could not be read.",
     "code_reference_round_unaccounted": (
-        "A code reference check finished with name counts that do not add up: a Daecore defect."
+        "A code reference check's results did not match the names it set out to check: a Daecore defect. It "
+        "published nothing, so the previous results still show."
     ),
     "code_reference_rounds_unfinished": "Code reference checks keep ending before they finish.",
     "code_reference_workspace_unchecked": "The last 24 finished code reference checks could not check a project.",

@@ -16,14 +16,13 @@ def name_observation_task(config, *, stop_event=None):
     boot_id = current_observation_epoch() or ''
 
     def run():
-        from daecore.memory.name_state import CheckRecord, RoundTally, UnfinishedReason
+        from daecore.memory.name_state import CheckRecord, UnfinishedReason
         from daecore.memory.store import MemoryStore, StoreNotProvisionedError
         from daecore.retrieval.name_history import reconcile_name_history
         from daecore.workspace.registry import load_registry
 
         store = None
-        # A round that fails or cannot run writes nothing: every row keeps the scan
-        # that last concluded about it, which readers already treat as unresolved.
+        # A round that fails or cannot run publishes nothing: readers keep the previous result.
         try:
             try:
                 store = MemoryStore(config, create=False)
@@ -36,19 +35,25 @@ def name_observation_task(config, *, stop_event=None):
             if results is None:
                 _record(CheckRecord.unfinished(UnfinishedReason.INDEX_UNAVAILABLE))
                 return 300.0
-            unchecked, tally = [], RoundTally()
-            published = reconcile_name_history(
+            unchecked = []
+            report = reconcile_name_history(
                 store, config, results, registry=registry, boot_id=boot_id, cancelled=cancelled, capture=capture,
-                unchecked=unchecked, tally=tally,
-            ) is not None
-            if not published:
+                unchecked=unchecked,
+            )
+            if report.missing or report.unexpected:
+                # What it staged did not match the names it set out to check: a defect, so it published nothing,
+                # and an immediate rerun would repeat it. The next hourly check tries again.
+                _record(CheckRecord.unfinished(UnfinishedReason.UNACCOUNTED, missing=report.missing,
+                                               unexpected=report.unexpected))
+                return None
+            if not report.published:
                 # The registry, a policy or the index changed, a newer publication won, or the store was busy.
                 # The record still names each workspace it could not check, and why.
                 _record(CheckRecord.unfinished(UnfinishedReason.MUST_RUN_AGAIN, unchecked=unchecked))
                 return 300.0
-            # A workspace left out stays unresolved until the ordinary hourly
+            # A workspace left out carries its earlier result until the ordinary hourly
             # pass; one offline workspace cannot accelerate healthy scans.
-            _record(CheckRecord.checked(tally, unchecked))
+            _record(CheckRecord.checked(report.counts, unchecked))
             return None
         except InterruptedError:
             # An update, a stop or a manual build began: expected, not a failure, so try again soon.

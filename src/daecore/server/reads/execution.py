@@ -716,7 +716,7 @@ class _InspectionReaders:
 
     store: Any = None
     index: Any = None
-    names_index: Any = None
+    support_index: Any = None
     project_names: dict[str, str] | None = None
 
     def citations(self, reader):
@@ -727,9 +727,9 @@ class _InspectionReaders:
             return None
         projects = reader.project_view(registry)
         self.project_names = projects.labels
-        if self.names_index is not None:
-            enabled, roots, imports = _inspection_document_scope(self.names_index, get_context().config(), projects=projects)
-            return IndexCitationView(self.names_index, (*enabled, *imports), roots=roots)
+        if self.support_index is not None:
+            enabled, roots, imports = _inspection_document_scope(self.support_index, get_context().config(), projects=projects)
+            return IndexCitationView(self.support_index, (*enabled, *imports), roots=roots)
         return None
 
 
@@ -743,9 +743,9 @@ def _memory_readers(readers: ExitStack) -> _InspectionReaders:
     try:
         from daecore.server.reads.links import optional_support_index
 
-        opened.names_index = readers.enter_context(optional_support_index())
+        opened.support_index = readers.enter_context(optional_support_index())
     except Exception:  # noqa: BLE001 -- exact memory remains readable without source judgments
-        opened.names_index = None
+        opened.support_index = None
     return opened
 
 
@@ -827,7 +827,7 @@ def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: i
                     bodies_after=bodies_after,
                     bodies_limit=bodies_limit,
                     citations_factory=opened.citations,
-                    names_factory=lambda reader: current_name_support(reader, opened.names_index),
+                    names_factory=current_name_support,
                     selections=_visible_evidence(kind, opened.index),
                 ),
             )

@@ -221,7 +221,9 @@ has found them since. A reply that shows a flagged memory explains the flag once
 in its `notices`. A reference still present in another registered workspace does not
 qualify. Unknown coverage, such as an interrupted scan or unavailable
 workspace, cannot establish absence. Scans run hourly while Daecore is
-running, so a warning can arrive later than 24 hours.
+running, so a warning can arrive later than 24 hours. Each hourly check
+publishes its results whole; until the next one does, every view shows the last
+published results, through a restart and while a workspace cannot be checked.
 
 Check the current code before deciding the claim is outdated. Use `inspect` with
 `include: ["code_references"]`, as the reply's `next` suggests, for exact references and all
@@ -234,16 +236,17 @@ the same condition.
 `health` reads its two review queues only when `include` names them. With
 `code_references` it counts the flagged memories, the references missing
 everywhere for less than a day, the references awaiting a check
-(`awaiting_check`), which no finished check has reached since the memory was
-saved or Daecore started, and those the last check was inconclusive for
-(`inconclusive`), because a file being saved could hold them or what the check can
-see changed in a way that could hide them. It shows the first five flagged
-memories, most recently missing first, each with its count and date, explains
-the flag once in `notices`, and says `complete: false` while some workspace has
-no current full scan, as after a restart until Daecore finishes fresh scans.
-`daecore memory health` counts them too. `daecore memory health -v` and `health`
-with `telemetry` also count the references no registered workspace ever held
-(`not_tracked`), which are never a problem.
+(`awaiting_check`), which no published check has reached since the memory's
+text was saved, undone or released from a hold, and those the last check was
+inconclusive for (`inconclusive`), because a file being saved could hold them.
+It shows the first five flagged memories, most recently missing first, each with
+its count and date, explains the flag once in `notices`, and says
+`complete: false` until the first check publishes its results.
+`daecore memory health` counts them too, with the references out of view: what
+the checks can see changed in a way that could hide them since they were last
+found. `daecore memory health -v` and `health` with `telemetry` also count the
+references no registered workspace ever held (`not_tracked`), which are never a
+problem; `telemetry` counts the references out of view too (`out_of_view`).
 
 With `citations`, `health` and `daecore memory health` count visible current
 citations whose support is changed, gone or probably moved. Pending evaluation

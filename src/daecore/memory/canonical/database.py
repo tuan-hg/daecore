@@ -647,33 +647,98 @@ class CanonicalDatabase(StoreConnections):
             changed = _name_history.withdraw_reviews(conn, record_id, assertion_id, withdraw)
             return changed + _name_history.record_reviews(conn, record_id, assertion_id, entries or {})
 
-    def _name_round_stands(self, conn, *, erasure_generation: int, history_revision: int) -> bool:
-        return (self.erasure_generation_floor(connection=conn) == erasure_generation
-                and _name_history.revision(conn) == history_revision)
+    @staticmethod
+    def _name_round_writes(conn, round_id: int, before: int | None, removals: int) -> bool:
+        return _name_history.staging(conn, round_id, before, removals)
 
     @_requires_store_effect(Effect.MUTATE)
-    def commit_name_observations(self, targets, observations, *, extracted, erasure_generation: int,
-                                 history_revision: int, tally=None) -> int | None:
-        """Write machine-local observations without changing record or query revisions; ``tally`` receives
-        what the batch did with each name it observed."""
+    def begin_name_round(self, *, started_at: float, authorities: dict) -> tuple[int, int | None]:
+        """Start a round under a new id, retiring one left unfinished; its id and the round it builds from."""
         with self._worker_transaction() as conn:
-            if not self._name_round_stands(conn, erasure_generation=erasure_generation,
-                                           history_revision=history_revision):
-                return None
-            return _name_history.apply_batch(conn, targets, observations, extracted=extracted,
-                                             record_reader=self.get_record,
-                                             event_reader=self.subject_events_for_record, read_undone=self.undone_effects,
-                                             tally=tally)
+            return _name_history.begin_round(conn, started_at=started_at, authorities=authorities)
 
     @_requires_store_effect(Effect.MUTATE)
-    def finish_name_round(self, changed: int, *, unused=(), erasure_generation: int,
-                          history_revision: int, completed=()) -> int | None:
+    def write_name_alias_pairs(self, round_id: int, before: int | None, removals: int, alias_map: str,
+                               pairs) -> bool:
+        """Stage part of a project's alias map; False when the round can no longer write."""
         with self._worker_transaction() as conn:
-            if not self._name_round_stands(conn, erasure_generation=erasure_generation,
-                                           history_revision=history_revision):
-                return None
-            _name_history.finish_round(conn, changed, unused, completed=completed)
-            return changed
+            if not self._name_round_writes(conn, round_id, before, removals):
+                return False
+            _name_history.write_alias_pairs(conn, alias_map, pairs)
+            return True
+
+    @_requires_store_effect(Effect.MUTATE)
+    def write_name_projects(self, round_id: int, before: int | None, removals: int, projects) -> bool:
+        with self._worker_transaction() as conn:
+            if not self._name_round_writes(conn, round_id, before, removals):
+                return False
+            _name_history.write_projects(conn, round_id, projects)
+            return True
+
+    @_requires_store_effect(Effect.MUTATE)
+    def write_name_batch(self, round_id: int, before: int | None, removals: int, assertions) -> bool:
+        """Stage one batch of a round while each memory still says what the round captured.
+
+        ``assertions`` holds ``(record_id, assertion_id, release, first, decided)`` for each captured assertion,
+        with ``decided`` its ``(target, rows, result)`` names in this batch and ``first`` true in the first batch
+        that holds it. One whose memory's instance, text or assertion changed is dropped: its next round decides
+        it afresh. False when the round can no longer write; an erasure since the capture is one such case, so
+        every memory the round captured still exists here.
+        """
+        from daecore.memory.name_state import assertion_basis
+
+        with self._worker_transaction() as conn:
+            if not self._name_round_writes(conn, round_id, before, removals):
+                return False
+            ids = [record_id for record_id, *_rest in assertions]
+            undone = self.undone_effects(ids)
+            kept, decided, dropped = {}, [], []
+            for record_id, assertion_id, release, first, names in assertions:
+                record = self.get_record(record_id)
+                basis = assertion_basis(record, self.subject_events_for_record(record_id), undone[record_id])
+                if basis.identity != assertion_id or any(
+                        target.incarnation_id != record.incarnation_id or target.content_digest != basis.content_digest
+                        for target, _rows, _result in names):
+                    dropped.append((record_id, assertion_id))
+                    continue
+                if first:
+                    kept[record_id, assertion_id] = release
+                decided.extend(names)
+            _name_history.write_names(conn, round_id, decided, kept)
+            _name_history.write_dropped(conn, round_id, dropped)
+            return True
+
+    @_requires_store_effect(Effect.MUTATE)
+    def copy_name_retained(self, round_id: int, before: int | None, removals: int, after: int,
+                           limit: int) -> int | None | bool:
+        """Carry a batch of the names the round did not decide; the last carried, None when done, False when
+        the round can no longer write."""
+        with self._worker_transaction() as conn:
+            if not self._name_round_writes(conn, round_id, before, removals):
+                return False
+            return _name_history.copy_retained(conn, round_id, before, after, limit)
+
+    @_requires_store_effect(Effect.MUTATE)
+    def seal_name_round(self, round_id: int, before: int | None, removals: int) -> bool:
+        with self._worker_transaction() as conn:
+            if not self._name_round_writes(conn, round_id, before, removals):
+                return False
+            _name_history.seal(conn, round_id)
+            return True
+
+    @_requires_store_effect(Effect.MUTATE)
+    def publish_name_round(self, round_id: int, before: int | None, removals: int, *,
+                           published_at: float) -> bool:
+        """Make a sealed round the one readers see, in one short transaction; False when its predecessor no
+        longer stands or a memory's names left the store since it captured them."""
+        with self._worker_transaction() as conn:
+            return _name_history.publish(conn, round_id, before, removals, published_at=published_at)
+
+    @_requires_store_effect(Effect.MUTATE)
+    def retire_name_rounds(self, limit: int) -> int:
+        """Delete one short batch of what retired rounds left; 0 when nothing is left."""
+        with self._worker_transaction() as conn:
+            return _name_history.retire_step(conn, limit)
 
     # ------------------------------------------------------------------
     # The word index exact-word reads search

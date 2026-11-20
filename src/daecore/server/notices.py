@@ -60,11 +60,11 @@ _MESSAGES = {
         'still be right. Verify advice that depends on those names; inspect lists them.'
     ),
     'code_references_incomplete': (
-        'Some workspace has no current full scan, so no code name can be found missing yet; memories '
+        'No code name check has published its results yet, so no code name can be found missing; memories '
         'flagged for missing code names are unknown here, not absent.'
     ),
-    'files_unchecked': ('Some paths lack a completed file scan. They remain unresolved until a scan can '
-                        'distinguish outside files from missing targets.'),
+    'files_unchecked': ('Some memories\' file names have no published check of their current text yet. They '
+                        'remain unresolved until the next check.'),
     'delivered_queries_unavailable': 'Delivery history could not be read; it is unknown here, not empty.',
     'labels_unavailable': 'Classifier labels could not be read; each role is unknown here, not absent.',
     'source_context_unavailable': SOURCE_CONTEXT_UNAVAILABLE,

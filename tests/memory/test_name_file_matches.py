@@ -1,13 +1,12 @@
-"""Every possible physical file stays bound to its completed observation."""
+"""Every possible physical file stays bound to the published check that matched it."""
 from __future__ import annotations
 
-from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
 
-from daecore.memory.name_state import FinishedNameScan, NameObservation
 from daecore.storage.database import DB_ERRORS
+from tests._helpers.name_rounds import publish_round
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 NOW = datetime(2026, 11, 1, tzinfo=UTC)
@@ -17,75 +16,69 @@ def _paths(*paths):
     return tuple('/workspace/' + path for path in paths)
 
 
-def _publish(store, paths, *, offset=10):
-    capture = store.capture_name_targets()
-    at = NOW.timestamp() + offset
-    observation = NameObservation('workspace', f'scan-{offset}', 'boot', at, at + 1, 'a' * 64, True,
-                                  witness_path=paths[0] if len(paths) == 1 else None, file_paths=_paths(*paths))
-    changed = store.commit_name_observations(capture, {target: (observation,) for target in capture.targets},
-                                            completed=(FinishedNameScan('workspace', observation.scan_id, at + 1),))
-    return capture, observation, changed
+def _publish(store, paths, *, offset=10, present=True):
+    return publish_round(store, NOW.timestamp() + offset, present, files=lambda _target, _workspace: _paths(*paths),
+                         witness=lambda _target, _workspace: paths[0] if len(paths) == 1 else None)
 
 
-def test_files_replace_together_with_their_observation_and_current_marker(store):
+def _files(store, record_id):
+    """Each name's matched files in the published round, for the memory's rows."""
+    found = store.database.name_round_rows(store.database.name_published_round(), (record_id,), files=True)
+    return [row.files for rows in found.values() for row in rows.values()]
+
+
+def _stored_sets(store):
+    return store.database._connection().execute('SELECT COUNT(*) FROM name_match_sets').fetchone()[0]
+
+
+def test_files_change_together_with_the_published_check(store):
     record = store.remember('Read `config.py`.', now=NOW).record
-    _, _, changed = _publish(store, ('server/config.py', 'website/config.py'))
-    assert changed == 1
-    before = store.database.name_file_matches((record.id,))
-    assert list(before.values()) == [_paths('server/config.py', 'website/config.py')]
-    marker = store.database.name_observation_markers(('workspace',))['workspace']
-    assert store.database.name_file_counts((record.id,)) == dict.fromkeys(before, 2)
+    assert _publish(store, ('server/config.py', 'website/config.py')).published
+    assert _files(store, record.id) == [_paths('server/config.py', 'website/config.py')]
+    before = store.database.name_published_round()
     _publish(store, ('server/config.py',), offset=20)
-    assert list(store.database.name_file_matches((record.id,)).values()) == [_paths('server/config.py')]
-    assert store.database.name_observation_markers(('workspace',))['workspace'].revision > marker.revision
+    assert _files(store, record.id) == [_paths('server/config.py')]
+    assert store.database.name_published_round() > before
 
 
-def test_repeating_the_same_finished_evidence_does_not_change_the_marker(store):
+def test_an_unchanged_file_set_is_stored_once_and_shared_by_checks(store):
     record = store.remember('Read `config.py`.', now=NOW).record
     _publish(store, ('a/config.py', 'b/config.py'))
-    before = store.database.name_observation_markers(('workspace',))
-    _, _, changed = _publish(store, ('b/config.py', 'a/config.py', 'b/config.py'))
-    assert changed == 0
-    assert store.database.name_observation_markers(('workspace',)) == before
-    assert list(store.database.name_file_matches((record.id,)).values()) == [_paths('a/config.py', 'b/config.py')]
+    _publish(store, ('b/config.py', 'a/config.py', 'b/config.py'), offset=20)
+    assert _files(store, record.id) == [_paths('a/config.py', 'b/config.py')]
+    assert _stored_sets(store) == 2
 
 
-def test_a_failed_file_write_preserves_the_previous_complete_set(store):
+def test_a_failed_file_write_leaves_the_published_check_whole(store):
     record = store.remember('Read `config.py`.', now=NOW).record
     _publish(store, ('old/config.py',))
-    before = (store.name_histories((record.id,)), store.database.name_file_matches((record.id,)),
-              store.database.name_observation_markers(('workspace',)))
+    before = (store.database.name_published_round(), _files(store, record.id))
     connection = store.database._connection()
-    connection.execute("CREATE TEMP TRIGGER refuse_file BEFORE INSERT ON name_file_matches "
+    connection.execute("CREATE TEMP TRIGGER refuse_file BEFORE INSERT ON name_match_sets "
                        "WHEN NEW.path='/workspace/z/config.py' BEGIN SELECT RAISE(ABORT, 'refused file'); END")
     try:
         with pytest.raises(DB_ERRORS, match='refused file'):
             _publish(store, ('a/config.py', 'z/config.py'), offset=20)
     finally:
         connection.execute('DROP TRIGGER refuse_file')
-    assert (store.name_histories((record.id,)), store.database.name_file_matches((record.id,)),
-            store.database.name_observation_markers(('workspace',))) == before
+    assert (store.database.name_published_round(), _files(store, record.id)) == before
 
 
-def test_absence_removes_current_file_matches_but_keeps_the_last_unique_witness(store):
+def test_absence_removes_the_matched_files_but_keeps_the_last_unique_witness(store):
     record = store.remember('Read `config.py`.', now=NOW).record
-    _, observation, _ = _publish(store, ('old/config.py',))
-    capture = store.capture_name_targets()
-    absent = replace(observation, scan_id='gone', started_at=NOW.timestamp() + 20,
-                     finished_at=NOW.timestamp() + 21, present=False, witness_path=None, file_paths=())
-    assert store.commit_name_observations(capture, {target: (absent,) for target in capture.targets}) == 1
-    assert store.database.name_file_matches((record.id,)) == {}
-    assert next(iter(store.name_histories((record.id,)).values()))['workspace'].witness_path == 'old/config.py'
+    _publish(store, ('old/config.py',))
+    assert _publish(store, (), offset=20, present=False).published
+    assert _files(store, record.id) == [()]
+    found = store.database.name_round_rows(store.database.name_published_round(), (record.id,))
+    assert next(iter(found.values()))['workspace'].history.witness_path == 'old/config.py'
 
 
-def test_erasure_removes_all_candidates_and_refuses_the_old_capture(store):
+def test_erasure_removes_every_file_and_stops_the_check_that_captured_it(store):
     record = store.remember('Read `config.py`.', now=NOW).record
     _publish(store, ('a/config.py', 'b/config.py'))
     capture = store.capture_name_targets()
     store.database.commit_erasure({record.id: record.incarnation_id})
-    assert store.database.name_file_matches((record.id,)) == {}
-    at = NOW.timestamp() + 20
-    observation = NameObservation('workspace', 'later', 'boot', at, at + 1, 'a' * 64, True,
-                                  file_paths=_paths('a/config.py', 'b/config.py'))
-    assert store.commit_name_observations(capture, {target: (observation,) for target in capture.targets}) is None
-    assert store.database.name_file_matches((record.id,)) == {}
+    assert _files(store, record.id) == []
+    late = publish_round(store, NOW.timestamp() + 20, True, capture=capture,
+                         files=lambda _target, _workspace: _paths('a/config.py', 'b/config.py'))
+    assert not late.published and _files(store, record.id) == []

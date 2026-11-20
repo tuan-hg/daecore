@@ -9,30 +9,39 @@ from daecore.memory import name_state
 from daecore.memory.correction import revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.name_files import NameFileError, NameFileRead
-from daecore.memory.name_state import FinishedNameScan, NameObservation, root_parts
+from daecore.memory.name_state import outside_every_root, root_parts, target_key
 from daecore.memory.records.authorship import MemoryAuthor
 from tests._helpers.memory_revisions import reviewed_revisions
+from tests._helpers.name_rounds import publish_round
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 NOW = datetime(2026, 11, 1, tzinfo=UTC)
 ROOTS = {'workspace': '/workspace', 'other': '/other'}
-TRACKED = root_parts(ROOTS.values())
 
 
-def _scan(store):
+def _scan(store, *, offset=10, files=None, **options):
+    """One round that checks the workspace project and finds every name; a written path matches its one file,
+    and any other name both same-named files. A path outside the project's root is set aside."""
     capture = store.capture_name_targets()
-    at = NOW.timestamp() + 10
-    observations = {}
-    for target in capture.targets:
-        paths = ('/workspace/server/config.py',) if target.reference.value == 'server/config.py' else (
-            '/workspace/server/config.py', '/workspace/website/config.py')
-        observations[target] = (NameObservation('workspace', 'scan', 'boot', at, at + 1, 'a' * 64, True,
-                                               witness_path='server/config.py' if len(paths) == 1 else None, file_paths=paths),)
-    store.commit_name_observations(capture, observations, completed=(FinishedNameScan('workspace', 'scan', at + 1),))
+    roots = root_parts((ROOTS['workspace'],))
+    aside = frozenset(target_key(target) for target in capture.targets if outside_every_root(target.reference, roots))
+
+    def matched(target, _workspace):
+        if files is not None:
+            return files
+        if target.reference.value == 'server/config.py':
+            return ('/workspace/server/config.py',)
+        return ('/workspace/server/config.py', '/workspace/website/config.py')
+
+    def witness(target, workspace):
+        return 'server/config.py' if len(matched(target, workspace)) == 1 else None
+
+    return publish_round(store, NOW.timestamp() + offset, True, capture=capture, set_aside=aside, files=matched,
+                         witness=witness, **options)
 
 
 def _view(reader, **options):
-    return NameFileRead(reader, workspaces=('workspace',), roots=ROOTS, tracked_roots=TRACKED, consent={}, **options)
+    return NameFileRead(reader, workspaces=('workspace',), roots=ROOTS, consent={}, **options)
 
 
 def test_clear_and_possible_records_are_both_listable_and_can_be_separated(store):
@@ -66,8 +75,7 @@ def test_an_imported_memory_is_neither_matched_nor_unchecked(store):
     _scan(store)
     with store.database.query_snapshot() as reader:
         # No consent filter, so the import reaches the read and only its ownership keeps it out.
-        view = NameFileRead(reader, workspaces=('workspace',), roots=ROOTS, tracked_roots=TRACKED,
-                            consent=None).select('server/config.py')
+        view = NameFileRead(reader, workspaces=('workspace',), roots=ROOTS, consent=None).select('server/config.py')
         assert view.matching_ids() == (owned.id,)
         assert view.metadata()['files_unchecked'] == 0
 
@@ -85,12 +93,7 @@ def test_a_path_no_enabled_project_holds_is_neither_matched_nor_unchecked(store)
 def test_a_bare_name_is_only_possible_even_when_its_workspace_holds_one_such_file(store):
     """The memory may mean a same-named file elsewhere, so one witness does not make it clear."""
     record = store.remember('Read `config.py`.', author=MemoryAuthor(workspace_id='workspace'), now=NOW).record
-    capture = store.capture_name_targets()
-    at = NOW.timestamp() + 10
-    witnessed = NameObservation('workspace', 'scan', 'boot', at, at + 1, 'a' * 64, True,
-                                witness_path='server/config.py', file_paths=('/workspace/server/config.py',))
-    store.commit_name_observations(capture, {target: (witnessed,) for target in capture.targets},
-                                   completed=(FinishedNameScan('workspace', 'scan', at + 1),))
+    _scan(store, files=('/workspace/server/config.py',))
     with store.database.query_snapshot() as reader:
         view = _view(reader)
         assert view.files(record.id) == {'/workspace/server/config.py': 'possible'}
@@ -107,55 +110,19 @@ def test_a_bare_query_lists_its_candidate_paths_instead_of_choosing_one(store):
     assert '/workspace/website/config.py' in str(failure.value)
 
 
-def test_a_linked_spelling_finds_the_file_through_the_completed_file_listing(store):
+def test_a_linked_spelling_finds_the_file_through_the_published_file_listing(store):
     """A path written through a linked folder reaches the physical file a check matched, by the logical names the
-    project's completed file listing holds; with no listing to read, such a spelling is refused, not unmatched."""
-    import json
-    import sqlite3
-
-    from daecore.operations.contract import Initiator
-    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
-    from daecore.operations.runtime import operation_scope
-    from daecore.storage.index.name_inventory import (
-        InventoryFile,
-        InventoryWriter,
-        encode_tokens,
-        init_name_inventory,
-    )
-
-    def scan_header():
-        return InventoryWriter(index, 'workspace', started_at=NOW.timestamp() + 10, boot_id='boot',
-                               policy_hash='policy', root_identity='root')
-
+    project's check listed; when the published round could not check the project, such a spelling is refused,
+    not unmatched."""
     record = store.remember('Read `server/config.py`.', author=MemoryAuthor(workspace_id='workspace'), now=NOW).record
-    index = sqlite3.connect(':memory:', isolation_level=None)
-    try:
-        init_name_inventory(index)
-        with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['projection-outbox'], initiator=Initiator.SCHEDULER):
-            writer = scan_header()
-            for logical in ('server/config.py', 'linked/config.py'):
-                writer.put(InventoryFile(logical, json.dumps(['file', '/workspace/server/config.py']), 'not_code',
-                                         None, encode_tokens(())))
-            scan = writer.finish(finished_at=NOW.timestamp() + 11, coverage_hash='c' * 64, error=None, files_read=0)
-        assert scan.complete
-        # The check that listed those files matched the memory's name.
-        capture = store.capture_name_targets()
-        store.commit_name_observations(capture, {target: (NameObservation(
-            'workspace', scan.scan_id, scan.boot_id, scan.started_at, scan.finished_at, scan.coverage_hash, True,
-            witness_path='server/config.py', file_paths=('/workspace/server/config.py',)),)
-            for target in capture.targets}, completed=(FinishedNameScan('workspace', scan.scan_id, scan.finished_at),))
-        index.execute('BEGIN')  # a read pins one index snapshot
-        with store.database.query_snapshot() as reader:
-            assert _view(reader, index=index).select('linked/config.py').matching_ids() == (record.id,)
-        index.execute('ROLLBACK')
-        with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['projection-outbox'], initiator=Initiator.SCHEDULER):
-            scan_header()  # the next scan has begun, so no listing is complete
-        index.execute('BEGIN')
-        with store.database.query_snapshot() as reader, pytest.raises(NameFileError) as failure:
-            _view(reader, index=index).select('linked/config.py')
-        assert failure.value.code == 'file_checks_unavailable'
-    finally:
-        index.close()
+    listed = tuple((logical, '/workspace/server/config.py') for logical in ('server/config.py', 'linked/config.py'))
+    _scan(store, aliases={'workspace': listed})
+    with store.database.query_snapshot() as reader:
+        assert _view(reader).select('linked/config.py').matching_ids() == (record.id,)
+    _scan(store, offset=20, unchecked={'workspace': 'scan_incomplete'})
+    with store.database.query_snapshot() as reader, pytest.raises(NameFileError) as failure:
+        _view(reader).select('linked/config.py')
+    assert failure.value.code == 'file_checks_unavailable'
 
 
 def test_a_new_assertion_is_unchecked_until_it_gets_its_own_observation(store):
@@ -170,7 +137,8 @@ def test_a_new_assertion_is_unchecked_until_it_gets_its_own_observation(store):
         assert view.metadata()['files_checked_at'] == '2026-11-01T00:00:11Z'
 
 
-def test_undo_restores_a_reused_winners_prior_file_evidence(store):
+def test_undo_waits_for_a_fresh_check_before_restoring_file_evidence(store):
+    """An undo brings back the earlier text, but only a check that captured it after the undo counts for it."""
     author = MemoryAuthor(workspace_id='workspace')
     winner = store.remember('Read `server/config.py`.', author=author, now=NOW).record
     loser = store.remember('Use the old configuration.', now=NOW).record
@@ -184,6 +152,10 @@ def test_undo_restores_a_reused_winners_prior_file_evidence(store):
         assert _view(reader).files(winner.id) == {}
         assert _view(reader).metadata()['files_unchecked'] == 1
     revert_correction(store, correction['correction_id'], now=at + timedelta(seconds=10))
+    with store.database.query_snapshot() as reader:
+        assert _view(reader).files(winner.id) == {}
+        assert _view(reader).metadata()['files_unchecked'] == 1
+    _scan(store, offset=200)
     with store.database.query_snapshot() as reader:
         assert _view(reader).files(winner.id) == {'/workspace/server/config.py': 'clear'}
         assert _view(reader).metadata()['files_unchecked'] == 0
@@ -204,42 +176,30 @@ def test_unselected_unscanned_workspace_does_not_refuse_a_ready_selection(store)
     with store.database.query_snapshot() as reader:
         assert _view(reader).metadata()['files_unchecked'] == 0
         with pytest.raises(NameFileError) as failure:
-            NameFileRead(reader, workspaces=('workspace', 'other'), roots=ROOTS, tracked_roots=TRACKED, consent={})
+            NameFileRead(reader, workspaces=('workspace', 'other'), roots=ROOTS, consent={})
         assert failure.value.code == 'file_checks_unavailable'
 
 
-def test_partial_name_publication_cannot_hide_an_unchecked_file_later_in_the_body(store, monkeypatch):
+def test_a_round_stopped_partway_cannot_hide_an_unchecked_file_later_in_the_body(store, monkeypatch):
     _scan(store)
     record = store.remember('Call `aaa_function` before reading `z/file.py`.', now=NOW).record
     monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 1)
     monkeypatch.setattr(name_state, 'ROUND_BATCH_PAUSE_SECONDS', 0)
-    capture = store.capture_name_targets()
-    at = NOW.timestamp() + 20
-    observation = NameObservation('workspace', 'partial', 'boot', at, at + 1, 'a' * 64, True)
-    checks = iter((False, True))
+    checks = iter([False] * 4 + [True])
     with pytest.raises(InterruptedError):
-        store.commit_name_observations(capture, {target: (observation,) for target in capture.targets},
-                                      cancelled=lambda: next(checks))
+        _scan(store, offset=20, cancelled=lambda: next(checks))
     with store.database.query_snapshot() as reader:
         view = _view(reader)
         assert view.files(record.id) == {}
         assert view.metadata()['files_unchecked'] == 1
 
 
-def test_older_mixed_code_and_file_evidence_without_saved_paths_is_disclosed(store):
+def test_a_mixed_name_found_as_code_needs_no_file(store):
+    """A name that could be a file or code, found with no file matched, was found as code: it is checked."""
     record = store.remember('Call `Type.method`.', author=MemoryAuthor(workspace_id='workspace'), now=NOW).record
-    capture = store.capture_name_targets()
-    target, = capture.targets
+    target, = store.capture_name_targets().targets
     assert target.reference.kinds >= {'filename', 'identifier'}
-    at = NOW.timestamp() + 10
-    observation = NameObservation('workspace', 'older', 'boot', at, at + 1, 'a' * 64, True)
-    store.commit_name_observations(capture, {target: (observation,)},
-                                   completed=(FinishedNameScan('workspace', 'older', at + 1),))
-    with store.database.query_snapshot() as reader:
-        assert _view(reader).metadata()['files_unchecked'] == 0
-    store.commit_name_observations(store.capture_name_targets(), {},
-                                   completed=(FinishedNameScan('workspace', 'newer', at + 2),))
+    _scan(store, files=())
     with store.database.query_snapshot() as reader:
         view = _view(reader)
-        assert view.files(record.id) == {}
-        assert view.metadata()['files_unchecked'] == 1
+        assert view.files(record.id) == {} and view.metadata()['files_unchecked'] == 0

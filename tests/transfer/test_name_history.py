@@ -1,12 +1,15 @@
-"""An export file leaves local name observations on the exporting device."""
+"""An export file leaves local code name checks on the exporting device."""
 from contextlib import closing
 
 from daecore.config import load_config
-from daecore.memory.name_state import ABSENCE_SECONDS, NameObservation
+from daecore.memory.name_state import ABSENCE_SECONDS
 from daecore.memory.store import MemoryStore
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope
+from tests._helpers.name_rounds import flags, histories, matched_files, publish_round
+
+FILES = ('/workspace/alpha/config.py', '/workspace/beta/config.py')
 
 
 def test_export_moves_memory_but_leaves_name_history_behind(homes):
@@ -14,34 +17,25 @@ def test_export_moves_memory_but_leaves_name_history_behind(homes):
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
         with operation_scope(INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initiator=Initiator.INTERNAL):
             record = store.remember('Use `old.py`.').record
-            at = record.created_at.timestamp()
-            for offset, present in ((1, True), (100, False), (101 + ABSENCE_SECONDS, False)):
-                capture = store.capture_name_targets()
-                observed = NameObservation('source-workspace', f'scan-{offset}', 'source-process',
-                                           at + offset, at + offset + 1, 'a' * 64, present)
-                store.commit_name_observations(capture, {target: (observed,) for target in capture.targets})
             named = store.remember('Read `config.py`.').record
-            capture = store.capture_name_targets()
-            named_at = named.created_at.timestamp() + 1
-            observed = NameObservation('source-workspace', 'candidate-scan', 'source-process', named_at, named_at + 1,
-                                       'a' * 64, True, file_paths=('/workspace/alpha/config.py', '/workspace/beta/config.py'))
-            store.commit_name_observations(capture, {target: (observed,) for target in capture.targets
-                                                     if target.record_id == named.id})
-        before = store.name_histories((record.id,))
-        assert before
-        files_before = store.database.name_file_matches((named.id,))
-        assert list(files_before.values()) == [('/workspace/alpha/config.py', '/workspace/beta/config.py')]
+            at = max(record.created_at, named.created_at).timestamp()
+            for offset, present in ((1, True), (100, False), (101 + ABSENCE_SECONDS, False)):
+                assert publish_round(
+                    store, at + offset, lambda target, _workspace, present=present: present or target.record_id == named.id,
+                    workspaces=('source-workspace',),
+                    files=lambda target, _workspace: FILES if target.record_id == named.id else ()).published
+        before = (histories(store, (record.id, named.id)), matched_files(store, named.id))
+        assert flags(store, record.id) == ('old.py',) and before[1] == [FILES]
     homes.prepare_destination()
     exported, outcome = homes.move()
     assert exported.ok and outcome.ok, (exported, outcome)
     with homes.as_destination(), closing(MemoryStore(load_config())) as store:
         assert store.get(record.id).content == record.content
-        assert store.database.name_targets() == () and store.name_histories((record.id,)) == {}
         assert store.get(named.id).content == named.content
-        assert store.database.name_file_matches((named.id,)) == {}
+        # No check has run on this device: nothing is published, so nothing is flagged.
+        assert store.database.name_published_round() is None and flags(store, record.id) == ()
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
-        assert store.name_histories((record.id,)) == before
-        assert store.database.name_file_matches((named.id,)) == files_before
+        assert (histories(store, (record.id, named.id)), matched_files(store, named.id)) == before
 
 
 def test_export_preserves_the_latest_authored_assertion_for_name_history(homes):
@@ -66,5 +60,6 @@ def test_export_preserves_the_latest_authored_assertion_for_name_history(homes):
         received = assertion_basis(store.get(record.id), store.subject_events_for_record(record.id),
                                    store.database.undone_effects_for_record(record.id))
         assert received.asserted_at == original.asserted_at
-        assert received.recheck_after > original.recheck_after
+        # The arrival is a release: only a check that captured the text after it counts for it.
+        assert received.release is not None and received.release != original.release
         assert received.identity != original.identity

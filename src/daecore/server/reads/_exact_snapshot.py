@@ -8,7 +8,7 @@ from typing import Any
 
 from daecore import file_probe, read_posture
 from daecore.memory.filtering import Filters
-from daecore.memory.name_round import markers_binding, round_markers
+from daecore.memory.name_round import NameRound
 from daecore.request_deadline import current_deadline
 from daecore.server.reads.pagination import (
     PageError,
@@ -95,14 +95,13 @@ class Snapshot:
         # bind separately, including for a population that reads passages alone.
         self.memory_store_revision = (self.reader.record_revision() if self.reader and (needs.memory or needs.links)
                                       else None)
-        self.name_markers = (round_markers(self.reader, sources.selection.workspace_ids)
-                             if needs.names and self.reader else None)
+        self.name_round = NameRound(self.reader) if needs.names and self.reader else None
         self._root_view = None
         self._name_read = None
         self._flagged = None
         flagged_state = self.flagged_names().state if needs.flagged else None
         self.state = digest([index_state, self.memory_store_revision, self.contract, self.label_revision, self._access,
-                             markers_binding(self.name_markers) if self.name_markers is not None else None,
+                             self.name_round.binding() if self.name_round is not None else None,
                              flagged_state, self.link_roots().projects.version if needs.project_origins else None])
         self.index_revision = index_state[2] if index_state else None
         self._memory_database = database if reads_store else None
@@ -258,7 +257,6 @@ class Snapshot:
 
     def name_read(self, filters, *, grouped=False):
         from daecore.memory.name_files import NameFileRead
-        from daecore.memory.name_state import root_parts
 
         if filters.named_file is None and not grouped:
             return None
@@ -267,10 +265,7 @@ class Snapshot:
                 raise PageError('file_checks_unavailable', 'Choose a workspace whose file names can be checked.')
             self._name_read = NameFileRead(
                 self.reader, workspaces=self.sources.selection.workspace_ids, roots=self.link_roots(),
-                consent=self.policy['consent'], state=filters.state,
-                index=self.searcher.conn if self.searcher else None, markers=self.name_markers,
-                tracked_roots=root_parts(entry['root_path'] for entry in self.policy['registry']['workspaces']
-                                         if entry.get('root_path') and not entry.get('disabled')),
+                consent=self.policy['consent'], state=filters.state, round=self.name_round,
             )
             if filters.named_file is not None:
                 self._name_read.select(filters.named_file, filters.named_file_match)
@@ -282,8 +277,7 @@ class Snapshot:
         from daecore.retrieval.name_history import current_name_support
 
         if self._flagged is None:
-            view = (current_name_support(self.reader, self.searcher.conn if self.searcher else None)
-                    if self.reader is not None else None)
+            view = current_name_support(self.reader) if self.reader is not None else None
             self._flagged = flagged_queue(view)
             if not self._flagged.complete:
                 self.degradations.append('code_references_incomplete')

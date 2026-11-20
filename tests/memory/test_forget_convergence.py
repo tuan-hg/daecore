@@ -23,6 +23,7 @@ from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.schema import MemoryEvent
 from daecore.memory.store import MemoryStore
 from tests._helpers.annotations import make_annotation
+from tests._helpers.name_rounds import publish_round
 
 pytestmark = pytest.mark.usefixtures('frozen_forget_clock', 'forget_executor_authority')
 
@@ -101,7 +102,10 @@ def test_one_history_larger_than_sql_parameter_limit_can_be_forgotten(tmp_path, 
     store.close()
 
 
-def test_a_forget_between_name_batches_stops_the_round_and_leaves_nothing_behind(tmp_path, monkeypatch):
+@pytest.mark.parametrize('staged', (True, False), ids=('staged', 'not-yet-reached'))
+def test_a_forget_between_name_batches_leaves_nothing_behind(tmp_path, monkeypatch, staged):
+    """A forget between a round's batches erases the memory's names and stops the round, to run again, whether
+    or not it had staged them yet: it can write nothing about an erased memory."""
     monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 1)
     monkeypatch.setattr(name_state, 'ROUND_BATCH_PAUSE_SECONDS', 0)
     config = _config(tmp_path)
@@ -109,24 +113,28 @@ def test_a_forget_between_name_batches_stops_the_round_and_leaves_nothing_behind
     for name in ('first', 'second'):
         _remember(store, f'Use `{name}.py`.')
     capture = store.capture_name_targets()
-    _written, (erased, *_rest) = name_state.round_batches(capture.targets, {})
+    (written, *_), (reached_later, *_) = name_state.round_batches(capture.targets, {})
+    erased = written if staged else reached_later
     _schedule(config, store.get(erased.record_id))
-    at = _NOW.timestamp() + 1
-    observed = name_state.NameObservation('workspace', 'scan', 'boot', at, at + 1, 'a' * 64, True)
-    checks = iter([False, True])
+    # Each step of a round first asks whether to stop: the fifth, before the second batch, runs the forget.
+    checks = iter([False] * 4 + [True])
 
     def between():
-        if next(checks):
+        if next(checks, False):
             assert len(execute_due_forgets(config, now=_DUE, store=store)) == 1
         return False
 
-    observations = {target: (observed,) for target in capture.targets}
-
-    assert store.commit_name_observations(capture, observations, cancelled=between) is None
+    report = publish_round(store, _NOW.timestamp() + 1, True, capture=capture, cancelled=between)
+    # An ordinary retry, never a miscount.
+    assert not report.published and not report.missing and not report.unexpected
+    assert store.database.name_published_round() is None
     assert store.get(erased.record_id) is None
     conn = store.database._connection()
-    for table in ('name_targets', 'name_observations', 'name_reviews'):
+    for table in ('name_targets', 'name_round_assertions', 'name_round_dropped', 'name_reviews'):
         assert conn.execute(f'SELECT COUNT(*) FROM {table} WHERE record_id=?', (erased.record_id,)).fetchone()[0] == 0
+    # No row is left without its name.
+    assert conn.execute('SELECT COUNT(*) FROM name_rows WHERE target_id NOT IN (SELECT target_id FROM name_targets)'
+                        ).fetchone()[0] == 0
     store.close()
 
 

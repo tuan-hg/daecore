@@ -108,21 +108,14 @@ def _citations(store, config) -> dict:
 
 
 def _names(store, config) -> dict:
-    from daecore.daemon.trust import owned_daemon_start
-    from daecore.retrieval.name_history import observation_epoch, read_names_upkeep
-    from daecore.storage.index import profiles
+    from daecore.retrieval.name_history import read_names_upkeep
     from daecore.time_utils import calendar
 
     if store is None:
         return {'flagged_memories': 0, 'recently_missing': 0, 'awaiting_check': 0, 'inconclusive': 0,
-                'not_tracked': 0, 'recently_missing_references': []}
-    profile = profiles.read_index_profile(config.index_path)
-    if not profile.exists:
-        raise _NotApplicable('no search index has been built yet')
-    owner = owned_daemon_start()
+                'not_tracked': 0, 'out_of_view': 0, 'recently_missing_references': []}
     recent = []
-    totals = read_names_upkeep(store, profile.resolved_index_path, config=config,
-                               boot_id=observation_epoch(*owner) if owner is not None else None, recent=recent)
+    totals = read_names_upkeep(store, config=config, recent=recent)
     # The operator's view of each countdown: what is missing, and since when, the first
     # to flag first. Unknown, like the count, when the names cannot be read.
     return {**totals, 'recently_missing_references': None if totals['recently_missing'] is None else [

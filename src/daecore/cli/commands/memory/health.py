@@ -130,8 +130,8 @@ def render_memory_health(report, *, verbose: bool = False, stream=None) -> None:
     names = report['code_references']
     flagged = names.get('flagged_memories')
     # Only a flagged memory or an unreadable count needs attention; a code
-    # reference awaiting a check, one the last check was inconclusive for, or one
-    # missing for under a day leaves its memory as good as it was.
+    # reference awaiting a check, one the last check was inconclusive for, one out
+    # of view or one missing for under a day leaves its memory as good as it was.
     names_unknown = names['state'] == 'available' and flagged is None
     if names['state'] == 'unavailable':
         term.step('warn', 'Code reference count unavailable', detail=names['error'], stream=stream)
@@ -152,12 +152,15 @@ def render_memory_health(report, *, verbose: bool = False, stream=None) -> None:
             _render_countdowns(names.get('recently_missing_references') or (), stream=stream, dot=dot)
     if names.get('awaiting_check'):
         term.step('info', f"{term.count(names['awaiting_check'], 'code reference')} awaiting a check",
-                  detail='no finished check has reached them yet, as after the memory was saved or Daecore started',
-                  stream=stream)
+                  detail='no published check has reached them yet, as after the memory was saved or its text '
+                         'changed', stream=stream)
     if names.get('inconclusive'):
         term.step('info', f"{term.count(names['inconclusive'], 'code reference')} the last check was inconclusive for",
-                  detail='a file being saved could hold them, or what the check can see changed in a way that '
-                         'could hide them', stream=stream)
+                  detail='a file being saved could hold them', stream=stream)
+    if names.get('out_of_view'):
+        term.step('info', f"{term.count(names['out_of_view'], 'code reference')} out of view",
+                  detail='what the checks can see changed in a way that could hide them since they were last found',
+                  stream=stream)
     if verbose and names.get('not_tracked'):
         term.step('info', f"{term.count(names['not_tracked'], 'code reference')} not tracked",
                   detail='no registered workspace has ever held them', stream=stream)

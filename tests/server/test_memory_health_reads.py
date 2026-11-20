@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -61,12 +62,15 @@ def test_names_upkeep_stops_after_a_record_batch_and_remains_readable(served, mo
     from daecore.request_deadline import ReadBudgetExceeded, read_budget
     from daecore.retrieval.name_history import read_names_upkeep
     from daecore.workspace.registry import load_registry, save_registry
+    from tests._helpers.name_rounds import publish_round
 
     _with_index(served.config)
     registry = load_registry()
     save_registry(replace(registry, workspaces=tuple(replace(entry, disabled=True) for entry in registry.workspaces)))
     for index in range(129):
         served.store.remember(f'Fact {index} names docs/guide.md.')
+    # Every workspace is disabled, so the check that publishes can check no name: none is a problem.
+    assert publish_round(served.store, time.time(), workspaces=()).published
     counts, batches, now = NameSupportRead.counts, [], [0.0]
 
     def expire_after_batch(view, records, **kwargs):
@@ -79,12 +83,11 @@ def test_names_upkeep_stops_after_a_record_batch_and_remains_readable(served, mo
 
     monkeypatch.setattr(NameSupportRead, 'counts', expire_after_batch)
     with read_budget(clock=lambda: now[0]), pytest.raises(ReadBudgetExceeded):
-        read_names_upkeep(served.store, served.config.index_path, config=served.config, boot_id='budget-fixture')
+        read_names_upkeep(served.store, config=served.config)
     assert batches == [128]
-    recovered = read_names_upkeep(served.store, served.config.index_path, config=served.config, boot_id='budget-fixture')
-    # Every workspace is disabled, so no name can be checked: none is a problem.
+    recovered = read_names_upkeep(served.store, config=served.config)
     assert recovered == {'flagged_memories': 0, 'recently_missing': 0, 'awaiting_check': 0, 'inconclusive': 0,
-                         'not_tracked': 129}
+                         'not_tracked': 129, 'out_of_view': 0}
 
 
 def test_counts_match_what_fetch_stats_gives_agents(served):

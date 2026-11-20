@@ -1,4 +1,4 @@
-"""File-name search uses completed observations and keeps workspace meaning."""
+"""File-name search uses the published check and keeps workspace meaning."""
 from __future__ import annotations
 
 import os
@@ -13,10 +13,10 @@ from daecore.retrieval.name_history import reconcile_name_history
 from daecore.retrieval.name_scan import scan_workspace
 from daecore.server.lifecycle import get_context
 from daecore.storage.index.connections import open_db
-from daecore.storage.index.name_inventory import InventoryWriter, read_scan
 from daecore.workspace.registry import load_registry
 from tests._authority_fixtures import write_authority
 from tests._helpers.evidence_ids import shown
+from tests._helpers.name_rounds import histories
 from tests._helpers.replies import rendered
 from tests.core.test_rooted_file_read import _alias
 from tests.server._link_fixture import OTHER, TEXTS, WS
@@ -26,7 +26,8 @@ pytestmark = pytest.mark.usefixtures('canonical_store_authority', 'generation_pu
 
 
 def _finish_scans(served, only=None):
-    """Scan and check every workspace, or ``only`` one: the others then keep their earlier rows."""
+    """Scan and check every workspace, or ``only`` one: the round could not check the others, which carry their
+    earlier rows."""
     registry = load_registry()
     roots = {entry.workspace_id: Path(entry.root_path) for entry in registry.workspaces}
     capture = served.store.capture_name_targets()
@@ -38,7 +39,7 @@ def _finish_scans(served, only=None):
                  if only in (None, entry.workspace_id)]
     assert all(scan.complete for scan in scans)
     assert reconcile_name_history(served.store, get_context().config(), scans,
-                                  registry=registry, boot_id='finished-name-fixture', capture=capture) > 0
+                                  registry=registry, boot_id='finished-name-fixture', capture=capture).published
 
 
 @pytest.fixture
@@ -61,11 +62,11 @@ def named_files(served):
     ids = {name: served.store.remember(text, author=MemoryAuthor(workspace_id=workspace)).record.id
            for name, text, workspace in texts}
     _finish_scans(served)
-    histories = served.store.name_histories(tuple(ids.values()))
+    stored = histories(served.store, tuple(ids.values()))
     # Prove the alias fixture actually observed one physical file; the search
     # expectations below come from the written samples, not from these rows.
     for name in ('qualified', 'alias', 'bare'):
-        found = [history[WS] for (record_id, _assertion, _key), history in histories.items()
+        found = [history[WS] for (record_id, _assertion, _key), history in stored.items()
                  if record_id == ids[name] and WS in history]
         assert any(item.state == 'present' and item.witness_path == 'src/worker.py' for item in found)
     return ids
@@ -173,11 +174,9 @@ def test_new_memories_are_counted_as_unchecked_without_claiming_absence(served, 
             assert shown(fresh.id) not in {item['id'] for item in packet['items']}
 
 
-def test_physical_names_remain_readable_while_alias_resolution_waits_for_a_scan(served, named_files):
-    with closing(open_db(served.base)) as conn:
-        scan = read_scan(conn, WS)
-        InventoryWriter(conn, WS, started_at=scan.finished_at + 1, boot_id='running',
-                        policy_hash=scan.policy_hash, root_identity=scan.root_identity)
+def test_physical_names_remain_readable_while_the_published_check_could_not_list_the_project(served, named_files):
+    # The latest check could not check this project: its matches carry, but it listed none of its files.
+    _finish_scans(served, only=OTHER)
     physical = served.browse(query={'where': {'named_file': 'src/worker.py'}}, workspaces=['test'])
     assert not physical.is_error and len(rendered(physical)['items']) == 3
     alias = served.browse(query={'where': {'named_file': 'alias/worker.py'}}, workspaces=['test'])
@@ -185,7 +184,7 @@ def test_physical_names_remain_readable_while_alias_resolution_waits_for_a_scan(
 
 
 @pytest.mark.parametrize('changed_workspace', [WS, OTHER])
-def test_cursor_binds_each_observation_batch_in_its_selected_workspaces(served, named_files, changed_workspace):
+def test_a_cursor_through_file_matches_expires_when_another_check_publishes(served, named_files, changed_workspace):
     for index in range(23):
         served.store.remember(f'File `src/worker.py` needs review number {index}.', author=MemoryAuthor(workspace_id=WS))
     _finish_scans(served)
@@ -194,11 +193,8 @@ def test_cursor_binds_each_observation_batch_in_its_selected_workspaces(served, 
     assert first.get('cursor') and len(first['items']) == 20
     database = served.store.database
     revisions = database.record_revision(), database.query_revision()
+    # A cursor is bound to the published check it read, whichever project the next one checked.
     _finish_scans(served, only=changed_workspace)
     assert (database.record_revision(), database.query_revision()) == revisions
     second = served.browse(**arguments, cursor=first['cursor'])
-    if changed_workspace == WS:
-        assert second.is_error and rendered(second)['error']['code'] == 'cursor_stale'
-    else:
-        assert not second.is_error, rendered(second)
-        assert not ({item['id'] for item in first['items']} & {item['id'] for item in rendered(second)['items']})
+    assert second.is_error and rendered(second)['error']['code'] == 'cursor_stale'

@@ -66,7 +66,7 @@ changed since you read it (`memory_changed`): inspect again and decide
 again. An unknown note (`annotation_unknown`): copy its `note_id` from
 inspect's `notes`.
 References neither flagged nor acknowledged now
-(`code_references_not_flagged`) or unknown while scan coverage is
+(`code_references_not_flagged`) or unknown before the first check publishes
 (`code_references_unavailable`): the refusal lists them in `references`;
 inspect with include ["code_references"] again.
 ```
@@ -1618,8 +1618,8 @@ citation, its file, the repair tool and its revision tokens, as recall's
 `support` shows them. `code_references` counts `flagged_memories`, owned
 memories whose written code names no check has found for 24 hours,
 `recently_missing` names gone for less, names `awaiting_check` and names
-the last check was inconclusive for (`inconclusive`); `complete` is false while
-some workspace has no current full scan, when nothing can be flagged
+the last check was inconclusive for (`inconclusive`); `complete` is false
+until the first check publishes its results, when nothing can be flagged
 yet. `review` gives the first five flagged memories, most recently
 missing first, with how many names each is `missing` and `since` when;
 one notice then explains the flag.
