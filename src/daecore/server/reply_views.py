@@ -414,7 +414,8 @@ def inspection_view(packet: dict, *, include: frozenset[str], extras: Inspection
 
 
 def _exact_metadata(packet: dict) -> dict:
-    return {'files_checked_at': packet['files_checked_at']} if packet.get('files_checked_at') is not None else {}
+    return {field: packet[field] for field in ('files_checked_at', 'files_published_at')
+            if packet.get(field) is not None}
 
 
 def stats_view(packet: dict, *, include: frozenset[str], workspace_names: Mapping[str, str]) -> dict:

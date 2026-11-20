@@ -162,7 +162,7 @@ class InspectionPager:
             # erased/unavailable entries after rechecking every body.
             bound = payload['read_state'] if 'lineage' in sections else payload['read_state'][:1]
             if 'code_references' in sections:
-                return digest([bound, names])
+                return digest([bound, names, payload.get('names_binding')])
             return digest(bound) if 'lineage' in sections else record['incarnation_id']
 
         request = self._bound(record['id'], state(self.active))
@@ -239,6 +239,8 @@ class InspectionPager:
             raise PageError('invalid_cursor', 'the code references position is outside the current details')
         selected = []
         payload['code_references'] = {'items': selected, 'total': names['total']}
+        if 'published_at' in names:
+            payload['code_references']['published_at'] = names['published_at']
         if acknowledged:
             payload['code_references']['acknowledged_total'] = len(acknowledged)
         rows = 0

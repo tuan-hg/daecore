@@ -131,6 +131,8 @@ def inspect_memory(store, observation, view: MemoryView) -> dict[str, Any]:
     tracked = tracks_code_references(record)
     if view.reads('code_references') and tracked:
         payload['code_references'] = read.names_details(record)
+        # A page of these details binds the published check they came from, whatever they say.
+        payload['names_binding'] = names.round.binding() if names is not None else None
     payload['watched_files'] = _watched_files(store, record, events, undone) if tracked else []
     payload['read_state'] = [observation.memory_revision]
     payload['annotations'] = _annotations_payload(record)

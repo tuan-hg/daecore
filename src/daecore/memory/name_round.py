@@ -22,6 +22,10 @@ class NameRound:
         """Whether a check has published a result yet."""
         return self.round_id is not None
 
+    def published_at(self) -> float | None:
+        """When the round was published, which each result section shows once beside its evidence dates."""
+        return self.reader.name_round_published_at(self.round_id) if self.complete else None
+
     def finished_at(self, workspace_ids) -> float | None:
         """When the evidence behind the round's result for ``workspace_ids`` was gathered, for its earliest
         project: a project the round checked, by its scan's finish; one it could not, by the result it carries."""

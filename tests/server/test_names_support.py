@@ -22,8 +22,9 @@ from tests.server.test_recall_support import served as served
 pytestmark = pytest.mark.usefixtures('index_and_store_write_authority')
 
 
-# Health's code reference block with nothing flagged, awaiting a check or inconclusive.
-QUIET = {'flagged_memories': 0, 'recently_missing': 0, 'complete': True, 'awaiting_check': 0, 'inconclusive': 0}
+# Health's code reference block from a published check, with nothing flagged, awaiting a check or inconclusive.
+QUIET = {'flagged_memories': 0, 'recently_missing': 0, 'complete': True, 'awaiting_check': 0, 'inconclusive': 0,
+         'published_at': ANY}
 
 
 def missing(count):
@@ -91,7 +92,10 @@ def test_every_listing_counts_the_missing_names_and_inspect_lists_them(served, m
     assert latest.endswith('-05:00') and all(count['since'] == latest for count in counts)
     assert inspected['code_references']['items'][0]['workspaces'][0]['first_seen'].endswith('-05:00')
     assert inspected['code_references']['items'][0]['workspaces'][0]['checked_at'].endswith('-05:00')
+    # Each section says once when the check behind it was published.
+    assert inspected['code_references']['published_at'].endswith('-05:00')
     health = rendered(tools['health'](include=['code_references']))
+    assert health['code_references']['published_at'] == inspected['code_references']['published_at']
     assert health['code_references'] == {**QUIET, 'flagged_memories': 1,
                                          'review': [{'id': shown(record.id), 'missing': 2, 'since': latest}]}
     assert [notice['code'] for notice in health['notices']] == ['missing_code_references']
@@ -218,20 +222,27 @@ def test_a_project_the_next_round_could_not_check_keeps_the_published_flag(serve
         'awaiting_check': 0, 'inconclusive': 0, 'not_tracked': 0, 'out_of_view': 0}
 
 
-def test_exact_names_continue_without_duplicates_and_reject_changed_evidence(served):
-    tools, _, _ = served
+def test_exact_names_continue_without_duplicates_and_expire_with_a_later_check(served, monkeypatch):
+    from daecore.memory import name_round
+
+    tools, _, store = served
     expected = [f'old_name_{number:03}' for number in range(70)]
     record = remember(served, 'The installer uses ' + ' '.join(f'`{name}`' for name in expected))
     flag(served)
     page = rendered(tools['inspect'](id=record.id, include=['code_references']))
     assert page['code_references']['total'] == 70 and len(page['code_references']['items']) == 32
-    first_cursor = page['cursor']
+    first_page, first_cursor = page['code_references'], page['cursor']
+    published = name_round.NameRound(store.database).published_at()
     found = [row['reference'] for row in page['code_references']['items']]
     while page.get('cursor'):
         page = rendered(tools['inspect'](id=record.id, include=['code_references'], cursor=page['cursor']))
         found.extend(row['reference'] for row in page['code_references']['items'])
     assert found == expected
-    observe(served, present=True)
+    # A check that could not check the project publishes the same details, even to the second it shows, yet a
+    # page binds the check it came from.
+    monkeypatch.setattr(name_round.NameRound, 'published_at', lambda _round: published)
+    observe(served, unchecked={entry.workspace_id: 'scan_incomplete' for entry in load_registry().workspaces})
+    assert rendered(tools['inspect'](id=record.id, include=['code_references']))['code_references'] == first_page
     stale = rendered(tools['inspect'](id=record.id, include=['code_references'], cursor=first_cursor))
     assert stale['outcome'] == 'refused' and stale['error']['code'] == 'cursor_stale'
 

@@ -65,6 +65,8 @@ class AcknowledgedName(TypedDict):
 class NamesDetails(TypedDict):
     items: list[MissingNameDetail]
     total: int
+    # When the published check these details come from was published; absent before any has.
+    published_at: NotRequired[str]
     # Disappearances a reader acknowledged as leaving the memory valid. They
     # page after the missing references; `acknowledged_total` counts all of them.
     acknowledged: NotRequired[list[AcknowledgedName]]
@@ -89,7 +91,7 @@ class NamesHealth(TypedDict):
     out_of_view: NotRequired[int | None]
 
 
-NAME_DETAILS_TIME_PATHS = (('code_references', 'items', '[]', 'since'),
+NAME_DETAILS_TIME_PATHS = (('code_references', 'published_at'), ('code_references', 'items', '[]', 'since'),
                            *(('code_references', 'items', '[]', 'workspaces', '[]', field)
                              for field in ('missing_since', 'first_seen', 'last_seen', 'checked_at')),
                            ('code_references', 'acknowledged', '[]', 'at'))
@@ -276,8 +278,9 @@ class NameSupportRead:
     def details(self, record) -> NamesDetails:
         """Every missing name of the memory with each project that held it, and its acknowledged names."""
         missing = self.missing(record)
+        published_at = self.round.published_at()
         if not missing and not self.acknowledged.get(record.id):
-            return names_details(())
+            return names_details((), published_at=published_at)
         basis = assertion_basis(record, self.events[record.id], self.undone[record.id])
         rows = self.reader.name_round_rows(self.round.round_id, [record.id])
         keys = {target.reference.value: target.key for target, _result in self.names.get((record.id, basis.identity), ())}
@@ -291,7 +294,8 @@ class NameSupportRead:
                 and row.history.state == 'absent' and row.history.missing_since is not None))
 
         return names_details([held(name) for name in missing],
-                             [(held(name), review) for name, review in self.acknowledged.get(record.id, ())])
+                             [(held(name), review) for name, review in self.acknowledged.get(record.id, ())],
+                             published_at=published_at)
 
     def counts(self, records, *, recent: list | None = None) -> NamesHealth:
         """Count an admitted page, then release its decoded event and result data.
@@ -394,8 +398,8 @@ def _workspace(item):
             **({'moved_to': history.moved_to} if history.moved_to is not None else {})}
 
 
-def names_details(missing, acknowledged=()) -> NamesDetails:
-    """Every exact spelling and workspace, with its dates."""
+def names_details(missing, acknowledged=(), *, published_at: float | None = None) -> NamesDetails:
+    """Every exact spelling and workspace, with its dates, and when their check was published."""
     details = {'total': len(missing), 'items': [
         {'reference': name.name, 'kinds': sorted(name.kinds), 'since': _date(name.since),
          'disappearance': name.disappearance, 'workspaces': [
@@ -407,6 +411,8 @@ def names_details(missing, acknowledged=()) -> NamesDetails:
         details['acknowledged'] = [{'reference': name.name, 'disappearance': review.disappearance,
                                     'reason': review.reason, 'at': _date(review.reviewed_at),
                                     'client': review.client, 'model': review.model} for name, review in acknowledged]
+    if published_at is not None:
+        details['published_at'] = _date(published_at)
     return details
 
 

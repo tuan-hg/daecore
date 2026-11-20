@@ -387,6 +387,14 @@ def _records(record_ids):
         yield ids[offset:offset + _CHUNK]
 
 
+def published_at(conn, round_id: int | None) -> float | None:
+    """When round ``round_id`` was published; None for a round never published."""
+    if round_id is None:
+        return None
+    row = conn.execute('SELECT published_at FROM name_rounds WHERE round_id=?', (round_id,)).fetchone()
+    return None if row is None else row[0]
+
+
 def round_projects(conn, round_id: int | None) -> dict[str, StoredProject]:
     """Each project of the round, by project."""
     if round_id is None:

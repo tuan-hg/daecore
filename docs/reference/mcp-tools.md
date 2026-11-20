@@ -1637,7 +1637,8 @@ memories whose written code names no check has found for 24 hours,
 `recently_missing` names gone for less, names `awaiting_check` and names
 the last check was inconclusive for (`inconclusive`); `complete` is false
 until the first check publishes its results, when nothing can be flagged
-yet. `review` gives the first five flagged memories, most recently
+yet, and `published_at` says when the counted results were published.
+`review` gives the first five flagged memories, most recently
 missing first, with how many names each is `missing` and `since` when;
 one notice then explains the flag.
 A memory listed with notes carries `annotations` counting them. A queue

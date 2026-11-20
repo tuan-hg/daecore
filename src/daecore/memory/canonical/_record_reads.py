@@ -417,6 +417,9 @@ class RecordReads:
     def name_assertion_revision(self) -> int:
         return _name_history.assertion_revision(self._connection())
 
+    def name_round_published_at(self, round_id):
+        return _name_history.published_at(self._connection(), round_id)
+
     def name_round_projects(self, round_id):
         return _name_history.round_projects(self._connection(), round_id)
 
