@@ -593,6 +593,12 @@ class NameResult:
     release: str | None = None
 
 
+def kept_evidence(row: RoundRow) -> tuple:
+    """What a row a round keeps from an earlier check must still say: all of its evidence, whatever outcome and
+    run of blocked checks this round gives it."""
+    return row.history, row.reason, row.sighting_round, row.release, row.files
+
+
 def disappearance_id(target_key: tuple[str, str, str], row: RoundRow) -> str:
     """An opaque identity for the disappearance following ``row``'s sighting of the name ``target_key`` names
     (record, assertion, name): the round that saw it, or, for a converted sighting, its time."""

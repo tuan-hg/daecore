@@ -441,14 +441,14 @@ class RecordReads:
     def name_floors(self, round_id):
         return _name_history.floors(self._connection(), round_id)
 
-    def name_alias_map_complete(self, alias_map, size) -> bool:
-        return _name_history.alias_map_complete(self._connection(), alias_map, size)
+    def name_alias_map_whole(self, alias_map) -> bool:
+        return _name_history.alias_map_whole(self._connection(), alias_map)
 
     def name_round_staging(self, round_id, before, removals) -> bool:
         return _name_history.staging(self._connection(), round_id, before, removals)
 
-    def name_staged_identities(self, round_id):
-        return _name_history.staged_identities(self._connection(), round_id)
+    def name_staged_round(self, round_id):
+        return _name_history.staged_round(self._connection(), round_id)
 
     def name_stuck_counts(self, round_id):
         return _name_history.stuck_counts(self._connection(), round_id)

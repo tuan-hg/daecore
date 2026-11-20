@@ -11,6 +11,8 @@ from daecore.memory.name_state import (
     ASSERTION_BASIS_EVENT_TYPES,
     assertion_basis,
     current_targets,
+    outside_every_root,
+    root_parts,
     tracks_code_references,
 )
 from daecore.request_deadline import check_read_budget
@@ -88,6 +90,7 @@ class NameFileRead:
             self._records = records
             return
         round_id = self.round.round_id
+        project_roots = root_parts(self.roots.values())
         for batch in self.reader.iter_record_batches(batch_size=128, consent=self.consent, current_only=self.state == 'current'):
             check_read_budget()
             batch = [record for record in batch if not record.pending_winner_for and tracks_code_references(record)
@@ -105,8 +108,11 @@ class NameFileRead:
                 basis = assertion_basis(record, events[record.id], undone[record.id])
                 assertion = (record.id, basis.identity)
                 if assertion not in captured:
-                    # No published check has captured this text whole: its file names await one.
-                    if any(target.reference.kinds & {'path', 'filename'} for target in current_targets(record, basis)):
+                    # No published check has captured this text whole: its file names await one, except a path no
+                    # project's root holds, which no check looks for.
+                    if any(target.reference.kinds & {'path', 'filename'}
+                           and not outside_every_root(target.reference, project_roots)
+                           for target in current_targets(record, basis)):
                         unchecked.add(record.id)
                     continue
                 matched = {}

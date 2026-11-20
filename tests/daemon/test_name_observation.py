@@ -199,7 +199,9 @@ def test_completed_scan_is_published_even_when_no_memory_names_a_file(installed_
         published = store.database.name_published_round()
         project = store.database.name_round_projects(published)[entry.workspace_id]
         assert (project.scan_id, project.scan_finished) == (scans[0].scan_id, scans[0].finished_at)
-        assert all(not identities for identities in store.database.name_staged_identities(published))
+        staged = store.database.name_staged_round(published)
+        assert not (staged.fresh or staged.kept or staged.results or staged.headers or staged.dropped)
+        assert staged.inherited == (0, 0)
 
 
 def test_scan_keeps_multiple_files_and_separates_a_file_from_code_name_evidence(

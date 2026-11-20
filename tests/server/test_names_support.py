@@ -127,6 +127,26 @@ def test_a_memory_page_cursor_expires_when_another_check_publishes(served):
     assert stale['error']['code'] == 'cursor_stale', stale
 
 
+def test_inspect_pages_a_flagged_name_no_project_reports_a_missing_interval_for(served):
+    """A flag carried while the only project that saw the loss is disabled and another, which saw the name only
+    while the first still held it, cannot be read: the name still takes a row, so it can be read and
+    acknowledged."""
+    tools, _, store = served
+    record = remember(served, 'The installer uses `OldInstaller`.')
+    start = utc_now().timestamp() - 2 * ABSENCE_SECONDS - 1_000
+    both = ('alpha', 'beta')
+    publish_round(store, start, True, workspaces=both)
+    publish_round(store, start + 100, lambda _target, workspace: workspace == 'alpha', workspaces=both)
+    publish_round(store, start + 200, False, workspaces=('alpha',))
+    publish_round(store, start + 300 + ABSENCE_SECONDS, False, workspaces=('alpha',))
+    publish_round(store, start + 400 + ABSENCE_SECONDS, False, workspaces=('beta',),
+                  unchecked={'beta': 'scan_incomplete'})
+    page = rendered(tools['inspect'](id=record.id, include=['code_references']))
+    assert page['outcome'] == 'served', page
+    [name] = page['code_references']['items']
+    assert (name['reference'], name['workspaces']) == ('OldInstaller', [])
+
+
 def test_inspect_watches_no_path_that_no_enabled_project_holds(served):
     tools, _, _ = served
     record = remember(served, 'Edit `~/.codex/config.toml` and `src/old_tool.py`.')

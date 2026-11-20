@@ -229,6 +229,15 @@ def test_a_path_no_project_can_hold_stays_set_aside_after_an_undo(store):
         assert _view(reader).metadata()['files_unchecked'] == 0
 
 
+def test_a_path_no_project_can_hold_is_not_unchecked_before_any_check_captures_it(store):
+    """A text saved after the published check awaits the next one, but a path outside every project's root is not
+    a file any check looks for, so it never counts as unchecked."""
+    _scan(store)
+    store.remember('Edit `~/.config/server/config.py`.', author=MemoryAuthor(workspace_id='workspace'), now=NOW)
+    with store.database.query_snapshot() as reader:
+        assert _view(reader).metadata()['files_unchecked'] == 0
+
+
 def test_a_check_that_listed_no_files_is_carried_as_an_empty_listing(store):
     """A project whose check listed no files has an empty listing, carried while later rounds cannot check it:
     a linked spelling then matches nothing instead of being refused as never listed."""

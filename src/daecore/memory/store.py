@@ -95,33 +95,41 @@ def _round_entries(capture, decided):
 
 
 def _round_report(capture, set_aside, checked, staged, fresh, projects):
-    """Compare what a round staged, read back from the store, with what its capture set out to check: every
-    captured assertion wholly written or wholly dropped, a result for each of its names, each checked project's
-    row for each name it could check, and each project's row as built with its file listing whole.
+    """Compare the whole round as staged, read back from the store, with what its capture and predecessor require.
 
-    ``projects`` holds the project rows the round built, those read back, and how many listings are not whole.
+    Every captured assertion is wholly written or wholly dropped. One written has a result for each of its names,
+    each checked project's row for each name it could check, and every other row of those names exactly as the
+    capture read it. Every other assertion, a dropped one included, keeps exactly the predecessor's rows and
+    results (``staged.inherited``). Each project's row is as built and each file listing whole: ``projects`` holds
+    the project rows the round built, those read back, and how many listings are not whole. Expectations come from
+    the capture, never from what the round built.
     """
-    from daecore.memory.name_state import CHANGED, RoundReport, target_key
+    from daecore.memory.name_state import CHANGED, RoundReport, kept_evidence, target_key
 
-    rows, results, headers, dropped = staged
     built, written, broken_listings = projects
-    expected_targets = {target_key(target) for target in capture.targets}
-    expected_rows = {(*key, workspace_id) for key in expected_targets if key not in set_aside
-                     for workspace_id in checked}
-    # A dropped assertion leaves nothing of its own: any row or result of it staged after the drop is a defect.
-    after_drop = {identity for identity in rows | results if identity[:2] in dropped}
-    staged_rows = (rows - after_drop) | {identity for identity in expected_rows if identity[:2] in dropped}
-    staged_targets = (results - after_drop) | {key for key in expected_targets if key[:2] in dropped}
-    expected_headers = set(capture.assertions)
-    missing = (len(expected_rows - staged_rows) + len(expected_targets - staged_targets)
-               + len(expected_headers - headers - dropped) + len(built - written) + broken_listings)
-    unexpected = (len(staged_rows - expected_rows) + len(staged_targets - expected_targets) + len(after_drop)
-                  + len((headers | dropped) - expected_headers) + len(headers & dropped) + len(written - built))
+    captured = {target_key(target) for target in capture.targets}
+    live = {key for key in captured if key[:2] not in staged.dropped}
+    expected_fresh = {(*key, workspace_id) for key in live if key not in set_aside for workspace_id in checked}
+    # A row this round could not decide keeps the evidence its capture read: a project it could not check, one no
+    # longer enabled, or a name no project's root could hold.
+    expected_kept = {(*key, workspace_id): kept_evidence(row) for key, rows in capture.rows.items() if key in live
+                     for workspace_id, row in rows.items() if workspace_id not in checked or key in set_aside}
+    kept = {identity: kept_evidence(row) for identity, row in staged.kept.items()}
+    assertions = set(capture.assertions)
+    inherited_missing, inherited_unexpected = staged.inherited
+    missing = (len(expected_fresh - staged.fresh) + len(live - staged.results)
+               + sum(kept.get(identity) != evidence for identity, evidence in expected_kept.items())
+               + len(assertions - staged.headers - staged.dropped) + inherited_missing
+               + len(built - written) + broken_listings)
+    unexpected = (len(staged.fresh - expected_fresh) + len(staged.results - live) + len(kept.keys() - expected_kept.keys())
+                  + len((staged.headers | staged.dropped) - assertions) + len(staged.headers & staged.dropped)
+                  + inherited_unexpected + len(written - built))
     counts = {workspace_id: {'eligible': 0, **fresh.get(workspace_id, {})} for workspace_id in checked}
-    for identity in expected_rows:
-        counts[identity[3]]['eligible'] += 1
-        if identity[:2] in dropped:
-            counts[identity[3]][CHANGED] = counts[identity[3]].get(CHANGED, 0) + 1
+    for key in captured - set_aside:
+        for workspace_id in checked:
+            counts[workspace_id]['eligible'] += 1
+            if key[:2] in staged.dropped:
+                counts[workspace_id][CHANGED] = counts[workspace_id].get(CHANGED, 0) + 1
     return RoundReport(False, counts, missing=missing, unexpected=unexpected)
 
 
@@ -796,7 +804,7 @@ class MemoryStore:
                     return again
             for alias_map, pairs in maps:
                 with self._observation_snapshot() as reader:
-                    whole = reader.name_alias_map_complete(alias_map, len(pairs))
+                    whole = reader.name_alias_map_whole(alias_map)
                 for offset in range(0, 0 if whole else len(pairs), name_state.ROUND_BATCH_ROWS):
                     with self._name_turn(offset + 1, cancelled):
                         if not self._database.write_name_alias_pairs(
@@ -818,10 +826,10 @@ class MemoryStore:
             with self._observation_snapshot() as reader:
                 if not reader.name_round_staging(*fence):
                     return again  # an erasure, or a newer round, since the last batch: an ordinary retry
-                staged = reader.name_staged_identities(round_id)
+                staged = reader.name_staged_round(round_id)
                 fresh = reader.name_outcome_counts(round_id)
                 stuck = reader.name_stuck_counts(round_id)
-                broken = sum(not reader.name_alias_map_complete(alias_map, len(pairs)) for alias_map, pairs in maps)
+                broken = sum(not reader.name_alias_map_whole(alias_map) for alias_map, _pairs in maps)
                 written = {tuple(project) for project in reader.name_round_projects(round_id).values()}
             report = _round_report(capture, set_aside, checked, staged, fresh, (set(stored), written, broken))
             if report.missing or report.unexpected:

@@ -16,7 +16,7 @@ from daecore.memory.canonical.errors import MemoryStoreLockTimeout
 from daecore.memory.correction import revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.correction_state import review_retirement
-from daecore.memory.name_state import ABSENCE_SECONDS, NameTarget, assertion_basis
+from daecore.memory.name_state import ABSENCE_SECONDS, NameTarget, assertion_basis, target_key
 from daecore.memory.records.remember import ReadoptionIntent
 from daecore.memory.store import MemoryStore
 from daecore.name_coverage import NameCoverage
@@ -559,15 +559,15 @@ def test_a_round_whose_staged_results_do_not_match_its_names_publishes_nothing(s
     record = store.remember('Use `old.py` and `other.py`.', now=NOW).record
     seed_flag(store, record.id)
     before = published(store)
-    staged = CanonicalDatabase.name_staged_identities
+    staged = CanonicalDatabase.name_staged_round
 
     def planted(reader, round_id):
-        rows, results, headers, dropped = staged(reader, round_id)
+        found = staged(reader, round_id)
         if plant == 'missing':
-            return set(sorted(rows)[1:]), results, headers, dropped
-        return rows | {(record.id, 'f' * 64, 'f' * 64, 'workspace')}, results, headers, dropped
+            return found._replace(fresh=frozenset(sorted(found.fresh)[1:]))
+        return found._replace(fresh=found.fresh | {(record.id, 'f' * 64, 'f' * 64, 'workspace')})
 
-    monkeypatch.setattr(CanonicalDatabase, 'name_staged_identities', planted)
+    monkeypatch.setattr(CanonicalDatabase, 'name_staged_round', planted)
     report = publish_round(store, START + 200 + ABSENCE_SECONDS, True)
     assert not report.published
     assert (report.missing, report.unexpected) == ((1, 0) if plant == 'missing' else (0, 1))
@@ -659,7 +659,8 @@ def test_cleanup_between_alias_pieces_cannot_take_a_map_still_being_written(stor
     assert [tuple(pair) for pair in store.database.name_alias_pairs(project.alias_map)] == sorted(listed)
 
 
-@pytest.mark.parametrize('defect', ['piece left out', 'project left out', 'project given another map'])
+@pytest.mark.parametrize('defect', ['piece left out', 'piece altered', 'project left out',
+                                    'project given another map'])
 def test_a_round_whose_file_listing_was_not_written_as_built_publishes_nothing(store, monkeypatch, defect):
     """The seal reads back each project's row and checks every listing it names is whole: a listing piece or a
     project row the round left out, or a project tied to the wrong listing, refuses the publication."""
@@ -672,7 +673,13 @@ def test_a_round_whose_file_listing_was_not_written_as_built_publishes_nothing(s
 
     def last_piece_left_out(round_id, before, removals, alias_map, pairs):
         written.append(pairs)
-        return True if len(written) == 3 else pieces(round_id, before, removals, alias_map, pairs)
+        if len(written) == 3 and defect == 'piece left out':
+            return True
+        if len(written) == 2 and defect == 'piece altered':
+            # As many files, one of them pointing at another file.
+            (logical, _physical), *rest = pairs
+            pairs = ((logical, '/workspace/src/elsewhere.py'), *rest)
+        return pieces(round_id, before, removals, alias_map, pairs)
 
     def projects_changed(round_id, before, removals, stored):
         if defect == 'project left out':
@@ -681,7 +688,7 @@ def test_a_round_whose_file_listing_was_not_written_as_built_publishes_nothing(s
             stored = [(*row[:-2], '0' * 64, row[-1]) for row in stored]  # a listing no check made
         return projects(round_id, before, removals, stored)
 
-    if defect == 'piece left out':
+    if defect.startswith('piece'):
         monkeypatch.setattr(store.database, 'write_name_alias_pairs', last_piece_left_out)
     else:
         monkeypatch.setattr(store.database, 'write_name_projects', projects_changed)
@@ -690,7 +697,78 @@ def test_a_round_whose_file_listing_was_not_written_as_built_publishes_nothing(s
     assert not report.published and published(store) is None
     # Each project row counts once each way; both rows were given another listing.
     assert (report.missing, report.unexpected) == {
-        'piece left out': (1, 0), 'project left out': (1, 0), 'project given another map': (2, 2)}[defect]
+        'piece left out': (1, 0), 'piece altered': (1, 0), 'project left out': (1, 0),
+        'project given another map': (2, 2)}[defect]
+
+
+def test_a_name_no_project_could_hold_keeps_its_result_for_an_undo(store):
+    """A name set aside as outside every project has a result and no project rows; a later round keeps that
+    result for the earlier text an undo can restore, as it keeps any other name's."""
+    record = store.remember('Edit `~/.config/tool.toml`.', now=NOW).record
+
+    def round_at(at):
+        capture = store.capture_name_targets()
+        aside = frozenset(target_key(target) for target in capture.targets)
+        assert aside
+        return publish_round(store, at, False, capture=capture, set_aside=aside)
+
+    assert round_at(START + 1).published
+    earlier = store.database.name_round_names(published(store), [record.id])
+    assert not rows(store, (record.id,))
+    store.remember(record.content, now=NOW + timedelta(hours=1))
+    assert round_at(START + 7200).published
+    assert set(earlier) < set(store.database.name_round_names(published(store), [record.id]))
+
+
+@pytest.mark.parametrize('plant', ['result left out', 'row added'])
+def test_a_round_keeps_exactly_the_predecessors_evidence_for_text_it_did_not_capture(store, monkeypatch, plant):
+    """The seal compares, both ways, the rows and results a round keeps for earlier text with the predecessor's: a
+    lost result or an extra row refuses the publication."""
+    record = store.remember('Use `old.py`.', now=NOW).record
+    publish_round(store, START + 1, True)
+    store.remember(record.content, now=NOW + timedelta(hours=1))
+    copy = store.database.copy_name_retained
+
+    def tampered(round_id, before, removals, after, limit):
+        found = copy(round_id, before, removals, after, limit)
+        if found is None:  # the copy is finished
+            with store.database._connection() as conn:
+                if plant == 'result left out':
+                    conn.execute('DELETE FROM name_results WHERE round_id=? AND target_id IN '
+                                 '(SELECT target_id FROM name_results WHERE round_id=?)', (round_id, before))
+                else:
+                    cursor = conn.execute("SELECT * FROM name_rows WHERE round_id=? AND outcome='retained' LIMIT 1",
+                                          (round_id,))
+                    columns = [column[0] for column in cursor.description]
+                    values = dict(zip(columns, cursor.fetchone(), strict=True), workspace_id='ghost')
+                    conn.execute(f"INSERT INTO name_rows({','.join(columns)}) VALUES({','.join('?' for _ in columns)})",
+                                 tuple(values[column] for column in columns))
+        return found
+
+    monkeypatch.setattr(store.database, 'copy_name_retained', tampered)
+    report = publish_round(store, START + 7200, True)
+    assert not report.published
+    assert (report.missing, report.unexpected) == ((1, 0) if plant == 'result left out' else (0, 1))
+
+
+def test_a_round_keeps_the_rows_of_a_project_it_could_not_check(store, monkeypatch):
+    """A project the round could not check keeps its rows exactly as the capture read them: a round that loses one
+    publishes nothing."""
+    store.remember('Use `old.py`.', now=NOW)
+    both = ('workspace', 'other')
+    publish_round(store, START + 1, True, workspaces=both)
+    write = store.database.write_name_batch
+
+    def without_other(round_id, before, removals, assertions):
+        assertions = [(record_id, assertion_id, first,
+                       [(target, {key: row for key, row in rows.items() if key != 'other'}, result)
+                        for target, rows, result in names])
+                      for record_id, assertion_id, first, names in assertions]
+        return write(round_id, before, removals, assertions)
+
+    monkeypatch.setattr(store.database, 'write_name_batch', without_other)
+    report = publish_round(store, START + 100, True, workspaces=both, unchecked={'other': 'scan_incomplete'})
+    assert not report.published and (report.missing, report.unexpected) == (1, 0)
 
 
 def test_a_round_retires_in_steps_no_larger_than_its_limit(store, monkeypatch):

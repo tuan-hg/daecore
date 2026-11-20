@@ -234,7 +234,7 @@ class InspectionPager:
         items, acknowledged = names['items'], names.get('acknowledged', [])
         positions = len(items) + len(acknowledged)
         if (name_at >= positions and (name_at or workspace_at or positions)
-                or name_at < len(items) and workspace_at >= len(items[name_at]['workspaces'])
+                or name_at < len(items) and workspace_at >= max(1, len(items[name_at]['workspaces']))
                 or name_at >= len(items) and workspace_at):
             raise PageError('invalid_cursor', 'the code references position is outside the current details')
         selected = []
@@ -268,6 +268,16 @@ class InspectionPager:
             group = {**name, 'workspaces': [], 'workspace_offset': first,
                      'workspaces_total': len(name['workspaces'])}
             selected.append(group)
+            if not name['workspaces']:
+                # A name no project reports its own missing interval for still takes one row, so the flag it
+                # raises can be read and acknowledged.
+                verdict = admit(f'{number + 1}:0' if number + 1 < positions else None)
+                if verdict == 'drop':
+                    selected.pop()
+                if verdict != 'keep':
+                    continuation()
+                    return
+                continue
             for position in range(first, len(name['workspaces'])):
                 group['workspaces'].append(name['workspaces'][position])
                 verdict = admit(f'{number}:{position + 1}' if position + 1 < len(name['workspaces']) else

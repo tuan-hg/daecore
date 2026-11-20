@@ -143,14 +143,16 @@ def staging(conn, round_id: int, before: int | None, removals: int) -> bool:
             and removal_revision(conn) == removals)
 
 
-def alias_map_complete(conn, alias_map: str, size: int) -> bool:
-    """Whether ``alias_map`` holds all ``size`` of its files: its digest names its content, so a whole map is the
-    same map whichever round wrote it."""
-    return conn.execute('SELECT COUNT(*) FROM name_alias_maps WHERE alias_map=?', (alias_map,)).fetchone()[0] == size
+def alias_map_whole(conn, alias_map: str) -> bool:
+    """Whether ``alias_map`` holds exactly the files its digest names, so it is the same map whichever round
+    wrote it; a partly written or altered map is not."""
+    pairs = conn.execute('SELECT logical,physical FROM name_alias_maps WHERE alias_map=? ORDER BY logical',
+                         (alias_map,)).fetchall()
+    return digest([tuple(pair) for pair in pairs]) == alias_map
 
 
 def write_alias_pairs(conn, alias_map: str, pairs) -> None:
-    conn.executemany('INSERT OR IGNORE INTO name_alias_maps(alias_map,logical,physical) VALUES(?,?,?)',
+    conn.executemany('INSERT OR REPLACE INTO name_alias_maps(alias_map,logical,physical) VALUES(?,?,?)',
                      ((alias_map, logical, physical) for logical, physical in pairs))
 
 
@@ -241,7 +243,9 @@ def copy_retained(conn, round_id: int, before: int | None, after: int, limit: in
     find leaves with its history. The last target looked at, or None when none is left."""
     if before is None:
         return None
-    upto = conn.execute('SELECT max(target_id) FROM (SELECT DISTINCT target_id FROM name_rows WHERE round_id=? '
+    # Every name the predecessor decided has a result, a name no project could hold included; not every name has
+    # a row, so the results set the batches.
+    upto = conn.execute('SELECT max(target_id) FROM (SELECT target_id FROM name_results WHERE round_id=? '
                         'AND target_id>? ORDER BY target_id LIMIT ?)', (before, after, limit)).fetchone()[0]
     if upto is None:
         return None
@@ -258,30 +262,66 @@ def copy_retained(conn, round_id: int, before: int | None, after: int, limit: in
     return upto
 
 
-def staged_identities(conn, round_id: int):
-    """What round ``round_id`` staged, read back: each ``(record, assertion, name, project)`` its own checks
-    decided, each ``(record, assertion, name)`` of an assertion it captured that it gave a result, or of one it
-    dropped that holds a result the predecessor did not, each captured ``(record, assertion)`` it wrote, and each
-    it dropped. Results it carried for earlier assertions are not its own."""
-    rows = {tuple(row) for row in conn.execute(
-        'SELECT t.record_id,t.assertion_id,t.name_key,r.workspace_id FROM name_rows r '
-        'JOIN name_targets t ON t.target_id=r.target_id WHERE r.round_id=? AND r.outcome IN '
-        f"({','.join('?' for _ in FRESH_OUTCOMES)})", (round_id, *sorted(FRESH_OUTCOMES)))}
-    results = {tuple(row) for row in conn.execute(
+class StagedRound(NamedTuple):
+    """What one round staged, read back for its seal."""
+
+    # For the assertions it captured whole: each ``(record, assertion, name, project)`` its own checks decided,
+    # every other row it holds for them by the same identity, and each ``(record, assertion, name)`` it gave a result.
+    fresh: frozenset
+    kept: dict
+    results: frozenset
+    # The ``(record, assertion)`` pairs it captured whole, and those it dropped.
+    headers: frozenset
+    dropped: frozenset
+    # For every other assertion, whose evidence is the predecessor's: how many of the predecessor's rows and results
+    # it lacks, and how many it holds that the predecessor does not.
+    inherited: tuple[int, int]
+
+
+def staged_round(conn, round_id: int) -> StagedRound:
+    """Read back what round ``round_id`` staged."""
+    headers = frozenset(tuple(row) for row in conn.execute(
+        'SELECT record_id,assertion_id FROM name_round_assertions WHERE round_id=?', (round_id,)))
+    dropped = frozenset(tuple(row) for row in conn.execute(
+        'SELECT record_id,assertion_id FROM name_round_dropped WHERE round_id=?', (round_id,)))
+    fresh, kept = set(), {}
+    for key, rows in round_rows(conn, round_id, {record_id for record_id, _assertion in headers}, files=True).items():
+        if key[:2] not in headers:
+            continue
+        for workspace_id, row in rows.items():
+            if row.outcome in FRESH_OUTCOMES:
+                fresh.add((*key, workspace_id))
+            else:
+                kept[(*key, workspace_id)] = row
+    results = frozenset(tuple(row) for row in conn.execute(
         'SELECT t.record_id,t.assertion_id,t.name_key FROM name_results n JOIN name_targets t '
         'ON t.target_id=n.target_id JOIN name_round_assertions a ON a.round_id=n.round_id '
-        'AND a.record_id=t.record_id AND a.assertion_id=t.assertion_id WHERE n.round_id=?', (round_id,))}
-    results |= {tuple(row) for row in conn.execute(
-        'SELECT t.record_id,t.assertion_id,t.name_key FROM name_results n JOIN name_targets t '
-        'ON t.target_id=n.target_id JOIN name_round_dropped d ON d.round_id=n.round_id '
-        'AND d.record_id=t.record_id AND d.assertion_id=t.assertion_id JOIN name_rounds r ON r.round_id=n.round_id '
-        'WHERE n.round_id=? AND NOT EXISTS (SELECT 1 FROM name_results p WHERE p.round_id=r.predecessor '
-        'AND p.target_id=n.target_id)', (round_id,))}
-    headers = {tuple(row) for row in conn.execute(
-        'SELECT record_id,assertion_id FROM name_round_assertions WHERE round_id=?', (round_id,))}
-    dropped = {tuple(row) for row in conn.execute(
-        'SELECT record_id,assertion_id FROM name_round_dropped WHERE round_id=?', (round_id,))}
-    return rows, results, headers, dropped
+        'AND a.record_id=t.record_id AND a.assertion_id=t.assertion_id WHERE n.round_id=?', (round_id,)))
+    return StagedRound(frozenset(fresh), kept, results, headers, dropped, _inherited(conn, round_id))
+
+
+def _inherited(conn, round_id: int) -> tuple[int, int]:
+    """Compare, both ways, the rows and results round ``round_id`` holds for the assertions it did not capture
+    whole with its predecessor's for them: its copies must be exact, and it may hold nothing else."""
+    before = conn.execute('SELECT predecessor FROM name_rounds WHERE round_id=?', (round_id,)).fetchone()[0]
+    outside = ('JOIN name_targets t ON t.target_id={0}.target_id WHERE {0}.round_id=? AND NOT EXISTS '
+               '(SELECT 1 FROM name_round_assertions a WHERE a.round_id=? AND a.record_id=t.record_id '
+               'AND a.assertion_id=t.assertion_id)')
+    row_columns = ','.join(f'r.{column}' for column in ('target_id', *_ROW_COLUMNS) if column != 'outcome')
+    rows = f'SELECT {row_columns} FROM name_rows r ' + outside.format('r')
+    results = ('SELECT n.target_id,n.state,n.since,n.disappearance,n.evidence_release FROM name_results n '
+               + outside.format('n'))
+
+    def count(sql, values):
+        return conn.execute(f'SELECT COUNT(*) FROM ({sql})', values).fetchone()[0]
+
+    kept = f"{rows} AND r.outcome='retained'"
+    missing = (count(f'{rows} EXCEPT {kept}', (before, round_id, round_id, round_id))
+               + count(f'{results} EXCEPT {results}', (before, round_id, round_id, round_id)))
+    unexpected = (count(f"{rows} AND r.outcome<>'retained'", (round_id, round_id))
+                  + count(f'{kept} EXCEPT {rows}', (round_id, round_id, before, round_id))
+                  + count(f'{results} EXCEPT {results}', (round_id, round_id, before, round_id)))
+    return missing, unexpected
 
 
 def outcome_counts(conn, round_id: int) -> dict[str, dict[str, int]]:
