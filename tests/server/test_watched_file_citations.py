@@ -98,6 +98,9 @@ def test_a_path_no_index_holds_is_watched_through_the_text_that_names_it(workspa
     pytest.param('The pool size lives in `app.py`.', 'src/app.py', 'present', id='filename-the-watch-matches'),
     pytest.param('The pool size lives in src/App.py.', 'src/App.py', 'not_seen', id='case-the-watch-keeps'),
     pytest.param('The pool size lives in src/gone.py.', 'src/gone.py', 'not_seen', id='no-such-file'),
+    # A colon after the path introduces what follows, so the text still names the file.
+    pytest.param('The pool size lives in src/app.py: four workers.', 'src/app.py', 'present', id='path-then-colon'),
+    pytest.param('The pool (src/app.py): four workers.', 'src/app.py', 'present', id='bracketed-path-then-colon'),
 ])
 def test_a_watched_files_state_is_whether_the_watch_will_see_it(workspace, content, path, state):
     _store, inventory = workspace('src/app.py')

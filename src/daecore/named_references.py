@@ -125,9 +125,14 @@ def _literal_span(value: str, *, explicit: bool) -> bool:
             and not _FILE.fullmatch(first.rsplit('/', 1)[-1]))
 
 
-def _path(value: str, *, quoted: bool) -> str | None:
+def _path(value: str, *, quoted: bool, prose: bool = False) -> str | None:
     if not quoted:
         value = value.rstrip('.!')
+        # In prose, one colon after a path introduces what follows: "see src/x.py: it...". Code and a link
+        # target written in angle brackets keep it, since a file name can hold one, and a run of colons belongs
+        # to a test selector. A colon before a line number goes with the number.
+        if prose and value.endswith(':') and not value.endswith('::'):
+            value = value[:-1]
         link = re.fullmatch(r'[^/\\]*\]\((.*)\)', value)
         if link is not None:
             value = link.group(1)
@@ -220,7 +225,8 @@ def extract_names(text: str) -> tuple[NamedReference, ...]:
         for match in _PATH_TOKEN.finditer(value):
             if '/' not in match.group() and '\\' not in match.group():
                 continue
-            path = _path(match.group(), quoted=False)
+            angled = value[match.start() - 1:match.start()] == '<' and value[match.end():match.end() + 1] == '>'
+            path = _path(match.group(), quoted=False, prose=not (quoted or fenced or angled))
             if path is not None:
                 add(path, 'path')
             # Do not turn a rejected slash list into a component name.

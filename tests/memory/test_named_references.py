@@ -28,6 +28,19 @@ def names(text):
     ('Read (src/worker.py L114-150).', {'src/worker.py': {'path'}}),
     ('Read (src/worker.py:128-135).', {'src/worker.py': {'path'}}),
     ('Read src/worker.py:42:3-48:7.', {'src/worker.py': {'path'}}),
+    # A colon after a path in prose introduces what follows; it is not part of the path.
+    ('See src/worker.py: it holds the loop.', {'src/worker.py': {'path'}}),
+    ('The loop (src/worker.py): one record per round.', {'src/worker.py': {'path'}}),
+    ('Open C:/projects/work/src/Main.py: the entry point.', {'C:/projects/work/src/Main.py': {'path'}}),
+    ('Read src/worker.py:42: the loop.', {'src/worker.py': {'path'}}),
+    ('See [the loop](src/worker.py): one record per round.', {'src/worker.py': {'path'}}),
+    ('Run tests/test_x.py::Case: it fails.', {'tests/test_x.py': {'path'}}),
+    # A file name can hold a colon: code and a link target in angle brackets keep it, and a run of colons that
+    # is no complete selector stays part of its path.
+    ('Use `cat ./build/report:`.', {'build/report:': {'path'}}),
+    ('```sh\ncat ./build/report:\n```', {'build/report:': {'path'}}),
+    ('See [artifact](<./build/report:>).', {'build/report:': {'path'}}),
+    ('Run ./tests/test_x.py::Case:: now.', {'tests/test_x.py::Case::': {'path'}}),
     ('Read `(group)/worker.py` and `"(literal/file.py"`.',
      {'(group)/worker.py': {'path'}, '(literal/file.py': {'path'}}),
     ('Remove src/worker.py.', {'src/worker.py': {'path'}}),
