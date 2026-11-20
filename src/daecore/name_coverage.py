@@ -158,7 +158,10 @@ def _change(current: NameCoverage, earlier: NameCoverage) -> _Change:
     # Computed once for each pair of scopes in a round, however many names it checks.
     kept = (current.root_identity == earlier.root_identity and (current.discovery or not earlier.discovery)
             and _declarations_kept(current, earlier))
-    excluded = tuple(sorted(set(current.excluded) - set(earlier.excluded)))
+    # A file the earlier scan could never read hid nothing from it, whatever now keeps this scan from reading
+    # it: a retired ignore line, for one, brings an unreadable file into view without taking any out of it.
+    excluded = tuple(sorted(entry for entry in set(current.excluded) - set(earlier.excluded)
+                            if not _never_read(earlier, *entry)))
     if not earlier.discovery or _wider_scopes(current, earlier):
         hidden = ()
     elif current.hidden is None:
@@ -166,6 +169,25 @@ def _change(current: NameCoverage, earlier: NameCoverage) -> _Change:
     else:
         hidden = _newly_hidden(current, earlier)
     return _Change(kept, recipe_expands(earlier.recipe, current.recipe), excluded, hidden)
+
+
+def _never_read(earlier, path, reason):
+    """Whether the earlier scan could not have read the unreadable file ``path``, short of a hard link.
+
+    Only what that scan recorded counts, never a replay of its rules: it walked without declared sources, which
+    can reach a file through a link or another spelling, and it pruned a folder holding this path, a folder it
+    reached at its own location. The walk checks both a file's spelling and where it leads, so no link could
+    reach a file inside it. A folder or a file whose target is unknown stays a possible hiding place.
+
+    A hard link is the one route paths cannot show: the scan may have read this very file under another name
+    that has since gone. Then a name still inside it can start going missing. That takes the link, its removal,
+    the retired ignore line and the file turning unreadable all between two checks, and costs at worst a flag to
+    review, where counting every such file held back names lost at that moment for good.
+    """
+    if reason not in _WORDS_UNREAD or earlier.declarations or not earlier.discovery or earlier.hidden is None:
+        return False
+    return any(kind == 'directory' and logical == physical and path.startswith(logical + '/')
+               for logical, physical, kind in earlier.hidden)
 
 
 def _wider_scopes(current, earlier):

@@ -60,6 +60,34 @@ def test_scope_case_coordinates_discovery_and_unreadable_files_cannot_be_erased(
     assert not changed_coordinates.comparable(old, CODE)
 
 
+PRUNED = replace(coverage('tests/\n'), hidden=(('tests', 'tests', 'directory'),))
+# Retiring the ignore line brings an unreadable file into view without taking any out of it.
+EXPOSED = replace(coverage(), hidden=(), excluded=(('tests/cli/escape.py', 'binary'),))
+
+
+def test_a_file_inside_a_folder_the_earlier_scan_pruned_hides_nothing_by_being_unreadable():
+    assert EXPOSED.comparable(PRUNED, CODE)
+
+
+@pytest.mark.parametrize(('earlier', 'later'), [
+    # The earlier scan could read a file outside the pruned folder.
+    (PRUNED, replace(EXPOSED, excluded=(('src/escape.py', 'binary'),))),
+    # A declared source can reach a file through a link or another spelling.
+    (replace(PRUNED, declarations=(('./tests/a.py', False, False, ()),)),
+     replace(EXPOSED, declarations=(('./tests/a.py', False, False, ()),))),
+    # A pruned folder reached through a link may also have been read where it leads.
+    (replace(PRUNED, hidden=(('tests', 'elsewhere', 'directory'),)), EXPOSED),
+    # A rule that left out the file by itself may have missed another spelling of it.
+    (replace(PRUNED, hidden=(('tests/cli/escape.py', 'tests/cli/escape.py', 'file'),)), EXPOSED),
+    # A scan that recorded no pruned entries proves nothing.
+    (replace(PRUNED, hidden=None), EXPOSED),
+    # Only a file's stable unreadability is exempt: a folder now leading outside could hold anything.
+    (PRUNED, replace(EXPOSED, excluded=(('tests/linked', 'outside'),))),
+], ids=['readable-before', 'declared', 'linked-folder', 'file-rule', 'unrecorded', 'folder-outside'])
+def test_an_unreadable_file_the_earlier_scan_may_have_read_can_still_hide_a_name(earlier, later):
+    assert not later.comparable(earlier, CODE)
+
+
 def test_declared_sources_expand_only_with_retained_selection():
     first = replace(coverage(), discovery=False, declarations=(('guide.md', False, False, ()),))
     more = replace(first, declarations=(*first.declarations, ('code', True, False, scope('*.py'))))

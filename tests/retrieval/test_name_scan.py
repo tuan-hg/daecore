@@ -150,6 +150,20 @@ def test_the_shipped_ignore_lines_leave_test_fixture_and_template_folders_in_vie
     }
 
 
+def test_an_unreadable_file_a_retired_ignore_line_brings_into_view_hides_no_name(workspace):
+    """A test holding a raw escape character is unreadable to the name check. Retiring the ignore line that hid
+    it takes nothing out of view, so a name that vanished at the same time is still found missing."""
+    root, _ = workspace
+    write(root, 'src/main.py', b'old_name = 1\n')
+    write(root, 'tests/cli/test_output.py', b'assert "\x1b[" not in captured.out\n')
+    before = observe(workspace, ignore_patterns=('tests/',))
+    write(root, 'src/main.py', b'new_name = 1\n')
+    after = observe(workspace)
+    assert before.complete and after.complete
+    assert ('tests/cli/test_output.py', 'binary') in after.coverage.excluded
+    assert after.coverage.comparable(before.coverage, NamedReference('old_name', frozenset({'identifier'})))
+
+
 def test_ignore_rules_and_declared_overrides_share_membership(workspace):
     root, _ = workspace
     (root / '.git').mkdir()
