@@ -107,6 +107,57 @@ def test_a_bare_query_lists_its_candidate_paths_instead_of_choosing_one(store):
     assert '/workspace/website/config.py' in str(failure.value)
 
 
+def test_a_linked_spelling_finds_the_file_through_the_completed_file_listing(store):
+    """A path written through a linked folder reaches the physical file a check matched, by the logical names the
+    project's completed file listing holds; with no listing to read, such a spelling is refused, not unmatched."""
+    import json
+    import sqlite3
+
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+    from daecore.storage.index.name_inventory import (
+        InventoryFile,
+        InventoryWriter,
+        encode_tokens,
+        init_name_inventory,
+    )
+
+    def scan_header():
+        return InventoryWriter(index, 'workspace', started_at=NOW.timestamp() + 10, boot_id='boot',
+                               policy_hash='policy', root_identity='root')
+
+    record = store.remember('Read `server/config.py`.', author=MemoryAuthor(workspace_id='workspace'), now=NOW).record
+    index = sqlite3.connect(':memory:', isolation_level=None)
+    try:
+        init_name_inventory(index)
+        with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['projection-outbox'], initiator=Initiator.SCHEDULER):
+            writer = scan_header()
+            for logical in ('server/config.py', 'linked/config.py'):
+                writer.put(InventoryFile(logical, json.dumps(['file', '/workspace/server/config.py']), 'not_code',
+                                         None, encode_tokens(())))
+            scan = writer.finish(finished_at=NOW.timestamp() + 11, coverage_hash='c' * 64, error=None, files_read=0)
+        assert scan.complete
+        # The check that listed those files matched the memory's name.
+        capture = store.capture_name_targets()
+        store.commit_name_observations(capture, {target: (NameObservation(
+            'workspace', scan.scan_id, scan.boot_id, scan.started_at, scan.finished_at, scan.coverage_hash, True,
+            witness_path='server/config.py', file_paths=('/workspace/server/config.py',)),)
+            for target in capture.targets}, completed=(FinishedNameScan('workspace', scan.scan_id, scan.finished_at),))
+        index.execute('BEGIN')  # a read pins one index snapshot
+        with store.database.query_snapshot() as reader:
+            assert _view(reader, index=index).select('linked/config.py').matching_ids() == (record.id,)
+        index.execute('ROLLBACK')
+        with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['projection-outbox'], initiator=Initiator.SCHEDULER):
+            scan_header()  # the next scan has begun, so no listing is complete
+        index.execute('BEGIN')
+        with store.database.query_snapshot() as reader, pytest.raises(NameFileError) as failure:
+            _view(reader, index=index).select('linked/config.py')
+        assert failure.value.code == 'file_checks_unavailable'
+    finally:
+        index.close()
+
+
 def test_a_new_assertion_is_unchecked_until_it_gets_its_own_observation(store):
     author = MemoryAuthor(workspace_id='workspace')
     record = store.remember('Read `server/config.py`.', author=author, now=NOW).record

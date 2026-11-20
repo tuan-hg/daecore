@@ -151,6 +151,7 @@ def _watched_files(store, record: MemoryRecord, events, undone) -> list[str]:
     out, as is a path no enabled project's root holds, which no check looks for. The names are read, never
     extracted again here, so a long text costs one indexed read. Without a readable workspace registry the
     enabled projects are unknown, so none is shown, and the memory stays inspectable."""
+    from daecore.memory.name_round import assertion_targets
     from daecore.memory.name_state import assertion_basis, outside_every_root, root_parts
     from daecore.workspace.registry import load_registry_cached
 
@@ -160,7 +161,7 @@ def _watched_files(store, record: MemoryRecord, events, undone) -> list[str]:
         return []
     roots = root_parts(entry.root_path for entry in registry.workspaces if not entry.disabled)
     basis = assertion_basis(record, events, undone)
-    stored = store.name_assertion_targets([record.id], assertion_ids={record.id: basis.identity})
+    stored = assertion_targets(store, [record.id], assertion_ids={record.id: basis.identity})
     files = {target.reference.value for target in stored.get((record.id, basis.identity), ())
              if ('path' in target.reference.kinds or target.reference.kinds == {'filename'})
              and not outside_every_root(target.reference, roots)}

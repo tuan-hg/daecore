@@ -425,7 +425,7 @@ def test_unreadable_names_inventory_keeps_all_memory_views_readable(served, monk
     def unavailable(*_args, **_kwargs):
         raise OSError('derived inventory read failed')
 
-    monkeypatch.setattr('daecore.memory.name_support.read_scan', unavailable)
+    monkeypatch.setattr('daecore.storage.index.name_inventory.read_scan', unavailable)
     for tool, item in _views(tools, record.id):
         assert item['content'] == record.content, tool
         assert 'code_references' not in item.get('support', {}), tool

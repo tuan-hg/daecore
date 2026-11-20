@@ -4,10 +4,11 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, replace
 from typing import Literal, NotRequired, TypedDict
 
 from daecore.documents.excerpts import bounded_prefix
+from daecore.memory.name_round import NameRound, assertion_targets
 from daecore.memory.name_state import (
     NameHistory,
     assertion_basis,
@@ -20,8 +21,6 @@ from daecore.memory.name_state import (
     unobserved_loss,
 )
 from daecore.named_references import extract_names
-from daecore.storage.database import DB_ERRORS
-from daecore.storage.index.name_inventory import read_scan
 from daecore.time_utils import epoch_instant, format_time
 from daecore.workspace.scope import display_label
 
@@ -176,40 +175,24 @@ class NameSupportRead:
         self.entries = {entry.workspace_id: entry for entry in registry.workspaces if not entry.disabled}
         self.roots = root_parts(entry.root_path for entry in self.entries.values())
         self.labels = {key: display_label(entry, registry) for key, entry in self.entries.items()}
-        self.scans = {}
-        # False when the scans could not be read, as distinct from not finished:
-        # then no count can be given, and memory reads go on without warnings.
-        self.readable = True
         self.events, self.histories, self.reviews, self.targets = {}, {}, {}, {}
         # Per record: names whose current disappearance a reader acknowledged.
         self.acknowledged = {}
         self.undone = {}
         self._missing = {}
-        self._markers = self._settled = None
-        if index is None or not boot_id or not self.entries:
-            return
-        if not index.in_transaction:
-            raise ValueError('name support requires an index snapshot')
-        for key, entry in self.entries.items():
-            if entry.availability != 'available' or not entry.root_identity:
-                continue
-            try:
-                scan = read_scan(index, key)
-            except (OSError, ValueError, *DB_ERRORS):
-                # A derived cache failure. Canonical history reads happen
-                # later and keep their own error policy.
-                self.scans.clear()
-                self.readable = False
-                return
-            if (scan is None or not scan.complete or scan.boot_id != boot_id or scan.coverage_hash is None
-                    or scan.policy_hash != policy_hashes.get(key) or scan.root_identity != entry.root_identity):
-                continue
-            self.scans[key] = scan
+        # Which stored results are current: name_round owns that rule.
+        self.round = NameRound(reader, index, entries=self.entries, policy_hashes=policy_hashes, boot_id=boot_id)
+
+    @property
+    def readable(self) -> bool:
+        """False when the scans could not be read, as distinct from not finished: then no count can be given,
+        and memory reads go on without warnings."""
+        return self.round.readable
 
     @property
     def complete(self) -> bool:
         """Whether every workspace has a current complete scan, so a name can be missing everywhere."""
-        return bool(self.scans) and len(self.scans) == len(self.entries)
+        return self.round.complete
 
     def prefetch(self, records) -> None:
         """Share bounded canonical history reads across an already admitted batch; only tracked memories have any."""
@@ -223,7 +206,7 @@ class NameSupportRead:
             self.undone.update(self.reader.undone_effects(batch))
             self.histories.update(self.reader.name_histories(batch))
             self.reviews.update(self.reader.name_reviews(batch))
-            self.targets.update(self.reader.name_assertion_targets(batch))
+            self.targets.update(assertion_targets(self.reader, batch))
 
     def missing(self, record) -> tuple[MissingName, ...]:
         """The record's names missing everywhere, assessed once per record in this read."""
@@ -232,44 +215,6 @@ class NameSupportRead:
         if record.id not in self._missing:
             self._missing[record.id] = self.assess(record).gone
         return self._missing[record.id]
-
-    def _observation_markers(self) -> dict:
-        """Each enabled workspace's round markers, read once for this view."""
-        if self._markers is None:
-            self._markers = self.reader.name_observation_markers(tuple(sorted(self.entries)))
-        return self._markers
-
-    def _finished(self, key) -> bool:
-        """Whether the round over ``key``'s current scan reached its end, so it checked every name it could."""
-        marker, scan = self._observation_markers()[key], self.scans[key]
-        return (marker.scan_id, marker.finished_at) == (scan.scan_id, scan.finished_at)
-
-    def _settled_scans(self) -> bool:
-        """Whether the check of every current scan reached its end, so stored names are complete.
-
-        A check that stops partway through a very long new memory has stored
-        only the names it reached.
-        """
-        if self._settled is None:
-            self._settled = bool(self.scans) and all(self._finished(key) for key in self.scans)
-        return self._settled
-
-    def _inconclusive_at(self, key, target, row, basis, stored: bool) -> bool:
-        """Whether ``key``'s latest finished check reached ``target`` and could not conclude whether it is there.
-
-        It concluded about the name since the memory was saved and could not
-        conclude again, or, the name being stored for this text, the check began after
-        the memory was saved and a file being written then could hold it, as
-        the round itself decides. A check still writing its results has
-        concluded nothing yet.
-        """
-        scan = self.scans.get(key)
-        if scan is None or not self._finished(key):
-            return False
-        if row is not None and row.checked_start > basis.recheck_after:
-            return True
-        return (stored and scan.started_at > basis.recheck_after and scan.coverage is not None
-                and scan.coverage.unstable_could_hold(None if row is None else row.coverage, target.reference))
 
     def assess(self, record, *, exhaustive: bool = False, without_reviews: frozenset = frozenset()) -> NamesAssessment:
         """Each name's state against the current scans of every workspace.
@@ -309,12 +254,8 @@ class NameSupportRead:
         for target in targets:
             check_read_budget()
             rows = self.histories.get((record.id, basis.identity, target.key), {})
-            # Match both independent snapshots to the same completed scan.
-            # A newer partial scan, rebuilt index or lagging canonical commit
-            # cannot make the preceding observation look current.
-            concluded = {key: row for key, scan in self.scans.items()
-                      if (row := rows.get(key)) is not None and self._matches(row, scan)
-                      and row.state != 'unknown' and row.checked_start > basis.recheck_after}
+            concluded = {key: row for key, row in self.round.current(rows).items()
+                         if row.state != 'unknown' and row.checked_start > basis.recheck_after}
             if any(row.state == 'present' for row in concluded.values()):
                 continue
             held = sorted((row for row in concluded.values() if row.first_seen is not None),
@@ -332,7 +273,8 @@ class NameSupportRead:
                 # Some workspace's latest finished check was inconclusive for it, or no finished check since the
                 # memory was saved (or this process started) has reached it yet. Only a count tells them apart.
                 if exhaustive:
-                    if any(self._inconclusive_at(key, target, rows.get(key), basis, target.key in stored)
+                    if any(self.round.inconclusive(key, target.reference, rows.get(key),
+                                                   recheck_after=basis.recheck_after, stored=target.key in stored)
                            for key in self.entries if key not in concluded):
                         inconclusive += 1
                     else:
@@ -347,7 +289,7 @@ class NameSupportRead:
                 gone.append(replace(name, since=countdown_start(rows.values())))
             else:
                 recent.append((name.name, countdown_start(rows.values())))
-        if exhaustive and self.targets.get((record.id, basis.identity)) and not self._settled_scans():
+        if exhaustive and self.targets.get((record.id, basis.identity)) and not self.round.settled():
             every = self._tracked(read_assertion_targets(record, basis, {}))
             awaiting += len({target.key for target in every} - {target.key for target in targets})
         self.acknowledged[record.id] = tuple(sorted(acknowledged, key=lambda item: item[0].name))
@@ -416,13 +358,8 @@ class NameSupportRead:
         checked for, each workspace's observations so far, even of a round not yet finished, the serving
         process and the workspaces with their current scans."""
         reader = self.reader
-        markers = self._observation_markers()
         facts = (reader.publication_epoch(), reader.query_revision(), reader.name_history_revision(),
-                 reader.name_assertion_revision(),
-                 sorted((key, asdict(marker)) for key, marker in markers.items()), self.boot_id,
-                 sorted((key, entry.root_identity) for key, entry in self.entries.items()),
-                 sorted((key, scan.scan_id, scan.boot_id, scan.coverage_hash, scan.policy_hash, scan.started_at,
-                         scan.finished_at) for key, scan in self.scans.items()))
+                 reader.name_assertion_revision(), *self.round.facts())
         return hashlib.sha256(json.dumps(facts, sort_keys=True, default=str).encode('utf-8')).hexdigest()
 
     def _release(self) -> None:
@@ -432,12 +369,6 @@ class NameSupportRead:
         self.reviews.clear()
         self.targets.clear()
         self.acknowledged.clear()
-
-    @staticmethod
-    def _matches(history, scan):
-        return (history.checked_basis == 'scan' and history.scan_id == scan.scan_id
-                and history.boot_id == scan.boot_id and history.checked_coverage_hash == scan.coverage_hash
-                and history.checked_start == scan.started_at and history.checked_finish == scan.finished_at)
 
 
 _reused: NamesQueue | None = None

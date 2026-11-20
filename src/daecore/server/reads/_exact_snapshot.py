@@ -8,6 +8,7 @@ from typing import Any
 
 from daecore import file_probe, read_posture
 from daecore.memory.filtering import Filters
+from daecore.memory.name_round import markers_binding, round_markers
 from daecore.request_deadline import current_deadline
 from daecore.server.reads.pagination import (
     PageError,
@@ -94,15 +95,14 @@ class Snapshot:
         # bind separately, including for a population that reads passages alone.
         self.memory_store_revision = (self.reader.record_revision() if self.reader and (needs.memory or needs.links)
                                       else None)
-        self.name_markers = self.reader.name_observation_markers(sources.selection.workspace_ids) if needs.names and self.reader else None
+        self.name_markers = (round_markers(self.reader, sources.selection.workspace_ids)
+                             if needs.names and self.reader else None)
         self._root_view = None
         self._name_read = None
         self._flagged = None
         flagged_state = self.flagged_names().state if needs.flagged else None
-        from dataclasses import asdict
-
         self.state = digest([index_state, self.memory_store_revision, self.contract, self.label_revision, self._access,
-                             {key: asdict(value) for key, value in self.name_markers.items()} if self.name_markers is not None else None,
+                             markers_binding(self.name_markers) if self.name_markers is not None else None,
                              flagged_state, self.link_roots().projects.version if needs.project_origins else None])
         self.index_revision = index_state[2] if index_state else None
         self._memory_database = database if reads_store else None

@@ -3,10 +3,15 @@ from __future__ import annotations
 
 import posixpath
 import re
-from dataclasses import asdict
 from datetime import UTC, datetime
 
 from daecore.documents.resolution import fold_path
+from daecore.memory.name_round import (
+    alias_paths,
+    assertion_targets,
+    file_evidence_current,
+    round_markers,
+)
 from daecore.memory.name_state import (
     ASSERTION_BASIS_EVENT_TYPES,
     assertion_basis,
@@ -65,11 +70,10 @@ class NameFileRead:
         self.reader, self.workspaces, self.roots = reader, tuple(workspaces), roots
         self.tracked_roots = tracked_roots
         self.consent, self.state, self.index = consent, state, index
-        self.markers = reader.name_observation_markers(self.workspaces) if markers is None else markers
+        self.markers = round_markers(reader, self.workspaces) if markers is None else markers
         if any(marker.scan_id is None for marker in self.markers.values()):
             raise NameFileError('file_checks_unavailable', 'A selected workspace has no finished name scan yet; '
                                 'retry after background scanning finishes, usually a few minutes after startup.')
-        self.binding = {key: asdict(value) for key, value in self.markers.items()}
         self._records = None
         self._unchecked = set()
         self._as_of = min((marker.finished_at for marker in self.markers.values()), default=None)
@@ -103,7 +107,7 @@ class NameFileRead:
             undone = self.reader.undone_effects(ids)
             bases = {record.id: assertion_basis(record, events[record.id], undone[record.id]) for record in batch}
             assertions = {key: basis.identity for key, basis in bases.items()}
-            stored = self.reader.name_assertion_targets(ids, assertion_ids=assertions)
+            stored = assertion_targets(self.reader, ids, assertion_ids=assertions)
             observations = self.reader.name_file_observations(ids, self.workspaces, assertion_ids=assertions)
             files = self.reader.name_file_matches(ids, workspace_ids=self.workspaces, assertion_ids=assertions)
             for record in batch:
@@ -114,7 +118,7 @@ class NameFileRead:
                 # partly published assertion does not, even if its first name
                 # has already been observed successfully.
                 if any((observation := observations.get((record.id, basis.identity, target.key, workspace))) is None
-                       or observation.scan_id != self.markers[workspace].scan_id
+                       or not file_evidence_current(observation, self.markers[workspace])
                        for target in targets for workspace in self.workspaces):
                     targets = self._tracked(read_assertion_targets(record, basis, {}))
                 matched = {}
@@ -132,7 +136,7 @@ class NameFileRead:
                             continue
                         paths = files.get(key, ())
                         if not paths and (not target.reference.kinds & {'identifier', 'flag'}
-                                          or observation.scan_id != self.markers[workspace].scan_id):
+                                          or not file_evidence_current(observation, self.markers[workspace])):
                             unchecked.add(record.id)
                         # A bare file name stays possible even when its own workspace holds one such
                         # file: the memory may mean a same-named file somewhere else.
@@ -151,7 +155,6 @@ class NameFileRead:
 
     def _aliases(self, value, *, required):
         from daecore.storage.database import DB_ERRORS
-        from daecore.storage.index.name_inventory import inventory_paths, read_scan
 
         if not self.workspaces:
             return set()
@@ -163,13 +166,13 @@ class NameFileRead:
         candidates = {}
         try:
             for workspace in self.workspaces:
-                scan = read_scan(self.index, workspace)
-                if scan is None or not scan.complete:
+                paths = alias_paths(self.index, workspace)
+                if paths is None:
                     if not required:
                         continue
                     raise NameFileError('file_checks_unavailable', 'This spelling may use a file alias; retry after the running '
                                         'workspace scan finishes.')
-                for logical, physical in inventory_paths(self.index, scan):
+                for logical, physical in paths:
                     check_read_budget()
                     candidates[workspace, _path(self.roots[workspace] + '/' + logical)] = (workspace, _path(physical))
         except (OSError, ValueError, IndexError, *DB_ERRORS) as exc:
