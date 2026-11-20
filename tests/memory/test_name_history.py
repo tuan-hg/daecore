@@ -937,6 +937,35 @@ def test_a_name_blocked_through_24_published_checks_is_counted_until_a_check_con
     assert blocked(1600).stuck == {}
 
 
+def test_an_undone_text_starts_its_run_of_blocked_checks_again(store):
+    """A correction replaces the text, so its run of checks a file being written blocked ends; an undo restores
+    the text with a run that starts again, not with the count it had before."""
+    from dataclasses import replace
+
+    from tests.memory.test_name_coverage import coverage
+
+    winner = store.remember('Call `old_function` from `old.py`.', now=NOW).record
+    loser = store.remember('The previous advice.', now=NOW).record
+    plain = coverage()
+    writing = replace(plain, excluded=(('src/tool.py', 'unstable'),))
+    publish_round(store, START + 1, True, coverage=plain, coverage_hash=plain.digest)
+
+    def blocked(offset):
+        return publish_round(store, START + offset, False, coverage=writing, coverage_hash=writing.digest)
+
+    for index in range(1, name_state.UNSTABLE_LIMIT):
+        blocked(10 * index)
+    at = NOW + timedelta(days=1)
+    # The reused winner is asserted afresh, so its earlier text is kept only for an undo.
+    correction = supersede_record(store, loser.id, CorrectionRequest(
+        reason='Use the existing advice.', now=at,
+        expected_revisions=reviewed_revisions(store, loser.id, winner=winner),
+    ), replacement=Replacement(winner))
+    blocked(5_000)
+    revert_correction(store, correction['correction_id'], now=at + timedelta(seconds=10))
+    assert blocked(6_000).stuck == {}
+
+
 def test_a_round_with_no_names_still_publishes_what_it_checked(store):
     assert publish_round(store, START + 1, True, workspaces=('selected',)).published
     projects = store.database.name_round_projects(published(store))

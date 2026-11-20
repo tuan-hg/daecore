@@ -264,8 +264,12 @@ class Snapshot:
         if self._name_read is None:
             if self.sources.selection.state == 'unresolved':
                 raise PageError('file_checks_unavailable', 'Choose a workspace whose file names can be checked.')
+            from daecore.workspace.registry import load_registry_cached
+
+            registry = self.policy['project_registry'] if 'project_registry' in self.policy else load_registry_cached()
             self._name_read = NameFileRead(
                 self.reader, workspaces=self.sources.selection.workspace_ids, roots=self.link_roots(),
+                enabled_roots=(entry.root_path for entry in registry.workspaces if not entry.disabled),
                 consent=self.policy['consent'], state=filters.state, round=self.name_round,
             )
             if filters.named_file is not None:

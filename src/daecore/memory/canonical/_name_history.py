@@ -152,7 +152,7 @@ def alias_map_whole(conn, alias_map: str) -> bool:
 
 
 def write_alias_pairs(conn, alias_map: str, pairs) -> None:
-    conn.executemany('INSERT OR REPLACE INTO name_alias_maps(alias_map,logical,physical) VALUES(?,?,?)',
+    conn.executemany('INSERT OR IGNORE INTO name_alias_maps(alias_map,logical,physical) VALUES(?,?,?)',
                      ((alias_map, logical, physical) for logical, physical in pairs))
 
 
@@ -185,6 +185,10 @@ def _match_set(conn, files) -> str | None:
     if conn.execute('SELECT 1 FROM name_rows WHERE match_set=? LIMIT 1', (identity,)).fetchone() is None:
         conn.executemany('INSERT OR IGNORE INTO name_match_sets(match_set,path) VALUES(?,?)',
                          ((identity, path) for path in files))
+        # A set is named by its content: before a first row names it, it must hold exactly those files.
+        stored = [row[0] for row in conn.execute('SELECT path FROM name_match_sets WHERE match_set=?', (identity,))]
+        if digest(stored) != identity:
+            raise MemoryStoreIntegrityError('a file match set does not hold exactly the files its digest names')
     return identity
 
 
@@ -250,7 +254,9 @@ def copy_retained(conn, round_id: int, before: int | None, after: int, limit: in
     if upto is None:
         return None
     columns = ','.join(_ROW_COLUMNS)
-    carried = ','.join("'retained'" if column == 'outcome' else f'p.{column}' for column in _ROW_COLUMNS)
+    # Changing the text ends a name's run of blocked checks, so a text an undo may restore keeps none.
+    carried = ','.join("'retained'" if column == 'outcome' else '0' if column == 'unstable_run' else f'p.{column}'
+                       for column in _ROW_COLUMNS)
     uncaptured = ('JOIN name_targets t ON t.target_id=p.target_id WHERE p.round_id=? AND p.target_id>? '
                   'AND p.target_id<=? AND NOT EXISTS (SELECT 1 FROM name_round_assertions a WHERE a.round_id=? '
                   'AND a.record_id=t.record_id AND a.assertion_id=t.assertion_id)')
@@ -307,7 +313,9 @@ def _inherited(conn, round_id: int) -> tuple[int, int]:
     outside = ('JOIN name_targets t ON t.target_id={0}.target_id WHERE {0}.round_id=? AND NOT EXISTS '
                '(SELECT 1 FROM name_round_assertions a WHERE a.round_id=? AND a.record_id=t.record_id '
                'AND a.assertion_id=t.assertion_id)')
-    row_columns = ','.join(f'r.{column}' for column in ('target_id', *_ROW_COLUMNS) if column != 'outcome')
+    # A copy keeps all evidence; its outcome and its run of blocked checks are the copy's own.
+    row_columns = ','.join(f'r.{column}' for column in ('target_id', *_ROW_COLUMNS)
+                           if column not in ('outcome', 'unstable_run'))
     rows = f'SELECT {row_columns} FROM name_rows r ' + outside.format('r')
     results = ('SELECT n.target_id,n.state,n.since,n.disappearance,n.evidence_release FROM name_results n '
                + outside.format('n'))

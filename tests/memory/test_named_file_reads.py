@@ -41,7 +41,8 @@ def _scan(store, *, offset=10, files=None, **options):
 
 
 def _view(reader, **options):
-    return NameFileRead(reader, workspaces=('workspace',), roots=ROOTS, consent={}, **options)
+    return NameFileRead(reader, workspaces=('workspace',), roots=ROOTS, enabled_roots=ROOTS.values(), consent={},
+                        **options)
 
 
 def test_clear_and_possible_records_are_both_listable_and_can_be_separated(store):
@@ -75,7 +76,8 @@ def test_an_imported_memory_is_neither_matched_nor_unchecked(store):
     _scan(store)
     with store.database.query_snapshot() as reader:
         # No consent filter, so the import reaches the read and only its ownership keeps it out.
-        view = NameFileRead(reader, workspaces=('workspace',), roots=ROOTS, consent=None).select('server/config.py')
+        view = NameFileRead(reader, workspaces=('workspace',), roots=ROOTS, enabled_roots=ROOTS.values(),
+                            consent=None).select('server/config.py')
         assert view.matching_ids() == (owned.id,)
         assert view.metadata()['files_unchecked'] == 0
 
@@ -135,7 +137,8 @@ def test_a_linked_spelling_is_read_under_the_root_its_listing_used(store):
     listed = (('linked/config.py', '/workspace/server/config.py'), ('server/config.py', '/workspace/server/config.py'))
     _scan(store, aliases={'workspace': listed})
     with store.database.query_snapshot() as reader:
-        moved = NameFileRead(reader, workspaces=('workspace',), roots={'workspace': '/elsewhere'}, consent={})
+        moved = NameFileRead(reader, workspaces=('workspace',), roots={'workspace': '/elsewhere'},
+                             enabled_roots=('/elsewhere',), consent={})
         assert moved.select('/workspace/linked/config.py').matching_ids() == (record.id,)
 
 
@@ -238,6 +241,21 @@ def test_a_path_no_project_can_hold_is_not_unchecked_before_any_check_captures_i
         assert _view(reader).metadata()['files_unchecked'] == 0
 
 
+def test_a_path_only_a_disabled_project_holds_is_not_unchecked_either(store):
+    """A path inside a registered but disabled project's root is set aside by the next check, as health counts
+    it, so a filter over an enabled project does not count it as unchecked."""
+    from daecore.file_read import lexical_path
+
+    _scan(store)
+    # Spelled as checks spell a file under that root, so only the root's being disabled sets it aside.
+    inside_other = lexical_path(ROOTS['other']).as_posix() + '/src/a.py'
+    store.remember(f'Edit `{inside_other}`.', author=MemoryAuthor(workspace_id='workspace'), now=NOW)
+    with store.database.query_snapshot() as reader:
+        view = NameFileRead(reader, workspaces=('workspace',), roots=ROOTS, enabled_roots=(ROOTS['workspace'],),
+                            consent={})
+        assert view.metadata()['files_unchecked'] == 0
+
+
 def test_a_check_that_listed_no_files_is_carried_as_an_empty_listing(store):
     """A project whose check listed no files has an empty listing, carried while later rounds cannot check it:
     a linked spelling then matches nothing instead of being refused as never listed."""
@@ -263,7 +281,7 @@ def test_unselected_unscanned_workspace_does_not_refuse_a_ready_selection(store)
     with store.database.query_snapshot() as reader:
         assert _view(reader).metadata()['files_unchecked'] == 0
         with pytest.raises(NameFileError) as failure:
-            NameFileRead(reader, workspaces=('workspace', 'other'), roots=ROOTS, consent={})
+            NameFileRead(reader, workspaces=('workspace', 'other'), roots=ROOTS, enabled_roots=ROOTS.values(), consent={})
         assert failure.value.code == 'file_checks_unavailable'
 
 

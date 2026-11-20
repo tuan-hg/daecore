@@ -56,8 +56,10 @@ class NameFileRead:
     contents, and an ordinary count never constructs this view.
     """
 
-    def __init__(self, reader, *, workspaces, roots, consent, state='current', round=None):
-        """``roots`` maps each registered workspace to its root; ``round`` is the read's ``NameRound``."""
+    def __init__(self, reader, *, workspaces, roots, enabled_roots, consent, state='current', round=None):
+        """``roots`` maps each registered workspace to its root, ``enabled_roots`` holds those of the enabled
+        ones, the only roots a check looks in, and ``round`` is the read's ``NameRound``."""
+        self.enabled_roots = root_parts(enabled_roots)
         if reader is None:
             raise NameFileError('file_checks_unavailable', 'File-name observations need the memory store; retry when it is ready.')
         self.reader, self.workspaces, self.roots = reader, tuple(workspaces), roots
@@ -90,7 +92,6 @@ class NameFileRead:
             self._records = records
             return
         round_id = self.round.round_id
-        project_roots = root_parts(self.roots.values())
         for batch in self.reader.iter_record_batches(batch_size=128, consent=self.consent, current_only=self.state == 'current'):
             check_read_budget()
             batch = [record for record in batch if not record.pending_winner_for and tracks_code_references(record)
@@ -111,7 +112,7 @@ class NameFileRead:
                     # No published check has captured this text whole: its file names await one, except a path no
                     # project's root holds, which no check looks for.
                     if any(target.reference.kinds & {'path', 'filename'}
-                           and not outside_every_root(target.reference, project_roots)
+                           and not outside_every_root(target.reference, self.enabled_roots)
                            for target in current_targets(record, basis)):
                         unchecked.add(record.id)
                     continue
