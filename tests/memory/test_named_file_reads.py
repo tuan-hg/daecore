@@ -12,7 +12,7 @@ from daecore.memory.name_files import NameFileError, NameFileRead
 from daecore.memory.name_state import outside_every_root, root_parts, target_key
 from daecore.memory.records.authorship import MemoryAuthor
 from tests._helpers.memory_revisions import reviewed_revisions
-from tests._helpers.name_rounds import publish_round
+from tests._helpers.name_rounds import name_view, publish_round
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 NOW = datetime(2026, 11, 1, tzinfo=UTC)
@@ -210,6 +210,23 @@ def test_files_found_before_an_undo_wait_for_a_check_of_the_restored_text(store,
         view = _view(reader)
         assert view.files(record.id) == {}
         assert view.metadata()['files_unchecked'] == 1
+
+
+def test_a_path_no_project_can_hold_stays_set_aside_after_an_undo(store):
+    """A spelling outside every project's root was set aside by the published check, so an undo leaves it neither
+    awaiting a check nor unchecked: no check could look for it."""
+    record = store.remember('Edit `~/.config/server/config.py`.', author=MemoryAuthor(workspace_id='workspace'),
+                            now=NOW).record
+    _scan(store)
+    at = NOW + timedelta(minutes=1)
+    correction = supersede_record(store, record.id, CorrectionRequest(
+        reason='Retire the instructions.', now=at, expected_revisions=reviewed_revisions(store, record.id),
+    ))
+    revert_correction(store, correction['correction_id'], now=at + timedelta(seconds=10))
+    found = name_view(store, workspaces=('workspace',)).assess(store.get(record.id), exhaustive=True)
+    assert found.awaiting_check == 0
+    with store.database.query_snapshot() as reader:
+        assert _view(reader).metadata()['files_unchecked'] == 0
 
 
 def test_a_check_that_listed_no_files_is_carried_as_an_empty_listing(store):

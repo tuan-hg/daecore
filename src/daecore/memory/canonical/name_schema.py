@@ -148,7 +148,6 @@ NAME_HISTORY_TABLES = {
         state TEXT NOT NULL CHECK (state IN ({_among(RESULT_STATES)})),
         {_time('since', nullable=True)},
         disappearance TEXT CHECK (disappearance IS NULL OR length(disappearance) BETWEEN 1 AND 64),
-        {_time('evidence_start', nullable=True)},
         evidence_release TEXT CHECK (evidence_release IS NULL OR length(evidence_release)>0),
         CHECK (state NOT IN ('gone','recently_missing') OR (since IS NOT NULL AND disappearance IS NOT NULL)),
         CHECK (state <> 'present' OR (since IS NULL AND disappearance IS NULL)),

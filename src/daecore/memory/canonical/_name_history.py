@@ -206,10 +206,9 @@ def write_names(conn, round_id: int, decided, assertions) -> None:
                          (round_id, target_id, *(getattr(row.history, column) for column in _HISTORY_COLUMNS),
                           row.reason, row.sighting_round, row.outcome, row.unstable_run, row.release,
                           _match_set(conn, row.files)))
-        conn.execute('INSERT INTO name_results(round_id,target_id,state,since,disappearance,evidence_start,'
-                     'evidence_release) VALUES(?,?,?,?,?,?,?)',
-                     (round_id, target_id, result.state, result.since, result.disappearance, result.evidence_start,
-                      result.release))
+        conn.execute('INSERT INTO name_results(round_id,target_id,state,since,disappearance,evidence_release) '
+                     'VALUES(?,?,?,?,?,?)',
+                     (round_id, target_id, result.state, result.since, result.disappearance, result.release))
     conn.executemany('INSERT INTO name_round_assertions(round_id,record_id,assertion_id) VALUES(?,?,?)',
                      ((round_id, record_id, assertion_id) for record_id, assertion_id in assertions))
 
@@ -253,17 +252,17 @@ def copy_retained(conn, round_id: int, before: int | None, after: int, limit: in
                   'AND a.record_id=t.record_id AND a.assertion_id=t.assertion_id)')
     conn.execute(f'INSERT INTO name_rows(round_id,target_id,{columns}) SELECT ?,p.target_id,{carried} '
                  f'FROM name_rows p {uncaptured}', (round_id, before, after, upto, round_id))
-    conn.execute('INSERT INTO name_results(round_id,target_id,state,since,disappearance,evidence_start,'
-                 'evidence_release) SELECT ?,p.target_id,p.state,p.since,p.disappearance,p.evidence_start,'
-                 f'p.evidence_release FROM name_results p {uncaptured}', (round_id, before, after, upto, round_id))
+    conn.execute('INSERT INTO name_results(round_id,target_id,state,since,disappearance,evidence_release) '
+                 'SELECT ?,p.target_id,p.state,p.since,p.disappearance,p.evidence_release '
+                 f'FROM name_results p {uncaptured}', (round_id, before, after, upto, round_id))
     return upto
 
 
 def staged_identities(conn, round_id: int):
     """What round ``round_id`` staged, read back: each ``(record, assertion, name, project)`` its own checks
-    decided, each ``(record, assertion, name)`` of an assertion it captured that it gave a result, each captured
-    ``(record, assertion)`` it wrote, and each it dropped. Results it carried for earlier assertions are not its
-    own."""
+    decided, each ``(record, assertion, name)`` of an assertion it captured that it gave a result, or of one it
+    dropped that holds a result the predecessor did not, each captured ``(record, assertion)`` it wrote, and each
+    it dropped. Results it carried for earlier assertions are not its own."""
     rows = {tuple(row) for row in conn.execute(
         'SELECT t.record_id,t.assertion_id,t.name_key,r.workspace_id FROM name_rows r '
         'JOIN name_targets t ON t.target_id=r.target_id WHERE r.round_id=? AND r.outcome IN '
@@ -272,6 +271,12 @@ def staged_identities(conn, round_id: int):
         'SELECT t.record_id,t.assertion_id,t.name_key FROM name_results n JOIN name_targets t '
         'ON t.target_id=n.target_id JOIN name_round_assertions a ON a.round_id=n.round_id '
         'AND a.record_id=t.record_id AND a.assertion_id=t.assertion_id WHERE n.round_id=?', (round_id,))}
+    results |= {tuple(row) for row in conn.execute(
+        'SELECT t.record_id,t.assertion_id,t.name_key FROM name_results n JOIN name_targets t '
+        'ON t.target_id=n.target_id JOIN name_round_dropped d ON d.round_id=n.round_id '
+        'AND d.record_id=t.record_id AND d.assertion_id=t.assertion_id JOIN name_rounds r ON r.round_id=n.round_id '
+        'WHERE n.round_id=? AND NOT EXISTS (SELECT 1 FROM name_results p WHERE p.round_id=r.predecessor '
+        'AND p.target_id=n.target_id)', (round_id,))}
     headers = {tuple(row) for row in conn.execute(
         'SELECT record_id,assertion_id FROM name_round_assertions WHERE round_id=?', (round_id,))}
     dropped = {tuple(row) for row in conn.execute(
@@ -411,7 +416,7 @@ def round_names(conn, round_id: int | None, record_ids) -> dict[tuple[str, str],
     for batch in _records(record_ids):
         for row in conn.execute(
                 f"SELECT {','.join('t.' + column for column in _TARGET_COLUMNS.split(','))},"
-                'n.state,n.since,n.disappearance,n.evidence_start,n.evidence_release FROM name_results n '
+                'n.state,n.since,n.disappearance,n.evidence_release FROM name_results n '
                 'JOIN name_targets t ON t.target_id=n.target_id WHERE n.round_id=? AND t.record_id IN '
                 f"({','.join('?' for _ in batch)}) ORDER BY t.record_id,t.assertion_id,t.name_key",
                 (round_id, *batch)):

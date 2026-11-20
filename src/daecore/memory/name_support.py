@@ -247,11 +247,13 @@ class NameSupportRead:
                                                       for target in current_targets(record, basis)))
         gone, acknowledged, recent, counts = [], [], [], Counter()
         for target, result in self.names.get((record.id, basis.identity), ()):
+            if result.state == 'set_aside':
+                continue  # no enabled project's root could hold it when the check ran
             if result.release != basis.release:
                 # Gathered before an undo, released hold or arrival since the text was asserted: it awaits a check.
                 counts['awaiting'] += 1
                 continue
-            if result.state in ('present', 'set_aside'):
+            if result.state == 'present':
                 continue
             missing = MissingName(target.reference.value, target.reference.kinds,
                                   disappearance=result.disappearance, since=result.since)
@@ -286,7 +288,7 @@ class NameSupportRead:
                 MissingWorkspace(self.labels.get(workspace_id, workspace_id), row.history)
                 for workspace_id, row in sorted(found.items())
                 if workspace_id in self.round.projects and row.history.first_seen is not None
-                and row.history.state == 'absent'))
+                and row.history.state == 'absent' and row.history.missing_since is not None))
 
         return names_details([held(name) for name in missing],
                              [(held(name), review) for name, review in self.acknowledged.get(record.id, ())])

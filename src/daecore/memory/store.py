@@ -94,13 +94,17 @@ def _round_entries(capture, decided):
     return batches
 
 
-def _round_report(capture, set_aside, checked, staged, fresh):
+def _round_report(capture, set_aside, checked, staged, fresh, projects):
     """Compare what a round staged, read back from the store, with what its capture set out to check: every
-    captured assertion wholly written or wholly dropped, a result for each of its names, and each checked
-    project's row for each name it could check."""
+    captured assertion wholly written or wholly dropped, a result for each of its names, each checked project's
+    row for each name it could check, and each project's row as built with its file listing whole.
+
+    ``projects`` holds the project rows the round built, those read back, and how many listings are not whole.
+    """
     from daecore.memory.name_state import CHANGED, RoundReport, target_key
 
     rows, results, headers, dropped = staged
+    built, written, broken_listings = projects
     expected_targets = {target_key(target) for target in capture.targets}
     expected_rows = {(*key, workspace_id) for key in expected_targets if key not in set_aside
                      for workspace_id in checked}
@@ -110,9 +114,9 @@ def _round_report(capture, set_aside, checked, staged, fresh):
     staged_targets = (results - after_drop) | {key for key in expected_targets if key[:2] in dropped}
     expected_headers = set(capture.assertions)
     missing = (len(expected_rows - staged_rows) + len(expected_targets - staged_targets)
-               + len(expected_headers - headers - dropped))
+               + len(expected_headers - headers - dropped) + len(built - written) + broken_listings)
     unexpected = (len(staged_rows - expected_rows) + len(staged_targets - expected_targets) + len(after_drop)
-                  + len((headers | dropped) - expected_headers) + len(headers & dropped))
+                  + len((headers | dropped) - expected_headers) + len(headers & dropped) + len(written - built))
     counts = {workspace_id: {'eligible': 0, **fresh.get(workspace_id, {})} for workspace_id in checked}
     for identity in expected_rows:
         counts[identity[3]]['eligible'] += 1
@@ -817,12 +821,11 @@ class MemoryStore:
                 staged = reader.name_staged_identities(round_id)
                 fresh = reader.name_outcome_counts(round_id)
                 stuck = reader.name_stuck_counts(round_id)
-                lists_whole = all(reader.name_alias_map_complete(alias_map, len(pairs))
-                                  for alias_map, pairs in maps)
-                projects_as_written = list(reader.name_round_projects(round_id).values()) == sorted(stored)
-            report = _round_report(capture, set_aside, checked, staged, fresh)
-            if report.missing or report.unexpected or not lists_whole or not projects_as_written:
-                return replace(report, missing=report.missing + (not lists_whole) + (not projects_as_written))
+                broken = sum(not reader.name_alias_map_complete(alias_map, len(pairs)) for alias_map, pairs in maps)
+                written = {tuple(project) for project in reader.name_round_projects(round_id).values()}
+            report = _round_report(capture, set_aside, checked, staged, fresh, (set(stored), written, broken))
+            if report.missing or report.unexpected:
+                return report
             with self._name_turn(1, cancelled):
                 if not self._database.seal_name_round(*fence):
                     return again

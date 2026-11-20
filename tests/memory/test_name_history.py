@@ -258,8 +258,26 @@ def test_inspect_lists_watched_files_only_from_a_check_of_the_current_text(store
     publish_round(store, at.timestamp() + 5, True)
     revert_correction(store, correction['correction_id'], now=at + timedelta(seconds=10))
     assert inspect_evidence(winner.id, store=store)['watched_files'] == []
+    # A check that captures the restored text but cannot check the project keeps its earlier result.
+    publish_round(store, at.timestamp() + 15, True, unchecked={'workspace': 'scan_incomplete'})
+    assert inspect_evidence(winner.id, store=store)['watched_files'] == []
     publish_round(store, at.timestamp() + 20, True)
     assert inspect_evidence(winner.id, store=store)['watched_files'] == ['server/config.py']
+
+
+def test_inspect_lists_only_projects_with_a_missing_interval(store):
+    """A project that saw a name go only while another still held it has no missing interval of its own: when it
+    comes back unchecked under the flag, inspect lists the project that confirmed the loss and no other."""
+    record = store.remember('Use `old.py`.', now=NOW).record
+    both = ('workspace', 'other')
+    publish_round(store, START + 1, True, workspaces=both)
+    publish_round(store, START + 100, lambda _target, workspace: workspace == 'workspace', workspaces=both)
+    publish_round(store, START + 200, False)
+    publish_round(store, START + 201 + ABSENCE_SECONDS, False)
+    publish_round(store, START + 300 + ABSENCE_SECONDS, False, workspaces=both, unchecked={'other': 'scan_incomplete'})
+    assert flags(store, record.id) == ('old.py',)
+    [name] = name_view(store, workspaces=both).details(store.get(record.id))['items']
+    assert [workspace['workspace'] for workspace in name['workspaces']] == ['workspace']
 
 
 def test_the_latest_release_is_the_one_written_last_whatever_its_time(store):
@@ -669,7 +687,10 @@ def test_a_round_whose_file_listing_was_not_written_as_built_publishes_nothing(s
         monkeypatch.setattr(store.database, 'write_name_projects', projects_changed)
     report = publish_round(store, START + 1, True, workspaces=('workspace', 'other'),
                            aliases={'workspace': listed})
-    assert not report.published and report.missing and published(store) is None
+    assert not report.published and published(store) is None
+    # Each project row counts once each way; both rows were given another listing.
+    assert (report.missing, report.unexpected) == {
+        'piece left out': (1, 0), 'project left out': (1, 0), 'project given another map': (2, 2)}[defect]
 
 
 def test_a_round_retires_in_steps_no_larger_than_its_limit(store, monkeypatch):
@@ -743,6 +764,32 @@ def test_a_text_corrected_and_restored_between_its_batches_stays_dropped_and_kee
     after = name_view(store).missing(store.get(winner.id))
     assert [(name.name, name.since, name.disappearance) for name in after] == [
         (name.name, name.since, name.disappearance) for name in before]
+
+
+def test_a_result_staged_for_a_dropped_text_refuses_the_round(store, monkeypatch):
+    """The seal accounts for a dropped text's results itself: one the predecessor did not hold refuses the
+    publication, whatever the writer did."""
+    _one_name_per_batch(monkeypatch)
+    record = store.remember('Use `first.py` and `second.py`.', now=NOW).record
+    capture = store.capture_name_targets()
+    write = store.database.write_name_batch
+    calls = []
+
+    def drop_then_stray(round_id, before, removals, assertions):
+        calls.append(1)
+        result = write(round_id, before, removals, assertions)
+        if len(calls) == 1:
+            store.remember(record.content, now=NOW + timedelta(hours=1))
+        elif len(calls) == 2:
+            with store.database._connection() as conn:
+                conn.execute("INSERT INTO name_results(round_id,target_id,state) SELECT ?,target_id,'awaiting' "
+                             'FROM name_targets WHERE record_id=?', (round_id, record.id))
+        return result
+
+    monkeypatch.setattr(store.database, 'write_name_batch', drop_then_stray)
+    report = publish_round(store, START + 7200, True, capture=capture)
+    assert len(calls) == 2 and not report.published and report.unexpected, report
+    assert published(store) is None
 
 
 def test_a_round_published_between_batches_stops_the_one_running(store, monkeypatch):

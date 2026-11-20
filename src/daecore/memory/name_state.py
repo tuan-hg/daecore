@@ -588,7 +588,6 @@ class NameResult:
     state: str  # present, gone, recently_missing, awaiting, inconclusive, out_of_view, not_tracked or set_aside
     since: float | None = None  # when the disappearance began
     disappearance: str | None = None  # identifies the latest published sighting before the loss
-    evidence_start: float | None = None  # the earliest start among the scans behind the result
     # The release in force when the round that decided this result captured the memory; a result carried from an
     # earlier round keeps that round's, and readers show it only while it is the memory's current one.
     release: str | None = None
@@ -699,9 +698,8 @@ def decide_result(rows: dict[str, RoundRow], previous: NameResult | None, *, ena
     if not enabled:
         return NameResult('not_tracked', **episode)
     fresh = [row for key, row in rows.items() if key in enabled and row.outcome in FRESH_OUTCOMES]
-    start = min((row.history.checked_start for row in fresh), default=None)
     if any(_sighted(row) for row in fresh):
-        return NameResult('present', evidence_start=start, release=release)
+        return NameResult('present', release=release)
     sighted = [row for row in rows.values() if row.history.last_seen is not None]
     if sighted:
         latest = max(map(_sighting_order, sighted))
@@ -715,12 +713,12 @@ def decide_result(rows: dict[str, RoundRow], previous: NameResult | None, *, ena
     outcomes = {row.outcome for row in fresh}
     for outcome, state in (('unstable', 'inconclusive'), ('out_of_view', 'out_of_view'), ('awaiting', 'awaiting')):
         if outcome in outcomes:
-            return NameResult(state, evidence_start=start, **episode)
+            return NameResult(state, **episode)
     if len(fresh) < len(enabled):
         # Only a project the round could not check stands in the way.
         return previous if previous is not None else NameResult('awaiting', release=release)
     if not sighted:
-        return NameResult('not_tracked', evidence_start=start, release=release)
+        return NameResult('not_tracked', release=release)
     holder = max(sighted, key=_sighting_order)
     identity = disappearance_id(target_key, holder)
     if carried is not None and carried.disappearance == identity and carried.since is not None:
@@ -728,8 +726,10 @@ def decide_result(rows: dict[str, RoundRow], previous: NameResult | None, *, ena
     else:
         since = max(max(row.history.checked_finish for row in fresh),
                     max(row.history.last_seen for row in sighted))
+    # Gone once the earliest of the checks confirming the loss began a day after it.
+    start = min(row.history.checked_start for row in fresh)
     state = 'gone' if start >= since + ABSENCE_SECONDS else 'recently_missing'
-    return NameResult(state, since=since, disappearance=identity, evidence_start=start, release=release)
+    return NameResult(state, since=since, disappearance=identity, release=release)
 
 
 @dataclass(frozen=True, slots=True)

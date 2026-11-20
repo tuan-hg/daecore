@@ -111,12 +111,10 @@ class NameFileRead:
                     continue
                 matched = {}
                 for target, result in names.get(assertion, ()):
-                    if not target.reference.kinds & {'path', 'filename'}:
+                    if not target.reference.kinds & {'path', 'filename'} or result.state == 'set_aside':
                         continue
                     if result.release != basis.release:
                         unchecked.add(record.id)  # gathered under an earlier release: it awaits a check
-                        continue
-                    if result.state == 'set_aside':
                         continue
                     found = rows.get((*assertion, target.key), {})
                     for workspace in self._scopes(record, target):
