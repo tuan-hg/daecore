@@ -164,6 +164,9 @@ def visit_source_files(source_path: str, files: Sequence[str], repo_root: Path,
             cancelled=cancelled,
             preserve_aliases=preserve_aliases,
         )
+        # A cancelled walk is reported as cancelled, whatever else it met before it stopped.
+        if result.report.error == 'TraversalCancelled':
+            raise TraversalIncompleteError(result.report)
         outside = next((issue for issue in result.report.issues
                         if issue.reason.startswith('resolves outside traversal boundary')), None)
         if outside is not None:

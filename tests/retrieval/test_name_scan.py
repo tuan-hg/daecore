@@ -378,6 +378,32 @@ def test_a_declared_folder_walk_cancelled_once_still_ends_its_round(workspace):
     assert not scan.complete and scan.error == 'InterruptedError'
 
 
+def test_a_declared_folder_walk_cancelled_after_an_outside_link_still_ends_its_round(workspace, monkeypatch):
+    from daecore import filesystem_walk
+    from tests.admission.test_walker_traversal import _directory_symlink_or_skip
+
+    root, conn = workspace
+    outside = root.parent / 'outside'
+    write(outside, 'elsewhere.py')
+    write(root, 'generated/b-later/keep.py')
+    _directory_symlink_or_skip(outside, root / 'generated' / 'a-away')
+    # The walk meets the link to a folder outside the project first, then is cancelled at the next folder.
+    met_outside, resolves_within = [], filesystem_walk._resolves_within
+
+    def judged(path, boundary):
+        within = resolves_within(path, boundary)
+        met_outside.append(not within)
+        return within
+
+    monkeypatch.setattr(filesystem_walk, '_resolves_within', judged)
+    source = SourceConfig(name='explicit', path='generated', files=('*.py',))
+    with pytest.raises(InterruptedError):
+        observe(workspace, declared_sources=(source,), discovery_enabled=False, cancelled=lambda: any(met_outside))
+    assert any(met_outside)
+    scan = read_scan(conn, 'ws-example')
+    assert not scan.complete and scan.error == 'InterruptedError'
+
+
 def test_ignore_policy_narrowing_changes_coverage_without_claiming_deletion(workspace):
     root, _ = workspace
     write(root, 'src/old.py')
