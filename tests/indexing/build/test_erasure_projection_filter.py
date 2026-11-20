@@ -107,8 +107,12 @@ def test_project_memories_reraises_authority_errors_instead_of_degrading(
 
     from daecore.memory import store as memory_store
     from daecore.retrieval.build import pipeline
+    from daecore.workspace.project_links import ProjectView
 
     class _Database:
+        # Citation roots come from the store's projects; this one has no links.
+        project_view = staticmethod(ProjectView)
+
         @staticmethod
         def erasure_generation_floor() -> int:
             return 1

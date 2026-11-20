@@ -15,6 +15,7 @@ from daecore.memory.records.schema import MemoryRecord
 from daecore.retrieval.build import memory as build_memory
 from daecore.retrieval.build import pipeline
 from daecore.storage.index import chunk_projection, connections, errors, metadata
+from daecore.workspace.project_links import ProjectView
 
 
 def test_serving_cache_reader_includes_committed_live_wal_rows(tmp_path: Path) -> None:
@@ -272,6 +273,9 @@ def test_memory_cleanup_failure_aborts_candidate_pipeline(monkeypatch, tmp_path:
     chunk_projection.init_schema(candidate, embed_dim=3)
 
     class _Store:
+        # Citation roots come from the store's projects; this one has no links.
+        database = SimpleNamespace(project_view=ProjectView)
+
         def __init__(self, _config, **_kwargs):
             pass
 
