@@ -115,7 +115,8 @@ def root_parts(root_paths) -> tuple[tuple[str, ...], ...]:
 
 
 def outside_every_root(reference: NamedReference, roots) -> bool:
-    """Whether no check could find ``reference``: a home path, or an absolute path no enabled project's root holds.
+    """Whether no check could find ``reference``: a home path, a path holding ``..``, or an absolute path no
+    enabled project's root holds.
 
     A check places each file under its project's registered root and matches a
     path's parts exactly, never expanding ``~`` or resolving ``..``. Such a path
@@ -125,11 +126,11 @@ def outside_every_root(reference: NamedReference, roots) -> bool:
     if 'path' not in reference.kinds:
         return False
     parts = PurePosixPath(reference.value).parts
-    if parts[:1] == ('~',):
+    if parts[:1] == ('~',) or '..' in parts:
         return True
     if not _ABSOLUTE.match(reference.value):
         return False
-    return '..' in parts or not any(parts[:len(root)] == root for root in roots)
+    return not any(parts[:len(root)] == root for root in roots)
 
 
 def tracks_code_references(record) -> bool:

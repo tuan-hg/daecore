@@ -190,6 +190,8 @@ def test_removing_every_project_that_held_a_name_quiets_it():
     # exactly: another spelling of that root, ~ and .. never match, whichever file they mean.
     ('{elsewhere}/../project/src/tool.py', None),
     ('{root}/../elsewhere/tool.py', None),
+    ('../src/tool.py', None),
+    ('src/../tool.py', None),
     ('~/project/src/tool.py', None),
     ('~', None),
 ])
