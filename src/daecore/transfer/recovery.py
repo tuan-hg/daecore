@@ -43,7 +43,8 @@ def _verified_publication_digest(config, home, journal_id, binding, journal_dige
             if isinstance(previous, _VerifiedImportPlan) and previous.artifact_sha256 == digest:
                 return digest
             verification.verify_in_fresh_process(home, expected=sealed.result['publication_identity'],
-                                                 payload_bytes=state.manifest.total_bytes)
+                                                 payload_bytes=state.manifest.total_bytes,
+                                                 projects=tuple(p.original_id for p in state.manifest.projects), scopes=sealed.scopes)
             return digest
     except OperationRecoveryError:
         raise

@@ -143,8 +143,9 @@ def test_batches_share_a_read_snapshot_while_another_connection_writes(homes, mo
             yield last.id
 
         with closing(CanonicalDatabase(writer.database.memory_dir, key, mode='recovery-ro')) as db:
-            binding = dict(export_id='a' * 32, manifest_digest='b' * 64)
-            floor, found, applied = db.import_read_view(identities(), **binding)
+            binding = dict(export_id='a' * 32, manifest_digest='b' * 64, registry=None, projects=())
+            floor, found, applied, offers = db.import_read_view(identities(), **binding)
+            assert not offers
             assert not applied
             assert floor == 0 and set(found) == {first}
             lookups = [s for s in statements if 'record_holds' in s and 'json_each' in s]

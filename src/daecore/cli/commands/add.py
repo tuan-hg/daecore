@@ -154,12 +154,9 @@ def _apply_reattach(plan, flow, out) -> tuple[int, str, dict]:
     }
 
 
-def project_link_prompt(original: str, target: str, reason: str) -> str:
-    return f'Link {original} to {target} here ({reason})?'
-
-
 def _project_offers(entry, *, preview, assume_yes, as_json, flow, out, newly_registered=False):
     from daecore.approval import approve_binary
+    from daecore.cli.common import project_link_prompt
     from daecore.workspace.config_transaction import refresh_registered
     from daecore.workspace.project_membership import local_descriptor, read_projects
     from daecore.workspace.registry import load_registry

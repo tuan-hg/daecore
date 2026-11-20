@@ -187,6 +187,7 @@ INTERNAL_OPERATION_TYPES: Mapping[str, str] = {
     "recovery-checkpoint-verify": _op("internal", "recovery checkpoint verify"),
     # Import stages and validates the file. Publication takes the offline fence
     # under its own operation so recovery can identify its journal.
+    "import-project-links": _op("internal", "import project links"),
     "memory-import-publication": _op(
         "internal", "memory import publication",
     ),
@@ -974,6 +975,10 @@ def _build_registry() -> dict[str, OperationDescriptor]:
         INTERNAL_OPERATION_TYPES["configuration-mutation"],
         initiator=Initiator.INTERNAL,
         claims=_claims((Authority.CONFIGURATION, Effect.MUTATE), (Authority.CANONICAL_STORE, Effect.MUTATE)),
+    )
+    descriptors[INTERNAL_OPERATION_TYPES["import-project-links"]] = _descriptor(
+        INTERNAL_OPERATION_TYPES["import-project-links"], initiator=Initiator.INTERNAL,
+        claims=_claims((Authority.CONFIGURATION, Effect.OBSERVE), (Authority.CANONICAL_STORE, Effect.MUTATE)),
     )
     descriptors[
         INTERNAL_OPERATION_TYPES["memory-import-publication"]

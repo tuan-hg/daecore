@@ -7,7 +7,7 @@ from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from daecore import file_probe
 from daecore.memory.records.correction_history.undone_effects import UndoneEffects
@@ -32,8 +32,12 @@ from daecore.transfer.members import (
 )
 from daecore.transfer.receipt import (
     identity_sha256,
+    projects_sha256,
     update_json_digest,
 )
+
+if TYPE_CHECKING:
+    from daecore.workspace.project_links import ImportProjects
 
 REPAIR_STATUS = 'daecore status'
 CLOCK_SKEW_TOLERANCE = timedelta(hours=24)
@@ -44,7 +48,7 @@ def _staged_members(state: ImportJob) -> Iterator[tuple[str, dict[str, Any]]]:
         yield decode_member(line)
 
 
-def _import_read_view(config, identities, master_key, state):
+def _import_read_view(config, identities, master_key, state, selected_scopes):
     from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.memory.canonical.errors import (
         MemoryQueryChanged,
@@ -56,14 +60,19 @@ def _import_read_view(config, identities, master_key, state):
     from daecore.security.key_material import derive_memory_key
     from daecore.sqlite_identity import DatabaseIntegrityError
     from daecore.storage.database import DB_DATABASE_ERRORS
+    from daecore.workspace.project_links import ProjectView
+    from daecore.workspace.registry import load_registry
 
     location = resolve_memory_store_location(config)
+    projects = state.manifest.projects
+    registry = load_registry() if projects else None
     if not file_probe.path_exists(location.store_dir / 'store.enc'):
-        return 0, {}, False
+        return 0, {}, False, ProjectView(registry).plan_import(projects, state.manifest.export_id) if projects else None
     try:
         with closing(CanonicalDatabase(location.store_dir, derive_memory_key(master_key), mode='recovery-ro')) as store:
             return store.import_read_view(identities, export_id=state.manifest.export_id,
-                                          manifest_digest=state.manifest_digest)
+                                          manifest_digest=state.manifest_digest, projects=projects, registry=registry,
+                                          selected_scopes=selected_scopes)
     except (DatabaseIntegrityError, EncryptedSchemaMismatchError, MemoryQueryChanged, MemoryStoreIntegrityError,
             MemoryStoreReadError, *DB_DATABASE_ERRORS) as exc:
         raise TransferRefusal('destination_not_ready', str(exc), repair=REPAIR_DOCTOR) from exc
@@ -290,6 +299,17 @@ class PublicationPlan:
     erasure: Any
     decisions: ImportDecisions
     arrival: _Arrival
+    projects: ImportProjects | None
+
+    @property
+    def project_offers(self):
+        return self.projects.offers if self.projects else ()
+
+    def approval_digest(self, pairs):
+        from daecore.transfer.contracts import canonical_json
+
+        return hashlib.sha256(canonical_json((self.source.manifest_digest, self.decisions.digest,
+                                              self.projects.observation if self.projects else None, pairs))).hexdigest()
 
     @property
     def refused(self) -> set[str]:
@@ -307,13 +327,14 @@ class PublicationPlan:
 
 @dataclass(frozen=True)
 class PreparedPublication(PublicationPlan):
+    pairs: tuple
     candidate: Any
     recovery_events: frozenset[str]
     expected: PublishedMemories
 
 
 def plan_publication(config, *, home, state: ImportJob, master_key,
-                     at: datetime) -> PublicationPlan:
+                     at: datetime, selected_scopes=None) -> PublicationPlan:
     """Classify a validated job against a single local read view and the device's forget authority."""
     from daecore.retrieval.rebuild import addition_index_target
     from daecore.storage.index.generations import GenerationCandidateExistsError
@@ -333,7 +354,7 @@ def plan_publication(config, *, home, state: ImportJob, master_key,
         raise TransferError('publication requires a fully validated export file')
     source = ValidatedPublicationSource(state.manifest, state.manifest_digest, validator)
     _require_finished_undos(home, master_key=master_key)
-    observed_floor, matches, replay = _import_read_view(config, validator.incarnations, master_key, state)
+    observed_floor, matches, replay, offers = _import_read_view(config, validator.incarnations, master_key, state, selected_scopes)
     erasure = _destination_erasure(home, master_key=master_key, floor=observed_floor)
     decisions = decide(validator, matches, erasure, device=source.manifest.device_label, already_applied=replay)
     if erasure.exclusions.cancellations and any(g.status != 'carried_whole' for g in decisions.groups):
@@ -351,7 +372,7 @@ def plan_publication(config, *, home, state: ImportJob, master_key,
     excluded = {r.identity for r in decisions.records if r.status != 'new'}
     excluded.update(m for group in decisions.groups for m in group.skipped)
     arrival = _plan_arrival(validator, excluded, now=at, export_id=state.manifest.export_id)
-    return PublicationPlan(source, erasure, decisions, arrival)
+    return PublicationPlan(source, erasure, decisions, arrival, offers)
 
 
 @contextmanager
@@ -389,7 +410,7 @@ def _converged_candidate(config, home, state, master_key, erasure, validator, *,
 
 
 @contextmanager
-def prepare_publication(config, *, home, state, master_key, plan: PublicationPlan):
+def prepare_publication(config, *, home, state, master_key, plan: PublicationPlan, pairs=()):
     """Validate the exact post-convergence stream before the store changes."""
     from daecore.retrieval.build.source_selection import capture_sources
     from daecore.workspace.registry import load_registry
@@ -423,7 +444,7 @@ def prepare_publication(config, *, home, state, master_key, plan: PublicationPla
                            if owner in accepted} - plan.omitted_entries
         if admitted.event_ids - arrivals - recovered != expected_events:
             raise TransferError('cancellation convergence dropped retained memory history')
-        yield PreparedPublication(source, erasure, plan.decisions, arrival, candidate,
+        yield PreparedPublication(source, erasure, plan.decisions, arrival, plan.projects, pairs, candidate,
                                    frozenset(recovered), expected)
 
 
@@ -445,14 +466,16 @@ def complete_publication(
         report('Updating search', None)
         crashpoint('transfer-published-pre-index')
         obligations = published.write.obligations
+        scopes = tuple(source for source, _ in prepared.pairs)
+        work_count = len(obligations) + len(published.write.citation_holders)
         projected = 0
 
         def updated(done):
             nonlocal projected
             projected = done
-            if obligations:
-                report('Updating search', (done, len(obligations)))
-                if done == len(obligations):
+            if work_count:
+                report('Updating search', (done, work_count))
+                if done == work_count:
                     # Committing the index, activating it and acknowledging the work have no count.
                     report('Updating search', None)
 
@@ -461,9 +484,10 @@ def complete_publication(
             if done == total:
                 updated(projected)
 
-        generation = project_additions(config, lambda: database.import_projection_records(obligations),
+        generation, judgements = project_additions(config, lambda: database.import_projection_records(obligations),
                                        encryption_key=derive_index_key(master_key), undo=undo, roots=workspace_roots(store=store),
-                                       on_embed=embedded if report is not silent_progress else None,
+                                       kept=lambda: database.kept_project_citations(scopes, published.write.previous['records']),
+                                       scopes=scopes, on_embed=embedded if report is not silent_progress else None,
                                        on_projected=updated if report is not silent_progress else None)
         database.acknowledge_import_projection(obligations)
         crashpoint('import-projection-acknowledged')
@@ -474,6 +498,10 @@ def complete_publication(
     record_payloads, event_payloads, correction_payloads = published.payload_digests()
     identity = {
         'schema_version': PUBLICATION_RECEIPT_SCHEMA_VERSION,
+        'projects_sha256': projects_sha256(prepared.projects.confirmed(prepared.pairs) if prepared.projects else (),
+                                           published.write.citation_holders),
+        'project_scopes_sha256': identity_sha256(scopes),
+        'project_judgements_sha256': judgements,
         'counts': dict(published.counts),
         'current_count': len(published.current_ids),
         'record_ids_sha256': identity_sha256(published.record_ids),
@@ -492,7 +520,7 @@ def complete_publication(
     verification.verify_in_fresh_process(
         home,
         expected=identity,
-        payload_bytes=manifest.total_bytes,
+        payload_bytes=manifest.total_bytes, projects=tuple(p.original_id for p in manifest.projects), scopes=scopes,
     )
     crashpoint('transfer-verified-pre-seal')
 
@@ -564,10 +592,11 @@ def apply_publication(database, *, prepared: PreparedPublication) -> PublishedMe
     duplicates = ((r.kept_incarnation, MemoryEvent.duplicate_arrival(
         r.identity, export_id=manifest.export_id, device=manifest.device_label, at=prepared.arrival.at))
         for r in prepared.decisions.records if r.status == 'already_here')
+    change = (prepared.projects, prepared.pairs) if prepared.projects else None
     try:
         with closing(checked()) as members:
             published.write = database.publish_transfer(
-                members, duplicates=duplicates, erasure_generation=prepared.erasure.generation,
+                members, duplicates=duplicates, erasure_generation=prepared.erasure.generation, project_change=change,
                 export_id=manifest.export_id, manifest_digest=prepared.source.manifest_digest,
             )
     except ProjectionAlreadyPending as exc:

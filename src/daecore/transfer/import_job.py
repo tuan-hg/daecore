@@ -24,7 +24,7 @@ from daecore.transfer.export_payload import ExportManifest, read_export_payload
 from daecore.transfer.members import MemberValidator
 from daecore.transfer.receipt import publication_identity_sha256
 
-IMPORT_JOB_SCHEMA_VERSION = 2
+IMPORT_JOB_SCHEMA_VERSION = 3
 
 
 def _refuse_binding():
@@ -62,6 +62,7 @@ class VerifiedPublication:
     identity_sha256: str
     result: dict[str, Any]
     journal_sha256: str
+    scopes: tuple[str, ...] = ()
 
     def evidence(self) -> dict:
         """The same historical commitment for both normal and recovered reopen."""
@@ -154,7 +155,7 @@ class ImportJob:
                     db.execute(f'PRAGMA user_version={IMPORT_JOB_SCHEMA_VERSION}')
                     db.execute('CREATE TABLE job (id INTEGER PRIMARY KEY CHECK(id=1), manifest BLOB NOT NULL,'
                                ' digest TEXT NOT NULL, phase TEXT NOT NULL, operation_id TEXT, journal_id TEXT,'
-                               ' identity_sha256 TEXT, result BLOB, journal_sha256 TEXT)')
+                               ' identity_sha256 TEXT, result BLOB, journal_sha256 TEXT, scopes BLOB)')
                     db.execute('CREATE TABLE members (line BLOB NOT NULL)')
                     db.execute("INSERT INTO job(id, manifest, digest, phase) VALUES (1, ?, ?, 'validated')",
                                (header, digest))
@@ -237,11 +238,21 @@ class ImportJob:
             raise _refuse_binding()
         return publication_identity_sha256(result['publication_identity'])
 
+    def _checked_scopes(self, scopes, identity):
+        from daecore.transfer.receipt import identity_sha256
+
+        if (not isinstance(scopes, (list, tuple)) or any(not isinstance(key, str) for key in scopes)
+                or list(scopes) != sorted(set(scopes)) or not set(scopes) <= {p.original_id for p in self.manifest.projects}
+                or identity_sha256(scopes) != identity['project_scopes_sha256']):
+            raise _refuse_binding()
+        return tuple(scopes)
+
     def verified_publication(self) -> VerifiedPublication | None:
-        phase, operation, journal, digest, result, journal_digest = self._db.execute(
-            'SELECT phase, operation_id, journal_id, identity_sha256, result, journal_sha256 FROM job WHERE id=1'
+
+        phase, operation, journal, digest, result, journal_digest, scopes = self._db.execute(
+            'SELECT phase, operation_id, journal_id, identity_sha256, result, journal_sha256, scopes FROM job WHERE id=1'
         ).fetchone()
-        if phase == 'validated' and all(value is None for value in (operation, journal, digest, result, journal_digest)):
+        if phase == 'validated' and all(value is None for value in (operation, journal, digest, result, journal_digest, scopes)):
             return None
         _operation_reference(operation, journal)
         if phase != 'verified' or not is_lower_hex(journal_digest, 64):
@@ -249,7 +260,8 @@ class ImportJob:
         document = json.loads(result)
         if self._identity(document) != digest:
             raise _refuse_binding()
-        return VerifiedPublication(operation, journal, digest, document, journal_digest)
+        selected = self._checked_scopes(json.loads(scopes), document['publication_identity'])
+        return VerifiedPublication(operation, journal, digest, document, journal_digest, selected)
 
     def bind_publication(self, *, operation_id: str, journal_id: str) -> None:
         """Keep the job readable until maintenance proves rollback or sealed completion."""
@@ -259,18 +271,19 @@ class ImportJob:
         self._group.retain('retained', reason='import awaits maintenance completion', reference=reference)
 
     def record_verified(self, *, operation_id: str, journal_id: str, journal_sha256: str,
-                        result: dict[str, Any]) -> VerifiedPublication:
+                        result: dict[str, Any], scopes=()) -> VerifiedPublication:
         """Seal fresh-verifier evidence for the exact operation before it reopens."""
         reference = _operation_reference(operation_id, journal_id)
         digest = self._identity(result)
+        scopes = self._checked_scopes(scopes, result['publication_identity'])
         if (not is_lower_hex(journal_sha256, 64) or self._group is None or self.phase != 'validated'
                 or self._group.reference != reference):
             raise _refuse_binding()
         with self._db:
             self._db.execute("UPDATE job SET phase='verified', operation_id=?, journal_id=?,"
-                             ' identity_sha256=?, result=?, journal_sha256=? WHERE id=1',
-                             (operation_id, journal_id, digest, canonical_json(result), journal_sha256))
-        return VerifiedPublication(operation_id, journal_id, digest, result, journal_sha256)
+                             ' identity_sha256=?, result=?, journal_sha256=?, scopes=? WHERE id=1',
+                             (operation_id, journal_id, digest, canonical_json(result), journal_sha256, canonical_json(scopes)))
+        return VerifiedPublication(operation_id, journal_id, digest, result, journal_sha256, tuple(scopes))
 
     def release(self, *, operation_id: str, journal_id: str) -> None:
         """Release after the completion owner proves reopen or rollback for this pair."""

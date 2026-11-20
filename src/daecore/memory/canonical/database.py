@@ -774,13 +774,22 @@ class CanonicalDatabase(StoreConnections):
     # Export reads a coherent snapshot. Import classifies against a pinned view and adds records atomically.
     # ------------------------------------------------------------------
 
-    def import_read_view(self, identities: Iterable[str], *, export_id: str, manifest_digest: str):
-        """Read the forget floor and the matching saved instances from one pinned view."""
+    def import_read_view(self, identities: Iterable[str], *, export_id: str, manifest_digest: str, registry, projects, selected_scopes=None):
+        """Read the forget floor, matching memories and project offers from one pinned view."""
+        from dataclasses import replace
+
+        from daecore.memory.canonical.project_links import citation_work_bytes
+
         self._provision_snapshot_source()
         with self.query_snapshot(frozen=True) as reader:
             conn = reader._connection()
+            plan = None
+            if projects:
+                plan = reader.project_view(registry).plan_import(projects, export_id)
+                scopes = selected_scopes if selected_scopes is not None else [o.original_id for o in plan.offers if len(o.targets) == 1]
+                plan = replace(plan, citation_bytes=citation_work_bytes(conn, scopes))
             return (reader.erasure_generation_floor(), _transfer.import_matches(conn, identities),
-                    _transfer.already_applied(conn, export_id, manifest_digest))
+                    _transfer.already_applied(conn, export_id, manifest_digest), plan)
 
     @contextmanager
     def stage_import(self, work, members):
@@ -815,7 +824,7 @@ class CanonicalDatabase(StoreConnections):
             finally:
                 self.close()
 
-    def iter_transfer_snapshot(self, *, retained_event=None) -> Iterable[tuple[str, Any]]:
+    def iter_transfer_snapshot(self, *, retained_event=None, project_registry=None) -> Iterable[tuple[str, Any]]:
         """Yield one coherent snapshot of the transferable families.
 
         Every row is read inside a single read transaction, so a concurrent
@@ -827,7 +836,12 @@ class CanonicalDatabase(StoreConnections):
         """
         self._provision_snapshot_source()
         with self.query_snapshot(frozen=True) as reader:
-            yield from _transfer.members(reader._connection(), retained_event=retained_event)
+            members = _transfer.members(reader._connection(), retained_event=retained_event)
+            kind, metadata = next(members)
+            if project_registry is not None:
+                metadata['projects'] = reader.project_view(project_registry)
+            yield kind, metadata
+            yield from members
 
     def import_projection_records(self, obligations):
         """Read only the newly queued identities, in bounded batches, from a single snapshot."""
@@ -848,6 +862,30 @@ class CanonicalDatabase(StoreConnections):
                     if record.id != identity or op != ('upsert' if record.is_current else 'delete'):
                         raise MemoryStoreIntegrityError('the projection obligation disagrees with its memory')
                     yield record
+
+    @_requires_store_effect(Effect.MUTATE)
+    def link_replayed_projects(self, registry, manifest, digest, observation, pairs):
+        from daecore.memory.canonical.project_links import apply_import, project_view
+
+        with self._worker_transaction() as conn:
+            if not _transfer.already_applied(conn, manifest.export_id, digest):
+                return False
+            plan = project_view(conn, registry).plan_import(manifest.projects, manifest.export_id)
+            if plan.observation != observation:
+                return False
+            apply_import(conn, plan, pairs, enqueue=True)
+            return True
+
+    def kept_project_citations(self, scopes, through):
+        """Stream existing holders from the same before-store boundary used by verification."""
+        with self.query_snapshot(frozen=True) as reader:
+            conn = reader._connection()
+            rows = conn.execute(
+                'SELECT document FROM records WHERE rowid<=? AND id IN '
+                '(SELECT holder_id FROM canonical_citations WHERE scope IN (SELECT value FROM json_each(?))) '
+                'ORDER BY id', (through, json.dumps(scopes)))
+            for row in rows:
+                yield MemoryRecord.from_dict(json.loads(row[0]))
 
     def verified_import_members(self, proof):
         """Read the retained identity set and the added history from one coherent snapshot."""
@@ -874,6 +912,7 @@ class CanonicalDatabase(StoreConnections):
         export_id: str,
         manifest_digest: str,
         duplicates: Iterable[tuple[str, Any]] = (),
+        project_change=None,
     ) -> _transfer.ImportWrite:
         """Return the committed obligations and the evidence needed for independent readback."""
         from daecore.digests import is_sha256
@@ -882,15 +921,15 @@ class CanonicalDatabase(StoreConnections):
         if not is_revision_token(export_id) or not is_sha256(manifest_digest):
             raise ValueError('invalid export identity or manifest digest')
         return self._commit_transfer(members, erasure_generation=erasure_generation,
-                                     binding=(export_id, manifest_digest), duplicates=duplicates)
+                                     binding=(export_id, manifest_digest), duplicates=duplicates, project_change=project_change)
 
-    def _commit_transfer(self, members, *, erasure_generation, binding=None, duplicates=()):
+    def _commit_transfer(self, members, *, erasure_generation, binding=None, duplicates=(), project_change=None):
         conn = self._connection()
         try:
             conn.execute('BEGIN IMMEDIATE')
             write = _transfer.start_import(conn) if binding is not None else None
             counts = _transfer.publish(conn, members, erasure_generation=erasure_generation,
-                                       binding=binding, duplicates=duplicates, write=write)
+                                       binding=binding, duplicates=duplicates, write=write, project_change=project_change)
             conn.commit()
         except BaseException:
             conn.rollback()

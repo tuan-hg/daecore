@@ -41,11 +41,11 @@ def test_verification_launch_preserves_payload_home_and_bounded_timeout(
         return SimpleNamespace(returncode=0, stdout=b'progress\n{"ok": true}\n')
 
     monkeypatch.setattr(subprocess, 'run', run)
-    verify_in_fresh_process(tmp_path, expected=expected, payload_bytes=payload_bytes)
+    verify_in_fresh_process(tmp_path, expected=expected, payload_bytes=payload_bytes, projects=('ws-a', 'ws-b'), scopes=('ws-b',))
     [(command, options)] = calls
     assert command[0] == sys.executable
     assert '-I' in command
-    assert json.loads(options['input']) == {'home': str(tmp_path), 'expected': expected}
+    assert json.loads(options['input']) == {'home': str(tmp_path), 'expected': expected, 'projects': ['ws-a', 'ws-b'], 'scopes': ['ws-b']}
     assert options['env']['DAECORE_HOME'] == str(tmp_path)
     assert options['timeout'] == timeout
     assert options['capture_output'] is True

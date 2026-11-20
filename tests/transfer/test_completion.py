@@ -322,9 +322,10 @@ def test_job_and_import_record_never_retain_export_secrets(homes):
     exported, code, key, _, _, state, _ = _published(homes)
     with closing(open_encrypted_db(state, key, mode='recovery-ro')) as db:
         assert [row[1] for row in db.execute('PRAGMA table_info(job)')] == [
-            'id', 'manifest', 'digest', 'phase', 'operation_id', 'journal_id', 'identity_sha256', 'result', 'journal_sha256',
+            'id', 'manifest', 'digest', 'phase', 'operation_id', 'journal_id', 'identity_sha256', 'result', 'journal_sha256', 'scopes',
         ]
-        row = db.execute('SELECT manifest, result FROM job').fetchone()
+        row = db.execute('SELECT manifest, result, scopes FROM job').fetchone()
+        assert json.loads(row[2]) == []
         assert all(code.reveal().encode() not in value for value in row)
     assert code.reveal().encode() not in state.read_bytes()
     assert homes.files_containing(code.reveal().encode(), under=homes.destination) == []

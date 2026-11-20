@@ -57,9 +57,9 @@ an old file to make its stamp match, or delete it to bypass a refusal.
 | `status --json` | `STATUS_SCHEMA_VERSION` in [status/snapshot.py](../../src/daecore/status/snapshot.py) | The installation verifier rejects an unexpected version; update both sides and their tests. |
 | Ordinary CLI results | [Shared result emission](../../src/daecore/cli/machine.py) and command-owned results | No independent counter. Preserve success, refusal, interruption and unknown-outcome semantics together. Search removes the daemon wire stamp when presenting local times. |
 | `doctor --json` | `DOCTOR_JSON_SCHEMA_VERSION` in [doctor/contracts.py](../../src/daecore/doctor/contracts.py) | The installation verifier rejects an unexpected version; update both sides and their tests. |
-| Export file and encrypted manifest | `EXPORT_FILE_VERSION` in [export_file.py](../../src/daecore/transfer/export_file.py) | The header bounds the work needed to open the file. The manifest binds the export identity, payload and store schemas, counts and member digest. |
+| Export file and encrypted manifest | `EXPORT_FILE_VERSION` in [export_file.py](../../src/daecore/transfer/export_file.py) | The header bounds the work needed to open the file. The manifest binds the export identity, payload and store schemas, counts, member digest and one portable descriptor for each project named by the members. |
 | Encrypted import job | `IMPORT_JOB_SCHEMA_VERSION` in [import_job.py](../../src/daecore/transfer/import_job.py) | The local job binds the validated manifest and verified publication to one maintenance operation and journal. |
-| Verified publication identity | `PUBLICATION_RECEIPT_SCHEMA_VERSION` in [contracts.py](../../src/daecore/transfer/contracts.py) | A fresh process checks the record, event, correction and index identities before the job records success. |
+| Verified publication identity | `PUBLICATION_RECEIPT_SCHEMA_VERSION` in [contracts.py](../../src/daecore/transfer/contracts.py) | A fresh process checks the record, event, correction and index identities, project links and affected citation judgements before the job records success. |
 
 Additive compatibility is permitted only when the owning contract explicitly
 allows it. For messages between independently running processes, test the

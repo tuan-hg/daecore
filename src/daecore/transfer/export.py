@@ -95,7 +95,7 @@ def export_memories(config: Any, *, folder: Path, approve: Callable[[ExportPrevi
                                                staging_path=work.payload / 'snapshot.enc',
                                                transfer_key=derive_transfer_key(key), master_key=key)
             with closing(snapshot.staging):
-                manifest = ExportManifest.for_snapshot(snapshot, device_label=device_label())
+                manifest = ExportManifest.for_snapshot(snapshot, device_label=device_label(), progress=report)
                 plaintext = len(manifest.line()) + snapshot.total_bytes
                 size = HEADER_BYTES + plaintext + 16 * ((plaintext + CHUNK_BYTES - 1) // CHUNK_BYTES)
                 _require_folder_space(folder, size)

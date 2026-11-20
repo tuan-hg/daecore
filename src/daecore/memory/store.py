@@ -283,6 +283,10 @@ class MemoryStore:
         """Release database-owned database resources."""
         self._database.close()
 
+    def link_replayed_projects(self, registry, manifest, digest, observation, pairs):
+        with self._locked():
+            return self.database.link_replayed_projects(registry, manifest, digest, observation, pairs)
+
     @_canonical_store_mutation
     def update_project(self, registry, descriptor, *, removed=False, accepted=()):
         with self._locked():

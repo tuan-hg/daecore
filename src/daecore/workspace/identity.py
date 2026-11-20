@@ -202,6 +202,11 @@ def describe_root(root: str | Path) -> RootProvenance:
     )
 
 
+def portable_root_remote(root: str | Path) -> str | None:
+    """Probe only the network identity of this registered folder."""
+    return portable_remote(_git_remote_url(normalize_root(root)))
+
+
 def default_display_name(root: str | Path) -> str:
     """Default human-readable name for a workspace (its directory name)."""
     resolved = normalize_root(root)
@@ -311,6 +316,7 @@ __all__ = [
     "mint_workspace_id",
     "mint_workspace_source_ref",
     "normalize_root",
+    "portable_root_remote",
     "qualified_name",
     "reject_workspace_source_ref_collisions",
     "reject_workspace_suffix_collisions",

@@ -487,7 +487,7 @@ def test_the_destination_keeps_its_own_native_sources_and_consent(homes, capsys)
         record for record in _destination_records(homes).values()
         if CLAUDE_CONTENT in record.content
     )
-    assert converted_claude.workspace_id is None
+    assert converted_claude.workspace_id == 'ws-source'
     assert str(homes.source_claude_root) not in json.dumps(converted_claude.to_dict())
 
     before = set(_destination_records(homes))

@@ -1,6 +1,6 @@
 """The export file: one encrypted container that a six-word code opens.
 
-Version 1 is laid out as a fixed header followed by encrypted chunks::
+The file starts with a fixed header followed by encrypted chunks::
 
     magic            8 bytes   b'DAECOREX'
     version          u16       EXPORT_FILE_VERSION
@@ -38,7 +38,7 @@ from typing import BinaryIO
 from daecore.transfer._eff_wordlist import WORDS
 from daecore.transfer.contracts import TransferRefusal
 
-EXPORT_FILE_VERSION = 1
+EXPORT_FILE_VERSION = 2
 """The export file contract this Daecore writes; an importer refuses any newer one."""
 
 MAGIC = b'DAECOREX'

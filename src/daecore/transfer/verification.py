@@ -21,9 +21,10 @@ def verify_in_fresh_process(
     *,
     expected: dict[str, Any],
     payload_bytes: int = 0,
+    projects=(), scopes=(),
 ) -> None:
     """Read the published state back through a separate interpreter."""
-    payload = json.dumps({'home': str(home), 'expected': expected}, sort_keys=True)
+    payload = json.dumps({'home': str(home), 'expected': expected, 'projects': projects, 'scopes': scopes}, sort_keys=True)
     env = child_environment()
     env['DAECORE_HOME'] = str(home)
     try:

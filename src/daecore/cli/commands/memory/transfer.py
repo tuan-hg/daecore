@@ -110,6 +110,11 @@ def approve_import(preview, *, stream, input_fn=None):
              term.count(preview.withheld_records, 'memory', 'memories'), stream=stream)
     if preview.removed_links:
         _row('Links left out', term.count(preview.removed_links, 'link'), stream=stream)
+    for offer in preview.project_offers:
+        if len(offer.targets) > 1:
+            folders = ', '.join(target.label for target in offer.targets)
+            _row(offer.display_name, f'{folders} share this Git remote. '
+                 'Run `daecore add FOLDER` on the folder to link.', stream=stream)
     _row('Not included', 'documents', stream=stream)
     for volume in preview.space:
         _row('Space', space_detail(volume), stream=stream)
@@ -165,6 +170,13 @@ class FileScreen(ExitStack):
         self._open('Export memories')
         return approve_export(preview, stream=self.stream, input_fn=input_fn)
 
+    def approve_link(self, offer, *, input_fn=None):
+        from daecore.cli.common import project_link_prompt
+
+        self._end_step()
+        return term.confirm(project_link_prompt(offer.display_name, offer.targets[0].label, offer.reason),
+                            stream=self.stream, input_fn=input_fn)
+
     def approve_import(self, preview, *, input_fn=None):
         self._open('Add memories from another device')
         return approve_import(preview, stream=self.stream, input_fn=input_fn)
@@ -194,7 +206,10 @@ class FileScreen(ExitStack):
         flow = self._open('Add memories from another device')
         if not flow.finished:
             amount = term.count(outcome.counts['records'], 'memory', 'memories')
-            flow.finish('complete', title='Memories added' if outcome.counts['records'] else 'Nothing new to add',
+            title = 'Memories added' if outcome.counts['records'] else 'Nothing new to add'
+            if outcome.detail == 'Project links updated':
+                title = outcome.detail
+            flow.finish('complete', title=title,
                         detail=(f'{amount} from {outcome.exporting_device} · search ready · verified'
                                 if outcome.counts['records'] else f'Checked the export file from {outcome.exporting_device}.'))
 
@@ -253,7 +268,8 @@ def cmd_import(args) -> int:
             outcome = ImportOutcome(False, 'Open an interactive terminal to add saved memories.', refusal_code='usage')
         else:
             outcome = import_memories(load_config(), file=Path(args.file), enter_code=screen.enter_code,
-                                      approve=screen.approve_import, progress=None if args.json else screen.progress,
+                                      approve=screen.approve_import, approve_link=screen.approve_link,
+                                      progress=None if args.json else screen.progress,
                                       offer_delete=None if args.json else screen.offer_delete,
                                       show_time=None if args.json else term.format_when)
         return screen.finish(outcome)

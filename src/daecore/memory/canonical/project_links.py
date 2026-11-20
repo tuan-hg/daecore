@@ -57,16 +57,28 @@ def update_local(conn, registry, descriptor, *, removed=False, accepted=()):
         if changed:
             scopes.add(key)
     elif accepted:
-        scopes = link_projects(conn, registry, descriptor, accepted)
+        rows = conn.execute(f'SELECT {_COLUMNS} FROM workspace_aliases')
+        view = ProjectView(registry, (ProjectDescriptor(*row) for row in rows))
+        eligible = set(view.offers(registry.get(key), descriptor.remote))
+        if any(tuple(offer) not in eligible for offer in accepted):
+            raise ValueError('the project link offer changed; review the folder again')
+        return link_projects(conn, registry, [(offer[0], key) for offer in accepted], changed=changed, enqueue=True)
+    return _finish(conn, scopes, changed=changed, enqueue=True)
+
+
+def _finish(conn, scopes, *, changed, enqueue):
+    holders = ()
     if changed or scopes:
         conn.execute("UPDATE daecore_meta SET value=CAST(value AS INTEGER)+1 WHERE key='project_link_revision'")
         _rows.advance_record_revision(conn)
         holders = [row[0] for row in conn.execute(
             'SELECT DISTINCT holder_id FROM canonical_citations WHERE scope IN (SELECT value FROM json_each(?))',
             (json.dumps(sorted(scopes)),))]
-        for holder in holders:
-            _rows.enqueue_projection(conn, holder, 'links')
+        if enqueue:
+            for holder in holders:
+                _rows.enqueue_projection(conn, holder, 'links')
         _rows.advance_links_revision(conn, holders)
+    return tuple(holders)
 
 
 def reconcile_restored_projects(conn, registered, missing):
@@ -80,21 +92,47 @@ def reconcile_restored_projects(conn, registered, missing):
         conn.execute("UPDATE daecore_meta SET value=CAST(value AS INTEGER)+1 WHERE key='project_link_revision'")
 
 
-def link_projects(conn, registry, target, accepted):
-    """Bind reviewed originals directly to their registered destination."""
-    entry = registry.get(target.original_id)
-    if entry is None or entry.availability == 'removing':
-        raise ValueError('the selected project is being removed')
-    records = conn.execute(f'SELECT {_COLUMNS} FROM workspace_aliases')
-    view = ProjectView(registry, (ProjectDescriptor(*row) for row in records))
-    destination = view.descriptors.get(target.original_id)
-    if destination is None or not destination.minted_here or destination.linked_id is not None:
-        raise ValueError('a project link needs a registered local destination')
-    eligible = set(view.offers(entry, target.remote))
-    for offer in accepted:
-        if tuple(offer) not in eligible:
-            raise ValueError('the project link offer changed; review the folder again')
-    sources = {offer[0] for offer in accepted}
-    conn.executemany('UPDATE workspace_aliases SET linked_id=? WHERE original_id=? AND linked_id IS NULL',
-                     ((entry.workspace_id, source) for source in sources))
-    return sources
+def link_projects(conn, registry, pairs, *, changed, enqueue):
+    """Bind each original directly to a registered local project in the caller's transaction."""
+    from daecore.workspace.identity import portable_remote
+
+    sources = {source for source, _ in pairs}
+    if pairs:
+        targets = {target for _, target in pairs}
+        registered = {e.workspace_id: e for e in registry.workspaces} if registry else {}
+        if sources & (targets | registered.keys()) or len(sources) != len(pairs):
+            raise ValueError('a project link needs a distinct, unregistered original')
+        if any(key not in registered or registered[key].availability == 'removing' for key in targets):
+            raise ValueError('the selected project is missing or being removed')
+        stored = {row[0]: row[1:] for row in conn.execute(
+            'SELECT original_id, minted_here, linked_id FROM workspace_aliases '
+            'WHERE original_id IN (SELECT value FROM json_each(?))', (json.dumps(sorted(targets)),))}
+        if any(tuple(facts) != (1, None) for facts in stored.values()):
+            raise ValueError('a project link needs a registered local destination')
+        # A registry can predate the creation of this installation's memory store.
+        missing = (registered[key] for key in sorted(targets - stored.keys()))
+        conn.executemany(f'INSERT INTO workspace_aliases ({_COLUMNS}) VALUES (?,?,?,?,?,?,?)',
+                         (astuple(ProjectDescriptor.local(e, portable_remote(e.git_remote))) for e in missing))
+        cursor = conn.execute("UPDATE workspace_aliases SET linked_id=json_extract(pair.value,'$[1]') "
+                              "FROM json_each(?) pair WHERE original_id=json_extract(pair.value,'$[0]') AND linked_id IS NULL",
+                              (json.dumps(pairs),))
+        if cursor.rowcount != len(sources):
+            raise ValueError('the selected project is already linked or missing')
+    return _finish(conn, sources, changed=changed, enqueue=enqueue)
+
+
+def apply_import(conn, plan, pairs, *, enqueue):
+    plan.confirmed(pairs)
+    conn.executemany(f'INSERT INTO workspace_aliases ({_COLUMNS}) VALUES (?,?,?,?,?,?,?)',
+                     (astuple(row) for row in plan.missing))
+    return link_projects(conn, plan.registry, pairs, changed=bool(plan.missing), enqueue=enqueue)
+
+
+def citation_work_bytes(conn, scopes):
+    """Budget the full holder payload and SQLite page overhead for each selected citation."""
+    if not scopes:
+        return 0
+    return conn.execute(
+        'SELECT coalesce(sum(length(CAST(r.document AS BLOB)) + 4096),0) FROM canonical_citations c '
+        'JOIN records r ON r.id=c.holder_id WHERE c.scope IN (SELECT value FROM json_each(?))',
+        (json.dumps(scopes),)).fetchone()[0]

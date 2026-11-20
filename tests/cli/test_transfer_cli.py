@@ -38,14 +38,14 @@ def terminal(monkeypatch, capsys):
             return self.fd
 
     @contextmanager
-    def attached():
+    def attached(answers='y\n'):
         with open(os.devnull, 'rb') as device:
             if os.name == 'nt':
                 import ctypes
 
                 monkeypatch.setattr(ctypes.windll.kernel32, 'GetConsoleMode', lambda *_: 1)
             for name in ('stdin', 'stdout', 'stderr'):
-                stream = StringIO('y\n') if name == 'stdin' else getattr(sys, name)
+                stream = StringIO(answers) if name == 'stdin' else getattr(sys, name)
                 monkeypatch.setattr(sys, name, Console(stream, device.fileno()))
             yield
     return attached
@@ -250,13 +250,13 @@ def test_operator_sees_one_scope_prompt_and_code_never_enters_json(monkeypatch, 
     else:
         monkeypatch.setattr(transfer, 'read_export_code', lambda *args, **kwargs: code.reveal())
 
-        def engine(config, *, file, enter_code, approve, progress, show_time, offer_delete):
+        def engine(config, *, file, enter_code, approve, approve_link, progress, show_time, offer_delete):
             assert progress is None
             assert offer_delete is None
             calls.append(file)
             assert enter_code(1, None) == code.reveal()
             assert approve(SimpleNamespace(manifest=manifest, new_records=1, already_here=0, skipped_records=0,
-                                           withheld_records=1, removed_links=0, space=()))
+                                           withheld_records=1, removed_links=0, space=(), project_offers=()))
             return ImportOutcome(True, 'Saved memories added', exporting_device='Test device', counts={'records': 1},
                                  verified=True, file_disposition='kept')
         monkeypatch.setattr(transfer, 'import_memories', engine)
@@ -280,6 +280,35 @@ def test_operator_sees_one_scope_prompt_and_code_never_enters_json(monkeypatch, 
         assert 'Test device, exported' in streams.err
         assert '1 memory to your saved memories' in streams.err
         assert 'Withheld by this device' in streams.err and '1 memory' in streams.err
+
+
+def test_json_project_approval_uses_the_terminal_and_preserves_a_decline(tmp_path, monkeypatch, capsys, terminal):
+    from daecore.memory.store import MemoryStore
+    from daecore.workspace.registry import load_registry
+    from tests.transfer._harness import TransferHomes, cli_operation
+    from tests.transfer._project_fixture import seed_linkable_project
+
+    homes = TransferHomes(tmp_path)
+    homes.seed_source(imported=False, owned=0)
+    homes.prepare_destination()
+    seed_linkable_project(homes)
+    exported, code = homes.export()
+    assert exported.ok, exported.detail
+    monkeypatch.setattr(transfer, 'read_export_code', lambda *_args, **_kwargs: code.reveal())
+    args = build_parser().parse_args(['memory', 'import', str(exported.path), '--json'])
+    capsys.readouterr()
+    with homes.receiving() as config, cli_operation('memory import'), terminal('y\n\n'):
+        assert args.memory_func(args) == exit_codes.OK
+    streams = capsys.readouterr()
+    result = json.loads(streams.out)
+    assert result['counts']['records'] == 1 and result['file_disposition'] == 'kept'
+    assert streams.err.index('Import? [y/N]') < streams.err.index('Link Destination')
+    assert streams.err.count('[y/N]') == 2 and 'Updating search' not in streams.err
+    assert code.reveal() not in streams.out + streams.err
+    from contextlib import closing
+
+    with homes.as_destination(), closing(MemoryStore(config)) as store:
+        assert store.database.project_view(load_registry()).descriptors['ws-original'].linked_id is None
 
 
 @pytest.mark.parametrize('fault', ['write', 'flush'])

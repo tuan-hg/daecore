@@ -30,7 +30,7 @@ def main() -> int:
     with model_free_release_stack(embedder=FakeEmbedder(dim=768)), operation_scope(operation_type, initiator=Initiator.CLI):
         outcome = import_memories(
             load_config(), file=Path(sys.argv[1]), enter_code=lambda *_: sys.stdin.readline().strip(),
-            approve=lambda _: True,
+            approve=lambda _: True, approve_link=lambda _: True,
             progress=lambda stage, detail: print(f'[{stage}] {detail}', file=sys.stderr),
         )
     print(json.dumps(outcome.to_dict(), sort_keys=True))

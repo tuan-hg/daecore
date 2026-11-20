@@ -7,7 +7,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from daecore import disk_capacity, file_probe, term
 from daecore.file_read import open_checked_regular
@@ -37,6 +37,9 @@ from daecore.transfer.publication import (
 )
 from daecore.transfer.publish import publish_import
 
+if TYPE_CHECKING:
+    from daecore.workspace.project_links import ProjectOffer
+
 
 @dataclass(frozen=True)
 class ImportPreview:
@@ -47,6 +50,7 @@ class ImportPreview:
     withheld_records: int
     removed_links: int
     space: tuple[disk_capacity.VolumeCapacity, ...] = ()
+    project_offers: tuple[ProjectOffer, ...] = ()
 
 
 def _unlock(reader, enter_code, report):
@@ -68,7 +72,35 @@ def _unlock(reader, enter_code, report):
     raise TransferRefusal('export_code_wrong', 'The export file could not be opened in three attempts')
 
 
-def _publish_staged(config, home, job, master, space, approve, progress, terminal):
+def _link_replay(config, job, master, plan, pairs):
+    from contextlib import closing
+
+    from daecore.memory.store import MemoryStore, StoreNotProvisionedError
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope, yield_operation_admission
+    from daecore.security.key_material import derive_memory_key
+    from daecore.workspace.config_transaction import (
+        config_transaction_path,
+        configuration_writer_locks,
+    )
+    from daecore.workspace.registry import load_registry
+
+    with yield_operation_admission(), operation_scope(INTERNAL_OPERATION_TYPES['import-project-links'],
+                                                     initiator=Initiator.INTERNAL), configuration_writer_locks():
+        if file_probe.path_exists(config_transaction_path()):
+            raise TransferRefusal('destination_not_ready', 'finish the pending project change before adding links',
+                                  repair=REPAIR_DOCTOR)
+        try:
+            existing = MemoryStore(config, create=False, encryption_key=derive_memory_key(master))
+        except StoreNotProvisionedError:
+            return False
+        with closing(existing) as store:
+            return store.link_replayed_projects(load_registry(), job.manifest, job.manifest_digest,
+                                                plan.projects.observation, pairs)
+
+
+def _publish_staged(config, home, job, master, space, approve, approve_link, progress, terminal):
     from daecore.testing.crashpoints import crashpoint
     from daecore.time_utils import utc_now
 
@@ -92,16 +124,29 @@ def _publish_staged(config, home, job, master, space, approve, progress, termina
                 if check_result_binding(home, manifest.export_id, job.manifest_digest) is None:
                     raise TransferRefusal('completion_missing', 'the result of the previous import is missing',
                                           repair=REPAIR_DOCTOR)
-                return ImportOutcome(True, 'Nothing new to add', **common, counts=dict.fromkeys(PUBLICATION_COUNT_KEYS, 0),
-                                     erasure_withheld=len(plan.refused), **adjustments), None
+            preview_space = space
+            if plan.projects and plan.projects.citation_bytes:
+                report('Checking free space', None)
+                preview_space = check_import_space(config, home, manifest, master, citation_bytes=plan.projects.citation_bytes,
+                                                   staged=True)
             preview = ImportPreview(manifest=manifest, new_records=len(plan.accepted), withheld_records=len(plan.refused),
-                                    space=space, **adjustments)
-            if not approve(preview):
+                                    space=preview_space, project_offers=plan.project_offers, **adjustments)
+            if (not decisions.already_applied or plan.project_offers) and not approve(preview):
                 raise TransferRefusal('declined', 'Adding memories was cancelled')
+            pairs = tuple((o.original_id, o.targets[0].workspace_id) for o in plan.project_offers
+                          if len(o.targets) == 1 and approve_link is not None and approve_link(o))
+            if decisions.already_applied:
+                if pairs:
+                    report('Linking projects', None)
+                    if not _link_replay(config, job, master, plan, pairs):
+                        continue
+                return ImportOutcome(True, 'Project links updated' if pairs else 'Nothing new to add',
+                                     **common, counts=dict.fromkeys(PUBLICATION_COUNT_KEYS, 0),
+                                     erasure_withheld=len(plan.refused), **adjustments), None
             crashpoint('import-validated-pre-publish')
             try:
                 result = publish_import(config, state=job, master_key=master,
-                                        approved_digest=decisions.digest, progress=progress)
+                                        approved_digest=plan.approval_digest(pairs), pairs=pairs, progress=progress)
                 break
             except TransferRefusal as exc:
                 if exc.code != 'preview_changed':
@@ -116,7 +161,8 @@ def _publish_staged(config, home, job, master, space, approve, progress, termina
 
 
 def import_memories(config: Any, *, file: Path, enter_code: Callable[[int, str | None], str | None],
-                    approve: Callable[[ImportPreview], bool], progress: Progress | None = None,
+                    approve: Callable[[ImportPreview], bool], approve_link: Callable[[ProjectOffer], bool] | None = None,
+                    progress: Progress | None = None,
                     offer_delete: Callable[[ImportOutcome, Path], bool] | None = None,
                     show_time: Callable[[datetime], str] | None = None) -> ImportOutcome:
     from daecore._exclusive_lock import lock_fault
@@ -183,7 +229,7 @@ def import_memories(config: Any, *, file: Path, enter_code: Callable[[int, str |
                     job = staging.enter_context(ImportJob.stage(
                         area, derive_transfer_key(master), reader, check_space=check_space,
                     ))
-                outcome, group = _publish_staged(config, home, job, master, space, approve, progress, terminal)
+                outcome, group = _publish_staged(config, home, job, master, space, approve, approve_link, progress, terminal)
                 report('Finishing the import', None)
             if group is not None:
                 crashpoint('import-released-pre-cleanup')

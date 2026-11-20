@@ -323,10 +323,16 @@ def build_converted_record(
         MemoryRecord,
     )
     from daecore.memory.records.validation import validate_record
+    from daecore.workspace.identity import is_workspace_id
 
     body = str(winner['content'])
     subject_id = str(winner['id'])
     others = [payload for payload in contributors if payload is not winner]
+    project = winner.get('workspace_id')
+    if any(payload.get('workspace_id') != project for payload in others):
+        project = None
+    if project is not None and (not isinstance(project, str) or not is_workspace_id(project)):
+        project = None
     notes = _combined_annotations(body, winner.get('metadata') or {}, others)
     phrasings = _combined_phrasings(body, winner.get('metadata') or {}, others)
     metadata: dict[str, Any] = {CONTINUITY_PROVENANCE_KEY: target.provenance()}
@@ -348,7 +354,7 @@ def build_converted_record(
         updated_at=max(target.last_seen, target.first_seen),
         evidence={},
         metadata=metadata,
-        workspace_id=None,
+        workspace_id=project,
         correction_revision_identity=None,
     )
     creation = MemoryEvent.from_dict(

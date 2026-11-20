@@ -293,7 +293,13 @@ def memory_import(*, mixed=False, finish='kept', enough_space=True):
             screen.finish(ImportOutcome(False, f'the import {space_detail(volume)}',
                                         refusal_code='insufficient_space'))
             return
-        screen.approve_import(ImportPreview(manifest, added, kept, skipped, withheld, links, (volume,)), input_fn=_answer_yes)
+        from daecore.workspace.project_links import ProjectOffer, ProjectTarget
+
+        offers = (ProjectOffer('ws-old', 'Atlas (from LAPTOP-OLD)', 'same Git remote', (ProjectTarget('ws-local', 'Atlas', 'code.example/atlas'),)),) if mixed else ()
+        screen.approve_import(ImportPreview(manifest, added, kept, skipped, withheld, links, (volume,), offers),
+                              input_fn=_answer_yes)
+        for offer in offers:
+            screen.approve_link(offer, input_fn=_answer_yes)
         screen.progress('Updating search', None)
         screen.progress('Verifying saved memories', None)
         outcome = ImportOutcome(True, 'Saved memories added', exporting_device=manifest.device_label,
@@ -405,7 +411,7 @@ def prompts():
 
     term.confirm('Apply the previewed changes?', input_fn=lambda: 'n')
     term.block('n')
-    from daecore.cli.commands.add import project_link_prompt
+    from daecore.cli.common import project_link_prompt
 
     term.confirm(project_link_prompt('Atlas (removed)', 'Atlas', 'same name'), input_fn=lambda: 'n')
     term.block('n')

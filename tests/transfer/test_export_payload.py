@@ -132,6 +132,7 @@ def test_damaged_tail_rolls_back_preceding_authenticated_members(tmp_path, cut):
 def test_export_bounds_apply_to_claims_and_streamed_bytes(tmp_path, monkeypatch, limit):
     lines = record_and_event()
     manifest = manifest_for(lines, records=1, preserved_records=1, events=1)
+    header = manifest.line()
     if limit == 'member':
         monkeypatch.setattr(contracts, 'MAX_MEMBER_BYTES', len(lines[0]) - 1)
     elif limit == 'manifest':
@@ -140,12 +141,13 @@ def test_export_bounds_apply_to_claims_and_streamed_bytes(tmp_path, monkeypatch,
         monkeypatch.setattr(contracts, 'MAX_TOTAL_BYTES', manifest.total_bytes - 1)
     elif limit == 'total-actual':
         manifest = replace(manifest, total_bytes=len(lines[0]))
+        header = manifest.line()
         monkeypatch.setattr(contracts, 'MAX_TOTAL_BYTES', manifest.total_bytes)
     elif limit == 'facts-actual':
         monkeypatch.setattr(members, 'MAX_VALIDATION_FACTS', 3)
     else:
         monkeypatch.setattr(contracts, 'MAX_VALIDATION_FACTS', 2)
-    assert_refused(tmp_path, manifest.line() + b''.join(lines), 'limit_exceeded')
+    assert_refused(tmp_path, header + b''.join(lines), 'limit_exceeded')
 
 
 @pytest.mark.parametrize('field', ['manifest', 'member'])
@@ -253,3 +255,40 @@ def test_unknown_member_types_are_refused_on_intake_and_encoding() -> None:
         encode_member('edge', {})
     with pytest.raises(TransferRefusal, match='unknown member kind'):
         decode_member(b'{"member":"edge","edge":{}}\n')
+
+
+@pytest.mark.parametrize('invalid', ['older-format', 'no-projects', 'extra-field', 'unsafe-remote', 'path-label',
+                                     'duplicate', 'order', 'missing-descriptor', 'unreferenced'])
+def test_file_intake_rejects_invalid_project_manifests_before_staging_commits(tmp_path, invalid):
+    from daecore.workspace.project_links import PortableProject
+    from tests._helpers.records import make_created_event
+
+    record = make_record('Project scoped record', workspace_id='ws-a')
+    lines = [members.encode_member('record', record.to_dict()), members.encode_member('event', make_created_event(record.id, at=record.created_at).to_dict())]
+    p = PortableProject('ws-a', 'Atlas', None, 'First device')
+    raw = json.loads(replace(manifest_for(lines, records=1, preserved_records=1, events=1), projects=(p,)).line())
+    rows = raw['projects']
+    if invalid == 'older-format':
+        raw['version'] = 1
+    elif invalid == 'no-projects':
+        del raw['projects']
+    elif invalid == 'extra-field':
+        rows[0]['linked_id'] = 'ws-local'
+    elif invalid == 'unsafe-remote':
+        rows[0]['remote'] = 'https://user:secret@git.example/team/atlas'
+    elif invalid == 'path-label':
+        rows[0]['from_label'] = 'C:/private'
+    elif invalid == 'duplicate':
+        rows.extend(rows.copy())
+    elif invalid == 'order':
+        rows.insert(0, replace(p, original_id='ws-z').export_fields())
+    elif invalid == 'missing-descriptor':
+        rows.clear()
+    else:
+        rows.append(replace(p, original_id='ws-z').export_fields())
+    code = 'manifest_invalid'
+    if invalid == 'older-format':
+        code = 'export_version_unsupported'
+    elif invalid in {'missing-descriptor', 'unreferenced'}:
+        code = 'payload_invalid'
+    assert_refused(tmp_path, contracts.canonical_json(raw) + b'\n' + b''.join(lines), code)

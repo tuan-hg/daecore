@@ -14,14 +14,16 @@ from pathlib import Path
 from typing import Any
 
 
-def verify(home: Path, expected: dict[str, Any]) -> dict[str, Any]:
+def verify(home: Path, expected: dict[str, Any], *, projects=(), scopes=()) -> dict[str, Any]:
     import hashlib
     from contextlib import ExitStack, closing
+    from itertools import batched
 
     from daecore.config import load_config
     from daecore.memory.canonical.location import resolve_memory_store_location
     from daecore.memory.citation_upkeep import workspace_roots
     from daecore.memory.index_projection import (
+        project_linked_citations,
         require_projection_profile,
         verify_selected_projection,
     )
@@ -33,6 +35,7 @@ def verify(home: Path, expected: dict[str, Any]) -> dict[str, Any]:
     from daecore.storage.index.pointer import resolve_index_path
     from daecore.transfer.receipt import (
         identity_sha256,
+        projects_sha256,
         update_json_digest,
         validate_publication_identity,
     )
@@ -64,6 +67,22 @@ def verify(home: Path, expected: dict[str, Any]) -> dict[str, Any]:
         conn = resources.enter_context(closing(open_db_readonly(
             index_path, encryption_key=derive_index_key(bytes(master.key)), allow_wal=True)))
         require_projection_profile(conn, config, dimensions)
+        if identity_sha256(scopes) != expected['project_scopes_sha256']:
+            return {'ok': False, 'detail': 'the confirmed project scopes changed'}
+        judgements = hashlib.sha256()
+        holder_ids = []
+        if scopes:
+            selected = frozenset(scopes)
+            with closing(store.database.kept_project_citations(scopes, expected['store_before']['records'])) as holders:
+                for kept in batched(holders, 64):
+                    holder_ids.extend(record.id for record in kept)
+                    project_linked_citations(conn, kept, selected, roots, judgements, verify=True)
+        if judgements.hexdigest() != expected['project_judgements_sha256']:
+            return {'ok': False, 'detail': 'the saved project citation judgements changed'}
+        rows = roots.projects.descriptors
+        if (any(key not in rows for key in projects)
+                or projects_sha256((rows[key] for key in projects), holder_ids) != expected['projects_sha256']):
+            return {'ok': False, 'detail': 'the saved project links or their citation holders changed'}
         erasure_floor = store.database.erasure_generation_floor()
         members = resources.enter_context(closing(store.database.verified_import_members(expected['store_before'])))
         for kind, item in members:
@@ -136,7 +155,7 @@ def main() -> int:
     operation_hooks.install()
     try:
         payload = json.load(sys.stdin)
-        result = verify(Path(payload['home']), payload['expected'])
+        result = verify(Path(payload['home']), payload['expected'], projects=payload['projects'], scopes=payload['scopes'])
     except Exception as exc:  # noqa: BLE001 - the verdict is the whole output
         from daecore.term import reason
 

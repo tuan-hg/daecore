@@ -15,6 +15,9 @@ from daecore.transfer.contracts import (
 
 _IDENTITY_FIELDS = frozenset({
     'schema_version',
+    'projects_sha256',
+    'project_scopes_sha256',
+    'project_judgements_sha256',
     'counts',
     'current_count',
     'record_ids_sha256',
@@ -29,11 +32,24 @@ _IDENTITY_FIELDS = frozenset({
     'exclusion_authority',
     'cancellation_recovery',
 })
+
+
 def identity_sha256(values: Iterable[str]) -> str:
     digest = hashlib.sha256()
     for value in sorted(str(item) for item in values):
         digest.update(value.encode('utf-8'))
         digest.update(b'\n')
+    return digest.hexdigest()
+
+
+def projects_sha256(projects, holders) -> str:
+    from dataclasses import asdict
+
+    digest = hashlib.sha256()
+    for descriptor in sorted(projects, key=lambda d: d.original_id):
+        update_json_digest(digest, dict(asdict(descriptor), minted_here=bool(descriptor.minted_here)))
+    for holder in sorted(holders):
+        update_json_digest(digest, {'citation_holder': holder})
     return digest.hexdigest()
 
 
@@ -83,7 +99,7 @@ def validate_publication_identity(value: object) -> dict[str, Any]:
     digest_fields = (
         'index_generation_sha256', 'record_ids_sha256', 'current_ids_sha256', 'record_payloads_sha256',
         'event_payloads_sha256', 'correction_payloads_sha256',
-        'index_memory_ids_sha256',
+        'index_memory_ids_sha256', 'projects_sha256', 'project_scopes_sha256', 'project_judgements_sha256',
     )
     if any(not is_sha256(value.get(field)) for field in digest_fields):
         raise TransferRefusal('receipt_invalid', 'publication digest is malformed')

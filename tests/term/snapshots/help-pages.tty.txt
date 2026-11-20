@@ -75,9 +75,9 @@ Options
   --json                Emit a JSON result; applying changes requires --yes
 
 Notes
-  When a removed project matches this folder, you can link its saved memories to
-  this workspace. With --yes, links stay available to review the next time you
-  run daecore add interactively.
+  When a removed project or a project from another device matches this folder,
+  you can link its saved memories here. With --yes, links stay available to
+  review the next time you run daecore add interactively.
 
 Examples
   daecore add .
@@ -698,7 +698,8 @@ Options
 
 Notes
   Enter the code in an interactive terminal. Review which memories will be
-  added. This device keeps its own copy of any exact match.
+  added. This device keeps its own copy of any exact match. After approval, you
+  can link matching projects. Import the file again to reconsider a link.
 
 Examples
   daecore memory import memories.daecore

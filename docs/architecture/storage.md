@@ -374,9 +374,12 @@ The operator sees exact counts before approving. The writer encrypts the file
 in the destination folder, checks for intervening forget decisions and publishes
 it without overwriting another file. Only then does the code appear.
 
-Saved memories keep their identities and history. Agent memory becomes saved
-memory with its references converted. Repeat saves and adoption events retain
-authorship. Usage, attention credit and agent connections stay local. Each
+Saved memories keep their identities and history. The encrypted manifest describes
+each project named by the saved records, events and corrections. Its ID and label
+describe attribution. Document access depends on this device’s registered folders.
+Agent memory becomes saved memory with its references converted. It keeps a
+project when every contributing note belongs to that project. Repeat saves and
+adoption events retain authorship. Usage, attention credit and agent connections stay local. Each
 device keeps its own forget ledger. An export taken before a forget can still
 contain the forgotten memory, and an intentional later save of the same words
 starts a new incarnation of that memory.
@@ -400,10 +403,9 @@ arrival audit per export file. Repeating the same import adds no further entry.
 An interrupted attempt can start over from the original file.
 
 The [publication owner](../../src/daecore/transfer/publish.py) rechecks the
-approved decisions under the offline maintenance fence. If they changed, the
+approved memory decisions, project matches and competing folders under the offline maintenance fence. If they changed, the
 operator sees a new preview. Before changing the store, Daecore pins a recovery
-checkpoint. It updates search only for arriving memories, building a memory-only
-generation if needed. A fresh process verifies the published identities and
+checkpoint. Descriptors and accepted links are committed with the memories. Search updates cover arriving memories and existing citations affected by a link. A first import can build a memory-only generation. A later import of the same file can confirm outstanding links and queue their citation updates without publishing memories again. A fresh process verifies the published identities and
 their search state. Before the result is sealed, rollback restores the store
 from the checkpoint and uses a journal to undo the affected index changes. The job
 seals the verified result against the export id, manifest digest, maintenance

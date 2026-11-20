@@ -49,6 +49,7 @@ from daecore.transfer.members import (
     rewrite_event_references,
     rewrite_record_references,
 )
+from daecore.workspace.project_links import ProjectView
 
 _STAGING_DDL = (
     'CREATE TABLE IF NOT EXISTS members ('
@@ -234,6 +235,8 @@ class SourceSnapshot:
     incarnations: dict[str, str]
     withheld_native_records: int
     """Native records kept back because this device permanently forgot that memory."""
+    project_view: ProjectView
+    project_ids: frozenset[str]
     converted_kinds: tuple[str, ...] = ()
     native_identities: frozenset[str] = frozenset()
     erasure_generation: int = 0
@@ -408,6 +411,7 @@ def capture_source_snapshot(
         raise
     try:
         conversion = _Conversion(mapping={}, natives={}, withheld=set())
+        project_view = ProjectView(None)
         try:
             store = MemoryStore(config, create=False, recovery_ro=True, encryption_key=derive_memory_key(master_key))
         except StoreNotProvisionedError:
@@ -417,7 +421,7 @@ def capture_source_snapshot(
             admission = _source_erasure_admission(config, floor, master_key)
             if store is not None:
                 _refuse_unapplied_erasure(config, store)
-                conversion = _stage_body_members(store, staging, admission)
+                conversion, project_view = _stage_body_members(store, staging, admission)
                 # An erasure sealed while the snapshot was read would have
                 # travelled as live rows; the read is one transaction, so a
                 # second look after it closes the window.
@@ -472,6 +476,8 @@ def capture_source_snapshot(
             staging=staging,
             incarnations=validator.incarnations,
             withheld_native_records=conversion.withheld_native_records,
+            project_view=project_view,
+            project_ids=frozenset(validator.project_ids),
             converted_kinds=tuple(sorted({kind for native in conversion.offered_targets() for kind in native.kinds})),
             native_identities=frozenset(target_id for target_id, native in conversion.natives.items()
                                         if not native.owned_canonical and target_id not in conversion.withheld),
@@ -627,9 +633,10 @@ def _stage_body_members(
     store: Any,
     staging: ExportStaging,
     admission: Any,
-) -> _Conversion:
+) -> tuple[_Conversion, ProjectView]:
     from daecore.memory.mirrored_documents import MirroredFiles
     from daecore.memory.records.coordinates import Origin
+    from daecore.workspace.registry import Registry, load_registry
 
     mapping: dict[str, str] = {}
     natives: dict[str, NativeTarget] = {}
@@ -655,12 +662,15 @@ def _stage_body_members(
     def retained(event):
         return event.record_id not in mapping and owned_event_transfers(event)
 
-    with closing(store.database.iter_transfer_snapshot(retained_event=retained)) as members:
-        if next(members, (None, None))[0] != 'meta':
+    registry = load_registry() or Registry()
+    with closing(store.database.iter_transfer_snapshot(retained_event=retained, project_registry=registry)) as members:
+        kind, metadata = next(members, (None, None))
+        if kind != 'meta':
             raise TransferRefusal('source_state_inconsistent', 'this device’s memory snapshot has no opening metadata',
                                   repair=REPAIR_DOCTOR)
         # Read consent after the first store read pins the view containing these native records.
         ledger = _source_consent()
+        project_view = metadata['projects']
         for sequence, (kind, item) in enumerate(members, start=1):
             if kind == 'meta':
                 raise TransferRefusal('source_state_inconsistent', 'this device’s memory snapshot repeated its opening metadata',
@@ -730,7 +740,7 @@ def _stage_body_members(
         natives=natives,
         withheld=withheld,
         citing_incarnations=citing_incarnations,
-    )
+    ), project_view
 
 
 def _require_live_family(record: Any, ledger: dict[str, dict[str, Any]]) -> None:

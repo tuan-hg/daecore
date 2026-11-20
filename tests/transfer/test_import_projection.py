@@ -210,7 +210,7 @@ def test_fresh_verifier_detects_scoped_damage_even_with_the_same_identity_count(
                 assert changed.rowcount == 1
                 conn.commit()
         with pytest.raises(TransferError, match=reason):
-            verify_in_fresh_process(homes.destination, expected=proof)
+            verify_in_fresh_process(homes.destination, expected=proof, projects=(new.citations[0]['target_binding']['scope'],))
 
 
 def test_a_superseded_obligation_refuses_the_whole_acknowledgement(homes):

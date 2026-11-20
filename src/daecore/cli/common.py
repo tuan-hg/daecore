@@ -10,6 +10,10 @@ if TYPE_CHECKING:
     from daecore.memory.action_preflight import MemoryActionRefusal
 
 
+def project_link_prompt(original: str, target: str, reason: str) -> str:
+    return f'Link {original} to {target} here ({reason})?'
+
+
 def shown_error(error: BaseException | MemoryActionRefusal, *, machine: bool = False) -> str:
     """Explain reference refusals for people and show local times (exact for JSON)."""
     from daecore.evidence_identity import EvidenceIdentityError, MalformedEvidenceReference

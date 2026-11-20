@@ -147,8 +147,7 @@
         "backup",
         "config",
         "daemon",
-        "retrieval",
-        "workspace"
+        "retrieval"
       ]
     },
     "workspace": {

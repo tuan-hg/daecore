@@ -64,7 +64,7 @@ Exit codes: 0 success; 1 failed; 2 invalid usage; 3 the new index is incomplete;
 
 Add a workspace's files to Daecore
 
-When a removed project matches this folder, you can link its saved memories to this workspace. With --yes, links stay available to review the next time you run daecore add interactively.
+When a removed project or a project from another device matches this folder, you can link its saved memories here. With --yes, links stay available to review the next time you run daecore add interactively.
 
 | Argument | Meaning |
 |---|---|
@@ -468,7 +468,7 @@ Exit codes: 0 success; 1 failed; 2 invalid usage; 5 the on/off state could not b
 
 Add saved memories from an export file
 
-Enter the code in an interactive terminal. Review which memories will be added. This device keeps its own copy of any exact match.
+Enter the code in an interactive terminal. Review which memories will be added. This device keeps its own copy of any exact match. After approval, you can link matching projects. Import the file again to reconsider a link.
 
 | Argument | Meaning |
 |---|---|

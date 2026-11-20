@@ -15,6 +15,7 @@ from daecore.memory.canonical.reference_cleanup import (
     owned_references,
 )
 from daecore.memory.records.continuity_provenance import CONTINUITY_NATIVE_RECORDS_KEY
+from daecore.memory.records.contracts import ASSERTION_EVENT_TYPES
 from daecore.transfer.classification import CorrectionFacts
 from daecore.transfer.contracts import (
     MAX_MEMBER_BYTES,
@@ -25,11 +26,40 @@ from daecore.transfer.contracts import (
     converted_creation_event_id,
 )
 from daecore.transfer.event_policy import owned_event_transfers
+from daecore.workspace.identity import is_workspace_id
 
 MEMBER_RECORD = 'record'
 MEMBER_EVENT = 'event'
 MEMBER_CORRECTION = 'correction'
 MEMBER_ORDER = (MEMBER_RECORD, MEMBER_EVENT, MEMBER_CORRECTION)
+
+
+def member_project_ids(kind: str, data: dict[str, Any]) -> set[str]:
+    """Only structured project attribution and document locators name a project."""
+    values = []
+    citations = ()
+    if kind == MEMBER_RECORD:
+        values.append(data.get('workspace_id'))
+        values.extend(data['metadata'].get('corroboration_origins') or ())
+        citations = data.get('citations') or ()
+    elif kind == MEMBER_EVENT:
+        metadata = data['metadata']
+        assertion = metadata.get('assertion')
+        if data['event_type'] in ASSERTION_EVENT_TYPES and isinstance(assertion, dict):
+            values.append(assertion.get('workspace_id'))
+        if data['event_type'] == 'citations_changed':
+            citations = metadata['added']
+    elif kind == MEMBER_CORRECTION:
+        assertion = data['operation']['assertion']
+        if assertion:
+            values.append(assertion['workspace_id'])
+        for slot in data['participants']:
+            preimage = slot['preimage'] or {}
+            values.extend(preimage.get('provenance', {}).get('corroboration_origins', ()))
+    for entry in citations:
+        values.append(entry['target_binding'].get('scope'))
+    return {value for value in values if isinstance(value, str) and is_workspace_id(value)}
+
 
 # Reserved native-import metadata about the exporting device. Common domain names
 # such as ``source_path`` are intentionally absent: an owned record may use
@@ -361,6 +391,7 @@ class MemberValidator:
 
     def __init__(self, *, export_id: str | None = None, kept_instances: dict[str, str] | None = None) -> None:
         self.export_id = export_id
+        self.project_ids: set[str] = set()
         self._kept_instances = kept_instances or {}
         self.record_ids: set[str] = set()
         self.incarnations: dict[str, str] = {}
@@ -412,6 +443,16 @@ class MemberValidator:
     # -- observation ---------------------------------------------------------
 
     def observe(self, kind: str, data: dict[str, Any]) -> Any:
+        item = self._validate_member(kind, data)
+        try:
+            added = member_project_ids(kind, data) - self.project_ids
+        except (AttributeError, KeyError, TypeError) as exc:
+            raise TransferRefusal('payload_invalid', 'invalid project attribution in the export file') from exc
+        self._add_facts(len(added))
+        self.project_ids.update(added)
+        return item
+
+    def _validate_member(self, kind: str, data: dict[str, Any]) -> Any:
         from daecore.memory.records.correction_history.erasure import entry_succession_instances
         from daecore.memory.records.succession import succession_instances
 

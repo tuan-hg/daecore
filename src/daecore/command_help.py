@@ -108,7 +108,8 @@ COMMANDS: Mapping[str, CommandHelp] = MappingProxyType({
     'memory import': CommandHelp(
         'Add saved memories from an export file',
         notes=('Enter the code in an interactive terminal. Review which memories will be added. '
-               'This device keeps its own copy of any exact match.',),
+               'This device keeps its own copy of any exact match. After approval, you can link matching projects. '
+               'Import the file again to reconsider a link.',),
         see_also='For Claude Code or Codex agent memory on this device, use `daecore sync connect`.',
         examples=('daecore memory import memories.daecore',),
         exits={_OK: None, _FAILED: None, _DISABLED: None},
@@ -146,7 +147,7 @@ COMMANDS: Mapping[str, CommandHelp] = MappingProxyType({
     # --- Workspaces ----------------------------------------------------------
     'add': CommandHelp(
         "Add a workspace's files to Daecore",
-        notes=('When a removed project matches this folder, you can link its saved memories to this workspace. '
+        notes=('When a removed project or a project from another device matches this folder, you can link its saved memories here. '
                'With --yes, links stay available to review the next time you run daecore add interactively.',),
         examples=('daecore add .', 'daecore add ../notes --dry-run', 'daecore add ../notes --yes'),
         exits={_OK: None, _FAILED: None, _PARTIAL: 'workspace added but indexing incomplete', _DISABLED: None},

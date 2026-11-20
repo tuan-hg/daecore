@@ -241,11 +241,10 @@ ALLOWED: dict[str, set[str]] = {
         "subprocesses",  # The approved-refresh worker runs without a window.
     },
     "sync": {"_atomic_file", "daemon", "memory", "workspace"},
-    # Continuity transfer publishes through the offline fence; its recovery
-    # adapter binds the journal-bound rollback-snapshot primitives, while its
-    # wire validator uses memory's canonical record/reference rules; its
-    # fresh-process verifier runs without a window.
-    "transfer": {"memory", "operations", "subprocesses", "operation_files"},
+    # Export manifests use the workspace owner's portable project descriptors.
+    # Import validates canonical records, publishes under the offline fence,
+    # and runs its verifier in a fresh process.
+    "transfer": {"memory", "operations", "subprocesses", "operation_files", "workspace"},
     # operations: canonical-store and recovery-artifact guards on writers.
     # Reader acquisition contributes to the shared content-free call timing collector.
     "storage": {"_atomic_file", "assurance", "evidence_dates", "operations", "operation_files", "observability",

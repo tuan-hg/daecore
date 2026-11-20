@@ -293,6 +293,8 @@ _STATUS_COLUMNS = (
     'quote, status, resolved_document_id, target_revision, heading, span_start, span_end, heading_entry'
 )
 
+_INSERT_STATUS = f'INSERT INTO citation_statuses({_STATUS_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+
 
 def judged_statuses(conn, memory_id, citations, *, citing_scope, roots):
     view = IndexCitationView(conn, None, roots=roots)
@@ -316,6 +318,33 @@ def read_judged_statuses(conn, identities):
     rows = conn.execute(f'SELECT {_STATUS_COLUMNS} FROM citation_statuses '
                         'WHERE memory_id IN (SELECT value FROM json_each(?))', (json.dumps(identities),))
     return {tuple(row) for row in rows}
+
+
+def linked_citation_statuses(conn, holders, *, scopes, roots, verify):
+    """Rejudge selected edges of already-served holders without consuming pending memory updates."""
+    ids = [identity for identity, _, _ in holders]
+    served = {row[0] for row in conn.execute(
+        'SELECT memory_id FROM chunks WHERE memory_id IN (SELECT value FROM json_each(?))', (json.dumps(ids),))}
+    expected = set()
+    edges = set()
+    for identity, scope, entries in holders:
+        if identity not in served:
+            continue
+        citations = [(owner, entry) for owner, entry in entries
+                     if entry['target_binding']['scope'] in scopes]
+        expected.update(judged_statuses(conn, identity, citations, citing_scope=scope, roots=roots))
+        edges.update(entry['edge_id'] for _, entry in citations)
+    actual = {row for row in read_judged_statuses(conn, ids) if row[0] in edges}
+    if actual == expected:
+        return expected
+    if verify:
+        raise RuntimeError('the saved citation judgements differ from the confirmed project links')
+    changed = {row[0] for row in actual ^ expected}
+    conn.executemany('DELETE FROM citation_statuses WHERE edge_id=?', ((key,) for key in changed))
+    conn.executemany(_INSERT_STATUS, (row for row in expected if row[0] in changed))
+    for scope in {row[3] for row in expected | actual if row[0] in changed}:
+        links_changed(conn, links_key(scope))
+    return expected
 
 
 def write_citation_statuses(
@@ -344,7 +373,7 @@ def write_citation_statuses(
         delete_citation_statuses(conn, memory_id)
         links_changed(conn, links_key(citing_scope))
     conn.executemany(
-        f'INSERT INTO citation_statuses({_STATUS_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        _INSERT_STATUS,
         judged_statuses(conn, memory_id, citations, citing_scope=citing_scope, roots=roots),
     )
 

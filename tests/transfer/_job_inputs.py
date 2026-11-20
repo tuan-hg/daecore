@@ -21,6 +21,7 @@ def manifest_for(lines, **counts):
         daecore_version='1.2.3', memory_schema_version=MEMORY_SCHEMA_VERSION,
         encrypted_schema_version=ENCRYPTED_SCHEMA_VERSION,
         counts=dict.fromkeys(TRANSFER_COUNT_KEYS, 0) | counts,
+        projects=(),
         total_bytes=sum(map(len, lines)), payload_sha256=hashlib.sha256(b''.join(lines)).hexdigest(),
     )
 
@@ -50,7 +51,8 @@ def unlocked_export(lines=(), *, export_id='a' * 32, label='home', cut=False, **
 def empty_verified_result(job):
     digest = hashlib.sha256(b'').hexdigest()
     identity = {
-        'schema_version': PUBLICATION_RECEIPT_SCHEMA_VERSION,
+        'schema_version': PUBLICATION_RECEIPT_SCHEMA_VERSION, 'projects_sha256': digest, 'project_scopes_sha256': digest,
+        'project_judgements_sha256': digest,
         'counts': dict(records=0, converted_records=0, events=0, corrections=0),
         'current_count': 0, 'index_memory_count': 0, 'index_generation_sha256': digest,
         'store_before': dict(records=0, events=0, added_through=0, correction_operations=0, kept=digest, kept_audited=digest, audits=digest),

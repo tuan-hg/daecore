@@ -79,8 +79,9 @@ def observed(homes):
             sequences = rows(db, 'sqlite_sequence')
             history = list(map(tuple, db.execute('SELECT rowid,event_id FROM events ORDER BY rowid')))
             outbox = rows(db, 'projection_outbox')
+            projects = rows(db, 'workspace_aliases')
         directory = diagnostics.record_directory(base)
-        result = dict(store=canonical.whole_sha256, sequences=sequences, history=history, outbox=outbox,
+        result = dict(store=canonical.whole_sha256, sequences=sequences, history=history, outbox=outbox, projects=projects,
                       pointer=read_file(pointer_path(base)), activation=read_file(generation_activation_marker(base)),
                       diagnostics={p.relative_to(directory): p.read_bytes() for p in directory.rglob('*') if p.is_file()},
                       descriptors={}, catalogs={},
@@ -165,8 +166,10 @@ CASES.append(('search-root-registered', 'first'))
 @pytest.mark.parametrize(('boundary', 'topology'), CASES)
 def test_populated_publication_recovery(homes, boundary, topology, request):
     homes.seed_source(owned=0, imported=False)
-    added = homes.remember_on_source('Only the exporting device has this exact wording.')
+    from tests.transfer._project_fixture import seed_linkable_project
+
     homes.prepare_destination()
+    added, (holder,) = seed_linkable_project(homes)
     homes.seed_destination_record('A saved memory that must survive.')
     holds = ExitStack()
     request.addfinalizer(holds.close)
@@ -187,6 +190,8 @@ def test_populated_publication_recovery(homes, boundary, topology, request):
                     snapshot_index_copy(old, current)
                     generations.commit_generation(base, current)
             drain_and_read(base, key)
+            with closing(open_db_readonly(current, allow_wal=True)) as serving:
+                assert serving.execute('SELECT scope FROM citation_statuses WHERE memory_id=?', (holder,)).fetchone()[0] == 'ws-original'
             reader = holds.enter_context(closing(open_db_readonly(old, allow_wal=True)))
             verify_payloads(reader)
             with closing(open_db_readonly(current, allow_wal=True)) as serving:
@@ -236,6 +241,10 @@ def test_populated_publication_recovery(homes, boundary, topology, request):
         assert 'projection write reached ENOSPC' in run.stderr
         assert json.loads(run.stdout.splitlines()[-1])['refusal_code'] == 'publication_failed'
     if kill == 'import-index-descriptor-committed':
+        if topology == 'retained':
+            with homes.as_destination(), closing(open_db_readonly(current, allow_wal=True)) as serving:
+                assert tuple(serving.execute('SELECT scope,status FROM citation_statuses WHERE memory_id=?',
+                                             (holder,)).fetchone()) == ('ws-destination', 'current')
         journal, = (homes.destination / 'work').glob('transfer-rollback-*/payload')
         assert {entry.name for entry in journal.iterdir() if entry.is_dir()} == {'index-control'}
         assert (journal / 'projection.sha256').is_file()
@@ -255,6 +264,19 @@ def test_populated_publication_recovery(homes, boundary, topology, request):
         assert homes.maintenance_status().active and homes.pending_imports() and not path.exists()
         assert observed(homes) == sealed
         return
+    if boundary in {'import-reopened-pre-result', 'maintenance-reopened'}:
+        from daecore.memory.canonical.erasure_ledger import ErasureAuthority
+        from daecore.memory.forget import plan_forget, schedule_forget
+        from daecore.operations.contract import Initiator
+        from daecore.operations.runtime import operation_scope
+
+        with homes.as_destination(), operation_scope('daecore.cli.forget.schedule', initiator=Initiator.CLI):
+            config = load_config()
+            plan = plan_forget(config, workspace='destination')
+            assert added in plan.record_ids
+            order = schedule_forget(config, plan)
+            with ErasureAuthority.open(homes.destination, key_config=config, read_only=True) as ledger:
+                assert set(ledger.targets(order.request_id)) == set(plan.targets)
     recovery = child(homes, exported.path, code, mode='recover')
     if recovery.returncode:
         after = observed(homes)

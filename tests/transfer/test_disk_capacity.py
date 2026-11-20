@@ -28,7 +28,7 @@ def test_import_measures_rollback_on_its_destination_volume(
     store.write_bytes(b'canonical')
     from daecore.storage.index.model_policy import DEFAULT_EMBED_MODEL
 
-    manifest = SimpleNamespace(total_bytes=1 << 20, counts={'records': 1, 'events': 1, 'corrections': 0})
+    manifest = SimpleNamespace(total_bytes=1 << 20, projects=(), counts={'records': 1, 'events': 1, 'corrections': 0})
     config = SimpleNamespace(index_path=index, embedder_model=DEFAULT_EMBED_MODEL)
     stat = Path.stat
 

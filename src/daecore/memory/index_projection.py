@@ -389,6 +389,16 @@ def require_projection_profile(conn, config, dimensions):
         raise RuntimeError('memory projection requires a compatible rebuilt index')
 
 
+def project_linked_citations(conn, records, scopes, roots, digest, *, verify=False):
+    from daecore.sqlite_identity import row_digest
+    from daecore.storage.index.citation_reading import linked_citation_statuses
+
+    holders = [(r.id, citing_scope(r), document_citations(r)) for r in records if r.is_current]
+    rows = linked_citation_statuses(conn, holders, scopes=scopes, roots=roots, verify=verify)
+    for row in sorted(rows, key=lambda r: (r[2], r[0])):
+        digest.update(row_digest(row))
+
+
 def verify_selected_projection(conn, records, *, dimensions, citation_roots):
     """Verify served payloads and links for precisely this batch, including retired absences."""
     from daecore.documents.resolution import LinkSource, link_keys

@@ -143,7 +143,7 @@ def test_verified_result_requires_its_original_manifest_operation_and_journal(tm
     assert not payload.exists()
 
 
-@pytest.mark.parametrize('version', [0, 1, 3])
+@pytest.mark.parametrize('version', [0, 1, 2, 4])
 def test_unknown_job_version_is_preserved_by_readers_and_owners(tmp_path, version):
     with stage_export(tmp_path, KEY, unlocked_export()) as job:
         binding = dict(export_id=EXPORT, manifest_digest=job.manifest_digest)

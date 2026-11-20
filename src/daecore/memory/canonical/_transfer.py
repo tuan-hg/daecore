@@ -56,6 +56,7 @@ def import_matches(conn, identities):
 class ImportWrite:
     previous: dict
     obligations: list = field(default_factory=list)
+    citation_holders: tuple = ()
     counts: dict | None = None
     audit_hash: Any = field(default_factory=hashlib.sha256)
 
@@ -214,7 +215,7 @@ def already_applied(conn, export_id, digest):
     return True
 
 
-def publish(conn, members, *, erasure_generation, binding=None, duplicates=(), write=None):
+def publish(conn, members, *, erasure_generation, binding=None, duplicates=(), write=None, project_change=None):
     """Insert accepted history, audit kept instances and bind the file in the caller's transaction."""
     from daecore.memory.canonical.correction_rows import next_history_position
     from daecore.memory.records.validation import validate_record
@@ -225,6 +226,11 @@ def publish(conn, members, *, erasure_generation, binding=None, duplicates=(), w
         if already_applied(conn, export_id, digest):
             return None
         conn.execute('INSERT INTO daecore_meta(key,value) VALUES (?,?)', (manifest_key(export_id), digest))
+    if project_change is not None:
+        from daecore.memory.canonical.project_links import apply_import
+
+        project_plan, accepted = project_change
+        write.citation_holders = apply_import(conn, project_plan, accepted, enqueue=False)
     audits = list(new_audits(conn, binding, duplicates))
     if write is not None:
         write.previous['kept_audited'] = kept_history_digest(conn, [e.record_id for e in audits],

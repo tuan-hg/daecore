@@ -27,34 +27,32 @@ CHEAP = KdfCost(memory_kib=64, iterations=1, lanes=1)
 SMALL_CHUNK = 1024
 CODE_TEXT = 'abacus abdomen abdominal abide abiding ability'
 
-# Written once by version 1 with CHEAP, SMALL_CHUNK and CODE_TEXT over GOLDEN_PLAINTEXT. Reading
+# Written once by version 2 with CHEAP, SMALL_CHUNK and CODE_TEXT over GOLDEN_PLAINTEXT. Reading
 # it back proves an importer still opens files written before any later change to this module.
 GOLDEN_PLAINTEXT = bytes(index % 251 for index in range(1500))
 GOLDEN_FILE = base64.b64decode(
-    'REFFQ09SRVgAAQEAAABAAAAAAQAAAAEPf1mQhE5QIxdZ9lxSM1pOQgIKHo1gwYckFIiCiyFwOksgGJ/6lcH+xLPwlx7t'
-    'hQXqEWKWMM7W+pz+1kim23cNF7gBV4BdkNuyqYkUhOREaOikxAAABABYaxx6ndPv7CkPa6UNnxVTSn+JDnDjM/RgNqOf'
-    'ChixiPyuUVBACMrXNiOhKzuNAObqLNkKgsKSEdNdKmQ8xQCVl4mCMZXUNqjt1rAwvFSvBs/T3+jqq/Vy6FT/EqDK65cL'
-    '2iJP5ybVD+3CvJfiIVRvaf47piHGoUX4J2ifvi3K5/NKJ+pGK7qVG79IRob621qi1YSnFgd9oEIsb5ktXpBZKRXVKg85'
-    '8vH87WvhTN1Als0jUAfl5EQ/Zw2fKzvT435BeAQ6QtOBZJhQQ3TVmj7rgKqhVxbhNSzrdyDLCiUUgVttlMNJGEj6ePuO'
-    'M+nTfYBaWtNv3c+Qms9U3Bj/eli+ECuxbpLBWHu6fHKQRGaRCMz+pSYCtmqCXc0RLt876gzBbuOESGjB1NUjbdjS1MtW'
-    'arsjSV4wT/cD6Z4GIxnIjy7CcfGQlkiciholbgsDfuKkz+NWfwwB6XY9yC5Bwu90qgRw8jIz7Nd+iOIb+Ht8+xsR/23r'
-    'zE+C/2FIIkll0nhIrYL+azBgPlA6zX6f7womjCywmKHpHT55v8vfuKFCu8jQX5BWbmlQ+bmnVfgETITCWtfpJv2IN00c'
-    '3FOn763/VGQoPU2wdNzOvyHHxAKiNgUD+0+nx7T4tkVe8wyyHXaN2/kZfH7+crIX259pdKBOi+Ntp7HVxzGPWVBdO3R1'
-    'Xuu5fYVH8FsogZmPzyeDDdE9BQwVychZQ6i7cj3JMiWxuUmNOUQlwnJhNS/+va2hetQcbbOJ0AhTrDmGil0qA1kY6zAy'
-    'HBj16E1cXFgcZ9sXOjr/AlIdD4Xw3x5vzECTWaRz1ibRxUjpocz2XBEufI7ZtmY4z9ZeCixATIxppvCr/ZzkA3E2nZQN'
-    'lfyyBKvlDQNqXDaqJIANKEXEAm7dDA2kdgRKnlIg3KuufbpMoTPncJh0X5kKqJTLan33D7/80HFEsvLD8iyqgthbWt1Q'
-    '+1oL/P/nLbRoWrIjRzuTWbDx7wK/5SydCBNW0eOEs5fW1kHYwdjJ53MJcWW50KtPkesxQkNodnbTak/cBXVF+QDjOzZv'
-    '1ZXek+tJY1NLue3nkkKUDhRfb0ppOFz6fm1pBEDDtySiO3mgG5QDnESsa6Tu8TcJWDgce0wWjXTQfr/mKTJfGoOErULI'
-    '8R9J/ayMEJn5J/FlS3orRFk7tGOx2BGvlJ7GoXgCYEeLxL3yxZ3slJrgkIjMyfw7fOOwnM5xFDqsvRYdU3YjcmsTYY6U'
-    'T850NugQDZcYSnXLqBI+XkW3JfkwlYyAcsrOhKwa6pbi5/eLzNOWvzy7M8Y0gAQJJW7HtGCufjyBe8Aatjxm3797Lqyr'
-    'IkDXOhR0xO+oMRc9YzM/XdWJCqK0nNCS0AMEyOIGcYq1+bqkGi8zWC9p9hy8PEi7lej66+Fse77s+dbK67t4R6F+N2Fx'
-    'cVK1kPAOWil/Nh92dMPm0tvLpFgAucBM11y5X9q6sTG3avh1YEcVVm515Q/Lwomuwds4YktgZtHSZGMq507blAqGYx96'
-    'eMA2ANe9y63nDRMfSScgdvNMqJ0n+FVLaFS1uFMiBk1q1QLaZQ/p9O1R63goaJm1ljR5DhpNRRrHdwHt3Ze7rXShQsy7'
-    'RDmgkHHW0NqwKJDxC1PmqIMCV0n0ZeYlcYNGk7P79MCplpcv99t+2Rx5j3EP9R1QhJdAM19H9/hqmwlVlxJnhuT9jsfT'
-    'bno0KH91WHh2rKenkb1soo/OPHXxsiQw1xpBBc24DpJlvzumYhnBfDKFr0sg4sV4NVeDZQqBEhWH9lBb3YdOmvwpZ0JK'
-    '1N+C2MZqHNo78rIpUDo2Ve5svmWaKLLmOKTIDq12he9dBXd+7pxBEFAcyiC31tOtaso97S5MR/dx5m9+sHRA1EwWgjxY'
-    '8/8mMx8ah9RRKVa7OjyqZFaAscNHWfcGlAdI7LtSk0TlaluR/qaX3fbTCxgvpdt8+FpdKPaGI976PouXSOGWfmLBMpew'
-    'Waog2JRsCTsALqHdTVnMtcqU94S2YX+viuijtArpUY27Bl88ARrNfrWbPCRkQoruImdsBMdaUg=='
+    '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'
 )
 
 
@@ -88,6 +86,12 @@ def _chunks(data: bytes) -> list[bytes]:
 
 def test_golden_file_still_opens():
     assert _read(GOLDEN_FILE) == GOLDEN_PLAINTEXT
+
+
+def test_format_one_header_is_refused_before_code_entry():
+    with pytest.raises(TransferRefusal) as caught:
+        ExportFileReader(io.BytesIO(GOLDEN_FILE[:8] + struct.pack('>H', 1) + GOLDEN_FILE[10:]))
+    assert caught.value.code == 'export_file_unrecognized'
 
 
 def test_progress_counts_encrypted_bytes_after_each_chunk_is_written_and_consumed():

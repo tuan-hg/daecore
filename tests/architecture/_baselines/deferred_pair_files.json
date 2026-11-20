@@ -204,10 +204,6 @@
  "transfer->retrieval": [
   "transfer/publication.py"
  ],
- "transfer->workspace": [
-  "transfer/export.py",
-  "transfer/publication.py"
- ],
  "workspace->config": [
   "workspace/config_transaction.py",
   "workspace/intake.py",

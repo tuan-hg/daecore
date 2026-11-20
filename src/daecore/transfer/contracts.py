@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-PUBLICATION_RECEIPT_SCHEMA_VERSION = 6
+PUBLICATION_RECEIPT_SCHEMA_VERSION = 7
 """Encrypted publication record and derived plaintext receipt."""
 
 PUBLICATION_JOURNAL_KIND = 'memory-import-publication-v1'

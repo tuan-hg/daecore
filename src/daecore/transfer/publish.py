@@ -42,6 +42,7 @@ def publish_import(
     state: ImportJob,
     master_key: bytes,
     approved_digest: str,
+    pairs=(),
     progress: Progress | None = None,
 ) -> dict[str, Any]:
     """Publish the authenticated file's staged payload as one journaled offline operation.
@@ -95,7 +96,7 @@ def publish_import(
                             rollback_dir=rollback_dir,
                             fence=fence,
                             report=report,
-                            approved_digest=approved_digest,
+                            approved_digest=approved_digest, pairs=pairs,
                         )
                     except BaseException as exc:
                         if (
@@ -186,6 +187,7 @@ def _publish_fenced(
     fence: Any,
     report: Progress,
     approved_digest: str,
+    pairs,
 ) -> VerifiedPublication:
     from daecore.backup.checkpoint.contracts import CheckpointError, checkpoint_reference
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
@@ -202,9 +204,15 @@ def _publish_fenced(
               journal.ROLLBACK_FAMILY.allocate(home, journal_id) as rollback_work, ExitStack() as resources):
             crashpoint('transfer-before-snapshot')
             report('Rechecking this device’s memories', None)
-            plan = plan_publication(config, home=home, state=state, master_key=master_key, at=utc_now())
-            if plan.decisions.digest != approved_digest:
+            plan = plan_publication(config, home=home, state=state, master_key=master_key, at=utc_now(),
+                                    selected_scopes=tuple(source for source, _ in pairs))
+            if plan.approval_digest(pairs) != approved_digest:
                 raise TransferRefusal('preview_changed', 'the memories on this device changed before publication')
+            if plan.projects and pairs:
+                from daecore.transfer.capacity import check_import_space
+
+                check_import_space(config, home, manifest, master_key, citation_bytes=plan.projects.citation_bytes,
+                                   staged=True, collect=False)
             source = plan.source
             if source.manifest != manifest or source.manifest_digest != manifest_digest:
                 raise TransferError('the authenticated manifest changed during preparation')
@@ -243,7 +251,7 @@ def _publish_fenced(
 
                 report('Adding saved memories', None)
                 prepared = resources.enter_context(prepare_publication(
-                    config, home=home, state=state, master_key=master_key, plan=plan,
+                    config, home=home, state=state, master_key=master_key, plan=plan, pairs=pairs,
                 ))
                 receipt = complete_publication(
                     config, home=home, master_key=master_key,
@@ -252,6 +260,7 @@ def _publish_fenced(
                 sealed = state.record_verified(
                     operation_id=fence.manifest.operation_id, journal_id=journal_id,
                     journal_sha256=journal.ROLLBACK_FAMILY.snapshot_sha256(rollback_dir), result=receipt,
+                    scopes=tuple(source for source, _ in pairs),
                 )
                 crashpoint('transfer-sealed-pre-reopen')
             except BaseException as exc:

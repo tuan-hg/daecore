@@ -125,6 +125,9 @@ of physical-media sanitization. Read the reported removal outcome and the
 An export file holds a snapshot of saved memories and their history. Anyone with
 the file and its six-word code can open it. Keep them apart. The code appears
 once on the exporting device and enters neither the JSON result nor the saved
-import record. Moving the file leaves each device’s connections and workspace
-documents in place. An earlier export can still contain a memory you forgot later.
+import record. When a memory or its history names a project, the file includes
+its project ID, display name, originating device label and any known portable
+Git remote. These project details omit local folder paths and Git credentials. A project ID is an attribution label. Confirming a link lets Daecore read citations under that local folder’s existing access rules. Moving
+the file leaves each device’s connections and workspace documents in place.
+An earlier export can still contain a memory you forgot later.
 See [limits of recovery and transfer](limitations.md#recovery-and-transfer).

@@ -209,14 +209,16 @@ def addition_index_target(base):
     return None
 
 
-def project_additions(config, records, *, encryption_key, undo, roots, on_embed=None, on_projected=None):
+def project_additions(config, records, *, encryption_key, undo, roots, kept=None, scopes=(), on_embed=None, on_projected=None):
     """Project the selected canonical rows under one generation lease, then return the generation verified."""
+    import hashlib
     from contextlib import closing
     from itertools import batched
     from pathlib import Path
 
     from daecore.config import registry_signature
     from daecore.memory.index_projection import (
+        project_linked_citations,
         project_selected,
         require_projection_profile,
         verify_selected_projection,
@@ -234,6 +236,8 @@ def project_additions(config, records, *, encryption_key, undo, roots, on_embed=
 
     base = Path(config.index_path)
     dimensions = model_policy.infer_embed_dim(config.embedder_model)
+    judgements = hashlib.sha256()
+    scopes = frozenset(scopes)
     with generations.generation_lease(base):
         serving = addition_index_target(base)
         first = serving is None
@@ -269,6 +273,13 @@ def project_additions(config, records, *, encryption_key, undo, roots, on_embed=
                             if on_projected:
                                 projected += len(batch)
                                 on_projected(projected)
+                    if scopes:
+                        with closing(kept()) as holders:
+                            for batch in batched(holders, 64):
+                                project_linked_citations(conn, batch, scopes, roots, judgements)
+                                projected += len(batch)
+                                if on_projected:
+                                    on_projected(projected)
                     conn.commit(before_publish=undo.seal_rows)
                     crashpoint('import-index-descriptor-committed')
             if first:
@@ -283,7 +294,7 @@ def project_additions(config, records, *, encryption_key, undo, roots, on_embed=
                 crashpoint('import-pointer-activated')
         finally:
             embedder.release()
-    return target.name
+    return target.name, judgements.hexdigest()
 
 
 def rebuild_while_leased(config, registry):
