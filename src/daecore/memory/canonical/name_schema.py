@@ -63,7 +63,8 @@ NAME_HISTORY_TABLES = {
         CHECK ((state = 'published') = (published_at IS NOT NULL) OR state = 'retired'),
         CHECK (state <> 'baseline' OR predecessor IS NULL)
     )""",
-    # Every project enabled when the round began: the scan it checked, or why it could not check it.
+    # Every project enabled when the round began: the scan it checked, or why it could not check it, with the file
+    # listing of the check behind its result. A check that listed no files still has one, empty.
     'name_round_projects': f"""CREATE TABLE IF NOT EXISTS name_round_projects (
         round_id INTEGER NOT NULL,
         workspace_id TEXT NOT NULL CHECK (length(workspace_id)>0),
@@ -93,15 +94,11 @@ NAME_HISTORY_TABLES = {
         kinds TEXT NOT NULL CHECK (kinds IN ({_KIND_SETS})),
         UNIQUE (record_id, assertion_id, name_key)
     )""",
-    # Each assertion a round captured whole, one with no names included, and the undo or hold release its
-    # capture saw, which a result's fresh-check rule compares with the memory's live one. ``settled`` says all
-    # of its evidence was gathered under that release; until then readers wait for a check that gathers it.
+    # Each assertion a round captured whole, one with no names included.
     'name_round_assertions': f"""CREATE TABLE IF NOT EXISTS name_round_assertions (
         round_id INTEGER NOT NULL,
         record_id TEXT NOT NULL CHECK ({_RECORD_CHECK}),
         assertion_id TEXT NOT NULL CHECK ({_digest('assertion_id')}),
-        release_event TEXT CHECK (release_event IS NULL OR length(release_event)>0),
-        settled INTEGER NOT NULL CHECK (settled IN (0,1)),
         PRIMARY KEY (round_id, record_id, assertion_id)
     ) WITHOUT ROWID""",
     'name_rows': f"""CREATE TABLE IF NOT EXISTS name_rows (
@@ -121,6 +118,7 @@ NAME_HISTORY_TABLES = {
         sighting_round INTEGER CHECK (sighting_round IS NULL OR sighting_round > 0),
         outcome TEXT NOT NULL CHECK (outcome IN ({_among(ROW_OUTCOMES)})),
         unstable_run INTEGER NOT NULL DEFAULT 0 CHECK (unstable_run BETWEEN 0 AND {_MAX_UNSTABLE_RUN}),
+        evidence_release TEXT CHECK (evidence_release IS NULL OR length(evidence_release)>0),
         match_set TEXT CHECK (match_set IS NULL OR ({_digest('match_set')})),
         CHECK (checked_finish >= checked_start),
         CHECK ((first_seen IS NULL) = (last_seen IS NULL)),
@@ -151,6 +149,7 @@ NAME_HISTORY_TABLES = {
         {_time('since', nullable=True)},
         disappearance TEXT CHECK (disappearance IS NULL OR length(disappearance) BETWEEN 1 AND 64),
         {_time('evidence_start', nullable=True)},
+        evidence_release TEXT CHECK (evidence_release IS NULL OR length(evidence_release)>0),
         CHECK (state NOT IN ('gone','recently_missing') OR (since IS NOT NULL AND disappearance IS NOT NULL)),
         CHECK (state <> 'present' OR (since IS NULL AND disappearance IS NULL)),
         PRIMARY KEY (round_id, target_id)

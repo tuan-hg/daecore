@@ -25,8 +25,8 @@ def publish_round(store, at, present=False, *, workspaces=('workspace',), boot='
             projects.append(RoundProject(workspace, unchecked=UncheckedReason(unchecked[workspace])))
             continue
         listed = tuple(sorted((aliases or {}).get(workspace, ())))
-        listing = {'alias_paths': listed, 'root': f'/{workspace}'} if listed else {}
-        projects.append(RoundProject(workspace, f'scan-{workspace}-{at}', boot, at, at + 1, coverage_hash, **listing))
+        projects.append(RoundProject(workspace, f'scan-{workspace}-{at}', boot, at, at + 1, coverage_hash,
+                                     alias_paths=listed, root=f'/{workspace}'))
         checked.append(workspace)
 
     def found(target, workspace):

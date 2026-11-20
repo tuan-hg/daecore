@@ -182,6 +182,46 @@ def test_undo_waits_for_a_fresh_check_before_restoring_file_evidence(store, scan
         assert _view(reader).metadata()['files_unchecked'] == 0
 
 
+@pytest.mark.parametrize('blocked', ('left-and-came-back', 'file-being-written'))
+def test_files_found_before_an_undo_wait_for_a_check_of_the_restored_text(store, blocked):
+    """Files a check matched before an undo stay hidden from the restored text while its project's evidence is
+    still that check's: the project left and came back without a check, or a file being written blocked it."""
+    from dataclasses import replace
+
+    from tests.memory.test_name_coverage import coverage
+
+    record = store.remember('Read `server/config.py`.', author=MemoryAuthor(workspace_id='workspace'), now=NOW).record
+    plain = coverage()
+    _scan(store, coverage=plain, coverage_hash=plain.digest)
+    at = NOW + timedelta(minutes=1)
+    correction = supersede_record(store, record.id, CorrectionRequest(
+        reason='Retire the instructions.', now=at, expected_revisions=reviewed_revisions(store, record.id),
+    ))
+    revert_correction(store, correction['correction_id'], now=at + timedelta(seconds=10))
+    if blocked == 'left-and-came-back':
+        publish_round(store, at.timestamp() + 20, False, workspaces=('other',))
+        publish_round(store, at.timestamp() + 30, False, workspaces=('workspace', 'other'),
+                      unchecked={'workspace': 'scan_incomplete'})
+    else:
+        writing = replace(plain, excluded=(('server/config.py', 'unstable'),))
+        report = publish_round(store, at.timestamp() + 20, False, coverage=writing, coverage_hash=writing.digest)
+        assert report.counts['workspace']['unstable'] == 1
+    with store.database.query_snapshot() as reader:
+        view = _view(reader)
+        assert view.files(record.id) == {}
+        assert view.metadata()['files_unchecked'] == 1
+
+
+def test_a_check_that_listed_no_files_is_carried_as_an_empty_listing(store):
+    """A project whose check listed no files has an empty listing, carried while later rounds cannot check it:
+    a linked spelling then matches nothing instead of being refused as never listed."""
+    store.remember('Read `server/config.py`.', author=MemoryAuthor(workspace_id='workspace'), now=NOW)
+    for offset in (10, 20, 30):
+        _scan(store, offset=offset, **({} if offset == 10 else {'unchecked': {'workspace': 'scan_incomplete'}}))
+        with store.database.query_snapshot() as reader:
+            assert _view(reader).select('linked/config.py').matching_ids() == ()
+
+
 def test_clear_occurrence_wins_when_the_same_record_also_names_the_file_ambiguously(store):
     record = store.remember('Compare `server/config.py` with `config.py`.',
                             author=MemoryAuthor(workspace_id='workspace'), now=NOW).record

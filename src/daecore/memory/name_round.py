@@ -38,10 +38,10 @@ class NameRound:
     def listing(self, workspace_id):
         """The root and the logical and physical path of every file the check behind ``workspace_id``'s result
         listed, carried with that result when the round could not check the project; None when no check listed
-        its files."""
+        its files. A check that listed none leaves an empty listing, which stays apart from none."""
         project = self.projects.get(workspace_id)
         if project is None or project.alias_map is None:
-            return None if project is None or project.unchecked is not None else (None, ())
+            return None
         return project.root, self.reader.name_alias_pairs(project.alias_map)
 
     def binding(self) -> dict:

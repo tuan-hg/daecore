@@ -218,6 +218,50 @@ def test_undo_a_reused_winner_restores_its_flag_and_its_date_after_a_fresh_check
     assert (after.name, after.since, after.disappearance) == ('old.py', before.since, before.disappearance)
 
 
+def test_an_undone_flag_waits_while_a_newly_enabled_project_awaits_its_first_check(store):
+    """After an undo, a round that confirms the loss in one project but cannot check a newly enabled one keeps
+    the earlier result, gathered before the undo: the restored text waits for a check that gathers all of its
+    evidence, then gets its flag back with its date."""
+    record = store.remember('Use `old.py`.', now=NOW).record
+    seed_flag(store, record.id)
+    [before] = name_view(store).missing(store.get(record.id))
+    at = NOW + timedelta(days=1, seconds=200)
+    correction = supersede_record(store, record.id, CorrectionRequest(
+        reason='Retire the old path.', now=at, expected_revisions=reviewed_revisions(store, record.id),
+    ))
+    revert_correction(store, correction['correction_id'], now=at + timedelta(seconds=10))
+    both = ('workspace', 'other')
+    assert publish_round(store, at.timestamp() + 20, False, workspaces=both,
+                         unchecked={'other': 'scan_incomplete'}).published
+    assert not flags(store, record.id)
+    assert name_view(store).assess(store.get(record.id), exhaustive=True).awaiting_check == 1
+    publish_round(store, at.timestamp() + 30, False, workspaces=both)
+    [after] = name_view(store).missing(store.get(record.id))
+    assert (after.name, after.since, after.disappearance) == ('old.py', before.since, before.disappearance)
+
+
+def test_inspect_lists_watched_files_only_from_a_check_of_the_current_text(store):
+    """Inspect's watched files come from the published check's capture of the memory's current text: an undo
+    that restores a text the check never captured lists none until a check captures it."""
+    from daecore.memory.evidence_inspection import inspect_evidence
+
+    winner = store.remember('Read `server/config.py`.', now=NOW).record
+    loser = store.remember('The previous advice.', now=NOW).record
+    publish_round(store, START + 1, True)
+    assert inspect_evidence(winner.id, store=store)['watched_files'] == ['server/config.py']
+    at = NOW + timedelta(minutes=1)
+    correction = supersede_record(store, loser.id, CorrectionRequest(
+        reason='Use the existing advice.', now=at,
+        expected_revisions=reviewed_revisions(store, loser.id, winner=winner),
+    ), replacement=Replacement(winner))
+    # The reused winner's new text is captured; its earlier one keeps its names for an undo.
+    publish_round(store, at.timestamp() + 5, True)
+    revert_correction(store, correction['correction_id'], now=at + timedelta(seconds=10))
+    assert inspect_evidence(winner.id, store=store)['watched_files'] == []
+    publish_round(store, at.timestamp() + 20, True)
+    assert inspect_evidence(winner.id, store=store)['watched_files'] == ['server/config.py']
+
+
 def test_the_latest_release_is_the_one_written_last_whatever_its_time(store):
     from daecore.memory.records.contracts import MemoryEventType
 
@@ -451,25 +495,41 @@ def test_a_memory_saved_again_between_its_batches_is_dropped_whole(store, monkey
     assert rows(store, (record.id,)) == {}
 
 
-@pytest.mark.parametrize('defect', ['name', 'header'])
+@pytest.mark.parametrize('defect', ['built', 'name', 'header'])
 def test_the_seal_counts_from_the_capture_not_from_what_the_round_built(store, monkeypatch, defect):
-    """A defect that leaves a captured name, or the record of its captured text, out of the round's own writes is
-    caught at the seal; without that record readers would show the round's results for text it never held."""
+    """A defect that leaves a captured name, or the record of its captured text, out of what the round built or
+    wrote is caught at the seal, which counts from the capture; without that record readers would show the
+    round's results for text it never held."""
+    from dataclasses import replace
+
+    class Hiding(tuple):
+        """The capture's names, hiding the first while the round builds from them."""
+        hidden = True
+
+        def __iter__(self):
+            return iter(tuple(super().__iter__())[self.hidden:])
+
     store.remember('Use `first.py` and `second.py`.', now=NOW)
+    capture = store.capture_name_targets()
+    assert len(capture.targets) == 2
+    if defect == 'built':
+        capture = replace(capture, targets=Hiding(capture.targets))
     write = store.database.write_name_batch
     calls = []
 
     def left_out(round_id, before, removals, assertions):
         calls.append(1)
-        if len(calls) == 1:
-            record_id, assertion_id, header, first, names = assertions[0]
-            assertions = [(record_id, assertion_id, header, first, names[1:]) if defect == 'name'
-                          else (record_id, assertion_id, header, False, names), *assertions[1:]]
+        if defect == 'built':
+            Hiding.hidden = False  # built: the seal sees every captured name
+        elif len(calls) == 1:
+            record_id, assertion_id, first, names = assertions[0]
+            assertions = [(record_id, assertion_id, first, names[1:]) if defect == 'name'
+                          else (record_id, assertion_id, False, names), *assertions[1:]]
         return write(round_id, before, removals, assertions)
 
     monkeypatch.setattr(store.database, 'write_name_batch', left_out)
-    report = publish_round(store, START + 1, True)
-    assert not report.published and report.missing and published(store) is None
+    report = publish_round(store, START + 1, True, capture=capture)
+    assert calls and not report.published and report.missing and published(store) is None
 
 
 @pytest.mark.parametrize('plant', ['missing', 'unexpected'])
@@ -578,7 +638,111 @@ def test_cleanup_between_alias_pieces_cannot_take_a_map_still_being_written(stor
     monkeypatch.setattr(store.database, 'write_name_alias_pairs', clean_up_between_pieces)
     assert publish_round(store, START + 1, True, aliases={'workspace': listed}).published
     project = store.database.name_round_projects(published(store))['workspace']
-    assert len(store.database.name_alias_pairs(project.alias_map)) == len(listed)
+    assert [tuple(pair) for pair in store.database.name_alias_pairs(project.alias_map)] == sorted(listed)
+
+
+@pytest.mark.parametrize('defect', ['piece left out', 'project left out', 'project given another map'])
+def test_a_round_whose_file_listing_was_not_written_as_built_publishes_nothing(store, monkeypatch, defect):
+    """The seal reads back each project's row and checks every listing it names is whole: a listing piece or a
+    project row the round left out, or a project tied to the wrong listing, refuses the publication."""
+    monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 2)
+    monkeypatch.setattr(name_state, 'ROUND_BATCH_PAUSE_SECONDS', 0)
+    store.remember('Read `src/a.py`.', now=NOW)
+    listed = tuple((f'link/{index}.py', f'/workspace/src/{index}.py') for index in range(5))
+    pieces, projects = store.database.write_name_alias_pairs, store.database.write_name_projects
+    written = []
+
+    def last_piece_left_out(round_id, before, removals, alias_map, pairs):
+        written.append(pairs)
+        return True if len(written) == 3 else pieces(round_id, before, removals, alias_map, pairs)
+
+    def projects_changed(round_id, before, removals, stored):
+        if defect == 'project left out':
+            stored = stored[:-1]
+        else:
+            stored = [(*row[:-2], '0' * 64, row[-1]) for row in stored]  # a listing no check made
+        return projects(round_id, before, removals, stored)
+
+    if defect == 'piece left out':
+        monkeypatch.setattr(store.database, 'write_name_alias_pairs', last_piece_left_out)
+    else:
+        monkeypatch.setattr(store.database, 'write_name_projects', projects_changed)
+    report = publish_round(store, START + 1, True, workspaces=('workspace', 'other'),
+                           aliases={'workspace': listed})
+    assert not report.published and report.missing and published(store) is None
+
+
+def test_a_round_retires_in_steps_no_larger_than_its_limit(store, monkeypatch):
+    """Retiring a replaced round deletes at most the step's limit of rows from each of its tables at a time,
+    its record of the texts it captured whole included."""
+    for index in range(3):
+        store.remember(f'Use `name{index}.py`.', now=NOW)
+    publish_round(store, START + 1, True)
+    replaced = published(store)
+    monkeypatch.setattr(store, '_retire_name_rounds', lambda cancelled: None)
+    publish_round(store, START + 2, True)
+    connection = store.database._connection()
+    tables = ('name_rows', 'name_results', 'name_round_assertions', 'name_round_dropped', 'name_round_projects')
+
+    def left():
+        return sum(connection.execute(f'SELECT COUNT(*) FROM {table} WHERE round_id=?', (replaced,)).fetchone()[0]
+                   for table in tables)
+
+    assert connection.execute('SELECT COUNT(*) FROM name_round_assertions WHERE round_id=?',
+                              (replaced,)).fetchone()[0] == 3
+    steps = []
+    while left():
+        count = left()
+        assert store.database.retire_name_rounds(2)
+        steps.append(count - left())
+    assert steps and max(steps) <= 2
+    assert connection.execute('SELECT COUNT(*) FROM name_rounds WHERE round_id=?', (replaced,)).fetchone()[0] == 1
+
+
+def test_a_text_corrected_and_restored_between_its_batches_stays_dropped_and_keeps_its_history(store, monkeypatch):
+    """A correction between a long text's batches drops it from the round, and an undo before its last batch
+    restores the same text without letting that batch write: the round publishes nothing new for it, keeps the
+    evidence from before, and the next check restores its flags with their dates."""
+    winner = store.remember('Use `first.py`, `second.py` and `third.py`.', now=NOW).record
+    loser = store.remember('The previous advice.', now=NOW).record
+    publish_round(store, START + 1, True)
+    publish_round(store, START + 100, False)
+    publish_round(store, START + 101 + ABSENCE_SECONDS, False)
+    before = name_view(store).missing(store.get(winner.id))
+    assert len(before) == 3
+    _one_name_per_batch(monkeypatch)
+    at = NOW + timedelta(days=1, seconds=200)
+    capture = store.capture_name_targets()
+    write = store.database.write_name_batch
+    batches, correction = [], []
+
+    def counted(round_id, before_round, removals, assertions):
+        batches.extend(1 for entry in assertions if entry[0] == winner.id)
+        return write(round_id, before_round, removals, assertions)
+
+    def between_steps():
+        # Runs before each step takes the store: correct after the winner's first batch, undo after its second.
+        if len(batches) == 1 and not correction:
+            correction.append(supersede_record(store, loser.id, CorrectionRequest(
+                reason='Use the existing advice.', now=at,
+                expected_revisions=reviewed_revisions(store, loser.id, winner=winner),
+            ), replacement=Replacement(winner)))
+        elif len(batches) == 2 and len(correction) == 1:
+            correction.append(revert_correction(store, correction[0]['correction_id'],
+                                                now=at + timedelta(seconds=10)))
+        return False
+
+    monkeypatch.setattr(store.database, 'write_name_batch', counted)
+    report = publish_round(store, at.timestamp() + 5, False, capture=capture, cancelled=between_steps)
+    assert len(batches) == 3 and len(correction) == 2 and report.published, report
+    assert report.counts == {'workspace': {'eligible': 3, 'changed': 3}}
+    assert not flags(store, winner.id)
+    assert {row.outcome for named in rows(store, (winner.id,)).values() for row in named.values()} == {'retained'}
+    monkeypatch.setattr(store.database, 'write_name_batch', write)
+    publish_round(store, at.timestamp() + 20, False)
+    after = name_view(store).missing(store.get(winner.id))
+    assert [(name.name, name.since, name.disappearance) for name in after] == [
+        (name.name, name.since, name.disappearance) for name in before]
 
 
 def test_a_round_published_between_batches_stops_the_one_running(store, monkeypatch):

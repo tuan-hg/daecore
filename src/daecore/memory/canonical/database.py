@@ -687,12 +687,12 @@ class CanonicalDatabase(StoreConnections):
     def write_name_batch(self, round_id: int, before: int | None, removals: int, assertions) -> bool:
         """Stage one batch of a round while each memory still says what the round captured.
 
-        ``assertions`` holds ``(record_id, assertion_id, header, first, decided)`` for each captured assertion,
-        with ``header`` the release its results follow and whether all of its evidence was gathered under it,
+        ``assertions`` holds ``(record_id, assertion_id, first, decided)`` for each captured assertion, with
         ``decided`` its ``(target, rows, result)`` names in this batch and ``first`` true in the first batch that
-        holds it. One whose memory's instance, text or assertion changed is dropped: its next round decides
-        it afresh. False when the round can no longer write; an erasure since the capture is one such case, so
-        every memory the round captured still exists here.
+        holds it. One whose memory's instance, text or assertion changed is dropped, and stays dropped for the rest
+        of the round even if an undo restores it: its next round decides it afresh. False when the round can no
+        longer write; an erasure since the capture is one such case, so every memory the round captured still
+        exists here.
         """
         from daecore.memory.name_state import assertion_basis
 
@@ -701,8 +701,10 @@ class CanonicalDatabase(StoreConnections):
                 return False
             ids = [record_id for record_id, *_rest in assertions]
             undone = self.undone_effects(ids)
-            kept, decided, dropped = {}, [], []
-            for record_id, assertion_id, header, first, names in assertions:
+            kept, decided, dropped = [], [], []
+            for record_id, assertion_id, first, names in assertions:
+                if _name_history.dropped_in(conn, round_id, record_id, assertion_id):
+                    continue
                 record = self.get_record(record_id)
                 basis = assertion_basis(record, self.subject_events_for_record(record_id), undone[record_id])
                 if basis.identity != assertion_id or any(
@@ -711,7 +713,7 @@ class CanonicalDatabase(StoreConnections):
                     dropped.append((record_id, assertion_id))
                     continue
                 if first:
-                    kept[record_id, assertion_id] = header
+                    kept.append((record_id, assertion_id))
                 decided.extend(names)
             _name_history.write_names(conn, round_id, decided, kept)
             _name_history.write_dropped(conn, round_id, dropped)

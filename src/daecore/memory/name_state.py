@@ -48,8 +48,8 @@ class AssertionBasis:
     asserted_at: float
     content_digest: str
     # The latest arrival, undone correction or released hold since the assertion, in the order the store wrote
-    # them: results count for the text only from a check that captured it after this event. None when there is
-    # none.
+    # them: a result or file match counts for the text only when its evidence was gathered under this release.
+    # None when there is none.
     release: str | None = None
 
 
@@ -216,10 +216,8 @@ class NameCapture:
     must follow; ``targets`` holds their names; ``rows`` and ``results`` the
     predecessor's rows and results for those names; ``floors`` each project's
     latest check finish on the predecessor's rows; ``carried`` the date of the
-    result each project had in the predecessor; ``headers`` the release each
-    captured assertion's results followed in the predecessor, and whether all
-    of its evidence was gathered under that release; ``listings`` each
-    project's file listing in the predecessor, as its alias map and root.
+    result each project had in the predecessor; ``listings`` each project's
+    file listing in the predecessor, as its alias map and root.
     """
 
     predecessor: int | None
@@ -231,7 +229,6 @@ class NameCapture:
     results: dict[tuple[str, str, str], NameResult] = field(default_factory=dict)
     floors: dict[str, float] = field(default_factory=dict)
     carried: dict[str, float] = field(default_factory=dict)
-    headers: dict[tuple[str, str], tuple[str | None, bool]] = field(default_factory=dict)
     listings: dict[str, tuple[str, str | None]] = field(default_factory=dict)
 
 
@@ -575,6 +572,9 @@ class RoundRow:
     sighting_round: int | None = None  # the round of ``history.last_seen``; None for a converted sighting
     unstable_run: int = 0  # published checks in a row a file being written blocked it, up to UNSTABLE_LIMIT
     files: tuple[str, ...] = ()  # the physical files the check that found the name matched, while present
+    # The undo, hold release or arrival in force when the check behind this row's evidence captured the memory;
+    # readers show the row's files only while it is the memory's current one.
+    release: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -589,6 +589,9 @@ class NameResult:
     since: float | None = None  # when the disappearance began
     disappearance: str | None = None  # identifies the latest published sighting before the loss
     evidence_start: float | None = None  # the earliest start among the scans behind the result
+    # The release in force when the round that decided this result captured the memory; a result carried from an
+    # earlier round keeps that round's, and readers show it only while it is the memory's current one.
+    release: str | None = None
 
 
 def disappearance_id(target_key: tuple[str, str, str], row: RoundRow) -> str:
@@ -615,7 +618,7 @@ def _first_check(observation: NameObservation, outcome: str) -> NameHistory:
 
 
 def _decide_row(previous: RoundRow | None, observation: NameObservation, *, round_id: int, asserted_at: float,
-                reference: NamedReference) -> RoundRow:
+                reference: NamedReference, release: str | None) -> RoundRow:
     decision = decide_name(None if previous is None else previous.history, observation, asserted_at=asserted_at,
                            reference=reference)
     outcome = OUTCOMES[decision.outcome]
@@ -624,13 +627,13 @@ def _decide_row(previous: RoundRow | None, observation: NameObservation, *, roun
         present = row.state == 'present'
         sighting = round_id if present else None if previous is None else previous.sighting_round
         return RoundRow(row, outcome, sighting_round=sighting,
-                        files=tuple(sorted(set(observation.file_paths))) if present else ())
+                        files=tuple(sorted(set(observation.file_paths))) if present else (), release=release)
     if previous is None:
         # Nothing concluded about the name yet: the row records this check and, for a file being written, the run.
         return RoundRow(_first_check(observation, outcome), outcome,
-                        unstable_run=1 if decision.outcome == UNSTABLE else 0)
+                        unstable_run=1 if decision.outcome == UNSTABLE else 0, release=release)
     if decision.outcome == UNSTABLE:
-        # The row stands; only the run of blocked checks grows.
+        # The row stands, with the evidence and release behind it; only the run of blocked checks grows.
         return replace(previous, outcome=outcome, unstable_run=min(UNSTABLE_LIMIT, previous.unstable_run + 1))
     if decision.outcome == HELD_BACK:
         # Out of view: the scope before the change stays the anchor, and the first change that hid it the reason;
@@ -640,17 +643,17 @@ def _decide_row(previous: RoundRow | None, observation: NameObservation, *, roun
                           scan_id=observation.scan_id, boot_id=observation.boot_id,
                           checked_coverage_hash=observation.coverage_hash)
         reason = previous.reason if previous.history.state == 'out_of_view' else decision.hidden_by
-        return RoundRow(history, outcome, reason=reason, sighting_round=previous.sighting_round)
+        return RoundRow(history, outcome, reason=reason, sighting_round=previous.sighting_round, release=release)
     return replace(previous, outcome=outcome)  # awaiting: the check began before the memory's text was asserted
 
 
 def decide_rows(previous: dict[str, RoundRow], checks: dict[str, NameObservation | None], *, round_id: int,
-                asserted_at: float, reference: NamedReference) -> dict[str, RoundRow]:
+                asserted_at: float, reference: NamedReference, release: str | None) -> dict[str, RoundRow]:
     """One name's rows in this round, by project.
 
     ``previous`` holds the predecessor's rows; ``checks`` each enabled project's admitted observation, or None
-    for one the round could not check. A sighting anywhere ends the missing interval and move hint of every row
-    this round concluded about.
+    for one the round could not check; ``release`` the one the capture saw, which each row this round decides
+    records. A sighting anywhere ends the missing interval and move hint of every row this round concluded about.
     """
     rows = {}
     for workspace_id, row in previous.items():
@@ -662,7 +665,7 @@ def decide_rows(previous: dict[str, RoundRow], checks: dict[str, NameObservation
     for workspace_id, observation in checks.items():
         if observation is not None:
             rows[workspace_id] = _decide_row(previous.get(workspace_id), observation, round_id=round_id,
-                                             asserted_at=asserted_at, reference=reference)
+                                             asserted_at=asserted_at, reference=reference, release=release)
     if any(_sighted(row) for row in rows.values()):
         rows = {key: replace(row, history=replace(row.history, missing_since=None, moved_to=None))
                 if row.outcome == 'concluded' else row for key, row in rows.items()}
@@ -675,7 +678,7 @@ def _sighted(row: RoundRow) -> bool:
 
 
 def decide_result(rows: dict[str, RoundRow], previous: NameResult | None, *, enabled, target_key,
-                  set_aside: bool = False) -> NameResult:
+                  release: str | None, set_aside: bool = False) -> NameResult:
     """One name's result from its rows in this round (``decide_rows``) and its predecessor's result.
 
     ``enabled`` holds the projects enabled when the round began; ``set_aside`` says no enabled project's root
@@ -683,12 +686,14 @@ def decide_result(rows: dict[str, RoundRow], previous: NameResult | None, *, ena
     was in a project that left without seeing the name go, or that no enabled project ever held, is not tracked.
     A blocker this round's own checks met comes next: a file being written, a lasting change in what a check sees,
     a check that began before the text. When the only obstacle is a project the round could not check, the
-    predecessor's result stands, since an old result can never mature a new flag. With every project checked and
-    the name absent from each, it is missing, and gone once the earliest of those checks began 24 hours after
-    the disappearance.
+    predecessor's result stands, since an old result can never mature a new flag, with the release it was decided
+    under. With every project checked and the name absent from each, it is missing, and gone once the earliest of
+    those checks began 24 hours after the disappearance. A result this round decides records ``release``, the
+    one its capture saw.
     """
     carried = previous if previous is not None and previous.state != 'present' else None
-    episode = {} if carried is None else {'since': carried.since, 'disappearance': carried.disappearance}
+    episode = {'release': release} if carried is None else {
+        'since': carried.since, 'disappearance': carried.disappearance, 'release': release}
     if set_aside:
         return NameResult('set_aside', **episode)
     if not enabled:
@@ -696,7 +701,7 @@ def decide_result(rows: dict[str, RoundRow], previous: NameResult | None, *, ena
     fresh = [row for key, row in rows.items() if key in enabled and row.outcome in FRESH_OUTCOMES]
     start = min((row.history.checked_start for row in fresh), default=None)
     if any(_sighted(row) for row in fresh):
-        return NameResult('present', evidence_start=start)
+        return NameResult('present', evidence_start=start, release=release)
     sighted = [row for row in rows.values() if row.history.last_seen is not None]
     if sighted:
         latest = max(map(_sighting_order, sighted))
@@ -713,9 +718,9 @@ def decide_result(rows: dict[str, RoundRow], previous: NameResult | None, *, ena
             return NameResult(state, evidence_start=start, **episode)
     if len(fresh) < len(enabled):
         # Only a project the round could not check stands in the way.
-        return previous if previous is not None else NameResult('awaiting')
+        return previous if previous is not None else NameResult('awaiting', release=release)
     if not sighted:
-        return NameResult('not_tracked', evidence_start=start)
+        return NameResult('not_tracked', evidence_start=start, release=release)
     holder = max(sighted, key=_sighting_order)
     identity = disappearance_id(target_key, holder)
     if carried is not None and carried.disappearance == identity and carried.since is not None:
@@ -724,7 +729,7 @@ def decide_result(rows: dict[str, RoundRow], previous: NameResult | None, *, ena
         since = max(max(row.history.checked_finish for row in fresh),
                     max(row.history.last_seen for row in sighted))
     state = 'gone' if start >= since + ABSENCE_SECONDS else 'recently_missing'
-    return NameResult(state, since=since, disappearance=identity, evidence_start=start)
+    return NameResult(state, since=since, disappearance=identity, evidence_start=start, release=release)
 
 
 @dataclass(frozen=True, slots=True)

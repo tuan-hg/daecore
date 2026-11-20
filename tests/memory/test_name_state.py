@@ -48,12 +48,15 @@ class Rounds:
     def __init__(self):
         self.rows, self.result, self.round = {}, None, 0
 
-    def check(self, *, enabled=None, set_aside=False, **checks):
+    def check(self, *, enabled=None, set_aside=False, release=None, **checks):
+        """One round; ``release`` is the undo, hold release or arrival its capture saw."""
         self.round += 1
         enabled = frozenset(checks) if enabled is None else frozenset(enabled)
         checks = {key: checks.get(key) for key in enabled}
-        self.rows = decide_rows(self.rows, checks, round_id=self.round, asserted_at=100, reference=REFERENCE)
-        self.result = decide_result(self.rows, self.result, enabled=enabled, target_key=KEY, set_aside=set_aside)
+        self.rows = decide_rows(self.rows, checks, round_id=self.round, asserted_at=100, reference=REFERENCE,
+                                release=release)
+        self.result = decide_result(self.rows, self.result, enabled=enabled, target_key=KEY, release=release,
+                                    set_aside=set_aside)
         return self.result
 
 
@@ -418,4 +421,5 @@ def test_a_path_no_enabled_project_holds_keeps_its_disappearance_while_set_aside
 
 
 def test_with_no_enabled_project_a_name_is_not_tracked():
-    assert decide_result({}, NameResult('present'), enabled=frozenset(), target_key=KEY).state == 'not_tracked'
+    assert decide_result({}, NameResult('present'), enabled=frozenset(), target_key=KEY,
+                         release=None).state == 'not_tracked'

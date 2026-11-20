@@ -423,9 +423,6 @@ class RecordReads:
     def name_round_assertions(self, round_id, record_ids):
         return _name_history.round_assertions(self._connection(), round_id, record_ids)
 
-    def name_round_headers(self, round_id, record_ids):
-        return _name_history.round_headers(self._connection(), round_id, record_ids)
-
     def name_round_names(self, round_id, record_ids):
         return _name_history.round_names(self._connection(), round_id, record_ids)
 

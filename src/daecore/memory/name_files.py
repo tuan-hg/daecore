@@ -49,9 +49,9 @@ def _matching_paths(value, candidates):
 class NameFileRead:
     """One snapshot's clear and possible files, from the published check, with exact assertion ownership.
 
-    A memory's files count only when the published check captured its text as it stands, after any undo,
-    released hold or arrival; otherwise its names await the next check. Nothing reads live file contents, and an
-    ordinary count never constructs this view.
+    A memory's files count only from evidence the published check gathered under its text's current release,
+    after any undo, released hold or arrival; otherwise its names await the next check. Nothing reads live file
+    contents, and an ordinary count never constructs this view.
     """
 
     def __init__(self, reader, *, workspaces, roots, consent, state='current', round=None):
@@ -104,19 +104,24 @@ class NameFileRead:
                 check_read_budget()
                 basis = assertion_basis(record, events[record.id], undone[record.id])
                 assertion = (record.id, basis.identity)
-                if assertion not in captured or captured[assertion] != basis.release:
-                    # No published check has captured this text as it stands: its file names await one.
+                if assertion not in captured:
+                    # No published check has captured this text whole: its file names await one.
                     if any(target.reference.kinds & {'path', 'filename'} for target in current_targets(record, basis)):
                         unchecked.add(record.id)
                     continue
                 matched = {}
                 for target, result in names.get(assertion, ()):
-                    if not target.reference.kinds & {'path', 'filename'} or result.state == 'set_aside':
+                    if not target.reference.kinds & {'path', 'filename'}:
+                        continue
+                    if result.release != basis.release:
+                        unchecked.add(record.id)  # gathered under an earlier release: it awaits a check
+                        continue
+                    if result.state == 'set_aside':
                         continue
                     found = rows.get((*assertion, target.key), {})
                     for workspace in self._scopes(record, target):
                         row = found.get(workspace)
-                        if row is None or row.history.state == 'unknown':
+                        if row is None or row.release != basis.release or row.history.state == 'unknown':
                             unchecked.add(record.id)
                             continue
                         as_of = row.history.checked_finish if as_of is None else min(as_of, row.history.checked_finish)

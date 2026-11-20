@@ -171,7 +171,9 @@ class NameSupportRead:
         self.roots = root_parts(entry.root_path for entry in self.entries.values())
         self.labels = {entry.workspace_id: display_label(entry, registry) for entry in registry.workspaces}
         self.round = NameRound(reader)
-        self.events, self.undone, self.names, self.assertions, self.reviews = {}, {}, {}, {}, {}
+        self.events, self.undone, self.names, self.reviews = {}, {}, {}, {}
+        # The (record, assertion) pairs the published check captured whole, for the records looked at.
+        self.assertions = set()
         # Per record: names whose current disappearance a reader acknowledged.
         self.acknowledged = {}
         self._missing = {}
@@ -195,7 +197,7 @@ class NameSupportRead:
         for offset in range(0, len(ids), 400):
             batch = ids[offset:offset + 400]
             if any(record_id not in self._looked for record_id in batch):
-                self.assertions.update(self.reader.name_round_assertions(self.round.round_id, batch))
+                self.assertions |= self.reader.name_round_assertions(self.round.round_id, batch)
                 self._looked.update(batch)
             captured = {record_id for record_id, _assertion in self.assertions}
             needed = batch if exhaustive else tuple(record_id for record_id in batch if record_id in captured)
@@ -215,10 +217,9 @@ class NameSupportRead:
         return self._missing[record.id]
 
     def captured(self, record, basis) -> bool:
-        """Whether the published check captured this text as it stands, after any undo, released hold or
-        arrival since it was asserted."""
-        key = (record.id, basis.identity)
-        return key in self.assertions and self.assertions[key] == basis.release
+        """Whether the published check captured this text whole; each name's result counts only when gathered
+        under the text's current release."""
+        return (record.id, basis.identity) in self.assertions
 
     def assess(self, record, *, exhaustive: bool = False, without_reviews: frozenset = frozenset()) -> NamesAssessment:
         """Each name's state from the published check's result for the memory's current text.
@@ -246,6 +247,10 @@ class NameSupportRead:
                                                       for target in current_targets(record, basis)))
         gone, acknowledged, recent, counts = [], [], [], Counter()
         for target, result in self.names.get((record.id, basis.identity), ()):
+            if result.release != basis.release:
+                # Gathered before an undo, released hold or arrival since the text was asserted: it awaits a check.
+                counts['awaiting'] += 1
+                continue
             if result.state in ('present', 'set_aside'):
                 continue
             missing = MissingName(target.reference.value, target.reference.kinds,

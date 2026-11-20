@@ -63,24 +63,15 @@ def _round_entries(capture, decided):
     """The round's writes in batches for short transactions: each captured assertion with its decided names, a
     long one split across batches, which write its assertion once."""
     from daecore.memory.name_state import (
-        CARRIED,
         ROUND_BATCH_ROWS,
         ROUND_RECORD_ROWS,
         round_batches,
         target_key,
     )
 
-    names, carried = {}, set()
-    for target, rows, result in decided.values():
+    names = {}
+    for target, _rows, _result in decided.values():
         names.setdefault((target.record_id, target.assertion_id), []).append(target)
-        if result.state != 'set_aside' and any(row.outcome == CARRIED for row in rows.values()):
-            carried.add((target.record_id, target.assertion_id))
-    # Results follow the release the capture saw once all of their evidence was gathered under it: an evidence
-    # row this round carried from before a new release keeps the assertion unsettled, and readers wait.
-    headers = {}
-    for key, release in capture.assertions.items():
-        previous = capture.headers.get(key)
-        headers[key] = (release, previous == (release, True) or key not in carried)
     costs = {key: 1 + sum(1 + len(row.files) for row in rows.values())
              for key, (_target, rows, _result) in decided.items()}
     written, batches = set(), []
@@ -92,11 +83,11 @@ def _round_entries(capture, decided):
         for (record_id, assertion_id), entry in entries.items():
             first = (record_id, assertion_id) not in written
             written.add((record_id, assertion_id))
-            entry_list.append((record_id, assertion_id, headers[record_id, assertion_id], first, entry))
+            entry_list.append((record_id, assertion_id, first, entry))
         batches.append(entry_list)
     # Assertions with no names still mark their memory as captured whole.
-    empty = [(record_id, assertion_id, (release, True), True, []) for (record_id, assertion_id), release in
-             capture.assertions.items() if (record_id, assertion_id) not in names]
+    empty = [(record_id, assertion_id, True, []) for record_id, assertion_id in capture.assertions
+             if (record_id, assertion_id) not in names]
     size = max(1, ROUND_BATCH_ROWS // ROUND_RECORD_ROWS)
     for offset in range(0, len(empty), size):
         batches.append(empty[offset:offset + size])
@@ -113,12 +104,14 @@ def _round_report(capture, set_aside, checked, staged, fresh):
     expected_targets = {target_key(target) for target in capture.targets}
     expected_rows = {(*key, workspace_id) for key in expected_targets if key not in set_aside
                      for workspace_id in checked}
-    staged_rows = rows | {identity for identity in expected_rows if identity[:2] in dropped}
-    staged_targets = results | {key for key in expected_targets if key[:2] in dropped}
+    # A dropped assertion leaves nothing of its own: any row or result of it staged after the drop is a defect.
+    after_drop = {identity for identity in rows | results if identity[:2] in dropped}
+    staged_rows = (rows - after_drop) | {identity for identity in expected_rows if identity[:2] in dropped}
+    staged_targets = (results - after_drop) | {key for key in expected_targets if key[:2] in dropped}
     expected_headers = set(capture.assertions)
     missing = (len(expected_rows - staged_rows) + len(expected_targets - staged_targets)
                + len(expected_headers - headers - dropped))
-    unexpected = (len(staged_rows - expected_rows) + len(staged_targets - expected_targets)
+    unexpected = (len(staged_rows - expected_rows) + len(staged_targets - expected_targets) + len(after_drop)
                   + len((headers | dropped) - expected_headers) + len(headers & dropped))
     counts = {workspace_id: {'eligible': 0, **fresh.get(workspace_id, {})} for workspace_id in checked}
     for identity in expected_rows:
@@ -708,13 +701,11 @@ class MemoryStore:
             projects = reader.name_round_projects(before)
             carried = {workspace_id: project.scan_finished if project.unchecked is None else project.carried_since
                        for workspace_id, project in projects.items()}
-            headers = {key: value for key, value in reader.name_round_headers(before, records).items()
-                       if key in assertions}
             listings = {workspace_id: (project.alias_map, project.root) for workspace_id, project in projects.items()
                         if project.alias_map is not None}
             return NameCapture(before, removals, assertions, tuple(targets), rows, results,
                                reader.name_floors(before), {key: value for key, value in carried.items()
-                                                            if value is not None}, headers, listings)
+                                                            if value is not None}, listings)
 
     def _name_turn(self, position: int, cancelled):
         """The lease for one step of a name round, after a pause that lets a waiting writer in."""
@@ -771,22 +762,21 @@ class MemoryStore:
                 key = target_key(target)
                 aside = key in set_aside
                 seen = observations.get(target, {})
+                release = capture.assertions[target.record_id, target.assertion_id]
                 checks = {workspace_id: None if aside or workspace_id not in checked else seen.get(workspace_id)
                           for workspace_id in enabled}
                 rows = decide_rows(capture.rows.get(key, {}), checks, round_id=round_id,
-                                   asserted_at=target.asserted_at, reference=target.reference)
+                                   asserted_at=target.asserted_at, reference=target.reference, release=release)
                 decided[key] = (target, rows, decide_result(rows, capture.results.get(key), enabled=enabled,
-                                                            target_key=key, set_aside=aside))
+                                                            target_key=key, release=release, set_aside=aside))
             fence = (round_id, before, capture.removals)
             stored, maps = [], []
             for project in projects:
                 # A project the round could not check keeps the file listing behind the result it carries.
                 alias_map, root = capture.listings.get(project.workspace_id, (None, None))
                 if project.unchecked is None:
-                    alias_map, root = None, None
-                    if project.alias_paths:
-                        alias_map, root = _name_history.digest(project.alias_paths), project.root
-                        maps.append((alias_map, tuple(project.alias_paths)))
+                    alias_map, root = _name_history.digest(project.alias_paths), project.root
+                    maps.append((alias_map, tuple(project.alias_paths)))
                 floor = capture.floors.get(project.workspace_id)
                 latest = floor if project.unchecked is not None else max(
                     value for value in (floor, project.finished_at) if value is not None)
@@ -829,9 +819,10 @@ class MemoryStore:
                 stuck = reader.name_stuck_counts(round_id)
                 lists_whole = all(reader.name_alias_map_complete(alias_map, len(pairs))
                                   for alias_map, pairs in maps)
+                projects_as_written = list(reader.name_round_projects(round_id).values()) == sorted(stored)
             report = _round_report(capture, set_aside, checked, staged, fresh)
-            if report.missing or report.unexpected or not lists_whole:
-                return replace(report, missing=report.missing + (not lists_whole))
+            if report.missing or report.unexpected or not lists_whole or not projects_as_written:
+                return replace(report, missing=report.missing + (not lists_whole) + (not projects_as_written))
             with self._name_turn(1, cancelled):
                 if not self._database.seal_name_round(*fence):
                     return again
