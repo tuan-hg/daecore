@@ -379,7 +379,8 @@ def test_a_declared_folder_walk_cancelled_once_still_ends_its_round(workspace):
 
 
 def test_a_declared_folder_walk_cancelled_after_an_outside_link_still_ends_its_round(workspace, monkeypatch):
-    from daecore import filesystem_walk
+    import os
+
     from tests.admission.test_walker_traversal import _directory_symlink_or_skip
 
     root, conn = workspace
@@ -387,19 +388,19 @@ def test_a_declared_folder_walk_cancelled_after_an_outside_link_still_ends_its_r
     write(outside, 'elsewhere.py')
     write(root, 'generated/b-later/keep.py')
     _directory_symlink_or_skip(outside, root / 'generated' / 'a-away')
-    # The walk meets the link to a folder outside the project first, then is cancelled at the next folder.
-    met_outside, resolves_within = [], filesystem_walk._resolves_within
+    # The walk takes folders in name order: it meets the link to a folder outside the project first, and is
+    # cancelled while it reads the next folder.
+    reading_later, scandir = [], os.scandir
 
-    def judged(path, boundary):
-        within = resolves_within(path, boundary)
-        met_outside.append(not within)
-        return within
+    def listing(path):
+        reading_later.append(os.path.basename(os.fspath(path)) == 'b-later')
+        return scandir(path)
 
-    monkeypatch.setattr(filesystem_walk, '_resolves_within', judged)
+    monkeypatch.setattr(os, 'scandir', listing)
     source = SourceConfig(name='explicit', path='generated', files=('*.py',))
     with pytest.raises(InterruptedError):
-        observe(workspace, declared_sources=(source,), discovery_enabled=False, cancelled=lambda: any(met_outside))
-    assert any(met_outside)
+        observe(workspace, declared_sources=(source,), discovery_enabled=False, cancelled=lambda: any(reading_later))
+    assert any(reading_later)
     scan = read_scan(conn, 'ws-example')
     assert not scan.complete and scan.error == 'InterruptedError'
 
