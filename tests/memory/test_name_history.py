@@ -619,6 +619,35 @@ def test_a_round_published_after_the_last_batch_keeps_the_one_running_from_publi
     assert not publish_round(store, START + 2, True, capture=capture).published
 
 
+def test_a_name_blocked_through_24_published_checks_is_counted_until_a_check_concludes(store):
+    """Each published round counts, per project, the names a file being written blocked through 24 published
+    checks in a row: a round that cannot check the project keeps the count, one that concludes ends it, and a
+    project leaving ends the run."""
+    from dataclasses import replace
+
+    from tests.memory.test_name_coverage import coverage
+
+    store.remember('Call `old_function` from `old.py`.', now=NOW)
+    plain = coverage()
+    writing = replace(plain, excluded=(('src/tool.py', 'unstable'),))
+    publish_round(store, START + 1, True, coverage=plain, coverage_hash=plain.digest)
+
+    def blocked(offset, **options):
+        return publish_round(store, START + offset, False, coverage=writing, coverage_hash=writing.digest, **options)
+
+    reports = [blocked(10 * index) for index in range(1, name_state.UNSTABLE_LIMIT + 1)]
+    # Only the identifier could be in the file being written; the file name was concluded missing each time.
+    assert [report.stuck for report in reports[-2:]] == [{}, {'workspace': 1}]
+    assert publish_round(store, START + 500, False, unchecked={'workspace': 'scan_incomplete'}).stuck == {
+        'workspace': 1}
+    assert blocked(600).stuck == {'workspace': 1}
+    assert publish_round(store, START + 700, False, coverage=plain, coverage_hash=plain.digest).stuck == {}
+    for index in range(name_state.UNSTABLE_LIMIT):
+        blocked(800 + 10 * index)
+    assert publish_round(store, START + 1500, False, workspaces=('other',)).stuck == {}
+    assert blocked(1600).stuck == {}
+
+
 def test_a_round_with_no_names_still_publishes_what_it_checked(store):
     assert publish_round(store, START + 1, True, workspaces=('selected',)).published
     projects = store.database.name_round_projects(published(store))

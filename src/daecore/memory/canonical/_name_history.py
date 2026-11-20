@@ -15,6 +15,7 @@ from typing import NamedTuple
 from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 from daecore.memory.name_state import (
     FRESH_OUTCOMES,
+    UNSTABLE_LIMIT,
     NameHistory,
     NameResult,
     NameReview,
@@ -283,6 +284,15 @@ def outcome_counts(conn, round_id: int) -> dict[str, dict[str, int]]:
             (round_id, *sorted(FRESH_OUTCOMES))):
         counts[workspace_id][outcome] = count
     return dict(counts)
+
+
+def stuck_counts(conn, round_id: int) -> dict[str, int]:
+    """Per enabled project, how many names a file being written blocked through ``UNSTABLE_LIMIT`` published
+    checks in a row: rows the round decided or carried, never one it retained or of a name set aside."""
+    return dict(conn.execute(
+        'SELECT r.workspace_id,count(*) FROM name_rows r JOIN name_results n ON n.round_id=r.round_id '
+        "AND n.target_id=r.target_id WHERE r.round_id=? AND r.unstable_run>=? AND r.outcome<>'retained' "
+        "AND n.state<>'set_aside' GROUP BY r.workspace_id", (round_id, UNSTABLE_LIMIT)))
 
 
 def seal(conn, round_id: int) -> None:

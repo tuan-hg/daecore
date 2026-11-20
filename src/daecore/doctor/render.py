@@ -48,7 +48,8 @@ _CODE_REFERENCE_COUNTS = (
     ("unfinished_checks", "unfinished check since the last finished one", "unfinished checks since the last finished one",
      False),
     ("unchecked_workspaces", "project unchecked", "projects unchecked", False),
-    ("blocked_workspaces", "project held back by files being written", "projects held back by files being written",
+    ("blocked_workspaces", "project with a name blocked by a file being written",
+     "projects with a name blocked by a file being written",
      False),
 )
 _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
@@ -189,8 +190,8 @@ _REASON_MESSAGES = {
     "live_updates_degraded": "Some file changes are not reaching search.",
     "live_updates_state_invalid": "The saved record of paused live updates is damaged.",
     "code_reference_files_unstable": (
-        "In each of the last 24 code reference checks that could read a project, a file being written left "
-        "some names inconclusive."
+        "A file being written has left a code name inconclusive in each of the last 24 code reference checks of "
+        "a project."
     ),
     "code_reference_records_unavailable": "The records of the code reference checks could not be read.",
     "code_reference_round_unaccounted": (

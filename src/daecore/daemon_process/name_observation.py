@@ -53,7 +53,7 @@ def name_observation_task(config, *, stop_event=None):
                 return 300.0
             # A workspace left out carries its earlier result until the ordinary hourly
             # pass; one offline workspace cannot accelerate healthy scans.
-            _record(CheckRecord.checked(report.counts, unchecked))
+            _record(CheckRecord.checked(report.counts, unchecked, report.stuck))
             return None
         except InterruptedError:
             # An update, a stop or a manual build began: expected, not a failure, so try again soon.

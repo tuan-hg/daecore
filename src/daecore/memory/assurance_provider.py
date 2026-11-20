@@ -21,7 +21,7 @@ from daecore.assurance.providers import (
     ProviderResult,
     digest_evidence,
 )
-from daecore.memory.name_state import UNSTABLE, CheckRecord, UnfinishedReason
+from daecore.memory.name_state import CheckRecord, UnfinishedReason
 from daecore.time_utils import utc_now
 
 
@@ -580,22 +580,20 @@ def read_round_records(home: Path | str) -> tuple[CheckRecord, ...]:
     return tuple(records)
 
 
-def _in_a_row(finished, workspace_id: str) -> tuple[int, int]:
-    """One workspace since it was last enabled: how many finished checks in a row, up to the latest, could
-    not check it, and how many of its checks in a row, up to its latest, held names back for files being
-    written. A finished check names every enabled workspace, checked or not, so one that names it neither way
-    ran while it was disabled or removed, and both counts start again after it. A check that could not check
-    it saw none of its files, so it neither adds to nor ends a run of held-back checks."""
-    unchecked = held_back = 0
+def _since_enabled(finished, workspace_id: str) -> tuple[int, bool]:
+    """One workspace since it was last enabled: how many finished checks in a row, up to the latest, could not
+    check it, and whether the latest check naming it counted a name a file being written blocked through 24
+    published checks in a row there. A finished check names every enabled workspace, checked or not, so one
+    that names it neither way ran while it was disabled or removed, and both start again after it; a record from
+    before release 2 counts no blocked names."""
+    unchecked, stuck = 0, False
     for record in finished:
-        counts = record.workspaces.get(workspace_id)
-        if counts is None and workspace_id not in record.unchecked:
-            unchecked = held_back = 0
-        elif counts is None:
-            unchecked += 1
-        else:
-            unchecked, held_back = 0, held_back + 1 if counts.get(UNSTABLE, 0) else 0
-    return unchecked, held_back
+        if workspace_id not in record.workspaces and workspace_id not in record.unchecked:
+            unchecked, stuck = 0, False
+            continue
+        unchecked = unchecked + 1 if workspace_id in record.unchecked else 0
+        stuck = bool(record.stuck.get(workspace_id))
+    return unchecked, stuck
 
 
 def summarize_round_records(records, enabled: Mapping[str, str]) -> tuple[str, dict[str, int], tuple[str, ...]]:
@@ -605,9 +603,9 @@ def summarize_round_records(records, enabled: Mapping[str, str]) -> tuple[str, d
     ``enabled`` maps each enabled workspace's id to the name an operator knows it by. Most severe first: one
     of the last ``_RECENT_CHECKS`` checks did not account for the names it set out to check; the last
     ``_UNFINISHED_IN_A_ROW`` checks did not finish; that many finished checks in a row could not check a
-    workspace; that many of a workspace's checks in a row held names back for files being written. The
-    counts hold every condition, and a stall's latest reason shows even under a more severe one, since checks
-    that keep failing never finish one that could clear it.
+    workspace; the latest check naming a workspace counted a name a file being written blocked through that
+    many published checks in a row. The counts hold every condition, and a stall's latest reason shows even
+    under a more severe one, since checks that keep failing never finish one that could clear it.
     """
     if not records:
         return "code_reference_checks_not_recorded", {}, ()
@@ -617,11 +615,11 @@ def summarize_round_records(records, enabled: Mapping[str, str]) -> tuple[str, d
     unfinished = next((index for index, record in enumerate(reversed(records)) if record.finished), len(records))
     unchecked, blocked = [], []
     for workspace_id, label in sorted(enabled.items(), key=lambda item: item[1]):
-        skipped, held_back = _in_a_row(finished, workspace_id)
-        # Both can hold at once: a project held back through its last 24 checks may since have gone unread.
+        skipped, stuck = _since_enabled(finished, workspace_id)
+        # Both can hold at once: a project whose name stayed blocked may since have gone unread.
         if skipped >= _RECENT_CHECKS:
             unchecked.append(label)
-        if held_back >= _RECENT_CHECKS:
+        if stuck:
             blocked.append(label)
     counts = {"finished_checks": len(recent), "miscounted_checks": miscounted, "unfinished_checks": unfinished,
               "unchecked_workspaces": len(unchecked), "blocked_workspaces": len(blocked)}

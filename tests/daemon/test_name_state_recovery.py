@@ -243,7 +243,7 @@ def test_a_finished_round_records_what_it_did_with_every_name_it_observed(prepar
         assert task() is None
     (checked,) = round_events(home, 'code_references.round_checked')
     assert checked['workspaces'] == {entry.workspace_id: {'eligible': 2, 'concluded': 2}}
-    assert checked['level'] == 'info' and 'unaccounted' not in checked
+    assert checked['level'] == 'info' and 'unaccounted' not in checked and checked['stuck_unstable'] == {}
     assert round_events(home, 'code_references.round_unfinished') == []
 
 

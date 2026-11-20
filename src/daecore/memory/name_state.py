@@ -245,6 +245,9 @@ class RoundReport:
     counts: dict[str, dict[str, int]] = field(default_factory=dict)
     missing: int = 0
     unexpected: int = 0
+    # Per enabled project, the names a file being written blocked through ``UNSTABLE_LIMIT`` published checks in a
+    # row, the project's unchecked or not.
+    stuck: dict[str, int] = field(default_factory=dict)
 
 
 def target_key(target: NameTarget) -> tuple[str, str, str]:
@@ -328,8 +331,9 @@ class CheckRecord:
     difference it lets through.
 
     A finished round names each project it checked, with its counts, and each enabled project it could not
-    check, with the reason; an unfinished one names its reason and, when it must run again, the projects it
-    could not check. A failed round's ``detail`` names the error; an unaccounted one counts the results missing
+    check, with the reason, and counts per project the names a file being written blocked through
+    ``UNSTABLE_LIMIT`` published checks in a row (``stuck``); an unfinished one names its reason and, when it
+    must run again, the projects it could not check. A failed round's ``detail`` names the error; an unaccounted one counts the results missing
     and those it did not expect. ``unaccounted`` is the net count discrepancy records before release 2 carried.
     """
 
@@ -341,6 +345,7 @@ class CheckRecord:
     detail: str | None = None
     missing: int = 0
     unexpected: int = 0
+    stuck: Mapping[str, int] = field(default_factory=dict)
 
     FINISHED: ClassVar[str] = 'code_references.round_checked'
     UNFINISHED: ClassVar[str] = 'code_references.round_unfinished'
@@ -349,9 +354,11 @@ class CheckRecord:
         # No caller can make a record that contradicts itself, so none is ever written.
         if self.finished:
             if (self.reason is not None or self.detail is not None or self.missing or self.unexpected
-                    or self.workspaces.keys() & self.unchecked.keys()):
-                raise ValueError('a finished check names no end reason and no workspace both checked and not')
-        elif (self.workspaces or self.unaccounted or self.reason is None
+                    or self.workspaces.keys() & self.unchecked.keys()
+                    or not self.stuck.keys() <= self.workspaces.keys() | self.unchecked.keys()):
+                raise ValueError('a finished check names no end reason, no workspace both checked and not, and '
+                                 'blocked names only in a workspace it names')
+        elif (self.workspaces or self.unaccounted or self.stuck or self.reason is None
               or (self.unchecked and self.reason is not UnfinishedReason.MUST_RUN_AGAIN)
               or (self.detail is not None and self.reason is not UnfinishedReason.FAILED)
               or ((self.missing or self.unexpected) and self.reason is not UnfinishedReason.UNACCOUNTED)
@@ -360,12 +367,14 @@ class CheckRecord:
                              'workspaces it could not check, and an unaccounted one what it missed')
 
     @classmethod
-    def checked(cls, counts, unchecked) -> CheckRecord:
-        """A finished round: ``counts`` maps each project it checked to its counts (``TALLY_KEYS``), and
-        ``unchecked`` holds ``(workspace_id, reason, detail)`` for each project it could not check."""
+    def checked(cls, counts, unchecked, stuck=None) -> CheckRecord:
+        """A finished round: ``counts`` maps each project it checked to its counts (``TALLY_KEYS``),
+        ``unchecked`` holds ``(workspace_id, reason, detail)`` for each project it could not check, and ``stuck``
+        maps a project to its names blocked through ``UNSTABLE_LIMIT`` checks in a row."""
         return cls(True, workspaces={key: {name: value for name, value in value.items() if value or name == 'eligible'}
                                      for key, value in sorted(counts.items())},
-                   unchecked=_why_unchecked(unchecked))
+                   unchecked=_why_unchecked(unchecked),
+                   stuck={key: value for key, value in sorted((stuck or {}).items()) if value})
 
     @classmethod
     def unfinished(cls, reason: UnfinishedReason, *, detail: str | None = None, unchecked=(), missing: int = 0,
@@ -393,7 +402,7 @@ class CheckRecord:
                      for workspace_id, (reason, detail) in sorted(self.unchecked.items())}
         if self.finished:
             return {'workspaces': {key: dict(counts) for key, counts in self.workspaces.items()},
-                    'unchecked': unchecked}
+                    'unchecked': unchecked, 'stuck_unstable': dict(self.stuck)}
         return {'reason': str(self.reason), **({'detail': self.detail} if self.detail else {}),
                 **({'unchecked': unchecked} if self.reason is UnfinishedReason.MUST_RUN_AGAIN else {}),
                 **({'missing': self.missing, 'unexpected': self.unexpected}
@@ -419,12 +428,16 @@ class CheckRecord:
             raise ValueError(f'{kind!r} is not a code reference check record')
         if row.keys() & {'reason', 'detail', 'missing', 'unexpected'}:
             raise ValueError('a finished code reference check left a record that cannot be read')
-        workspaces, unaccounted = row.get('workspaces'), row.get('unaccounted', 0)
+        # A record from before release 2 counts no blocked names.
+        workspaces, unaccounted, stuck = row.get('workspaces'), row.get('unaccounted', 0), row.get('stuck_unstable', {})
         unchecked = _parse_unchecked(row.get('unchecked'))
         if not (isinstance(workspaces, dict) and _count(unaccounted) and not workspaces.keys() & unchecked.keys()
-                and all(_tally(counts) for counts in workspaces.values())):
+                and all(_tally(counts) for counts in workspaces.values())
+                and isinstance(stuck, dict) and all(_count(count) for count in stuck.values())
+                and stuck.keys() <= workspaces.keys() | unchecked.keys()):
             raise ValueError('a finished code reference check left a record that cannot be read')
-        return cls(True, workspaces=workspaces, unchecked=unchecked, unaccounted=unaccounted)
+        return cls(True, workspaces=workspaces, unchecked=unchecked, unaccounted=unaccounted,
+                   stuck={key: value for key, value in stuck.items() if value})
 
 
 _UNFINISHED_REASONS = frozenset(UnfinishedReason)
@@ -642,7 +655,8 @@ def decide_rows(previous: dict[str, RoundRow], checks: dict[str, NameObservation
     rows = {}
     for workspace_id, row in previous.items():
         if workspace_id not in checks:
-            rows[workspace_id] = replace(row, outcome=RETAINED)
+            # A project no longer enabled ends the name's run of blocked checks there.
+            rows[workspace_id] = replace(row, outcome=RETAINED, unstable_run=0)
         elif checks[workspace_id] is None:
             rows[workspace_id] = replace(row, outcome=CARRIED)
     for workspace_id, observation in checks.items():

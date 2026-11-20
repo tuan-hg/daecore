@@ -826,6 +826,7 @@ class MemoryStore:
                     return again  # an erasure, or a newer round, since the last batch: an ordinary retry
                 staged = reader.name_staged_identities(round_id)
                 fresh = reader.name_outcome_counts(round_id)
+                stuck = reader.name_stuck_counts(round_id)
                 lists_whole = all(reader.name_alias_map_complete(alias_map, len(pairs))
                                   for alias_map, pairs in maps)
             report = _round_report(capture, set_aside, checked, staged, fresh)
@@ -845,7 +846,7 @@ class MemoryStore:
             self._retire_name_rounds(None)
         except (StoreAccessBusyError, MemoryStoreLockTimeout):
             pass  # what the replaced round left goes at the start of the next round
-        return replace(report, published=True)
+        return replace(report, published=True, stuck=stuck)
 
     @_canonical_store_mutation
     def repair_word_index(self, *, rebuild: bool) -> dict[str, Any]:

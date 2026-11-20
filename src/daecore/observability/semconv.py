@@ -311,13 +311,15 @@ _DAEMON_EVENTS = {
     # it did with them, by closed reason; and for each enabled workspace it
     # could not check, by id, a closed `reason` and, for a scan that ended
     # incomplete, the `detail` naming the error that ended it (`unchecked`).
-    # Doctor refuses a record whose nested values have another shape. Retained
-    # rows from the preceding runtime also carry `unaccounted`, the net count
-    # discrepancy; nothing writes it now.
+    # It also counts, per workspace, the names a file being written blocked
+    # through 24 published checks in a row (`stuck_unstable`). Doctor refuses a
+    # record whose nested values have another shape. Retained rows from the
+    # preceding runtime carry `unaccounted`, the net count discrepancy, and no
+    # `stuck_unstable`; nothing writes `unaccounted` now.
     'code_references.round_checked': _schema({
         'workspaces': DICT,
         'unchecked': DICT,
-    }, {'unaccounted': INT}),
+    }, {'unaccounted': INT, 'stuck_unstable': DICT}),
     # A check ended without finishing: a closed reason; for one that failed,
     # the name of the error (`detail`); for one that must run again, the
     # workspaces it could not check, as a finished check names them; and for

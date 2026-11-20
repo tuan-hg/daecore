@@ -450,6 +450,9 @@ class RecordReads:
     def name_staged_identities(self, round_id):
         return _name_history.staged_identities(self._connection(), round_id)
 
+    def name_stuck_counts(self, round_id):
+        return _name_history.stuck_counts(self._connection(), round_id)
+
     def name_outcome_counts(self, round_id):
         return _name_history.outcome_counts(self._connection(), round_id)
 

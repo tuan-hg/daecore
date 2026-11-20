@@ -22,11 +22,12 @@ UNSTABLE = 'code_reference_files_unstable'
 pytest_plugins = ('tests.daemon.test_name_observation',)
 
 
-def checked(*, unaccounted=None, unchecked=(), **workspaces):
-    """A finished check's record: the workspaces it checked, and those it could not. ``unaccounted`` is the net
-    count discrepancy records written before release 2 carried."""
+def checked(*, unaccounted=None, unchecked=(), stuck=None, **workspaces):
+    """A finished check's record: the workspaces it checked, those it could not, and per workspace the names a
+    file being written blocked through 24 published checks in a row (``stuck``). Given ``unaccounted``, the net
+    count discrepancy, it is a record written before release 2, which counted no blocked names."""
     return {'kind': 'code_references.round_checked', 'level': 'info',
-            **({} if unaccounted is None else {'unaccounted': unaccounted}),
+            **({'stuck_unstable': stuck or {}} if unaccounted is None else {'unaccounted': unaccounted}),
             'unchecked': {workspace: {'reason': 'workspace_unavailable'} for workspace in unchecked},
             'workspaces': {key.replace('_', '-'): value for key, value in workspaces.items()}}
 
@@ -149,25 +150,31 @@ def test_a_re_enabled_project_starts_its_count_again(tmp_path):
     assert assess(tmp_path, rows)[0] == CURRENT
 
 
-def test_files_being_written_through_24_checks_in_a_row_warn_and_name_the_project(tmp_path):
-    blocked = checked(ws_a=BLOCKED, ws_b=CLEAN)
-    reason, counts, details = assess(tmp_path, times(24, blocked))
+def test_a_name_blocked_through_24_published_checks_warns_until_a_check_reports_none(tmp_path):
+    """Doctor counts names, not checks: the latest check naming a project says whether a name there stayed
+    blocked by a file being written through 24 published checks in a row."""
+    stuck = checked(ws_a=BLOCKED, ws_b=CLEAN, stuck={'ws-a': 1})
+    reason, counts, details = assess(tmp_path, [checked(**BOTH), stuck])
     assert (reason, details, counts['blocked_workspaces']) == (UNSTABLE, ('Alpha',), 1)
-    assert assess(tmp_path, times(23, blocked))[0] == CURRENT
-    # One check of the run that held nothing back ends it.
-    assert assess(tmp_path, [*times(12, blocked), checked(**BOTH), *times(12, blocked)])[0] == CURRENT
-    # A project added after many clean checks elsewhere does not inherit them.
-    assert assess(tmp_path, [*times(30, checked(ws_a=CLEAN)), checked(ws_a=CLEAN, ws_b=BLOCKED)])[0] == CURRENT
+    # A check that cannot read the project carries its count, and another blocked one keeps it.
+    carried = checked(unchecked=('ws-a',), ws_b=CLEAN, stuck={'ws-a': 1})
+    assert assess(tmp_path, [stuck, carried, stuck])[0] == UNSTABLE
+    # A clean check clears it.
+    assert assess(tmp_path, [stuck, checked(**BOTH)])[0] == CURRENT
 
 
-def test_only_checks_that_read_a_project_say_anything_about_its_files(tmp_path):
-    offline = checked(unchecked=('ws-a',), ws_b=CLEAN)
-    # A file being written once, a day offline, and once more is two checks, not a day of them.
-    assert assess(tmp_path, [checked(ws_a=BLOCKED, ws_b=CLEAN), *times(23, offline),
-                            checked(ws_a=BLOCKED, ws_b=CLEAN)])[0] == CURRENT
-    # Nor does an offline stretch end a run: 24 held-back checks around it are still 24 in a row.
-    blocked = checked(ws_a=BLOCKED, ws_b=CLEAN)
-    assert assess(tmp_path, [*times(12, blocked), *times(5, offline), *times(12, blocked)])[0] == UNSTABLE
+def test_names_blocked_in_turn_and_records_before_release_2_do_not_warn(tmp_path):
+    # Every check blocks some name, but never the same one 24 times in a row.
+    assert assess(tmp_path, times(48, checked(ws_a=BLOCKED, ws_b=CLEAN)))[0] == CURRENT
+    # Records written before release 2 counted held-back checks, not blocked names, and seed no count.
+    assert assess(tmp_path, times(48, checked(unaccounted=0, ws_a=BLOCKED, ws_b=CLEAN)))[0] == CURRENT
+
+
+def test_a_project_enabled_again_starts_without_a_blocked_name(tmp_path):
+    stuck = checked(ws_a=BLOCKED, ws_b=CLEAN, stuck={'ws-a': 1})
+    # Disabled for the latest check, then enabled again: nothing has checked it in this enabled period.
+    assert assess(tmp_path, [stuck, checked(ws_b=CLEAN)])[0] == CURRENT
+    assert assess(tmp_path, [stuck], enabled={'ws-b': 'Beta'})[0] == CURRENT
 
 
 def test_a_stall_still_shows_under_a_miscount(tmp_path):
@@ -186,11 +193,13 @@ def test_a_stall_still_shows_under_a_miscount(tmp_path):
 def test_a_project_both_held_back_and_then_unreadable_counts_as_both(tmp_path):
     from daecore.doctor.render import detail_for_counts
 
-    # Its last 24 checks that could read it all held names back; the 24 finished checks since could not read it.
-    rows = [*times(24, checked(ws_a=BLOCKED, ws_b=CLEAN)), *times(24, checked(unchecked=('ws-a',), ws_b=CLEAN))]
+    # A name stayed blocked, and the 24 finished checks since could not read the project, carrying that count.
+    rows = [checked(ws_a=BLOCKED, ws_b=CLEAN, stuck={'ws-a': 1}),
+            *times(24, checked(unchecked=('ws-a',), ws_b=CLEAN, stuck={'ws-a': 1}))]
     reason, counts, details = assess(tmp_path, rows)
     assert (reason, details) == (UNCHECKED, ('Alpha',))
-    assert detail_for_counts(reason, counts) == '1 project unchecked · 1 project held back by files being written'
+    assert detail_for_counts(reason, counts) == (
+        '1 project unchecked · 1 project with a name blocked by a file being written')
 
 
 def test_every_record_the_check_writes_reads_back_the_same():
@@ -200,7 +209,8 @@ def test_every_record_the_check_writes_reads_back_the_same():
               'ws-empty': {'eligible': 0}}
     skipped = [('ws-b', UncheckedReason.SCAN_INCOMPLETE, 'TraversalIncompleteError'),
                ('ws-c', UncheckedReason.WORKSPACE_UNAVAILABLE, None)]
-    records = [CheckRecord.checked(counts, skipped), CheckRecord.checked({}, ()),
+    records = [CheckRecord.checked(counts, skipped), CheckRecord.checked(counts, skipped, {'ws-a': 2, 'ws-b': 1}),
+               CheckRecord.checked({}, ()),
                *(CheckRecord.unfinished(reason) for reason in UnfinishedReason
                  if reason is not UnfinishedReason.UNACCOUNTED),
                CheckRecord.unfinished(UnfinishedReason.MUST_RUN_AGAIN, unchecked=skipped),
@@ -270,6 +280,7 @@ def test_no_caller_can_build_a_record_that_contradicts_itself():
                   lambda: CheckRecord.unfinished(UnfinishedReason.CANCELLED, unchecked=unreadable),
                   lambda: CheckRecord.unfinished(UnfinishedReason.CANCELLED, detail='OSError'),
                   lambda: CheckRecord.unfinished(UnfinishedReason.CANCELLED, missing=1),
+                  lambda: CheckRecord.checked({'ws-a': {'eligible': 1}}, (), {'ws-gone': 1}),
                   lambda: CheckRecord.unfinished(UnfinishedReason.UNACCOUNTED)):
         with pytest.raises(ValueError):
             build()
