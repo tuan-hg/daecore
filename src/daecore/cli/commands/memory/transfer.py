@@ -5,6 +5,7 @@ import os
 import sys
 import time
 from contextlib import ExitStack
+from datetime import datetime
 from pathlib import Path
 
 from daecore import exit_codes, term
@@ -91,11 +92,12 @@ def enter_export_code(attempt, reason, *, stream, read=None):
         return None
 
 
-def approve_import(preview, *, stream, input_fn=None):
+def approve_import(preview, *, stream, input_fn=None, show_time=term.format_when):
     from daecore.transfer.capacity import space_detail
 
     manifest = preview.manifest
-    _row('From', f'{manifest.device_label}, exported {term.format_when(manifest.created_at)}', stream=stream)
+    when = show_time(datetime.fromisoformat(manifest.created_at))
+    _row('From', f'{manifest.device_label}, exported {when}', stream=stream)
     amount = term.count(preview.new_records, 'memory', 'memories')
     _row('Adding', f'{amount} to your saved memories', stream=stream)
     if preview.already_here:
@@ -125,9 +127,12 @@ class FileScreen(ExitStack):
     """Own the live work and prompts, keeping the settled title at the preview."""
 
     def __init__(self, *, stream, as_json=False):
+        from daecore.time_utils import calendar
+
         super().__init__()
         self.stream = stream
         self.as_json = as_json
+        self.show_time = calendar().show if as_json else term.format_when
         self.started = time.monotonic()
         self.flow = None
         self.untitled = None
@@ -176,7 +181,7 @@ class FileScreen(ExitStack):
         self._open('Export memories')
         count = term.count(request.record_count, 'memory', 'memories')
         _row('Permanent forget', f'{forget_scope_label(request.scope)} · {count}', stream=self.stream)
-        when = term.format_when(request.execute_after)
+        when = self.show_time(request.execute_after)
         if request.status == 'executing':
             prompt = f'The permanent forget scheduled for {when} has started. Finish it now to continue exporting?'
         else:
@@ -200,7 +205,7 @@ class FileScreen(ExitStack):
 
     def approve_import(self, preview, *, input_fn=None):
         self._open('Add memories from another device')
-        return approve_import(preview, stream=self.stream, input_fn=input_fn)
+        return approve_import(preview, stream=self.stream, input_fn=input_fn, show_time=self.show_time)
 
     def saved(self, code, outcome):
         self._end_step()
@@ -292,5 +297,5 @@ def cmd_import(args) -> int:
                                       approve=screen.approve_import, approve_link=screen.approve_link,
                                       progress=None if args.json else screen.progress,
                                       offer_delete=None if args.json else screen.offer_delete,
-                                      show_time=None if args.json else term.format_when)
+                                      show_time=screen.show_time)
         return screen.finish(outcome)

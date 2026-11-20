@@ -161,6 +161,47 @@ def import_command(tmp_path, terminal, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize('json_mode', [False, True])
+@pytest.mark.parametrize('command', ['export', 'import'])
+def test_prompt_times_follow_the_command_output_mode(tmp_path, terminal, monkeypatch, capsys, command, json_mode):
+    from datetime import datetime, timedelta, timezone
+    from unittest.mock import Mock
+
+    from daecore import term, time_utils
+    from daecore.config import load_config
+    from daecore.local_zone import tzinfo_zone
+    from daecore.memory.forget import find_request
+    from tests.transfer._harness import TransferHomes, cli_operation
+
+    local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    homes = TransferHomes(tmp_path)
+    record, = homes.seed_source(imported=False, owned=1)['records']
+    if command == 'export':
+        request_id = homes.schedule_source_forget(record.id)
+        with homes.as_source():
+            instant = find_request(load_config(), request_id).execute_after
+        prefix, path, device = 'permanent forget is scheduled for ', homes.exchange, homes.as_source
+    else:
+        homes.prepare_destination()
+        approval = Mock(return_value=True)
+        exported, code = homes.export(approve=approval)
+        assert exported.ok, exported.detail
+        instant = datetime.fromisoformat(approval.call_args.args[0].manifest.created_at)
+        monkeypatch.setattr(transfer, 'read_export_code', lambda *a, **kw: code.reveal())
+        prefix, path, device = ', exported ', exported.path, homes.receiving
+
+    args = build_parser().parse_args(['memory', command, str(path)] + (['--json'] if json_mode else []))
+    with device(), cli_operation(f'memory {command}'), terminal('n\n'):
+        assert args.memory_func(args) == exit_codes.FAILED
+    streams = capsys.readouterr()
+    if json_mode:
+        assert not json.loads(streams.out)['ok']
+        assert prefix + local.show(instant) in ' '.join(streams.err.split())
+    else:
+        assert prefix + term.format_when(instant) in ' '.join(streams.out.split())
+
+
+@pytest.mark.parametrize('json_mode', [False, True])
 def test_import_names_the_busy_store_holder_in_local_time(import_command, monkeypatch, json_mode):
     import subprocess
     from datetime import timedelta, timezone
