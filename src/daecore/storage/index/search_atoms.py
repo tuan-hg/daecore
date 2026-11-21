@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from contextlib import contextmanager
 from itertools import islice
 
 from daecore.sqlite_identity import schema_contract_faults, sql_contract_tokens
@@ -634,22 +635,41 @@ def bind_chunk_text(conn, *, chunk_id: str, content: str) -> int:
     return atom_id
 
 
+def _checked_matrix(conn, packed):
+    import numpy as np
+
+    from daecore.storage.index.vector_encoding import unpack_embeddings
+
+    matrix = unpack_embeddings(packed, _vector_dimension(conn))
+    if not np.isfinite(matrix).all():
+        raise ValueError('embedding contains non-finite values')
+    return matrix
+
+
+@contextmanager
+def memory_payload_window(conn, texts, vectors):
+    """Acquire text atoms and verified vector bytes before projecting their occurrences."""
+    from daecore.storage.index.payloads import payloads
+
+    owner = payloads(conn)
+    owner.prepare_texts(texts)
+    if vectors:
+        _checked_matrix(conn, vectors.values())
+    with owner.prepared_vectors(vectors.values()):
+        yield
+
+
 def _write_codes(conn, rows) -> None:
     """Store sign codes for freshly written vectors, in the same transaction."""
     if not rows:
         return
-    import numpy as np
-
-    from daecore.storage.index.vector_encoding import pack_embedding, unpack_embeddings
+    from daecore.storage.index.vector_encoding import pack_embedding
 
     # Shared references carry no inline width; the generation's one geometry
     # authority must validate bytes before the first metadata write.
-    dimension = _vector_dimension(conn)
     atom_ids = [int(atom_id) for atom_id, _ in rows]
-    matrix = unpack_embeddings([pack_embedding(payload) for _, payload in rows], dimension)
-    if not np.isfinite(matrix).all():
-        raise ValueError('embedding contains non-finite values')
-    codes = sign_codes(matrix, dimension)
+    matrix = _checked_matrix(conn, [pack_embedding(payload) for _, payload in rows])
+    codes = sign_codes(matrix, matrix.shape[1])
     conn.executemany(
         'INSERT INTO vec_codes(rowid, code) VALUES (?, ?) ON CONFLICT(rowid) DO UPDATE SET code=excluded.code',
         ((atom_id, sqlite3.Binary(codes[index].tobytes())) for index, atom_id in enumerate(atom_ids)),
@@ -715,16 +735,11 @@ def replace_chunk_vector(conn, chunk_rowid: int, payload: bytes) -> bool:
         raise KeyError('vector repair requires an indexed chunk text reference')
     atom_id, existing = row
     from daecore.storage.index.payloads import payloads
-    from daecore.storage.index.vector_encoding import pack_embedding, unpack_embeddings
+    from daecore.storage.index.vector_encoding import pack_embedding
 
-    dimension = _vector_dimension(conn)
     payload = pack_embedding(payload)
-    vector = unpack_embeddings([payload], dimension)[0]
-    import numpy as np
-
-    if not np.isfinite(vector).all():
-        raise ValueError('embedding contains non-finite values')
-    reference, repaired = payloads(conn).root.repair(payload)
+    vector = _checked_matrix(conn, [payload])[0]
+    reference, repaired = payloads(conn).repair_vector(payload)
     if existing is not None and bytes(existing) == reference:
         expected = sign_codes(vector, len(vector))[0].tobytes()
         code = conn.execute('SELECT code FROM vec_codes WHERE rowid=?', (atom_id,)).fetchone()

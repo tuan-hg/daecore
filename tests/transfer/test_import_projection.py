@@ -74,6 +74,55 @@ def test_first_generation_serves_memories_without_a_workspace(homes):
             assert [r[0] for r in conn.execute('SELECT memory_id FROM chunks')] == seeded['owned_ids']
 
 
+def test_catalog_commits_follow_storage_windows_independently_of_embedding_batches(homes, monkeypatch):
+    from pathlib import Path
+
+    from daecore_core import sqlcipher
+
+    from daecore.memory import index_projection
+    from daecore.retrieval.embedders import BuildEmbedderLease
+
+    homes.seed_source(imported=False, owned=0, bulk_records=513)
+    homes.prepare_destination()
+    commits = 0
+    windows = []
+    batches = []
+    connect = sqlcipher.connect
+    project = index_projection.project_selected
+
+    def opened(path, **kwargs):
+        def trace(sql):
+            nonlocal commits
+            if sql == 'COMMIT':
+                commits += 1
+        conn = connect(path, **kwargs)
+        if '.objects-' in Path(path).name:
+            conn.set_trace_callback(trace)
+        return conn
+
+    def project_window(*args, **kwargs):
+        before = commits
+        result = project(*args, **kwargs)
+        windows.append(commits - before)
+        return result
+
+    class Embedder:
+        def embed(self, texts, *, batch_size, parallel):
+            batches.append(len(texts))
+            for text in texts:
+                number = int(text.split(':')[0].split()[-1])
+                yield [float(number + 1)] + [0.] * 767
+
+    monkeypatch.setattr(BuildEmbedderLease, 'session', lambda self: Embedder())
+    monkeypatch.setattr(sqlcipher, 'connect', opened)
+    monkeypatch.setattr(index_projection, 'project_selected', project_window)
+    publish_checked(homes)
+    assert sum(windows) == 4  # One text commit and one vector commit per storage window.
+    assert batches == [64] * 8 + [1]
+    with homes.as_destination(), closing(connections.open_db_readonly(load_config().index_path)) as conn:
+        assert conn.execute('SELECT count(DISTINCT embedding_ref) FROM vec_chunks').fetchone()[0] == 513
+
+
 def test_registered_documents_remain_unindexed_and_retired_additions_are_absent(homes):
     seeded = homes.seed_source(imported=False, owned=2)
     homes.prepare_destination()

@@ -3,11 +3,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from itertools import chain
 
 from daecore.memory.index_projection import (
     citing_scope,
     document_citations,
     memory_link_owners,
+    projection_windows,
     record_to_chunk,
 )
 from daecore.memory.mirrored_documents import MirroredDocumentPass
@@ -16,7 +18,11 @@ from daecore.storage.index import chunk_projection, connections, errors, vector_
 from daecore.storage.index.citation_reading import clear_citation_statuses, write_citation_statuses
 from daecore.storage.index.document_writers import clear_mirrored_documents
 from daecore.storage.index.memory_links import clear_memory_links, write_memory_links
-from daecore.storage.index.search_atoms import chunk_vector_relation, exact_text_digest
+from daecore.storage.index.search_atoms import (
+    chunk_vector_relation,
+    exact_text_digest,
+    memory_payload_window,
+)
 
 
 @dataclass(frozen=True)
@@ -165,7 +171,7 @@ def project_memory_records(
         clear_memory_links(conn)
         mirrored = MirroredDocumentPass()
 
-        for batch in record_batches:
+        for batch in chain.from_iterable(map(projection_windows, record_batches)):
             live = _projectable(batch, consent=consent)
             if not live:
                 continue
@@ -196,23 +202,24 @@ def project_memory_records(
                     if embedded % 32 == 0:
                         report()
             reused += len(live) - len(misses)
-            for record in live:
-                chunk_projection.upsert_memory_chunk(
-                    conn,
-                    chunk=record_to_chunk(record),
-                    embedding=vectors[record.content],
-                    now_epoch=now_epoch,
-                )
-                if record.origin is Origin.IMPORTED:
-                    mirrored.add(conn, record)
-                write_memory_links(conn, record.id, memory_link_owners(record), citing_scope=citing_scope(record), fresh=True)
-                # A citation of a note file this pass writes later is judged
-                # again when that file's document is written.
-                write_citation_statuses(
-                    conn, record.id, document_citations(record), citing_scope=citing_scope(record), fresh=True,
-                    roots=citation_roots,
-                )
-                projected += 1
+            with memory_payload_window(conn, texts, vectors):
+                for record in live:
+                    chunk_projection.upsert_memory_chunk(
+                        conn,
+                        chunk=record_to_chunk(record),
+                        embedding=vectors[record.content],
+                        now_epoch=now_epoch,
+                    )
+                    if record.origin is Origin.IMPORTED:
+                        mirrored.add(conn, record)
+                    write_memory_links(conn, record.id, memory_link_owners(record), citing_scope=citing_scope(record), fresh=True)
+                    # A citation of a note file this pass writes later is judged
+                    # again when that file's document is written.
+                    write_citation_statuses(
+                        conn, record.id, document_citations(record), citing_scope=citing_scope(record), fresh=True,
+                        roots=citation_roots,
+                    )
+                    projected += 1
             report()
         conn.commit()
     except BaseException:

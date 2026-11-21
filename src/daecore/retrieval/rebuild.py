@@ -265,14 +265,8 @@ def project_additions(config, records, *, encryption_key, undo, roots, kept=None
                     if not first:
                         undo.capture(conn)
                     with closing(records()) as additions:
-                        projected = 0
-                        if on_projected:
-                            on_projected(projected)
-                        for batch in batched(additions, 64):
-                            project_selected(conn, batch, embedder=embedder, citation_roots=roots, on_embed=on_embed)
-                            if on_projected:
-                                projected += len(batch)
-                                on_projected(projected)
+                        projected = project_selected(conn, additions, embedder=embedder, citation_roots=roots,
+                                                     on_embed=on_embed, on_projected=on_projected)
                     if scopes:
                         with closing(kept()) as holders:
                             for batch in batched(holders, 64):

@@ -235,7 +235,7 @@ def citing_scope(record: MemoryRecord) -> str | None:
 def project_record(
     conn,
     record: MemoryRecord,
-    embedding: list[float] | None,
+    embedding: bytes | list[float] | None,
     *,
     consent: dict | None = None,
     citation_roots=None,
@@ -437,27 +437,70 @@ def verify_selected_projection(conn, records, *, dimensions, citation_roots):
         raise RuntimeError('the served links or citation judgements differ from the added memories')
 
 
-def project_selected(conn, records, *, embedder, citation_roots, on_embed=None):
-    """Write one batch of additions without draining any other projection work."""
-    from daecore.storage.index.search_atoms import embedded_texts
+def projection_windows(records):
+    """Bound both catalog row count and the transient UTF-8 payloads for long memories."""
+    from daecore.storage.index.payloads import BATCH_ROWS, STAGING_BYTES
 
-    current = [record for record in records if record.is_current]
-    reused = embedded_texts(conn, (record.content for record in current))
-    missing = list(dict.fromkeys(record.content for record in current if record.content not in reused))
+    window = []
+    text_bytes = 0
+    for record in records:
+        # Four bytes per character bounds UTF-8 without encoding the text a second time.
+        size = 4 * len(record.content)
+        if window and (len(window) == BATCH_ROWS or text_bytes + size > STAGING_BYTES):
+            yield window
+            window = []
+            text_bytes = 0
+        window.append(record)
+        text_bytes += size
+    if window:
+        yield window
+
+
+def project_selected(conn, records, *, embedder, citation_roots, on_embed=None, on_projected=None):
+    """Project the selected stream in catalog windows without draining other obligations."""
+    projected = 0
+    if on_projected:
+        on_projected(projected)
+    for window in projection_windows(records):
+        _project_window(conn, window, embedder, citation_roots, on_embed)
+        projected += len(window)
+        if on_projected:
+            on_projected(projected)
+    return projected
+
+
+def _project_window(conn, records, embedder, citation_roots, on_embed):
+    from itertools import batched
+
+    from daecore.memory.consent import consent_state, imported_record_is_eligible
+    from daecore.storage.index.search_atoms import embedded_texts, memory_payload_window
+
+    consent = consent_state() if any(record.origin is Origin.IMPORTED for record in records) else None
+    current = []
+    withdrawn = []
+    for record in records:
+        if record.is_current and imported_record_is_eligible(record, consent):
+            current.append(record)
+        else:
+            withdrawn.append(record.id)
+    texts = dict.fromkeys(record.content for record in current)
+    reused = embedded_texts(conn, texts)
+    missing = [text for text in texts if text not in reused]
     vectors = {}
     if missing:
         if on_embed:
             on_embed(0, len(missing))
-        embedded = embedder.session().embed(missing, batch_size=len(missing), parallel=None)
-        for text, vector in zip(missing, embedded, strict=True):
-            vectors[text] = vector
-            if on_embed:
-                on_embed(len(vectors), len(missing))
-    for record in current:
-        project_record(conn, record, vectors.get(record.content), citation_roots=citation_roots)
-    for record in records:
-        if not record.is_current:
-            remove_record(conn, record.id)
+        for batch in batched(missing, 64):
+            embedded = embedder.session().embed(list(batch), batch_size=len(batch), parallel=None)
+            for text, vector in zip(batch, embedded, strict=True):
+                vectors[text] = vector_encoding.pack_embedding(vector)
+                if on_embed:
+                    on_embed(len(vectors), len(missing))
+    with memory_payload_window(conn, texts, vectors):
+        for record in current:
+            project_record(conn, record, vectors.get(record.content), consent=consent, citation_roots=citation_roots)
+    for memory_id in withdrawn:
+        remove_record(conn, memory_id)
 
 
 def converge_projection(

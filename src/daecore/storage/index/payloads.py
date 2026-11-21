@@ -17,10 +17,9 @@ from pathlib import Path
 
 from daecore.storage.index.errors import SchemaMismatchError
 from daecore.storage.index.schema import drop_digest_storage
-from daecore.storage.index.shared_objects import SharedObjects, path_locator
+from daecore.storage.index.shared_objects import BATCH_ROWS, SharedObjects, path_locator
 
 STAGING_BYTES = 32 << 20
-BATCH_ROWS = 512
 BINDING_DDL = (
     'CREATE TABLE shared_payloads (id INTEGER PRIMARY KEY CHECK(id=1), '
     'catalog TEXT NOT NULL, catalog_identity TEXT NOT NULL, root TEXT NOT NULL)'
@@ -145,6 +144,7 @@ class IndexPayloads:
         self._pending_bytes = 0
         self._atoms: OrderedDict[str, int] = OrderedDict()
         self._durable: OrderedDict[bytes, None] = OrderedDict()
+        self._vector_repairs: dict[bytes, tuple[bytes, bool]] = {}
         self._closed = False
         self._readonly = readonly
         self.path = Path(path).resolve()
@@ -301,6 +301,26 @@ class IndexPayloads:
             self.prepare_texts([text])
         self._atoms.move_to_end(digest)
         return self._atoms[digest], digest
+
+    @contextmanager
+    def prepared_vectors(self, vectors: Iterable[bytes]):
+        """Reuse only this descriptor writer's durable results for the current window."""
+        self._check(write=True)
+        previous = self._vector_repairs
+        self._vector_repairs = self.root.repair_many(vectors)
+        try:
+            yield
+        finally:
+            self._vector_repairs = previous
+
+    def repair_vector(self, payload: bytes) -> tuple[bytes, bool]:
+        if payload not in self._vector_repairs:
+            return self.root.repair(payload)
+        key, changed = self._vector_repairs[payload]
+        if changed:
+            # Only the first occurrence observes a repair of these shared bytes.
+            self._vector_repairs[payload] = key, False
+        return key, changed
 
     def rollback(self) -> None:
         """Discard unflushed bytes; an earlier safe flush remains root-protected."""

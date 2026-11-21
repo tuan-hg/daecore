@@ -27,7 +27,7 @@ from daecore.file_read import read_bounded_regular
 from daecore.storage.database import open_encrypted_db
 from daecore.storage.index.errors import SchemaMismatchError
 
-_BATCH_ROWS = 512
+BATCH_ROWS = 512
 _COLLECTION_BYTES = 8 << 20
 _MAX_COLLECTION_OBJECT_BYTES = 32 << 20
 _DDL = (
@@ -110,9 +110,9 @@ def _root_id(value: str) -> str:
 
 
 def _window(values: Iterable) -> list:
-    result = list(islice(values, _BATCH_ROWS + 1))
-    if len(result) > _BATCH_ROWS:
-        raise ValueError(f'shared payload operations accept at most {_BATCH_ROWS} entries per batch')
+    result = list(islice(values, BATCH_ROWS + 1))
+    if len(result) > BATCH_ROWS:
+        raise ValueError(f'shared payload operations accept at most {BATCH_ROWS} entries per batch')
     return result
 
 
@@ -360,7 +360,7 @@ class SharedObjects:
         except FileNotFoundError as exc:
             raise SchemaMismatchError('Shared retrieval root ownership is missing.') from exc
 
-    def collect(self, root: str, *, limit: int = _BATCH_ROWS) -> CollectionStep | None:
+    def collect(self, root: str, *, limit: int = BATCH_ROWS) -> CollectionStep | None:
         """Release one bounded batch belonging to an explicitly retired root.
 
         The lifecycle selector owns fairness; this method never selects a
@@ -369,8 +369,8 @@ class SharedObjects:
         remaining owners; no full-catalog mark scan runs per batch. A failed
         ownership-file deletion keeps the retired row as a retry anchor.
         """
-        if type(limit) is not int or not 1 <= limit <= _BATCH_ROWS:
-            raise ValueError(f'collection limit must be between 1 and {_BATCH_ROWS}')
+        if type(limit) is not int or not 1 <= limit <= BATCH_ROWS:
+            raise ValueError(f'collection limit must be between 1 and {BATCH_ROWS}')
         with self._transaction() as conn:
             row = conn.execute('SELECT id FROM roots WHERE id=? AND retired=1', (_root_id(root),)).fetchone()
         if row is None:
@@ -459,7 +459,7 @@ class SharedObjects:
         self._cursor(root)  # Unknown or linked bookkeeping is retained for review.
         self.root_path(root).with_suffix('.cursor').unlink(missing_ok=True)
 
-    def _reference_window(self, root: str, *, limit: int = _BATCH_ROWS, pending: bool = False) -> list[bytes]:
+    def _reference_window(self, root: str, *, limit: int = BATCH_ROWS, pending: bool = False) -> list[bytes]:
         after = self._cursor(root)
         keys = []
         for relation in ('>', '<='):
@@ -476,7 +476,7 @@ class SharedObjects:
         The cursor commits before any root is inspected, so a busy or damaged
         root cannot starve later ones. Inspection belongs to the caller.
         """
-        if type(limit) is not int or not 1 <= limit <= _BATCH_ROWS:
+        if type(limit) is not int or not 1 <= limit <= BATCH_ROWS:
             raise ValueError('invalid root inspection limit')
         with self._transaction() as conn:
             after = conn.execute('SELECT collection_cursor FROM catalog_identity WHERE id=1').fetchone()[0]
@@ -619,7 +619,7 @@ class Root:
         with self._catalog._transaction() as conn:
             return self._put(conn, rows)
 
-    def _put(self, conn, rows: list[bytes]) -> list[bytes]:
+    def _put(self, conn, rows: list[bytes], *, repaired: set[bytes] | None = None) -> list[bytes]:
         keys = [hashlib.sha256(payload).digest() for payload in rows]
         values = dict(zip(keys, rows, strict=True))
         if any(values[key] != value for key, value in zip(keys, rows, strict=True)):
@@ -628,8 +628,17 @@ class Root:
             return keys
         placeholders = ','.join('?' for _ in values)
         found = dict(conn.execute(f'SELECT digest,data FROM objects WHERE digest IN ({placeholders})', list(values)))
-        if any(found[key] != values[key] for key in found):
-            raise SchemaMismatchError('Shared retrieval payload differs from its content identity.')
+        for key, prior in found.items():
+            if prior == values[key]:
+                continue
+            if repaired is None:
+                raise SchemaMismatchError('Shared retrieval payload differs from its content identity.')
+            if hashlib.sha256(prior).digest() == key:
+                raise SchemaMismatchError('Shared retrieval payload content identities conflict.')
+            conn.execute('UPDATE objects SET data=? WHERE digest=?', (values[key], key))
+            repaired.add(key)
+        if repaired is not None:
+            repaired.update(values.keys() - found.keys())
         conn.executemany('INSERT INTO objects(digest,data) VALUES(?,?)',
                          ((key, value) for key, value in values.items() if key not in found))
         conn.executemany('INSERT OR IGNORE INTO root_objects(root,digest) VALUES(?,?)',
@@ -643,21 +652,20 @@ class Root:
         bytes whose checksum failed benefits every retained generation; rolling
         back a metadata edit must not bring the corruption back.
         """
+        return self.repair_many([payload])[payload]
+
+    def repair_many(self, payloads: Iterable[bytes]) -> dict[bytes, tuple[bytes, bool]]:
+        """Protect a writer's window in one commit, before it writes descriptor references."""
         self._check()
-        if type(payload) is not bytes:
+        rows = _window(payloads)
+        if not rows:
+            return {}
+        if any(type(payload) is not bytes for payload in rows):
             raise TypeError('shared retrieval payloads must be bytes')
-        key = hashlib.sha256(payload).digest()
+        repaired = set()
         with self._catalog._transaction() as conn:
-            row = conn.execute('SELECT data FROM objects WHERE digest=?', (key,)).fetchone()
-            changed = row is None or row[0] != payload
-            if row is None:
-                conn.execute('INSERT INTO objects(digest,data) VALUES(?,?)', (key, payload))
-            elif row[0] != payload:
-                if hashlib.sha256(row[0]).digest() == key:
-                    raise SchemaMismatchError('Shared retrieval payload content identities conflict.')
-                conn.execute('UPDATE objects SET data=? WHERE digest=?', (payload, key))
-            conn.execute('INSERT OR IGNORE INTO root_objects(root,digest) VALUES(?,?)', (self.identity, key))
-        return key, changed
+            keys = self._put(conn, rows, repaired=repaired)
+        return {payload: (key, key in repaired) for payload, key in zip(rows, keys, strict=True)}
 
     def texts(self, values: Iterable[str]) -> list[tuple[int, str]]:
         """Allocate stable exact-text atoms shared by every generation."""

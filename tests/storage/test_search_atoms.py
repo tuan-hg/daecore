@@ -213,6 +213,60 @@ def test_vector_repair_does_not_read_a_damaged_replaced_object(index):
     assert _vectors(index) == [vector_encoding.pack_embedding([1., 0., 0.])]
 
 
+def test_projection_windows_limit_text_bytes_and_allow_a_single_large_record(monkeypatch):
+    from daecore.memory.index_projection import projection_windows
+    from tests._helpers.records import make_record
+
+    monkeypatch.setattr('daecore.storage.index.payloads.STAGING_BYTES', 16)
+    records = [make_record(s) for s in ('😀', '😀😀', '😀' * 6, '😀😀😀')]
+    assert list(projection_windows(iter(records))) == [records[:2], records[2:3], records[3:]]
+
+
+def test_projecting_a_withdrawn_mirror_acquires_no_shared_payloads(index):
+    from contextlib import closing
+
+    from daecore.memory.index_projection import project_selected
+    from daecore.memory.records.coordinates import Origin
+    from daecore.storage.database import open_encrypted_db
+    from tests._helpers.records import make_record
+
+    mirror = make_record('Private note from a disconnected agent app.', origin=Origin.IMPORTED)
+    with closing(open_encrypted_db(payloads(index).catalog.path, b'a' * 32, mode='recovery-ro')) as catalog:
+        before = catalog.execute('SELECT digest FROM objects ORDER BY digest').fetchall()
+        project_selected(index, [mirror], embedder=None, citation_roots={})
+        index.commit()
+        assert catalog.execute('SELECT digest FROM objects ORDER BY digest').fetchall() == before
+        assert not index.execute('SELECT 1 FROM chunks WHERE memory_id=?', (mirror.id,)).fetchone()
+
+
+def test_projecting_a_new_text_repairs_vector_bytes_retained_only_by_another_root(index):
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    from daecore.memory.index_projection import project_selected
+    from daecore.storage.database import open_encrypted_db
+    from tests._helpers.records import make_record
+
+    catalog = payloads(index).catalog
+    vector = [0., 1., 0.]
+    packed = vector_encoding.pack_embedding(vector)
+    with catalog.create_root() as retained:
+        reference, = retained.put([packed])
+        with closing(open_encrypted_db(catalog.path, b'a' * 32)) as damaged:
+            trigger = damaged.execute("SELECT sql FROM sqlite_schema WHERE name='immutable_objects'").fetchone()[0]
+            damaged.execute('DROP TRIGGER immutable_objects')
+            damaged.execute('UPDATE objects SET data=? WHERE digest=?', (b'damaged', reference))
+            damaged.execute(trigger)
+            damaged.commit()
+        embedder = SimpleNamespace(session=lambda: SimpleNamespace(embed=lambda *args, **kwargs: [vector]))
+        project_selected(index, [make_record('Another generation retains my vector.')],
+                         embedder=embedder, citation_roots={})
+        assert _vectors(index) == [packed]
+        index.rollback()
+        assert not _vectors(index)
+        assert retained.read([reference]) == [packed]
+
+
 @pytest.mark.parametrize('repair', [False, True])
 def test_finite_peak_with_overflowing_components_is_refused(index, repair):
     import struct
