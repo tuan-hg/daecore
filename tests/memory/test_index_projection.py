@@ -36,6 +36,37 @@ def _index(config):
         conn.commit()
 
 
+def test_selected_projection_probes_each_vector_by_key_and_preserves_missing_rows(tmp_path):
+    from daecore.memory.index_projection import project_record, verify_selected_projection
+
+    records = [make_record(f'Projection row {i}') for i in range(3)]
+    with closing(connections.open_db(tmp_path / 'index.db')) as conn:
+        chunk_projection.init_schema(conn, embed_dim=3)
+        for i, record in enumerate(records):
+            project_record(conn, record, [1., float(i), 0.])
+        conn.commit()
+
+        statements = []
+        conn.set_trace_callback(statements.append)
+        try:
+            verify_selected_projection(conn, records, dimensions=3, citation_roots={})
+        finally:
+            conn.set_trace_callback(None)
+        sql, = (s for s in statements if ' AS _embedding_ref FROM chunks' in s)
+        plan = [r[3] for r in conn.execute('EXPLAIN QUERY PLAN ' + sql)]
+        assert not any('MATERIALIZE' in step or step.startswith('SCAN ') and 'json_each' not in step
+                       for step in plan), plan
+        assert sum(step.startswith('SEARCH ') for step in plan) >= 3, plan
+
+        conn.execute('DELETE FROM chunk_search_atoms WHERE chunk_id=?', (records[0].id,))
+        conn.execute('DELETE FROM vec_chunks WHERE rowid=(SELECT atom_id FROM chunk_search_atoms WHERE chunk_id=?)',
+                     (records[1].id,))
+        rows = {r['memory_id']: r['_embedding_ref'] for r in conn.execute(sql)}
+        assert set(rows) == {r.id for r in records}
+        assert rows[records[0].id] is None and rows[records[1].id] is None
+        assert rows[records[2].id] is not None
+
+
 @pytest.mark.usefixtures('canonical_store_authority')
 @pytest.mark.parametrize('microsecond', [0, 1])
 def test_projection_convergence_clears_obsolete_memory_metadata_without_reembedding(tmp_path, microsecond):

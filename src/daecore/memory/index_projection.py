@@ -364,8 +364,9 @@ def _read_projection_rows(conn, identities=None):
     condition = 'IS NOT NULL' if identities is None else 'IN (SELECT value FROM json_each(?))'
     args = () if identities is None else (json.dumps(identities),)
     rows = hydrate_text_rows(conn, conn.execute(
-        'SELECT chunks.*, chunk_vectors.embedding_ref AS _embedding_ref FROM chunks '
-        'LEFT JOIN chunk_vectors ON chunk_vectors.rowid=chunks.rowid WHERE chunks.memory_id ' + condition, args,
+        'SELECT chunks.*, v.embedding_ref AS _embedding_ref FROM chunks '
+        'LEFT JOIN chunk_search_atoms a ON a.chunk_id=chunks.id '
+        'LEFT JOIN vec_chunks v ON v.rowid=a.atom_id WHERE chunks.memory_id ' + condition, args,
     ).fetchall())
     present = [row for row in rows if row['_embedding_ref'] is not None]
     vectors = payloads(conn).read(row['_embedding_ref'] for row in present)
