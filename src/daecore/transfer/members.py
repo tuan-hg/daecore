@@ -66,14 +66,10 @@ def member_project_ids(kind: str, data: dict[str, Any]) -> set[str]:
 # them in its own evidence without granting native-source authority. Converted
 # records and events are built from explicit allowed shapes before this guard.
 HOST_FIELDS = frozenset({
-    '_daecore_chunk_count',
     '_daecore_chunk_hash',
-    '_daecore_chunk_index',
-    '_daecore_content_hash',
     '_daecore_header_length',
     '_daecore_imported_at',
     '_daecore_source_written_at',
-    '_daecore_imported_prefix',
     '_daecore_parser',
     '_daecore_parser_date',
     '_daecore_parser_section_path',

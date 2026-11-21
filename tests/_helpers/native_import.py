@@ -126,11 +126,6 @@ def _import_native_file(root: Path, monkeypatch, text: str):
         store.close()
 
 
-def _in_file_order(records) -> list:
-    """Imported records in the order their chunks stand in the source file."""
-    return sorted(records, key=lambda record: record.metadata['_daecore_chunk_index'])
-
-
 def _file_version(config, record):
     """The record of the file one mirrored record came from, its members, or None while it has none."""
     from daecore.memory.records.origin_rights import mirrored_file

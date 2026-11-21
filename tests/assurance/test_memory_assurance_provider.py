@@ -80,7 +80,6 @@ def test_an_imported_files_queued_publication_counts_as_waiting_search_work(tmp_
     from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.memory.records.coordinates import Origin
     from daecore.memory.records.origin_rights import (
-        CONTENT_HASH_KEY,
         IMPORTED_SOURCE_UID_KEY,
         SOURCE_CONSENT_KEY,
         SOURCE_ID_KEY,
@@ -97,7 +96,7 @@ def test_an_imported_files_queued_publication_counts_as_waiting_search_work(tmp_
     imported = make_record(text, id=derive(EvidenceKind.IMPORTED, 'doctor-file'), origin=Origin.IMPORTED,
                            origin_subtype='codex', metadata={
         IMPORTED_SOURCE_UID_KEY: 'doctor-file', SOURCE_ID_KEY: source, SOURCE_CONSENT_KEY: 'imported:codex',
-        SOURCE_RELATIVE_PATH_KEY: 'MEMORY.md', CONTENT_HASH_KEY: 'sha256:' + digest,
+        SOURCE_RELATIVE_PATH_KEY: 'MEMORY.md',
         SOURCE_PATH_KEY: str(tmp_path / 'notes' / 'MEMORY.md'),
     })
     database = CanonicalDatabase(tmp_path / 'projects' / 'default', derive_memory_key(master))

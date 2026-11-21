@@ -440,9 +440,6 @@ class TransferHomes:
                             '_daecore_source_id': consent_state()[consent_key]['source_id'],
                             '_daecore_source_relative_path': relative,
                             '_daecore_source_uid': source_uid,
-                            '_daecore_content_hash': (
-                                'sha256:' + hashlib.sha256(note.read_bytes()).hexdigest()
-                            ),
                             '_daecore_chunk_hash': (
                                 'sha256:' + hashlib.sha256(content.encode('utf-8')).hexdigest()
                             ),
@@ -491,7 +488,6 @@ class TransferHomes:
                 record.correction_revision_identity = correction_revision_identity(record_id, content)
                 record.metadata = {
                     **record.metadata,
-                    '_daecore_content_hash': 'sha256:' + hashlib.sha256(note.read_bytes()).hexdigest(),
                     '_daecore_chunk_hash': 'sha256:' + hashlib.sha256(content.encode('utf-8')).hexdigest(),
                 }
                 record.updated_at = max(utc_now(), record.updated_at)

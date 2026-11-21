@@ -25,7 +25,6 @@ class NativeMemoryChunk:
 
     content: str
     index: int
-    count: int
     chunk_hash: str
     section_path: str | None = None
     # Length of the heading lines above the passage that open ``content``.

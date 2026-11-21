@@ -32,10 +32,7 @@ from daecore.memory.records.coordinates import (
     Origin,
 )
 from daecore.memory.records.origin_rights import (
-    CHUNK_COUNT_KEY,
     CHUNK_HASH_KEY,
-    CHUNK_INDEX_KEY,
-    CONTENT_HASH_KEY,
     HEADER_LENGTH_KEY,
     IMPORTED_AT_KEY,
     IMPORTED_SOURCE_UID_KEY,
@@ -120,7 +117,7 @@ def _import_file(
     except Exception as exc:  # noqa: BLE001 - a file the parser cannot read keeps its previous passages
         report.errors.append(f'{item.path}: could not be read into passages: {exception_text.reason(exc)}')
         return set(), False
-    chunks = [NativeMemoryChunk(content=passage.body, index=index, count=len(passages),
+    chunks = [NativeMemoryChunk(content=passage.body, index=index,
                                 chunk_hash='sha256:' + hashlib.sha256(passage.body.encode('utf-8')).hexdigest(),
                                 section_path=' > '.join(passage.headings) or None,
                                 header_length=passage.header_length,
@@ -170,10 +167,9 @@ def _import_file(
     stored = {record.id: record for record in prior_mirrors}
     planned = [
         _plan_passage(
-            source, item, chunk, stored.get(identities[chunk.index][0]),
+            source, chunk, stored.get(identities[chunk.index][0]),
             record_id=identities[chunk.index][0], source_uid=identities[chunk.index][1], source_id=source_id,
-            content_hash='sha256:' + digest, source_path=source_path, relative_path=relative_path,
-            written_at=written_at,
+            source_path=source_path, relative_path=relative_path, written_at=written_at,
         )
         for chunk in chunks
     ]
@@ -235,19 +231,21 @@ class _Planned:
 
 def _plan_passage(
     source: NativeMemorySource,
-    item: NativeMemoryFile,
     chunk: NativeMemoryChunk,
     prior: MemoryRecord | None,
     *,
     record_id: str,
     source_uid: str,
     source_id: str,
-    content_hash: str,
     source_path: str,
     relative_path: str,
     written_at: str,
 ) -> _Planned:
-    """The record one passage needs written, or none while its stored mirror already holds it exactly."""
+    """The record one passage needs written, or none while its stored mirror already holds it exactly.
+
+    Only the passage's own facts decide: an edit elsewhere in its file leaves it as stored, since where it sits
+    in the file and which version of the file holds it belong to the file's record.
+    """
     # Identity and passage bytes prove whether the stored mirror still holds:
     # a periodic sync of stable native memories must stay cheap.
     same_bytes = bool(
@@ -257,7 +255,6 @@ def _plan_passage(
     )
     if (
         same_bytes
-        and prior.metadata.get(CONTENT_HASH_KEY) == content_hash
         and prior.metadata.get(SOURCE_PATH_KEY) == source_path
         and prior.metadata.get(SOURCE_RELATIVE_PATH_KEY) == relative_path
         and prior.metadata.get(HEADER_LENGTH_KEY, 0) == chunk.header_length
@@ -265,23 +262,20 @@ def _plan_passage(
         and prior.metadata.get(SOURCE_WRITTEN_AT_KEY) is not None
     ):
         return _Planned(chunk, record_id, prior, None, prior.incarnation_id)
-    # An unchanged passage may still need a new file hash, anchor or workspace
-    # attribution; it keeps its incarnation while that provenance updates.
+    # An unchanged passage may still need a new path, heading frame or workspace
+    # attribution, as after its folder moved; it keeps its incarnation while
+    # that provenance updates.
     metadata = {
         PROVENANCE_KEY: source.provenance,
         SOURCE_PATH_KEY: source_path,
         IMPORTED_AT_KEY: utc_timestamp(),
         SOURCE_WRITTEN_AT_KEY: written_at,
-        '_daecore_imported_prefix': item.prefix,
-        CONTENT_HASH_KEY: content_hash,
         CHUNK_HASH_KEY: chunk.chunk_hash,
         SOURCE_KIND_KEY: source.kind,
         SOURCE_CONSENT_KEY: source.consent_key,
         SOURCE_ID_KEY: source_id,
         SOURCE_RELATIVE_PATH_KEY: relative_path,
         IMPORTED_SOURCE_UID_KEY: source_uid,
-        CHUNK_INDEX_KEY: chunk.index,
-        CHUNK_COUNT_KEY: chunk.count,
     }
     if chunk.section_path:
         metadata[PARSER_SECTION_PATH_KEY] = chunk.section_path
@@ -302,7 +296,6 @@ def _plan_passage(
         **identity,
         evidence={
             'source_path': source_path,
-            'content_hash': content_hash,
             'chunk_hash': chunk.chunk_hash,
             'provenance': source.provenance,
         },

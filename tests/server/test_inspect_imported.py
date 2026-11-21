@@ -13,10 +13,7 @@ from daecore.memory.native_import import (
     import_native_memory_sources,
 )
 from daecore.memory.records.origin_rights import (
-    CHUNK_COUNT_KEY,
     CHUNK_HASH_KEY,
-    CHUNK_INDEX_KEY,
-    CONTENT_HASH_KEY,
     PARSER_SECTION_PATH_KEY,
     PROVENANCE_KEY,
     SOURCE_ID_KEY,
@@ -29,7 +26,7 @@ from daecore.server.packets import inspection_result
 from daecore.server.rendering import ReplyView
 from daecore.server.reply_views import InspectionExtras
 from tests._helpers.evidence_ids import shown
-from tests._helpers.native_import import _config, _grant_consent, _wire_home
+from tests._helpers.native_import import _config, _file_version, _grant_consent, _wire_home
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
@@ -91,8 +88,6 @@ def test_a_whole_file_names_its_file_without_a_piece(tmp_path, monkeypatch):
     reply = _reply(config, only.id, include=('provenance',))
 
     assert reply['source_path'] == 'MEMORY.md' and 'piece' not in reply
-    # Its position is stated by having no piece, so provenance does not repeat it.
-    assert not {CHUNK_INDEX_KEY, CHUNK_COUNT_KEY} & reply['provenance']['metadata'].keys()
 
 
 def test_neighbours_follow_the_file_after_a_section_is_inserted_above(tmp_path, monkeypatch):
@@ -110,8 +105,6 @@ def test_neighbours_follow_the_file_after_a_section_is_inserted_above(tmp_path, 
 
 
 @pytest.mark.parametrize('change', [
-    # A piece cut from another version of the file.
-    f"json_set(payload, '$.metadata.{CONTENT_HASH_KEY}', 'sha256:' || printf('%064d', 0))",
     # A piece of a source this installation is no longer connected to, which an inspection would refuse.
     f"json_set(payload, '$.metadata.{SOURCE_ID_KEY}', 'src_' || printf('%032d', 0))",
     # A payload that is not JSON, and one this version cannot read.
@@ -136,16 +129,18 @@ def test_a_neighbour_the_store_cannot_name_exactly_is_left_out(tmp_path, monkeyp
         assert connection.execute('SELECT COUNT(*) FROM record_holds').fetchone()[0] == 0
 
 
-def test_a_position_two_pieces_claim_names_neither(tmp_path, monkeypatch):
-    _home, config, _note = _import(tmp_path, monkeypatch)
+def test_a_memory_that_left_its_file_names_only_its_file(tmp_path, monkeypatch):
+    """A memory awaiting withdrawal has no place in its file's accepted version: no piece, no file hash, and the
+    pieces that stay count only themselves."""
+    home, config, note = _import(tmp_path, monkeypatch)
     pieces = _pieces(config)
-    with closing(MemoryStore(config)) as store:
-        connection = store.database._connection()
-        connection.execute(f"UPDATE records SET payload = json_set(payload, '$.metadata.{CHUNK_INDEX_KEY}', 2) "
-                           'WHERE id = ?', (pieces['First'].id,))
-        connection.commit()
+    note.write_bytes(NOTE.replace('\n## Third\nGamma body words.\n', '').encode('utf-8'))
+    import_native_memory_sources(config, [discover_native_memory_sources(home)[0]])
 
-    assert _reply(config, pieces['Second'].id)['piece'] == {'number': 2, 'count': 3}
+    left = _reply(config, pieces['Third'].id, include=('hashes',))
+    assert left['source_path'] == 'MEMORY.md' and 'piece' not in left
+    assert set(left['hashes']) == {'revision_identity', 'piece_hash'}
+    assert _reply(config, pieces['Second'].id)['piece'] == {'number': 2, 'count': 2, 'previous_id': shown(pieces['First'].id)}
 
 
 def test_provenance_shows_each_stored_fact_once(tmp_path, monkeypatch):
@@ -159,13 +154,13 @@ def test_provenance_shows_each_stored_fact_once(tmp_path, monkeypatch):
     assert provenance['origin'] == 'imported' and provenance['source_provider'] == 'codex'
     # The evidence the importer kept copies its own metadata, so only the metadata shows.
     assert 'provenance' not in provenance
-    assert reply['hashes']['file_hash'] == stored[CONTENT_HASH_KEY]
+    # The file's hash is its accepted version's, which the file's record keeps, not the memory.
+    assert reply['hashes']['file_hash'] == 'sha256:' + _file_version(config, second).digest
     assert reply['hashes']['piece_hash'] == stored[CHUNK_HASH_KEY]
     shown_elsewhere = {
         SOURCE_RELATIVE_PATH_KEY: reply['source_path'], PARSER_SECTION_PATH_KEY: reply['section_path'],
-        SOURCE_KIND_KEY: reply['source_provider'], CONTENT_HASH_KEY: reply['hashes']['file_hash'],
-        CHUNK_HASH_KEY: reply['hashes']['piece_hash'], CHUNK_INDEX_KEY: reply['piece']['number'] - 1,
-        CHUNK_COUNT_KEY: reply['piece']['count'], PROVENANCE_KEY: f"imported:{provenance['source_provider']}",
+        SOURCE_KIND_KEY: reply['source_provider'], CHUNK_HASH_KEY: reply['hashes']['piece_hash'],
+        PROVENANCE_KEY: f"imported:{provenance['source_provider']}",
     }
     assert all(stored[key] == value for key, value in shown_elsewhere.items())
     # The source's write time is the date the memory is searched by.
@@ -173,11 +168,10 @@ def test_provenance_shows_each_stored_fact_once(tmp_path, monkeypatch):
     elsewhere = {*shown_elsewhere, SOURCE_WRITTEN_AT_KEY}
     kept = provenance['metadata']
     assert not kept.keys() & elsewhere and kept.keys() | elsewhere == stored.keys()
-    # A reply without `hashes` keeps both hashes where they are stored.
+    # A reply without `hashes` keeps the piece's hash where it is stored.
     alone = _reply(config, second.id, include=('provenance',))
     assert 'hashes' not in alone
-    assert {key: alone['provenance']['metadata'][key] for key in (CONTENT_HASH_KEY, CHUNK_HASH_KEY)} == {
-        CONTENT_HASH_KEY: stored[CONTENT_HASH_KEY], CHUNK_HASH_KEY: stored[CHUNK_HASH_KEY]}
+    assert alone['provenance']['metadata'][CHUNK_HASH_KEY] == stored[CHUNK_HASH_KEY]
 
 
 def test_sections_only_owned_memory_has_are_absent_and_deliveries_are_shown(tmp_path, monkeypatch):

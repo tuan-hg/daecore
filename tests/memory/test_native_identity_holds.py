@@ -31,7 +31,6 @@ from tests._helpers.native_import import (
     _config,
     _file_version,
     _grant_consent,
-    _in_file_order,
     _wire_home,
 )
 
@@ -54,15 +53,17 @@ class _Mirror:
         self.home = home
 
     def sync(self, body: str) -> list:
+        """The file's current memories after a sync: those it places in file order, then any awaiting removal."""
         (self.memories / self.FILE).write_text(body, encoding='utf-8')
         source = discover_native_memory_sources(self.home)[0]
         import_native_memory_sources(self.config, [source])
         store = MemoryStore(self.config)
         try:
-            return [
-                record for record in store.list_records()
-                if record.is_current and not record.is_owned
-            ]
+            (key,) = store.database.imported_file_keys()
+            order = {member.record_id: index
+                     for index, member in enumerate(store.database.read_imported_file(*key).members)}
+            return sorted((record for record in store.list_records() if record.is_current and not record.is_owned),
+                          key=lambda record: order.get(record.id, len(order)))
         finally:
             store.close()
 
@@ -130,12 +131,9 @@ def test_a_file_that_repeats_a_passage_keeps_its_copies_apart(mirror):
     """Identical words twice are two memories, and each keeps the one it had,
     also when the file grows a third copy."""
     copy = '## Note\n\nRepeated line.\n'
-    first = [record.id for record in _in_file_order(mirror.sync(copy + '\n' + copy))]
+    first = [record.id for record in mirror.sync(copy + '\n' + copy)]
 
-    grown = {
-        record.id: record.metadata['_daecore_chunk_index']
-        for record in mirror.sync(copy + '\n' + copy + '\n' + copy)
-    }
+    grown = {record.id: index for index, record in enumerate(mirror.sync(copy + '\n' + copy + '\n' + copy))}
 
     assert [grown[record_id] for record_id in first] == [0, 1]
 
@@ -144,7 +142,7 @@ def test_a_retry_keeps_the_surviving_copy_with_the_identity_it_took(mirror):
     """Two copies, then two passages added above and one copy gone: the copy left keeps the first identity, and a
     second sync of the same bytes keeps it there instead of handing it the copy awaiting removal."""
     copy = '## Note\n\nRepeated line.\n'
-    first, _second = (record.id for record in _in_file_order(mirror.sync(copy + '\n' + copy)))
+    first, _second = (record.id for record in mirror.sync(copy + '\n' + copy))
     grown = '## One\n\nFresh.\n\n## Two\n\nFresh too.\n\n' + copy
 
     for _sync in range(2):
@@ -154,7 +152,7 @@ def test_a_retry_keeps_the_surviving_copy_with_the_identity_it_took(mirror):
 
 
 def test_a_passage_back_before_its_removal_is_confirmed_is_the_same_memory(mirror):
-    kept, gone = _in_file_order(mirror.sync('## A\n\nAlpha.\n\n## B\n\nBeta.\n'))
+    kept, gone = mirror.sync('## A\n\nAlpha.\n\n## B\n\nBeta.\n')
     mirror.sync('## A\n\nAlpha.\n')
 
     back = _ids_by_section(mirror.sync('## A\n\nAlpha.\n\n## B\n\nBeta.\n'))
@@ -165,7 +163,7 @@ def test_a_passage_back_before_its_removal_is_confirmed_is_the_same_memory(mirro
 def test_a_new_copy_cannot_reuse_the_identity_of_a_matched_passage(mirror):
     (original,) = mirror.sync('## Note\n\nRepeated line.\n')
 
-    copies = _in_file_order(mirror.sync('## Note\n\nRepeated line.\n\n## Note\n\nRepeated line.\n'))
+    copies = mirror.sync('## Note\n\nRepeated line.\n\n## Note\n\nRepeated line.\n')
 
     assert [record.id == original.id for record in copies] == [True, False]
 
@@ -184,7 +182,7 @@ def test_a_deleted_groups_passage_does_not_pass_to_a_new_group_that_repeats_it(m
     """Two groups hold the same passage; one is deleted and an unrelated group repeating it is added. Those words
     are found once in neither version, so nothing ties the new copy to the deleted one."""
     shared = '## Note\n\nShared words.\n'
-    kept, deleted = _in_file_order(mirror.sync(f'# A\n\n{shared}\n# B\n\n{shared}'))
+    kept, deleted = mirror.sync(f'# A\n\n{shared}\n# B\n\n{shared}')
 
     after = _ids_by_section(mirror.sync(f'# A\n\n{shared}\n# C\n\n{shared}'))
 
@@ -356,7 +354,8 @@ def test_changing_one_passage_keeps_its_unchanged_sibling(mirror):
     same = next(record for record in refreshed if record.id == sibling.id)
     assert same.incarnation_id == sibling.incarnation_id
     assert same.content == sibling.content
-    assert same.metadata['_daecore_content_hash'] != sibling.metadata['_daecore_content_hash']
+    # The edit elsewhere in the file leaves the sibling as stored: it is not written again.
+    assert same.metadata['_daecore_imported_at'] == sibling.metadata['_daecore_imported_at']
     assert [note['content'] for note in same.metadata['annotations']] == ['The backup rule is confirmed.']
 
 

@@ -39,18 +39,8 @@ PARSER_SECTION_PATH_KEY = '_daecore_parser_section_path'
 SOURCE_PATH_KEY = '_daecore_source_path'
 """Metadata key carrying the host path of the file a mirrored record came from."""
 
-CONTENT_HASH_KEY = '_daecore_content_hash'
-"""Metadata key carrying ``sha256:`` and the digest of the whole file's bytes
-at the sync that stored the record."""
-
 CHUNK_HASH_KEY = '_daecore_chunk_hash'
 """Metadata key carrying ``sha256:`` and the digest of the mirrored passage's own words."""
-
-CHUNK_INDEX_KEY = '_daecore_chunk_index'
-"""Metadata key carrying a mirrored passage's 0-based position among the pieces its file was cut into."""
-
-CHUNK_COUNT_KEY = '_daecore_chunk_count'
-"""Metadata key carrying how many pieces that file was cut into."""
 
 SOURCE_CONSENT_KEY = '_daecore_source_consent_key'
 """Metadata key carrying the consent unit the mirrored file belongs to."""
@@ -61,8 +51,8 @@ SOURCE_KIND_KEY = '_daecore_source_kind'
 PROVENANCE_KEY = '_daecore_provenance'
 """Metadata key carrying ``imported:`` and the tool a mirrored record came from."""
 
-MIRRORED_EVIDENCE_KEYS = {'source_path': SOURCE_PATH_KEY, 'content_hash': CONTENT_HASH_KEY,
-                          'chunk_hash': CHUNK_HASH_KEY, 'provenance': PROVENANCE_KEY}
+MIRRORED_EVIDENCE_KEYS = {'source_path': SOURCE_PATH_KEY, 'chunk_hash': CHUNK_HASH_KEY,
+                          'provenance': PROVENANCE_KEY}
 """The metadata key each entry of a mirrored record's evidence copies."""
 
 
@@ -118,15 +108,6 @@ def mirrored_location(metadata: dict | None) -> dict[str, str]:
     if isinstance(section, str) and section:
         location['section_path'] = section
     return location
-
-
-def mirrored_position(metadata: dict | None) -> tuple[int, int] | None:
-    """A mirrored passage's 0-based index among the pieces its file was cut into, and their count."""
-    metadata = metadata or {}
-    index, count = metadata.get(CHUNK_INDEX_KEY), metadata.get(CHUNK_COUNT_KEY)
-    if type(index) is not int or type(count) is not int or not 0 <= index < count:
-        return None
-    return index, count
 
 
 def mirrored_header_length(record) -> int:
@@ -192,10 +173,7 @@ def is_annotate_denied(record) -> bool:
 
 
 __all__ = [
-    "CHUNK_COUNT_KEY",
     "CHUNK_HASH_KEY",
-    "CHUNK_INDEX_KEY",
-    "CONTENT_HASH_KEY",
     "HEADER_LENGTH_KEY",
     "IMPORTED_SOURCE_UID_KEY",
     "MIRRORED_EVIDENCE_KEYS",
@@ -215,6 +193,5 @@ __all__ = [
     "mirrored_file",
     "mirrored_header_length",
     "mirrored_location",
-    "mirrored_position",
     "recorded_time",
 ]

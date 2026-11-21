@@ -21,10 +21,7 @@ from daecore.memory.name_support import NAME_DETAILS_TIME_PATHS
 from daecore.memory.read_facts import READ_FACT_TIME_PATHS, MemoryDecisionFacts
 from daecore.memory.records.continuity_provenance import CONTINUITY_PROVENANCE_KEY
 from daecore.memory.records.origin_rights import (
-    CHUNK_COUNT_KEY,
     CHUNK_HASH_KEY,
-    CHUNK_INDEX_KEY,
-    CONTENT_HASH_KEY,
     MIRRORED_EVIDENCE_KEYS,
     PARSER_SECTION_PATH_KEY,
     PROVENANCE_KEY,
@@ -83,8 +80,6 @@ _SHOWN_TIMES = (
 # Stored metadata another field of the reply shows, by that field; provenance leaves each out while it shows.
 _SHOWN_METADATA = (('source_path', SOURCE_RELATIVE_PATH_KEY), ('section_path', PARSER_SECTION_PATH_KEY),
                    ('source_provider', SOURCE_KIND_KEY))
-# An imported memory's hashes of its whole file and of its own words, by the name `hashes` shows them under.
-_FILE_HASHES = (('file_hash', CONTENT_HASH_KEY), ('piece_hash', CHUNK_HASH_KEY))
 
 
 @dataclass(frozen=True)
@@ -263,7 +258,7 @@ def _memory_sections(payload: dict, record: dict, extras: InspectionExtras, view
     citations = record.get('citations', [])
     lineage = deepcopy(payload['lineage']) if 'lineage' in payload else None
     hashes = _non_null(record, ('revision_identity',))
-    file_hashes = _file_hashes(record)
+    file_hashes = _file_hashes(payload, record)
     hashes.update(file_hashes)
     bindings = [{**_non_null(entry, ('edge_id', 'target_binding'))} for entry in citations]
     if bindings:
@@ -274,9 +269,9 @@ def _memory_sections(payload: dict, record: dict, extras: InspectionExtras, view
         'scores': {key: record[key] for key in _SCORE_FIELDS if key in record},
         'lineage': lineage, 'lifecycle_details': payload.get('lifecycle'), 'hashes': hashes,
         'bodies': payload.get('expanded_bodies'),
-        # A hash leaves provenance only for a reply that shows it under `hashes`.
-        'provenance': _provenance(payload, record, extras, view, moved={
-            key for name, key in _FILE_HASHES if name in file_hashes and 'hashes' in include}),
+        # The piece's hash leaves provenance only for a reply that shows it under `hashes`.
+        'provenance': _provenance(payload, record, extras, view, moved=(
+            {CHUNK_HASH_KEY} if 'piece_hash' in file_hashes and 'hashes' in include else set())),
         'code_references': payload.get('code_references'),
     }
     # A section read only for its count holds what that count says.
@@ -291,12 +286,17 @@ def _memory_sections(payload: dict, record: dict, extras: InspectionExtras, view
     return sections, availability
 
 
-def _file_hashes(record: dict) -> dict:
-    """An imported memory's hashes of its whole file and of its own words."""
+def _file_hashes(payload: dict, record: dict) -> dict:
+    """An imported memory's hashes of its file's accepted version, while the memory has a place there, and of
+    its own words."""
     if record.get('origin') != 'imported':
         return {}
-    metadata = record.get('metadata') or {}
-    return {name: metadata[key] for name, key in _FILE_HASHES if isinstance(metadata.get(key), str)}
+    hashes = {}
+    if isinstance(file_hash := (payload.get('piece') or {}).get('file_hash'), str):
+        hashes['file_hash'] = file_hash
+    if isinstance(piece_hash := (record.get('metadata') or {}).get(CHUNK_HASH_KEY), str):
+        hashes['piece_hash'] = piece_hash
+    return hashes
 
 
 def _provenance(payload: dict, record: dict, extras: InspectionExtras, view: dict, *, moved: set[str]) -> dict:
@@ -332,9 +332,6 @@ def _provenance(payload: dict, record: dict, extras: InspectionExtras, view: dic
 def _stated_elsewhere(payload: dict, record: dict, view: dict, metadata: dict) -> set[str]:
     """The stored keys of an imported memory whose fact another field of this reply states."""
     stated = {key for field, key in _SHOWN_METADATA if field in view}
-    # The piece states its position: a `piece` field, or for a whole file, none.
-    if 'number' in (payload.get('piece') or {}):
-        stated |= {CHUNK_INDEX_KEY, CHUNK_COUNT_KEY}
     if record.get('time_basis') == 'source_written':
         stated.add(SOURCE_WRITTEN_AT_KEY)
     if metadata.get(PROVENANCE_KEY) == f"{record.get('origin')}:{record.get('origin_subtype')}":

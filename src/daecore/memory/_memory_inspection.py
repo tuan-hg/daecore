@@ -28,13 +28,8 @@ from daecore.memory.records.lifecycle import (
     stamp_lifecycle,
 )
 from daecore.memory.records.origin_rights import (
-    CONTENT_HASH_KEY,
-    SOURCE_CONSENT_KEY,
-    SOURCE_ID_KEY,
-    SOURCE_PATH_KEY,
     memory_date,
     mirrored_location,
-    mirrored_position,
 )
 from daecore.memory.records.schema import MemoryRecord
 from daecore.time_utils import format_time
@@ -249,36 +244,25 @@ def _events_payload(store, events, memory_id: str, view: MemoryView) -> dict[str
     }
 
 
-# What makes two pieces parts of the same file as last imported: its source, that source's identity, its path and its bytes.
-_SAME_FILE_KEYS = (SOURCE_CONSENT_KEY, SOURCE_ID_KEY, SOURCE_PATH_KEY, CONTENT_HASH_KEY)
-
-
-def _file_identity(record: MemoryRecord) -> tuple:
-    return tuple(record.metadata.get(key) for key in _SAME_FILE_KEYS)
-
-
 def _mirrored_piece(store, record: MemoryRecord, read) -> dict[str, Any]:
-    """Where an imported memory sits in its file, and the pieces either side of it.
+    """Where an imported memory sits in its file's accepted version, that version's hash, and the pieces either
+    side of it.
 
-    A neighbour is a piece of the same version of the file that this read
-    could itself show. A position no such piece claims, or two claim, is left
-    out rather than guessed.
+    A memory that left its file and awaits withdrawal has no place, so it names only its file. A neighbour is
+    one this read could itself show; one it could not is left out.
     """
     piece: dict[str, Any] = dict(mirrored_location(record.metadata))
-    position = mirrored_position(record.metadata)
-    if position is not None:
-        index, count = position
-        piece.update(number=index + 1, count=count)
-        file = _file_identity(record)
-        sides = {at: name for at, name in ((index - 1, 'previous_id'), (index + 1, 'next_id')) if 0 <= at < count}
-        if sides and all(isinstance(value, str) and value for value in file):
-            claims: dict[int, list[str]] = {}
-            for other in store.mirrored_pieces_at(*file, sides):
-                at = mirrored_position(other.metadata)
-                if (not other.is_owned and _file_identity(other) == file and at is not None and at[1] == count
-                        and at[0] in sides and read.admit(other)):
-                    claims.setdefault(at[0], []).append(other.id)
-            piece.update({name: claims[at][0] for at, name in sides.items() if len(claims.get(at, ())) == 1})
+    place = store.read_file_place(record.id)
+    imported = (store.read_imported_file(place.source_id, place.path)
+                if place is not None and place.words is not None else None)
+    members = [member.record_id for member in imported.members] if imported is not None else []
+    if record.id in members:
+        index = members.index(record.id)
+        piece.update(number=index + 1, count=len(members), file_hash=f'sha256:{imported.digest}')
+        sides = {name: members[at] for at, name in ((index - 1, 'previous_id'), (index + 1, 'next_id'))
+                 if 0 <= at < len(members)}
+        shown = {other.id for other in store.peek_records(list(sides.values())) if read.admit(other)}
+        piece.update({name: other for name, other in sides.items() if other in shown})
     return {'piece': piece} if piece else {}
 
 

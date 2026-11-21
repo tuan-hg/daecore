@@ -22,7 +22,6 @@ from daecore.memory.mirrored_documents import publish_imported_files
 from daecore.memory.records.citations import CitationTarget, DocumentTarget, build_citation_entry
 from daecore.memory.records.coordinates import Origin
 from daecore.memory.records.origin_rights import (
-    CONTENT_HASH_KEY,
     IMPORTED_SOURCE_UID_KEY,
     SOURCE_CONSENT_KEY,
     SOURCE_ID_KEY,
@@ -61,7 +60,7 @@ def cited(served, tmp_path):
     imported = make_record(text, id=derive(EvidenceKind.IMPORTED, uid), origin=Origin.IMPORTED,
                            origin_subtype='codex', metadata={
         IMPORTED_SOURCE_UID_KEY: uid, SOURCE_ID_KEY: scope, SOURCE_CONSENT_KEY: 'imported:codex',
-        SOURCE_RELATIVE_PATH_KEY: 'MEMORY.md', CONTENT_HASH_KEY: 'sha256:' + digest,
+        SOURCE_RELATIVE_PATH_KEY: 'MEMORY.md',
         SOURCE_PATH_KEY: str(folder / 'MEMORY.md'),
     })
     citer = make_record('The installer has a log we can check.')

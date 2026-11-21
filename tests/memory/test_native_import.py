@@ -33,6 +33,7 @@ from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.native_import import (
     _claude_project_dir_name,
     _config,
+    _file_version,
     _grant_consent,
     _reconciliation,
     _revoke_consent,
@@ -258,7 +259,6 @@ def test_import_persists_provenance_and_attribution_and_no_declared_type(tmp_pat
     assert record.is_current
     assert record.created_at is not None
     assert record.metadata['_daecore_provenance'] == 'imported:claude-code'
-    assert record.metadata['_daecore_imported_prefix'] == 'feedback'
     assert record.metadata['_daecore_source_path'].endswith('feedback_rules.md')
     # Source modification time remains exact provenance, separate from import time.
     assert record.metadata[SOURCE_WRITTEN_AT_KEY] == written.isoformat().replace('+00:00', 'Z')
@@ -1318,14 +1318,11 @@ def test_an_import_cuts_the_file_along_its_headings_and_records_each_frame(tmp_p
 
     report = import_native_memory_sources(cfg, [source])
 
-    records = sorted(
-        MemoryStore(cfg).list_records(include_inactive=True),
-        key=lambda record: record.metadata['_daecore_chunk_index'],
-    )
+    stored = {record.id: record for record in MemoryStore(cfg).list_records(include_inactive=True)}
+    records = [stored[member.record_id] for member in _file_version(cfg, next(iter(stored.values()))).members]
     assert report.records_imported == 2
-    assert len(records) == 2
+    assert len(records) == len(stored) == 2
     assert records[0].metadata['_daecore_parser_section_path'] == '# Native Memory > ## First'
-    assert records[0].metadata['_daecore_chunk_count'] == 2
     assert records[0].metadata['_daecore_source_uid'].startswith('native:')
     from daecore.memory.index_projection import record_to_chunk
 

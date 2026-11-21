@@ -112,12 +112,26 @@ def _many_files(tmp_path, monkeypatch):
     return cfg, notes
 
 
+def _file_order(store) -> dict:
+    """Each placed memory's file and its place among that file's memories."""
+    return {member.record_id: (key, index) for key in store.database.imported_file_keys()
+            for index, member in enumerate(store.database.read_imported_file(*key).members)}
+
+
 def _records(cfg):
+    """The current imported memories, in file order."""
     with closing(MemoryStore(cfg)) as store:
-        return sorted(
-            (record for record in store.list_records(include_inactive=True) if record.is_current),
-            key=lambda record: record.metadata['_daecore_chunk_index'],
-        )
+        order = _file_order(store)
+        return sorted((record for record in store.list_records(include_inactive=True) if record.is_current),
+                      key=lambda record: order.get(record.id, ((), 0)))
+
+
+def _first_of_each_file(cfg):
+    """The first memory of each imported file, in file order."""
+    with closing(MemoryStore(cfg)) as store:
+        order = _file_order(store)
+        return sorted((record for record in store.list_records(include_inactive=True)
+                       if order.get(record.id, ((), -1))[1] == 0), key=lambda record: order[record.id])
 
 
 def _index(tmp_path):
@@ -347,7 +361,7 @@ def test_capture_cache_evicts_old_files_and_rechecks_them_on_next_use(tmp_path, 
     from daecore.memory.mirrored_documents import MirroredFiles
 
     cfg, notes = _many_files(tmp_path, monkeypatch)
-    records = [record for record in _records(cfg) if record.metadata['_daecore_chunk_index'] == 0]
+    records = _first_of_each_file(cfg)
     assert len(records) == len(notes)
     accepted = {record.id: _accepted(cfg, record) for record in records}
     if not matching:
@@ -377,7 +391,7 @@ def test_capture_cache_bounds_its_bytes_but_keeps_the_newest_capture(tmp_path, m
     from daecore.memory import mirrored_documents
 
     cfg, notes = _many_files(tmp_path, monkeypatch)
-    first, second = [record for record in _records(cfg) if record.metadata['_daecore_chunk_index'] == 0][:2]
+    first, second = _first_of_each_file(cfg)[:2]
     paths = [Path(record.metadata['_daecore_source_path']) for record in (first, second)]
     one, two = _accepted(cfg, first), _accepted(cfg, second)
     opened = []

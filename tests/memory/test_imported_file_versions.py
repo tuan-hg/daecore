@@ -531,3 +531,70 @@ def test_disconnecting_a_source_drops_its_file_records(folder):
 
     assert folder.records() == {}
     assert _file_version(folder.config, record) is None
+
+
+_GROUP = ('# {name}\n\n## Decisions\n\n{name} chose the plan.\n\n## Lessons\n\n{name} learned the lesson.\n\n'
+          '## Open questions\n\n{name} left a question.\n\n')
+
+
+def _drained(folder: _Folder) -> set[str]:
+    """The memories queued for a search update, the queue then emptied as the worker would."""
+    with closing(MemoryStore(folder.config)) as store:
+        obligations = store.database.pending_projection()
+        for obligation in obligations:
+            store.database.complete_projection(obligation.seq)
+    return {obligation.record_id for obligation in obligations}
+
+
+def test_a_prepended_task_group_writes_only_its_own_passages(folder):
+    """An agent's memory file lists task groups newest first, each repeating the same three subheadings. A new
+    group at the top writes its own three memories and queues only them for search; every other memory keeps its
+    record exactly. An edit of one passage then writes that memory alone, with one refresh entry."""
+    groups = ''.join(_GROUP.format(name=f'Task {number}') for number in (3, 2, 1))
+    folder.write('MEMORY.md', groups)
+    folder.sync()
+    _drained(folder)
+    before, entries, _files = folder.state()
+
+    folder.write('MEMORY.md', _GROUP.format(name='Task 4') + groups)
+    report = folder.sync()
+    after, grown, files = folder.state()
+    added = after.keys() - before.keys()
+    assert (report.records_imported, report.records_updated, report.skipped_unchanged) == (3, 0, 9)
+    assert {after[record_id]['content'].rpartition('\n')[2] for record_id in added} == {
+        'Task 4 chose the plan.', 'Task 4 learned the lesson.', 'Task 4 left a question.'}
+    assert {record_id: after[record_id] for record_id in before} == before
+    assert _drained(folder) == added
+    assert {entry['record_id'] for entry in grown[len(entries):]} == added
+    (version,) = files.values()
+    assert len(version.members) == 12 and not version.awaiting
+
+    folder.write('MEMORY.md', (_GROUP.format(name='Task 4') + groups).replace(
+        'Task 2 learned the lesson.', 'Task 2 learned a better lesson.'))
+    report = folder.sync()
+    edited, final, _files = folder.state()
+    assert (report.records_imported, report.records_updated, report.skipped_unchanged) == (0, 1, 11)
+    (changed,) = [record_id for record_id in after if edited[record_id] != after[record_id]]
+    assert edited[changed]['content'].endswith('Task 2 learned a better lesson.')
+    assert [(entry['record_id'], entry['reason']) for entry in final[len(grown):]] == [
+        (changed, 'native external memory refreshed')]
+    assert _drained(folder) == {changed}
+
+
+def test_a_folder_move_gives_each_memory_of_an_unchanged_file_its_new_place(folder, tmp_path, monkeypatch):
+    """A file whose folder moved is found through the path each of its memories keeps, so its memories are written
+    again with the new place even though their words did not change."""
+    import shutil
+
+    folder.write('MEMORY.md', '## A\n\nAlpha.\n\n## B\n\nBeta.\n')
+    folder.sync()
+    moved = tmp_path / 'codex-elsewhere'
+    shutil.move(str(folder.home / '.codex'), str(moved))
+    monkeypatch.setenv('CODEX_HOME', str(moved))
+    folder.path = moved / 'memories'
+
+    report = folder.sync()
+
+    assert (report.records_imported, report.records_updated, report.skipped_unchanged) == (0, 2, 0)
+    assert {record.metadata['_daecore_source_path'] for record in folder.records().values()} == {
+        str(folder.path / 'MEMORY.md')}
