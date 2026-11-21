@@ -20,6 +20,7 @@ from daecore.evidence_identity import (
 )
 from daecore.memory.canonical.citation_index import CITATION_INDEX_DDL
 from daecore.memory.canonical.correction_schema import CORRECTION_INDEXES, CORRECTION_TABLES
+from daecore.memory.canonical.imported_file_schema import IMPORTED_FILE_TABLES
 from daecore.memory.canonical.name_schema import NAME_HISTORY_INDEXES, NAME_HISTORY_TABLES
 from daecore.memory.canonical.query_projection import (
     EVENT_ACTIVITY_DDL,
@@ -527,6 +528,7 @@ CURRENT_DDL = (
     FACET_LABELS_DDL,
     FACET_LABEL_ATTEMPTS_DDL,
     *NAME_HISTORY_TABLES.values(),
+    *IMPORTED_FILE_TABLES.values(),
     *INVOCATION_TABLES.values(),
     *CORRECTION_TABLES.values(),
     *QUERY_DDL,
@@ -578,6 +580,7 @@ EXPECTED_ENCRYPTED_TABLES = frozenset(
         "facet_labels",
         "facet_label_attempts",
         *NAME_HISTORY_TABLES,
+        *IMPORTED_FILE_TABLES,
         *CORRECTION_TABLES,
         *INVOCATION_TABLES,
         *QUERY_TABLES,
@@ -816,6 +819,7 @@ def validate_encrypted_structure(conn: Any) -> None:
     checked_contracts = (
         *((name, ddl.replace('IF NOT EXISTS ', '', 1)) for name, ddl in CORRECTION_TABLES.items()),
         *((name, ddl.replace('IF NOT EXISTS ', '', 1)) for name, ddl in NAME_HISTORY_TABLES.items()),
+        *((name, ddl.replace('IF NOT EXISTS ', '', 1)) for name, ddl in IMPORTED_FILE_TABLES.items()),
         *((name, ddl.replace('IF NOT EXISTS ', '', 1)) for name, ddl in INVOCATION_TABLES.items()),
         ("records", records_ddl(if_not_exists=False)),
         ("events", events_ddl(if_not_exists=False)),

@@ -7,6 +7,7 @@ from contextlib import closing
 from daecore.evidence_identity import EvidenceKind
 from daecore.memory.canonical import (
     _erasure,
+    _imported_files,
     _returns,
     _rows,
 )
@@ -170,6 +171,7 @@ def _delete(conn, ordered):
             f'DELETE FROM records WHERE id IN ({placeholders})',
             batch,
         )
+    _imported_files.forget_records(conn, ordered)
     _rows.advance_record_revision(conn, withdrawn=True)
     for record_id in ordered:
         _rows.enqueue_projection(conn, record_id, 'delete')

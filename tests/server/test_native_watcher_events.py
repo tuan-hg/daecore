@@ -550,6 +550,26 @@ def test_a_pass_that_reads_a_whole_source_saves_what_it_found(tmp_path, monkeypa
     assert discovery.read_native_discovery()[0].scan_complete is True
 
 
+def test_a_change_to_a_listed_file_refreshes_it_alone_and_a_folder_look_reads_every_file(tmp_path, monkeypatch):
+    notes, sources, _refused, sync = _two_refusable_notes(tmp_path)
+    files = []
+
+    def imported(_config, _group, **kwargs):
+        files.append(kwargs['file'])
+        return native_import.NativeImportReport()
+
+    monkeypatch.setattr(native_import, 'import_native_memory_sources', imported)
+    # A file the folder does not list as memory is no single file's change; a deleted path is that path's.
+    unlisted = tmp_path / 'a' / 'memories' / 'unlisted.txt'
+    unlisted.write_text('Not memory.', encoding='utf-8')
+    assert sync.apply_event(sources[0].path, sources[:1]) is True
+    assert sync.apply_event(notes[0], sources[:1]) is True
+    assert sync.apply_event(unlisted, sources[:1]) is True
+    unlisted.unlink()
+    assert sync.apply_event(unlisted, sources[:1]) is True
+    assert files == [None, notes[0], None, unlisted]
+
+
 def test_a_readable_source_deletion_carries_only_the_observed_removed_path(native_events, monkeypatch):
     harness, sources = native_events
     path = native_file(sources[0])
@@ -558,13 +578,14 @@ def test_a_readable_source_deletion_carries_only_the_observed_removed_path(nativ
 
     def imported(_config, group, **kwargs):
         assert group[0].readable
-        removals.append(kwargs['reconciliation'].positive_removed_paths)
+        removals.append((kwargs['reconciliation'].positive_removed_paths, kwargs['file']))
         return native_import.NativeImportReport(records_withdrawn=1)
 
     monkeypatch.setattr(native_import, 'import_native_memory_sources', imported)
     harness.emit(FileDeletedEvent(str(path)), observer=harness.observers[1])
     wait_for(lambda: harness.receipts('native_memory_sync'))
-    assert removals == [(path,)]
+    # The deleted file alone is judged, and its deletion is the only evidence.
+    assert removals == [((path,), path)]
 
 
 def test_native_store_sync_does_not_wait_for_corpus_index_work(native_events, monkeypatch):

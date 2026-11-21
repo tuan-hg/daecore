@@ -6,12 +6,14 @@ import os
 import time
 from collections import Counter, deque
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
 from daecore import exception_text, file_read
 from daecore.evidence_identity import EvidenceKind, derive
 from daecore.input_budget import InputBudgetExceeded
+from daecore.memory.canonical.imported_file_schema import FileMember, FileVersion
 from daecore.memory.consent import utc_timestamp
 from daecore.memory.mirrored_documents import MAX_NATIVE_MEMORY_BYTES
 from daecore.memory.native_import.contracts import (
@@ -82,6 +84,12 @@ def _import_file(
     source_id: str,
     reproject_unchanged: bool,
 ) -> tuple[set[str], bool]:
+    """Import one file as one unit: the passages it holds and its accepted version, or nothing of it.
+
+    Returns the memories the file holds now and whether it was read whole. A
+    file that could not be read, or whose version could not be written, keeps
+    everything stored for it.
+    """
     t_read = time.perf_counter()
     raw, mtime = _read_whole(item, source)
     written_at = _source_written_at(mtime)
@@ -98,13 +106,10 @@ def _import_file(
     except UnicodeDecodeError as exc:
         report.errors.append(f'{item.path}: invalid UTF-8: {exc}')
         return set(), False
-    if not content.strip():
-        return set(), True
 
-    content_hash = 'sha256:' + hashlib.sha256(raw).hexdigest()
+    digest = hashlib.sha256(raw).hexdigest()
     report.add_stage_ms('read', (time.perf_counter() - t_read) * 1000.0)
     source_path = str(item.path)
-    seen: set[str] = set()
     from daecore.parsers.native import native_file
 
     t_parse = time.perf_counter()
@@ -118,9 +123,29 @@ def _import_file(
     chunks = [NativeMemoryChunk(content=passage.body, index=index, count=len(passages),
                                 chunk_hash='sha256:' + hashlib.sha256(passage.body.encode('utf-8')).hexdigest(),
                                 section_path=' > '.join(passage.headings) or None,
-                                header_length=passage.header_length)
+                                header_length=passage.header_length,
+                                words_start=passage.start, words_end=passage.end)
               for index, passage in enumerate(passages)]
     report.add_stage_ms('parse', (time.perf_counter() - t_parse) * 1000.0)
+    # The parser bounds a passage well under the ceiling for one memory. One that
+    # is not valid memory refuses its file before anything is written; content is
+    # never truncated to fit, and a passage over the ceiling stays refused until
+    # the file changes.
+    for chunk in chunks:
+        try:
+            validate_memory_content(chunk.content)
+        except (TypeError, ValueError) as exc:
+            size = len(chunk.content.encode('utf-8')) if isinstance(chunk.content, str) else 0
+            if size > MAX_MEMORY_CONTENT_BYTES:
+                report.skipped.append(SkippedItem(
+                    item.path,
+                    f'passage {chunk.index + 1} ({size} bytes) is over the '
+                    f'{MAX_MEMORY_CONTENT_BYTES}-byte limit for one memory',
+                ))
+            else:
+                report.errors.append(f'{item.path}: {exception_text.reason(exc)}')
+            return set(), False
+    # Accepting a version replaces the file's passages, so it counts only for bytes still there, an empty file's too.
     try:
         if file_read.read_bounded_regular(item.path, max_bytes=MAX_NATIVE_MEMORY_BYTES, root=source.path) != raw:
             report.errors.append(
@@ -130,41 +155,58 @@ def _import_file(
     except OSError as exc:
         report.errors.append(f'{item.path}: {exception_text.reason(exc)}')
         return set(), False
-    complete = True
-    unchanged_before = report.skipped_unchanged
-    # Identity is decided for the WHOLE file before a single chunk is written:
-    # matching one chunk at a time cannot tell "this heading was renamed" from
+    t_compare = time.perf_counter()
+    # Identity is decided for the WHOLE file before a single passage is written:
+    # matching one passage at a time cannot tell "this heading was renamed" from
     # "this passage was deleted and another appeared".
     prior_mirrors = _prior_mirrors_for_file(store, source, source_path)
     if any(record.metadata.get(SOURCE_ID_KEY) != source_id for record in prior_mirrors):
         raise ValueError('stored native records belong to a different source identity')
-    identities = assign_native_identities(source, item, chunks, prior_mirrors)
-
-    for chunk in chunks:
-        record_id, source_uid = identities[chunk.index]
-        accepted = _import_chunk(
-            store,
-            source,
-            item,
-            chunk,
-            content_hash,
-            source_path,
-            written_at,
-            report,
-            record_id=record_id,
-            source_uid=source_uid,
-            source_id=source_id,
-            reproject_unchanged=reproject_unchanged,
+    relative_path = _source_relative_key(source, item)
+    accepted = store.database.read_imported_file(source_id, relative_path)
+    identities = assign_native_identities(source, item, chunks, prior_mirrors, accepted)
+    stored = {record.id: record for record in prior_mirrors}
+    planned = [
+        _plan_passage(
+            source, item, chunk, stored.get(identities[chunk.index][0]),
+            record_id=identities[chunk.index][0], source_uid=identities[chunk.index][1], source_id=source_id,
+            content_hash='sha256:' + digest, source_path=source_path, relative_path=relative_path,
+            written_at=written_at,
         )
-        if accepted:
-            seen.add(record_id)
+        for chunk in chunks
+    ]
+    members = [FileMember(passage.record_id, passage.incarnation_id,
+                          passage.chunk.chunk_hash.removeprefix('sha256:'),
+                          passage.chunk.words_start, passage.chunk.words_end) for passage in planned]
+    changed = [passage for passage in planned if passage.record is not None]
+    report.add_stage_ms('compare', (time.perf_counter() - t_compare) * 1000.0)
+    # Nothing to write while every passage is stored as read and the accepted version already says so.
+    held = not changed and (
+        (accepted.digest, accepted.members) == (digest, tuple(members)) if accepted is not None else not members)
+    if not held:
+        t_write = time.perf_counter()
+        try:
+            _write_file(store, changed, source_id=source_id, path=relative_path, digest=digest, members=members)
+        finally:
+            report.add_stage_ms('write', (time.perf_counter() - t_write) * 1000.0)
+    for passage in planned:
+        if passage.record is None:
+            report.skipped_unchanged += 1
+        elif passage.prior is None:
+            report.records_imported += 1
         else:
-            complete = False
-    if chunks and report.skipped_unchanged - unchanged_before == len(chunks):
-        # Every chunk of this replayed file was byte-unchanged: the sync paid
+            report.records_updated += 1
+    if reproject_unchanged and (kept := [passage.record_id for passage in planned if passage.record is None]):
+        # Pending consent carries unfinished publication as well as import.
+        # Requeue the same bytes without rewriting history.
+        with store._locked():
+            for record_id in kept:
+                store.database.enqueue_projection(record_id)
+    if chunks and held:
+        # Every passage of this replayed file was byte-unchanged: the sync paid
         # read, parse, and compare for nothing new. Telemetry only.
         report.unchanged_replays += 1
-    return seen, complete
+    return {passage.record_id for passage in planned}, True
 
 
 def _prior_mirrors_for_file(
@@ -176,68 +218,49 @@ def _prior_mirrors_for_file(
     return store.database.read_native_file_records(source.consent_key, source_path)
 
 
-def _import_chunk(
-    store: MemoryStore,
+@dataclass(frozen=True, slots=True)
+class _Planned:
+    """One passage as a refresh found it: the memory it is, and the record to write unless the stored one holds."""
+
+    chunk: NativeMemoryChunk
+    record_id: str
+    prior: MemoryRecord | None
+    record: MemoryRecord | None
+    incarnation_id: str
+
+
+def _plan_passage(
     source: NativeMemorySource,
     item: NativeMemoryFile,
     chunk: NativeMemoryChunk,
-    content_hash: str,
-    source_path: str,
-    written_at: str,
-    report: NativeImportReport,
+    prior: MemoryRecord | None,
     *,
     record_id: str,
     source_uid: str,
     source_id: str,
-    reproject_unchanged: bool,
-) -> bool:
-    # Parser output is already bounded and must remain exact. Intake admits a
-    # source by FILE size, but a section parser may prepend the document title
-    # to every chunk it emits, so an admitted file can still produce a chunk
-    # above the per-record ceiling. Refuse those chunks here, before any store
-    # mutation: the ceiling is a hard bound and content is never truncated to fit.
-    try:
-        stored_content = validate_memory_content(chunk.content)
-    except (TypeError, ValueError) as exc:
-        size = len(chunk.content.encode('utf-8')) if isinstance(chunk.content, str) else 0
-        if size > MAX_MEMORY_CONTENT_BYTES:
-            report.skipped.append(SkippedItem(
-                item.path,
-                f'passage {chunk.index + 1} ({size} bytes) is over the '
-                f'{MAX_MEMORY_CONTENT_BYTES}-byte limit for one memory',
-            ))
-        else:
-            report.errors.append(f'{item.path}: {exception_text.reason(exc)}')
-        return False
-    t_compare = time.perf_counter()
-    relative_path = _source_relative_key(source, item)
-    existing = store.get(record_id)
-    prior = existing
+    content_hash: str,
+    source_path: str,
+    relative_path: str,
+    written_at: str,
+) -> _Planned:
+    """The record one passage needs written, or none while its stored mirror already holds it exactly."""
     # Identity and passage bytes prove whether the stored mirror still holds:
     # a periodic sync of stable native memories must stay cheap.
-    bytes_unchanged = bool(
-        existing
-        and existing.metadata.get(CHUNK_HASH_KEY) == chunk.chunk_hash
-        and existing.content == stored_content
+    same_bytes = bool(
+        prior
+        and prior.metadata.get(CHUNK_HASH_KEY) == chunk.chunk_hash
+        and prior.content == chunk.content
     )
     if (
-        bytes_unchanged
-        and existing.metadata.get(CONTENT_HASH_KEY) == content_hash
-        and existing.metadata.get(SOURCE_PATH_KEY) == source_path
-        and existing.metadata.get(SOURCE_RELATIVE_PATH_KEY) == relative_path
-        and existing.metadata.get(HEADER_LENGTH_KEY, 0) == chunk.header_length
-        and existing.workspace_id == source.workspace_id
-        and existing.metadata.get(SOURCE_WRITTEN_AT_KEY) is not None
+        same_bytes
+        and prior.metadata.get(CONTENT_HASH_KEY) == content_hash
+        and prior.metadata.get(SOURCE_PATH_KEY) == source_path
+        and prior.metadata.get(SOURCE_RELATIVE_PATH_KEY) == relative_path
+        and prior.metadata.get(HEADER_LENGTH_KEY, 0) == chunk.header_length
+        and prior.workspace_id == source.workspace_id
+        and prior.metadata.get(SOURCE_WRITTEN_AT_KEY) is not None
     ):
-        if reproject_unchanged:
-            # Pending consent carries unfinished publication as well as import.
-            # Requeue the same bytes without rewriting history.
-            with store._locked():
-                store.database.enqueue_projection(record_id)
-        report.skipped_unchanged += 1
-        report.add_stage_ms('compare', (time.perf_counter() - t_compare) * 1000.0)
-        return True
-    report.add_stage_ms('compare', (time.perf_counter() - t_compare) * 1000.0)
+        return _Planned(chunk, record_id, prior, None, prior.incarnation_id)
     # An unchanged passage may still need a new file hash, anchor or workspace
     # attribution; it keeps its incarnation while that provenance updates.
     metadata = {
@@ -265,10 +288,10 @@ def _import_chunk(
     # their content and liveness, so they carry no Daecore tier, attention,
     # or lifecycle deadline. The schema layer enforces that; nothing is
     # stamped here.
-    identity = {'incarnation_id': prior.incarnation_id} if bytes_unchanged else {}
+    identity = {'incarnation_id': prior.incarnation_id} if same_bytes else {}
     record = MemoryRecord(
         id=record_id,
-        content=stored_content,
+        content=chunk.content,
         origin=Origin.IMPORTED,
         origin_subtype=source.kind,
         workspace_id=source.workspace_id,
@@ -283,25 +306,7 @@ def _import_chunk(
         created_at=prior.created_at if prior else now,
         updated_at=now,
     )
-    t_write = time.perf_counter()
-    try:
-        _save_native_record(
-            store,
-            record,
-            event_type=MemoryEventType.CREATED,
-            reason=(
-                'native external memory imported'
-                if prior is None
-                else 'native external memory refreshed'
-            ),
-        )
-    finally:
-        report.add_stage_ms('write', (time.perf_counter() - t_write) * 1000.0)
-    if prior is None:
-        report.records_imported += 1
-    else:
-        report.records_updated += 1
-    return True
+    return _Planned(chunk, record_id, prior, record, record.incarnation_id)
 
 
 def _native_source_uid(
@@ -347,17 +352,24 @@ def assign_native_identities(
     item: NativeMemoryFile,
     chunks: list[NativeMemoryChunk],
     prior: list[Any],
+    accepted: FileVersion | None = None,
 ) -> dict[int, tuple[str, str]]:
     """Decide which stored mirror each parsed passage IS, for the whole file before anything writes.
 
-    A passage is its heading lines (the headings above it) and its own words. Strongest evidence first:
+    The stored mirrors are the file's accepted version, its members in file
+    order, and the mirrors that left it and await withdrawal; a file with no
+    accepted version yet has its stored mirrors, in the order they record, for
+    one. A passage is its heading lines (the headings above it) and its own
+    words. Strongest evidence first:
 
-    * the same heading lines and words: the passage stood still, or moved with its section; copies of one passage
-      keep their identities in file order, as many as both versions hold;
-    * the same own heading and words, found once in each whole version: a heading above it was renamed;
+    * the same heading lines and words as a member: the passage stood still, or moved with its section; copies of one
+      passage keep their identities in file order, as many as both versions hold;
+    * the same heading lines and words as one mirror awaiting withdrawal, and found once among the passages left:
+      the passage returned before its removal was confirmed;
+    * the same own heading and words as a member, found once in each whole version: a heading above it was renamed;
     * the same words, found once in each whole version: the passage moved, or its own heading was renamed;
-    * the same heading lines, holding one unclaimed passage in both versions: its words were edited in place; a
-      passage without a heading has no such evidence, short of a file that holds one passage in both versions.
+    * the same heading lines, holding one unclaimed member and one unclaimed passage: its words were edited in place;
+      a passage without a heading has no such evidence, short of a file that holds one passage in both versions.
 
     Where nothing decides, a fresh identity beats moving a note by guesswork: anything left mints one, and anything
     stored and unclaimed falls to the ordinary withdrawal path. A withdrawn mirror is deleted, so the same words
@@ -365,19 +377,30 @@ def assign_native_identities(
     """
     from daecore.memory.records.origin_rights import mirrored_header_length
 
-    positions = {}
-    for record in prior:
-        position = (record.metadata or {}).get(CHUNK_INDEX_KEY)
-        positions[record.id] = position if type(position) is int and position >= 0 else len(prior)
-    stored = sorted(prior, key=lambda record: (positions[record.id], record.id))
-    old = [_passage_key(record.content, mirrored_header_length(record)) for record in stored]
+    if accepted is not None:
+        stored = {record.id: record for record in prior}
+        members = [stored[member.record_id] for member in accepted.members if member.record_id in stored]
+        listed = {record.id for record in members}
+        pending = sorted((record for record in prior if record.id not in listed), key=lambda record: record.id)
+    else:
+        positions = {}
+        for record in prior:
+            position = (record.metadata or {}).get(CHUNK_INDEX_KEY)
+            positions[record.id] = position if type(position) is int and position >= 0 else len(prior)
+        members, pending = sorted(prior, key=lambda record: (positions[record.id], record.id)), []
+
+    def key(record):
+        return _passage_key(record.content, mirrored_header_length(record))
+
     new = [_passage_key(chunk.content, chunk.header_length) for chunk in chunks]
-    matched = _match_passages(old, new)
+    from_members, returned = _match_passages([key(record) for record in members], new,
+                                             [key(record) for record in pending])
+    matched = {index: members[held] for index, held in from_members.items()}
+    matched.update((index, pending[held]) for index, held in returned.items())
 
     taken = {record.id for record in prior}
     assigned: dict[int, tuple[str, str]] = {}
-    for index, held in matched.items():
-        record = stored[held]
+    for index, record in matched.items():
         assigned[chunks[index].index] = record.id, str((record.metadata or {}).get(IMPORTED_SOURCE_UID_KEY) or '')
     minted: dict[str, int] = {}
     for index, chunk in enumerate(chunks):
@@ -394,11 +417,17 @@ def assign_native_identities(
     return assigned
 
 
-def _match_passages(old: list[tuple[str, str]], new: list[tuple[str, str]]) -> dict[int, int]:
-    """Which stored passage each new passage is, both by position in their lists, as
-    :func:`assign_native_identities` orders the evidence."""
+def _match_passages(
+    old: list[tuple[str, str]], new: list[tuple[str, str]], pending: list[tuple[str, str]] = (),
+) -> tuple[dict[int, int], dict[int, int]]:
+    """Which member each new passage is, and which mirror awaiting withdrawal returned, all by position in their
+    lists, as :func:`assign_native_identities` orders the evidence."""
     matched: dict[int, int] = {}
+    returned: dict[int, int] = {}
     claimed: set[int] = set()
+
+    def free(index: int) -> bool:
+        return index not in matched and index not in returned
 
     def pair(index: int, held: int) -> None:
         matched[index] = held
@@ -410,6 +439,12 @@ def _match_passages(old: list[tuple[str, str]], new: list[tuple[str, str]]) -> d
     for index, passage in enumerate(new):
         if held_copies := copies.get(passage):
             pair(index, held_copies.popleft())
+    waiting = Counter(pending)
+    left = Counter(passage for index, passage in enumerate(new) if free(index))
+    at = {passage: held for held, passage in enumerate(pending)}
+    for index, passage in enumerate(new):
+        if free(index) and waiting[passage] == 1 and left[passage] == 1:
+            returned[index] = at[passage]
     # Unique in each whole version, not merely among what is left: a key two stored passages share proves neither.
     for key_of in (_own_heading_and_words, _words):
         stored_keys = Counter(key_of(passage) for passage in old)
@@ -417,7 +452,7 @@ def _match_passages(old: list[tuple[str, str]], new: list[tuple[str, str]]) -> d
         unique = {key_of(passage): held for held, passage in enumerate(old) if stored_keys[key_of(passage)] == 1}
         for index, passage in enumerate(new):
             held = unique.get(key_of(passage))
-            if index not in matched and held is not None and held not in claimed and new_keys[key_of(passage)] == 1:
+            if free(index) and held is not None and held not in claimed and new_keys[key_of(passage)] == 1:
                 pair(index, held)
     stored_frames: dict[str, list[int]] = {}
     new_frames: dict[str, list[int]] = {}
@@ -425,14 +460,14 @@ def _match_passages(old: list[tuple[str, str]], new: list[tuple[str, str]]) -> d
         if frame and held not in claimed:
             stored_frames.setdefault(frame, []).append(held)
     for index, (frame, _) in enumerate(new):
-        if frame and index not in matched:
+        if frame and free(index):
             new_frames.setdefault(frame, []).append(index)
     for frame, found in new_frames.items():
         if len(found) == 1 and len(stored_frames.get(frame, ())) == 1:
             pair(found[0], stored_frames[frame][0])
-    if len(old) == len(new) == 1 and not matched:
+    if len(old) == len(new) == 1 and not matched and not returned:
         pair(0, 0)
-    return matched
+    return matched, returned
 
 
 def _own_heading_and_words(passage: tuple[str, str]) -> tuple[str, str]:
@@ -459,51 +494,63 @@ def _source_relative_key(
     return f'{source.segment_key}/{relative}' if source.segment_key else relative
 
 
-def _save_native_record(
+def _write_file(
     store: MemoryStore,
-    record: MemoryRecord,
+    changed: list[_Planned],
     *,
-    event_type: MemoryEventType,
-    reason: str,
+    source_id: str,
+    path: str,
+    digest: str,
+    members: list[FileMember],
 ) -> None:
+    """Write one file's changed passages, their entries and its accepted version in one canonical transaction.
+
+    The priors are read again under the writer lock, so notes added meanwhile
+    stay while the words they describe do. A held or unreadable prior, or a
+    stored time after this commit's clock, refuses the whole file.
+    """
     # Cross-field schema validation belongs on every persistence path, not just
     # the canonical MemoryWriter.remember() write. Native imports construct
     # ``MemoryRecord`` directly without going through ``MemoryWriter.remember``, so
     # call ``validate_record`` here to keep enum-membership + temporal-ordering
     # invariants enforced consistently across all write entrypoints.
+    from daecore.memory.canonical.errors import MemoryStoreIntegrityError
     from daecore.memory.records.validation import validate_record
 
     with store._locked():
-        # Source preparation runs outside this lock; the notes carried are
-        # the ones current at commit.
-        prior = store.get(record.id)
-        if prior is None and store.database.record_exists(record.id):
-            from daecore.memory.canonical.errors import MemoryStoreIntegrityError
-
-            raise MemoryStoreIntegrityError(
-                f'native refresh cannot replace unreadable record {record.id}'
-            )
         # Use the commit clock after all unlocked preparation. Notes
         # added in between must precede this correction chronologically.
-        record.updated_at = datetime.now(tz=UTC)
-        if prior is None:
-            record.created_at = record.updated_at
-        else:
-            store.database.require_write_time([record.id], record.updated_at)
-            # The file clock belongs to these section bytes, not to a
-            # later edit elsewhere in the file. Use the fresh record.
-            if prior.content == record.content:
-                written = prior.metadata.get(SOURCE_WRITTEN_AT_KEY)
-                if written is not None:
-                    record.metadata[SOURCE_WRITTEN_AT_KEY] = written
-            _preserve_native_notes(record, prior)
-        validate_record(record)
-        store._database.commit_correction([record], [MemoryEvent(
-            record_id=record.id,
-            event_type=event_type,
-            created_at=record.updated_at,
-            reason=reason,
-        )])
+        now = datetime.now(tz=UTC)
+        records, events, refreshed = [], [], []
+        for planned in changed:
+            record = planned.record
+            prior = store.get(record.id)
+            if prior is None and store.database.record_exists(record.id):
+                raise MemoryStoreIntegrityError(f'native refresh cannot replace unreadable record {record.id}')
+            record.updated_at = now
+            if prior is None:
+                record.created_at = now
+            else:
+                refreshed.append(record.id)
+                # The file clock belongs to these passage bytes, not to a
+                # later edit elsewhere in the file. Use the fresh record.
+                if prior.content == record.content:
+                    written = prior.metadata.get(SOURCE_WRITTEN_AT_KEY)
+                    if written is not None:
+                        record.metadata[SOURCE_WRITTEN_AT_KEY] = written
+                _preserve_native_notes(record, prior)
+            validate_record(record)
+            records.append(record)
+            events.append(MemoryEvent(
+                record_id=record.id,
+                event_type=MemoryEventType.CREATED,
+                created_at=now,
+                reason='native external memory imported' if prior is None else 'native external memory refreshed',
+            ))
+        if refreshed:
+            store.database.require_write_time(refreshed, now)
+        store.database.commit_native_file(records, events, source_id=source_id, path=path, digest=digest,
+                                          imported_at=now.timestamp(), members=members)
 
 
 def _preserve_native_notes(record: MemoryRecord, prior: MemoryRecord) -> None:

@@ -131,6 +131,17 @@ def _in_file_order(records) -> list:
     return sorted(records, key=lambda record: record.metadata['_daecore_chunk_index'])
 
 
+def _file_version(config, record):
+    """The accepted version of the file one mirrored record came from, or None while it has none."""
+    from daecore.memory.records.origin_rights import mirrored_file
+
+    store = MemoryStore(config)
+    try:
+        return store.database.read_imported_file(*mirrored_file(record.metadata))
+    finally:
+        store.close()
+
+
 def _copy_mirror_rows(connection, record_id: str, count: int) -> None:
     """Seed independent identities in the real driver for population tests."""
     from daecore.evidence_identity import EvidenceKind, derive

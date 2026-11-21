@@ -9,18 +9,20 @@ the dedicated host memory directories:
 
 It does not scan rule files, instructions, skills or arbitrary project docs.
 
-Imports land as Daecore generated-memory records. They are normalized through
-the universal parser so large or structured native files become stable memory
-chunks, but they are not embedded into the canonical corpus SQLite index
-during import; recall consumes them through the generated-memory store.
+Imports land as Daecore generated-memory records. The native-memory parser
+cuts each file into passages along its own headings, and each file's accepted
+version lists them in order, but they are not embedded into the canonical
+corpus SQLite index during import; recall consumes them through the
+generated-memory store.
 
 The implementation lives in this package's modules. `discovery` runs every
 provider's finder in one bounded pass; `claude` and `codex` find each host's
 folders, and `claude` also places them in workspaces. `store_rules` says which
 files in a store are memory, and `folder_scan` reads one folder as it is now.
 `consented_routes` turns the folders consent already names into sources.
-`import_pass` runs one import over them; `mapping` owns file parsing, identity
-matching and record construction, and `reconcile` owns mirror convergence.
+`import_pass` runs one import over them, or refreshes one file; `mapping` owns
+file parsing, identity matching and the write of each file with its version,
+and `reconcile` owns mirror convergence.
 Consent lives in `daecore.memory.consent`.
 This initializer is the package's whole interface: code outside it, tests
 included, imports only this.
@@ -48,7 +50,10 @@ from daecore.memory.native_import.folder_scan import (
     is_importable_native_memory_file,
     refresh_native_memory_source,
 )
-from daecore.memory.native_import.import_pass import import_native_memory_sources
+from daecore.memory.native_import.import_pass import (
+    import_native_memory_sources,
+    native_file_event,
+)
 from daecore.memory.store import MemoryStore, StoreNotProvisionedError
 
 
@@ -122,6 +127,7 @@ __all__ = [
     'discover_native_memory_sources',
     'import_native_memory_sources',
     'is_importable_native_memory_file',
+    'native_file_event',
     'native_mirror_record_ids',
     'remove_native_mirror',
     'refresh_consented_native_memory_sources',

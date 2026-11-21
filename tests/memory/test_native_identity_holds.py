@@ -27,7 +27,13 @@ from daecore.memory.native_import import (
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.store import MemoryStore
 from tests._helpers.memory_revisions import reviewed_revisions
-from tests._helpers.native_import import _config, _grant_consent, _in_file_order, _wire_home
+from tests._helpers.native_import import (
+    _config,
+    _file_version,
+    _grant_consent,
+    _in_file_order,
+    _wire_home,
+)
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
@@ -132,6 +138,28 @@ def test_a_file_that_repeats_a_passage_keeps_its_copies_apart(mirror):
     }
 
     assert [grown[record_id] for record_id in first] == [0, 1]
+
+
+def test_a_retry_keeps_the_surviving_copy_with_the_identity_it_took(mirror):
+    """Two copies, then two passages added above and one copy gone: the copy left keeps the first identity, and a
+    second sync of the same bytes keeps it there instead of handing it the copy awaiting removal."""
+    copy = '## Note\n\nRepeated line.\n'
+    first, _second = (record.id for record in _in_file_order(mirror.sync(copy + '\n' + copy)))
+    grown = '## One\n\nFresh.\n\n## Two\n\nFresh too.\n\n' + copy
+
+    for _sync in range(2):
+        records = mirror.sync(grown)
+        version = _file_version(mirror.config, records[0])
+        assert version.members[-1].record_id == first
+
+
+def test_a_passage_back_before_its_removal_is_confirmed_is_the_same_memory(mirror):
+    kept, gone = _in_file_order(mirror.sync('## A\n\nAlpha.\n\n## B\n\nBeta.\n'))
+    mirror.sync('## A\n\nAlpha.\n')
+
+    back = _ids_by_section(mirror.sync('## A\n\nAlpha.\n\n## B\n\nBeta.\n'))
+
+    assert (back['## A'], back['## B']) == (kept.id, gone.id)
 
 
 def test_a_new_copy_cannot_reuse_the_identity_of_a_matched_passage(mirror):

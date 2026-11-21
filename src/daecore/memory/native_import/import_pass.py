@@ -1,8 +1,8 @@
 """One import pass over connected sources: read each file, settle each folder, converge the mirror, record the receipt."""
 from __future__ import annotations
 
-from collections.abc import Callable
-from contextlib import AbstractContextManager, nullcontext
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -21,6 +21,7 @@ from daecore.memory.native_import.contracts import (
 from daecore.memory.native_import.mapping import _import_file
 from daecore.memory.native_import.reconcile import (
     _new_reconciliation,
+    _path_identity,
     _reconcile_native_records,
 )
 from daecore.memory.store import MemoryStore
@@ -38,6 +39,7 @@ def import_native_memory_sources(
     reconciliation: NativeReconciliation | None = None,
     complete_source_set: bool = True,
     mutation_scope: MutationScope | None = None,
+    file: Path | None = None,
 ) -> NativeImportReport:
     """Import selected native-memory sources into the generated-memory store.
 
@@ -68,6 +70,14 @@ def import_native_memory_sources(
     until it leaves. A source that loses its last folder lands in
     ``report.gone_sources`` with nothing changed, for a caller that can
     disconnect it; any other caller's report simply repeats at the next sync.
+
+    ``file`` narrows the pass to one changed file of the folders given, read
+    just now: the file is imported when they still list it, and only the
+    passages stored for it, or for files below it when it was a folder, are
+    judged present or missing, since a read of one file concludes nothing about
+    another. A deletion counts only as ``reconciliation`` names it. No folder
+    settles and no receipt changes; a passage left awaiting removal gets its
+    second look from its folders' next full pass.
     """
     owned_store = store is None
     store = store or MemoryStore(config)
@@ -76,21 +86,36 @@ def import_native_memory_sources(
         grouped_sources: dict[str, list[NativeMemorySource]] = {}
         for source in sources:
             grouped_sources.setdefault(source.consent_key, []).append(source)
+        wanted = None if file is None else _path_identity(file)
         report = NativeImportReport(
             sources_detected=len(grouped_sources),
             sources_selected=len(grouped_sources),
-            files_seen=sum(len(source.files) for source in sources),
+            files_seen=sum(wanted is None or _path_identity(item.path) == wanted
+                           for source in sources for item in source.files),
         )
         import_pass = _ImportPass(
             store, report, reconciliation,
             touch_unchanged=touch_unchanged, complete_source_set=complete_source_set, mutation_scope=mutation_scope,
         )
         for consent_key, source_group in grouped_sources.items():
-            import_pass.import_source(consent_key, source_group)
+            if file is None:
+                import_pass.import_source(consent_key, source_group)
+            else:
+                import_pass.refresh_file(consent_key, source_group, file)
         return report
     finally:
         if owned_store:
             store.close()
+
+
+def native_file_event(sources: tuple[NativeMemorySource, ...], path: Path, *, gone: bool) -> bool:
+    """Whether a change at ``path`` concerns one file's passages alone: a file its freshly read folders list, or a
+    path below a folder root whose deletion was observed. A folder root, or anything else the read does not account
+    for, asks for its folders' full pass."""
+    key = _path_identity(path)
+    if any(_path_identity(source.path) == key for source in sources):
+        return False
+    return gone or any(_path_identity(item.path) == key for source in sources for item in source.files)
 
 
 @dataclass
@@ -130,9 +155,36 @@ class _ImportPass:
 
     def import_source(self, consent_key: str, source_group: list[NativeMemorySource]) -> None:
         """Import one source's folders while nothing else may connect or disconnect it."""
+        with self._connected(consent_key) as connected:
+            if connected is None:
+                return
+            state, consents = connected
+            self._read_files(source_group, state)
+            with self._unit(source_group[0], None):
+                self._settle_and_record(source_group, consents, state)
+
+    def refresh_file(self, consent_key: str, source_group: list[NativeMemorySource], path: Path) -> None:
+        """Refresh one file of one source while nothing else may connect or disconnect it."""
+        with self._connected(consent_key) as connected:
+            if connected is None:
+                return
+            state, _consents = connected
+            self._read_files(source_group, state, only=_path_identity(path))
+            with self._unit(source_group[0], None):
+                _reconcile_native_records(
+                    self.store, tuple(source_group), state.seen_record_ids, state.blocked_paths, self.report,
+                    reconciliation=self.reconciliation, source_id=state.source_id,
+                    reproject_unchanged=state.reproject_unchanged, paths=(path,),
+                )
+
+    @contextmanager
+    def _connected(self, consent_key: str) -> Iterator[tuple[_SourceImport, dict[str, dict[str, Any]]] | None]:
+        """The source's import state and the consents read under its transition guard, held for the block; None,
+        with the error reported, when the source is not connected."""
         selected = _consent.consent_state().get(consent_key)
         if not selected or selected.get('enabled') is not True:
             self.report.errors.append(f'{consent_key}: native source is not connected')
+            yield None
             return
         source_id = selected['source_id']
         with _consent.source_transition_guard(source_id):
@@ -143,25 +195,27 @@ class _ImportPass:
                 self.report.errors.append(
                     f'{consent_key}: native source is not connected'
                 )
+                yield None
                 return
-            state = _SourceImport(
+            yield _SourceImport(
                 consent_key, source_id, current_consent,
                 reproject_unchanged=current_consent.get('lifecycle') == 'pending',
                 changed_before=self.report.changed_records,
                 errors_before=len(self.report.errors),
-            )
-            self._read_files(source_group, state)
-            with self._unit(source_group[0], None):
-                self._settle_and_record(source_group, consents, state)
+            ), consents
 
     def _unit(self, source: NativeMemorySource, item: NativeMemoryFile | None) -> AbstractContextManager[None]:
         return self.mutation_scope(source, item) if self.mutation_scope is not None else nullcontext()
 
-    def _read_files(self, source_group: list[NativeMemorySource], state: _SourceImport) -> None:
-        """Import every file, each as its own unit; a file that fails is kept for a later pass."""
+    def _read_files(self, source_group: list[NativeMemorySource], state: _SourceImport, *,
+                    only: str | None = None) -> None:
+        """Import every file, or the one ``only`` names, each as its own unit; a file that fails is kept for a
+        later pass."""
         report = self.report
         for source in source_group:
             for item in source.files:
+                if only is not None and _path_identity(item.path) != only:
+                    continue
                 with self._unit(source, item):
                     try:
                         skipped_before = len(report.skipped)

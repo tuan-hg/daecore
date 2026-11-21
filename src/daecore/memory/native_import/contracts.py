@@ -30,6 +30,9 @@ class NativeMemoryChunk:
     section_path: str | None = None
     # Length of the heading lines above the passage that open ``content``.
     header_length: int = 0
+    # Where the passage's own words lie in the normalized file text, as UTF-8 byte offsets.
+    words_start: int = 0
+    words_end: int = 0
 
 
 @dataclass(frozen=True)

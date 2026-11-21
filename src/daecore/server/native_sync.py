@@ -72,18 +72,18 @@ class NativeSync:
             from daecore.memory.native_import import (
                 NativeReconciliation,
                 import_native_memory_sources,
+                native_file_event,
                 refresh_native_memory_source,
             )
             # Read each route's files now: a list captured when the event was
             # routed goes stale, and a file deleted since would fail every retry.
             source_group = tuple(refresh_native_memory_source(source) for source in sources)
-            positive_paths = (
-                (abs_path,)
-                if source_group
-                and all(source.readable for source in source_group)
-                and not file_probe.path_exists(abs_path)
-                else ()
-            )
+            gone = bool(source_group) and all(source.readable for source in source_group) and not (
+                file_probe.path_exists(abs_path))
+            positive_paths = (abs_path,) if gone else ()
+            # A change to one file refreshes that file alone; a folder, or a change the read cannot place, its
+            # folders' full pass.
+            one_file = native_file_event(source_group, abs_path, gone=gone)
             reconciliation = NativeReconciliation(
                 epoch_id=f'native-watcher:{uuid4().hex}',
                 observed_at=datetime.now(tz=UTC),
@@ -98,6 +98,7 @@ class NativeSync:
                 store=self._serving.memory_store(),
                 reconciliation=reconciliation,
                 complete_source_set=False,
+                file=abs_path if one_file else None,
             )
         except Exception as e:  # noqa: BLE001 - watcher must never crash
             stderr_note(
@@ -119,9 +120,9 @@ class NativeSync:
         if report.pending_removal_sources and self._on_pending_removal is not None:
             self._on_pending_removal([item for item in source_group if item.path in report.pending_removal_sources])
         self._record_scan(source_group)
-        # The judged files include an observed deletion, which the refreshed
-        # file lists no longer hold.
-        self._record_skips(report.skipped, {
+        # The judged files: the one refreshed, or every file the folders list
+        # with an observed deletion, which the refreshed lists no longer hold.
+        self._record_skips(report.skipped, {abs_path} if one_file else {
             *positive_paths,
             *(
                 path

@@ -9,6 +9,7 @@ from typing import Any
 
 from daecore.memory.canonical import (
     _facet_labels,
+    _imported_files,
     _mirrors,
     _name_history,
     _projection,
@@ -143,6 +144,10 @@ class RecordReads:
                 )
             records.append(record)
         return records
+
+    def read_imported_file(self, source_id: str, path: str) -> _imported_files.FileVersion | None:
+        """The accepted version of one imported file, or None while it has none."""
+        return _imported_files.read_version(self._connection(), source_id, path)
 
     def mirrored_pieces_at(self, consent_key: str, source_id: str, source_path: str, content_hash: str,
                            positions: Iterable[int]) -> list[MemoryRecord]:

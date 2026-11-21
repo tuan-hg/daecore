@@ -43,6 +43,7 @@ from typing import TYPE_CHECKING, Any
 from daecore.memory.canonical import (
     _erasure,
     _facet_labels,
+    _imported_files,
     _mirrors,
     _name_history,
     _projection,
@@ -226,6 +227,27 @@ class CanonicalDatabase(StoreConnections):
 
             revisions = receipt_revisions(conn, revision_ids)
         return revisions
+
+    @_requires_store_effect(Effect.MUTATE)
+    def commit_native_file(
+        self,
+        records: list[MemoryRecord],
+        events: list[MemoryEvent],
+        *,
+        source_id: str,
+        path: str,
+        digest: str,
+        imported_at: float,
+        members: list[_imported_files.FileMember],
+    ) -> None:
+        """Persist one refreshed imported file at once: the passages that changed, with their entries and
+        projection work, then the file's accepted version and its members, or none of it."""
+        with mutation_transaction(self, records, events) as conn:
+            for record in records:
+                _rows.upsert_record(conn, record, force_projection=True)
+            _rows.insert_events(conn, events)
+            _imported_files.write_version(conn, source_id, path, digest=digest, imported_at=imported_at,
+                                          members=members)
 
     @_requires_store_effect(Effect.MUTATE)
     def commit_correction(

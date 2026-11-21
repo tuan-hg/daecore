@@ -42,11 +42,14 @@ def _reconcile_native_records(
     reconciliation: NativeReconciliation,
     source_id: str,
     reproject_unchanged: bool,
+    paths: tuple[str | Path, ...] | None = None,
 ) -> int:
     """Apply fail-open per-record mirror evidence in one store transaction.
 
     A record whose removal is confirmed is deleted with everything stored for
-    it; the count returned is of the source's records that remain.
+    it; the count returned is of the source's records that remain. ``paths``
+    limits the judgment to the records of those files, or of files below those
+    folders: a read of one file concludes nothing about another file's passages.
     """
     if not sources:
         return 0
@@ -59,6 +62,7 @@ def _reconcile_native_records(
     blocked_roots = tuple(
         _path_identity(path).rstrip('/') for path in blocked_source_paths
     )
+    scope = None if paths is None else tuple(_path_identity(path) for path in paths)
     report.transient_unavailable_sources += sum(
         not item.withdrawal_authoritative and item.absence is None for item in sources
     )
@@ -74,13 +78,17 @@ def _reconcile_native_records(
             if metadata.get('_daecore_source_id') != source_id:
                 raise ValueError('stored native records belong to a different source identity')
             source_path = metadata.get('_daecore_source_path')
+            source_identity = (
+                _path_identity(str(source_path)) if source_path else None
+            )
+            if scope is not None and not (source_identity and any(
+                source_identity == root or source_identity.startswith(root + '/') for root in scope
+            )):
+                continue
             route = _route_for_record(source_path, sources)
             if route is None:
                 continue
             present = record.id in seen_record_ids
-            source_identity = (
-                _path_identity(str(source_path)) if source_path else None
-            )
             source_blocked = bool(
                 source_identity
                 and any(
