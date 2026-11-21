@@ -107,6 +107,10 @@ class _Folder:
 
     def rebuilt(self) -> dict:
         """The documents a full rebuild of a fresh index publishes from the same store."""
+        return _documents(self.rebuild())
+
+    def rebuild(self) -> Path:
+        """A fresh index fully rebuilt from the same store."""
         from daecore.retrieval.build.memory import project_memory_records
 
         fresh = self.tmp_path / 'rebuilt.db'
@@ -118,7 +122,7 @@ class _Folder:
                 conn, serving=None, record_batches=[store.list_records(include_inactive=True)],
                 embedder=SimpleNamespace(embed=lambda texts, **_k: [VECTOR for _ in texts]),
                 embed_batch_size=8, now_epoch=1, files=store.database)
-        return _documents(fresh)
+        return fresh
 
 
 def _documents(index) -> dict:
@@ -132,6 +136,15 @@ def _documents(index) -> dict:
                 'JOIN chunks c ON c.memory_id = m.memory_id WHERE m.document_id = ?', (row[0],)))
             found[str(row[1])] = (bytes(row[2]).hex(), members)
         return found
+
+
+def _statuses(index) -> set[tuple]:
+    """Every cached citation judgement, whole."""
+    from daecore.storage.index.citation_reading import read_judged_statuses
+
+    with closing(connections.open_db(index)) as conn:
+        cited = [str(row[0]) for row in conn.execute('SELECT DISTINCT memory_id FROM citation_statuses')]
+        return read_judged_statuses(conn, cited)
 
 
 def _members(documents: dict, path: str) -> set[str]:
@@ -540,3 +553,21 @@ def test_paused_files_are_tried_again_in_the_order_their_pauses_end(folder, monk
 
     (published,) = _documents(folder.index)
     assert queued[published] == later
+
+
+def test_the_worker_and_a_rebuild_judge_a_citation_of_an_imported_memory_alike(folder):
+    """A memory citing an imported memory is judged the same whether the worker brought search up to date step by
+    step or a rebuild made it at once: same file, same words, same status."""
+    from daecore.memory.records.citations import CitationInput
+
+    folder.write('MEMORY.md', '## A\n\nAlpha holds the first rule.\n\n## B\n\nBeta holds the second rule.\n')
+    folder.sync()
+    with closing(MemoryStore(folder.config)) as store:
+        (beta,) = [record for record in store.list_records() if 'Beta holds' in record.content]
+        store.remember('The second rule is held by beta.',
+                       citations=(CitationInput(beta.id, target_quote='the second rule'),))
+    folder.drain()
+
+    statuses = _statuses(folder.index)
+    assert [row[10] for row in statuses] == ['current']
+    assert _statuses(folder.rebuild()) == statuses

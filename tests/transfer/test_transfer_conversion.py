@@ -1496,6 +1496,11 @@ def test_carried_native_citation_never_binds_a_same_keyed_destination_file(homes
             # Each imported file reaches search through its destination file record, as a rebuild publishes it.
             publish_imported_files(conn, store.database)
             conn.commit()
+            # The carried citation names the source device's file: the destination's file of the same memory does not
+            # prove it, for the writers that judge every scope either.
+            from daecore.memory.citation_upkeep import judge_document_entries
+
+            assert judge_document_entries(conn, written, roots={}) == ['stale']
 
         with closing(_connections.open_db_readonly(path, allow_wal=True)) as conn:
             @contextmanager

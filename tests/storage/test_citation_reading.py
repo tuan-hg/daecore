@@ -208,3 +208,37 @@ def test_document_eligibility_agrees_in_queries_cache_reads_and_integrity_checks
             (*columns, policy.key, *parameters),
         ).fetchone()
         assert (bool(admitted), bool(checked), policy.admits(*columns)) == (expected,) * 3
+
+
+def test_a_citation_of_an_imported_memory_is_judged_only_where_the_file_it_names_places_the_memory(conn) -> None:
+    """Placed nowhere yet: not judged. Placed in the named file: judged in its own words. Placed in another file, as
+    another device's same memory is: the named file does not hold it."""
+    from daecore.storage.index.document_writers import write_mirrored_document
+    from tests._helpers.evidence_ids import imp_ref
+    from tests._helpers.records import source_id_fixture
+
+    scope, other = source_id_fixture('imported:codex'), source_id_fixture('imported:claude-code')
+    memory = imp_ref('deploy note')
+    start = NOTES.encode().index(QUOTE.encode())
+    words = (start, start + len(QUOTE.encode()))
+    locator = locate_citation(outline_document(NOTES, markdown=True), scope=scope, path='MEMORY.md', quote=QUOTE,
+                              passage=words)
+
+    def place(source, path):
+        write_mirrored_document(conn, IndexedDocument(
+            workspace_id=source, source_path=path, corpus_state='live', origin='imported',
+            input_sha256=hashlib.sha256(NOTES.encode()).hexdigest(), outline=outline_document(NOTES, markdown=True),
+        ), [(memory, *words)])
+
+    def read():
+        return IndexCitationView(conn, None).read(locator.to_binding(), quote=locator.quote, target_id=memory)
+
+    assert read() is None
+    place(scope, 'MEMORY.md')
+    assert (read().status, read().moved) == ('current', False)
+    place(scope, 'memory_summary.md')
+    assert read().status == 'stale'
+    place(other, 'MEMORY.md')
+    assert read().status == 'stale'
+    with pytest.raises(ValueError, match='judged with the memory it names'):
+        IndexCitationView(conn, None).read(locator.to_binding(), quote=locator.quote)

@@ -192,11 +192,13 @@ class IndexCitationView:
                memory: str | None = None) -> tuple[CitationReading | None, bytes | None]:
         """The locator judged now, and the revision of the document it was judged in.
 
-        ``memory`` is the imported memory the citation names: it is judged in the document search places that
-        memory in, and only inside the memory's own words there, so a citation never reads as current from words a
-        neighbouring memory holds. While no document the reader may see places it, nothing is judged (None): the
-        memory's file or its own search update is still to be published, or it left its file and is about to be
-        withdrawn, which the memory's own state tells.
+        ``memory`` is the imported memory the citation names, which is judged only in the file the citation names
+        and only inside the memory's own words there, so a citation never reads as current from words a
+        neighbouring memory holds. A memory's identity includes its file, so it is never placed in another file
+        of its source; a citation carried from another device names that device's file, which does not hold it
+        here, and reads as stale. While search places the memory nowhere, or in a file this reader may not see,
+        nothing is judged (None): its file or its own search update is still to be published, or it left its
+        file and is about to be withdrawn, which the memory's own state tells.
         """
         if memory is None and is_native_source_id(locator.scope):
             raise ValueError('a citation of an imported memory is judged with the memory it names')
@@ -204,11 +206,14 @@ class IndexCitationView:
         passage = None
         if memory is not None:
             place = member_place(self._conn, memory)
-            stored = self._document(place[0], visibility) if place is not None else None
+            if place is None:
+                return None, None
+            if place[0] != document_id(locator.scope, locator.path):
+                return CitationReading('stale', path=locator.path), None
+            stored = self._document(place[0], visibility)
             if stored is None:
                 return None, None
-            passage = place[1]
-            moved = stored.id != document_id(locator.scope, locator.path)
+            passage, moved = place[1], False
         else:
             stored = self._document(document_id(locator.scope, locator.path), visibility)
             moved = stored is None
