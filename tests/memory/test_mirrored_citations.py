@@ -212,6 +212,24 @@ def test_a_quote_that_left_the_cited_memory_is_not_current_where_a_neighbour_hol
         assert judge_document_entries(conn, [entry], roots={}) == ['stale']
 
 
+def test_two_memories_of_one_section_cited_by_the_same_words_are_two_citations(tmp_path, monkeypatch):
+    """A long section is two memories; citing each, with the same quote or with none, keeps both citations, while
+    citing one memory again by the same words stays one citation."""
+    filler = 'These words fill out one paragraph of the notes. ' * 30
+    sentence = 'The needle sits in the middle of this sentence. '
+    text = f'# Notes\n\n## Long\n\nAlpha opens. {filler}{sentence}{filler}\n\nBeta follows. {filler}{sentence}{filler}\n'
+    _home, cfg, _note = _import(tmp_path, monkeypatch, text=text)
+    with closing(MemoryStore(cfg)) as store:
+        alpha, beta = _mirror_holding(store, 'Alpha opens.'), _mirror_holding(store, 'Beta follows.')
+        for quote in ('needle', None):
+            cited = store.remember(f'both memories, quoted by {quote}', citations=(
+                CitationInput(alpha.id, target_quote=quote), CitationInput(beta.id, target_quote=quote),
+                CitationInput(beta.id, target_quote=quote),
+            )).record.citations
+            assert [entry['target_id'] for entry in cited] == [alpha.id, beta.id]
+            assert len({entry['edge_id'] for entry in cited}) == 2
+
+
 def test_a_memory_that_left_its_file_is_refused_until_the_next_sync(tmp_path, monkeypatch):
     home, cfg, note = _import(tmp_path, monkeypatch)
     note.write_bytes(NOTE.replace('## Second\r\nBeta context for the second section.\r\n', '').encode('utf-8'))

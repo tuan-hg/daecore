@@ -341,12 +341,15 @@ def _binding_identity(target: CitationTarget, *, target_quote: str | None) -> st
 
     An owned memory is named by its incarnation. A document citation is named
     by its locator's file and cited heading or words, never by an occurrence
-    id or a fingerprint, so re-citing unchanged words is the same citation.
+    id or a fingerprint, so re-citing unchanged words is the same citation. A
+    citation of an imported memory is also named by that memory, so two
+    memories of one section cited by the same words are two citations.
     """
     binding = target.binding or {}
     if set(binding) == _RECORD_BINDING_FIELDS:
         return f'{target.id}\nincarnation={binding["incarnation_id"]}'
-    return locator_from_binding(binding, quote=target_quote, span=None).durable_identity
+    words = locator_from_binding(binding, quote=target_quote, span=None).durable_identity
+    return f'{target.id}\n{words}' if target.id.startswith('imp_') else words
 
 
 def _edge_identity(
