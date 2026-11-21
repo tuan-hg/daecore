@@ -434,7 +434,6 @@ class TransferHomes:
                         metadata={
                             '_daecore_provenance': kind,
                             '_daecore_source_path': path,
-                            '_daecore_parser_source_path': path,
                             '_daecore_source_kind': kind,
                             '_daecore_source_consent_key': consent_key,
                             '_daecore_source_id': consent_state()[consent_key]['source_id'],

@@ -16,6 +16,20 @@ from daecore.memory.canonical.reference_cleanup import (
 )
 from daecore.memory.records.continuity_provenance import CONTINUITY_NATIVE_RECORDS_KEY
 from daecore.memory.records.contracts import ASSERTION_EVENT_TYPES
+from daecore.memory.records.origin_rights import (
+    CHUNK_HASH_KEY,
+    HEADER_LENGTH_KEY,
+    IMPORTED_AT_KEY,
+    IMPORTED_SOURCE_UID_KEY,
+    PARSER_SECTION_PATH_KEY,
+    PROVENANCE_KEY,
+    SOURCE_CONSENT_KEY,
+    SOURCE_ID_KEY,
+    SOURCE_KIND_KEY,
+    SOURCE_PATH_KEY,
+    SOURCE_RELATIVE_PATH_KEY,
+    SOURCE_WRITTEN_AT_KEY,
+)
 from daecore.transfer.classification import CorrectionFacts
 from daecore.transfer.contracts import (
     MAX_MEMBER_BYTES,
@@ -61,28 +75,15 @@ def member_project_ids(kind: str, data: dict[str, Any]) -> set[str]:
     return {value for value in values if isinstance(value, str) and is_workspace_id(value)}
 
 
-# Reserved native-import metadata about the exporting device. Common domain names
-# such as ``source_path`` are intentionally absent: an owned record may use
-# them in its own evidence without granting native-source authority. Converted
-# records and events are built from explicit allowed shapes before this guard.
+# Reserved native-import metadata about the exporting device: every field the
+# importer writes on an imported memory. Common domain names such as
+# ``source_path`` are intentionally absent: an owned record may use them in its
+# own evidence without granting native-source authority. Converted records and
+# events are built from explicit allowed shapes before this guard.
 HOST_FIELDS = frozenset({
-    '_daecore_chunk_hash',
-    '_daecore_header_length',
-    '_daecore_imported_at',
-    '_daecore_source_written_at',
-    '_daecore_parser',
-    '_daecore_parser_date',
-    '_daecore_parser_section_path',
-    '_daecore_parser_source_path',
-    '_daecore_parser_title',
-    '_daecore_parser_type',
-    '_daecore_provenance',
-    '_daecore_source_consent_key',
-    '_daecore_source_id',
-    '_daecore_source_kind',
-    '_daecore_source_path',
-    '_daecore_source_relative_path',
-    '_daecore_source_uid',
+    CHUNK_HASH_KEY, HEADER_LENGTH_KEY, IMPORTED_AT_KEY, IMPORTED_SOURCE_UID_KEY, PARSER_SECTION_PATH_KEY,
+    PROVENANCE_KEY, SOURCE_CONSENT_KEY, SOURCE_ID_KEY, SOURCE_KIND_KEY, SOURCE_PATH_KEY, SOURCE_RELATIVE_PATH_KEY,
+    SOURCE_WRITTEN_AT_KEY,
 })
 
 REPAIR_DOCTOR = 'daecore doctor -v'
