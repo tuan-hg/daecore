@@ -30,8 +30,8 @@ SOURCE_RELATIVE_PATH_KEY = '_daecore_source_relative_path'
 """Metadata key carrying the mirrored file's path within its consent unit."""
 
 HEADER_LENGTH_KEY = '_daecore_header_length'
-"""Metadata key carrying the length of the title and heading frame the parser
-prepended to a mirrored passage; absent when there is none."""
+"""Metadata key carrying the length of the heading frame the parser prepended
+to a mirrored passage; absent when there is none."""
 
 PARSER_SECTION_PATH_KEY = '_daecore_parser_section_path'
 """Metadata key carrying the heading path the parser gave a mirrored passage."""
@@ -130,9 +130,9 @@ def mirrored_position(metadata: dict | None) -> tuple[int, int] | None:
 
 
 def mirrored_header_length(record) -> int:
-    """How many leading characters of a mirrored passage are the title and
-    heading frame its parser prepended; 0 for an owned record or a mirror
-    without an added frame. A present malformed boundary is never guessed."""
+    """How many leading characters of a mirrored passage are the heading
+    frame its parser prepended; 0 for an owned record or a mirror without an
+    added frame. A present malformed boundary is never guessed."""
     return frame_length(record.origin, record.content, record.metadata.get(HEADER_LENGTH_KEY, 0))
 
 

@@ -21,18 +21,14 @@ class NativeMemoryFile:
 
 @dataclass(frozen=True)
 class NativeMemoryChunk:
-    """One parser-normalized chunk from a native-memory file."""
+    """One passage of a native-memory file, as the importer stores it."""
 
     content: str
     index: int
     count: int
     chunk_hash: str
     section_path: str | None = None
-    title: str | None = None
-    date: str | None = None
-    parser_type: str | None = None
-    parser_source_path: str | None = None
-    # Length of the title and heading frame the parser prepended to ``content``.
+    # Length of the heading lines above the passage that open ``content``.
     header_length: int = 0
 
 

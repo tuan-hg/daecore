@@ -135,12 +135,13 @@ def test_one_citation_batch_reads_a_mirrored_file_once_and_rechecks_the_next_bat
         assert reads == [note, note]
 
 
-def test_a_quote_holding_the_title_line_recall_shows_is_refused_with_its_reason(tmp_path, monkeypatch):
+def test_a_quote_holding_the_heading_lines_recall_shows_is_refused_with_its_reason(tmp_path, monkeypatch):
     words = 'The staging cluster uses port 3001.'
-    _home, cfg, _note = _import(tmp_path, monkeypatch, text=f'{words}\n')
+    # The headings above these words are not next to them in the file, so the passage as shown is not its text.
+    _home, cfg, _note = _import(tmp_path, monkeypatch, text=f'# Staging\n\nThree nodes.\n\n## Ports\n\n{words}\n')
     with closing(MemoryStore(cfg)) as store:
         mirror = _mirror_holding(store, words)
-        assert mirror.content != words, 'the parser shows a title line before the words'
+        assert mirror.content == f'# Staging\n\n## Ports\n\n{words}', 'the parser shows the headings above the words'
         with pytest.raises(CitationError, match='title and heading lines') as refused:
             store.remember('staging listens on 3001', citations=(CitationInput(mirror.id, target_quote=mirror.content),))
         assert refused.value.code == 'quote_not_found'

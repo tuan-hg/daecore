@@ -1,8 +1,8 @@
-"""Native memory files chunk on paragraph boundaries and open with their lead."""
+"""Native memory files are cut along their own headings, between paragraphs, with nothing of the file repeated;
+the paragraph packing a project file can ask for keeps its own geometry."""
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -11,26 +11,7 @@ from daecore.chunking.structural import MAX_SECTION_CHARS
 from daecore.memory.records.origin_rights import HEADER_LENGTH_KEY
 from daecore.parsers import builtin
 from daecore.parsers.auto import parse_auto_outcome
-from tests._helpers.native_import import _import_native_file, _in_file_order
-
-
-@pytest.mark.usefixtures('canonical_store_authority')
-@pytest.mark.parametrize(('frame', 'expected'), [(9, 7), (0, 0), (None, None), (False, None), (99, None), ('9', None)])
-def test_the_importer_adjusts_real_header_boundaries_and_rejects_invalid_ones(tmp_path, monkeypatch, frame, expected):
-    raw = ' \nTitle\n\nBody  '
-    monkeypatch.setattr('daecore.parsers.auto.parse_auto_capture', lambda *_: SimpleNamespace(
-        chunks=[{'content': raw, 'header_length': frame}],
-    ))
-
-    report, records = _import_native_file(tmp_path, monkeypatch, raw)
-
-    if expected is None:
-        assert records == []
-        assert len(report.errors) == 1 and 'header length' in report.errors[0], report.errors
-    else:
-        [record] = records
-        assert record.content == 'Title\n\nBody'
-        assert record.metadata.get(HEADER_LENGTH_KEY, 0) == expected
+from tests._helpers.native_import import _import_native_file
 
 _FRONTMATTER = (
     '---\n'
@@ -124,24 +105,18 @@ def test_pack_paragraphs_frames_a_fence_longer_than_the_budget(tmp_path, monkeyp
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
-def test_native_chunks_open_with_title_and_description_and_start_at_paragraphs(
-    tmp_path, monkeypatch,
-) -> None:
+def test_native_passages_open_with_their_headings_and_start_at_paragraphs(tmp_path, monkeypatch) -> None:
+    """A passage opens with the headings above it and then its own words, cut between paragraphs; the file's
+    front matter, title and description are the file's, and no passage repeats them."""
     report, records = _import_native_file(tmp_path, monkeypatch, _memory_text())
 
     assert report.records_imported == len(records) > 1
-    lead = 'Recall-path trace — Where the recall path was traced and what it found'
     for record in records:
         content = record.content
-        assert content.startswith(lead), content[:120]
+        assert content.startswith('# Recall-path trace\n\nParagraph '), content[:120]
+        assert record.metadata[HEADER_LENGTH_KEY] == len('# Recall-path trace\n\n')
         assert len(content) <= MAX_SECTION_CHARS
-        # The chunk title stays the plain document title for browse displays.
-        assert record.metadata.get('_daecore_parser_title') == 'Recall-path trace'
-        body = content[len(lead):].lstrip('\n')
-        assert body.startswith('Paragraph '), body[:60]
-        # The head the lead summarizes is not repeated inside the body.
-        assert 'name: retrieval-trace' not in content
-        assert '# Recall-path trace' not in content
+        assert 'name: retrieval-trace' not in content and 'Where the recall path' not in content
 
 
 @pytest.mark.parametrize(('head', 'lead'), [
@@ -166,18 +141,15 @@ def test_frontmatter_lead_ignores_block_scalars_and_empty_values(tmp_path, head,
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
-def test_head_stripping_never_leaves_a_file_with_zero_chunks(tmp_path, monkeypatch) -> None:
-    """Recover short facts without losing the formerly emitted head fallback,
-    and bound the output even when the title consumes the whole envelope."""
+def test_a_short_fact_and_a_giant_heading_both_import_within_bounds(tmp_path, monkeypatch) -> None:
+    """A one-word fact is a passage of its own, and a heading too long to frame anything stays text, cut like any
+    other long text: no passage passes the size bound."""
     _, tiny = _import_native_file(
         tmp_path / 'tiny', monkeypatch,
         '---\ndescription: a tiny note\nretries: 3\n---\n# Notes\n\n## A\n\ntiny\n',
     )
-    assert [
-        (record.metadata.get('_daecore_parser_section_path'), record.content) for record in _in_file_order(tiny)
-    ] == [
-        (None, 'Notes — a tiny note\n\n---\ndescription: a tiny note\nretries: 3\n---\n# Notes'),
-        ('## A', 'Notes — a tiny note\n\n## A\n\ntiny'),
+    assert [(record.metadata.get('_daecore_parser_section_path'), record.content) for record in tiny] == [
+        ('# Notes > ## A', '# Notes\n\n## A\n\ntiny'),
     ]
 
     _, huge = _import_native_file(
@@ -185,9 +157,8 @@ def test_head_stripping_never_leaves_a_file_with_zero_chunks(tmp_path, monkeypat
     )
     assert len(huge) > 1
     assert all(len(record.content) <= MAX_SECTION_CHARS for record in huge)
+    assert '## Body\n\nshort body line' in [record.content for record in huge]
 
-    # Even with no body, stripping a giant native title must not send the
-    # importer back to its unbounded whole-file fallback.
     _, bodiless = _import_native_file(tmp_path / 'bodiless', monkeypatch, '# ' + 'T' * 200_000 + '\n')
     assert len(bodiless) > 1
     assert all(len(record.content) <= MAX_SECTION_CHARS for record in bodiless)
@@ -217,7 +188,7 @@ def test_native_import_persists_short_fact_beside_long_section(tmp_path, monkeyp
 
     assert report.records_imported == 2
     assert {record.metadata['_daecore_parser_section_path']: record.content for record in records} == {
-        '## Retries': 'Operations\n\n## Retries\n\n3',
-        '## Recovery': 'Operations\n\n## Recovery\n\n'
+        '# Operations > ## Retries': '# Operations\n\n## Retries\n\n3',
+        '# Operations > ## Recovery': '# Operations\n\n## Recovery\n\n'
         'Restart after checking the durable job status and recording the failure.',
     }

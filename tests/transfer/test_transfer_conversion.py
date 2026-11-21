@@ -25,6 +25,7 @@ from tests.transfer._harness import (
     CLAUDE_CONTENT,
     CODEX_CONSENT_KEY,
     DESTINATION_USER,
+    NATIVE_CONTENT,
     OWNED_CONTENTS,
     SOURCE_USER,
     TransferHomes,
@@ -766,7 +767,8 @@ def test_the_old_machines_own_state_never_reaches_the_destination(homes) -> None
     from daecore.memory.records.contracts import memory_id
     from daecore.transfer.members import host_fields_in
 
-    seeded = homes.seed_source()
+    # A heading frames the seeded passage, so a frame length is among the old device's fields.
+    seeded = homes.seed_source(native_files={'memory_summary.md': f'## Notes\n\n{NATIVE_CONTENT}'})
     source_records = homes.read_store(homes.source, homes.source_user)['records']
     assert any(record.metadata.get('_daecore_header_length', 0) > 0 for record in source_records.values())
     homes.add_native_records([DECIMAL_NOTE], seeded=seeded)

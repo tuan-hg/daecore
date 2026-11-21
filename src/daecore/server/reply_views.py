@@ -74,9 +74,9 @@ _SHOWN_TIMES = (
     ('lifecycle_details', 'dormant_at'), ('lifecycle_details', 'auto_long_until'),
     ('lifecycle_details', 'basis_event_at'), ('lifecycle_details', 'last_credited_at'),
     ('provenance', 'continuity', 'first_seen_at'), ('provenance', 'continuity', 'last_seen_at'),
-    # Stored metadata: the times Daecore wrote into it, and the date its parser read from the source.
+    # Stored metadata: the times Daecore wrote into it.
     ('provenance', 'metadata', 'authors', '[]', 'at'), ('provenance', 'metadata', '_daecore_imported_at'),
-    ('provenance', 'metadata', '_daecore_source_written_at'), ('provenance', 'metadata', '_daecore_parser_date'),
+    ('provenance', 'metadata', '_daecore_source_written_at'),
     ('provenance', 'metadata', 'continuity_provenance', 'first_seen_at'),
     ('provenance', 'metadata', 'continuity_provenance', 'last_seen_at'),
 )

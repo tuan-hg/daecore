@@ -4,19 +4,18 @@ Daecore does not own these notes; it reflects a file somebody else edits. Every
 test here asks one question: after an ordinary edit to that file, is this still
 the same memory as far as everything pointing at it is concerned?
 
-Identity is minted once and then decided by matching the file against what this
-installation already holds: the same heading, the same words, the same words
-under a renamed heading, or, while the file keeps its shape, the same position.
+Identity is minted once and then decided by matching the whole file against
+what this installation already holds: the same headings and words, the same
+words under a renamed heading, the same words moved, or new words under the one
+section that still holds a single passage. Nothing else claims a stored mirror.
 Every case imports a consented Codex memory file for real, edits it, and imports
-it again. The one stored shape no import writes, a mirror whose position is
-missing or unreadable, is installed exactly between the two imports.
+it again.
 
 Windows note: run with ``--basetemp C:\tmp\daecore-pytest -p no:cacheprovider``,
 like the rest of the native-import coverage.
 """
 from __future__ import annotations
 
-import hashlib
 from contextlib import closing
 
 import pytest
@@ -72,18 +71,6 @@ class _Mirror:
         finally:
             store.close()
 
-    def install_position(self, record_id: str, position) -> None:
-        """Store a mirror's position as no import writes it."""
-        from tests._helpers.memory_state import set_exact_record_state
-
-        store = MemoryStore(self.config)
-        try:
-            record = store.get(record_id)
-            record.metadata['_daecore_chunk_index'] = position
-            set_exact_record_state(store, [record])
-        finally:
-            store.close()
-
 
 @pytest.fixture
 def mirror(tmp_path, monkeypatch) -> _Mirror:
@@ -103,18 +90,6 @@ def test_a_renamed_heading_is_the_same_passage(mirror):
     renamed = _ids_by_section(mirror.sync('## Intro\n\nA new opening.\n\n## Currency\n\nUse Decimal for money.\n'))
 
     assert renamed['## Currency'] == record.id
-
-
-@pytest.mark.parametrize('position', [None, 'unknown'])
-def test_an_unknown_stored_position_can_match_words_but_cannot_claim_a_slot(mirror, position):
-    (record,) = mirror.sync('A retained passage.\n')
-    mirror.install_position(record.id, position)
-    (same,) = mirror.sync('A retained passage.\n')
-    assert same.id == record.id
-
-    mirror.install_position(record.id, position)
-    (changed,) = [item for item in mirror.sync('An unrelated new passage.\n') if 'unrelated' in item.content]
-    assert changed.id != record.id
 
 
 def test_a_passage_inserted_above_does_not_renumber_the_rest(mirror):
@@ -240,12 +215,50 @@ def test_hash_prefixed_body_edits_do_not_masquerade_as_heading_changes(mirror, p
     assert not refreshed.metadata.get('annotations')
 
 
-def test_a_changed_description_remains_a_body_change(mirror):
+def test_a_changed_description_is_the_files_not_its_passages(mirror):
+    """The description belongs to the file: no passage repeats it, so changing it leaves each passage, and its
+    notes, as they were."""
     body = '# Money\n\nUse exact decimal arithmetic for every monetary value in the ledger.\n'
     (original,) = mirror.sync('---\ndescription: Use the old ledger.\n---\n\n' + body)
     mirror.annotate(original.id, 'Confirmed the described ledger.')
     (refreshed,) = mirror.sync('---\ndescription: Use a different ledger.\n---\n\n' + body)
-    assert not refreshed.metadata.get('annotations')
+    assert (refreshed.id, refreshed.content) == (original.id, original.content)
+    assert [note['content'] for note in refreshed.metadata['annotations']] == ['Confirmed the described ledger.']
+
+
+def _group(name: str) -> str:
+    """One task group as Codex writes them, under the three subheadings every group repeats."""
+    return (f'# Task Group: {name}\nscope: {name} work.\n\n## User preferences\n\n- {name} prefers short replies.\n\n'
+            f'## Reusable knowledge\n\n- {name} knowledge.\n\n## Failures and how to do differently\n\n'
+            f'- {name} failures.\n\n')
+
+
+def test_a_task_group_added_at_the_top_leaves_every_earlier_passage_as_it_was(mirror):
+    """The case behind the passage rules: a group added above the others, repeating their subheadings, leaves each
+    earlier passage the same memory with the same incarnation, words and notes."""
+    before = mirror.sync(_group('Alpha') + _group('Beta'))
+    noted = next(record for record in before if 'Beta knowledge' in record.content)
+    mirror.annotate(noted.id, 'Confirmed.')
+    with closing(MemoryStore(mirror.config)) as store:
+        notes = store.get(noted.id).metadata['annotations']
+    after = {record.id: record for record in mirror.sync(_group('Gamma') + _group('Alpha') + _group('Beta'))}
+    assert len(after) == len(before) + 4
+    for record in before:
+        assert (after[record.id].incarnation_id, after[record.id].content) == (record.incarnation_id, record.content)
+    assert after[noted.id].metadata['annotations'] == notes
+
+
+def test_an_edit_under_a_repeated_heading_stays_with_its_own_group(mirror):
+    """Every group repeats the same subheading: words edited under one group's copy stay that group's memory, with
+    a group added above them all."""
+    before = {record.content: record.id for record in mirror.sync(_group('Alpha') + _group('Beta'))}
+    edited = mirror.sync(_group('Gamma') + _group('Alpha')
+                         + _group('Beta').replace('Beta prefers short replies.', 'Beta prefers long replies.'))
+    after = {record.content: record.id for record in edited}
+    alpha = '# Task Group: Alpha\n\n## User preferences\n\n- Alpha prefers short replies.'
+    beta = '# Task Group: Beta\n\n## User preferences\n\n- Beta prefers {} replies.'
+    assert after[alpha] == before[alpha]
+    assert after[beta.format('long')] == before[beta.format('short')]
 
 
 def test_a_title_edit_keeps_a_note_on_a_repeated_passage_with_nested_headings(mirror):
@@ -378,7 +391,7 @@ def test_refresh_parses_its_own_capture_and_refuses_a_source_changed_meanwhile(m
     from contextlib import closing, contextmanager
 
     from daecore import file_read
-    from daecore.parsers import auto
+    from daecore.parsers import native
 
     (record,) = mirror.sync('# Money\n\nUse Decimal for currency.\n')
     mirror.annotate(record.id, 'Keep the source claim.')
@@ -387,7 +400,7 @@ def test_refresh_parses_its_own_capture_and_refuses_a_source_changed_meanwhile(m
     path = mirror.memories / mirror.FILE
     path.write_text('# Money\n\nUse Decimal for currency. Audit monthly.\n', encoding='utf-8')
     sources = [discover_native_memory_sources(mirror.home)[0]]
-    parse, open_file = auto.parse_auto_capture, file_read.open_checked_regular
+    parse, open_file = native.native_file, file_read.open_checked_regular
     reads = []
 
     @contextmanager
@@ -398,13 +411,13 @@ def test_refresh_parses_its_own_capture_and_refuses_a_source_changed_meanwhile(m
                 reads.append(opened)
             yield descriptor
 
-    def changed_while_parsed(filepath, data, *args, **kwargs):
-        filepath.write_bytes(data.replace(b'Decimal', b'dollars'))
-        return parse(filepath, data, *args, **kwargs)
+    def changed_while_parsed(content, filepath):
+        filepath.write_bytes(content.replace('Decimal', 'dollars').encode('utf-8'))
+        return parse(content, filepath)
 
     with monkeypatch.context() as patch:
         patch.setattr(file_read, 'open_checked_regular', counted)
-        patch.setattr(auto, 'parse_auto_capture', changed_while_parsed)
+        patch.setattr(native, 'native_file', changed_while_parsed)
         report = import_native_memory_sources(mirror.config, sources)
     # The capture and the unchanged-source check; the parser reads neither.
     assert reads == [path, path]
@@ -416,24 +429,20 @@ def test_refresh_parses_its_own_capture_and_refuses_a_source_changed_meanwhile(m
     assert not recovered.errors and recovered.records_updated == 1
 
 @pytest.mark.parametrize('failure', [OSError, RuntimeError], ids=['unreadable', 'parser-error'])
-def test_refresh_uses_the_captured_file_when_parsing_fails(mirror, monkeypatch, failure):
-    from contextlib import closing
-
-    from daecore.parsers import auto
+def test_a_file_the_parser_cannot_read_keeps_its_passages(mirror, monkeypatch, failure):
+    """A parse that fails supplies no replacement: the file is reported and its passages stay as they were, never
+    collapsed into one passage holding the whole file."""
+    from daecore.parsers import native
 
     (original,) = mirror.sync('# Money\n\nUse Decimal for currency.\n')
-    body = '# Money\n\nUse Decimal for currency. Audit monthly.\n'
-    path = mirror.memories / mirror.FILE
-    path.write_bytes(body.encode())
+    (mirror.memories / mirror.FILE).write_bytes(b'# Money\n\nUse Decimal for currency. Audit monthly.\n')
 
     def failed_parse(*_args, **_kwargs):
         raise failure('transient parser failure')
 
     with monkeypatch.context() as patch:
-        patch.setattr(auto, 'parse_auto_capture', failed_parse)
+        patch.setattr(native, 'native_file', failed_parse)
         report = import_native_memory_sources(mirror.config, [discover_native_memory_sources(mirror.home)[0]])
-    assert not report.errors and report.records_updated == 1
+    assert len(report.errors) == 1 and 'could not be read into passages' in report.errors[0], report.errors
     with closing(MemoryStore(mirror.config)) as store:
-        record = store.get(original.id)
-        assert record.content == body.strip()
-        assert record.metadata['_daecore_content_hash'] == 'sha256:' + hashlib.sha256(body.encode()).hexdigest()
+        assert store.get(original.id).to_dict() == original.to_dict()

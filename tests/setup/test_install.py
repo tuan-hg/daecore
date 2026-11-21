@@ -268,7 +268,7 @@ class OrchestratorTests:
         assert len(records) == 1
         assert records[0].origin.value == "imported"
         assert records[0].origin_subtype == "codex"
-        assert records[0].content == "memory_summary\n\nPersisted Codex profile."
+        assert records[0].content == "Persisted Codex profile."
 
     @pytest.mark.parametrize("ci_value", [None, "true"])
     def test_yes_without_confirm_detected_never_selects_native_memory_import(

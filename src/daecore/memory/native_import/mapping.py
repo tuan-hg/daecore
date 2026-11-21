@@ -3,14 +3,12 @@ from __future__ import annotations
 
 import hashlib
 import os
-import re
 import time
 from copy import deepcopy
 from datetime import UTC, datetime
 from typing import Any
 
 from daecore import exception_text, file_read
-from daecore.chunking.structural import validate_header_length
 from daecore.evidence_identity import EvidenceKind, derive
 from daecore.input_budget import InputBudgetExceeded
 from daecore.memory.consent import utc_timestamp
@@ -53,22 +51,6 @@ from daecore.memory.records.schema import (
     validate_memory_content,
 )
 from daecore.memory.store import MemoryStore
-
-# Mirrored memory chunks are read back as recall excerpts, so each one opens
-# with the file's title and its frontmatter description and starts at a
-# paragraph. Corpus documents keep the default windowed geometry; changing it
-# there would re-embed every indexed chunk.
-NATIVE_PARSER_OPTIONS: dict[str, object] = {
-    'chunking': 'paragraph',
-    'lead_field': 'description',
-}
-
-
-def _str_or_none(value: object) -> str | None:
-    if value is None:
-        return None
-    text = str(value).strip()
-    return text or None
 
 
 def _read_whole(item: NativeMemoryFile, source: NativeMemorySource) -> tuple[bytes | None, float]:
@@ -122,8 +104,21 @@ def _import_file(
     report.add_stage_ms('read', (time.perf_counter() - t_read) * 1000.0)
     source_path = str(item.path)
     seen: set[str] = set()
+    from daecore.parsers.native import native_file
+
     t_parse = time.perf_counter()
-    chunks = _parse_native_chunks(source, item, raw, content)
+    try:
+        passages = native_file(content, item.path).passages
+    except InputBudgetExceeded:
+        raise
+    except Exception as exc:  # noqa: BLE001 - a file the parser cannot read keeps its previous passages
+        report.errors.append(f'{item.path}: could not be read into passages: {exception_text.reason(exc)}')
+        return set(), False
+    chunks = [NativeMemoryChunk(content=passage.body, index=index, count=len(passages),
+                                chunk_hash='sha256:' + hashlib.sha256(passage.body.encode('utf-8')).hexdigest(),
+                                section_path=' > '.join(passage.headings) or None,
+                                header_length=passage.header_length)
+              for index, passage in enumerate(passages)]
     report.add_stage_ms('parse', (time.perf_counter() - t_parse) * 1000.0)
     try:
         if file_read.read_bounded_regular(item.path, max_bytes=MAX_NATIVE_MEMORY_BYTES, root=source.path) != raw:
@@ -178,78 +173,6 @@ def _prior_mirrors_for_file(
 ) -> list[Any]:
     """The mirrors stored for one source file."""
     return store.database.read_native_file_records(source.consent_key, source_path)
-
-
-def _parse_native_chunks(
-    source: NativeMemorySource,
-    item: NativeMemoryFile,
-    raw: bytes,
-    content: str,
-) -> list[NativeMemoryChunk]:
-    try:
-        from daecore.parsers.auto import parse_auto_capture
-
-        # Parse the bounded capture itself: the file may have grown since.
-        raw_chunks = parse_auto_capture(
-            item.path,
-            raw,
-            source.provenance,
-            NATIVE_PARSER_OPTIONS,
-            source.path,
-        ).chunks
-    except InputBudgetExceeded:
-        raise
-    except Exception:  # noqa: BLE001 - parser failure must not drop import
-        raw_chunks = []
-
-    chunks: list[NativeMemoryChunk] = []
-    if not raw_chunks:
-        stripped = content.strip()
-        if stripped:
-            chunks.append(_native_chunk_from_content(stripped, index=0, count=1))
-        return chunks
-
-    usable = [
-        chunk for chunk in raw_chunks
-        if str(chunk.get('content') or '').strip()
-    ]
-    if not usable:
-        stripped = content.strip()
-        if stripped:
-            chunks.append(_native_chunk_from_content(stripped, index=0, count=1))
-        return chunks
-    count = len(usable)
-    for index, raw_chunk in enumerate(usable):
-        raw_content = str(raw_chunk.get('content') or '')
-        chunk_content = raw_content.strip()
-        # Apply the same whitespace removal to the recorded character boundary.
-        leading = len(raw_content) - len(raw_content.lstrip())
-        frame = validate_header_length(raw_content, raw_chunk.get('header_length', 0))
-        header_length = min(max(frame - leading, 0), len(chunk_content))
-        chunks.append(NativeMemoryChunk(
-            content=chunk_content,
-            index=index,
-            count=count,
-            chunk_hash='sha256:' + hashlib.sha256(
-                chunk_content.encode('utf-8')
-            ).hexdigest(),
-            section_path=_str_or_none(raw_chunk.get('section_path')),
-            title=_str_or_none(raw_chunk.get('title')),
-            date=_str_or_none(raw_chunk.get('date')),
-            parser_type=_str_or_none(raw_chunk.get('type')),
-            parser_source_path=_str_or_none(raw_chunk.get('source_path')),
-            header_length=header_length,
-        ))
-    return chunks
-
-
-def _native_chunk_from_content(content: str, *, index: int, count: int) -> NativeMemoryChunk:
-    return NativeMemoryChunk(
-        content=content,
-        index=index,
-        count=count,
-        chunk_hash='sha256:' + hashlib.sha256(content.encode('utf-8')).hexdigest(),
-    )
 
 
 def _import_chunk(
@@ -329,19 +252,11 @@ def _import_chunk(
         SOURCE_ID_KEY: source_id,
         SOURCE_RELATIVE_PATH_KEY: relative_path,
         IMPORTED_SOURCE_UID_KEY: source_uid,
-        '_daecore_parser': 'auto',
-        '_daecore_parser_source_path': chunk.parser_source_path,
         CHUNK_INDEX_KEY: chunk.index,
         CHUNK_COUNT_KEY: chunk.count,
     }
     if chunk.section_path:
         metadata[PARSER_SECTION_PATH_KEY] = chunk.section_path
-    if chunk.title:
-        metadata['_daecore_parser_title'] = chunk.title
-    if chunk.date:
-        metadata['_daecore_parser_date'] = chunk.date
-    if chunk.parser_type:
-        metadata['_daecore_parser_type'] = chunk.parser_type
     if chunk.header_length:
         metadata[HEADER_LENGTH_KEY] = chunk.header_length
     now = datetime.now(tz=UTC)
@@ -426,134 +341,68 @@ def _native_record_id(
     return derive(EvidenceKind.IMPORTED, key)
 
 
-def body_signal(content: str, *, title: str | None = None) -> str:
-    """One passage's words with its own heading removed.
-
-    A section parser emits the heading as part of the body it produces, so
-    renaming a heading changes the chunk's words as well as its position --
-    every positional and content signal at once. What is left underneath is
-    what recognises "same passage, new heading", which is the edit that used to
-    orphan a mirror and everything attached to it.
-    """
-    text = (content or '').replace('\r\n', '\n')
-    # Paragraph chunks prepend the title, optionally followed by the source
-    # description. Ignore the title frame, but retain the description as body
-    # evidence: changing that field is more than renaming a heading.
-    description = ''
-    if title and text.startswith(title + '\n\n'):
-        text = text[len(title) + 2:]
-    elif title and text.startswith(title + ' — '):
-        lead, separator, body = text.partition('\n\n')
-        if separator:
-            description = lead[len(title) + 3:]
-            text = body
-    first, _, rest = text.partition('\n')
-    # Match the parser's actual heading shape; hashtags and seven-hash lines
-    # are ordinary body text and cannot disappear from this comparison.
-    if re.fullmatch(r'#{1,6} .+', first):
-        text = rest
-    return hashlib.sha256((description + '\0' + text.strip()).encode('utf-8')).hexdigest()
-
-
 def assign_native_identities(
     source: NativeMemorySource,
     item: NativeMemoryFile,
     chunks: list[NativeMemoryChunk],
     prior: list[Any],
 ) -> dict[int, tuple[str, str]]:
-    """Decide which stored mirror each parsed chunk IS, before anything writes.
+    """Decide which stored mirror each parsed passage IS, for the whole file before anything writes.
 
-    Four matches, strongest first:
+    A passage is its heading path (the headings above it) and its own words. Strongest evidence first:
 
-    * same heading -- the passage was edited where it stands;
-    * same words -- the passage moved, heading and all;
-    * same words with its heading removed -- the heading was renamed, which a
-      section parser expresses by changing the body it emits, so every other
-      signal moves at once;
-    * same position in a file whose shape did not change -- a parser that
-      emits one chunk per FILE has no heading and no stable words to match on,
-      and its single chunk is the file.
+    * the same heading path and words: the passage stood still, or moved with its section; copies of one passage
+      keep their identities in file order, as many as both versions hold;
+    * the same own heading and words, each once on both sides: a heading above it was renamed;
+    * the same words, once on both sides: the passage moved, or its own heading was renamed;
+    * the same heading path, holding one unclaimed passage on both sides: its words were edited in place, as is a
+      file that holds one passage in both versions.
 
-    Anything left over is genuinely new and mints a fresh identity; anything
-    stored and unclaimed falls to the ordinary withdrawal path.
-
-    A withdrawn mirror is deleted, so the same words returning to the same
-    file mint the identity they had, as a returning file passage does; the
-    notes and history of the deleted mirror do not come back with it.
-
-    Ties break on the nearest stored position, so a file that repeats a
-    passage keeps its copies in the order they were already in.
+    Where nothing decides, a fresh identity beats moving a note by guesswork: anything left mints one, and anything
+    stored and unclaimed falls to the ordinary withdrawal path. A withdrawn mirror is deleted, so the same words
+    returning mint the identity they had; the notes and history of the deleted mirror do not come back with it.
     """
-    claimed: set[str] = set()
-    assigned: dict[int, tuple[str, str]] = {}
-    taken = {record.id for record in prior}
-    positions = {record.id: (record.metadata or {}).get(CHUNK_INDEX_KEY) for record in prior}
-    positions = {key: value for key, value in positions.items() if type(value) is int and value >= 0}
+    from daecore.memory.records.origin_rights import mirrored_header_length
 
-    def _identity(record: Any) -> tuple[str, str]:
-        claimed.add(record.id)
-        return record.id, str((record.metadata or {}).get(IMPORTED_SOURCE_UID_KEY) or '')
-
-    def _nearest(candidates: list[Any], index: int) -> Any | None:
-        open_ones = [record for record in candidates if record.id not in claimed]
-        if not open_ones:
-            return None
-        return min(
-            open_ones,
-            key=lambda record: (
-                abs(positions[record.id] - index) if record.id in positions else float('inf'),
-                record.id,
-            ),
-        )
-
-    by_section: dict[str, list[Any]] = {}
-    by_words: dict[str, list[Any]] = {}
-    by_body: dict[str, list[Any]] = {}
+    positions = {}
     for record in prior:
-        metadata = record.metadata or {}
-        section = metadata.get(PARSER_SECTION_PATH_KEY)
-        if isinstance(section, str) and section:
-            by_section.setdefault(section, []).append(record)
-        words = metadata.get(CHUNK_HASH_KEY)
-        if isinstance(words, str) and words:
-            by_words.setdefault(words, []).append(record)
-        by_body.setdefault(body_signal(
-            record.content, title=metadata.get('_daecore_parser_title'),
-        ), []).append(record)
+        position = (record.metadata or {}).get(CHUNK_INDEX_KEY)
+        positions[record.id] = position if type(position) is int and position >= 0 else len(prior)
+    stored = sorted(prior, key=lambda record: (positions[record.id], record.id))
+    old = [_passage_key(record.content, mirrored_header_length(record)) for record in stored]
+    new = [_passage_key(chunk.content, chunk.header_length) for chunk in chunks]
+    matched: dict[int, int] = {}  # new passage -> stored mirror, both by position in their lists
 
-    for lookup, key_of in (
-        (by_section, lambda chunk: chunk.section_path),
-        (by_words, lambda chunk: chunk.chunk_hash),
-        (by_body, lambda chunk: body_signal(chunk.content, title=chunk.title)),
-    ):
-        for chunk in chunks:
-            if chunk.index in assigned:
-                continue
-            key = key_of(chunk)
-            if not key:
-                continue
-            match = _nearest(lookup.get(key, []), chunk.index)
-            if match is not None:
-                assigned[chunk.index] = _identity(match)
+    def claim(key_of, *, all_copies=False):
+        free_old = [index for index in range(len(old)) if index not in matched.values()]
+        free_new = [index for index in range(len(new)) if index not in matched]
+        olds, news = {}, {}
+        for index in free_old:
+            olds.setdefault(key_of(old[index]), []).append(index)
+        for index in free_new:
+            news.setdefault(key_of(new[index]), []).append(index)
+        for key, found in news.items():
+            held = olds.get(key, [])
+            if all_copies:
+                matched.update(zip(found, held, strict=False))
+            elif len(found) == len(held) == 1:
+                matched[found[0]] = held[0]
 
-    if len(prior) == len(chunks):
-        # The file still has the shape it had. A whole-file parser's chunk
-        # carries no heading and its words change with any edit, so position
-        # is the only thing tying the new version to the old -- and while the
-        # count holds, position is exactly what it used to mean.
-        by_position = {
-            positions[record.id]: record for record in prior if record.id in positions
-        }
-        for chunk in chunks:
-            if chunk.index in assigned:
-                continue
-            match = by_position.get(chunk.index)
-            if match is not None and match.id not in claimed:
-                assigned[chunk.index] = _identity(match)
+    claim(lambda passage: passage, all_copies=True)
+    claim(lambda passage: (passage[0].rpartition('\n\n')[2], passage[1]))
+    claim(lambda passage: passage[1])
+    claim(lambda passage: passage[0])
+    if len(old) == len(new) == 1 and not matched:
+        matched[0] = 0
 
+    taken = {record.id for record in prior}
+    assigned: dict[int, tuple[str, str]] = {}
+    for index, held in matched.items():
+        record = stored[held]
+        assigned[chunks[index].index] = record.id, str((record.metadata or {}).get(IMPORTED_SOURCE_UID_KEY) or '')
     minted: dict[str, int] = {}
-    for chunk in chunks:
-        if chunk.index in assigned:
+    for index, chunk in enumerate(chunks):
+        if index in matched:
             continue
         occurrence = minted.get(chunk.chunk_hash, 0)
         record_id = _native_record_id(source, item, chunk, occurrence=occurrence)
@@ -562,11 +411,13 @@ def assign_native_identities(
             record_id = _native_record_id(source, item, chunk, occurrence=occurrence)
         minted[chunk.chunk_hash] = occurrence + 1
         taken.add(record_id)
-        assigned[chunk.index] = (
-            record_id,
-            _native_source_uid(source, item, chunk, occurrence=occurrence),
-        )
+        assigned[chunk.index] = record_id, _native_source_uid(source, item, chunk, occurrence=occurrence)
     return assigned
+
+
+def _passage_key(content: str, header_length: int) -> tuple[str, str]:
+    """A stored or parsed passage as its heading path and its own words, from the boundary the parser recorded."""
+    return content[:max(header_length - 2, 0)], content[header_length:]
 
 
 def _source_relative_key(
@@ -628,10 +479,10 @@ def _save_native_record(
 
 
 def _preserve_native_notes(record: MemoryRecord, prior: MemoryRecord) -> None:
-    """Carry current authorship, and the notes while the passage's words stand.
+    """Carry current authorship, and the notes while the passage's own words stand.
 
-    A note describes its passage's words: a heading-only change keeps it, and
-    any change to the words deletes it, keeping nothing of it.
+    A note describes its passage's words: a change to the headings above them
+    keeps it, and any change to the words deletes it, keeping nothing of it.
     """
     from daecore.memory.records.authorship import AUTHORS_KEY
 
@@ -639,9 +490,9 @@ def _preserve_native_notes(record: MemoryRecord, prior: MemoryRecord) -> None:
     authors = deepcopy((prior.metadata or {}).get(AUTHORS_KEY))
     if authors:
         metadata[AUTHORS_KEY] = authors
+    from daecore.memory.records.origin_rights import mirrored_header_length
+
     notes = deepcopy((prior.metadata or {}).get(ANNOTATIONS_KEY) or [])
-    same_words = prior.content == record.content or body_signal(
-        prior.content, title=(prior.metadata or {}).get('_daecore_parser_title'),
-    ) == body_signal(record.content, title=metadata.get('_daecore_parser_title'))
+    same_words = prior.content[mirrored_header_length(prior):] == record.content[mirrored_header_length(record):]
     if notes and same_words:
         metadata[ANNOTATIONS_KEY] = notes

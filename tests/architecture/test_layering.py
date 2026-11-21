@@ -175,9 +175,8 @@ ALLOWED: dict[str, set[str]] = {
     "inference": {"_atomic_file", "assurance", "classifier", "observability", "storage", "subprocesses", "operation_files",
                   "request_deadline"},  # Caller expiry cannot become model degradation.
     # operations: guarded store writers require admitted operation authority.
-    # chunking: native parsing shares the pure structural header-boundary validator.
     "memory": {
-        "assurance", "chunking", "classifier", "evidence_dates",
+        "assurance", "classifier", "evidence_dates",
         "observability",  # The store lease records how long each operation held it.
         "operations", "storage", "workspace", "request_deadline",  # Passive reads share the request's stop.
     },
