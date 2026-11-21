@@ -12,6 +12,10 @@ class FileChangedError(OSError):
     """The opened input no longer matches the inspected file."""
 
 
+class FileTooLargeError(OSError):
+    """The input holds more bytes than its reader's limit."""
+
+
 def lexical_path(path: Path | str) -> Path:
     """Stable absolute identity without consulting a mutable filesystem name."""
     text = os.fspath(path)
@@ -161,7 +165,7 @@ def open_checked_regular(path: Path | str, *, max_bytes: int | None = None, root
                 opened = os.fstat(fd)
                 _require_regular(opened)
                 if max_bytes is not None and opened.st_size > max_bytes:
-                    raise OSError('input exceeds its byte limit')
+                    raise FileTooLargeError('input exceeds its byte limit')
                 yield fd
                 if regular_file_stamp(os.fstat(fd)) != regular_file_stamp(opened):
                     raise FileChangedError('input changed while it was read')
@@ -176,7 +180,7 @@ def open_checked_regular(path: Path | str, *, max_bytes: int | None = None, root
     before = target.lstat()
     _require_regular(before)
     if max_bytes is not None and before.st_size > max_bytes:
-        raise OSError('input exceeds its byte limit')
+        raise FileTooLargeError('input exceeds its byte limit')
     fd = _open_readonly(target)
     try:
         opened = os.fstat(fd)
@@ -199,7 +203,7 @@ def _bounded_chunks(fd: int, max_bytes: int):
             return
         remaining -= len(chunk)
         if remaining == 0:
-            raise OSError('input exceeds its byte limit')
+            raise FileTooLargeError('input exceeds its byte limit')
         yield chunk
 
 
@@ -237,5 +241,5 @@ def copy_bounded_regular(source: Path | str, target: Path | str, *, max_bytes: i
     return digest.hexdigest()
 
 
-__all__ = ['FileChangedError', 'lexical_path', 'regular_file_stamp', 'open_checked_regular', 'open_shared_read',
+__all__ = ['FileChangedError', 'FileTooLargeError', 'lexical_path', 'regular_file_stamp', 'open_checked_regular', 'open_shared_read',
            'read_bounded_regular', 'read_regular_observation', 'copy_bounded_regular']

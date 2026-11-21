@@ -68,6 +68,54 @@ def test_full_inspection_keeps_records_and_events_in_one_snapshot(tmp_path, monk
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
+def test_an_imported_files_queued_publication_counts_as_waiting_search_work(tmp_path):
+    import hashlib
+    from types import SimpleNamespace
+
+    from daecore.evidence_identity import EvidenceKind, derive
+    from daecore.memory.assurance_provider import (
+        inspect_memory_lifecycle,
+        inspect_memory_lifecycle_full,
+    )
+    from daecore.memory.canonical.database import CanonicalDatabase
+    from daecore.memory.records.coordinates import Origin
+    from daecore.memory.records.origin_rights import (
+        CONTENT_HASH_KEY,
+        IMPORTED_SOURCE_UID_KEY,
+        SOURCE_CONSENT_KEY,
+        SOURCE_ID_KEY,
+        SOURCE_PATH_KEY,
+        SOURCE_RELATIVE_PATH_KEY,
+    )
+    from daecore.security.key_material import derive_memory_key
+    from tests._helpers.records import make_record, source_id_fixture
+
+    master = b'm' * 32
+    source = source_id_fixture()
+    text = 'A passage of an imported note file.'
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    imported = make_record(text, id=derive(EvidenceKind.IMPORTED, 'doctor-file'), origin=Origin.IMPORTED,
+                           origin_subtype='codex', metadata={
+        IMPORTED_SOURCE_UID_KEY: 'doctor-file', SOURCE_ID_KEY: source, SOURCE_CONSENT_KEY: 'imported:codex',
+        SOURCE_RELATIVE_PATH_KEY: 'MEMORY.md', CONTENT_HASH_KEY: 'sha256:' + digest,
+        SOURCE_PATH_KEY: str(tmp_path / 'notes' / 'MEMORY.md'),
+    })
+    database = CanonicalDatabase(tmp_path / 'projects' / 'default', derive_memory_key(master))
+    try:
+        database.commit_native_file(
+            [imported], [], source_id=source, path='MEMORY.md', digest=digest, imported_at=1.0,
+            members=[SimpleNamespace(record_id=imported.id, incarnation_id=imported.incarnation_id,
+                                     passage_digest=digest, words_start=0, words_end=len(text))], awaiting=[])
+        for obligation in database.pending_projection():
+            database.complete_projection(obligation.seq)
+        # Only the file's publication is left: search still lacks its document.
+        assert (inspect_memory_lifecycle(tmp_path, master).search_update_backlog,
+                inspect_memory_lifecycle_full(tmp_path, master).search_update_backlog) == (1, 1)
+    finally:
+        database.close()
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
 def test_retirement_publication_passes_inspection_and_removes_the_index_row(tmp_path):
     from contextlib import closing
     from datetime import timedelta
@@ -95,7 +143,7 @@ def test_retirement_publication_passes_inspection_and_removes_the_index_row(tmp_
             expected_revisions=reviewed_revisions(store, record.id)))
         pending, = database.pending_projection()
         assert pending.op == 'upsert'
-        inspection = inspect_memory_connection(database._connection(), record_count=1, projection_outbox_count=1)
+        inspection = inspect_memory_connection(database._connection(), record_count=1, search_update_backlog=1)
         assert inspection.consistency_faults == 0
 
         def project(current):
@@ -194,7 +242,7 @@ def test_memory_lifecycle_validator_accepts_coherent_rows() -> None:
     inspection = inspect_memory_connection(
         connection,
         record_count=1,
-        projection_outbox_count=0,
+        search_update_backlog=0,
     )
 
     assert inspection.consistency_faults == 0
@@ -216,7 +264,7 @@ def test_assurance_checks_pending_winner_column_against_payload(column, payload)
     connection.execute('UPDATE records SET pending_winner_for=?, payload=?', (column, json.dumps(raw)))
     before = connection.total_changes
     try:
-        inspection = inspect_memory_connection(connection, record_count=1, projection_outbox_count=0)
+        inspection = inspect_memory_connection(connection, record_count=1, search_update_backlog=0)
         assert inspection.payload_faults == int(column != payload)
         assert connection.total_changes == before, 'assurance must diagnose without rewriting evidence'
     finally:
@@ -230,7 +278,7 @@ def test_memory_lifecycle_validator_accepts_a_note_no_event_records() -> None:
     inspection = inspect_memory_connection(
         connection,
         record_count=1,
-        projection_outbox_count=0,
+        search_update_backlog=0,
     )
 
     assert (inspection.consistency_faults, inspection.payload_faults, inspection.correction_faults) == (0, 0, 0)
@@ -254,7 +302,7 @@ def test_a_note_changed_without_its_revision_is_a_payload_fault(field, value) ->
         connection.execute('UPDATE records SET payload=? WHERE id=?',
                            (json.dumps(payload, sort_keys=True), _ASSURANCE_ID))
 
-        inspection = inspect_memory_connection(connection, record_count=1, projection_outbox_count=0)
+        inspection = inspect_memory_connection(connection, record_count=1, search_update_backlog=0)
 
         assert inspection.payload_faults == 1
     finally:
@@ -269,7 +317,7 @@ def test_a_replacement_decision_with_no_participants_is_an_integrity_fault():
         connection.execute(
             "INSERT INTO correction_operations(public_id,kind,description,inventory,attribution,disposition)"
             " VALUES (?, 'replace','erased','unknown','{}','unknown')", ('corr_' + 'c' * 64,))
-        inspection = inspect_memory_connection(connection, record_count=1, projection_outbox_count=0)
+        inspection = inspect_memory_connection(connection, record_count=1, search_update_backlog=0)
         assert inspection.correction_faults == 1
     finally:
         connection.close()
@@ -307,7 +355,7 @@ def test_forgetting_a_superseded_memory_leaves_a_coherent_store(tmp_path) -> Non
 
         assert store.get(target.id) is None
         inspection = inspect_memory_connection(
-            store.database._connection(), record_count=0, projection_outbox_count=0,
+            store.database._connection(), record_count=0, search_update_backlog=0,
         )
         assert inspection.consistency_faults == 0
     finally:
@@ -333,7 +381,7 @@ def test_memory_lifecycle_validator_detects_event_and_projection_drift() -> None
     inspection = inspect_memory_connection(
         connection,
         record_count=1,
-        projection_outbox_count=1,
+        search_update_backlog=1,
     )
 
     assert inspection.event_faults == 1
@@ -352,7 +400,7 @@ def test_memory_lifecycle_validator_allows_extension_metadata() -> None:
     inspection = inspect_memory_connection(
         connection,
         record_count=1,
-        projection_outbox_count=0,
+        search_update_backlog=0,
     )
 
     assert inspection.consistency_faults == 0
@@ -370,7 +418,7 @@ def test_memory_lifecycle_validator_recomputes_the_reverse_reference_index() -> 
     inspection = inspect_memory_connection(
         connection,
         record_count=1,
-        projection_outbox_count=0,
+        search_update_backlog=0,
     )
 
     assert inspection.reference_index_faults == 1
@@ -392,7 +440,7 @@ def test_a_held_record_keeps_the_references_its_text_still_gives() -> None:
         "INSERT INTO durable_reference_index(owner_kind, owner_id, owner, target_id, target_incarnation_id) "
         "VALUES ('record', ?, ?, ?, ?)",
         [(_ASSURANCE_ID, *row) for row in indexed_reference_rows(payload)])
-    assert inspect_memory_connection(connection, record_count=1, projection_outbox_count=0).consistency_faults == 0
+    assert inspect_memory_connection(connection, record_count=1, search_update_backlog=0).consistency_faults == 0
 
     # A field unrelated to the text is damaged, and a reader holds the record, as it must.
     del payload['schema_version']
@@ -403,7 +451,7 @@ def test_a_held_record_keeps_the_references_its_text_still_gives() -> None:
                        current_runtime_identity='test')
 
     # The rebuild keeps the rows a held record's text still gives, so the check expects them too.
-    inspection = inspect_memory_connection(connection, record_count=1, projection_outbox_count=0)
+    inspection = inspect_memory_connection(connection, record_count=1, search_update_backlog=0)
     assert (inspection.payload_faults, inspection.hold_faults) == (0, 0)
     assert (inspection.reference_index_faults, inspection.consistency_faults) == (0, 0)
     connection.close()
@@ -492,7 +540,7 @@ def test_memory_lifecycle_validator_faults_citation_history_drift(drift) -> None
     for event in (MemoryEvent(record_id=record.id, event_type=MemoryEventType.CREATED, created_at=now), changed):
         connection.execute(RAW_EVENT_INSERT_SQL, raw_event_values(event))
 
-    inspection = inspect_memory_connection(connection, record_count=1, projection_outbox_count=0)
+    inspection = inspect_memory_connection(connection, record_count=1, search_update_backlog=0)
 
     assert inspection.correction_faults == 1
     connection.close()
@@ -509,13 +557,13 @@ def test_an_obligation_naming_no_record_is_a_projection_fault(operation) -> None
         (_ASSURANCE_ID, operation),
     )
     healthy = inspect_memory_connection(
-        connection, record_count=1, projection_outbox_count=1,
+        connection, record_count=1, search_update_backlog=1,
     )
     assert healthy.projection_faults == 0, 'a stage on a present record is not drift'
 
     connection.execute('DELETE FROM records WHERE id = ?', (_ASSURANCE_ID,))
     orphaned = inspect_memory_connection(
-        connection, record_count=0, projection_outbox_count=1,
+        connection, record_count=0, search_update_backlog=1,
     )
     assert orphaned.projection_faults == 1
     connection.close()
@@ -543,7 +591,7 @@ def test_each_memory_check_reports_its_own_problem_from_one_inspection() -> None
     from daecore.memory.assurance_provider import MemoryInspection, MemoryReading
 
     calls = []
-    inspection = MemoryInspection(present=True, record_count=3, projection_outbox_count=2,
+    inspection = MemoryInspection(present=True, record_count=3, search_update_backlog=2,
                                   consistency_faults=1, word_index_faults=1)
     reading = MemoryReading(".", b"m" * 32, inspector=lambda: calls.append("read") or inspection)
 
@@ -564,7 +612,7 @@ def test_each_memory_check_reports_its_own_problem_from_one_inspection() -> None
 @pytest.mark.parametrize(("problem", "flagged"), [
     ({"consistency_faults": 1}, "memory.lifecycle.health"),
     ({"word_index_faults": 1}, "memory.word-index.health"),
-    ({"projection_outbox_count": 2}, "memory.search-updates.health"),
+    ({"search_update_backlog": 2}, "memory.search-updates.health"),
 ], ids=["links", "word-index", "search-updates"])
 def test_each_memory_problem_shows_only_on_its_own_check(problem, flagged) -> None:
     from daecore.assurance.providers import ObservationVerdict
@@ -686,7 +734,7 @@ def test_health_observes_retirement_drift_and_counts_repairs_without_writing(tmp
 
         def observe():
             before = conn.total_changes
-            inspection = inspect_memory_connection(conn, record_count=2, projection_outbox_count=2)
+            inspection = inspect_memory_connection(conn, record_count=2, search_update_backlog=2)
             assert conn.total_changes == before
             return inspection.correction_faults, inspection.retirement_drift, inspection.retirement_repairs
 

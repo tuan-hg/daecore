@@ -67,6 +67,7 @@ def assurance_declarations() -> FeatureDeclarations:
             "authority:store:facet_label_attempts",
             "authority:store:facet_labels",
             "authority:store:imported_file_members",
+            "authority:store:imported_file_publications",
             "authority:store:imported_files",
             "authority:store:mutation_invocations",
             "authority:store:mutation_invocation_references",

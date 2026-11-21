@@ -517,6 +517,7 @@ class ServingContext:
                         withdrawal_journal=IndexQueryWithdrawalJournal(cfg.index_path),
                         withdraw_results=worker_database.commit_query_result_link_removal,
                         project_links=self._memory_projection.links,
+                        publish_file=self._memory_projection.publish_file,
                     )
                 except BaseException:
                     worker_database.close()

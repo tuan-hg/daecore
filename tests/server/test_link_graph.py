@@ -15,6 +15,7 @@ from daecore.memory.annotation_writes import annotate_record, edit_annotation
 from daecore.memory.consent import consent_state
 from daecore.memory.correction import merge_records, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.mirrored_documents import publish_imported_files
 from daecore.memory.native_import import (
     discover_native_memory_sources,
     import_native_memory_sources,
@@ -669,6 +670,7 @@ def test_imported_memory_files_are_walked_while_their_source_is_admitted(tmp_pat
         admitted = consent_state()
         for record in records:
             index_projection.project_record(conn, record, [0.25] * DIMENSIONS, consent=admitted)
+        publish_imported_files(conn, native.database)
         conn.commit()
         raw, summary = document_id(scope, 'MEMORY.md'), document_id(scope, 'memory_summary.md')
         alpha = next(record.id for record in records if 'Alpha context' in record.content)
@@ -860,6 +862,7 @@ def test_an_imported_memory_follows_only_the_links_inside_its_own_passage(tmp_pa
         admitted = consent_state()
         for record in records:
             index_projection.project_record(conn, record, [0.25] * DIMENSIONS, consent=admitted)
+        publish_imported_files(conn, native.database)
         conn.commit()
         alpha = next(record.id for record in records if 'Alpha opens' in record.content)
         beta = next(record.id for record in records if 'Beta follows' in record.content)

@@ -182,8 +182,10 @@ def _import_file(
                           passage.chunk.words_start, passage.chunk.words_end) for passage in planned]
     changed = [passage for passage in planned if passage.record is not None]
     report.add_stage_ms('compare', (time.perf_counter() - t_compare) * 1000.0)
-    # Nothing to write while every passage is stored as read and the accepted version already says so.
-    held = imported is not None and not changed and (imported.digest, imported.members) == (digest, tuple(members))
+    # Nothing to write while every passage is stored as read and the accepted version already says so, or while a
+    # file with no passage has no record either.
+    held = not changed and ((imported.digest, imported.members) == (digest, tuple(members)) if imported is not None
+                            else not members)
     if held:
         if members:
             with store._locked():

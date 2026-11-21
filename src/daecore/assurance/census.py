@@ -10,7 +10,8 @@ from enum import Enum
 STORE_TABLES = frozenset({
     "canonical_citations", "correction_cancellations", "correction_effects", "correction_operations",
     "correction_participants", "daecore_meta", "durable_reference_index", "event_activity", "events",
-    "facet_label_attempts", "facet_labels", "imported_file_members", "imported_files", "mirror_reconcile_state",
+    "facet_label_attempts", "facet_labels", "imported_file_members", "imported_file_publications", "imported_files",
+    "mirror_reconcile_state",
     "mutation_invocation_references", "mutation_invocations",
     "name_alias_maps", "name_coverage", "name_match_sets", "name_results", "name_reviews", "name_round_assertions",
     "name_round_dropped", "name_round_projects", "name_rounds", "name_rows", "name_targets", "notes_fts",

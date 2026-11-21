@@ -16,6 +16,8 @@ _DATABASE_RETRY_SECONDS = 30.0
 """Delay for database faults requiring recovery; brief lock contention polls sooner."""
 _DEVICE_RETRY_SECONDS = 30.0
 """Fixed delay after a temporary accelerator failure, which clears without a repair."""
+_UNREADABLE_FILE_RETRY_SECONDS = 30.0
+"""Delay before an imported file that could not be read, such as one another program holds open, is read again."""
 
 QUERY_WITHDRAWAL_SCHEMA_VERSION = 1
 # Stable routing namespace. Payload versions change how an obligation is
@@ -260,6 +262,15 @@ class ProjectionDeferred(RuntimeError):
     """Expected publication contention; leave the obligation untouched."""
 
 
+class FilePublicationWaiting(RuntimeError):
+    """A placed memory of the file still waits for its own search update; the file publishes after it."""
+
+
+class FilePublicationUnreadable(RuntimeError):
+    """The file cannot be read now: its document stays, and the publication is tried again later without spending
+    a retry, since a failed read says nothing about the file's bytes."""
+
+
 def _environmental_retry_delay(error: BaseException, *, poll_seconds: float) -> float | None:
     """Separate shared index and device failures from a record's finite retry budget."""
     import sqlite3
@@ -316,6 +327,7 @@ class OutboxDrainer:
         withdrawal_journal: IndexQueryWithdrawalJournal | None = None,
         withdraw_results: Callable[[tuple[str, ...]], None] | None = None,
         project_links: Callable | None = None,
+        publish_file: Callable | None = None,
         poll_seconds: float = 0.3,
     ) -> None:
         if (withdrawal_journal is None) != (withdraw_results is None):
@@ -329,6 +341,8 @@ class OutboxDrainer:
         # without this callback the whole record is projected again, which
         # writes them too.
         self.project_links = project_links or project
+        # Imported files publish whole, after the memories of the same pass: without this callback the queue waits.
+        self.publish_file = publish_file
         self.withdrawal_journal = withdrawal_journal
         self.withdraw_results = withdraw_results
         self.poll_seconds = max(0.01, float(poll_seconds))
@@ -370,7 +384,10 @@ class OutboxDrainer:
         if callable(close):
             close()
 
-    def drain_once(self, *, limit: int = 100, max_attempts: int | None = MAX_PROJECTION_ATTEMPTS) -> int:
+    def drain_once(self, *, limit: int = 100, max_attempts: int | None = MAX_PROJECTION_ATTEMPTS,
+                   files_due_at: float | None = None) -> int:
+        """Run one pass; ``files_due_at`` fixes when a paused file publication counts as due, as an update
+        does so that each file it cannot read gets one try and is then the daemon's."""
         if time.monotonic() < self._retry_at:
             return 0
         completed = 0
@@ -393,47 +410,81 @@ class OutboxDrainer:
             except ProjectionDeferred:
                 break
             except Exception as exc:  # noqa: BLE001 — retry is the contract
-                from daecore.inference.model.registry import ModelStagingInProgress
-                from daecore.memory.canonical.access_lock import StoreAccessBusyError
-                from daecore.memory.canonical.errors import MemoryStoreLockTimeout
-                from daecore.security.key_material import KeyMaterialUnavailableError
-                from daecore.storage.index.generations import GenerationLeaseHeldError
-                from daecore.storage.index.key import IndexKeyUnavailable
-
-                # Expected resource ownership waits already have their own
-                # status surfaces. Leave the obligation unchanged.
-                if isinstance(exc,
-                    GenerationLeaseHeldError | IndexKeyUnavailable | KeyMaterialUnavailableError
-                    | MemoryStoreLockTimeout | ModelStagingInProgress | StoreAccessBusyError,
-                ):
+                if self._failed(exc, item.seq, self.database.record_projection_failure, done=projected):
                     break
-                delay = _environmental_retry_delay(exc, poll_seconds=self.poll_seconds)
-                if projected or delay is not None:
-                    # An acknowledgment failure also says nothing about the
-                    # record: its index write already succeeded. Replay it
-                    # after backoff without spending a content retry.
-                    self._retry_at = time.monotonic() + (self.poll_seconds if delay is None else delay)
-                    try:
-                        self.database.record_projection_failure(
-                            item.seq, _failure_detail(exc), spend_attempt=False,
-                        )
-                    except Exception as record_exc:  # noqa: BLE001 - reported; losing the record never stops the drain
-                        stderr_note(
-                            'daecore: could not record deferred projection for '
-                            f'outbox seq {item.seq}: {_failure_detail(record_exc)}',
-                        )
-                    break
-                try:
-                    self.database.record_projection_failure(item.seq, _failure_detail(exc))
-                except Exception as record_exc:  # noqa: BLE001 - reported; losing the record never stops the drain
-                    # The attempt counter is what caps retries and what doctor
-                    # reads; losing it silently would mask a wedged outbox.
-                    stderr_note(
-                        'daecore: could not record projection failure for '
-                        f'outbox seq {item.seq}: {_failure_detail(record_exc)}',
-                    )
+        else:
+            # Files publish after the memories they hold, so a pass that stopped early leaves them for the next.
+            completed += self._drain_file_publications(
+                limit=limit, max_attempts=max_attempts,
+                due_at=time.time() if files_due_at is None else files_due_at)
         completed += self._drain_query_withdrawals(limit=limit)
         return completed
+
+    def _drain_file_publications(self, *, limit: int, max_attempts: int | None, due_at: float) -> int:
+        if self.publish_file is None:
+            return 0
+        completed = 0
+        for item in self.database.pending_file_publications(limit=limit, max_attempts=max_attempts, due_at=due_at):
+            published = False
+            try:
+                # The publisher reads through this worker's own connection, which sees only committed work.
+                self.publish_file(item, self.database)
+                published = True
+                self.database.complete_file_publication(item.seq)
+                completed += 1
+            except FilePublicationWaiting:
+                # A memory of the file still waits for its own search update; a later pass publishes the file.
+                continue
+            except FilePublicationUnreadable as exc:
+                try:
+                    self.database.record_file_publication_failure(
+                        item.seq, _failure_detail(exc), spend_attempt=False,
+                        retry_at=time.time() + _UNREADABLE_FILE_RETRY_SECONDS)
+                except Exception as record_exc:  # noqa: BLE001 - reported; losing the record never stops the drain
+                    stderr_note(f'daecore: could not pause file publication seq {item.seq}: '
+                                f'{_failure_detail(record_exc)}')
+                continue
+            except ProjectionDeferred:
+                break
+            except Exception as exc:  # noqa: BLE001 — retry is the contract
+                if self._failed(exc, item.seq, self.database.record_file_publication_failure, done=published):
+                    break
+        return completed
+
+    def _failed(self, exc: BaseException, seq: int, record_failure: Callable, *, done: bool) -> bool:
+        """Note one failed piece of queued work by its sequence number; whether this pass must stop."""
+        from daecore.inference.model.registry import ModelStagingInProgress
+        from daecore.memory.canonical.access_lock import StoreAccessBusyError
+        from daecore.memory.canonical.errors import MemoryStoreLockTimeout
+        from daecore.security.key_material import KeyMaterialUnavailableError
+        from daecore.storage.index.generations import GenerationLeaseHeldError
+        from daecore.storage.index.key import IndexKeyUnavailable
+
+        # Expected resource ownership waits already have their own
+        # status surfaces. Leave the work unchanged.
+        if isinstance(exc,
+            GenerationLeaseHeldError | IndexKeyUnavailable | KeyMaterialUnavailableError
+            | MemoryStoreLockTimeout | ModelStagingInProgress | StoreAccessBusyError,
+        ):
+            return True
+        delay = _environmental_retry_delay(exc, poll_seconds=self.poll_seconds)
+        if done or delay is not None:
+            # An acknowledgment failure also says nothing about the work: its
+            # index write already succeeded. Replay it after backoff without
+            # spending a content retry.
+            self._retry_at = time.monotonic() + (self.poll_seconds if delay is None else delay)
+            try:
+                record_failure(seq, _failure_detail(exc), spend_attempt=False)
+            except Exception as record_exc:  # noqa: BLE001 - reported; losing the record never stops the drain
+                stderr_note(f'daecore: could not record deferred search work seq {seq}: {_failure_detail(record_exc)}')
+            return True
+        try:
+            record_failure(seq, _failure_detail(exc))
+        except Exception as record_exc:  # noqa: BLE001 - reported; losing the record never stops the drain
+            # The attempt counter is what caps retries and what doctor
+            # reads; losing it silently would mask a wedged queue.
+            stderr_note(f'daecore: could not record failed search work seq {seq}: {_failure_detail(record_exc)}')
+        return False
 
     def _drain_query_withdrawals(self, *, limit: int) -> int:
         from daecore.storage.index.generations import GenerationLeaseHeldError
@@ -491,6 +542,9 @@ class OutboxDrainer:
         try:
             if self.database.pending_projection(limit=1, max_attempts=MAX_PROJECTION_ATTEMPTS):
                 return True
+            if self.publish_file is not None and self.database.pending_file_publications(
+                    limit=1, max_attempts=MAX_PROJECTION_ATTEMPTS, due_at=time.time()):
+                return True
             if (
                 self.withdrawal_journal is not None
                 and time.monotonic() >= self._withdrawal_poll_at
@@ -533,6 +587,8 @@ class OutboxDrainer:
 
 
 __all__ = [
+    'FilePublicationUnreadable',
+    'FilePublicationWaiting',
     'IndexQueryWithdrawalJournal',
     'OutboxDrainer',
     'ProjectionDeferred',

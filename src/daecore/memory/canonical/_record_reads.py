@@ -129,32 +129,67 @@ class RecordReads:
             (consent_key,), memory='r.id', correction_facts=False)
         return {record.id: record for row, facts in documents if (record := self._document(row, facts)) is not None}
 
+    def read_records_by_id(self, record_ids: list[str]) -> list[MemoryRecord]:
+        """The readable records among ``record_ids``, in the order given, without correction facts; a missing,
+        held or unreadable one is left out."""
+        found = {}
+        for offset in range(0, len(record_ids), 400):
+            batch = record_ids[offset:offset + 400]
+            documents = self._documents(
+                'r.id, r.document AS payload',
+                'records r LEFT JOIN record_holds h ON h.record_id = r.id '
+                f'WHERE h.record_id IS NULL AND r.id IN ({",".join("?" * len(batch))})',
+                batch, memory='r.id', correction_facts=False)
+            found.update((record.id, record) for row, facts in documents
+                         if (record := self._document(row, facts)) is not None)
+        return [found[record_id] for record_id in record_ids if record_id in found]
+
     def read_native_records(self, record_ids: list[str]) -> list[MemoryRecord]:
         """Read one imported file's members by id, in the order given.
 
         A missing, held or unreadable member refuses the file's refresh
         instead of being mistaken for a new passage.
         """
-        connection, rows = self._connection(), {}
-        for offset in range(0, len(record_ids), 400):
-            batch = record_ids[offset:offset + 400]
-            rows.update((row['id'], row) for row in connection.execute(
-                'SELECT r.id, r.document AS payload, h.record_id AS held FROM records r '
-                'LEFT JOIN record_holds h ON h.record_id = r.id '
-                f'WHERE r.id IN ({",".join("?" * len(batch))})', batch))
-        records = []
-        for record_id in record_ids:
-            row = rows.get(record_id)
-            record = None if row is None or row['held'] is not None else self._decode_or_hold(row)
-            if record is None:
-                raise MemoryStoreIntegrityError(
-                    f'native file reconciliation cannot read {record_id}; run `daecore doctor -v`')
-            records.append(record)
+        records = self.read_records_by_id(record_ids)
+        if len(records) != len(record_ids):
+            found = {record.id for record in records}
+            missing = next(record_id for record_id in record_ids if record_id not in found)
+            raise MemoryStoreIntegrityError(
+                f'native file reconciliation cannot read {missing}; run `daecore doctor -v`')
         return records
 
     def read_imported_file(self, source_id: str, path: str) -> _imported_files.ImportedFile | None:
         """One imported file's members, or None while it has none."""
         return _imported_files.read_file(self._connection(), source_id, path)
+
+    def pending_file_publications(self, *, limit: int | None = None, max_attempts: int | None = None,
+                                  due_at: float | None = None) -> list[_imported_files.FilePublication]:
+        """Imported files the search index owes a publication, oldest first; ``due_at`` leaves out those waiting to
+        read their file again until a later time."""
+        return _imported_files.pending_publications(self._connection(), limit=limit, max_attempts=max_attempts,
+                                                    due_at=due_at)
+
+    def file_publication_current(self, seq: int) -> bool:
+        """Whether a queued file publication is still the newest for its file."""
+        return _imported_files.publication_current(self._connection(), seq)
+
+    def imported_file_keys(self) -> list[tuple[str, str]]:
+        """Every imported file the store keeps a record of, by source and path."""
+        return [tuple(row) for row in self._connection().execute(
+            'SELECT source_id, path FROM imported_files ORDER BY source_id, path')]
+
+    def projection_pending_for(self, record_ids: list[str]) -> bool:
+        """Whether a search update is still queued, within its retry budget, for any of these memories."""
+        from daecore.memory.canonical.errors import MAX_PROJECTION_ATTEMPTS
+
+        connection = self._connection()
+        for offset in range(0, len(record_ids), 400):
+            batch = record_ids[offset:offset + 400]
+            if connection.execute(
+                f'SELECT 1 FROM projection_outbox WHERE attempts < ? AND record_id IN ({",".join("?" * len(batch))}) '
+                'LIMIT 1', (MAX_PROJECTION_ATTEMPTS, *batch)).fetchone() is not None:
+                return True
+        return False
 
     def mirrored_pieces_at(self, consent_key: str, source_id: str, source_path: str, content_hash: str,
                            positions: Iterable[int]) -> list[MemoryRecord]:

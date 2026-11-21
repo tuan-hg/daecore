@@ -683,6 +683,23 @@ class CanonicalDatabase(StoreConnections):
             conn.execute('DELETE FROM projection_outbox WHERE seq = ?', (seq,))
 
     @_requires_store_effect(Effect.MUTATE)
+    def complete_file_publication(self, seq: int) -> None:
+        with self._worker_transaction() as conn:
+            _imported_files.complete_publication(conn, seq)
+
+    @_requires_store_effect(Effect.MUTATE)
+    def record_file_publication_failure(self, seq: int, error: str, *, spend_attempt: bool = True,
+                                        retry_at: float | None = None) -> None:
+        with self._worker_transaction() as conn:
+            _imported_files.publication_failure(conn, seq, error, spend_attempt=spend_attempt, retry_at=retry_at)
+
+    @_requires_store_effect(Effect.MUTATE)
+    def queue_every_file_publication(self) -> None:
+        """Queue a publication of every imported file the store records, as an update does."""
+        with self._worker_transaction() as conn:
+            _imported_files.owe_every_publication(conn)
+
+    @_requires_store_effect(Effect.MUTATE)
     def change_name_reviews(self, record_id: str, *, memory_revision: str, assertion_id: str, seen,
                             entries=None, withdraw=()) -> int:
         """Record or withdraw acknowledgments of the memory state the reader reviewed.

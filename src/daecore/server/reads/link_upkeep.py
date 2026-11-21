@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from daecore.documents.resolution import LinkSource
 from daecore.link_contract import owner_fields
+from daecore.memory.canonical.errors import MAX_PROJECTION_ATTEMPTS
 from daecore.memory.citation_lookup import incoming_citations
 from daecore.memory.citation_upkeep import read_citation
 from daecore.memory.index_projection import link_revisions, memory_link_owners
@@ -52,9 +53,12 @@ def current_referrers(targets, conn, snapshot, access):
                          memory_selection=current,
                          memory_targets=indexed_memory_selection(dict(access.consent), current=False))
     eligible, parameters = canonical_selection_sql(dict(access.consent), current=True)
+    # An imported file's queued publication also changes the links its document carries.
     pending = bool(snapshot.database._connection().execute(
         'SELECT EXISTS (SELECT 1 FROM projection_outbox p JOIN record_queries r ON r.id=p.record_id '
-        f"WHERE p.op IN ('upsert', 'links', 'classify') AND {eligible})", parameters,
+        f"WHERE p.op IN ('upsert', 'links', 'classify') AND {eligible}) "
+        'OR EXISTS (SELECT 1 FROM imported_file_publications WHERE attempts < ?)',
+        (*parameters, MAX_PROJECTION_ATTEMPTS),
     ).fetchone()[0])
     found, seen, more = [], set(), False
     for target in dict.fromkeys(targets):

@@ -50,7 +50,7 @@ from daecore.time_utils import format_time, sortable_time
 # retrieval rows under otherwise identical record and model artifacts.
 # Lifecycle fields stay out of the current projection: tier and attention are
 # derived store truth, and the index carries no relevance-adjacent state.
-PROJECTION_CONTRACT_VERSION = 5
+PROJECTION_CONTRACT_VERSION = 6
 
 
 def record_to_chunk(record: MemoryRecord) -> dict[str, Any]:
@@ -260,10 +260,6 @@ def project_record(
         embedding=embedding,
         now_epoch=now,
     )
-    if record.origin is Origin.IMPORTED:
-        from daecore.memory.mirrored_documents import project_mirrored_record
-
-        project_mirrored_record(conn, record)
     _project_links(conn, record, roots=citation_roots)
     return written
 
@@ -319,9 +315,11 @@ def remove_record(conn, memory_id: str) -> bool:
     delete_memory_links(conn, memory_id)
     delete_citation_statuses(conn, memory_id)
     if memory_id.startswith('imp_'):
-        from daecore.memory.mirrored_documents import forget_mirrored_record
+        from daecore.storage.index.document_writers import set_document_member
 
-        forget_mirrored_record(conn, memory_id)
+        # A member must be in search, so it leaves its file's document now; a
+        # document left with no member goes with it.
+        set_document_member(conn, memory_id, None)
     return removed
 
 
@@ -517,6 +515,7 @@ def converge_projection(
     unchanged embedding identity and content.
     """
     from daecore.memory.consent import consent_state, imported_record_is_eligible
+    from daecore.memory.mirrored_documents import publish_queued_file
     from daecore.memory.projection_outbox import IndexQueryWithdrawalJournal, OutboxDrainer
     from daecore.operations.context import current_operation_context
     from daecore.operations.contract import Authority, Effect
@@ -628,18 +627,31 @@ def converge_projection(
         store.database, project=project, remove=remove,
         withdrawal_journal=withdrawals, withdraw_results=store.database.commit_query_result_link_removal,
         project_links=refresh_links,
+        publish_file=lambda publication, database: publish_queued_file(config.index_path, database, publication),
     )
+
+    # One cutoff for the whole update: a file it cannot read is tried once, then waits for the daemon's next try,
+    # so it never fails the update or keeps it running.
+    started = time.time()
+
+    def files_due():
+        return store.database.pending_file_publications(due_at=started)
+
+    # Every file publishes again, so a document the index lost without a queued publication is repaired too.
+    store.database.queue_every_file_publication()
     completed = 0
-    while store.database.pending_projection(limit=1) or withdrawals.pending(limit=1):
-        step = drainer.drain_once(max_attempts=None)
+    while store.database.pending_projection(limit=1) or files_due() or withdrawals.pending(limit=1):
+        due = {item.seq for item in files_due()}
+        step = drainer.drain_once(max_attempts=None, files_due_at=started)
         completed += step
         if on_progress is not None and step:
             try:
                 on_progress(completed)
             except Exception:  # noqa: BLE001 - a display error cannot abort recovery
                 pass
-        if step == 0:
-            pending = store.database.pending_projection(limit=1)
+        # A pass that only paused files it could not read left them no longer due, which is progress too.
+        if step == 0 and {item.seq for item in files_due()} == due:
+            pending = store.database.pending_projection(limit=1) or files_due()
             detail = pending[0].last_error if pending else 'query withdrawal remains pending'
             raise RuntimeError(f'memory projection did not converge: {detail or "no progress"}')
     # Read the canonical rows back independently rather than treating a

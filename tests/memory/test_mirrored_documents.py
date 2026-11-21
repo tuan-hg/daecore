@@ -1,7 +1,8 @@
-"""Mirrored note files become index documents read from the host file itself.
+"""Mirrored note files become index documents read from the host file itself, published whole from the file's
+canonical record.
 
 Every fixture imports a real note file through the native importer, so the
-content hash a document is checked against is the one a sync really stores.
+digest a document is checked against is the one a sync really stores.
 """
 from __future__ import annotations
 
@@ -14,18 +15,19 @@ import pytest
 
 from daecore.documents.text import normalize_document_text
 from daecore.memory import index_projection, mirrored_documents
-from daecore.memory.mirrored_documents import read_mirrored_file
+from daecore.memory.mirrored_documents import publish_imported_files, read_mirrored_file
 from daecore.memory.native_import import (
     discover_native_memory_sources,
     import_native_memory_sources,
 )
+from daecore.memory.projection_outbox import FilePublicationWaiting
 from daecore.memory.records.citations import CitationTarget, DocumentTarget, build_citation_entry
 from daecore.memory.records.origin_rights import mirrored_header_length
 from daecore.memory.store import MemoryStore
 from daecore.storage.index import connections, document_schema, model_policy
 from daecore.storage.index import document_reads as documents
 from daecore.time_utils import utc_now
-from tests._helpers.native_import import _config, _grant_consent, _wire_home
+from tests._helpers.native_import import _config, _file_version, _grant_consent, _wire_home
 from tests._helpers.records import make_record
 from tests._helpers.serving_index import create_index
 
@@ -54,34 +56,39 @@ def _sync(home, cfg):
     import_native_memory_sources(cfg, [discover_native_memory_sources(home)[0]])
 
 
-def test_whole_file_date_uses_the_matching_local_receipt_not_a_section_date(tmp_path, monkeypatch):
-    from daecore.memory.records.origin_rights import (
-        CONTENT_HASH_KEY,
-        IMPORTED_AT_KEY,
-        SOURCE_WRITTEN_AT_KEY,
-    )
+def test_a_files_document_is_dated_by_its_accepted_versions_import(tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+
+    from daecore.memory.records.origin_rights import SOURCE_WRITTEN_AT_KEY
+    from daecore.memory.records.schema import format_time
     from daecore.time_utils import utc_instant
+
+    def instant(version):
+        return utc_instant(format_time(datetime.fromtimestamp(version.imported_at, tz=UTC)))
 
     home, cfg, note = _import(tmp_path, monkeypatch)
     records = _records(cfg)
     path = _index(tmp_path)
-    # A file may be visible after just one of its sections is projected.
-    _project(path, [records[-1]])
+    _project(path, records)
+    _publish(path, cfg)
+    accepted = _file_version(cfg, records[0])
     with closing(connections.open_db(path)) as conn:
         first = conn.execute('SELECT input_sha256_bytes, recorded_at, time_basis FROM documents').fetchone()
-        assert bytes(first['input_sha256_bytes']).hex() == records[-1].metadata[CONTENT_HASH_KEY].removeprefix('sha256:')
-        assert first['recorded_at'] == utc_instant(records[-1].metadata[IMPORTED_AT_KEY])
+        assert bytes(first['input_sha256_bytes']).hex() == accepted.digest
+        assert first['recorded_at'] == instant(accepted)
         assert first['time_basis'] == 'recorded'
     old_section_time = records[0].metadata[SOURCE_WRITTEN_AT_KEY]
     note.write_bytes(NOTE.replace('Beta context', 'Changed Beta context').encode())
     _sync(home, cfg)
     updated = _records(cfg)
     assert updated[0].metadata[SOURCE_WRITTEN_AT_KEY] == old_section_time
-    _project(path, [updated[0]])
+    _project(path, updated)
+    _publish(path, cfg)
+    accepted = _file_version(cfg, updated[0])
     with closing(connections.open_db(path)) as conn:
         changed = conn.execute('SELECT input_sha256_bytes, recorded_at, time_basis FROM documents').fetchone()
-        assert changed['input_sha256_bytes'] != first['input_sha256_bytes']
-        assert changed['recorded_at'] == utc_instant(updated[0].metadata[IMPORTED_AT_KEY])
+        assert bytes(changed['input_sha256_bytes']).hex() == accepted.digest != bytes(first['input_sha256_bytes']).hex()
+        assert changed['recorded_at'] == instant(accepted)
         assert changed['time_basis'] == 'recorded'
 
 
@@ -123,16 +130,32 @@ def _project(path, records):
         conn.commit()
 
 
-def _full_project(path, batches):
+def _full_project(path, batches, cfg):
     from daecore.retrieval.build.memory import project_memory_records
 
     vector = [0.25] * model_policy.infer_embed_dim(model_policy.EMBED_MODEL)
     embedder = SimpleNamespace(embed=lambda texts, **_kwargs: [vector for _ in texts])
-    with closing(connections.open_db(path)) as conn:
+    with closing(MemoryStore(cfg)) as store, closing(connections.open_db(path)) as conn:
         return project_memory_records(
             conn, serving=None, record_batches=batches, embedder=embedder,
-            embed_batch_size=8, now_epoch=1,
+            embed_batch_size=8, now_epoch=1, files=store.database,
         )
+
+
+def _publish(path, cfg):
+    """Publish every imported file, as a full rebuild does once every memory is in search."""
+    with closing(MemoryStore(cfg)) as store, closing(connections.open_db(path)) as conn:
+        publish_imported_files(conn, store.database)
+        conn.commit()
+
+
+def _publish_queued(path, cfg):
+    """Publish the one queued imported file as the daemon's queue does: only once the memories it holds are in
+    search."""
+    with closing(MemoryStore(cfg)) as store:
+        (queued,) = store.database.pending_file_publications()
+        mirrored_documents.publish_queued_file(path, store.database, queued)
+        store.database.complete_file_publication(queued.seq)
 
 
 def _mirrored(path):
@@ -160,6 +183,7 @@ def test_a_mirrored_file_becomes_one_document_holding_its_records(tmp_path, monk
     path = _index(tmp_path)
 
     _project(path, records)
+    _publish(path, cfg)
 
     stored, members, faults = _mirrored(path)
     document = stored['MEMORY.md']
@@ -177,12 +201,14 @@ def test_a_file_changed_since_its_sync_has_no_document_until_the_next_sync(tmp_p
     path = _index(tmp_path)
 
     _project(path, _records(cfg))
+    _publish(path, cfg)
 
     assert _mirrored(path) == ({}, {}, [])
     assert read_mirrored_file(_records(cfg)[0]) is None
 
     _sync(home, cfg)
     _project(path, _records(cfg))
+    _publish(path, cfg)
     stored, members, faults = _mirrored(path)
     assert 'Gamma context' in stored['MEMORY.md'].text
     assert members['MEMORY.md'] == {record.id for record in _records(cfg)}
@@ -222,26 +248,28 @@ def test_mirrored_bytes_are_checked_before_parsing_and_reused_for_a_matching_rec
     assert parsed == [normalize_document_text(text)] and opened == [note]
 
 
-def test_a_resynced_file_rebuilds_its_document_from_the_new_bytes(tmp_path, monkeypatch):
+def test_a_file_publishes_once_its_new_memories_are_in_search(tmp_path, monkeypatch):
     home, cfg, note = _import(tmp_path, monkeypatch)
     path = _index(tmp_path)
     _project(path, _records(cfg))
-    before, _members, _faults = _mirrored(path)
+    _publish(path, cfg)
+    before = _mirrored(path)[0]['MEMORY.md'].input_sha256
 
-    note.write_bytes(NOTE.replace('Beta', 'Delta').encode('utf-8'))
+    note.write_bytes((NOTE + '\r\n## Third\r\nGamma context for the third section.\r\n').encode('utf-8'))
     _sync(home, cfg)
-    [first, second] = _records(cfg)
-    # One record reaches the index before the other: the document follows the
-    # new bytes at once and holds only the records imported from them.
-    _project(path, [second])
-    stored, members, faults = _mirrored(path)
-    assert stored['MEMORY.md'].input_sha256 != before['MEMORY.md'].input_sha256
-    assert 'Delta context' in stored['MEMORY.md'].text
-    assert members['MEMORY.md'] == {second.id}
-    assert faults == []
+    records = _records(cfg)
+    [added] = [record for record in records if 'Gamma context' in record.content]
+    # The added memory's own search update is still queued: the file waits for it and keeps its document.
+    with pytest.raises(FilePublicationWaiting):
+        _publish_queued(path, cfg)
+    assert _mirrored(path)[0]['MEMORY.md'].input_sha256 == before
 
-    _project(path, [first])
-    assert _mirrored(path)[1]['MEMORY.md'] == {first.id, second.id}
+    _project(path, [added])
+    _publish_queued(path, cfg)
+    stored, members, faults = _mirrored(path)
+    assert 'Gamma context' in stored['MEMORY.md'].text and stored['MEMORY.md'].input_sha256 != before
+    assert members['MEMORY.md'] == {record.id for record in records}
+    assert faults == []
 
 
 def test_a_host_file_is_never_read_past_the_largest_file_the_importer_mirrors(tmp_path, monkeypatch):
@@ -261,6 +289,7 @@ def test_a_record_leaving_the_index_leaves_its_document_and_the_last_takes_it(tm
     [first, second] = _records(cfg)
     path = _index(tmp_path)
     _project(path, [first, second])
+    _publish(path, cfg)
 
     with closing(connections.open_db(path)) as conn:
         index_projection.remove_record(conn, first.id)
@@ -273,7 +302,7 @@ def test_a_record_leaving_the_index_leaves_its_document_and_the_last_takes_it(tm
     assert _mirrored(path) == ({}, {}, [])
 
 
-def test_a_full_projection_reads_each_file_once_and_skips_records_of_other_bytes(tmp_path, monkeypatch):
+def test_a_full_projection_publishes_each_file_once_from_its_record(tmp_path, monkeypatch):
     cfg, notes = _many_files(tmp_path, monkeypatch)
     records = _records(cfg)
     path = _index(tmp_path)
@@ -285,7 +314,7 @@ def test_a_full_projection_reads_each_file_once_and_skips_records_of_other_bytes
         return original(self, *args, **kwargs)
 
     monkeypatch.setattr(mirrored_documents, 'read_bounded_regular', counted)
-    _full_project(path, [records])
+    _full_project(path, [records], cfg)
     assert all(reads.count(note) == 1 for note in notes)
     expected = {}
     for record in records:
@@ -293,13 +322,13 @@ def test_a_full_projection_reads_each_file_once_and_skips_records_of_other_bytes
     assert len(expected) == len(notes)
     assert _mirrored(path)[1] == expected
 
-    # Records imported from other bytes never make a document that holds none.
+    # A file whose bytes changed since its sync has no document.
     for note in notes:
         note.write_bytes(b'# Rewritten\n')
     fresh = tmp_path / 'fresh'
     fresh.mkdir()
     other = _index(fresh)
-    _full_project(other, [records])
+    _full_project(other, [records], cfg)
     assert _mirrored(other) == ({}, {}, [])
 
 
@@ -362,7 +391,7 @@ def test_a_failed_full_projection_removes_restored_mirrored_documents(tmp_path, 
     _home, cfg, _note = _import(tmp_path, monkeypatch)
     records = _records(cfg)
     path = _index(tmp_path)
-    _full_project(path, [records])
+    _full_project(path, [records], cfg)
     assert _mirrored(path)[1] == {'MEMORY.md': {record.id for record in records}}
 
     def interrupted():
@@ -370,11 +399,11 @@ def test_a_failed_full_projection_removes_restored_mirrored_documents(tmp_path, 
         raise OSError('projection input was interrupted')
 
     with pytest.raises(OSError, match='projection input was interrupted'):
-        _full_project(path, interrupted())
+        _full_project(path, interrupted(), cfg)
     assert _mirrored(path) == ({}, {}, [])
     with closing(connections.open_db(path)) as conn:
         assert conn.execute('SELECT COUNT(*) FROM chunks WHERE memory_id IS NOT NULL').fetchone()[0] == 0
-    _full_project(path, [records])
+    _full_project(path, [records], cfg)
     assert _mirrored(path)[1] == {'MEMORY.md': {record.id for record in records}}
 
 
@@ -404,9 +433,11 @@ def test_a_citation_of_mirrored_memory_is_judged_when_its_file_arrives_and_after
     _project(path, [owned])
     assert _citation_status(path) == ('stale', None)
     _project(path, [first, second])
+    _publish(path, cfg)
     assert _citation_status(path) == ('current', mirrored.document_id)
     # An edit around the quoted words, once synced, keeps the citation current.
     note.write_bytes(NOTE.replace('Beta', 'Delta').encode('utf-8'))
     _sync(home, cfg)
     _project(path, _records(cfg))
+    _publish(path, cfg)
     assert _citation_status(path) == ('current', mirrored.document_id)

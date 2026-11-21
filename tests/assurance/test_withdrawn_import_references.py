@@ -44,7 +44,7 @@ def test_the_reference_index_stays_true_to_the_store_through_withdrawal_and_eras
             conn = database._connection()
             counts = [conn.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0]
                       for table in ('records', 'projection_outbox')]
-            found = inspect_memory_connection(conn, record_count=counts[0], projection_outbox_count=counts[1])
+            found = inspect_memory_connection(conn, record_count=counts[0], search_update_backlog=counts[1])
             return found.reference_index_faults, found.projection_faults, found.event_faults, found.payload_faults
 
         assert faults() == (0, 0, 0, 0)
@@ -86,7 +86,7 @@ def test_a_real_import_withdrawn_and_returned_leaves_a_store_with_no_fault(tmp_p
             conn = store.database._connection()
             counts = [conn.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0]
                       for table in ('records', 'projection_outbox')]
-            found = inspect_memory_connection(conn, record_count=counts[0], projection_outbox_count=counts[1])
+            found = inspect_memory_connection(conn, record_count=counts[0], search_update_backlog=counts[1])
             return counts[0], found.consistency_faults
 
     with closing(MemoryStore(cfg)) as store:

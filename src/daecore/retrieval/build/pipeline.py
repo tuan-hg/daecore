@@ -230,6 +230,7 @@ def _project_memories(
                 ),
                 embed_batch_size=embedders.EMBED_BATCH_SIZE,
                 now_epoch=now_epoch,
+                files=store.database,
                 on_progress=lambda counts: progress.set_note(
                     f'{counts.projected:,} processed · {counts.embedded:,} embedded'
                     f' · {counts.reused:,} reused'

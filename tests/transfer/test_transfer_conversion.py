@@ -1428,6 +1428,7 @@ def test_carried_native_citation_never_binds_a_same_keyed_destination_file(homes
     from daecore.config import load_config
     from daecore.memory import index_projection
     from daecore.memory.consent import consent_state
+    from daecore.memory.mirrored_documents import publish_imported_files
     from daecore.memory.records.citations import CitationInput
     from daecore.memory.store import MemoryStore
     from daecore.server.reads.continuations import ContinuationCache
@@ -1474,6 +1475,8 @@ def test_carried_native_citation_never_binds_a_same_keyed_destination_file(homes
                 index_projection.project_record(
                     conn, record, [0.25] * model_policy.infer_embed_dim(model_policy.EMBED_MODEL), consent=consent,
                 )
+            # Each imported file reaches search through its destination file record, as a rebuild publishes it.
+            publish_imported_files(conn, store.database)
             conn.commit()
 
         with closing(_connections.open_db_readonly(path, allow_wal=True)) as conn:

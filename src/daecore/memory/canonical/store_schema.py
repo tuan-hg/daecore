@@ -595,7 +595,8 @@ EXPECTED_ENCRYPTED_INDEXES = frozenset(
 # and dropped after a restore, so labeling never makes a store worth a new
 # checkpoint or counts as restorable content.
 NON_RESTORABLE_TABLES = frozenset(
-    {"daecore_meta", "projection_outbox", "runtime_state", "facet_labels", "facet_label_attempts"}
+    {"daecore_meta", "projection_outbox", "imported_file_publications", "runtime_state", "facet_labels",
+     "facet_label_attempts"}
 )
 
 

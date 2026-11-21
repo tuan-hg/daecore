@@ -12,8 +12,6 @@ from daecore.memory.index_projection import (
     projection_windows,
     record_to_chunk,
 )
-from daecore.memory.mirrored_documents import MirroredDocumentPass
-from daecore.memory.records.coordinates import Origin
 from daecore.storage.index import chunk_projection, connections, errors, vector_encoding
 from daecore.storage.index.citation_reading import clear_citation_statuses, write_citation_statuses
 from daecore.storage.index.document_writers import clear_mirrored_documents
@@ -137,12 +135,15 @@ def project_memory_records(
     citation_roots=None,
     delete_batch_size: int = 256,
     now_epoch: int,
+    files=None,
     on_progress: Callable[[MemoryProjectionMetrics], None] | None = None,
 ) -> MemoryProjectionMetrics:
     """Replace memory rows using bounded record windows and packed vectors.
 
     The whole projection is one transaction. A failed or interrupted pass
     therefore leaves no partial memory surface in a publishable candidate.
+    ``files``, the canonical store's database, publishes each imported file
+    whole once every memory is in, as the daemon does one file at a time.
     """
     projected = 0
     from daecore.memory.citation_upkeep import workspace_roots
@@ -169,7 +170,6 @@ def project_memory_records(
         clear_citation_statuses(conn)
         clear_mirrored_documents(conn)
         clear_memory_links(conn)
-        mirrored = MirroredDocumentPass()
 
         for batch in chain.from_iterable(map(projection_windows, record_batches)):
             live = _projectable(batch, consent=consent)
@@ -210,8 +210,6 @@ def project_memory_records(
                         embedding=vectors[record.content],
                         now_epoch=now_epoch,
                     )
-                    if record.origin is Origin.IMPORTED:
-                        mirrored.add(conn, record)
                     write_memory_links(conn, record.id, memory_link_owners(record), citing_scope=citing_scope(record), fresh=True)
                     # A citation of a note file this pass writes later is judged
                     # again when that file's document is written.
@@ -221,6 +219,10 @@ def project_memory_records(
                     )
                     projected += 1
             report()
+        if files is not None:
+            from daecore.memory.mirrored_documents import publish_imported_files
+
+            publish_imported_files(conn, files)
         conn.commit()
     except BaseException:
         conn.rollback()

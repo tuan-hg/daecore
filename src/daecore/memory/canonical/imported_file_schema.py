@@ -16,6 +16,15 @@ A deleted memory leaves its file. One that had a place leaves an accepted
 version that no longer says what the file holds: the record keeps no digest, and
 its other members lose their places, to be claimed again only by an exact
 return. Every record of a source goes when the source is disconnected.
+
+Every change to a file's record owes the search index one publication of that
+file, queued in the same transaction under the file's name, and so does each
+search update owed to a memory with a place in it: only a publication puts a
+memory in its file's document. A newer change replaces the queued one with a
+fresh sequence number, and a publisher acknowledges only the number it read, so
+a slow publication of older state never clears a newer one. A publication that
+cannot read its file keeps its place, spends no retry and waits until
+``retry_at``. The queue is derived work: a restore does not carry it.
 """
 from dataclasses import dataclass
 
@@ -54,6 +63,16 @@ IMPORTED_FILE_TABLES = {
         AND (ordinal IS NULL)=(words_start IS NULL) AND (ordinal IS NULL)=(words_end IS NULL)),
     UNIQUE (source_id, path, ordinal)
 ) WITHOUT ROWID""",
+    'imported_file_publications': """CREATE TABLE IF NOT EXISTS imported_file_publications (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_id TEXT NOT NULL CHECK (length(source_id)>0),
+    path TEXT NOT NULL CHECK (length(path)>0),
+    enqueued_at TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK (typeof(attempts)='integer' AND attempts>=0),
+    last_error TEXT,
+    retry_at REAL,
+    UNIQUE (source_id, path)
+)""",
 }
 
 
@@ -77,3 +96,16 @@ class ImportedFile:
     imported_at: float
     members: tuple[FileMember, ...]
     awaiting: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class FilePublication:
+    """One imported file the search index owes a publication, under the sequence number that acknowledges it."""
+
+    seq: int
+    source_id: str
+    path: str
+    enqueued_at: str
+    attempts: int
+    last_error: str | None
+    retry_at: float | None

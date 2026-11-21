@@ -1,4 +1,5 @@
-"""Imported file records in the canonical store: read one, replace one, and take deleted memories out.
+"""Imported file records in the canonical store: read one, replace one, take deleted memories out, and queue each
+change's publication to search.
 
 The schema and what a record holds are in ``imported_file_schema``.
 """
@@ -7,7 +8,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 
 from daecore.memory.canonical.errors import MemoryStoreIntegrityError
-from daecore.memory.canonical.imported_file_schema import FileMember, ImportedFile
+from daecore.memory.canonical.imported_file_schema import FileMember, FilePublication, ImportedFile
+from daecore.memory.records.schema import format_time, utc_now
 
 _BATCH = 400
 
@@ -58,6 +60,7 @@ def write_file(conn, source_id: str, path: str, *, digest: str, imported_at: flo
                members: Sequence[FileMember], awaiting: Sequence[str]) -> None:
     """Make ``members`` the file's accepted version and ``awaiting`` the memories that left it; a file with neither
     keeps no record. Runs in the transaction that writes the passages, after them."""
+    _owe_publication(conn, source_id, path)
     conn.execute('DELETE FROM imported_file_members WHERE source_id=? AND path=?', (source_id, path))
     if not members and not awaiting:
         conn.execute('DELETE FROM imported_files WHERE source_id=? AND path=?', (source_id, path))
@@ -95,6 +98,8 @@ def forget_records(conn, record_ids: Iterable[str]) -> None:
                 placed.add((source_id, path))
         conn.execute(f'DELETE FROM imported_file_members WHERE record_id IN ({marks})', batch)
     for source_id, path in sorted(placed):
+        # A waiting memory is in no search document; one that had a place changes its file's.
+        _owe_publication(conn, source_id, path)
         conn.execute('UPDATE imported_files SET digest=NULL WHERE source_id=? AND path=?', (source_id, path))
         conn.execute('UPDATE imported_file_members SET ordinal=NULL,incarnation_id=NULL,passage_digest=NULL,'
                      'words_start=NULL,words_end=NULL WHERE source_id=? AND path=?', (source_id, path))
@@ -104,6 +109,75 @@ def forget_records(conn, record_ids: Iterable[str]) -> None:
 
 
 def forget_source(conn, source_id: str) -> None:
-    """Drop every file record of one source."""
+    """Drop every file record of one source, each owing the publication that takes its document out of search."""
+    for (path,) in conn.execute('SELECT path FROM imported_files WHERE source_id=?', (source_id,)).fetchall():
+        _owe_publication(conn, source_id, path)
     conn.execute('DELETE FROM imported_file_members WHERE source_id=?', (source_id,))
     conn.execute('DELETE FROM imported_files WHERE source_id=?', (source_id,))
+
+
+def owe_member_publication(conn, record_id: str) -> None:
+    """Queue the publication of the file in which ``record_id`` holds a place, if it holds one."""
+    row = conn.execute('SELECT source_id,path FROM imported_file_members WHERE record_id=? AND ordinal IS NOT NULL',
+                       (record_id,)).fetchone()
+    if row is not None:
+        _owe_publication(conn, row[0], row[1])
+
+
+def owe_every_publication(conn) -> None:
+    """Queue every recorded file's publication, as an update does to publish each file again."""
+    for source_id, path in conn.execute('SELECT source_id,path FROM imported_files').fetchall():
+        _owe_publication(conn, source_id, path)
+
+
+def _owe_publication(conn, source_id: str, path: str) -> None:
+    """Queue the file's publication to search, replacing any queued before it with a fresh sequence number."""
+    conn.execute('DELETE FROM imported_file_publications WHERE source_id=? AND path=?', (source_id, path))
+    conn.execute('INSERT INTO imported_file_publications(source_id,path,enqueued_at) VALUES(?,?,?)',
+                 (source_id, path, format_time(utc_now())))
+
+
+def pending_publications(conn, *, limit: int | None = None, max_attempts: int | None = None,
+                         due_at: float | None = None) -> list[FilePublication]:
+    """Queued file publications, oldest first; ``max_attempts`` leaves out those that failed that often, and
+    ``due_at`` those waiting to read their file again until a later time."""
+    sql = 'SELECT seq,source_id,path,enqueued_at,attempts,last_error,retry_at FROM imported_file_publications WHERE 1'
+    parameters: list = []
+    if max_attempts is not None:
+        sql += ' AND attempts < ?'
+        parameters.append(int(max_attempts))
+    if due_at is not None:
+        sql += ' AND (retry_at IS NULL OR retry_at <= ?)'
+        parameters.append(float(due_at))
+    # Work never paused comes first, then paused work by when it is due, so files that keep failing to read never
+    # hold the rest back.
+    sql += ' ORDER BY retry_at IS NOT NULL, retry_at, seq'
+    if limit is not None:
+        sql += ' LIMIT ?'
+        parameters.append(max(0, int(limit)))
+    return [FilePublication(*row) for row in conn.execute(sql, parameters).fetchall()]
+
+
+def publication_current(conn, seq: int) -> bool:
+    """Whether ``seq`` is still its file's queued publication: a newer change replaces it."""
+    return conn.execute('SELECT 1 FROM imported_file_publications WHERE seq=?', (seq,)).fetchone() is not None
+
+
+def complete_publication(conn, seq: int) -> None:
+    """Acknowledge one publication by its own number, so a newer one queued meanwhile stays."""
+    conn.execute('DELETE FROM imported_file_publications WHERE seq=?', (seq,))
+
+
+def publication_failure(conn, seq: int, error: str, *, spend_attempt: bool, retry_at: float | None = None) -> None:
+    """Note a failed publication; an attempt is spent unless the failure was the environment's, and ``retry_at``
+    holds one that could not read its file until then."""
+    message = error[:2000]
+    if spend_attempt:
+        conn.execute('UPDATE imported_file_publications SET attempts=attempts+1,last_error=? WHERE seq=?',
+                     (message, seq))
+    elif retry_at is not None:
+        conn.execute('UPDATE imported_file_publications SET last_error=?,retry_at=? WHERE seq=?',
+                     (message, float(retry_at), seq))
+    else:
+        conn.execute('UPDATE imported_file_publications SET last_error=? WHERE seq=? AND '
+                     '(last_error IS NULL OR last_error<>?)', (message, seq, message))

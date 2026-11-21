@@ -18,11 +18,13 @@ from daecore.documents.outline import outline_document
 from daecore.evidence_identity import EvidenceKind, derive
 from daecore.memory import index_projection
 from daecore.memory.consent import consent_state
+from daecore.memory.mirrored_documents import publish_imported_files
 from daecore.memory.records.citations import CitationTarget, DocumentTarget, build_citation_entry
 from daecore.memory.records.coordinates import Origin
 from daecore.memory.records.origin_rights import (
     CONTENT_HASH_KEY,
     IMPORTED_SOURCE_UID_KEY,
+    SOURCE_CONSENT_KEY,
     SOURCE_ID_KEY,
     SOURCE_PATH_KEY,
     SOURCE_RELATIVE_PATH_KEY,
@@ -58,7 +60,7 @@ def cited(served, tmp_path):
     uid = 'test-imported-target'
     imported = make_record(text, id=derive(EvidenceKind.IMPORTED, uid), origin=Origin.IMPORTED,
                            origin_subtype='codex', metadata={
-        IMPORTED_SOURCE_UID_KEY: uid, SOURCE_ID_KEY: scope,
+        IMPORTED_SOURCE_UID_KEY: uid, SOURCE_ID_KEY: scope, SOURCE_CONSENT_KEY: 'imported:codex',
         SOURCE_RELATIVE_PATH_KEY: 'MEMORY.md', CONTENT_HASH_KEY: 'sha256:' + digest,
         SOURCE_PATH_KEY: str(folder / 'MEMORY.md'),
     })
@@ -67,10 +69,16 @@ def cited(served, tmp_path):
                                     target=CitationTarget(id=imported.id, content=text, document=DocumentTarget(
                                         scope, 'MEMORY.md', outline_document(text, markdown=True), digest, near=text)))
     citer = replace(citer, citations=[citation])
-    set_exact_record_state(store, [citer, imported])
+    # An imported memory is a member of its file's record, which is what publishes the file to search.
+    store.database.commit_native_file(
+        [imported], [], source_id=scope, path='MEMORY.md', digest=digest, imported_at=utc_now().timestamp(),
+        members=[SimpleNamespace(record_id=imported.id, incarnation_id=imported.incarnation_id, passage_digest=digest,
+                                 words_start=0, words_end=len(text.encode()))], awaiting=[])
+    set_exact_record_state(store, [citer])
     with closing(connections.open_db(base)) as conn:
         for record in (imported, citer):
             index_projection.project_record(conn, record, [1., 0., 0.], consent=consent)
+        publish_imported_files(conn, store.database)
         conn.commit()
     assert _support([citer.id], store) == ({}, {citer.id: {'cites': 'out'}})
     # The withdrawal is visible before projection removes the old passage from the index.

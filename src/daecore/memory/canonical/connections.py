@@ -492,7 +492,9 @@ class StoreConnections(RecordReads, HistoryReads):
                 pending, failed, oldest = conn.execute(
                     'SELECT COUNT(*), COALESCE(SUM(attempts >= ?), 0), '
                     "MAX(0, (julianday(?) - MIN(julianday(enqueued_at))) * 86400) "
-                    'FROM projection_outbox', (MAX_PROJECTION_ATTEMPTS,
+                    # A memory's search update and an imported file's publication are the same pending work.
+                    'FROM (SELECT attempts, enqueued_at FROM projection_outbox '
+                    'UNION ALL SELECT attempts, enqueued_at FROM imported_file_publications)', (MAX_PROJECTION_ATTEMPTS,
                                               view.frozen_at.isoformat() if view is not None else 'now'),
                 ).fetchone()
                 return {'current_memories': int(current), 'held_records': int(held),

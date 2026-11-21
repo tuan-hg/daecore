@@ -138,6 +138,13 @@ class MemoryProjection:
                 except DB_ERRORS:  # nothing is left to undo after the commit
                     pass
 
+    def publish_file(self, publication, database) -> None:
+        """Outbox consumer: publish one imported file whole from its canonical record, read through ``database``, the
+        worker's own connection."""
+        from daecore.memory.mirrored_documents import publish_queued_file
+
+        publish_queued_file(self.config().index_path, database, publication)
+
     def project(self, record) -> None:
         """Keep current memory projected for query-time filtering."""
 

@@ -29,7 +29,7 @@ from daecore.time_utils import utc_now
 class MemoryInspection:
     present: bool
     record_count: int = 0
-    projection_outbox_count: int = 0
+    search_update_backlog: int = 0
     consistency_faults: int = 0
     event_count: int = 0
     hold_count: int = 0
@@ -56,11 +56,18 @@ def _missing_superseders(connection) -> int:
     ).fetchone()[0])
 
 
+def _search_update_backlog(connection: Any) -> int:
+    """Memory changes and imported files still waiting to become searchable."""
+    return int(connection.execute(
+        'SELECT (SELECT COUNT(*) FROM projection_outbox) + (SELECT COUNT(*) FROM imported_file_publications)',
+    ).fetchone()[0])
+
+
 def inspect_memory_connection(
     connection: Any,
     *,
     record_count: int,
-    projection_outbox_count: int,
+    search_update_backlog: int,
 ) -> MemoryInspection:
     """Fully validate lifecycle links on an already read-only connection."""
     from daecore.memory.canonical import word_index
@@ -288,7 +295,7 @@ def inspect_memory_connection(
     return MemoryInspection(
         present=True,
         record_count=record_count,
-        projection_outbox_count=projection_outbox_count,
+        search_update_backlog=search_update_backlog,
         consistency_faults=total_faults,
         event_count=len(parsed_events),
         hold_count=len(holds),
@@ -324,7 +331,7 @@ def inspect_memory_lifecycle(home: Path, master_key: bytes) -> MemoryInspection:
         return MemoryInspection(
             present=True,
             record_count=int(connection.execute('SELECT COUNT(*) FROM records').fetchone()[0]),
-            projection_outbox_count=int(connection.execute('SELECT COUNT(*) FROM projection_outbox').fetchone()[0]),
+            search_update_backlog=_search_update_backlog(connection),
             consistency_faults=missing_superseders,
             retirement_repairs=repair_count(connection),
             word_index_faults=word_index.entry_faults(connection),
@@ -344,7 +351,7 @@ def inspect_memory_lifecycle_full(home: Path, master_key: bytes) -> MemoryInspec
         return inspect_memory_connection(
             connection,
             record_count=int(connection.execute('SELECT COUNT(*) FROM records').fetchone()[0]),
-            projection_outbox_count=int(connection.execute('SELECT COUNT(*) FROM projection_outbox').fetchone()[0]),
+            search_update_backlog=_search_update_backlog(connection),
         )
 
 
@@ -511,10 +518,10 @@ class MemorySearchUpdatesProvider(_MemoryCheck):
     provider_version = "1"
 
     def _counts(self, inspection: MemoryInspection) -> dict[str, int]:
-        return {"projection_backlog": inspection.projection_outbox_count}
+        return {"projection_backlog": inspection.search_update_backlog}
 
     def _verdict(self, inspection: MemoryInspection) -> tuple[ObservationVerdict, str]:
-        if inspection.projection_outbox_count:
+        if inspection.search_update_backlog:
             return ObservationVerdict.WARN, "memory_projection_pending"
         return ObservationVerdict.PASS, "memory_search_updates_current"
 

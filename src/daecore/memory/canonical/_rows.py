@@ -301,6 +301,12 @@ def enqueue_projection(conn: Any, record_id: str, op: str) -> None:
         (record_id,),
     )
     insert_projection(conn, record_id, op)
+    if op == 'upsert':
+        from daecore.memory.canonical import _imported_files
+
+        # Only a file's publication puts its memories in its document, so a
+        # memory back in search after it left, such as a released hold, rejoins.
+        _imported_files.owe_member_publication(conn, record_id)
 
 
 def insert_projection(conn, record_id, op) -> int:
