@@ -7,13 +7,81 @@ from __future__ import annotations
 
 import sqlite3
 import sys
-from contextlib import contextmanager
+from collections import Counter
+from contextlib import closing, contextmanager
+from itertools import batched
+from types import SimpleNamespace
 
 import pytest
 
 from tests._helpers.processes import PROCESS_START
 
 pytestmark = pytest.mark.ci
+
+
+def test_projection_writer_prepares_its_repeated_inserts_once(tmp_path):
+    from daecore.memory.index_projection import project_selected
+    from daecore.storage.index import chunk_projection, connections
+    from tests._helpers.records import make_record
+
+    inserts = ('chunks', 'chunk_search_atoms', 'vec_chunks')
+    prepared = Counter()
+
+    def authorize(action, table, column, database, trigger):
+        if action == sqlite3.SQLITE_INSERT and trigger is None and table in inserts:
+            prepared[table] += 1
+        return sqlite3.SQLITE_OK
+
+    def embed(texts, *, batch_size, parallel):
+        return ([float(text.split()[-1]), 1.] for text in texts)
+
+    embedder = SimpleNamespace(session=lambda: SimpleNamespace(embed=embed))
+    with closing(connections.open_db(tmp_path / 'index.db', encryption_key=b'i' * 32)) as conn:
+        conn.set_authorizer(authorize)
+        chunk_projection.init_schema(conn, embed_dim=2)
+        prepared.clear()
+        records = (make_record(f'Memory {i}') for i in range(513))
+        for batch in batched(records, 64):
+            project_selected(conn, batch, embedder=embedder, citation_roots={})
+        conn.commit()
+        assert conn.execute('SELECT COUNT(DISTINCT embedding_ref) FROM vec_chunks').fetchone()[0] == 513
+        assert prepared == dict.fromkeys(inserts, 1)
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+@pytest.mark.parametrize('immutable', [False, True], ids=['recovery-ro', 'snapshot-ro'])
+def test_validated_store_reader_prepares_each_batch_lookup_once(tmp_path, immutable):
+    from daecore.memory.canonical.database import CanonicalDatabase
+    from daecore.memory.canonical.store_schema import (
+        open_store_snapshot,
+        read_encrypted_store_identity,
+    )
+    from tests._helpers.records import make_created_event, make_record
+
+    key = b'r' * 32
+    record = make_record('A saved memory to look up.')
+    with closing(CanonicalDatabase(tmp_path, key)) as writer:
+        writer.commit_remember(record, make_created_event(record.id))
+        path = writer.store_path
+
+    prepared = 0
+
+    def authorize(action, table, column, database, trigger):
+        nonlocal prepared
+        if action == sqlite3.SQLITE_READ and (table, column) == ('records', 'content'):
+            prepared += 1
+        return sqlite3.SQLITE_OK
+
+    with open_store_snapshot(path, key, immutable=immutable) as reader:
+        assert read_encrypted_store_identity(reader)['record_count'] == 1
+        reader.set_authorizer(authorize)
+        # Different batch lengths give SQLite different SQL to prepare.
+        for _ in range(2):
+            for width in range(1, 65):
+                marks = ','.join('?' for _ in range(width))
+                rows = reader.execute(f'SELECT content FROM records WHERE id IN ({marks})', [record.id] * width)
+                assert [row[0] for row in rows] == [record.content]
+        assert prepared == 64
 
 
 @pytest.fixture(params=['canonical', 'assurance', 'erasure'])

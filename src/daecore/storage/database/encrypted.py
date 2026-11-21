@@ -63,6 +63,10 @@ DB_DATABASE_ERRORS: tuple[type[BaseException], ...] = (
 )
 
 _READ_BUSY_WAIT_SEC = .1
+# At capacity the bundled driver evicts the newest once-used statement on a miss.
+# Leave room for recurring queries after schema setup. A rotation that outgrows
+# the cache can still evict each new statement before its next execution.
+_STATEMENT_CACHE_SIZE = 256
 # The stop each connection carries in the current scope, by connection identity.
 _PROGRESS: ContextVar[Mapping[int, Callable[[], int]] | None] = ContextVar('sql_read_progress', default=None)
 
@@ -375,7 +379,7 @@ def open_encrypted_db(
             raise TimeoutError('encrypted database deadline expired')
         connect_kwargs['timeout'] = 0 if writable else min(_READ_BUSY_WAIT_SEC, remaining)
     try:
-        conn = _sqlcipher.connect(connect_target, **connect_kwargs)
+        conn = _sqlcipher.connect(connect_target, cached_statements=_STATEMENT_CACHE_SIZE, **connect_kwargs)
     except _sqlcipher.OperationalError as exc:
         raise EncryptedDbUnavailable(
             f'cannot open encrypted database at {path}: {exc}'
