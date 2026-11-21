@@ -8,7 +8,12 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 
 from daecore.memory.canonical.errors import MemoryStoreIntegrityError
-from daecore.memory.canonical.imported_file_schema import FileMember, FilePublication, ImportedFile
+from daecore.memory.canonical.imported_file_schema import (
+    FileMember,
+    FilePlace,
+    FilePublication,
+    ImportedFile,
+)
 from daecore.memory.records.schema import format_time, utc_now
 
 _BATCH = 400
@@ -33,6 +38,17 @@ def read_file(conn, source_id: str, path: str) -> ImportedFile | None:
     return ImportedFile(rows[0][0], rows[0][1],
                         tuple(FileMember(row[2], *row[4:]) for row in rows if row[3] is not None),
                         tuple(row[2] for row in rows if row[3] is None))
+
+
+def read_place(conn, record_id: str) -> FilePlace | None:
+    """Where one imported memory is in its file, read in one statement; None for a memory of no file."""
+    row = conn.execute(
+        'SELECT f.source_id,f.path,f.digest,m.words_start,m.words_end FROM imported_file_members AS m '
+        'JOIN imported_files AS f ON f.source_id=m.source_id AND f.path=m.path WHERE m.record_id=?',
+        (record_id,)).fetchone()
+    if row is None:
+        return None
+    return FilePlace(row[0], row[1], row[2], (row[3], row[4]) if row[3] is not None else None)
 
 
 def require_transition(conn, source_id: str, path: str, *, written: Iterable[str], members: Sequence[FileMember],

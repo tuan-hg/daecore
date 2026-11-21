@@ -390,7 +390,8 @@ class TransferHomes:
         The real import path owns discovery and parsing, and the round trip
         proves it end to end. A collapse test needs exact bodies instead, so
         these rows use the exact persisted shape that path writes, each the
-        whole of its own note file on the old device so it can be cited.
+        whole of its own note file on the old device, with that file's record
+        placing it, so it can be cited.
         """
         from daecore.config import load_config
         from daecore.evidence_identity import EvidenceKind, derive
@@ -458,7 +459,8 @@ class TransferHomes:
                     ))
                     created.append(record_id)
                 with canonical_mutation():
-                    store.database.commit_record_events(records, events)
+                    for record, event in zip(records, events, strict=True):
+                        _commit_whole_note(store, record, event)
             finally:
                 store.close()
         seeded['native_contents'] = sorted(seeded['native_contents'] + list(contents))
@@ -498,7 +500,7 @@ class TransferHomes:
                     created_at=record.updated_at, reason='native external memory refreshed',
                 )
                 with canonical_mutation():
-                    store.database.commit_record_events([record], [event])
+                    _commit_whole_note(store, record, event)
             finally:
                 store.close()
 
@@ -1204,6 +1206,27 @@ class TransferHomes:
                 except OSError:
                     continue
         return found
+
+
+def _commit_whole_note(store, record, event) -> None:
+    """Write a native record that is the whole of its note file, with the file record placing it there; any other
+    memory the file held waits for withdrawal, as a sync leaves it."""
+    from types import SimpleNamespace
+
+    source_id = record.metadata['_daecore_source_id']
+    relative = record.metadata['_daecore_source_relative_path']
+    note = Path(record.metadata['_daecore_source_path']).read_bytes()
+    before = store.database.read_imported_file(source_id, relative)
+    others = sorted({*(member.record_id for member in (before.members if before else ())),
+                     *(before.awaiting if before else ())} - {record.id})
+    words = record.content.encode('utf-8')
+    store.database.commit_native_file(
+        [record], [event], source_id=source_id, path=relative, digest=hashlib.sha256(note).hexdigest(),
+        imported_at=record.updated_at.timestamp(),
+        members=[SimpleNamespace(record_id=record.id, incarnation_id=record.incarnation_id,
+                                 passage_digest=hashlib.sha256(words).hexdigest(), words_start=0,
+                                 words_end=len(words))],
+        awaiting=others)
 
 
 def _codex_source(memories: Path):

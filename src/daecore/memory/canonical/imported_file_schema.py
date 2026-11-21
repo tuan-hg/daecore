@@ -99,6 +99,18 @@ class ImportedFile:
 
 
 @dataclass(frozen=True, slots=True)
+class FilePlace:
+    """Where one imported memory is: its file, that file's accepted version (None once a placed member was deleted),
+    and where the memory's own words lie in it, as UTF-8 byte offsets of the normalized text (None while it awaits
+    withdrawal)."""
+
+    source_id: str
+    path: str
+    digest: str | None
+    words: tuple[int, int] | None
+
+
+@dataclass(frozen=True, slots=True)
 class FilePublication:
     """One imported file the search index owes a publication, under the sequence number that acknowledges it."""
 

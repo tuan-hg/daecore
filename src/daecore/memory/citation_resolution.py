@@ -24,11 +24,18 @@ from daecore.memory.records.citations import (
 )
 
 
-def _mirrored_target(record: Any, files: Any) -> CitationTarget:
-    """A mirrored record as a citation target: its passage within its note file."""
-    from daecore.memory.records.origin_rights import mirrored_header_length
+def _mirrored_target(record: Any, files: Any, database: Any) -> CitationTarget:
+    """A mirrored record as a citation target: its own passage within its note file, where its file's accepted
+    version places it."""
+    place = database.read_file_place(record.id)
+    if place is None or place.words is None:
+        raise CitationError(
+            'citation_lookup_failed',
+            f'{record.id} has no place in its note file now; retry after the next sync',
+            retryable=True,
+        )
     mirrored = files.of(record)
-    if mirrored is None:
+    if mirrored is None or mirrored.digest != place.digest:
         raise CitationError(
             'citation_lookup_failed',
             f'{record.id} comes from a note file that is unreadable or changed since its last sync; '
@@ -43,7 +50,7 @@ def _mirrored_target(record: Any, files: Any) -> CitationTarget:
             path=mirrored.path,
             outline=mirrored.outline,
             input_digest=mirrored.digest,
-            near=record.content[mirrored_header_length(record):],
+            passage=place.words,
         ),
     )
 
@@ -124,7 +131,8 @@ def resolve_citation_target(
         if not record.is_owned:
             from daecore.memory.mirrored_documents import MirroredFiles
 
-            return _mirrored_target(record, mirrored_files if mirrored_files is not None else MirroredFiles())
+            return _mirrored_target(record, mirrored_files if mirrored_files is not None else MirroredFiles(),
+                                    store.database)
         return CitationTarget(id=record.id, content=record.content, binding=record_binding(record))
     return _indexed_target(corpus_resolver, parsed.text, parsed.text)
 

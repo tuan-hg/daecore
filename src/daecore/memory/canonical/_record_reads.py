@@ -162,6 +162,10 @@ class RecordReads:
         """One imported file's members, or None while it has none."""
         return _imported_files.read_file(self._connection(), source_id, path)
 
+    def read_file_place(self, record_id: str) -> _imported_files.FilePlace | None:
+        """Where one imported memory is in its file, or None for a memory of no file."""
+        return _imported_files.read_place(self._connection(), record_id)
+
     def pending_file_publications(self, *, limit: int | None = None, max_attempts: int | None = None,
                                   due_at: float | None = None) -> list[_imported_files.FilePublication]:
         """Imported files the search index owes a publication, oldest first; ``due_at`` leaves out those waiting to

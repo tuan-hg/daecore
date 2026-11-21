@@ -2,9 +2,9 @@
 
 A mirrored record reflects one passage of a note file somebody else owns, so a
 citation of it names that file and the words in it, read from the file itself
-when the agent cites. Every fixture imports a real note file through the
-native importer, so the content hash a citation is checked against is the one
-a sync really stores.
+when the agent cites, inside the passage the file's accepted version places it
+at. Every fixture imports a real note file through the native importer, so the
+digest a citation is checked against is the one a sync really stores.
 """
 from __future__ import annotations
 
@@ -149,6 +149,46 @@ def test_a_quote_holding_the_heading_lines_recall_shows_is_refused_with_its_reas
             'staging listens on 3001', citations=(CitationInput(mirror.id, target_quote=words),),
         ).record
     assert [entry['target_quote'] for entry in record.citations] == [words]
+
+
+def test_a_quote_must_lie_in_the_cited_memorys_own_passage(tmp_path, monkeypatch):
+    _home, cfg, _note = _import(tmp_path, monkeypatch)
+    with closing(MemoryStore(cfg)) as store:
+        beta = _mirror_holding(store, BETA)
+        # These words occur once in the file, but in the first section's passage, not the cited memory's.
+        with pytest.raises(CitationError, match='does not occur in the cited passage') as refused:
+            store.remember('alpha is cited through beta',
+                           citations=(CitationInput(beta.id, target_quote='Alpha context'),))
+    assert refused.value.code == 'quote_not_found'
+
+
+def test_words_the_file_repeats_are_cited_where_the_cited_memory_holds_them(tmp_path, monkeypatch):
+    words = 'Run the checks first.'
+    _home, cfg, _note = _import(tmp_path, monkeypatch,
+                                text=f'# Notes\n\n## Deploys\n\n{words}\n\n## Releases\n\n{words}\n')
+    with closing(MemoryStore(cfg)) as store:
+        releases = _mirror_holding(store, '## Releases')
+        whole = store.remember('releases run the checks first', citations=(CitationInput(releases.id),)).record
+        quoted = store.remember(
+            'releases check first', citations=(CitationInput(releases.id, target_quote='the checks'),),
+        ).record
+
+    for record in (whole, quoted):
+        (entry,) = record.citations
+        locator = locator_from_binding(entry['target_binding'], quote=entry['target_quote'], span=entry['target_span'])
+        assert locator.heading.path == ('Notes', 'Releases')
+
+
+def test_a_memory_that_left_its_file_is_refused_until_the_next_sync(tmp_path, monkeypatch):
+    home, cfg, note = _import(tmp_path, monkeypatch)
+    note.write_bytes(NOTE.replace('## Second\r\nBeta context for the second section.\r\n', '').encode('utf-8'))
+    import_native_memory_sources(cfg, [discover_native_memory_sources(home)[0]])
+    with closing(MemoryStore(cfg)) as store:
+        # The memory waits to be withdrawn; the file no longer holds its words.
+        beta = _mirror_holding(store, BETA)
+        with pytest.raises(CitationError, match='has no place in its note file') as refused:
+            store.remember('beta is cited after it left', citations=(CitationInput(beta.id, target_quote=BETA),))
+    assert (refused.value.code, refused.value.retryable) == ('citation_lookup_failed', True)
 
 
 def test_a_rebuilt_reference_index_holds_exactly_the_rows_its_writers_recorded(tmp_path, monkeypatch):

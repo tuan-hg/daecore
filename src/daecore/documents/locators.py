@@ -316,22 +316,33 @@ def locate_citation(
     quote: str | None = None,
     entry: int | None = None,
     near: str | None = None,
+    passage: tuple[int, int] | None = None,
 ) -> DocumentLocator:
     """Build the locator for one citation into one document.
 
-    ``entry`` names a cited heading by outline ordinal (0 is the whole file);
-    ``near`` is the full own text of a recalled passage, which places the cited
-    scope for a quoteless citation and settles a quote the file repeats.
-    A quote must occur exactly once in the file, or exactly once in the cited
-    heading's subtree or the complete passage; otherwise it is refused. The
-    locator keeps the quoted words as the document writes them.
+    ``passage`` is where a stored passage's own words lie, as UTF-8 byte
+    offsets: it places the cited scope, and a quote must occur exactly once
+    inside it. Otherwise ``entry`` names a cited heading by outline ordinal (0
+    is the whole file), or ``near``, the full own text of a recalled passage,
+    places the cited scope for a quoteless citation and settles a quote the
+    file repeats. A quote must occur exactly once in the file, or exactly once
+    in the cited heading's subtree or the complete passage; otherwise it is
+    refused. The locator keeps the quoted words as the document writes them.
     """
     text = outline.text
     positions = TextPositions(text)
     region_entry: OutlineEntry | None = None
     region_span: tuple[int, int] | None = None
     cited: CitedScope = 'section'
-    if entry is not None:
+    if passage is not None:
+        try:
+            if passage[0] > passage[1]:
+                raise ValueError('the passage ends before it starts')
+            region_span = positions.byte_to_char(passage[0]), positions.byte_to_char(passage[1])
+        except ValueError:
+            raise LocatorError('stale_id', f'the cited passage is not in the document; {REFIND_PASSAGE}') from None
+        region_entry, cited = _covering(outline, *passage)
+    elif entry is not None:
         if not 0 <= entry < len(outline.entries):
             raise LocatorError('stale_id', f'the cited heading is not in the document; {REFIND_PASSAGE}')
         region_entry = outline.entries[entry]
@@ -349,12 +360,16 @@ def locate_citation(
             )
     file_fingerprint = outline.entries[0].subtree_fingerprint
     if quote is not None:
-        found, count = _first_and_count(quote_spans(text, quote))
-        within = 'the cited document'
-        if count > 1 and region_entry is not None:
-            start, end = region_span or _char_range(positions, region_entry, subtree=True)
-            found, count = _first_and_count(quote_spans(text, quote, start, end))
-            within = 'the cited passage' if region_span is not None else 'the cited heading'
+        if passage is not None:
+            found, count = _first_and_count(quote_spans(text, quote, *region_span))
+            within = 'the cited passage'
+        else:
+            found, count = _first_and_count(quote_spans(text, quote))
+            within = 'the cited document'
+            if count > 1 and region_entry is not None:
+                start, end = region_span or _char_range(positions, region_entry, subtree=True)
+                found, count = _first_and_count(quote_spans(text, quote, start, end))
+                within = 'the cited passage' if region_span is not None else 'the cited heading'
         if not count:
             raise LocatorError('quote_not_found', (
                 f'target_quote does not occur in {within}; quote its words as written there '

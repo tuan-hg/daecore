@@ -128,7 +128,10 @@ class DocumentTarget:
 
     ``outline`` is the file's outline, or None for a records file, which keeps
     no text. A citation without a quote cites the heading ``entry`` names (0 is
-    the whole file) or the section holding the passage words ``near``.
+    the whole file) or the section holding the passage words ``near``. An
+    imported memory's target carries ``passage``, where its own words lie in
+    the file as UTF-8 byte offsets: the citation's scope and any quote stay
+    inside that passage.
     """
 
     scope: str
@@ -137,6 +140,7 @@ class DocumentTarget:
     input_digest: str
     near: str | None = None
     entry: int | None = None
+    passage: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -317,12 +321,13 @@ def _bind(
         else:
             locator = locate_citation(
                 document.outline, scope=document.scope, path=document.path,
-                quote=target_quote, entry=document.entry, near=document.near,
+                quote=target_quote, entry=document.entry, near=document.near, passage=document.passage,
             )
     except LocatorError as exc:
         if exc.code == 'quote_not_found' and next(quote_spans(target.content, target_quote), None) is not None:
+            where = "the passage's own words" if document.passage is not None else 'the document'
             raise CitationError(exc.code, (
-                'target_quote is in the passage as recall shows it but not in the document: the title '
+                f'target_quote is in the passage as recall shows it but not in {where}: the title '
                 'and heading lines shown before a passage are not part of the text; quote the words '
                 'as the document writes them'
             )) from exc
