@@ -440,24 +440,18 @@ def _citation_status(path):
 def test_a_citation_of_mirrored_memory_is_judged_when_its_file_arrives_and_after_edits_around_it(
     tmp_path, monkeypatch,
 ):
+    from daecore.memory.citation_upkeep import judge_document_entries
+
     home, cfg, note = _import(tmp_path, monkeypatch)
     [first, second] = _records(cfg)
-    with closing(MemoryStore(cfg)) as store:
-        place = store.database.read_file_place(first.id)
-    mirrored = MirroredFiles().of(first, place.digest)
-    target = CitationTarget(id=first.id, content=first.content, document=DocumentTarget(
-        scope=mirrored.scope, path=mirrored.path, outline=mirrored.outline, input_digest=mirrored.digest,
-        passage=place.words,
-    ))
-    owned = make_record('The first section sets the alpha context.')
-    owned = dataclasses.replace(owned, citations=[build_citation_entry(
-        source_record=owned, target=target, source_quote=None,
-        target_quote='Alpha context for the first section.', now=utc_now(),
-    )])
+    mirrored, owned = _cite(cfg, first, 'Alpha context for the first section.')
     path = _index(tmp_path)
-    # The citing memory reaches the index before the note file's document does.
+    # The citing memory reaches the index before the note file's document does: nothing is judged yet, so a
+    # correction carries the citation.
     _project(path, [owned])
-    assert _citation_status(path) == ('stale', None)
+    assert _citation_status(path) == (None, None)
+    with closing(connections.open_db(path)) as conn:
+        assert judge_document_entries(conn, owned.citations, roots={}) == [None]
     _project(path, [first, second])
     _publish(path, cfg)
     assert _citation_status(path) == ('current', mirrored.document_id)

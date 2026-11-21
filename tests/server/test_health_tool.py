@@ -769,8 +769,9 @@ def test_health_marks_citations_into_a_disconnected_source_unresolved_until_reco
     assert present == _citations() == _backlog(unresolved=1, recheck=[(record.id, 'unresolved')])
     with patch('daecore.memory.native_import.refresh_native_memory_source', return_value=source):
         apply_connect(plan_connect('codex'))
-    # Reconnected before its mirror is rebuilt: the citation is the reader's again, and gone.
-    assert _citations() == _backlog(gone=1, recheck=[(record.id, 'gone')])
+    # Reconnected before its mirror is rebuilt: the citation is the reader's again, waiting for search to place
+    # the memory it cites.
+    assert _citations() == _backlog(pending=1)
     mirror(True)
     assert _citations() == _backlog(current=1)
 

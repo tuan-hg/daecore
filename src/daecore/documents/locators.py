@@ -585,6 +585,12 @@ def read_locator(
             return _GONE
         if placed == _AMBIGUOUS:
             region = outline.entries[0] if locator.heading is None else match_heading(outline, locator.heading).entry
+            if region is not None and within is not None:
+                # The cited heading vouches for the words only where it holds a copy inside the passage.
+                start, end = _char_range(positions, region, subtree=locator.cited != 'section')
+                if not any(start <= first and last <= end
+                           for first, last in quote_spans(text, locator.quote, *within)):
+                    region = None
             if region is not None and _scope_fingerprint(region, locator.cited) == locator.scope_fingerprint:
                 return LocatorReading('current', region.path or None, entry=region.ordinal)
             return LocatorReading('modified')

@@ -297,6 +297,21 @@ def _passage(text: str, words: str) -> tuple[int, int]:
     return start, start + len(words.encode())
 
 
+def test_a_heading_outside_the_passage_does_not_vouch_for_copies_the_passage_cannot_tell_apart() -> None:
+    """The cited memory's passage held its quote under a subheading; the subheading became a memory of its own and
+    the passage now holds two copies it cannot tell apart. The subheading, unchanged but outside the passage, does
+    not make them current."""
+    sentence = 'Many words come first, and these words lead up to the needle and these words follow it all the way.'
+    before = f'# Notes\n\n## Rules\n\nIntro.\n\n### Alpha\n\n{sentence}\n'
+    after = f'# Notes\n\n## Rules\n\nIntro. {sentence}\n\n{sentence}\n\n### Alpha\n\n{sentence}\n'
+    locator = locate_citation(outline_document(before, markdown=True), scope='src', path='MEMORY.md',
+                              quote='needle', passage=_passage(before, f'Intro.\n\n### Alpha\n\n{sentence}'))
+    assert locator.heading.path == ('Notes', 'Rules', 'Alpha')
+    reading = read_locator(locator, outline_document(after, markdown=True), b'',
+                           passage=_passage(after, f'Intro. {sentence}\n\n{sentence}'))
+    assert (reading.status, reading.span) == ('modified', None)
+
+
 def test_a_passage_bounds_its_quote_and_the_heading_still_tells_copies_inside_it_apart() -> None:
     """A quote is judged only inside the cited passage, and where the passage holds two copies under two headings
     with the same words around them, the heading the quote was cited under still names the cited copy."""
