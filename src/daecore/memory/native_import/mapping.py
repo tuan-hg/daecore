@@ -196,6 +196,7 @@ def _import_file(
         try:
             _write_file(store, changed, departing, source_id=source_id, path=relative_path, digest=digest,
                         members=members, awaiting=awaiting)
+            report.files_written += 1
         finally:
             report.add_stage_ms('write', (time.perf_counter() - t_write) * 1000.0)
     for passage in planned:

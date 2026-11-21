@@ -598,3 +598,24 @@ def test_a_folder_move_gives_each_memory_of_an_unchanged_file_its_new_place(fold
     assert (report.records_imported, report.records_updated, report.skipped_unchanged) == (0, 2, 0)
     assert {record.metadata['_daecore_source_path'] for record in folder.records().values()} == {
         str(folder.path / 'MEMORY.md')}
+
+
+def test_passages_that_only_trade_places_renew_the_sources_receipt(folder):
+    """Two passages trading places change the file's accepted version while writing no memory. A pass that keeps an
+    unchanged source's receipt still renews it then; an identical replay leaves it alone."""
+    from daecore.memory.consent import consent_state, save_consent_entries
+
+    folder.write('MEMORY.md', '## A\n\nAlpha.\n\n## B\n\nBeta.\n')
+    folder.sync()
+    marker = '2000-01-01T00:00:00Z'
+    save_consent_entries({key: {**entry, 'last_indexed_at': marker} for key, entry in consent_state().items()})
+
+    def receipts():
+        return {entry['last_indexed_at'] for entry in consent_state().values()}
+
+    assert folder.sync(touch_unchanged=False).changes == 0
+    assert receipts() == {marker}
+    folder.write('MEMORY.md', '## B\n\nBeta.\n\n## A\n\nAlpha.\n')
+    report = folder.sync(touch_unchanged=False)
+    assert (report.changed_records, report.files_written) == (0, 1)
+    assert marker not in receipts()

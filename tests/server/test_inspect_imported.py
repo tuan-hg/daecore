@@ -138,7 +138,7 @@ def test_a_memory_that_left_its_file_names_only_its_file(tmp_path, monkeypatch):
     import_native_memory_sources(config, [discover_native_memory_sources(home)[0]])
 
     left = _reply(config, pieces['Third'].id, include=('hashes',))
-    assert left['source_path'] == 'MEMORY.md' and 'piece' not in left
+    assert left['source_path'] == 'MEMORY.md' and not {'piece', 'section_path'} & left.keys()
     assert set(left['hashes']) == {'revision_identity', 'piece_hash'}
     assert _reply(config, pieces['Second'].id)['piece'] == {'number': 2, 'count': 2, 'previous_id': shown(pieces['First'].id)}
 

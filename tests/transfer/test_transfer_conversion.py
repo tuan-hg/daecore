@@ -1186,6 +1186,24 @@ def test_every_host_field_the_importer_writes_is_named_by_the_guard(homes) -> No
     assert written <= HOST_FIELDS
 
 
+def test_a_native_memory_is_last_seen_when_its_files_version_last_placed_it():
+    """A memory's record stays as written while its file changes around it; the file version that still places it
+    is the later sighting, and one that no longer places it claims none."""
+    from dataclasses import replace
+
+    from daecore.transfer.convert import NativeTarget
+    from tests._helpers.records import make_record
+
+    written, placed = datetime(2026, 11, 18, tzinfo=UTC), datetime(2026, 11, 21, tzinfo=UTC)
+    native = replace(make_record('A passage.', origin='imported', origin_subtype='codex'),
+                     created_at=written, updated_at=written)
+    sighted, unplaced = NativeTarget('mem_target'), NativeTarget('mem_target')
+    sighted.observe(record=native, kind='codex', placed_at=placed.timestamp())
+    unplaced.observe(record=native, kind='codex')
+    assert (sighted.first_seen, sighted.last_seen) == (written, placed)
+    assert unplaced.last_seen == written
+
+
 @pytest.mark.parametrize('field', ['created_at', 'id', 'at', 'note_id'])
 @pytest.mark.parametrize('damage', ['missing', None, ''])
 def test_conversion_refuses_missing_ordering_facts_without_fabricating_dates(field, damage):

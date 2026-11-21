@@ -105,6 +105,9 @@ class NativeImportReport:
     # the item's earlier mirrors stay.
     skipped: list[SkippedItem] = field(default_factory=list)
     records_withdrawn: int = 0
+    # Accepted file versions written. A file can change while every passage stays as stored, as when two passages
+    # swap places: its version is then written with no memory.
+    files_written: int = 0
     # Folders that outlived the wait while another folder keeps the source going.
     left_folders: list[Path] = field(default_factory=list)
     records_pending_removal: int = 0
@@ -133,6 +136,11 @@ class NativeImportReport:
             + self.records_updated
             + self.records_withdrawn
         )
+
+    @property
+    def changes(self) -> int:
+        """Memories written or withdrawn, and accepted file versions written."""
+        return self.changed_records + self.files_written
 
 
 @dataclass(frozen=True)

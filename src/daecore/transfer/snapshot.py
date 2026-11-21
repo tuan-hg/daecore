@@ -703,7 +703,8 @@ def _stage_body_members(
                     native = natives.get(target_id)
                     if native is None:
                         native = natives[target_id] = NativeTarget(target_id)
-                    native.observe(record=item, kind=str(item.origin_subtype or ''))
+                    native.observe(record=item, kind=str(item.origin_subtype or ''),
+                                   placed_at=place.imported_at if place is not None else None)
                 else:
                     target_id = item.id
                     # Every owned record's citation history follows the record's

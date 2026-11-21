@@ -40,12 +40,12 @@ def read_file(conn, source_id: str, path: str) -> ImportedFile | None:
                         tuple(row[2] for row in rows if row[3] is None))
 
 
-_PLACE = ('SELECT m.record_id,f.source_id,f.path,f.digest,m.words_start,m.words_end FROM imported_file_members AS m '
-          'JOIN imported_files AS f ON f.source_id=m.source_id AND f.path=m.path ')
+_PLACE = ('SELECT m.record_id,f.source_id,f.path,f.digest,m.words_start,m.words_end,f.imported_at '
+          'FROM imported_file_members AS m JOIN imported_files AS f ON f.source_id=m.source_id AND f.path=m.path ')
 
 
 def _place(row) -> FilePlace:
-    return FilePlace(row[1], row[2], row[3], (row[4], row[5]) if row[4] is not None else None)
+    return FilePlace(row[1], row[2], row[3], (row[4], row[5]) if row[4] is not None else None, row[6])
 
 
 def read_place(conn, record_id: str) -> FilePlace | None:

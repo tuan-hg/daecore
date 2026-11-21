@@ -100,14 +100,15 @@ class ImportedFile:
 
 @dataclass(frozen=True, slots=True)
 class FilePlace:
-    """Where one imported memory is: its file, that file's accepted version (None once a placed member was deleted),
-    and where the memory's own words lie in it, as UTF-8 byte offsets of the normalized text (None while it awaits
-    withdrawal)."""
+    """Where one imported memory is: its file, that file's accepted version (None once a placed member was deleted)
+    and when it was imported, and where the memory's own words lie in it, as UTF-8 byte offsets of the normalized
+    text (None while it awaits withdrawal)."""
 
     source_id: str
     path: str
     digest: str | None
     words: tuple[int, int] | None
+    imported_at: float
 
 
 @dataclass(frozen=True, slots=True)

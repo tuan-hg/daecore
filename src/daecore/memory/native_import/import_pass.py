@@ -204,7 +204,7 @@ class _ImportPass:
             yield _SourceImport(
                 consent_key, source_id, current_consent,
                 reproject_unchanged=current_consent.get('lifecycle') == 'pending',
-                changed_before=self.report.changed_records,
+                changed_before=self.report.changes,
                 errors_before=len(self.report.errors),
             ), consents
 
@@ -306,7 +306,7 @@ class _ImportPass:
         return complete and (
             self.touch_unchanged
             or (self.complete_source_set and state.reproject_unchanged)
-            or self.report.changed_records > state.changed_before
+            or self.report.changes > state.changed_before
             or not prior_receipt.get('last_indexed_at')
             or type(prior_receipt.get('imported_count')) is not int
         )

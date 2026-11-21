@@ -256,7 +256,10 @@ def _mirrored_piece(store, record: MemoryRecord, read) -> dict[str, Any]:
     imported = (store.read_imported_file(place.source_id, place.path)
                 if place is not None and place.words is not None else None)
     members = [member.record_id for member in imported.members] if imported is not None else []
-    if record.id in members:
+    if record.id not in members:
+        # The heading it was under is no place it holds now.
+        piece.pop('section_path', None)
+    else:
         index = members.index(record.id)
         piece.update(number=index + 1, count=len(members), file_hash=f'sha256:{imported.digest}')
         sides = {name: members[at] for at, name in ((index - 1, 'previous_id'), (index + 1, 'next_id'))

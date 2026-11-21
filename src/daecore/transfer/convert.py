@@ -149,7 +149,9 @@ class NativeTarget:
     # exists on the source, so the natives fold onto it instead of minting.
     owned_canonical: bool = False
 
-    def observe(self, *, record: Any, kind: str) -> None:
+    def observe(self, *, record: Any, kind: str, placed_at: float | None = None) -> None:
+        """Count one native record on this identity. ``placed_at`` is when its file's accepted version, which still
+        places it, was imported: a sighting of the memory even when its own record was last written earlier."""
         if not record.is_current:
             raise TransferRefusal(
                 'source_state_inconsistent',
@@ -161,6 +163,8 @@ class NativeTarget:
             self.kinds.add(kind)
         created = record.created_at
         updated = record.updated_at
+        if placed_at is not None:
+            updated = max(updated, datetime.fromtimestamp(placed_at, tz=UTC))
         self.first_seen = created if self.first_seen is None else min(self.first_seen, created)
         self.last_seen = updated if self.last_seen is None else max(self.last_seen, updated)
         # The earliest record's body is kept, then its exact source identity.
