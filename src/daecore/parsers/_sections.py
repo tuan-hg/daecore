@@ -1,7 +1,9 @@
 """Markdown section geometry, title context and paragraph packing."""
 from __future__ import annotations
 
+import datetime
 import re
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +18,7 @@ from daecore.chunking.structural import (
 from daecore.chunking.structural import (
     atomic_spans as _atomic_spans,
 )
+from daecore.documents._markdown import front_matter
 from daecore.input_budget import bounded_parse, charge
 
 from ._chunks import mark_split_group, to_chunk, written_date
@@ -151,7 +154,8 @@ def _strip_document_head(content: str, title: str | None) -> str:
     that head: repeating the frontmatter and the title line inside the first
     chunk's body would index the same words twice.
     """
-    stripped = _FRONTMATTER_BLOCK.sub('', content, count=1)
+    block = front_matter(content)
+    stripped = content[block.end():] if block else content
     if title:
         stripped = re.sub(
             rf'\A\s*# {re.escape(title)}[ \t]*\r?\n', '', stripped, count=1,
@@ -250,10 +254,6 @@ class _Sections:
         return chunks
 
 
-# A leading YAML or TOML block; the closing fence must match the opening one.
-_FRONTMATTER_BLOCK = re.compile(r'\A(---|\+\+\+)[ \t]*\r?\n(.*?)\r?\n\1[ \t]*\r?\n', re.DOTALL)
-
-
 def _frontmatter_field(content: str, field_name: str) -> str | None:
     """One single-line scalar field from a LEADING frontmatter block, or None.
 
@@ -263,7 +263,7 @@ def _frontmatter_field(content: str, field_name: str) -> str | None:
     and returns None for a YAML block scalar (`>`, `|`, with an optional
     chomping sign), whose text lives on the following lines.
     """
-    block = _FRONTMATTER_BLOCK.match(content)
+    block = front_matter(content)
     if not block:
         return None
     fm = re.search(
@@ -278,6 +278,31 @@ def _frontmatter_field(content: str, field_name: str) -> str | None:
     if not value or value.rstrip('+-') in ('>', '|'):
         return None
     return value
+
+
+def _frontmatter_date(content: str, field_name: str) -> str | None:
+    """A date field of the LEADING frontmatter block, whole, or None.
+
+    A TOML (`+++`) block is read by TOML's own rules, so a `date:` line inside
+    one of its strings is text and a bare date or time counts. A YAML (`---`)
+    block's top-level line gives the value after one optional quote, up to the
+    next quote, so a trailing comment does not hide it. The whole value is kept
+    so a timestamp reaches UTC before its day is taken.
+    """
+    block = front_matter(content)
+    if not block:
+        return None
+    if block.group(1) == '+++':
+        try:
+            value = tomllib.loads(block.group(2)).get(field_name)
+        except tomllib.TOMLDecodeError:
+            return None
+        if isinstance(value, datetime.date):
+            value = value.isoformat()
+        return value if isinstance(value, str) and re.match(r'\d{4}-\d{2}-\d{2}', value) else None
+    stated = re.search(rf'^{re.escape(field_name)}[ \t]*[:=][ \t]*["\']?(\d{{4}}-\d{{2}}-\d{{2}}[^"\'\n]*)',
+                       block.group(2), re.M)
+    return stated.group(1) if stated else None
 
 
 def _resolve_title(content: str, filepath: Path, *, title_field: str = "title") -> str | None:
@@ -378,17 +403,9 @@ def parse_titled_sections(
 
     title = _resolve_title(content, filepath, title_field=title_field)
 
-    # Accept both YAML (`date: 2026-05-06`) and TOML (`date = "2026-05-06"`)
-    # frontmatter syntax, mirroring _resolve_title's `[:=]` + optional-quote
-    # handling so a `+++` doc keeps its date instead of silently dropping it.
-    # The whole value is kept so a timestamp reaches UTC before its day is taken.
-    date_match = re.search(
-        rf'^{re.escape(date_field)}\s*[:=]\s*["\']?(\d{{4}}-\d{{2}}-\d{{2}}[^"\'\n]*)',
-        content, re.M,
-    )
-    if not date_match and date_from_filename:
-        date_match = re.match(r'(\d{4}-\d{2}-\d{2})', Path(filepath).stem)
-    date = written_date(date_match.group(1)) if date_match else None
+    stated = _frontmatter_date(content, date_field)
+    named = re.match(r'(\d{4}-\d{2}-\d{2})', Path(filepath).stem) if date_from_filename and not stated else None
+    date = written_date(stated or (named.group(1) if named else None))
 
     return _Sections(
         source=source_name,

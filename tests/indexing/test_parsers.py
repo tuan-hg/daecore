@@ -289,6 +289,35 @@ class MarkdownH1H2Tests(unittest.TestCase):
             self.assertEqual(c['title'], 'TOML ADR')
             self.assertEqual(c['date'], '2026-05-06')
 
+    def test_a_date_line_in_the_body_is_not_the_document_date(self):
+        # An empty frontmatter block states no date: a `date:` line under a
+        # heading is body text, here with Windows line endings.
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / 'notes.md'
+            f.write_bytes(
+                b'---\r\n---\r\n\r\n## Example\r\n\r\ndate: 1999-02-03\r\n\r\n'
+                b'## Context\r\n\r\nContext body that should be its own chunk.\r\n'
+            )
+            chunks = builtin.parse_titled_sections(f, 'decisions', {}, Path(tmp))
+        self.assertTrue(chunks)
+        self.assertEqual({c.get('date') for c in chunks}, {None})
+
+    def test_a_frontmatter_date_is_read_as_its_block_writes_it(self):
+        # A trailing comment does not hide a quoted date; a TOML block keeps a
+        # bare date; a `date:` line inside a TOML string is text, not the date.
+        cases = (
+            (b"---\ndate: '2026-01-02' # publication date\n---\n", '2026-01-02'),
+            (b'+++\ndate = "2026-01-02" # publication date\n+++\n', '2026-01-02'),
+            (b'+++\ndate = 2026-01-02\n+++\n', '2026-01-02'),
+            (b'+++\ndescription = """\ndate: 1999-02-03\n"""\n+++\n', None),
+        )
+        for head, expected in cases:
+            with self.subTest(head=head), tempfile.TemporaryDirectory() as tmp:
+                f = Path(tmp) / 'notes.md'
+                f.write_bytes(head + b'\n## Context\n\nContext body that should be its own chunk.\n')
+                chunks = builtin.parse_titled_sections(f, 'decisions', {}, Path(tmp))
+                self.assertEqual({c.get('date') for c in chunks}, {expected})
+
     def test_date_falls_back_to_filename_prefix(self):
         with tempfile.TemporaryDirectory() as tmp:
             f = Path(tmp) / '2026-05-05-untitled.md'
@@ -414,6 +443,31 @@ class UnifiedTitlePrecedenceTests(unittest.TestCase):
             chunks = builtin.parse_sections(f, 'docs', {}, Path(tmp))
         self.assertTrue(chunks)
         self.assertEqual(chunks[0]['title'], 'Real Heading')
+
+    def test_an_empty_frontmatter_block_reads_no_title_from_the_body(self):
+        # An empty block closes on the line after it opens: a `title:` line in the
+        # body, above a later rule line, is not the doc title, and the head a lead
+        # strips ends with the block rather than at that rule line.
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / 'doc.md'
+            f.write_text(
+                '---\n---\n\n# Real Heading\n\ntitle: Not The Real Title\n\n## Keep\n\n'
+                'Body long enough to clear the thirty character floor here.\n\n---\n\n'
+                'Tail text long enough to clear the thirty character floor.\n',
+                encoding='utf-8',
+            )
+            chunks = builtin.parse_sections(f, 'docs', {}, Path(tmp))
+            led = builtin.parse_sections(f, 'docs', {'lead_field': 'description'}, Path(tmp))
+        self.assertEqual(chunks[0]['title'], 'Real Heading')
+        self.assertTrue(any('Body long enough' in chunk['content'] for chunk in led))
+
+    def test_frontmatter_that_ends_the_file_still_names_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / 'stub.md'
+            f.write_bytes(b'---\ntitle: Stub Title\n---')
+            chunks = builtin.parse_sections(f, 'docs', {}, Path(tmp))
+        self.assertTrue(chunks)
+        self.assertEqual(chunks[0]['title'], 'Stub Title')
 
     def test_toml_frontmatter_title_resolved(self):
         # `+++` TOML frontmatter with `title = "..."` resolves like YAML `title:`.

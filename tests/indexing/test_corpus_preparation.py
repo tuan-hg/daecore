@@ -22,6 +22,18 @@ def test_frontmatter_reads_only_dates_and_does_not_change_type_text(tmp_path):
     assert parse_frontmatter('---\ntype: decision\n---\nbody') == {}
 
 
+def test_an_empty_front_matter_block_reads_no_date_from_the_body():
+    """An empty block closes on the line after it opens: a date line in the body, above a later rule line, is not
+    the document's date."""
+    assert parse_frontmatter('---\n---\n\nShipped notes.\ndate: 2026-01-02\n\n---\n\nTail.\n') == {}
+    assert parse_frontmatter('---\ndate: 2026-01-02\n---') == {'date': '2026-01-02'}
+
+
+def test_a_toml_block_gives_no_date_even_from_a_date_line_in_its_strings():
+    """Only a YAML block's date and updated lines are read: inside a TOML block such a line can be text."""
+    assert parse_frontmatter('+++\ndescription = """\ndate: 1999-02-03\n"""\n+++\nbody') == {}
+
+
 def test_frontmatter_reads_a_bounded_head_of_a_large_file(tmp_path):
     path = tmp_path / 'large.md'
     path.write_text('---\ndate: 2026-01-02\n---\n' + 'body ' * 100_000, encoding='utf-8')

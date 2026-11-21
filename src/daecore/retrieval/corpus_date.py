@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 
+from daecore.documents._markdown import front_matter
 from daecore.evidence_dates import DATED_IN_DOCUMENT, LAST_COMMITTED
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.relay_support.environment import child_environment
@@ -77,21 +78,20 @@ _REPO_DATES_CACHE: dict[str, tuple[str, dict[str, str] | None]] = {}
 _TRACKED_CACHE: dict[str, tuple[str, frozenset[str]]] = {}
 
 
-_FRONTMATTER_BLOCK_RE = re.compile(r"^---\s*\n(.*?)\n---\s*(?:\n|$)", re.DOTALL)
-
-
 def parse_frontmatter(text: str | None) -> dict[str, str]:
-    """Read only date and updated from a leading YAML frontmatter block.
+    """Read only date and updated from a leading YAML front matter block.
 
     Values retain the existing lowercase timestamp convention. Other keys
     have no structured meaning here; the source text is never changed.
     """
     if not text:
         return {}
-    block_match = _FRONTMATTER_BLOCK_RE.match(text)
-    if not block_match:
+    block_match = front_matter(text)
+    # A TOML block's multi-line strings can hold a `date:` line; these YAML-line
+    # reads would take it for the field.
+    if not block_match or block_match.group(1) != '---':
         return {}
-    block = block_match.group(1)
+    block = block_match.group(2)
     out: dict[str, str] = {}
     for key in ("date", "updated"):
         km = re.search(rf'^{key}:\s*["\']?(.+?)["\']?\s*$', block, re.MULTILINE | re.IGNORECASE)

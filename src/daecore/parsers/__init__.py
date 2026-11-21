@@ -46,7 +46,7 @@ from ._source import (
     source_text_overrides,
 )
 
-PARSER_CONTRACT_VERSION = 10
+PARSER_CONTRACT_VERSION = 11
 
 
 def _ensure_within_repo(p: Path, repo_root: Path) -> Path:
