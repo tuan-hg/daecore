@@ -132,7 +132,7 @@ def _in_file_order(records) -> list:
 
 
 def _file_version(config, record):
-    """The accepted version of the file one mirrored record came from, or None while it has none."""
+    """The record of the file one mirrored record came from, its members, or None while it has none."""
     from daecore.memory.records.origin_rights import mirrored_file
 
     store = MemoryStore(config)

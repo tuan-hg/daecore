@@ -13,7 +13,7 @@ from typing import Any
 from daecore import exception_text, file_read
 from daecore.evidence_identity import EvidenceKind, derive
 from daecore.input_budget import InputBudgetExceeded
-from daecore.memory.canonical.imported_file_schema import FileMember, FileVersion
+from daecore.memory.canonical.imported_file_schema import FileMember, ImportedFile
 from daecore.memory.consent import utc_timestamp
 from daecore.memory.mirrored_documents import MAX_NATIVE_MEMORY_BYTES
 from daecore.memory.native_import.contracts import (
@@ -159,12 +159,14 @@ def _import_file(
     # Identity is decided for the WHOLE file before a single passage is written:
     # matching one passage at a time cannot tell "this heading was renamed" from
     # "this passage was deleted and another appeared".
-    prior_mirrors = _prior_mirrors_for_file(store, source, source_path)
+    relative_path = _source_relative_key(source, item)
+    imported = store.database.read_imported_file(source_id, relative_path)
+    member_ids = [*(member.record_id for member in imported.members), *imported.awaiting] if imported else []
+    # The file's members, wherever they were recorded from, as after their folder moved.
+    prior_mirrors = store.database.read_native_records(member_ids)
     if any(record.metadata.get(SOURCE_ID_KEY) != source_id for record in prior_mirrors):
         raise ValueError('stored native records belong to a different source identity')
-    relative_path = _source_relative_key(source, item)
-    accepted = store.database.read_imported_file(source_id, relative_path)
-    identities = assign_native_identities(source, item, chunks, prior_mirrors, accepted)
+    identities = assign_native_identities(source, item, chunks, prior_mirrors, imported)
     stored = {record.id: record for record in prior_mirrors}
     planned = [
         _plan_passage(
@@ -181,12 +183,21 @@ def _import_file(
     changed = [passage for passage in planned if passage.record is not None]
     report.add_stage_ms('compare', (time.perf_counter() - t_compare) * 1000.0)
     # Nothing to write while every passage is stored as read and the accepted version already says so.
-    held = not changed and (
-        (accepted.digest, accepted.members) == (digest, tuple(members)) if accepted is not None else not members)
-    if not held:
+    held = imported is not None and not changed and (imported.digest, imported.members) == (digest, tuple(members))
+    if held:
+        if members:
+            with store._locked():
+                store.database.clear_native_absence([member.record_id for member in members])
+    else:
+        listed = {member.record_id for member in members}
+        departing = [member.record_id for member in (imported.members if imported else ())
+                     if member.record_id not in listed]
+        awaiting = sorted({*departing, *(record_id for record_id in (imported.awaiting if imported else ())
+                                         if record_id not in listed)})
         t_write = time.perf_counter()
         try:
-            _write_file(store, changed, source_id=source_id, path=relative_path, digest=digest, members=members)
+            _write_file(store, changed, departing, source_id=source_id, path=relative_path, digest=digest,
+                        members=members, awaiting=awaiting)
         finally:
             report.add_stage_ms('write', (time.perf_counter() - t_write) * 1000.0)
     for passage in planned:
@@ -207,15 +218,6 @@ def _import_file(
         # read, parse, and compare for nothing new. Telemetry only.
         report.unchanged_replays += 1
     return {passage.record_id for passage in planned}, True
-
-
-def _prior_mirrors_for_file(
-    store: MemoryStore,
-    source: NativeMemorySource,
-    source_path: str,
-) -> list[Any]:
-    """The mirrors stored for one source file."""
-    return store.database.read_native_file_records(source.consent_key, source_path)
 
 
 @dataclass(frozen=True, slots=True)
@@ -352,15 +354,15 @@ def assign_native_identities(
     item: NativeMemoryFile,
     chunks: list[NativeMemoryChunk],
     prior: list[Any],
-    accepted: FileVersion | None = None,
+    imported: ImportedFile | None = None,
 ) -> dict[int, tuple[str, str]]:
     """Decide which stored mirror each parsed passage IS, for the whole file before anything writes.
 
-    The stored mirrors are the file's accepted version, its members in file
-    order, and the mirrors that left it and await withdrawal; a file with no
-    accepted version yet has its stored mirrors, in the order they record, for
-    one. A passage is its heading lines (the headings above it) and its own
-    words. Strongest evidence first:
+    The stored mirrors are the file's members: its accepted version's passages
+    in file order, and the mirrors without a place, which left the file or lost
+    their places when the version stopped holding, and await withdrawal. A file
+    never read has none. A passage is its heading lines (the headings above it)
+    and its own words. Strongest evidence first:
 
     * the same heading lines and words as a member: the passage stood still, or moved with its section; copies of one
       passage keep their identities in file order, as many as both versions hold;
@@ -377,17 +379,10 @@ def assign_native_identities(
     """
     from daecore.memory.records.origin_rights import mirrored_header_length
 
-    if accepted is not None:
-        stored = {record.id: record for record in prior}
-        members = [stored[member.record_id] for member in accepted.members if member.record_id in stored]
-        listed = {record.id for record in members}
-        pending = sorted((record for record in prior if record.id not in listed), key=lambda record: record.id)
-    else:
-        positions = {}
-        for record in prior:
-            position = (record.metadata or {}).get(CHUNK_INDEX_KEY)
-            positions[record.id] = position if type(position) is int and position >= 0 else len(prior)
-        members, pending = sorted(prior, key=lambda record: (positions[record.id], record.id)), []
+    stored = {record.id: record for record in prior}
+    members = [stored[member.record_id] for member in imported.members] if imported else []
+    pending = sorted((stored[record_id] for record_id in imported.awaiting), key=lambda record: record.id) if (
+        imported) else []
 
     def key(record):
         return _passage_key(record.content, mirrored_header_length(record))
@@ -497,17 +492,21 @@ def _source_relative_key(
 def _write_file(
     store: MemoryStore,
     changed: list[_Planned],
+    departing: list[str],
     *,
     source_id: str,
     path: str,
     digest: str,
     members: list[FileMember],
+    awaiting: list[str],
 ) -> None:
-    """Write one file's changed passages, their entries and its accepted version in one canonical transaction.
+    """Write one file's changed passages, their entries, its accepted version and the memories awaiting withdrawal
+    in one canonical transaction.
 
     The priors are read again under the writer lock, so notes added meanwhile
-    stay while the words they describe do. A held or unreadable prior, or a
-    stored time after this commit's clock, refuses the whole file.
+    stay while the words they describe do. A held or unreadable prior, a stored
+    memory the file does not hold, or a stored time after this commit's clock on
+    a passage written or on one leaving the version, refuses the whole file.
     """
     # Cross-field schema validation belongs on every persistence path, not just
     # the canonical MemoryWriter.remember() write. Native imports construct
@@ -547,10 +546,10 @@ def _write_file(
                 created_at=now,
                 reason='native external memory imported' if prior is None else 'native external memory refreshed',
             ))
-        if refreshed:
-            store.database.require_write_time(refreshed, now)
+        if refreshed or departing:
+            store.database.require_write_time([*refreshed, *departing], now)
         store.database.commit_native_file(records, events, source_id=source_id, path=path, digest=digest,
-                                          imported_at=now.timestamp(), members=members)
+                                          imported_at=now.timestamp(), members=members, awaiting=awaiting)
 
 
 def _preserve_native_notes(record: MemoryRecord, prior: MemoryRecord) -> None:

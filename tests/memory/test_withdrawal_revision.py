@@ -61,7 +61,8 @@ def test_the_change_decides_whether_a_count_snapshot_is_retired(database, store,
             elif change == 'erase':
                 database.commit_erasure({record.id: record.incarnation_id})
             elif change == 'import_remove':
-                database.commit_native_mirror_removal('imported:codex', {record.id})
+                database.commit_native_mirror_removal('imported:codex', {record.id},
+                                                      record.metadata.get('_daecore_source_id') or 'src_removed')
             else:
                 database.commit_correction([make_record('Rewritten imported evidence.', id=record.id,
                                                         origin='imported', metadata=record.metadata)], [])

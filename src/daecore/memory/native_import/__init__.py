@@ -111,6 +111,7 @@ def remove_native_mirror(
             return store.database.commit_native_mirror_removal(
                 consent_key,
                 set(record_ids),
+                consent['source_id'],
             )
     finally:
         store.close()

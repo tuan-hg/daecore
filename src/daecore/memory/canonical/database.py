@@ -239,15 +239,36 @@ class CanonicalDatabase(StoreConnections):
         digest: str,
         imported_at: float,
         members: list[_imported_files.FileMember],
+        awaiting: list[str],
     ) -> None:
         """Persist one refreshed imported file at once: the passages that changed, with their entries and
-        projection work, then the file's accepted version and its members, or none of it."""
+        projection work, then the file's accepted version and the memories awaiting withdrawal, or none of it. A
+        placed member was just read in its file, so any absence evidence it carried goes with the same commit."""
         with mutation_transaction(self, records, events) as conn:
+            _imported_files.require_transition(conn, source_id, path, written=(record.id for record in records),
+                                               members=members, awaiting=awaiting)
             for record in records:
                 _rows.upsert_record(conn, record, force_projection=True)
             _rows.insert_events(conn, events)
-            _imported_files.write_version(conn, source_id, path, digest=digest, imported_at=imported_at,
-                                          members=members)
+            _imported_files.write_file(conn, source_id, path, digest=digest, imported_at=imported_at,
+                                       members=members, awaiting=awaiting)
+            _mirrors.clear_absence(conn, (member.record_id for member in members))
+
+    @_requires_store_effect(Effect.MUTATE)
+    def clear_native_absence(self, record_ids: list[str]) -> None:
+        """Forget the absence evidence of passages a refresh found unchanged in their file, writing only when some
+        exists: the reconciliation that follows would clear it, and a crash before that must not leave a passage
+        that came back one look from deletion."""
+        conn = self._connection()
+        if not _mirrors.has_absence(conn, record_ids):
+            return
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            _mirrors.clear_absence(conn, record_ids)
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
 
     @_requires_store_effect(Effect.MUTATE)
     def commit_correction(
@@ -479,6 +500,7 @@ class CanonicalDatabase(StoreConnections):
         self,
         consent_key: str,
         record_ids: set[str],
+        source_id: str,
     ) -> int:
         """Atomically validate and remove one revoked native-source mirror.
 
@@ -494,6 +516,8 @@ class CanonicalDatabase(StoreConnections):
             current_ids = set(_mirrors.record_ids(conn, consent_key))
             if current_ids != record_ids:
                 raise ValueError('native mirror changed after removal planning; re-run the plan')
+            # Its file versions go with the source, an empty file's included, which no record names.
+            _imported_files.forget_source(conn, source_id)
             if not record_ids:
                 conn.commit()
                 return 0

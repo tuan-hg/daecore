@@ -6,12 +6,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from daecore import file_probe
 from daecore.memory.canonical.mirror_evidence import MirrorObservation, observe_mirror_presence
 from daecore.memory.native_import.contracts import (
     NativeImportReport,
     NativeMemorySource,
     NativeReconciliation,
 )
+from daecore.memory.records.origin_rights import SOURCE_RELATIVE_PATH_KEY
 from daecore.memory.records.schema import MemoryRecord
 from daecore.memory.store import MemoryStore
 
@@ -42,6 +44,7 @@ def _reconcile_native_records(
     reconciliation: NativeReconciliation,
     source_id: str,
     reproject_unchanged: bool,
+    read_files: dict[str, Path],
     paths: tuple[str | Path, ...] | None = None,
 ) -> int:
     """Apply fail-open per-record mirror evidence in one store transaction.
@@ -56,11 +59,14 @@ def _reconcile_native_records(
     source = sources[0]
     if any(item.consent_key != source.consent_key for item in sources[1:]):
         raise ValueError('native reconciliation sources must share one consent key')
-    positive_paths = {
-        _path_identity(path) for path in reconciliation.positive_removed_paths
+    # A deletion counts only while it holds. A path back by the time the source is held is no evidence that it
+    # left, and the read that missed it is stale: nothing at or below it is judged on this look.
+    returned = [path for path in reconciliation.positive_removed_paths if file_probe.path_exists(path)]
+    positive_paths = {_path_identity(path) for path in reconciliation.positive_removed_paths} - {
+        _path_identity(path) for path in returned
     }
     blocked_roots = tuple(
-        _path_identity(path).rstrip('/') for path in blocked_source_paths
+        _path_identity(path).rstrip('/') for path in (*blocked_source_paths, *returned)
     )
     scope = None if paths is None else tuple(_path_identity(path) for path in paths)
     report.transient_unavailable_sources += sum(
@@ -69,7 +75,7 @@ def _reconcile_native_records(
     withdrawn: set[str] = set()
     state_updates: dict[str, Any | None] = {}
     with store._locked():
-        records = store._database.read_records()
+        records = store._database.read_native_source_records(source.consent_key)
         prior_states = store._database.read_mirror_presence_states()
         for record in records.values():
             if not _record_belongs_to_native_source(record, source):
@@ -77,7 +83,7 @@ def _reconcile_native_records(
             metadata = record.metadata or {}
             if metadata.get('_daecore_source_id') != source_id:
                 raise ValueError('stored native records belong to a different source identity')
-            source_path = metadata.get('_daecore_source_path')
+            source_path = _current_path(metadata, sources, read_files)
             source_identity = (
                 _path_identity(str(source_path)) if source_path else None
             )
@@ -144,6 +150,18 @@ def _reconcile_native_records(
         record.id not in withdrawn and _record_belongs_to_native_source(record, source)
         for record in records.values()
     )
+
+
+def _current_path(metadata: dict, sources: tuple[NativeMemorySource, ...], read_files: dict[str, Path]) -> str | None:
+    """Where one mirrored record's file is now: the path it was stored with while a scanned root still holds it,
+    otherwise where this pass read that file, by its path within the source. A memory that left its file is not
+    written again, so after the folder moves it still names the old place; a file this pass did not read is not
+    judged by it."""
+    stored = metadata.get('_daecore_source_path')
+    if _route_for_record(stored, sources) is not None:
+        return stored
+    found = read_files.get(metadata.get(SOURCE_RELATIVE_PATH_KEY))
+    return str(found) if found is not None else stored
 
 
 def _route_for_record(

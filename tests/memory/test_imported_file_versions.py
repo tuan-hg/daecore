@@ -1,9 +1,10 @@
-"""Each imported file keeps one accepted version: its passages in file order, the memories they are, and where
-their words lie. The version is written with the passages that changed, in one transaction, or not at all."""
+"""Each imported file keeps its members: its accepted version, the passages in file order, the memories they are
+and where their words lie, and the memories that left it and await withdrawal. A file's record is written with the
+passages that changed, in one transaction, or not at all."""
 from __future__ import annotations
 
 import hashlib
-from contextlib import closing
+from contextlib import closing, suppress
 from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -15,9 +16,18 @@ from daecore.memory.native_import import (
     NativeReconciliation,
     discover_native_memory_sources,
     import_native_memory_sources,
+    native_mirror_record_ids,
+    remove_native_mirror,
 )
+from daecore.memory.records.origin_rights import mirrored_file
 from daecore.memory.store import MemoryStore
-from tests._helpers.native_import import _config, _file_version, _grant_consent, _wire_home
+from tests._helpers.native_import import (
+    _config,
+    _file_version,
+    _grant_consent,
+    _revoke_consent,
+    _wire_home,
+)
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
@@ -45,12 +55,19 @@ class _Folder:
             return {record.id: record for record in store.list_records(include_inactive=True)}
 
     def state(self):
-        """Every stored memory as written, every entry, and each file's version."""
+        """Every stored memory as written, every entry, and each file's record."""
         with closing(MemoryStore(self.config)) as store:
             records = store.list_records(include_inactive=True)
             entries = [event.to_dict() for event in store.database.list_events()]
         return ({record.id: record.to_dict() for record in records}, entries,
                 {record.metadata['_daecore_source_path']: _file_version(self.config, record) for record in records})
+
+    def missing(self) -> dict[str, int]:
+        """How many looks have found each memory missing, for the memories found missing at all."""
+        with closing(MemoryStore(self.config)) as store:
+            return {record_id: state.missing_readable_epochs
+                    for record_id, state in store.database.read_mirror_presence_states().items()
+                    if state.missing_readable_epochs}
 
 
 @pytest.fixture
@@ -64,22 +81,70 @@ def _version(folder: _Folder, name: str = 'MEMORY.md'):
     return _file_version(folder.config, record)
 
 
+def _look(epoch: str) -> NativeReconciliation:
+    """One observation of the folder, needing no wait after the one before."""
+    return NativeReconciliation(epoch_id=epoch, observed_at=datetime.now(tz=UTC), minimum_epoch_separation=timedelta(0))
+
+
+def _seen_gone(path, epoch: str = 'gone') -> NativeReconciliation:
+    """A reconciliation that observed ``path`` deleted, needing no wait between looks."""
+    return replace(_look(epoch), positive_removed_paths=(path,))
+
+
+def _without(folder: _Folder, path):
+    """The folder as a read made while ``path`` was gone saw it."""
+    source = discover_native_memory_sources(folder.home)[0]
+    return replace(source, files=tuple(item for item in source.files if item.path.name != path.name))
+
+
+def _hold(folder: _Folder, record) -> str:
+    """Damage one stored memory and hold it, as a store that cannot read it does; returns its intact bytes."""
+    import json
+
+    from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
+
+    with closing(MemoryStore(folder.config)) as store:
+        connection = store.database._connection()
+        intact = connection.execute('SELECT payload FROM records WHERE id = ?', (record.id,)).fetchone()[0]
+        damaged = json.dumps({**json.loads(intact), 'schema_version': -1}, sort_keys=True)
+        connection.execute('UPDATE records SET payload = ? WHERE id = ?', (damaged, record.id))
+        assert create_hold(connection, record_id=record.id, raw_payload=damaged,
+                           failure=PayloadFailure('payload_schema_invalid', -1),
+                           current_runtime_identity='test-runtime')
+        connection.commit()
+    return intact
+
+
+def _release(folder: _Folder, record, intact: str) -> None:
+    """Repair a held memory's bytes and release its hold."""
+    from daecore.memory.canonical.record_holds import payload_sha256, release_hold
+
+    with closing(MemoryStore(folder.config)) as store:
+        connection = store.database._connection()
+        connection.execute('UPDATE records SET payload = ? WHERE id = ?', (intact, record.id))
+        release_hold(connection, record_id=record.id, raw_hash=payload_sha256(intact),
+                     current_runtime_identity='test-runtime')
+        connection.commit()
+
+
 def test_a_version_lists_each_passage_in_file_order_where_its_words_lie(folder):
-    text = '# Group\n\nScope words.\n\n## Tips\n\n    Use Decimal.\n'
+    text = '# Group 🧭\r\n\r\nScope wörds.\r\n\r\n## Tips\r\n\r\n    Use Decimal — always.\r\n'
     folder.write('MEMORY.md', text)
     folder.sync()
 
     version, records = _version(folder), folder.records()
 
-    data = text.encode('utf-8')
-    assert version.digest == hashlib.sha256(data).hexdigest()
+    # The digest is of the bytes read; the spans are UTF-8 offsets in the normalized text.
+    assert version.digest == hashlib.sha256(text.encode('utf-8')).hexdigest()
+    normalized = text.replace('\r\n', '\n').encode('utf-8')
     assert [records[member.record_id].content for member in version.members] == [
-        '# Group\n\nScope words.', '# Group\n\n## Tips\n\n    Use Decimal.']
+        '# Group 🧭\n\nScope wörds.', '# Group 🧭\n\n## Tips\n\n    Use Decimal — always.']
     for member in version.members:
         record = records[member.record_id]
         assert member.incarnation_id == record.incarnation_id
         assert member.passage_digest == record.metadata['_daecore_chunk_hash'].removeprefix('sha256:')
-        assert record.content.endswith(data[member.words_start:member.words_end].decode('utf-8'))
+        words = record.content[record.metadata.get('_daecore_header_length', 0):]
+        assert normalized[member.words_start:member.words_end].decode('utf-8') == words
 
 
 def test_a_replayed_file_keeps_its_version_and_an_edit_accepts_the_next(folder):
@@ -93,7 +158,7 @@ def test_a_replayed_file_keeps_its_version_and_an_edit_accepts_the_next(folder):
     folder.write('MEMORY.md', '## A\n\nAlpha.\n\n## B\n\nBeta, edited.\n')
     folder.sync()
     second = _version(folder)
-    assert second.version == first.version + 1
+    assert second.digest != first.digest
     assert [member.record_id for member in second.members] == [member.record_id for member in first.members]
 
 
@@ -161,7 +226,7 @@ def test_a_refresh_of_one_file_judges_no_other_file(folder):
     assert folder.sync().records_pending_removal == 1
 
 
-def test_a_deleted_file_leaves_with_its_version(folder):
+def test_a_deleted_file_leaves_with_its_record(folder):
     folder.write('memory_summary.md', '## B\n\nBeta.\n')
     folder.sync()
     path = folder.path / 'memory_summary.md'
@@ -169,17 +234,14 @@ def test_a_deleted_file_leaves_with_its_version(folder):
     assert _file_version(folder.config, record) is not None
     path.unlink()
 
-    report = folder.sync(file=path, reconciliation=NativeReconciliation(
-        epoch_id='deleted', observed_at=datetime.now(tz=UTC), minimum_epoch_separation=timedelta(0),
-        positive_removed_paths=(path,),
-    ))
+    report = folder.sync(file=path, reconciliation=_seen_gone(path, 'deleted'))
 
     assert report.records_withdrawn == 1
     assert record.id not in folder.records()
     assert _file_version(folder.config, record) is None
 
 
-def test_a_blank_file_keeps_no_version_and_its_passages_await_removal(folder):
+def test_a_blank_file_keeps_its_passage_awaiting_and_hands_it_to_nothing_new(folder):
     folder.write('MEMORY.md', '## A\n\nAlpha.\n')
     folder.sync()
     (record,) = folder.records().values()
@@ -188,4 +250,284 @@ def test_a_blank_file_keeps_no_version_and_its_passages_await_removal(folder):
     report = folder.sync()
 
     assert report.records_pending_removal == 1
+    blank = _file_version(folder.config, record)
+    assert (blank.digest, blank.members, blank.awaiting) == (
+        hashlib.sha256(b'\n   \n').hexdigest(), (), (record.id,))
+    # An unrelated passage written before the removal is confirmed is a new memory, not the waiting one.
+    folder.write('MEMORY.md', '## B\n\nBeta.\n')
+    folder.sync()
+    current = _file_version(folder.config, record)
+    (member,) = current.members
+    assert (member.record_id != record.id, current.awaiting) == (True, (record.id,))
+
+
+def test_a_file_without_memories_keeps_no_record(folder):
+    """A file of headings alone has no member, and an emptied file's record goes with its last waiting memory."""
+    folder.write('memory_summary.md', '# Only headings\n\n## Here\n')
+    folder.write('MEMORY.md', '## A\n\nAlpha.\n')
+    folder.sync()
+    folder.write('MEMORY.md', '\n')
+    folder.sync()
+    path = folder.path / 'MEMORY.md'
+    path.unlink()
+
+    assert folder.sync(file=path, reconciliation=_seen_gone(path)).records_withdrawn == 1
+
+    assert folder.records() == {}
+    with closing(MemoryStore(folder.config)) as store:
+        connection = store.database._connection()
+        assert connection.execute('SELECT count(*) FROM imported_files').fetchone()[0] == 0
+
+
+def test_a_passage_a_write_lists_carries_no_absence_evidence(folder):
+    """A file's write clears the absence evidence of every passage it places, in the same commit: a crash before the
+    reconciliation that follows cannot leave a passage that came back one look from deletion."""
+    folder.write('MEMORY.md', '## A\n\nAlpha.\n\n## B\n\nBeta.\n')
+    folder.sync()
+    version = _version(folder)
+    back = folder.records()[version.members[1].record_id]
+    folder.write('MEMORY.md', '## A\n\nAlpha.\n')
+    assert folder.sync().records_pending_removal == 1
+    assert folder.missing() == {back.id: 1}
+    with closing(MemoryStore(folder.config)) as store:
+        current = store.database.read_imported_file(*mirrored_file(back.metadata))
+        assert current.awaiting == (back.id,)
+        store.database.commit_native_file([], [], source_id=mirrored_file(back.metadata)[0],
+                                          path=mirrored_file(back.metadata)[1], digest=current.digest,
+                                          imported_at=current.imported_at,
+                                          members=[*current.members, version.members[1]], awaiting=[])
+    assert folder.missing() == {}
+
+
+def test_a_file_read_back_unchanged_forgets_its_passages_absence_in_the_read(folder, monkeypatch):
+    """A file back byte for byte clears its passages' absence evidence as it is read, before the reconciliation
+    that follows: after a crash between the two, and a stale deletion after that, its removal still takes two new
+    looks."""
+    class _Crash(Exception):
+        pass
+
+    def crash(*args, **kwargs):
+        raise _Crash
+
+    folder.write('memory_summary.md', '## B\n\nBeta.\n')
+    folder.sync()
+    path = folder.path / 'memory_summary.md'
+    (member,) = _version(folder, 'memory_summary.md').members
+    path.unlink()
+    assert folder.sync(reconciliation=_look('gone-once')).records_pending_removal == 1
+    folder.write('memory_summary.md', '## B\n\nBeta.\n')
+    with monkeypatch.context() as patched, suppress(_Crash):
+        # The reconciliation after the read stops at its first read, as a process killed there would.
+        patched.setattr(CanonicalDatabase, 'read_native_source_records', crash)
+        folder.sync(reconciliation=_look('back'))
+    assert folder.missing() == {}
+
+    stale = import_native_memory_sources(folder.config, [_without(folder, path)], file=path,
+                                         reconciliation=_seen_gone(path, 'stale'))
+    assert (stale.records_withdrawn, folder.missing()) == (0, {})
+    path.unlink()
+    assert folder.sync(reconciliation=_look('gone-1')).records_withdrawn == 0
+    assert folder.sync(reconciliation=_look('gone-2')).records_withdrawn == 1
+
+
+def test_a_file_refresh_leaves_a_file_its_folder_could_not_read_unjudged(folder):
+    folder.write('memory_summary.md', '## B\n\nBeta.\n')
+    folder.sync()
+    path = folder.path / 'memory_summary.md'
+    unread = replace(_without(folder, path), blocked_files=(path,))
+
+    for epoch in ('first', 'second'):
+        report = import_native_memory_sources(folder.config, [unread], file=path, reconciliation=_look(epoch))
+        assert (report.records_pending_removal, report.records_withdrawn) == (0, 0)
+
+
+def test_a_deletion_seen_earlier_judges_nothing_once_the_file_is_back(folder):
+    """A read made while the file was gone already counted it missing once; the file is back when a deletion seen
+    before is acted on, so that stale read cannot count as the second look."""
+    folder.write('memory_summary.md', '## B\n\nBeta.\n')
+    folder.sync()
+    path = folder.path / 'memory_summary.md'
+    (member,) = _version(folder, 'memory_summary.md').members
+    assert import_native_memory_sources(folder.config, [_without(folder, path)],
+                                        reconciliation=_look('missed')).records_pending_removal == 1
+
+    report = import_native_memory_sources(folder.config, [_without(folder, path)], file=path,
+                                          reconciliation=_seen_gone(path))
+
+    assert (report.records_withdrawn, report.records_pending_removal) == (0, 0)
+    assert member.record_id in folder.records() and folder.missing() == {member.record_id: 1}
+
+
+def test_a_deleted_member_takes_the_places_of_its_files_others(folder):
+    """A memory deleted from its place leaves a version that no longer says what the file holds: the file keeps no
+    digest, and its held member waits without a place."""
+    folder.write('memory_summary.md', '## A\n\nAlpha.\n\n## B\n\nBeta.\n')
+    folder.sync()
+    readable, held = (folder.records()[member.record_id] for member in _version(folder, 'memory_summary.md').members)
+    _hold(folder, held)
+    path = folder.path / 'memory_summary.md'
+    path.unlink()
+
+    report = folder.sync(file=path, reconciliation=_seen_gone(path))
+
+    assert report.records_withdrawn == 1
+    left = _file_version(folder.config, readable)
+    assert (left.digest, left.members, left.awaiting) == (None, (), (held.id,))
+
+
+def test_a_memory_that_lost_its_place_returns_only_by_its_exact_words(folder):
+    """Once its file's version stopped holding, a memory is claimed again only by its own words: an unrelated passage
+    in the recreated file is a new memory, not the survivor."""
+    folder.write('memory_summary.md', '## A\n\nAlpha.\n\n## B\n\nBeta.\n')
+    folder.sync()
+    held = folder.records()[_version(folder, 'memory_summary.md').members[1].record_id]
+    intact = _hold(folder, held)
+    path = folder.path / 'memory_summary.md'
+    path.unlink()
+    assert folder.sync(file=path, reconciliation=_seen_gone(path)).records_withdrawn == 1
+    _release(folder, held, intact)
+
+    folder.write('memory_summary.md', '## C\n\nGamma.\n')
+    folder.sync()
+    (new,) = _version(folder, 'memory_summary.md').members
+    assert new.record_id != held.id
+    folder.write('memory_summary.md', '## C\n\nGamma.\n\n## B\n\nBeta.\n')
+    folder.sync()
+    assert [member.record_id for member in _version(folder, 'memory_summary.md').members] == [new.record_id, held.id]
+
+
+def test_a_passage_back_after_its_folder_moved_keeps_its_memory(folder, tmp_path, monkeypatch):
+    """A memory waiting for withdrawal is found by its id, not where its file was: after the folder moves, its
+    edited words coming back are the same memory."""
+    import shutil
+
+    folder.write('MEMORY.md', '## A\n\nAlpha.\n\n## B\n\nBeta.\n')
+    folder.sync()
+    second = _version(folder).members[1].record_id
+    folder.write('MEMORY.md', '## A\n\nAlpha.\n\n## B\n\nBeta, edited.\n')
+    folder.sync()
+    assert _version(folder).members[1].record_id == second
+    folder.write('MEMORY.md', '## A\n\nAlpha.\n')
+    folder.sync()
+    moved = tmp_path / 'codex-elsewhere'
+    shutil.move(str(folder.home / '.codex'), str(moved))
+    monkeypatch.setenv('CODEX_HOME', str(moved))
+    folder.path = moved / 'memories'
+
+    folder.write('MEMORY.md', '## A\n\nAlpha.\n\n## B\n\nBeta, edited.\n')
+    folder.sync()
+
+    assert _version(folder).members[1].record_id == second
+
+
+def test_a_passage_gone_after_its_folder_moved_is_withdrawn_where_its_file_is_now(folder, tmp_path, monkeypatch):
+    """A memory that leaves its file is not written again, so it still names the folder's old place; its absence is
+    judged where the file is now, and two looks there withdraw it."""
+    import shutil
+
+    folder.write('MEMORY.md', '## A\n\nAlpha.\n\n## B\n\nBeta.\n')
+    folder.sync()
+    gone = _version(folder).members[1].record_id
+    moved = tmp_path / 'codex-elsewhere'
+    shutil.move(str(folder.home / '.codex'), str(moved))
+    monkeypatch.setenv('CODEX_HOME', str(moved))
+    folder.path = moved / 'memories'
+    folder.write('MEMORY.md', '## A\n\nAlpha.\n')
+
+    assert folder.sync(reconciliation=_look('one')).records_pending_removal == 1
+    assert folder.sync(reconciliation=_look('two')).records_withdrawn == 1
+    assert gone not in folder.records()
+
+
+def test_a_write_cannot_drop_a_memory_its_file_holds(folder):
+    """A memory leaves its file's record only when it is deleted: a write whose list leaves out a waiting member is
+    refused whole."""
+    folder.write('MEMORY.md', '## A\n\nAlpha.\n\n## B\n\nBeta.\n')
+    folder.sync()
+    folder.write('MEMORY.md', '## A\n\nAlpha.\n')
+    folder.sync()
+    (record,) = (record for record in folder.records().values() if record.content == '## A\n\nAlpha.')
+    source_id, path = mirrored_file(record.metadata)
+    before = _file_version(folder.config, record)
+    assert len(before.awaiting) == 1
+
+    with closing(MemoryStore(folder.config)) as store, pytest.raises(Exception, match='gain or lose'):
+        store.database.commit_native_file([], [], source_id=source_id, path=path, digest=before.digest,
+                                          imported_at=before.imported_at, members=list(before.members), awaiting=[])
+
+    assert _file_version(folder.config, record) == before
+
+
+def test_a_new_passage_cannot_take_over_a_memory_its_file_does_not_hold(folder):
+    """A file's write rewrites only its own members: a stored memory under the id a new passage would take, but in
+    no file, refuses the file rather than being overwritten."""
+    folder.write('memory_summary.md', '## A\n\nAlpha.\n')
+    folder.sync()
+    (member,) = _version(folder, 'memory_summary.md').members
+    before = folder.records()[member.record_id]
+    with closing(MemoryStore(folder.config)) as store:
+        connection = store.database._connection()
+        connection.execute('DELETE FROM imported_file_members WHERE record_id = ?', (member.record_id,))
+        connection.execute('DELETE FROM imported_files WHERE source_id = ? AND path = ?', mirrored_file(before.metadata))
+        connection.commit()
+    folder.write('memory_summary.md', '## A\n\nAlpha.\n\n## B\n\nBeta.\n')
+
+    report = folder.sync()
+
+    assert len(report.errors) == 1 and 'cannot take over' in report.errors[0]
+    assert folder.records()[member.record_id].to_dict() == before.to_dict()
+
+
+def test_a_passage_leaving_its_file_refuses_the_file_while_stored_after_the_clock(folder):
+    from tests._helpers.memory_state import set_exact_record_state
+
+    folder.write('MEMORY.md', '## A\n\nAlpha.\n\n## B\n\nBeta.\n')
+    folder.sync()
+    leaving = folder.records()[_version(folder).members[1].record_id]
+    ahead = deepcopy(leaving)
+    ahead.updated_at = leaving.updated_at + timedelta(days=1)
+    with closing(MemoryStore(folder.config)) as store:
+        set_exact_record_state(store, [ahead])
+    before = folder.state()
+    folder.write('MEMORY.md', '## A\n\nAlpha.\n')
+
+    report = folder.sync()
+
+    assert len(report.errors) == 1 and 'precedes retained state' in report.errors[0]
+    assert folder.state() == before
+
+
+def test_a_refresh_reads_only_its_own_sources_memories(folder):
+    """Reconciling a source decodes that source's mirrors alone: a damaged memory elsewhere in the store is left
+    exactly as it was, not put on hold by an import."""
+    folder.write('MEMORY.md', '## A\n\nAlpha.\n')
+    folder.sync()
+    with closing(MemoryStore(folder.config)) as store:
+        owned = store.remember('An owned note kept apart from every import.').record
+        connection = store.database._connection()
+        connection.execute('UPDATE records SET payload = ? WHERE id = ?', ('{', owned.id))
+        connection.commit()
+    folder.write('MEMORY.md', '## A\n\nAlpha, edited.\n')
+
+    assert folder.sync().records_updated == 1
+
+    with closing(MemoryStore(folder.config)) as store:
+        connection = store.database._connection()
+        assert connection.execute('SELECT COUNT(*) FROM record_holds').fetchone()[0] == 0
+        assert connection.execute('SELECT payload FROM records WHERE id = ?', (owned.id,)).fetchone()[0] == '{'
+
+
+def test_disconnecting_a_source_drops_its_file_records(folder):
+    folder.write('MEMORY.md', '## A\n\nAlpha.\n')
+    folder.sync()
+    (record,) = folder.records().values()
+    folder.write('MEMORY.md', '\n')
+    folder.sync()
+    assert _file_version(folder.config, record).awaiting == (record.id,)
+    source = discover_native_memory_sources(folder.home)[0]
+    _revoke_consent(source)
+
+    remove_native_mirror(folder.config, source.consent_key, native_mirror_record_ids(folder.config, source.consent_key))
+
+    assert folder.records() == {}
     assert _file_version(folder.config, record) is None

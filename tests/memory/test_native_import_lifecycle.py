@@ -484,6 +484,7 @@ def test_unreadable_directory_preserves_only_its_mirrored_subtree(
         cfg, [source], reconciliation=_reconciliation(1),
     )
 
+    removed.unlink()
     refreshed = replace(
         source,
         files=(),

@@ -120,34 +120,41 @@ class RecordReads:
             consent_key,
         )
 
-    def read_native_file_records(self, consent_key: str, source_path: str) -> list[MemoryRecord]:
-        """Read the mirrors stored for one source file through its index.
+    def read_native_source_records(self, consent_key: str) -> dict[str, MemoryRecord]:
+        """Return ``{id: MemoryRecord}`` for one consent unit's readable mirrors, found through its index."""
+        documents = self._documents(
+            'r.id, r.document AS payload',
+            "record_queries q JOIN records r ON r.id = q.id WHERE q.origin = 'imported' "
+            'AND q.source_consent_key = ? AND r.id NOT IN (SELECT record_id FROM record_holds)',
+            (consent_key,), memory='r.id', correction_facts=False)
+        return {record.id: record for row, facts in documents if (record := self._document(row, facts)) is not None}
 
-        An unreadable or held member refuses reconciliation instead of being
-        mistaken for a new passage.
+    def read_native_records(self, record_ids: list[str]) -> list[MemoryRecord]:
+        """Read one imported file's members by id, in the order given.
+
+        A missing, held or unreadable member refuses the file's refresh
+        instead of being mistaken for a new passage.
         """
-        rows = self._connection().execute(
-            'SELECT r.id, r.document AS payload, h.record_id AS held FROM record_queries q '
-            'JOIN records r ON r.id = q.id '
-            'LEFT JOIN record_holds h ON h.record_id = r.id '
-            "WHERE q.origin = 'imported' AND q.source_consent_key = ? "
-            'AND q.source_path = ? ORDER BY r.id',
-            (consent_key, source_path),
-        ).fetchall()
+        connection, rows = self._connection(), {}
+        for offset in range(0, len(record_ids), 400):
+            batch = record_ids[offset:offset + 400]
+            rows.update((row['id'], row) for row in connection.execute(
+                'SELECT r.id, r.document AS payload, h.record_id AS held FROM records r '
+                'LEFT JOIN record_holds h ON h.record_id = r.id '
+                f'WHERE r.id IN ({",".join("?" * len(batch))})', batch))
         records = []
-        for row in rows:
-            record = None if row['held'] is not None else self._decode_or_hold(row)
+        for record_id in record_ids:
+            row = rows.get(record_id)
+            record = None if row is None or row['held'] is not None else self._decode_or_hold(row)
             if record is None:
                 raise MemoryStoreIntegrityError(
-                    f'native file reconciliation cannot read {row["id"]}; '
-                    'run `daecore doctor -v`'
-                )
+                    f'native file reconciliation cannot read {record_id}; run `daecore doctor -v`')
             records.append(record)
         return records
 
-    def read_imported_file(self, source_id: str, path: str) -> _imported_files.FileVersion | None:
-        """The accepted version of one imported file, or None while it has none."""
-        return _imported_files.read_version(self._connection(), source_id, path)
+    def read_imported_file(self, source_id: str, path: str) -> _imported_files.ImportedFile | None:
+        """One imported file's members, or None while it has none."""
+        return _imported_files.read_file(self._connection(), source_id, path)
 
     def mirrored_pieces_at(self, consent_key: str, source_id: str, source_path: str, content_hash: str,
                            positions: Iterable[int]) -> list[MemoryRecord]:

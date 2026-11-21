@@ -233,6 +233,7 @@ def test_bulk_record_removals_share_the_same_occurrence_rule(tmp_path, mutation,
         store.database.commit_native_mirror_removal(
             'imported:codex',
             {removed.id},
+            removed.metadata.get('_daecore_source_id') or 'src_removed',
         )
     else:
         store.database.commit_erasure({removed.id: removed.incarnation_id})

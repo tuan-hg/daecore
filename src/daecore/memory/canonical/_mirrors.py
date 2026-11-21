@@ -141,6 +141,23 @@ def remove(conn, record_ids):
     return len(ordered)
 
 
+def clear_absence(conn, record_ids):
+    'Forget the absence evidence of mirrors a read just found in their file.'
+    ordered = sorted(record_ids)
+    for offset in range(0, len(ordered), 400):
+        batch = ordered[offset:offset + 400]
+        conn.execute(f'DELETE FROM mirror_reconcile_state WHERE record_id IN ({",".join("?" * len(batch))})', batch)
+
+
+def has_absence(conn, record_ids) -> bool:
+    'Whether any of these mirrors carries absence evidence.'
+    ordered = sorted(record_ids)
+    return any(
+        conn.execute(f'SELECT 1 FROM mirror_reconcile_state WHERE record_id IN ({",".join("?" * len(batch))}) LIMIT 1',
+                     batch).fetchone() is not None
+        for batch in (ordered[offset:offset + 400] for offset in range(0, len(ordered), 400)))
+
+
 def _delete(conn, ordered):
     'Delete mirrors with everything stored for them, and withdraw them from search.'
     _rows.advance_links_revision(conn, ordered)

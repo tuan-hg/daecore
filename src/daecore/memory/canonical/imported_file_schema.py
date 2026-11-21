@@ -1,15 +1,21 @@
-"""Canonical, machine-local versions of imported agent memory files; transfer never carries them.
+"""Canonical, machine-local records of imported agent memory files; transfer never carries them.
 
-An imported file has one accepted version while it holds passages: the digest
-of the bytes the importer read and cut, when it did, and its members, the
-passages in file order, each with the memory it is, that memory's incarnation,
-the passage's digest and where the passage's own words lie in the normalized
-file text, as UTF-8 byte offsets. A file is named as an indexed document is: its
-source's identity and its path within that source. The importer writes a
-file's version in the same transaction as the passages that changed, so a
-reader never sees members that disagree with the stored memories. A file that
-holds no passages has no version, and a memory leaves its file's members when
-it is deleted.
+Every imported memory is a member of one file of its source, named as an indexed
+document is: its source's identity and its path within that source. Once the
+importer has read the file, its record holds the accepted version: the digest of
+the bytes it read and cut, when it did, and the placed members, the passages in
+file order, each with the memory it is, that memory's incarnation, the passage's
+digest and where the passage's own words lie in the normalized file text, as
+UTF-8 byte offsets. A memory that left the file stays a member, with no place,
+while it awaits withdrawal, so a refresh finds it by id however the file is
+reached. A file keeps its record while it has a member.
+
+The importer writes a file's record in the same transaction as the passages that
+changed, so a reader never sees members that disagree with the stored memories.
+A deleted memory leaves its file. One that had a place leaves an accepted
+version that no longer says what the file holds: the record keeps no digest, and
+its other members lose their places, to be claimed again only by an exact
+return. Every record of a source goes when the source is disconnected.
 """
 from dataclasses import dataclass
 
@@ -23,29 +29,30 @@ def _digest(column):
 
 
 def _count(column, *, least):
-    return f"{column} INTEGER NOT NULL CHECK (typeof({column})='integer' AND {column}>={least})"
+    return f"{column} INTEGER CHECK ({column} IS NULL OR (typeof({column})='integer' AND {column}>={least}))"
 
 
 IMPORTED_FILE_TABLES = {
     'imported_files': f"""CREATE TABLE IF NOT EXISTS imported_files (
     source_id TEXT NOT NULL CHECK (length(source_id)>0),
     path TEXT NOT NULL CHECK (length(path)>0),
-    {_count('version', least=1)},
-    digest TEXT NOT NULL CHECK ({_digest('digest')}),
+    digest TEXT CHECK (digest IS NULL OR ({_digest('digest')})),
     imported_at REAL NOT NULL CHECK (typeof(imported_at) IN ('integer','real')
         AND imported_at BETWEEN -62135596800 AND 253402300800),
     PRIMARY KEY (source_id, path)
 ) WITHOUT ROWID""",
     'imported_file_members': f"""CREATE TABLE IF NOT EXISTS imported_file_members (
+    record_id TEXT PRIMARY KEY CHECK ({_RECORD_CHECK}),
     source_id TEXT NOT NULL,
     path TEXT NOT NULL,
     {_count('ordinal', least=0)},
-    record_id TEXT NOT NULL UNIQUE CHECK ({_RECORD_CHECK}),
-    incarnation_id TEXT NOT NULL CHECK ({_digest('incarnation_id')}),
-    passage_digest TEXT NOT NULL CHECK ({_digest('passage_digest')}),
+    incarnation_id TEXT CHECK (incarnation_id IS NULL OR ({_digest('incarnation_id')})),
+    passage_digest TEXT CHECK (passage_digest IS NULL OR ({_digest('passage_digest')})),
     {_count('words_start', least=0)},
-    words_end INTEGER NOT NULL CHECK (typeof(words_end)='integer' AND words_end>=words_start),
-    PRIMARY KEY (source_id, path, ordinal)
+    words_end INTEGER CHECK (words_end IS NULL OR (typeof(words_end)='integer' AND words_end>=words_start)),
+    CHECK ((ordinal IS NULL)=(incarnation_id IS NULL) AND (ordinal IS NULL)=(passage_digest IS NULL)
+        AND (ordinal IS NULL)=(words_start IS NULL) AND (ordinal IS NULL)=(words_end IS NULL)),
+    UNIQUE (source_id, path, ordinal)
 ) WITHOUT ROWID""",
 }
 
@@ -62,10 +69,11 @@ class FileMember:
 
 
 @dataclass(frozen=True, slots=True)
-class FileVersion:
-    """A file's accepted version: its number, the digest of the bytes read, when, and its members in file order."""
+class ImportedFile:
+    """An imported file's members: its accepted version, as the digest of the bytes read (None once a placed member
+    was deleted), when, and the placed members in file order; and the memories awaiting withdrawal, by id."""
 
-    version: int
-    digest: str
+    digest: str | None
     imported_at: float
     members: tuple[FileMember, ...]
+    awaiting: tuple[str, ...]

@@ -18,7 +18,7 @@ from daecore.memory.native_import.contracts import (
     NativeReconciliation,
     SkippedItem,
 )
-from daecore.memory.native_import.mapping import _import_file
+from daecore.memory.native_import.mapping import _import_file, _source_relative_key
 from daecore.memory.native_import.reconcile import (
     _new_reconciliation,
     _path_identity,
@@ -130,6 +130,8 @@ class _SourceImport:
     errors_before: int
     seen_record_ids: set[str] = field(default_factory=set)
     blocked_paths: set[Path] = field(default_factory=set)
+    # Each file read whole, by its path within the source: where it is now.
+    read_files: dict[str, Path] = field(default_factory=dict)
     complete: bool = True
 
 
@@ -170,11 +172,13 @@ class _ImportPass:
                 return
             state, _consents = connected
             self._read_files(source_group, state, only=_path_identity(path))
+            # A file the folder read could not judge stays unjudged here too.
+            state.blocked_paths.update(Path(blocked) for route in source_group for blocked in route.blocked_files)
             with self._unit(source_group[0], None):
                 _reconcile_native_records(
                     self.store, tuple(source_group), state.seen_record_ids, state.blocked_paths, self.report,
                     reconciliation=self.reconciliation, source_id=state.source_id,
-                    reproject_unchanged=state.reproject_unchanged, paths=(path,),
+                    reproject_unchanged=state.reproject_unchanged, read_files=state.read_files, paths=(path,),
                 )
 
     @contextmanager
@@ -224,7 +228,9 @@ class _ImportPass:
                             reproject_unchanged=state.reproject_unchanged,
                         )
                         state.seen_record_ids.update(imported)
-                        if not file_complete:
+                        if file_complete:
+                            state.read_files[_source_relative_key(source, item)] = item.path
+                        else:
                             # Its earlier mirrors stay either way. Only a
                             # failure that a retry could repair, not a size
                             # refusal, keeps the source pending.
@@ -281,6 +287,7 @@ class _ImportPass:
             reconciliation=self.reconciliation,
             source_id=state.source_id,
             reproject_unchanged=state.reproject_unchanged,
+            read_files=state.read_files,
         )
         report.left_folders.extend(route.path for route in source_group
                                    if root_key(route.path) in expired)

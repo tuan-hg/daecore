@@ -322,20 +322,22 @@ def test_a_title_edit_keeps_a_note_on_a_repeated_passage_with_nested_headings(mi
 
 
 def test_a_note_added_during_refresh_is_kept(mirror, monkeypatch) -> None:
+    from daecore.memory.canonical.database import CanonicalDatabase
+
     (record,) = mirror.sync('# Money\n\nUse Decimal for money.\n')
-    read = MemoryStore.get
+    read = CanonicalDatabase.read_native_records
     added = []
 
-    def annotate_after_the_refresh_reads(store, record_id):
-        found = read(store, record_id)
-        # The refresh reads the stored passage first and saves it later under
-        # the store lock; the note lands between the two.
-        if record_id == record.id and not added:
+    def annotate_after_the_refresh_reads(database, record_ids):
+        found = read(database, record_ids)
+        # The refresh reads the file's stored passages first and saves them
+        # later under the store lock; the note lands between the two.
+        if not added:
             added.append(True)
             mirror.annotate(record.id, 'Added while the refresh was running.')
         return found
 
-    monkeypatch.setattr(MemoryStore, 'get', annotate_after_the_refresh_reads)
+    monkeypatch.setattr(CanonicalDatabase, 'read_native_records', annotate_after_the_refresh_reads)
     (same,) = mirror.sync('# Currency\n\nUse Decimal for money.\n')
     assert added
     assert [note['content'] for note in same.metadata['annotations']] == ['Added while the refresh was running.']
@@ -390,20 +392,25 @@ def test_a_refresh_earlier_than_the_retained_state_keeps_the_prior_body_notes_an
     assert not recovered.errors
 
 
-def test_prior_mirror_lookup_uses_the_source_file_index(mirror):
+def test_a_files_members_are_read_by_its_key_and_their_ids(mirror):
+    """A refresh reads its file's members through the file's key and the members' ids, never by scanning the store."""
     from contextlib import closing
+
+    from daecore.memory.records.origin_rights import mirrored_file
 
     (record,) = mirror.sync('Use Decimal for money.\n')
     with closing(MemoryStore(mirror.config)) as store:
         connection = store.database._connection()
         statements = []
         connection.set_trace_callback(statements.append)
-        records = store.database.read_native_file_records('imported:codex', str(mirror.memories / mirror.FILE))
+        imported = store.database.read_imported_file(*mirrored_file(record.metadata))
+        records = store.database.read_native_records([member.record_id for member in imported.members])
         connection.set_trace_callback(None)
         assert [item.id for item in records] == [record.id]
-        query = next(sql for sql in statements if 'FROM record_queries q' in sql)
-        plan = ' '.join(str(row['detail']) for row in connection.execute('EXPLAIN QUERY PLAN ' + query))
-        assert 'idx_records_source_file' in plan
+        reads = [sql for sql in statements if 'imported_file' in sql or 'FROM records r' in sql]
+        plans = [' '.join(str(row['detail']) for row in connection.execute('EXPLAIN QUERY PLAN ' + sql))
+                 for sql in reads]
+        assert len(plans) == 2 and not any('SCAN' in plan for plan in plans), plans
 
 
 def test_a_held_mirror_refuses_refresh_without_replacing_its_record(mirror) -> None:
