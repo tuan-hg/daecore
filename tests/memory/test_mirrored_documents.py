@@ -15,14 +15,13 @@ import pytest
 
 from daecore.documents.text import normalize_document_text
 from daecore.memory import index_projection, mirrored_documents
-from daecore.memory.mirrored_documents import publish_imported_files, read_mirrored_file
+from daecore.memory.mirrored_documents import MirroredFiles, publish_imported_files
 from daecore.memory.native_import import (
     discover_native_memory_sources,
     import_native_memory_sources,
 )
 from daecore.memory.projection_outbox import FilePublicationWaiting
 from daecore.memory.records.citations import CitationTarget, DocumentTarget, build_citation_entry
-from daecore.memory.records.origin_rights import mirrored_header_length
 from daecore.memory.store import MemoryStore
 from daecore.storage.index import connections, document_schema, model_policy
 from daecore.storage.index import document_reads as documents
@@ -50,6 +49,11 @@ def _import(tmp_path, monkeypatch, text=NOTE):
     cfg = _config(tmp_path)
     import_native_memory_sources(cfg, [source])
     return home, cfg, note
+
+
+def _accepted(cfg, record) -> str:
+    """The digest of the accepted version of the file ``record`` belongs to."""
+    return _file_version(cfg, record).digest
 
 
 def _sync(home, cfg):
@@ -204,7 +208,8 @@ def test_a_file_changed_since_its_sync_has_no_document_until_the_next_sync(tmp_p
     _publish(path, cfg)
 
     assert _mirrored(path) == ({}, {}, [])
-    assert read_mirrored_file(_records(cfg)[0]) is None
+    changed = _records(cfg)[0]
+    assert MirroredFiles().of(changed, _accepted(cfg, changed)) is None
 
     _sync(home, cfg)
     _project(path, _records(cfg))
@@ -221,10 +226,12 @@ def test_mirrored_bytes_are_checked_before_parsing_and_reused_for_a_matching_rec
 
     home, cfg, note = _import(tmp_path, monkeypatch)
     before = _records(cfg)[0]
+    earlier = _accepted(cfg, before)
     text = NOTE.replace('Alpha', 'Gamma')
     note.write_bytes(text.encode('utf-8'))
     _sync(home, cfg)
     after = _records(cfg)[0]
+    accepted = _accepted(cfg, after)
     parsed, opened = [], []
     parse, open_file = mirrored_documents.outline_document, mirrored_documents.read_bounded_regular
 
@@ -240,11 +247,11 @@ def test_mirrored_bytes_are_checked_before_parsing_and_reused_for_a_matching_rec
     monkeypatch.setattr(mirrored_documents, 'outline_document', observed_parse)
     monkeypatch.setattr(mirrored_documents, 'read_bounded_regular', observed_open)
     files = mirrored_documents.MirroredFiles()
-    assert files.of(before) is None
+    assert files.of(before, earlier) is None
     assert parsed == []
-    current = files.of(after)
+    current = files.of(after, accepted)
     assert current is not None and current.outline.text == normalize_document_text(text)
-    assert files.of(before) is None and files.of(after) is current
+    assert files.of(before, earlier) is None and files.of(after, accepted) is current
     assert parsed == [normalize_document_text(text)] and opened == [note]
 
 
@@ -277,11 +284,12 @@ def test_a_host_file_is_never_read_past_the_largest_file_the_importer_mirrors(tm
 
     _home, cfg, note = _import(tmp_path, monkeypatch)
     [record, _second] = _records(cfg)
+    accepted = _accepted(cfg, record)
     note.write_bytes(b'x' * (MAX_NATIVE_MEMORY_BYTES + 4096))
     from daecore import file_read
 
     monkeypatch.setattr(file_read.os, 'read', lambda *_: pytest.fail('oversized host input was read'))
-    assert read_mirrored_file(record) is None
+    assert MirroredFiles().of(record, accepted) is None
 
 
 def test_a_record_leaving_the_index_leaves_its_document_and_the_last_takes_it(tmp_path, monkeypatch):
@@ -341,6 +349,7 @@ def test_capture_cache_evicts_old_files_and_rechecks_them_on_next_use(tmp_path, 
     cfg, notes = _many_files(tmp_path, monkeypatch)
     records = [record for record in _records(cfg) if record.metadata['_daecore_chunk_index'] == 0]
     assert len(records) == len(notes)
+    accepted = {record.id: _accepted(cfg, record) for record in records}
     if not matching:
         for note in notes:
             note.write_bytes(b'# Different bytes\n')
@@ -355,9 +364,9 @@ def test_capture_cache_evicts_old_files_and_rechecks_them_on_next_use(tmp_path, 
     monkeypatch.setattr(mirrored_documents, 'read_bounded_regular', counted)
     files = MirroredFiles()
     for record in records:
-        assert (files.of(record) is not None) is matching
+        assert (files.of(record, accepted[record.id]) is not None) is matching
     first_path = Path(records[0].metadata['_daecore_source_path'])
-    assert (files.of(records[0]) is not None) is matching
+    assert (files.of(records[0], accepted[records[0].id]) is not None) is matching
     assert opened.count(first_path) == 2
     assert len(opened) == len(notes) + 1
 
@@ -370,6 +379,7 @@ def test_capture_cache_bounds_its_bytes_but_keeps_the_newest_capture(tmp_path, m
     cfg, notes = _many_files(tmp_path, monkeypatch)
     first, second = [record for record in _records(cfg) if record.metadata['_daecore_chunk_index'] == 0][:2]
     paths = [Path(record.metadata['_daecore_source_path']) for record in (first, second)]
+    one, two = _accepted(cfg, first), _accepted(cfg, second)
     opened = []
     open_file = mirrored_documents.read_bounded_regular
 
@@ -382,8 +392,8 @@ def test_capture_cache_bounds_its_bytes_but_keeps_the_newest_capture(tmp_path, m
     # Less than one capture fits: the newest stays, and the next one evicts it.
     monkeypatch.setattr(mirrored_documents, 'MAX_CACHED_BYTES', len(NOTE.encode()) - 1)
     files = mirrored_documents.MirroredFiles()
-    assert files.of(first) is not None and files.of(first) is not None
-    assert files.of(second) is not None and files.of(first) is not None
+    assert files.of(first, one) is not None and files.of(first, one) is not None
+    assert files.of(second, two) is not None and files.of(first, one) is not None
     assert opened == [paths[0], paths[1], paths[0]]
 
 
@@ -418,10 +428,12 @@ def test_a_citation_of_mirrored_memory_is_judged_when_its_file_arrives_and_after
 ):
     home, cfg, note = _import(tmp_path, monkeypatch)
     [first, second] = _records(cfg)
-    mirrored = read_mirrored_file(first)
+    with closing(MemoryStore(cfg)) as store:
+        place = store.database.read_file_place(first.id)
+    mirrored = MirroredFiles().of(first, place.digest)
     target = CitationTarget(id=first.id, content=first.content, document=DocumentTarget(
         scope=mirrored.scope, path=mirrored.path, outline=mirrored.outline, input_digest=mirrored.digest,
-        near=first.content[mirrored_header_length(first):],
+        passage=place.words,
     ))
     owned = make_record('The first section sets the alpha context.')
     owned = dataclasses.replace(owned, citations=[build_citation_entry(
@@ -441,3 +453,57 @@ def test_a_citation_of_mirrored_memory_is_judged_when_its_file_arrives_and_after
     _project(path, _records(cfg))
     _publish(path, cfg)
     assert _citation_status(path) == ('current', mirrored.document_id)
+
+
+def _cite(cfg, record, quote):
+    """An owned memory citing ``record`` by ``quote``, bound as a citation through the store binds it."""
+    with closing(MemoryStore(cfg)) as store:
+        place = store.database.read_file_place(record.id)
+    mirrored = MirroredFiles().of(record, place.digest)
+    target = CitationTarget(id=record.id, content=record.content, document=DocumentTarget(
+        scope=mirrored.scope, path=mirrored.path, outline=mirrored.outline, input_digest=mirrored.digest,
+        passage=place.words,
+    ))
+    owned = make_record(f'An owned memory cites {quote}')
+    return mirrored, dataclasses.replace(owned, citations=[build_citation_entry(
+        source_record=owned, target=target, source_quote=None, target_quote=quote, now=utc_now(),
+    )])
+
+
+def test_a_citation_is_judged_again_when_its_memory_joins_an_unchanged_document(tmp_path, monkeypatch):
+    """A memory not yet in search is no member of its file's document, so a citation of it is not judged yet, and
+    a correction keeps it; once the memory joins the document, whose bytes did not change, the citation is judged
+    inside its own words."""
+    from daecore.memory.citation_upkeep import judge_document_entries
+
+    _home, cfg, _note = _import(tmp_path, monkeypatch)
+    [first, second] = _records(cfg)
+    mirrored, owned = _cite(cfg, second, 'Beta context for the second section.')
+    path = _index(tmp_path)
+    _project(path, [first, owned])
+    _publish(path, cfg)
+    assert _mirrored(path)[1:] == ({'MEMORY.md': {first.id}}, [])
+    assert _citation_status(path) == (None, None)
+    with closing(connections.open_db(path)) as conn:
+        assert judge_document_entries(conn, owned.citations, roots={}) == [None]
+    _project(path, [second])
+    _publish(path, cfg)
+    assert _mirrored(path)[1:] == ({'MEMORY.md': {first.id, second.id}}, [])
+    assert _citation_status(path) == ('current', mirrored.document_id)
+
+
+def test_a_citation_of_a_memory_that_leaves_a_document_its_neighbour_keeps_is_judged_again(tmp_path, monkeypatch):
+    """A memory leaving search leaves its file's document, which keeps the other memory: the citation of the one
+    that left is judged again there and stops reading current."""
+    _home, cfg, _note = _import(tmp_path, monkeypatch)
+    [first, second] = _records(cfg)
+    mirrored, owned = _cite(cfg, second, 'Beta context for the second section.')
+    path = _index(tmp_path)
+    _project(path, [first, second, owned])
+    _publish(path, cfg)
+    assert _citation_status(path) == ('current', mirrored.document_id)
+    with closing(connections.open_db(path)) as conn:
+        index_projection.remove_record(conn, second.id)
+        conn.commit()
+    assert _mirrored(path)[1:] == ({'MEMORY.md': {first.id}}, [])
+    assert _citation_status(path) == (None, None)

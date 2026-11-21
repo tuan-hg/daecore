@@ -23,28 +23,23 @@ import hashlib
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from daecore.digests import is_sha256
 from daecore.document_formats import MARKDOWN_DOCUMENT_SUFFIXES
 from daecore.documents.identity import document_id
 from daecore.documents.outline import DocumentOutline, outline_document
 from daecore.documents.text import normalize_document_text
 from daecore.file_read import FileTooLargeError, lexical_path, read_bounded_regular
-from daecore.memory.records.origin_rights import (
-    CONTENT_HASH_KEY,
-    SOURCE_PATH_KEY,
-    mirrored_file,
-)
+from daecore.memory.records.origin_rights import SOURCE_PATH_KEY, mirrored_file
 from daecore.storage.index.document_writers import (
     IndexedDocument,
-    clear_document_members,
     delete_document_by_id,
-    set_document_member,
-    write_document,
+    write_mirrored_document,
 )
 
-_DIGEST_PREFIX = 'sha256:'
+if TYPE_CHECKING:
+    from daecore.memory.canonical.imported_file_schema import FileMember
+
 MAX_CACHED_FILES = 8
 # Source-file resource cap: the most one host note file may hold for Daecore to
 # read it whole. A file is mirrored as passages, each bounded separately by the
@@ -85,15 +80,6 @@ class MirroredFile:
             recorded_at=format_time(datetime.fromtimestamp(imported_at, tz=UTC)),
             time_basis='recorded',
         )
-
-
-def mirrored_digest(record: Any) -> str | None:
-    """The SHA-256 of the file bytes a mirrored record was imported from."""
-    value = (record.metadata or {}).get(CONTENT_HASH_KEY)
-    if not isinstance(value, str) or not value.startswith(_DIGEST_PREFIX):
-        return None
-    digest = value[len(_DIGEST_PREFIX):]
-    return digest if is_sha256(digest) else None
 
 
 def _host_location(record: Any):
@@ -164,12 +150,6 @@ def _mirrored(scope: str, path: str, raw: bytes, digest: str) -> MirroredFile | 
     )
 
 
-def read_mirrored_file(record: Any) -> MirroredFile | None:
-    """The file a mirrored record came from, read now; None unless it still
-    holds exactly the bytes the record was imported from."""
-    return MirroredFiles().of(record)
-
-
 @dataclass(frozen=True, slots=True)
 class _PreparedFile:
     """One imported file as its canonical record says, read before the index lease is taken."""
@@ -178,8 +158,8 @@ class _PreparedFile:
     path: str
     imported_at: float
     digest: str | None
-    # The accepted version's placed memories that are current and consented, with each one's passage digest.
-    members: tuple[tuple[str, str], ...]
+    # The accepted version's placed memories that are current and consented.
+    members: tuple[FileMember, ...]
     # A member whose stored path locates the host file.
     locator: Any = None
 
@@ -195,11 +175,11 @@ def _prepare(database: Any, source_id: str, path: str) -> _PreparedFile:
     consent = consent_state()
     records = {record.id: record for record in database.read_records_by_id(
         [member.record_id for member in imported.members])}
-    members = tuple((member.record_id, member.passage_digest) for member in imported.members
+    members = tuple(member for member in imported.members
                     if (record := records.get(member.record_id)) is not None and record.is_current
                     and imported_record_is_eligible(record, consent))
     return _PreparedFile(source_id, path, imported.imported_at, imported.digest, members,
-                         records[members[0][0]] if members else None)
+                         records[members[0].record_id] if members else None)
 
 
 def _write(conn, database: Any, prepared: _PreparedFile, *, wait: bool) -> None:
@@ -221,18 +201,16 @@ def _write(conn, database: Any, prepared: _PreparedFile, *, wait: bool) -> None:
     if mirrored is None:
         delete_document_by_id(conn, doc_id)
         return
-    current = _current_text(conn, dict(prepared.members))
-    absent = [record_id for record_id, _digest in prepared.members if record_id not in current]
+    current = _current_text(conn, {member.record_id: member.passage_digest for member in prepared.members})
+    absent = [member.record_id for member in prepared.members if member.record_id not in current]
     if wait and absent and database.projection_pending_for(absent):
         raise FilePublicationWaiting(f'{prepared.path}: a memory of this file waits for its search update')
-    members = [record_id for record_id, _digest in prepared.members if record_id in current]
+    members = [(member.record_id, member.words_start, member.words_end)
+               for member in prepared.members if member.record_id in current]
     if not members:
         delete_document_by_id(conn, doc_id)
         return
-    write_document(conn, mirrored.document(prepared.imported_at))
-    clear_document_members(conn, doc_id)
-    for record_id in members:
-        set_document_member(conn, record_id, doc_id)
+    write_mirrored_document(conn, mirrored.document(prepared.imported_at), members)
 
 
 def _current_text(conn, digests: dict[str, str]) -> set[str]:
@@ -289,17 +267,18 @@ class MirroredFiles:
     """A bounded cache of recently captured host note files.
 
     ``of`` gives a record's file only while it still holds exactly the bytes
-    that record was imported from.
+    of its file's accepted version.
     """
 
     def __init__(self) -> None:
         self._read: OrderedDict[tuple[str, str], MirroredFile | tuple[str, bytes] | None] = OrderedDict()
         self._sizes: dict[tuple[str, str], int] = {}
 
-    def of(self, record: Any) -> MirroredFile | None:
+    def of(self, record: Any, digest: str) -> MirroredFile | None:
+        """The file ``record`` came from, read now; None unless it holds exactly the bytes ``digest`` names, the
+        SHA-256 of the accepted version that places the record."""
         located = mirrored_file(record.metadata)
-        digest = mirrored_digest(record)
-        if located is None or digest is None:
+        if located is None:
             return None
         if located not in self._read:
             raw = _host_bytes(record)
@@ -328,8 +307,6 @@ __all__ = [
     'MAX_NATIVE_MEMORY_BYTES',
     'MirroredFile',
     'MirroredFiles',
-    'mirrored_digest',
     'publish_imported_files',
     'publish_queued_file',
-    'read_mirrored_file',
 ]

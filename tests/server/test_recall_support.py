@@ -661,10 +661,10 @@ def test_a_citation_whose_judgment_fails_fails_the_link_hint_too(served, monkeyp
     broken = store.get(memory).citations[0]['edge_id']
     read_cached = IndexCitationView.cached
 
-    def cached(self, binding, *, quote, edge_id):
+    def cached(self, binding, *, quote, edge_id, target_id=None):
         if edge_id == broken:
             raise TypeError('the cached judgment is unreadable')
-        return read_cached(self, binding, quote=quote, edge_id=edge_id)
+        return read_cached(self, binding, quote=quote, edge_id=edge_id, target_id=target_id)
 
     monkeypatch.setattr(IndexCitationView, 'cached', cached)
 

@@ -55,7 +55,9 @@
 # Index schema 36 records rebuildable workspace-name inventories and scan coverage.
 # Index schema 37 retains comparable coverage descriptions for name scans.
 # Index schema 38 records the files and directories a name scan excluded.
-INDEX_SCHEMA_VERSION = 38
+# Index schema 39 records where each imported memory's own words lie in its file's
+# document, and judges a citation of an imported memory there.
+INDEX_SCHEMA_VERSION = 39
 MEMORY_SCHEMA_VERSION = 23
 
 __all__ = ["INDEX_SCHEMA_VERSION", "MEMORY_SCHEMA_VERSION"]

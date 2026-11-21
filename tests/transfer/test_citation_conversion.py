@@ -23,6 +23,8 @@ WORDS = 'Prefer Decimal for money, never a binary float.'
 NOTE_FILE = f'{WORDS}\n'
 QUOTE = 'never a binary float'
 NATIVE = imp_ref('decimal note')
+# Where the native memory's own words lie in NOTE_FILE.
+PLACE = (0, len(WORDS.encode()))
 NOW = datetime(2026, 9, 23, tzinfo=UTC)
 OWNED = OwnedCopy(memory_id(WORDS), {'incarnation_id': 'a' * 32, 'content_revision': 'b' * 64}, WORDS)
 
@@ -38,7 +40,7 @@ def _mirror() -> CitationTarget:
     mirrored = _file()
     return CitationTarget(id=NATIVE, content=WORDS, document=DocumentTarget(
         scope=mirrored.scope, path=mirrored.path, outline=mirrored.outline,
-        input_digest=mirrored.digest, near=WORDS,
+        input_digest=mirrored.digest, passage=PLACE,
     ))
 
 
@@ -60,7 +62,7 @@ def _close_connections(monkeypatch):
 
 def _conversion(file: MirroredFile | None) -> CitationConversion:
     conversion = CitationConversion(sqlite3.connect(':memory:'))
-    conversion.capture(NATIVE, file)
+    conversion.capture(NATIVE, file, PLACE)
     conversion.offer(NATIVE, OWNED)
     return conversion
 
@@ -138,12 +140,45 @@ def test_two_different_citations_of_one_note_both_convert() -> None:
     assert len({entry['edge_id'] for entry in converted}) == 2
 
 
+def test_a_citation_keeps_its_locator_once_the_cited_memory_no_longer_holds_its_quote() -> None:
+    """Two memories of one section say the same thing under a heading that holds the quoted word. The cited one
+    loses the word, which its neighbour still holds with the same words around it: nothing proves the citation
+    against the cited memory's own words, so it keeps its locator rather than pointing at the copied heading."""
+    lead, tail = 'These words stay the same around it, ' * 2, ' and these words follow it again.'
+    first, second = f'Alpha. {lead}needle{tail}', f'Beta. {lead}needle{tail}'
+    before = f'# Notes\n\n## needle\n\n{first}\n\n{second}\n'
+    after = before.replace(second, second.replace('needle', 'pin'))
+    cited, moved = _file(before), _file(after)
+
+    def place(text, words):
+        start = text.encode().index(words.encode())
+        return start, start + len(words.encode())
+
+    record = make_record('Beta keeps the needle.')
+    target = CitationTarget(id=NATIVE, content=second, document=DocumentTarget(
+        scope=cited.scope, path=cited.path, outline=cited.outline, input_digest=cited.digest,
+        passage=place(before, second),
+    ))
+    record.citations = [build_citation_entry(source_record=record, target=target, source_quote=None,
+                                             target_quote='needle', now=NOW)]
+    payload = record.to_dict()
+    remaining = second.replace('needle', 'pin')
+    copy = f'# Notes\n\n## needle\n\n{remaining}'
+    conversion = CitationConversion(sqlite3.connect(':memory:'))
+    conversion.capture(NATIVE, moved, place(after, remaining))
+    conversion.offer(NATIVE, OwnedCopy(memory_id(copy), OWNED.binding, copy))
+    conversion.observe_record(payload)
+    conversion.decide()
+
+    assert conversion.record(payload)['citations'] == payload['citations']
+
+
 @pytest.mark.parametrize('history_first', [False, True])
 def test_reasserted_edge_does_not_rebind_its_older_modified_support(history_first):
     record = make_record('Money handling follows the decimal rule.')
     earlier = _file(f'{WORDS} Earlier advice has since changed.\n')
     old_target = CitationTarget(id=NATIVE, content=WORDS, document=DocumentTarget(
-        scope=earlier.scope, path=earlier.path, outline=earlier.outline, input_digest=earlier.digest, near=WORDS,
+        scope=earlier.scope, path=earlier.path, outline=earlier.outline, input_digest=earlier.digest, passage=PLACE,
     ))
     old = build_citation_entry(source_record=record, target=old_target, source_quote=None, target_quote=QUOTE, now=NOW)
     current = build_citation_entry(source_record=record, target=_mirror(), source_quote=None, target_quote=QUOTE, now=NOW)
@@ -184,8 +219,9 @@ def test_encrypted_staging_keeps_files_and_assertion_history_off_the_python_heap
                 captured = MirroredFile('src_' + 'a' * 32, f'{number}.txt', hashlib.sha256(text.encode()).hexdigest(),
                                         outline_document(text, markdown=False))
                 native_id = imp_ref(f'first {number}')
-                conversion.capture(native_id, captured)
-                conversion.capture(imp_ref(f'second {number}'), captured)
+                whole = (0, len(text.encode()))
+                conversion.capture(native_id, captured, whole)
+                conversion.capture(imp_ref(f'second {number}'), captured, whole)
                 conversion.offer(native_id, OwnedCopy(memory_id(text), OWNED.binding, text))
                 target = CitationTarget(native_id, text, document=DocumentTarget(
                     captured.scope, captured.path, captured.outline, captured.digest,
@@ -197,7 +233,7 @@ def test_encrypted_staging_keeps_files_and_assertion_history_off_the_python_heap
             del text, captured, target, source
             # Every retained version remains eligible, so the decision must
             # read all of them rather than stopping at one unavailable target.
-            conversion.capture(NATIVE, _file())
+            conversion.capture(NATIVE, _file(), PLACE)
             conversion.offer(NATIVE, OWNED)
             record = make_record('A citation with a long retained history.')
             entry = build_citation_entry(source_record=record, target=_mirror(), source_quote=None,

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from daecore.documents.identity import document_id, heading_id, normalize_path
@@ -360,33 +361,56 @@ def replace_workspace_documents(conn, workspace_id: str, documents) -> None:
         write_document(conn, document)
 
 
-def set_document_member(conn, memory_id: str, doc_id: str | None) -> None:
-    """Make ``doc_id`` the one mirrored document holding an imported record, or
-    none, deleting any document this leaves holding no record."""
-    previous = [
-        str(row[0]) for row in conn.execute(
-            'SELECT document_id FROM document_members WHERE memory_id = ?', (memory_id,),
-        )
-    ]
-    conn.execute(
-        'DELETE FROM document_members WHERE memory_id = ? AND document_id IS NOT ?',
-        (memory_id, doc_id),
-    )
-    if doc_id is not None:
-        conn.execute(
-            'INSERT OR IGNORE INTO document_members(document_id, memory_id) VALUES (?, ?)',
-            (doc_id, memory_id),
-        )
-    for old in previous:
-        if old != doc_id and conn.execute(
-            'SELECT 1 FROM document_members WHERE document_id = ? LIMIT 1', (old,),
-        ).fetchone() is None:
-            delete_document_by_id(conn, old)
+def write_mirrored_document(conn, document: IndexedDocument, members: Sequence[tuple[str, int, int]]) -> None:
+    """Record one imported file's document with its memories, each with where its own words lie in the text as
+    UTF-8 byte offsets, inside the caller's transaction.
+
+    A memory belongs to one document: one that moves here leaves any other. Every cached citation a document
+    can decide is judged again once its members are in place, since a citation of an imported memory is judged
+    inside that memory's own words; so are those of a document a memory leaves (see ``_members_left``).
+    """
+    doc_id = document.id
+    wanted = {memory_id: (start, end) for memory_id, start, end in members}
+    held = {str(row[0]): (int(row[1]), int(row[2])) for row in conn.execute(
+        'SELECT memory_id, words_start, words_end FROM document_members WHERE document_id = ?', (doc_id,))}
+    moved = held != wanted
+    if moved:
+        others = sorted({str(row[0]) for row in conn.execute(
+            'SELECT document_id FROM document_members WHERE document_id <> ? '
+            'AND memory_id IN (SELECT value FROM json_each(?))', (doc_id, json.dumps(sorted(wanted))))})
+        conn.execute('DELETE FROM document_members WHERE document_id = ?', (doc_id,))
+        conn.execute('DELETE FROM document_members WHERE memory_id IN (SELECT value FROM json_each(?))',
+                     (json.dumps(sorted(wanted)),))
+        conn.executemany(
+            'INSERT INTO document_members(document_id, memory_id, words_start, words_end) VALUES (?, ?, ?, ?)',
+            [(doc_id, memory_id, start, end) for memory_id, (start, end) in wanted.items()])
+        _members_left(conn, others)
+    if not write_document(conn, document) and moved:
+        _members_changed(conn, doc_id)
 
 
-def clear_document_members(conn, doc_id: str) -> None:
-    """Drop every record from a mirrored document rebuilt from other file bytes."""
-    conn.execute('DELETE FROM document_members WHERE document_id = ?', (doc_id,))
+def remove_document_member(conn, memory_id: str) -> None:
+    """Take an imported memory out of its mirrored document (see ``_members_left``)."""
+    previous = [str(row[0]) for row in conn.execute(
+        'SELECT document_id FROM document_members WHERE memory_id = ?', (memory_id,))]
+    conn.execute('DELETE FROM document_members WHERE memory_id = ?', (memory_id,))
+    _members_left(conn, previous)
+
+
+def _members_left(conn, doc_ids) -> None:
+    """Delete each document that memories left holding none; judge again the citations of one that keeps others,
+    since a citation of a memory that left reads differently there now."""
+    for doc_id in doc_ids:
+        if conn.execute('SELECT 1 FROM document_members WHERE document_id = ? LIMIT 1', (doc_id,)).fetchone() is None:
+            delete_document_by_id(conn, doc_id)
+        else:
+            _members_changed(conn, doc_id)
+
+
+def _members_changed(conn, doc_id: str) -> None:
+    """What a change of a document's members alone moves, its bytes unchanged: as for a change of the document."""
+    placement, words = _file_words(conn, doc_id)
+    _document_changed(conn, doc_id, placement.scope, (words,), (placement,))
 
 
 def clear_mirrored_documents(conn) -> None:
@@ -397,11 +421,11 @@ def clear_mirrored_documents(conn) -> None:
 
 __all__ = [
     'IndexedDocument',
-    'clear_document_members',
     'clear_mirrored_documents',
     'delete_document',
     'delete_document_by_id',
+    'remove_document_member',
     'replace_workspace_documents',
-    'set_document_member',
     'write_document',
+    'write_mirrored_document',
 ]

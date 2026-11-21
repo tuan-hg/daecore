@@ -970,7 +970,8 @@ class CanonicalDatabase(StoreConnections):
         writer cannot make the members disagree with each other. A held row
         refuses the whole read, and a malformed row raises rather than being
         quarantined: transfer opens the source read-only and never mutates it.
-        Yields ``('meta', dict)`` first, then ``('record', MemoryRecord)`` in
+        Yields ``('meta', dict)`` first, whose ``file_places`` names where each
+        imported memory with a place is in its file, then ``('record', MemoryRecord)`` in
         ``(created_at, id)`` order, events in stored order, then the decisions that own their effects.
         """
         self._provision_snapshot_source()
@@ -979,6 +980,8 @@ class CanonicalDatabase(StoreConnections):
             kind, metadata = next(members)
             if project_registry is not None:
                 metadata['projects'] = reader.project_view(project_registry)
+            # Where each imported memory is in its file, from the same snapshot as the memories.
+            metadata['file_places'] = _imported_files.read_placed(reader._connection())
             yield kind, metadata
             yield from members
 

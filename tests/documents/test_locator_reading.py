@@ -290,3 +290,27 @@ def test_normalized_line_endings_and_initial_bom_do_not_change_support():
     normalized = normalize_document_text('\ufeff' + original.replace('\n', '\r\n'))
     assert _read(cited, normalized).status == 'current'
     assert _read(cited, original.replace('    meaningful', 'meaningful')).status == 'modified'
+
+
+def _passage(text: str, words: str) -> tuple[int, int]:
+    start = text.encode().index(words.encode())
+    return start, start + len(words.encode())
+
+
+def test_a_passage_bounds_its_quote_and_the_heading_still_tells_copies_inside_it_apart() -> None:
+    """A quote is judged only inside the cited passage, and where the passage holds two copies under two headings
+    with the same words around them, the heading the quote was cited under still names the cited copy."""
+    sentence = 'Many words come first, and these words lead up to the needle and these words follow it all the way.'
+    before = f'# Notes\n\n## Long\n\n### Alpha\n\n{sentence}\n'
+    after = f'{before}\n### Beta\n\n{sentence}\n'
+    locator = locate_citation(outline_document(before, markdown=True), scope='src', path='MEMORY.md',
+                              quote='needle', passage=_passage(before, f'### Alpha\n\n{sentence}'))
+    cited = after.encode().index(b'needle')
+    reading = read_locator(locator, outline_document(after, markdown=True), b'',
+                           passage=_passage(after, f'### Alpha\n\n{sentence}\n\n### Beta\n\n{sentence}'))
+    assert (reading.status, reading.span) == ('current', (cited, cited + len('needle')))
+    # Outside the passage, the same copies do not count.
+    elsewhere = f'# Notes\n\n## Long\n\n### Alpha\n\nThese words are left.\n\n### Beta\n\n{sentence}\n'
+    gone = read_locator(locator, outline_document(elsewhere, markdown=True), b'',
+                        passage=_passage(elsewhere, '### Alpha\n\nThese words are left.'))
+    assert gone.status == 'stale'

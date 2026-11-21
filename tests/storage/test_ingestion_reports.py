@@ -109,7 +109,7 @@ def test_current_schema_creates_generation_report_tables(tmp_path):
         assert metadata.get_meta(conn, "schema_version") == str(schema.SCHEMA_VERSION)
         # Pinned so a schema move forces this test to be re-read rather than
         # carried forward on whatever the code declares.
-        assert schema.SCHEMA_VERSION == 38
+        assert schema.SCHEMA_VERSION == 39
         # The index version covers report identity; the table carries no stamp.
         assert 'report_schema' not in {row[1] for row in conn.execute('PRAGMA table_info(ingestion_reports)')}
         columns = {row[1] for row in conn.execute('PRAGMA table_info(documents)')}

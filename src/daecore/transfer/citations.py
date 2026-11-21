@@ -25,7 +25,8 @@ _TABLES = ('citation_files', 'citation_native_files', 'citation_copies', 'citati
            'citation_assertions', 'citation_candidates', 'citation_taken', 'citation_decisions')
 _DDL = (
     'CREATE TABLE citation_files (id TEXT PRIMARY KEY, scope TEXT, path TEXT, digest TEXT, content TEXT)',
-    'CREATE TABLE citation_native_files (native_id TEXT PRIMARY KEY, file_id TEXT)',
+    'CREATE TABLE citation_native_files (native_id TEXT PRIMARY KEY, file_id TEXT, words_start INTEGER, '
+    'words_end INTEGER)',
     'CREATE TABLE citation_copies (id TEXT PRIMARY KEY, binding TEXT, content TEXT)',
     'CREATE TABLE citation_targets (native_id TEXT PRIMARY KEY, copy_id TEXT)',
     'CREATE TABLE citation_assertions (owner TEXT, edge TEXT, version TEXT, entry TEXT, '
@@ -70,14 +71,16 @@ class CitationConversion:
         for statement in _DDL:
             connection.execute(statement)
 
-    def capture(self, native_id: str, mirrored: MirroredFile | None) -> None:
-        if mirrored is None:
+    def capture(self, native_id: str, mirrored: MirroredFile | None, words: tuple[int, int] | None) -> None:
+        """Keep the note file a native memory's citations convert against, with where that memory's own words
+        lie in it; nothing while the file no longer holds the version that places the memory."""
+        if mirrored is None or words is None:
             return
         key = _json((mirrored.scope, mirrored.path, mirrored.digest))
         if self._conn.execute('SELECT 1 FROM citation_files WHERE id=?', (key,)).fetchone() is None:
             self._conn.execute('INSERT INTO citation_files VALUES (?, ?, ?, ?, ?)',
                                (key, mirrored.scope, mirrored.path, mirrored.digest, mirrored.outline.text))
-        self._conn.execute('INSERT INTO citation_native_files VALUES (?, ?)', (native_id, key))
+        self._conn.execute('INSERT INTO citation_native_files VALUES (?, ?, ?, ?)', (native_id, key, *words))
 
     def offer(self, native_id: str, copy: OwnedCopy) -> None:
         self._conn.execute('INSERT OR IGNORE INTO citation_copies VALUES (?, ?, ?)',
@@ -110,7 +113,7 @@ class CitationConversion:
 
     @staticmethod
     def _candidate(entry, target) -> tuple[OwnedCopy, list[int] | None] | None:
-        copy, mirrored = target
+        copy, mirrored, words = target
         if copy is None or mirrored is None:
             return None
         try:
@@ -119,7 +122,8 @@ class CitationConversion:
             return None
         if (locator.scope, locator.path) != (mirrored.scope, mirrored.path):
             return None
-        reading = read_locator(locator, mirrored.outline, bytes.fromhex(mirrored.digest))
+        # Judged inside the native memory's own words, so words its neighbours hold never prove it.
+        reading = read_locator(locator, mirrored.outline, bytes.fromhex(mirrored.digest), passage=words)
         if reading.status != 'current':
             return None
         if locator.quote is None:
@@ -156,13 +160,13 @@ class CitationConversion:
         @lru_cache(maxsize=1)
         def target(native_id):
             row = self._conn.execute(
-                'SELECT c.id, c.binding, c.content, f.file_id FROM citation_targets t '
+                'SELECT c.id, c.binding, c.content, f.file_id, f.words_start, f.words_end FROM citation_targets t '
                 'JOIN citation_copies c ON c.id=t.copy_id '
                 'JOIN citation_native_files f ON f.native_id=t.native_id WHERE t.native_id=?', (native_id,),
             ).fetchone()
             if row is None:
-                return None, None
-            return OwnedCopy(row[0], json.loads(row[1]), row[2]), row[3]
+                return None, None, None
+            return OwnedCopy(row[0], json.loads(row[1]), row[2]), row[3], (row[4], row[5])
 
         try:
             edges = self._conn.execute('SELECT owner, edge FROM citation_assertions GROUP BY owner, edge ORDER BY owner, edge')
@@ -173,8 +177,8 @@ class CitationConversion:
                     'SELECT entry FROM citation_assertions WHERE owner=? AND edge=? ORDER BY version', (owner_key, edge),
                 ):
                     entry = json.loads(raw)
-                    copy, file_id = target(entry.get('target_id'))
-                    found = self._candidate(entry, (copy, file(file_id) if file_id is not None else None))
+                    copy, file_id, words = target(entry.get('target_id'))
+                    found = self._candidate(entry, (copy, file(file_id) if file_id is not None else None, words))
                     if found is None or found[0].target_id == owner[0]:
                         valid = False
                         break

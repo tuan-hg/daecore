@@ -114,8 +114,9 @@ def incoming_citations(
             continue
         owner, entry = cited
         if document:
-            reading = view.read(entry['target_binding'], quote=entry['target_quote'], edge_id=entry['edge_id'])
-            lands = reading.document_id == target
+            reading = view.read(entry['target_binding'], quote=entry['target_quote'], edge_id=entry['edge_id'],
+                                target_id=entry['target_id'])
+            lands = reading is not None and reading.document_id == target
         else:
             reading, lands = None, entry['target_id'] == target
         if lands:

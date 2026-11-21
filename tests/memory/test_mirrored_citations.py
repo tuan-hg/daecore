@@ -179,6 +179,39 @@ def test_words_the_file_repeats_are_cited_where_the_cited_memory_holds_them(tmp_
         assert locator.heading.path == ('Notes', 'Releases')
 
 
+def test_a_quote_that_left_the_cited_memory_is_not_current_where_a_neighbour_holds_it(tmp_path, monkeypatch):
+    """Two memories of one long section say the same sentence; the cited one loses the quoted word and the
+    citation stops being current, though the same word with the same words around it remains in its neighbour."""
+    from daecore.memory import index_projection
+    from daecore.memory.citation_upkeep import judge_document_entries
+    from daecore.memory.consent import consent_state
+    from daecore.memory.mirrored_documents import publish_imported_files
+    from daecore.storage.index import connections, model_policy
+    from tests._helpers.serving_index import create_index
+
+    filler = 'These words fill out one paragraph of the notes. ' * 30
+    sentence = 'The needle sits in the middle of this sentence. '
+    text = f'# Notes\n\n## Long\n\nAlpha opens. {filler}{sentence}{filler}\n\nBeta follows. {filler}{sentence}{filler}\n'
+    home, cfg, note = _import(tmp_path, monkeypatch, text=text)
+    with closing(MemoryStore(cfg)) as store:
+        beta = _mirror_holding(store, 'Beta follows.')
+        (entry,) = store.remember('beta holds the needle',
+                                  citations=(CitationInput(beta.id, target_quote='needle'),)).record.citations
+    note.write_bytes(text.replace(f'Beta follows. {filler}The needle', f'Beta follows. {filler}The pin').encode())
+    import_native_memory_sources(cfg, [discover_native_memory_sources(home)[0]])
+    path = tmp_path / 'index.db'
+    create_index(path)
+    dimensions = model_policy.infer_embed_dim(model_policy.EMBED_MODEL)
+    with closing(MemoryStore(cfg)) as store, closing(connections.open_db(path)) as conn:
+        assert _mirror_holding(store, 'Beta follows.').id == beta.id
+        mirrors = [record for record in store.list_records() if not record.is_owned]
+        for record in mirrors:
+            index_projection.project_record(conn, record, [0.25] * dimensions, consent=consent_state())
+        publish_imported_files(conn, store.database)
+        conn.commit()
+        assert judge_document_entries(conn, [entry], roots={}) == ['stale']
+
+
 def test_a_memory_that_left_its_file_is_refused_until_the_next_sync(tmp_path, monkeypatch):
     home, cfg, note = _import(tmp_path, monkeypatch)
     note.write_bytes(NOTE.replace('## Second\r\nBeta context for the second section.\r\n', '').encode('utf-8'))

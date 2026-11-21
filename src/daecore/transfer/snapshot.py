@@ -678,7 +678,7 @@ def _stage_body_members(
                                   repair=REPAIR_DOCTOR)
         # Read consent after the first store read pins the view containing these native records.
         ledger = _source_consent()
-        project_view = metadata['projects']
+        project_view, places = metadata['projects'], metadata['file_places']
         for sequence, (kind, item) in enumerate(members, start=1):
             if kind == 'meta':
                 raise TransferRefusal('source_state_inconsistent', 'this device’s memory snapshot repeated its opening metadata',
@@ -695,8 +695,11 @@ def _stage_body_members(
                     _require_live_family(item, ledger)
                     target_id = native_target_id(item.content)
                     mapping[item.id] = target_id
-                    # Citations of this record convert only against its note file as it is now.
-                    staging.citations.capture(item.id, note_files.of(item))
+                    # Citations of this record convert only against its note file as it is now, while that file
+                    # still holds the accepted version placing the memory, and only inside the memory's own words.
+                    place = places.get(item.id)
+                    staging.citations.capture(item.id, note_files.of(item, place.digest) if place else None,
+                                              place.words if place else None)
                     native = natives.get(target_id)
                     if native is None:
                         native = natives[target_id] = NativeTarget(target_id)

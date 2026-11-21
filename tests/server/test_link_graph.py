@@ -877,6 +877,68 @@ def test_an_imported_memory_follows_only_the_links_inside_its_own_passage(tmp_pa
         assert heading in reached(beta) and summary not in reached(beta)
 
 
+def test_an_imported_memory_follows_its_own_links_where_the_file_repeats_its_words(tmp_path, monkeypatch):
+    """Two memories with the same words each follow the links written in their own place of the file."""
+    home = _wire_home(monkeypatch, tmp_path)
+    folder = home / '.codex' / 'memories'
+    folder.mkdir(parents=True)
+    words = 'Run the checks, see [summary](memory_summary.md).'
+    (folder / 'MEMORY.md').write_bytes(f'# Notes\n\n## Deploys\n\n{words}\n\n## Releases\n\n{words}\n'.encode())
+    (folder / 'memory_summary.md').write_bytes(SUMMARY_NOTES.encode('utf-8'))
+    source = discover_native_memory_sources(home)[0]
+    _grant_consent(source)
+    cfg = _config(tmp_path)
+    import_native_memory_sources(cfg, [source])
+    path = tmp_path / 'index.db'
+    create_index(path)
+    with closing(MemoryStore(cfg)) as native, closing(connections.open_db(path)) as conn:
+        records = [record for record in native.list_records() if not record.is_owned]
+        admitted = consent_state()
+        for record in records:
+            index_projection.project_record(conn, record, [0.25] * DIMENSIONS, consent=admitted)
+        publish_imported_files(conn, native.database)
+        conn.commit()
+        summary = document_id(records[0].metadata['_daecore_source_id'], 'memory_summary.md')
+        placed = [record.id for record in records if words in record.content]
+        assert len(placed) == 2
+        for memory in placed:
+            assert summary in _items(_walk(conn, native, memory, consent=admitted, workspaces=(), direction='out'))
+
+
+def test_an_imported_memory_does_not_follow_a_link_its_passage_only_starts(tmp_path, monkeypatch):
+    """A line too long for one memory is cut between words; a link whose words span the cut belongs to neither
+    memory, so the first one does not follow it."""
+    home = _wire_home(monkeypatch, tmp_path)
+    folder = home / '.codex' / 'memories'
+    folder.mkdir(parents=True)
+    words = ['abcdefghijklmnopqrstuv'] * 600
+    # The link takes the place of the two words either side of the cut, with its space where theirs was.
+    words[259:261] = ['[abcdefghijklmnopqrstu', 'uv](memory_summary.md)']
+    text = f'# Notes\n\n## Long\n\n{" ".join(words)}\n'
+    (folder / 'MEMORY.md').write_bytes(text.encode())
+    (folder / 'memory_summary.md').write_bytes(SUMMARY_NOTES.encode('utf-8'))
+    source = discover_native_memory_sources(home)[0]
+    _grant_consent(source)
+    cfg = _config(tmp_path)
+    import_native_memory_sources(cfg, [source])
+    path = tmp_path / 'index.db'
+    create_index(path)
+    with closing(MemoryStore(cfg)) as native, closing(connections.open_db(path)) as conn:
+        records = [record for record in native.list_records() if not record.is_owned]
+        admitted = consent_state()
+        for record in records:
+            index_projection.project_record(conn, record, [0.25] * DIMENSIONS, consent=admitted)
+        publish_imported_files(conn, native.database)
+        conn.commit()
+        (key,) = [key for key in native.database.imported_file_keys() if key[1] == 'MEMORY.md']
+        first = native.database.read_imported_file(*key).members[0]
+        link = text.encode().index(b'[abcdefghijklmnopqrstu')
+        assert link < first.words_end < link + len('[abcdefghijklmnopqrstu uv](memory_summary.md)')
+        summary = document_id(records[0].metadata['_daecore_source_id'], 'memory_summary.md')
+        reached = _items(_walk(conn, native, first.record_id, consent=admitted, workspaces=(), direction='out'))
+        assert summary not in reached
+
+
 def test_structural_pages_read_only_the_requested_headings(tmp_path, store):
     store.list_events()
     path = tmp_path / 'index.db'

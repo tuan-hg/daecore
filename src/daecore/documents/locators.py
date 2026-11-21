@@ -308,6 +308,16 @@ def _char_range(positions: TextPositions, entry: OutlineEntry, *, subtree: bool)
     return positions.byte_to_char(entry.start), positions.byte_to_char(end_byte)
 
 
+def _passage_chars(positions: TextPositions, passage: tuple[int, int]) -> tuple[int, int] | None:
+    """A passage's UTF-8 byte offsets as a character range; None unless they bound whole characters of the text."""
+    if passage[0] > passage[1]:
+        return None
+    try:
+        return positions.byte_to_char(passage[0]), positions.byte_to_char(passage[1])
+    except ValueError:
+        return None
+
+
 def locate_citation(
     outline: DocumentOutline,
     *,
@@ -335,12 +345,9 @@ def locate_citation(
     region_span: tuple[int, int] | None = None
     cited: CitedScope = 'section'
     if passage is not None:
-        try:
-            if passage[0] > passage[1]:
-                raise ValueError('the passage ends before it starts')
-            region_span = positions.byte_to_char(passage[0]), positions.byte_to_char(passage[1])
-        except ValueError:
-            raise LocatorError('stale_id', f'the cited passage is not in the document; {REFIND_PASSAGE}') from None
+        region_span = _passage_chars(positions, passage)
+        if region_span is None:
+            raise LocatorError('stale_id', f'the cited passage is not in the document; {REFIND_PASSAGE}')
         region_entry, cited = _covering(outline, *passage)
     elif entry is not None:
         if not 0 <= entry < len(outline.entries):
@@ -500,12 +507,15 @@ def _headings_kept(holder: OutlineEntry, locator: DocumentLocator) -> bool:
 
 def _place_quote(
     outline: DocumentOutline, positions: TextPositions, locator: DocumentLocator,
+    within: tuple[int, int] | None = None,
 ) -> tuple[int, int] | None:
     """Where the quoted words are now, as a character span: the section they
     were in decides among several copies, then the context kept beside them.
-    None when they are gone; ``_AMBIGUOUS`` when neither tells the copies apart."""
+    ``within`` confines them to one passage's character range, inside which
+    the section still decides. None when they are gone; ``_AMBIGUOUS`` when
+    neither tells the copies apart."""
     text = outline.text
-    found = quote_spans(text, locator.quote or '')
+    found = quote_spans(text, locator.quote or '', *(within or ()))
     first = next(found, None)
     if first is None:
         return None
@@ -537,8 +547,13 @@ def _place_quote(
 
 def read_locator(
     locator: DocumentLocator, outline: DocumentOutline | None, input_digest: bytes,
+    *, passage: tuple[int, int] | None = None,
 ) -> LocatorReading:
     """Judge a stored locator against its document as indexed now.
+
+    ``passage`` is where a cited imported memory's own words lie in the
+    document now, as UTF-8 byte offsets: its quoted words are judged only
+    there, and a quoteless citation of it by the scope holding that passage.
 
     ``outline`` is the text document's outline, or None for a records file,
     which is judged by the bytes it was parsed from. An edit outside the
@@ -560,9 +575,12 @@ def read_locator(
             return _GONE
         return LocatorReading('current' if input_digest == locator.file_fingerprint else 'modified')
     text = outline.text
+    positions = TextPositions(text)
+    within = _passage_chars(positions, passage) if passage is not None else None
+    if passage is not None and within is None:
+        return _GONE
     if locator.quote is not None:
-        positions = TextPositions(text)
-        placed = _place_quote(outline, positions, locator)
+        placed = _place_quote(outline, positions, locator, within)
         if placed is None:
             return _GONE
         if placed == _AMBIGUOUS:
@@ -585,7 +603,9 @@ def read_locator(
         )
     if locator.cited == 'file':
         return LocatorReading('current' if outline.entries[0].subtree_fingerprint == locator.file_fingerprint else 'modified')
-    if locator.heading is None:
+    if passage is not None:
+        entry = _covering(outline, *passage)[0]
+    elif locator.heading is None:
         entry = outline.entries[0]
     else:
         match = match_heading(outline, locator.heading)

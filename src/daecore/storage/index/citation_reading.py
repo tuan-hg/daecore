@@ -7,8 +7,12 @@ holding exactly the normalized text of the file that was cited, and read there a
 probably moved when exactly one does. Two such files, or a file moved and
 edited in one change, leave the citation stale, and a file that returns to its
 path recovers its citations. The locator is then judged against the document
-as indexed now. Nothing is rewritten: the stored locator stays as the agent
-wrote it. A reader who may not see the cited scope learns nothing about it.
+as indexed now. A citation of an imported memory is judged inside that
+memory's own words, where the document's members place them; while the document
+holds no such member, as while the memory's own search update is on its way, the
+citation is not judged, and a reader sees it as pending. Nothing is rewritten: the
+stored locator stays as the agent wrote it. A reader who may not see the cited
+scope learns nothing about it.
 
 The index caches that judgement for every document citation of a projected
 memory's body. Each writer judges the rows its change can
@@ -37,7 +41,7 @@ from daecore.documents.locators import (
     read_locator,
 )
 from daecore.source_identity import is_native_source_id
-from daecore.storage.index.document_reads import StoredDocument, read_document_by_id
+from daecore.storage.index.document_reads import StoredDocument, member_place, read_document_by_id
 from daecore.storage.index.document_visibility import DocumentVisibility
 from daecore.storage.index.link_revisions import LINKS_MEMORY, links_changed, links_key
 from daecore.storage.index.link_view import IndexLinkView
@@ -67,7 +71,7 @@ class CitationReading:
 NOT_AVAILABLE = CitationReading(None)
 
 _CACHED_SQL = (
-    'SELECT s.edge_id, s.locator, s.quote, s.status, s.cited_document_id, s.resolved_document_id, '
+    'SELECT s.edge_id, s.locator, s.quote, s.cited_memory_id, s.status, s.cited_document_id, s.resolved_document_id, '
     's.target_revision, s.heading, s.span_start, s.span_end, s.heading_entry, r.source_path, '
     'r.input_sha256_bytes, s.visibility, r.origin, r.source_path_key, '
     'c.origin, c.source_path, c.source_path_key '
@@ -75,9 +79,14 @@ _CACHED_SQL = (
     'LEFT JOIN documents c ON c.id = s.cited_document_id '
 )
 _JUDGED_COLUMNS = (
-    'edge_id, visibility, scope, locator, quote, status, resolved_document_id, target_revision, heading, '
+    'edge_id, visibility, scope, locator, quote, cited_memory_id, status, resolved_document_id, target_revision, heading, '
     'span_start, span_end, heading_entry'
 )
+
+
+def _cited_memory(target_id: str | None) -> str | None:
+    """The imported memory a citation names, whose own words it is judged in; None for any other target."""
+    return target_id if target_id is not None and target_id.startswith('imp_') else None
 
 
 def _binding_text(binding: Mapping[str, Any]) -> str:
@@ -124,26 +133,31 @@ class IndexCitationView:
 
     def read(
         self, binding: Mapping[str, Any], *, quote: str | None, edge_id: str | None = None,
-    ) -> CitationReading:
-        """Read one stored document citation: its locator binding and quote.
+        target_id: str | None = None,
+    ) -> CitationReading | None:
+        """Read one stored document citation: its locator binding, quote and target.
 
         Given the citation's ``edge_id``, the cached judgement serves while it
-        describes this locator and quote and its document is unchanged.
+        describes this locator, quote and target and its document is unchanged.
+        None while the citation cannot be judged yet: its imported memory is no
+        member of its file's document in search.
         """
         locator = self._locate(binding, quote)
         if locator is None:
             return NOT_AVAILABLE
-        cached = self._cached(edge_id, locator, _binding_text(binding)) if edge_id is not None else None
-        return cached if cached is not None else self._judge(locator)[0]
+        memory = _cited_memory(target_id)
+        cached = self._cached(edge_id, locator, _binding_text(binding), memory) if edge_id is not None else None
+        return cached if cached is not None else self._judge(locator, memory=memory)[0]
 
-    def cached(self, binding: Mapping[str, Any], *, quote: str | None, edge_id: str) -> CitationReading | None:
+    def cached(self, binding: Mapping[str, Any], *, quote: str | None, edge_id: str,
+               target_id: str | None = None) -> CitationReading | None:
         """The cached judgement alone: None when the cache holds none that
         still describes this citation, as while its memory waits to be
         projected. For a read that must never judge a document afresh."""
         locator = self._locate(binding, quote)
         if locator is None:
             return NOT_AVAILABLE
-        return self._cached(edge_id, locator, _binding_text(binding))
+        return self._cached(edge_id, locator, _binding_text(binding), _cited_memory(target_id))
 
     def prefetch(self, citations: Iterable[Mapping[str, Any]]) -> None:
         """Load the visible citations' cache rows together inside this snapshot.
@@ -174,8 +188,17 @@ class IndexCitationView:
         locator = locator_from_binding(binding, quote=quote, span=None)
         return replace(locator, scope=self.effective_scope(locator.scope)) if self.admits_scope(locator.scope) else None
 
-    def _judge(self, locator: DocumentLocator, visibility: DocumentVisibility | None = None) -> tuple[CitationReading, bytes | None]:
-        """The locator judged now, and the revision of the document it was judged in."""
+    def _judge(self, locator: DocumentLocator, visibility: DocumentVisibility | None = None, *,
+               memory: str | None = None) -> tuple[CitationReading | None, bytes | None]:
+        """The locator judged now, and the revision of the document it was judged in.
+
+        ``memory`` is the imported memory the citation names: an import source's file is judged only inside that
+        memory's own words, so a citation never reads as current from words a neighbouring memory holds. While
+        the document holds no such member, nothing is judged (None): its search placement is still to come, or
+        the memory left its file and is about to be withdrawn.
+        """
+        if memory is None and is_native_source_id(locator.scope):
+            raise ValueError('a citation of an imported memory is judged with the memory it names')
         visibility = visibility or self.visibility(locator.scope)
         stored = self._document(document_id(locator.scope, locator.path), visibility)
         moved = stored is None
@@ -184,7 +207,13 @@ class IndexCitationView:
             if stored is None:
                 return CitationReading('stale', path=locator.path), None
         revision = bytes.fromhex(stored.input_sha256)
-        reading = read_locator(locator, stored.outline(), revision)
+        passage = None
+        if memory is not None:
+            place = member_place(self._conn, memory)
+            if place is None or place[0] != stored.id:
+                return None, None
+            passage = place[1]
+        reading = read_locator(locator, stored.outline(), revision, passage=passage)
         return CitationReading(
             reading.status,
             document_id=stored.id,
@@ -195,15 +224,17 @@ class IndexCitationView:
             entry=reading.entry,
         ), revision
 
-    def _cached(self, edge_id: str, locator: DocumentLocator, binding: str) -> CitationReading | None:
+    def _cached(self, edge_id: str, locator: DocumentLocator, binding: str, memory: str | None) -> CitationReading | None:
         if edge_id not in self._statuses:
             row = self._conn.execute(_CACHED_SQL + 'WHERE s.edge_id = ?', (edge_id,)).fetchone()
             self._statuses[edge_id] = tuple(row)[1:] if row is not None else None
         row = self._statuses[edge_id]
-        if row is None or row[0] != binding or row[1] != locator.quote:
+        if row is None or row[0] != binding or row[1] != locator.quote or row[2] != memory:
             return None
         (status, cited, resolved, revision, heading, start, end, entry, path, now, policy,
-         origin, folded_path, cited_origin, cited_path, cited_folded_path) = tuple(row)[2:]
+         origin, folded_path, cited_origin, cited_path, cited_folded_path) = tuple(row)[3:]
+        if status is None:
+            return None
         visibility = self.visibility(locator.scope)
         if cited != document_id(locator.scope, locator.path) or policy != visibility.key:
             return None
@@ -254,8 +285,11 @@ class IndexCitationView:
         return self._document(str(rows[0][0]), visibility) if len(rows) == 1 else None
 
 
-def _judged(reading: CitationReading, revision: bytes | None) -> tuple:
-    """What a judgement stores: status, document, revision, heading, span and heading entry."""
+def _judged(reading: CitationReading | None, revision: bytes | None) -> tuple:
+    """What a judgement stores: status, document, revision, heading, span and heading entry; nothing but the
+    row itself for a citation not judged yet."""
+    if reading is None:
+        return (None,) * 7
     heading = json.dumps(list(reading.heading), ensure_ascii=False) if reading.heading is not None else None
     start, end = reading.span if reading.span is not None else (None, None)
     return reading.status, reading.document_id, revision, heading, start, end, reading.entry
@@ -270,7 +304,7 @@ def citation_status_keys(citations: Iterable[tuple[str, Mapping[str, Any]]], *, 
         str(entry['edge_id']): (
             owner, _binding_text(entry['target_binding']), entry['target_quote'],
             view.visibility(view.effective_scope(entry['target_binding']['scope'])).key,
-            view.effective_scope(entry['target_binding']['scope']),
+            view.effective_scope(entry['target_binding']['scope']), _cited_memory(entry['target_id']),
         )
         for owner, entry in citations
     }
@@ -279,21 +313,23 @@ def citation_status_keys(citations: Iterable[tuple[str, Mapping[str, Any]]], *, 
 def read_citation_status_keys(conn, identities=None) -> dict[str, dict]:
     """Every projected memory's cached citations, keyed as ``citation_status_keys`` keys them."""
     cached: dict[str, dict] = {}
-    for memory_id, edge_id, owner, locator, quote, visibility, scope in conn.execute(
-        'SELECT memory_id, edge_id, owner, locator, quote, visibility, scope FROM citation_statuses'
+    for memory_id, edge_id, owner, locator, quote, visibility, scope, cited_memory in conn.execute(
+        'SELECT memory_id, edge_id, owner, locator, quote, visibility, scope, cited_memory_id FROM citation_statuses'
         + (' WHERE memory_id IN (SELECT value FROM json_each(?))' if identities is not None else ''),
         (json.dumps(identities),) if identities is not None else (),
     ):
-        cached.setdefault(str(memory_id), {})[str(edge_id)] = (str(owner), str(locator), quote, str(visibility), scope)
+        cached.setdefault(str(memory_id), {})[str(edge_id)] = (
+            str(owner), str(locator), quote, str(visibility), scope, cited_memory)
     return cached
 
 
 _STATUS_COLUMNS = (
     'edge_id, visibility, memory_id, citing_scope, owner, scope, cited_document_id, file_fingerprint, locator, '
-    'quote, status, resolved_document_id, target_revision, heading, span_start, span_end, heading_entry'
+    'quote, status, resolved_document_id, target_revision, heading, span_start, span_end, heading_entry, '
+    'cited_memory_id'
 )
 
-_INSERT_STATUS = f'INSERT INTO citation_statuses({_STATUS_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+_INSERT_STATUS = f'INSERT INTO citation_statuses({_STATUS_COLUMNS}) VALUES ({", ".join("?" * 18)})'
 
 
 def judged_statuses(conn, memory_id, citations, *, citing_scope, roots):
@@ -304,12 +340,14 @@ def judged_statuses(conn, memory_id, citations, *, citing_scope, roots):
         accessible = view.admits_scope(locator.scope)
         locator = replace(locator, scope=view.effective_scope(locator.scope))
         visibility = view.visibility(locator.scope)
-        reading, revision = view._judge(locator, visibility) if accessible else (CitationReading('stale'), None)
+        memory = _cited_memory(entry['target_id'])
+        reading, revision = (view._judge(locator, visibility, memory=memory) if accessible
+                             else (CitationReading('stale'), None))
         rows.append((
             entry['edge_id'], visibility.key, memory_id, citing_scope, owner, locator.scope,
             document_id(locator.scope, locator.path), locator.file_fingerprint,
             _binding_text(entry['target_binding']), locator.quote,
-            *_judged(reading, revision),
+            *_judged(reading, revision), memory,
         ))
     return rows
 
@@ -362,9 +400,9 @@ def write_citation_statuses(
     prior rows remain to read or remove.
     """
     before = {} if fresh else {
-        str(row[0]): (str(row[1]), str(row[2]), row[3], row[4], row[5]) for row in conn.execute(
-            'SELECT edge_id, owner, locator, quote, visibility, scope FROM citation_statuses WHERE memory_id = ?',
-            (memory_id,),
+        str(row[0]): (str(row[1]), str(row[2]), row[3], row[4], row[5], row[6]) for row in conn.execute(
+            'SELECT edge_id, owner, locator, quote, visibility, scope, cited_memory_id FROM citation_statuses '
+            'WHERE memory_id = ?', (memory_id,),
         )
     }
     if before == citation_status_keys(citations, roots=roots):
@@ -402,9 +440,9 @@ def refresh_citation_statuses(
     if not rows:
         return
     view = IndexCitationView(conn, None)
-    for edge_id, visibility, effective_scope, locator, quote, *stored in rows:
+    for edge_id, visibility, effective_scope, locator, quote, memory, *stored in rows:
         reading, revision = view._judge(replace(locator_from_binding(json.loads(locator), quote=quote, span=None), scope=effective_scope),
-                                        DocumentVisibility.from_key(visibility))
+                                        DocumentVisibility.from_key(visibility), memory=memory)
         judged = _judged(reading, revision)
         if judged != (*stored[:2], bytes(stored[2]) if stored[2] is not None else None, *stored[3:]):
             conn.execute(

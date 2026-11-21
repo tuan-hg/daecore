@@ -12,7 +12,6 @@ from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
-from daecore.documents.locators import passage_span
 from daecore.documents.resolution import LinkSource
 from daecore.link_contract import WRITTEN_KINDS, LinkSide, owner_fields
 from daecore.memory.citation_lookup import incoming_citations
@@ -20,7 +19,6 @@ from daecore.memory.citation_upkeep import read_citation, support_state
 from daecore.memory.index_projection import link_revisions, memory_link_page
 from daecore.memory.read_facts import replacement_link
 from daecore.memory.records.citations import citations_revision_for, record_citations
-from daecore.memory.records.origin_rights import mirrored_header_length
 from daecore.memory.records.schema import MemoryRecord
 from daecore.server.reads.link_items import WalkDocument, WalkItems
 from daecore.server.reads.link_presentation import ItemPresentation
@@ -32,7 +30,7 @@ from daecore.server.reads.link_walks import (
     WalkRequest,
 )
 from daecore.storage.index.citation_reading import CitationReading
-from daecore.storage.index.document_reads import read_document_links
+from daecore.storage.index.document_reads import member_place, read_document_links
 from daecore.storage.index.link_view import IncomingLink
 
 
@@ -195,21 +193,15 @@ class IndexGraph:
         if placed is None:
             return Expanded((), 0)
         document, (first, last) = placed
-        return self._file_links(document, first, last, start, examine)
+        return self._file_links(document, first, last, start, examine, whole=True)
 
     def _placed(self, record: MemoryRecord) -> tuple[WalkDocument, tuple[int, int]] | None:
         """The visible mirrored file an imported memory belongs to, and the
-        byte range its passage takes there; None while either is unknown."""
-        member = self._conn.execute(
-            'SELECT document_id FROM document_members WHERE memory_id = ?', (record.id,),
-        ).fetchone()
-        document = self._items.document(str(member[0])) if member is not None else None
-        stored = self._items.text(document.visible.id) if document is not None else None
-        outline = stored.outline() if stored is not None else None
-        if outline is None:
-            return None
-        span = passage_span(outline, record.content[mirrored_header_length(record):])
-        return (document, span) if span is not None else None
+        byte range its own words take there, as the file's document places
+        them; None while no visible document holds it."""
+        place = member_place(self._conn, record.id)
+        document = self._items.document(place[0]) if place is not None else None
+        return (document, place[1]) if document is not None else None
 
     def _document_links(self, document: WalkDocument, start: Any, examine: int) -> Expanded:
         if document.item.startswith('corp_') and document.span is None:
@@ -220,9 +212,9 @@ class IndexGraph:
                        (document.entry.start, document.entry.subtree_end) if document.entry is not None else (0, None))
         return self._file_links(document, first, last, start, examine)
 
-    def _file_links(self, document, first, last, start, examine) -> Expanded:
+    def _file_links(self, document, first, last, start, examine, *, whole: bool = False) -> Expanded:
         links = read_document_links(
-            self._conn, document.visible.id, first=first, last=last, after=start, limit=examine + 1,
+            self._conn, document.visible.id, first=first, last=last, after=start, limit=examine + 1, whole=whole,
         )
         source = LinkSource(document.visible.workspace_id, document.visible.path)
         steps = tuple(self._linked(document.visible.id, source, link, (link.start, link.ordinal),

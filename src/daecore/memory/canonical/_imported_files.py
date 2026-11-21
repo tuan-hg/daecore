@@ -40,15 +40,23 @@ def read_file(conn, source_id: str, path: str) -> ImportedFile | None:
                         tuple(row[2] for row in rows if row[3] is None))
 
 
+_PLACE = ('SELECT m.record_id,f.source_id,f.path,f.digest,m.words_start,m.words_end FROM imported_file_members AS m '
+          'JOIN imported_files AS f ON f.source_id=m.source_id AND f.path=m.path ')
+
+
+def _place(row) -> FilePlace:
+    return FilePlace(row[1], row[2], row[3], (row[4], row[5]) if row[4] is not None else None)
+
+
 def read_place(conn, record_id: str) -> FilePlace | None:
     """Where one imported memory is in its file, read in one statement; None for a memory of no file."""
-    row = conn.execute(
-        'SELECT f.source_id,f.path,f.digest,m.words_start,m.words_end FROM imported_file_members AS m '
-        'JOIN imported_files AS f ON f.source_id=m.source_id AND f.path=m.path WHERE m.record_id=?',
-        (record_id,)).fetchone()
-    if row is None:
-        return None
-    return FilePlace(row[0], row[1], row[2], (row[3], row[4]) if row[3] is not None else None)
+    row = conn.execute(_PLACE + 'WHERE m.record_id=?', (record_id,)).fetchone()
+    return _place(row) if row is not None else None
+
+
+def read_placed(conn) -> dict[str, FilePlace]:
+    """Every imported memory with a place in its file's accepted version, by id, read in one statement."""
+    return {row[0]: _place(row) for row in conn.execute(_PLACE + 'WHERE m.ordinal IS NOT NULL')}
 
 
 def require_transition(conn, source_id: str, path: str, *, written: Iterable[str], members: Sequence[FileMember],

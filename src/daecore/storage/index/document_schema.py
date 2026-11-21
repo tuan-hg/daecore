@@ -23,6 +23,7 @@ _EDGE_CHECK = sql_reference_check('edge_id', EvidenceKind.EDGE)
 _CITING_CHECK = sql_reference_check('memory_id', (EvidenceKind.MEMORY, EvidenceKind.IMPORTED))
 _CITED_CHECK = sql_reference_check('cited_document_id', EvidenceKind.DOCUMENT)
 _RESOLVED_CHECK = sql_reference_check('resolved_document_id', EvidenceKind.DOCUMENT)
+_CITED_MEMORY_CHECK = sql_reference_check('cited_memory_id', EvidenceKind.IMPORTED)
 
 
 def _digest_ddl(column: str, *, nullable: bool = False) -> str:
@@ -157,9 +158,13 @@ DOCUMENT_DDL = (
 ) WITHOUT ROWID""",
     """CREATE INDEX IF NOT EXISTS document_link_position
     ON document_links(document_id, start_byte, ordinal)""",
+    # Each imported memory of a mirrored document, and where its own words lie
+    # in that document's text, as UTF-8 byte offsets.
     f"""CREATE TABLE IF NOT EXISTS document_members (
     document_id TEXT NOT NULL,
     memory_id TEXT NOT NULL CHECK ({_MEMBER_CHECK}),
+    words_start INTEGER NOT NULL CHECK (typeof(words_start) = 'integer' AND words_start >= 0),
+    words_end INTEGER NOT NULL CHECK (typeof(words_end) = 'integer' AND words_end >= words_start),
     PRIMARY KEY (document_id, memory_id)
 ) WITHOUT ROWID""",
     """CREATE INDEX IF NOT EXISTS document_member_memory
@@ -208,11 +213,12 @@ DOCUMENT_DDL = (
     """CREATE INDEX IF NOT EXISTS link_key_source
     ON link_keys(source_id, owner)""",
     # Each document citation of a projected memory's body, as judged against
-    # the documents indexed now: the locator it was judged from,
-    # the document it was judged in and that document's revision, and when it
-    # was first seen stale.
+    # the documents indexed now: the locator it was judged from, the imported
+    # memory whose own words it was judged in, the document it was judged in
+    # and that document's revision, and when it was first seen stale.
     f"""CREATE TABLE IF NOT EXISTS citation_statuses (
     edge_id TEXT NOT NULL PRIMARY KEY CHECK ({_EDGE_CHECK}),
+    cited_memory_id TEXT CHECK (cited_memory_id IS NULL OR ({_CITED_MEMORY_CHECK})),
     visibility TEXT NOT NULL CHECK (json_valid(visibility) AND json_type(visibility) = 'array'
                                    AND json_array_length(visibility) = 3),
     memory_id TEXT NOT NULL CHECK ({_CITING_CHECK}),
@@ -223,7 +229,7 @@ DOCUMENT_DDL = (
     {_digest_ddl('file_fingerprint')},
     locator TEXT NOT NULL CHECK (json_valid(locator)),
     quote TEXT CHECK (quote IS NULL OR length(quote) > 0),
-    status TEXT NOT NULL CHECK (status IN ('current', 'modified', 'stale')),
+    status TEXT CHECK (status IS NULL OR status IN ('current', 'modified', 'stale')),
     resolved_document_id TEXT CHECK (resolved_document_id IS NULL OR ({_RESOLVED_CHECK})),
     {_digest_ddl('target_revision', nullable=True)},
     heading TEXT CHECK (heading IS NULL OR json_valid(heading)),
@@ -231,6 +237,7 @@ DOCUMENT_DDL = (
     span_end INTEGER,
     heading_entry INTEGER CHECK (heading_entry IS NULL OR heading_entry >= 0),
     CHECK ((memory_id GLOB 'imp_*') = (citing_scope IS NOT NULL)),
+    CHECK (status IS NOT NULL OR (cited_memory_id IS NOT NULL AND resolved_document_id IS NULL)),
     CHECK ((resolved_document_id IS NULL) = (target_revision IS NULL)),
     CHECK (heading_entry IS NULL OR resolved_document_id IS NOT NULL),
     CHECK ((span_start IS NULL) = (span_end IS NULL)),
@@ -320,7 +327,7 @@ def document_integrity_faults(conn) -> list[str]:
         # A citation is looked for elsewhere only while its own file is missing.
         'present cited document judged elsewhere': (
             'SELECT 1 FROM citation_statuses s JOIN documents d ON d.id = s.cited_document_id '
-            'WHERE s.resolved_document_id IS NOT s.cited_document_id AND '
+            'WHERE s.status IS NOT NULL AND s.resolved_document_id IS NOT s.cited_document_id AND '
             + DocumentVisibility.row_sql('s.visibility', alias='d') + ' LIMIT 1'
         ),
         'outline beyond its text': (
@@ -344,6 +351,10 @@ def document_integrity_faults(conn) -> list[str]:
         'member without its mirrored document': (
             'SELECT 1 FROM document_members m LEFT JOIN documents d ON d.id = m.document_id '
             "WHERE d.id IS NULL OR d.origin <> 'imported' LIMIT 1"
+        ),
+        'member words beyond their document': (
+            'SELECT 1 FROM document_members m JOIN documents d ON d.id = m.document_id '
+            'WHERE m.words_end > d.text_length LIMIT 1'
         ),
         'member without its projected record': (
             'SELECT 1 FROM document_members m WHERE NOT EXISTS (SELECT 1 FROM chunks c '

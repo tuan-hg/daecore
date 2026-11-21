@@ -147,9 +147,11 @@ def read_citation(entry, view, record_for, admit, *, fresh: bool = False,
             return CitationJudgment('unavailable', target_held=True if cited is not None else None)
         if reading is None:
             read = view.read if fresh else view.cached
-            reading = read(entry['target_binding'], quote=entry['target_quote'], edge_id=entry['edge_id'])
+            reading = read(entry['target_binding'], quote=entry['target_quote'], edge_id=entry['edge_id'],
+                           target_id=target)
             if reading is None and need_target:
-                reading = view.read(entry['target_binding'], quote=entry['target_quote'], edge_id=entry['edge_id'])
+                reading = view.read(entry['target_binding'], quote=entry['target_quote'], edge_id=entry['edge_id'],
+                                    target_id=target)
         if reading is None:
             return CitationJudgment('pending', target_held=True if cited is not None else None)
         return CitationJudgment(support_state(reading.status, moved=reading.moved), reading,
@@ -383,13 +385,15 @@ def judge_document_entries(index_conn, entries, *, roots) -> list[str | None]:
 
     A carried citation keeps its original binding, so it is judged rather than
     resolved again, as the index's writers judge it: across every workspace it
-    holds, with ``roots`` deciding which workspace owns a path.
+    holds, with ``roots`` deciding which workspace owns a path. None for a
+    citation not judged yet, whose imported memory search has not placed.
     """
     from daecore.storage.index.citation_reading import IndexCitationView
 
     view = IndexCitationView(index_conn, None, roots=roots)
-    return [view.read(entry['target_binding'], quote=entry.get('target_quote'), edge_id=entry['edge_id']).status
-            for entry in entries]
+    readings = (view.read(entry['target_binding'], quote=entry.get('target_quote'), edge_id=entry['edge_id'],
+                          target_id=entry['target_id']) for entry in entries)
+    return [reading.status if reading is not None else None for reading in readings]
 
 
 def index_document_judge(index_path, *, store=None):

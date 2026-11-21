@@ -34,8 +34,8 @@ def _mirrored_target(record: Any, files: Any, database: Any) -> CitationTarget:
             f'{record.id} has no place in its note file now; retry after the next sync',
             retryable=True,
         )
-    mirrored = files.of(record)
-    if mirrored is None or mirrored.digest != place.digest:
+    mirrored = files.of(record, place.digest)
+    if mirrored is None:
         raise CitationError(
             'citation_lookup_failed',
             f'{record.id} comes from a note file that is unreadable or changed since its last sync; '

@@ -1495,10 +1495,12 @@ def test_carried_native_citation_never_binds_a_same_keyed_destination_file(homes
             )
             (carried,) = written
             view = IndexCitationView(conn, access.scopes)
-            assert view.read(carried['target_binding'], quote=carried['target_quote']).status is None
+            assert view.read(carried['target_binding'], quote=carried['target_quote'],
+                             target_id=carried['target_id']).status is None
             if local_citer:
                 (checked,) = local.citations
-                assert view.read(checked['target_binding'], quote=checked['target_quote']).status == 'current'
+                assert view.read(checked['target_binding'], quote=checked['target_quote'],
+                                 target_id=checked['target_id']).status == 'current'
                 assert carried['target_binding']['scope'] != checked['target_binding']['scope']
             flags, connections = recall_support([citing_id], searcher=searcher, get_store=lambda: store, access=access)
             # The carried citation does not resolve here: recall asks an agent to

@@ -315,11 +315,11 @@ def remove_record(conn, memory_id: str) -> bool:
     delete_memory_links(conn, memory_id)
     delete_citation_statuses(conn, memory_id)
     if memory_id.startswith('imp_'):
-        from daecore.storage.index.document_writers import set_document_member
+        from daecore.storage.index.document_writers import remove_document_member
 
         # A member must be in search, so it leaves its file's document now; a
         # document left with no member goes with it.
-        set_document_member(conn, memory_id, None)
+        remove_document_member(conn, memory_id)
     return removed
 
 

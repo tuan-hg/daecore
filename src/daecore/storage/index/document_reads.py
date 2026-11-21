@@ -131,16 +131,20 @@ def link_from_row(row) -> WrittenLink:
 
 def read_document_links(
     conn, doc_id: str, *, first: int, last: int | None, after: tuple[int, int] | None, limit: int,
+    whole: bool = False,
 ) -> tuple[WrittenLink, ...]:
-    """A bounded page of links starting in a file or passage, in byte order."""
+    """A bounded page of links starting in a file or passage, in byte order; ``whole`` keeps only links that also
+    end there, as an imported memory's own passage, which can end inside a line, holds them."""
     if limit < 1:
         raise ValueError('a link page needs a positive limit')
     rows = conn.execute(
         f'SELECT {LINK_COLUMNS} FROM document_links WHERE document_id = ? AND start_byte >= ? '
         + ('AND start_byte < ? ' if last is not None else '')
+        + ('AND end_byte <= ? ' if whole and last is not None else '')
         + ('AND (start_byte, ordinal) > (?, ?) ' if after is not None else '')
         + 'ORDER BY start_byte, ordinal LIMIT ?',
-        (doc_id, first, *((last,) if last is not None else ()), *(after or ()), limit),
+        (doc_id, first, *((last,) if last is not None else ()), *((last,) if whole and last is not None else ()),
+         *(after or ()), limit),
     ).fetchall()
     return tuple(link_from_row(row) for row in rows)
 
@@ -318,6 +322,15 @@ def read_document(
     )
 
 
+def member_place(conn, memory_id: str) -> tuple[str, tuple[int, int]] | None:
+    """The mirrored document holding an imported memory, and where the memory's own words lie in its text as
+    UTF-8 byte offsets; None while no document holds it."""
+    row = conn.execute(
+        'SELECT document_id, words_start, words_end FROM document_members WHERE memory_id = ?', (memory_id,),
+    ).fetchone()
+    return (str(row[0]), (int(row[1]), int(row[2]))) if row is not None else None
+
+
 def document_membership(conn):
     """Ordered ``document:<id>`` items, one per document row."""
     return (
@@ -403,6 +416,7 @@ __all__ = [
     'document_payload_membership',
     'entry_from_row',
     'link_from_row',
+    'member_place',
     'read_document',
     'read_document_by_id',
     'read_whole_text',

@@ -122,19 +122,20 @@ class _Folder:
 
 
 def _documents(index) -> dict:
-    """Each mirrored document by path: its digest, and its members with the digest of the text search holds for each."""
+    """Each mirrored document by path: its digest, and its members, each with the digest of the text search holds
+    for it and where its own words lie in the document."""
     with closing(connections.open_db(index)) as conn:
         found = {}
         for row in conn.execute("SELECT id, source_path, input_sha256_bytes FROM documents WHERE origin = 'imported'"):
-            members = sorted((str(member[0]), str(member[1])) for member in conn.execute(
-                'SELECT m.memory_id, c.content_ref FROM document_members m JOIN chunks c ON c.memory_id = m.memory_id '
-                'WHERE m.document_id = ?', (row[0],)))
+            members = sorted((str(member[0]), str(member[1]), member[2], member[3]) for member in conn.execute(
+                'SELECT m.memory_id, c.content_ref, m.words_start, m.words_end FROM document_members m '
+                'JOIN chunks c ON c.memory_id = m.memory_id WHERE m.document_id = ?', (row[0],)))
             found[str(row[1])] = (bytes(row[2]).hex(), members)
         return found
 
 
 def _members(documents: dict, path: str) -> set[str]:
-    return {member for member, _text in documents[path][1]}
+    return {member[0] for member in documents[path][1]}
 
 
 def _locked(monkeypatch, name: str) -> None:

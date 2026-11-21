@@ -672,22 +672,36 @@ def test_health_filters_held_citations_before_projection_and_restores_them_on_re
         assert _citations() == expected
 
 
+@pytest.mark.usefixtures('canonical_store_authority')
 def test_health_marks_citations_into_a_disconnected_source_unresolved_until_reconnected(indexed, tmp_path):
-    """An owned memory cites a mirrored note file of an import source. While
-    the source is disconnected, whether that file is present or long gone
-    changes nothing health reports; reconnected, the citation counts again."""
+    """An owned memory cites an imported memory, in its note file of an import
+    source. While the source is disconnected, whether that file is present or
+    long gone changes nothing health reports; reconnected, the citation counts
+    again."""
     import hashlib
     from unittest.mock import patch
 
-    from daecore.documents.identity import document_id
     from daecore.documents.outline import outline_document
+    from daecore.evidence_identity import EvidenceKind, derive
     from daecore.memory import index_projection
     from daecore.memory.consent import consent_state, record_import_complete
-    from daecore.memory.records.citations import CitationInput
+    from daecore.memory.records.citations import (
+        CitationTarget,
+        DocumentTarget,
+        build_citation_entry,
+    )
+    from daecore.memory.records.coordinates import Origin
+    from daecore.memory.records.origin_rights import (
+        IMPORTED_SOURCE_UID_KEY,
+        SOURCE_CONSENT_KEY,
+        SOURCE_ID_KEY,
+        SOURCE_PATH_KEY,
+        SOURCE_RELATIVE_PATH_KEY,
+    )
     from daecore.storage.index.document_writers import (
         IndexedDocument,
         delete_document,
-        write_document,
+        write_mirrored_document,
     )
     from daecore.sync.consent import (
         apply_connect,
@@ -697,7 +711,9 @@ def test_health_marks_citations_into_a_disconnected_source_unresolved_until_reco
         plan_disconnect,
     )
     from daecore.sync.discovery import persist_native_discovery
-    from tests._helpers.document_targets import document_target
+    from daecore.time_utils import utc_now
+    from tests._helpers.memory_state import set_exact_record_state
+    from tests._helpers.records import make_record
 
     root = tmp_path / 'codex' / 'memories'
     root.mkdir(parents=True)
@@ -708,23 +724,38 @@ def test_health_marks_citations_into_a_disconnected_source_unresolved_until_reco
     assert record_import_complete([source], imported_count=0)
     scope = consent_state()['imported:codex']['source_id']
     text = '# Notes\n\nDeploys rebuild first.\n'
+    (root / 'notes.md').write_bytes(text.encode())
+    digest, words = hashlib.sha256(text.encode()).hexdigest(), (0, len(text.encode()))
+    outline = outline_document(text, markdown=True)
+    imported = make_record(text, id=derive(EvidenceKind.IMPORTED, 'deploy-note'), origin=Origin.IMPORTED,
+                           origin_subtype='codex', metadata={
+        IMPORTED_SOURCE_UID_KEY: 'deploy-note', SOURCE_ID_KEY: scope, SOURCE_CONSENT_KEY: 'imported:codex',
+        SOURCE_RELATIVE_PATH_KEY: 'notes.md', SOURCE_PATH_KEY: str(root / 'notes.md'),
+    })
 
     def mirror(present):
         with closing(connections.open_db(indexed.index_path)) as conn:
             if present:
-                write_document(conn, IndexedDocument(
+                write_mirrored_document(conn, IndexedDocument(
                     workspace_id=scope, source_path='notes.md', corpus_state='live', origin='imported',
-                    input_sha256=hashlib.sha256(text.encode()).hexdigest(), outline=outline_document(text, markdown=True),
-                ))
+                    input_sha256=digest, outline=outline,
+                ), [(imported.id, *words)])
             else:
                 delete_document(conn, scope, 'notes.md')
             conn.commit()
 
     with closing(MemoryStore(indexed)) as store:
-        record = store.remember(
-            'Deploys rebuild first, as the notes say.', citations=(CitationInput(document_id(scope, 'notes.md')),),
-            corpus_resolver=lambda reference: document_target(reference, text, scope=scope, path='notes.md'),
-        ).record
+        store.database.commit_native_file(
+            [imported], [], source_id=scope, path='notes.md', digest=digest, imported_at=1.0,
+            members=[SimpleNamespace(record_id=imported.id, incarnation_id=imported.incarnation_id,
+                                     passage_digest=digest, words_start=words[0], words_end=words[1])],
+            awaiting=[])
+        record = make_record('Deploys rebuild first, as the notes say.')
+        record = replace(record, citations=[build_citation_entry(
+            source_record=record, source_quote=None, target_quote=None, now=utc_now(),
+            target=CitationTarget(id=imported.id, content=text, document=DocumentTarget(
+                scope, 'notes.md', outline, digest, passage=words)))])
+        set_exact_record_state(store, [record])
         mirror(True)
         with closing(connections.open_db(indexed.index_path)) as conn:
             index_projection.project_record(conn, record, [0.25] * EMBED_DIM)
