@@ -152,6 +152,28 @@ def test_a_genuinely_new_passage_does_not_steal_a_stored_identity(mirror):
     assert grown['## B'] != record.id
 
 
+def test_a_deleted_groups_passage_does_not_pass_to_a_new_group_that_repeats_it(mirror):
+    """Two groups hold the same passage; one is deleted and an unrelated group repeating it is added. Those words
+    are found once in neither version, so nothing ties the new copy to the deleted one."""
+    shared = '## Note\n\nShared words.\n'
+    kept, deleted = _in_file_order(mirror.sync(f'# A\n\n{shared}\n# B\n\n{shared}'))
+
+    after = _ids_by_section(mirror.sync(f'# A\n\n{shared}\n# C\n\n{shared}'))
+
+    assert after['# A > ## Note'] == kept.id
+    assert after['# C > ## Note'] not in {kept.id, deleted.id}
+
+
+def test_rewritten_words_above_every_heading_are_new_in_a_file_of_several_passages(mirror):
+    """Words without a heading have no heading to show an edit in place: only a file of one passage keeps that
+    memory through a rewrite."""
+    before = {record.id for record in mirror.sync('Opening words.\n\n## A\n\nAlpha.\n')}
+
+    after = mirror.sync('Different opening.\n\n## A\n\nAlpha.\n')
+
+    assert next(record for record in after if record.content == 'Different opening.').id not in before
+
+
 def test_an_edited_passage_keeps_its_memory_and_deletes_its_note(mirror) -> None:
     """One real import, twice, over a file somebody edited in between."""
     (record,) = mirror.sync('Use Decimal for money.\n')

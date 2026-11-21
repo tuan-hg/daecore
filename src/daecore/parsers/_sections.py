@@ -1,4 +1,4 @@
-"""Markdown section geometry, title context and native-import paragraph packing."""
+"""Markdown section geometry, title context and paragraph packing."""
 from __future__ import annotations
 
 import re
@@ -163,8 +163,8 @@ class _Sections:
     """Emit section leaves with one consistent title, framing and packing policy.
 
     An explicit lead replaces the repeated title text while title metadata
-    remains unchanged. Native-import bodies pack paragraphs and may strip a
-    document head already represented by that lead.
+    remains unchanged. With the paragraph and lead options, bodies pack
+    paragraphs and may strip a document head already represented by that lead.
     """
 
     def __init__(self, *, source, source_path, title, date=None, lead=None,
@@ -237,9 +237,9 @@ class _Sections:
         original = content
         if self.strip_document_head:
             stripped = _strip_document_head(content, self.title)
-            # Native imports formerly retried the head when every stripped body
-            # was below 30 characters. Preserve those indexed frontmatter facts
-            # while recovering short bodies; this threshold excludes no payload.
+            # When every stripped body is under 30 characters, keep the head:
+            # its frontmatter facts stay indexed beside the recovered short
+            # bodies, and this threshold excludes no payload.
             if any(len(body) >= 30 for _, body in _iter_section_leaves(stripped)):
                 content = stripped
         chunks = self._chunks(content)
@@ -304,8 +304,7 @@ def _section_chunk_options(
 
     `lead_field` names a frontmatter field whose value follows the title in
     every chunk's opening line; `chunking: paragraph` packs oversized bodies by
-    paragraph. Native memory imports set both so each mirrored chunk opens with
-    the file's own one-line description and starts at a paragraph.
+    paragraph. A source's parser options set them.
     """
     lead = title
     lead_field = options.get('lead_field')

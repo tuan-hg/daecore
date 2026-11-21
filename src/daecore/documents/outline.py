@@ -309,14 +309,13 @@ def _single(
 def match_heading(outline: DocumentOutline, locator: HeadingLocator) -> HeadingMatch:
     """Find the heading a locator names, strongest evidence first.
 
-    The order is the one native import uses to keep a mirror's identity across
-    edits: the same heading; the same words, heading and all, for a section that
-    moved; the same words without the heading, for a heading that was renamed;
-    and the same position, while the document still has as many headings. Among
-    several headings with the same path, the words decide first and the
-    duplicate number last, the way GitHub numbers repeated anchors. A tie on
-    words is reported, never broken by guessing, and a locator whose section had
-    no words of its own never matches on words.
+    The order: the same heading; the same words, heading and all, for a section
+    that moved; the same words without the heading, for a heading that was
+    renamed; and the same position, while the document still has as many
+    headings. Among several headings with the same path, the words decide first
+    and the duplicate number last, the way GitHub numbers repeated anchors. A
+    tie on words is reported, never broken by guessing, and a locator whose
+    section had no words of its own never matches on words.
     """
     headings = list(outline.headings)
     same_path = [entry for entry in headings if entry.path == locator.path]

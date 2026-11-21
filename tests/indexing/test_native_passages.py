@@ -4,6 +4,8 @@ from __future__ import annotations
 from collections import Counter
 from pathlib import PurePosixPath
 
+import pytest
+
 from daecore.chunking.structural import MAX_SECTION_CHARS
 from daecore.parsers.native import native_file
 
@@ -86,6 +88,37 @@ def test_a_heading_too_long_to_frame_others_stays_text_and_a_heading_alone_is_no
     assert ('## Body',) in [passage.headings for passage in parsed.passages]
     assert all(len(passage.body) <= MAX_SECTION_CHARS for passage in parsed.passages)
     assert _cut('# Only a heading\n').passages == ()
+
+
+def test_an_empty_front_matter_hides_nothing_and_one_at_the_end_still_names_the_file():
+    parsed = _cut('---\n---\n\n## Keep\n\nKeep this.\n\n---\n\nTail.\n')
+    assert [(passage.headings, passage.words) for passage in parsed.passages] == [
+        (('## Keep',), 'Keep this.\n\n---\n\nTail.')]
+    ended = _cut('---\nname: trace\ndescription: Where it ran\n---')
+    assert (ended.title, ended.description, ended.passages) == ('trace', 'Where it ran', ())
+
+
+def test_a_fence_or_table_that_fits_a_passage_is_never_cut_inside():
+    budget = MAX_SECTION_CHARS - len('## S') - 2
+    line = 'x' * (budget - 15)
+    for block in ('```\ncode one\ncode two\n```', '| a | b |\n|---|---|\n| 1 | 2 |'):
+        assert [passage.words for passage in _cut(f'## S\n\n{line}\n{block}\n').passages] == [line, block]
+
+
+def test_heading_lines_frame_as_written_and_headings_alone_are_no_passage():
+    assert _cut('  ## Topic  \n\nWords under it.\n').passages[0].headings == ('  ## Topic  ',)
+    assert _cut('# Group\n\n### Empty\n').passages == ()
+    assert [passage.words for passage in _cut('# Group\n\nProse.\n\n### Sub\n\nMore.\n').passages] == [
+        'Prose.\n\n### Sub\n\nMore.']
+
+
+def test_a_file_past_its_parsing_limits_is_refused_whole(monkeypatch):
+    from daecore import input_budget
+
+    monkeypatch.setattr(input_budget, 'PARSE_WORK_UNITS', 50)
+    text = ''.join(f'## Section {index}\n\nWords {index}.\n\n' for index in range(200))
+    with pytest.raises(input_budget.DocumentLimitExceeded):
+        native_file(text, PATH)
 
 
 def test_crlf_and_a_byte_order_mark_are_the_same_file():

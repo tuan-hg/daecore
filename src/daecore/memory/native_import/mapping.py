@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import os
 import time
+from collections import Counter, deque
 from copy import deepcopy
 from datetime import UTC, datetime
 from typing import Any
@@ -349,14 +350,14 @@ def assign_native_identities(
 ) -> dict[int, tuple[str, str]]:
     """Decide which stored mirror each parsed passage IS, for the whole file before anything writes.
 
-    A passage is its heading path (the headings above it) and its own words. Strongest evidence first:
+    A passage is its heading lines (the headings above it) and its own words. Strongest evidence first:
 
-    * the same heading path and words: the passage stood still, or moved with its section; copies of one passage
+    * the same heading lines and words: the passage stood still, or moved with its section; copies of one passage
       keep their identities in file order, as many as both versions hold;
-    * the same own heading and words, each once on both sides: a heading above it was renamed;
-    * the same words, once on both sides: the passage moved, or its own heading was renamed;
-    * the same heading path, holding one unclaimed passage on both sides: its words were edited in place, as is a
-      file that holds one passage in both versions.
+    * the same own heading and words, found once in each whole version: a heading above it was renamed;
+    * the same words, found once in each whole version: the passage moved, or its own heading was renamed;
+    * the same heading lines, holding one unclaimed passage in both versions: its words were edited in place; a
+      passage without a heading has no such evidence, short of a file that holds one passage in both versions.
 
     Where nothing decides, a fresh identity beats moving a note by guesswork: anything left mints one, and anything
     stored and unclaimed falls to the ordinary withdrawal path. A withdrawn mirror is deleted, so the same words
@@ -371,29 +372,7 @@ def assign_native_identities(
     stored = sorted(prior, key=lambda record: (positions[record.id], record.id))
     old = [_passage_key(record.content, mirrored_header_length(record)) for record in stored]
     new = [_passage_key(chunk.content, chunk.header_length) for chunk in chunks]
-    matched: dict[int, int] = {}  # new passage -> stored mirror, both by position in their lists
-
-    def claim(key_of, *, all_copies=False):
-        free_old = [index for index in range(len(old)) if index not in matched.values()]
-        free_new = [index for index in range(len(new)) if index not in matched]
-        olds, news = {}, {}
-        for index in free_old:
-            olds.setdefault(key_of(old[index]), []).append(index)
-        for index in free_new:
-            news.setdefault(key_of(new[index]), []).append(index)
-        for key, found in news.items():
-            held = olds.get(key, [])
-            if all_copies:
-                matched.update(zip(found, held, strict=False))
-            elif len(found) == len(held) == 1:
-                matched[found[0]] = held[0]
-
-    claim(lambda passage: passage, all_copies=True)
-    claim(lambda passage: (passage[0].rpartition('\n\n')[2], passage[1]))
-    claim(lambda passage: passage[1])
-    claim(lambda passage: passage[0])
-    if len(old) == len(new) == 1 and not matched:
-        matched[0] = 0
+    matched = _match_passages(old, new)
 
     taken = {record.id for record in prior}
     assigned: dict[int, tuple[str, str]] = {}
@@ -413,6 +392,55 @@ def assign_native_identities(
         taken.add(record_id)
         assigned[chunk.index] = record_id, _native_source_uid(source, item, chunk, occurrence=occurrence)
     return assigned
+
+
+def _match_passages(old: list[tuple[str, str]], new: list[tuple[str, str]]) -> dict[int, int]:
+    """Which stored passage each new passage is, both by position in their lists, as
+    :func:`assign_native_identities` orders the evidence."""
+    matched: dict[int, int] = {}
+    claimed: set[int] = set()
+
+    def pair(index: int, held: int) -> None:
+        matched[index] = held
+        claimed.add(held)
+
+    copies: dict[tuple[str, str], deque[int]] = {}
+    for held, passage in enumerate(old):
+        copies.setdefault(passage, deque()).append(held)
+    for index, passage in enumerate(new):
+        if held_copies := copies.get(passage):
+            pair(index, held_copies.popleft())
+    # Unique in each whole version, not merely among what is left: a key two stored passages share proves neither.
+    for key_of in (_own_heading_and_words, _words):
+        stored_keys = Counter(key_of(passage) for passage in old)
+        new_keys = Counter(key_of(passage) for passage in new)
+        unique = {key_of(passage): held for held, passage in enumerate(old) if stored_keys[key_of(passage)] == 1}
+        for index, passage in enumerate(new):
+            held = unique.get(key_of(passage))
+            if index not in matched and held is not None and held not in claimed and new_keys[key_of(passage)] == 1:
+                pair(index, held)
+    stored_frames: dict[str, list[int]] = {}
+    new_frames: dict[str, list[int]] = {}
+    for held, (frame, _) in enumerate(old):
+        if frame and held not in claimed:
+            stored_frames.setdefault(frame, []).append(held)
+    for index, (frame, _) in enumerate(new):
+        if frame and index not in matched:
+            new_frames.setdefault(frame, []).append(index)
+    for frame, found in new_frames.items():
+        if len(found) == 1 and len(stored_frames.get(frame, ())) == 1:
+            pair(found[0], stored_frames[frame][0])
+    if len(old) == len(new) == 1 and not matched:
+        pair(0, 0)
+    return matched
+
+
+def _own_heading_and_words(passage: tuple[str, str]) -> tuple[str, str]:
+    return passage[0].rpartition('\n\n')[2], passage[1]
+
+
+def _words(passage: tuple[str, str]) -> str:
+    return passage[1]
 
 
 def _passage_key(content: str, header_length: int) -> tuple[str, str]:

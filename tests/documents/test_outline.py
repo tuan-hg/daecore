@@ -82,6 +82,12 @@ def test_a_leading_toml_front_matter_block_is_not_a_heading() -> None:
     assert outline.headings == ()
 
 
+def test_an_empty_front_matter_block_hides_no_later_heading() -> None:
+    """An empty block closes on the line after it opens; a later rule line closes nothing."""
+    outline = outline_document('---\n---\n\n## Keep\n\nKeep this.\n\n---\n\nTail.\n', markdown=True)
+    assert [entry.title for entry in outline.headings] == ['Keep']
+
+
 def test_quoted_and_listed_headings_are_anchors_not_sections() -> None:
     text = '# Top\n\n> ## Quoted\n\n- ## Listed\n\n## Real\n\n## Quoted\n'
     outline = outline_document(text, markdown=True)

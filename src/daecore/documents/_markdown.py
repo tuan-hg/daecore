@@ -18,7 +18,8 @@ from markdown_it import MarkdownIt
 from markdown_it.rules_inline import autolink, backtick, emphasis, html_inline, image, link
 from yaml.nodes import MappingNode, ScalarNode
 
-_FRONT_MATTER = re.compile(r'\A(---|\+\+\+)[ \t]*\n(.*?)\n\1[ \t]*(?:\n|\Z)', re.DOTALL)
+# The body, with its final line break, may be empty: the closing line can follow the opening one at once.
+_FRONT_MATTER = re.compile(r'\A(---|\+\+\+)[ \t]*\n((?:.*?\n)??)\1[ \t]*(?:\n|\Z)', re.DOTALL)
 # Nothing is rendered, so only destinations that can never name a document --
 # scripts and inline data -- stay plain text; a ``file:`` link names a path.
 _NOT_A_DESTINATION = re.compile(r'(?:vbscript|javascript|data):', re.IGNORECASE)
