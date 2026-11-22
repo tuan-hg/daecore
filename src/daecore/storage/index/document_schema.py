@@ -251,6 +251,8 @@ DOCUMENT_DDL = (
     ON citation_statuses(resolved_document_id, memory_id)""",
     """CREATE INDEX IF NOT EXISTS citation_status_words
     ON citation_statuses(scope, file_fingerprint)""",
+    """CREATE INDEX IF NOT EXISTS citation_status_cited_memory
+    ON citation_statuses(cited_memory_id) WHERE cited_memory_id IS NOT NULL""",
 )
 
 _CONTRACTS = {}
@@ -324,10 +326,12 @@ def document_integrity_faults(conn) -> list[str]:
             'WHERE s.resolved_document_id IS NOT NULL AND (d.id IS NULL '
             'OR d.input_sha256_bytes <> s.target_revision) LIMIT 1'
         ),
-        # A citation is looked for elsewhere only while its own file is missing.
+        # A document citation is looked for elsewhere only while its own file is missing; an imported memory's is
+        # never looked for elsewhere, and reads stale while the memory sits in another file.
         'present cited document judged elsewhere': (
             'SELECT 1 FROM citation_statuses s JOIN documents d ON d.id = s.cited_document_id '
-            'WHERE s.status IS NOT NULL AND s.resolved_document_id IS NOT s.cited_document_id AND '
+            'WHERE (s.cited_memory_id IS NULL OR s.resolved_document_id IS NOT NULL) '
+            'AND s.resolved_document_id IS NOT s.cited_document_id AND '
             + DocumentVisibility.row_sql('s.visibility', alias='d') + ' LIMIT 1'
         ),
         'outline beyond its text': (

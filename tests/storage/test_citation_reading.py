@@ -242,3 +242,58 @@ def test_a_citation_of_an_imported_memory_is_judged_only_where_the_file_it_names
     assert read().status == 'stale'
     with pytest.raises(ValueError, match='judged with the memory it names'):
         IndexCitationView(conn, None).read(locator.to_binding(), quote=locator.quote)
+
+
+def test_a_cached_judgement_of_an_imported_citation_follows_where_search_places_its_memory(conn) -> None:
+    """A citation carried from another device names that device's file. Its cached judgement follows the memory in
+    and out of this device's files: stale while another source's file holds it, not judged while none does."""
+    from daecore.evidence_identity import EvidenceKind, derive
+    from daecore.storage.index.citation_reading import read_judged_statuses, write_citation_statuses
+    from daecore.storage.index.document_writers import (
+        delete_document,
+        remove_document_member,
+        write_mirrored_document,
+    )
+    from tests._helpers.evidence_ids import imp_ref, mem_ref
+    from tests._helpers.records import source_id_fixture
+
+    named, here = source_id_fixture('imported:codex'), source_id_fixture('imported:claude-code')
+    memory, citing = imp_ref('carried note'), mem_ref('carrier')
+    start = NOTES.encode().index(QUOTE.encode())
+    words = (start, start + len(QUOTE.encode()))
+    locator = locate_citation(outline_document(NOTES, markdown=True), scope=named, path='MEMORY.md', quote=QUOTE,
+                              passage=words)
+    entry = {'edge_id': derive(EvidenceKind.EDGE, 'carried citation'), 'target_id': memory,
+             'target_binding': locator.to_binding(), 'target_quote': locator.quote}
+
+    def place():
+        write_mirrored_document(conn, IndexedDocument(
+            workspace_id=here, source_path='MEMORY.md', corpus_state='live', origin='imported',
+            input_sha256=hashlib.sha256(NOTES.encode()).hexdigest(), outline=outline_document(NOTES, markdown=True),
+        ), [(memory, *words)])
+
+    def judged():
+        (row,) = read_judged_statuses(conn, [citing])
+        read = IndexCitationView(conn, None).read(entry['target_binding'], quote=entry['target_quote'],
+                                                  edge_id=entry['edge_id'], target_id=memory)
+        return row[10], read.status if read is not None else None
+
+    write_citation_statuses(conn, citing, [('body', entry)], citing_scope=None)
+    assert judged() == (None, None)
+    place()
+    assert judged() == ('stale', 'stale')
+    remove_document_member(conn, memory)
+    assert judged() == (None, None)
+    place()
+    delete_document(conn, here, 'MEMORY.md')
+    assert judged() == (None, None)
+    # The named file present with another memory: the citation still reads stale, as the index's rules accept.
+    from daecore.storage.index.document_schema import document_integrity_faults
+
+    place()
+    write_mirrored_document(conn, IndexedDocument(
+        workspace_id=named, source_path='MEMORY.md', corpus_state='live', origin='imported',
+        input_sha256=hashlib.sha256(NOTES.encode()).hexdigest(), outline=outline_document(NOTES, markdown=True),
+    ), [(imp_ref('another memory'), *words)])
+    assert judged() == ('stale', 'stale')
+    assert 'present cited document judged elsewhere' not in document_integrity_faults(conn)

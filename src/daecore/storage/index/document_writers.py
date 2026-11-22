@@ -97,12 +97,15 @@ def delete_document_by_id(conn, doc_id: str) -> bool:
     """Remove one document with its outline, anchors, links and members; False
     when absent. Every cached citation it can have decided is judged again."""
     previous = _file_words(conn, doc_id)
+    members = [str(row[0]) for row in conn.execute(
+        'SELECT memory_id FROM document_members WHERE document_id = ?', (doc_id,))]
     _delete_children(conn, doc_id)
     conn.execute('DELETE FROM document_members WHERE document_id = ?', (doc_id,))
     removed = conn.execute('DELETE FROM documents WHERE id = ?', (doc_id,)).rowcount > 0
     if previous is not None:
         placement, words = previous
         _document_changed(conn, doc_id, placement.scope, (words,), (placement,))
+    _placement_changed(conn, members)
     return removed
 
 
@@ -387,6 +390,8 @@ def write_mirrored_document(conn, document: IndexedDocument, members: Sequence[t
         _members_left(conn, others)
     if not write_document(conn, document) and moved:
         _members_changed(conn, doc_id)
+    if moved:
+        _placement_changed(conn, held.keys() ^ wanted.keys())
 
 
 def remove_document_member(conn, memory_id: str) -> None:
@@ -395,6 +400,8 @@ def remove_document_member(conn, memory_id: str) -> None:
         'SELECT document_id FROM document_members WHERE memory_id = ?', (memory_id,))]
     conn.execute('DELETE FROM document_members WHERE memory_id = ?', (memory_id,))
     _members_left(conn, previous)
+    if previous:
+        _placement_changed(conn, (memory_id,))
 
 
 def _members_left(conn, doc_ids) -> None:
@@ -405,6 +412,13 @@ def _members_left(conn, doc_ids) -> None:
             delete_document_by_id(conn, doc_id)
         else:
             _members_changed(conn, doc_id)
+
+
+def _placement_changed(conn, memory_ids) -> None:
+    """Judge again the cached citations of imported memories that joined or left a document."""
+    from daecore.storage.index.citation_reading import refresh_placed_citations
+
+    refresh_placed_citations(conn, memory_ids)
 
 
 def _members_changed(conn, doc_id: str) -> None:

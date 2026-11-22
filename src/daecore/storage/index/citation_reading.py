@@ -445,7 +445,25 @@ def refresh_citation_statuses(
             f'SELECT {_JUDGED_COLUMNS} FROM citation_statuses WHERE scope = ? '
             f'AND file_fingerprint IN ({", ".join("?" for _ in held)})'
         )
-    rows = conn.execute(' UNION '.join(queries), (doc_id, *((scope, *held) if held else ()))).fetchall()
+    _judge_again(conn, conn.execute(' UNION '.join(queries), (doc_id, *((scope, *held) if held else ()))).fetchall())
+
+
+def refresh_placed_citations(conn, memory_ids: Iterable[str]) -> None:
+    """Judge again every cached citation of imported memories that joined or left a document.
+
+    A citation of an imported memory is judged by where search places that memory, which can change in another
+    file than the one the citation names, as for a citation carried from another device. Inside the transaction
+    that changed the placement, once the documents are written.
+    """
+    wanted = sorted(set(memory_ids))
+    if wanted:
+        _judge_again(conn, conn.execute(
+            f'SELECT {_JUDGED_COLUMNS} FROM citation_statuses WHERE cited_memory_id IN (SELECT value FROM json_each(?))',
+            (json.dumps(wanted),)).fetchall())
+
+
+def _judge_again(conn, rows) -> None:
+    """Update each selected cached judgement that reads differently now."""
     if not rows:
         return
     view = IndexCitationView(conn, None)
@@ -494,5 +512,6 @@ __all__ = [
     'read_citation_status_keys',
     'read_judged_statuses',
     'refresh_citation_statuses',
+    'refresh_placed_citations',
     'write_citation_statuses',
 ]
