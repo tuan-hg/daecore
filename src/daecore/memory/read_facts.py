@@ -193,7 +193,9 @@ class MemoryRead:
                                                       fresh=fresh)
         return self._judgments[key]
 
-    def facts(self, observation) -> dict[str, Any]:
+    def facts(self, observation, *, location: bool = False) -> dict[str, Any]:
+        """What a read shows about a memory beside its body. ``location`` adds, for an imported memory, where it
+        sits now (``location``), for a reader that names its place."""
         from daecore.memory.support import memory_support
 
         record = observation.record
@@ -231,7 +233,20 @@ class MemoryRead:
         if notes := note_facts(annotation_previews(record)):
             facts['annotations'] = notes['annotations']
             facts['details'] = {**facts.get('details', {}), **notes['details']}
+        if location and not record.is_owned:
+            facts['location'] = self.imported_location(record)
         return facts
+
+    def imported_location(self, record) -> dict[str, str]:
+        """An imported memory's file within its source and heading path; only its file while the file's accepted
+        version no longer places it, as while it awaits withdrawal."""
+        from daecore.memory.records.origin_rights import mirrored_location
+
+        found = mirrored_location(record.metadata)
+        place = self.reader.read_file_place(record.id)
+        if place is None or place.words is None:
+            found.pop('section_path', None)
+        return found
 
     def names_details(self, record):
         from daecore.memory.name_support import names_details

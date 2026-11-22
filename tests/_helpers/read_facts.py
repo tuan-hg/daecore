@@ -8,7 +8,7 @@ def observed_facts(store, identity):
     with store.database.query_snapshot() as reader:
         observed = reader.observe_record(identity)
         assert observed is not None
-        return MemoryRead(reader, admit=lambda _record: True).facts(observed)
+        return MemoryRead(reader, admit=lambda _record: True).facts(observed, location=True)
 
 
 def uncorrected_facts(record):
@@ -16,7 +16,7 @@ def uncorrected_facts(record):
         # These fixtures test pre-presentation exclusion, never a served cue.
         return {'current': False}
     reader = CurrentInspectionStore(record)
-    return MemoryRead(reader, admit=lambda _record: True).facts(reader.observe_record(record.id))
+    return MemoryRead(reader, admit=lambda _record: True).facts(reader.observe_record(record.id), location=True)
 
 
 def correction_facts(reference, predecessors, reason, *, at='2026-09-12T00:00:00Z'):

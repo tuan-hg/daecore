@@ -20,7 +20,6 @@ from daecore.memory.records.coordinates import Origin, governance
 from daecore.memory.records.origin_rights import (
     memory_date,
     mirrored_header_length,
-    mirrored_location,
 )
 from daecore.memory.search import MemorySearchHit
 from daecore.observability.timings import stage
@@ -100,6 +99,10 @@ def _memory_item(
         raise ValueError('a served memory hit must carry its observed memory revision')
     if hit.read_facts is None:
         raise ValueError('a served memory hit must carry its snapshot read facts')
+    facts = dict(hit.read_facts)
+    location = facts.pop('location', None)
+    if record.origin is Origin.IMPORTED and location is None:
+        raise ValueError('a served imported memory hit must carry where its file places it')
     score_kind = _hit_score_kind(hit)
     lifecycle = _lifecycle_payload(record, now=now)
     item = {
@@ -130,7 +133,7 @@ def _memory_item(
         'classifier_input_digest': input_digest(memory_input(record.content)),
         'lifecycle': lifecycle,
         'annotations_summary': annotation_previews(record),
-        **hit.read_facts,
+        **facts,
         'evidence': {
             'retrieval_pipeline': pipeline,
             'score_kind': score_kind,
@@ -141,7 +144,7 @@ def _memory_item(
     # A mirrored passage names its file and section here, as a source passage
     # does, because its excerpt no longer repeats the parser's frame.
     if record.origin is Origin.IMPORTED:
-        item.update(mirrored_location(record.metadata))
+        item.update(location)
     return item
 
 

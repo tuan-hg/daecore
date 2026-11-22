@@ -214,7 +214,7 @@ def current_memories(candidates: list[dict[str, Any]]):
                 continue
             hits.append(MemorySearchHit(
                 record=observation.record, memory_revision=observation.memory_revision, score=item['score'],
-                reasons=list(item['evidence']['reasons']), read_facts=read.facts(observation)))
+                reasons=list(item['evidence']['reasons']), read_facts=read.facts(observation, location=True)))
     from daecore import read_posture
 
     context = prepare_memory_context(hits=hits, now=read_posture.content_time(utc_now))

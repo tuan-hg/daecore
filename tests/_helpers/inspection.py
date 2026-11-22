@@ -44,6 +44,12 @@ class CurrentInspectionStore:
     def query_revision(self):
         return 0
 
+    def read_file_place(self, identity):
+        """A current imported record is placed in its file, its whole text its own words."""
+        if identity != self._record.id or self._record.is_owned:
+            return None
+        return SimpleNamespace(words=(0, len(self._record.content.encode('utf-8'))), imported_at=0.0)
+
     def forgotten_predecessors(self, _identity):
         return ()
 

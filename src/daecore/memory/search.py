@@ -50,7 +50,7 @@ def pending_context_hit(store, query: str, *, limit: int, admits, seen: set[str]
             if hit is None:
                 return None
             read = MemoryRead(reader, admit=lambda record: record_is_consented(record, consent))
-            return replace(hit, read_facts=read.facts(observation))
+            return replace(hit, read_facts=read.facts(observation, location=True))
     return None
 
 

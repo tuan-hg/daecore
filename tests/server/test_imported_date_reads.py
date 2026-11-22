@@ -208,3 +208,48 @@ def test_an_owned_body_without_a_frame_keeps_its_blank_lines_whole(mirror):
     page = rendered(tools['browse'](query={'where': {'id_prefix': ['mem_']}, 'include': ['full_text']}))
     (row,) = page['full_text']
     assert row['content'] == body and not row.get('shortened')
+
+
+def test_recall_names_an_imported_memorys_heading_only_while_its_file_places_it(mirror):
+    """While its file's accepted version places an imported memory, recall names its heading; once it left the file
+    and awaits withdrawal, recall names its file alone, as inspect shows it."""
+    import hashlib
+
+    from daecore.evidence_identity import EvidenceKind, derive
+    from daecore.memory.records.origin_rights import (
+        IMPORTED_SOURCE_UID_KEY,
+        PARSER_SECTION_PATH_KEY,
+        SOURCE_CONSENT_KEY,
+        SOURCE_ID_KEY,
+        SOURCE_RELATIVE_PATH_KEY,
+    )
+
+    tools, base, store, _record = mirror
+    source = consent_state()['imported:codex']['source_id']
+    text = 'Backoff evidence from the retry notes.'
+    record = make_record(text, id=derive(EvidenceKind.IMPORTED, 'retry note'), origin=Origin.IMPORTED,
+                         origin_subtype='codex', metadata={
+        IMPORTED_SOURCE_UID_KEY: 'retry note', SOURCE_ID_KEY: source, SOURCE_CONSENT_KEY: 'imported:codex',
+        SOURCE_RELATIVE_PATH_KEY: 'MEMORY.md', PARSER_SECTION_PATH_KEY: '## Retries',
+        SOURCE_WRITTEN_AT_KEY: '2026-09-05T10:00:00Z',
+    })
+    digest = hashlib.sha256(text.encode()).hexdigest()
+
+    def version(digest, members, awaiting):
+        store.database.commit_native_file(
+            [record] if members else [], [], source_id=source, path='MEMORY.md', digest=digest, imported_at=1.0,
+            members=members, awaiting=awaiting)
+
+    version(digest, [SimpleNamespace(record_id=record.id, incarnation_id=record.incarnation_id, passage_digest=digest,
+                                     words_start=0, words_end=len(text.encode()))], [])
+    with closing(connections.open_db(base)) as conn:
+        index_projection.project_record(conn, record, [1., 0., 0.], consent=consent_state())
+        conn.commit()
+
+    def located():
+        (item,) = rendered(tools['recall']('Backoff evidence', id_prefix=['imp_']))['items']
+        return item['source_path'], item.get('section_path')
+
+    assert located() == ('MEMORY.md', '## Retries')
+    version(hashlib.sha256(b'the file without it').hexdigest(), [], [record.id])
+    assert located() == ('MEMORY.md', None)

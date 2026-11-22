@@ -793,7 +793,7 @@ class SemanticSearcher:
                     readable.append(fallback)
                 continue
             result.memory_observations[memory_id] = observation
-            row['memory_facts'] = memory_read.facts(observation)
+            row['memory_facts'] = memory_read.facts(observation, location=True)
             readable.append(row)
         result[:] = readable
         if memory_fault:
