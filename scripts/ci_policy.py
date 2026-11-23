@@ -112,8 +112,8 @@ def select_coverage(event_name: str, event: dict, root: Path) -> tuple[str, str]
         base, head = pr['base']['sha'], pr['head']['sha']
         if not all(re.fullmatch(r'[0-9a-f]{40}', sha) for sha in (base, head)):
             return 'full', 'The pull request commit identities are unavailable.'
-        # checkout fetch-depth: 2 supplies the merge commit and both parent
-        # trees. Compare the tested merge to its base, excluding base-only work.
+        # The lint job's full-history checkout supplies the merge commit and both
+        # parent trees. Compare the tested merge to its base, excluding base-only work.
         if _git(root, 'show', '-s', '--format=%P', 'HEAD').split() != [base, head]:
             return 'full', 'The checkout is not the expected pull request merge.'
         if _git(root, 'diff', '--name-only', '-z', base, 'HEAD', '--').split('\0') != ['pyproject.toml', '']:

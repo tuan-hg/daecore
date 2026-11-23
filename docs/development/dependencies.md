@@ -22,6 +22,7 @@ repository's security settings.
 | Ruff's range | `ruff check src tests tools scripts core` clean under the new release. Fix the findings, or ignore a rule in `pyproject.toml` with its reason beside it. Continuous integration installs the range `pyproject.toml` declares. |
 | `onnxruntime` | A qualification project, not a routine update (below). |
 | Rust crates in `core/` | Rebuild the core, then run `core/smoke.py`, the storage, retrieval and indexing suites, and the reopen check below. |
+| gitleaks and actionlint in CI | Dependabot does not update them. Set the new version and the Linux archive's SHA-256 from the release's checksums file in the lint job's install step, then run the [before-push checks](tests.md#validation-cadence) with the same releases. |
 | A new Python minor | Rebuild the development environment on it, run the full suite, and update the CI matrix, `requires-python` and the classifiers. Keep the previous environment until then: a failure that also occurs there comes from neither the new interpreter nor the updated packages. |
 
 **ONNX Runtime.** The runtime version is part of each reranker realization's

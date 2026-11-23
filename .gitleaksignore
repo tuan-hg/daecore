@@ -1,0 +1,7 @@
+# Findings reviewed and confirmed not to be secrets. Each line names one finding
+# in one commit (commit:path:rule:line), so it cannot hide a later change.
+# For a deliberate test value in a new commit, add a `gitleaks:allow` comment to
+# its line instead, so the exception lands in the same commit.
+
+# A test placeholder path, docs/SECRET-7f3a.md.
+5b671c273dde5342fcdf47aeffa2b960dd6171b7:tests/server/test_explore_link_tool.py:generic-api-key:390

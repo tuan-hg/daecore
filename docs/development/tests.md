@@ -107,7 +107,14 @@ For an implementation change:
 4. run the full suite once before every push, for a release sweep, or when the
    blast radius cannot be bounded, with
    `python scripts/run_full_suite.py --basetemp <dir>`;
-5. run `ruff check src tests tools scripts core` and `git diff --check`.
+5. run `ruff check src tests tools scripts core` and `git diff --check`;
+6. before a push, run the lint job's workflow and secret checks from the
+   repository root, with the releases CI uses (see [dependency updates](dependencies.md)):
+
+   ```text
+   actionlint
+   gitleaks git --redact --no-banner --log-opts="--full-history --all --diff-merges=first-parent --diff-filter=ACMRT" .
+   ```
 
 ### Full-suite runs
 
@@ -128,7 +135,8 @@ instead of discovering it, and CI runs it again on every push.
 - **Every push to main, ordinary pull request, Monday and manual run**: the
   architecture and packaging contracts and the smoke gate on
   Linux, Windows and macOS with Python 3.14, the Python the runtime uses; on
-  Linux, lint of the source and the workflow files, the attested wheel installed
+  Linux, lint of the source and the workflow files, a scan of every commit for
+  secrets, the attested wheel installed
   into the runtime its lock describes with its entry points loaded, and the
   launcher alone on Python 3.12, 3.13 and 3.14. The compiled core is
   built for those three systems; wheels are cached by their exact core build
@@ -137,7 +145,7 @@ instead of discovering it, and CI runs it again on every push.
   test file across four machines (`--phases main --shard K/4`) and the
   `perf` phase on a fifth, which takes about 20 minutes.
 - **Routine Dependabot Python pull requests**: Linux lint, workflow validation,
-  dependency-constraint tests and resolution of third-party runtime and development
+  the secret scan, dependency-constraint tests and resolution of third-party runtime and development
   dependencies for Linux on each supported Python. No core build or platform jobs run before
   merge for these updates. The merge push to main runs the full per-push tier.
   [The coverage policy](../../scripts/ci_policy.py) allows only version-constraint

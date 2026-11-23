@@ -1,0 +1,16 @@
+# gitleaks reads this file in CI's secret scan and in local runs from the
+# repository root. It keeps every built-in rule and adds one narrow exception.
+
+[extend]
+useDefault = true
+
+# Model code pins the SHA-256 checksum of each tokenizer file. The generic key
+# rule reads "tokenizer" as a token name and the checksum as its value. The
+# exception is checked against the matched text only, so it covers exactly a
+# checksum field or tokenizer file name followed by 64 hexadecimal digits; a
+# different finding on the same line is still reported.
+[[allowlists]]
+description = "SHA-256 checksums of tokenizer files"
+targetRules = ["generic-api-key"]
+regexTarget = "match"
+regexes = ['''^(?:\w+\.)?(?:content_)?tokenizer(?:_sha256|(?:_config)?\.json)['"]?\s*(?:==|=|:|,)\s*['"][0-9a-f]{64}['"]$''']

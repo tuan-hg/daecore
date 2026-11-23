@@ -429,6 +429,54 @@ def test_lint_covers_the_workflow_files(test_workflow) -> None:
     assert 'actionlint' in body and 'ruff check' in body
 
 
+def test_lint_scans_every_commit_with_checksum_pinned_tools(test_workflow) -> None:
+    """An unpinned scanner could change what passes without any change here,
+    and a scan that prints what it finds would publish the secret in the log."""
+    steps = test_workflow['jobs']['lint']['steps']
+    install = steps[_index(steps, name='Install gitleaks and actionlint')]
+    env = install['env']
+    assert re.fullmatch(r'\d+\.\d+\.\d+', str(env['GITLEAKS_VERSION']))
+    assert re.fullmatch(r'\d+\.\d+\.\d+', str(env['ACTIONLINT_VERSION']))
+    assert re.fullmatch(r'[0-9a-f]{64}', env['GITLEAKS_SHA256'])
+    assert re.fullmatch(r'[0-9a-f]{64}', env['ACTIONLINT_SHA256'])
+    assert 'sha256sum --check --strict' in install['run']
+    body = _runs(test_workflow, 'lint')
+    assert 'actionlint-py' not in body
+    scan = steps[_index(steps, run='gitleaks git')]['run']
+    # Without a merge diff, git log shows nothing that a merge resolution wrote.
+    assert '--redact' in scan and '--diff-merges=first-parent' in scan
+    assert _index(steps, name='Install gitleaks and actionlint') < _index(steps, name='Workflow files') < _index(
+        steps, run='gitleaks git')
+    # The before-push check in the test guide is the same command.
+    assert scan.strip() in (REPO / 'docs' / 'development' / 'tests.md').read_text(encoding='utf-8')
+
+
+def test_the_secret_scan_exception_covers_only_tokenizer_checksums() -> None:
+    """The one configured exception must not turn into a way past the scan."""
+    config = tomllib.loads((REPO / '.gitleaks.toml').read_text(encoding='utf-8'))
+    assert config['extend'] == {'useDefault': True}
+    (allowlist,) = config['allowlists']
+    # Matched text, not the line: another finding beside a checksum still counts.
+    assert allowlist['targetRules'] == ['generic-api-key'] and allowlist['regexTarget'] == 'match'
+    (pattern,) = allowlist['regexes']
+    checksum = 'fd0ed01e5ece1180b4ab14645493e7df6b18906717ace3075fafa53b35928b76'
+    # The text gitleaks matched in each checksum it reported.
+    for match in (f'content_tokenizer_sha256="{checksum}"',
+                  f"content_tokenizer_sha256='{checksum}'",
+                  f'spec.content_tokenizer_sha256 == "{checksum}"',
+                  f'spec.content_tokenizer_sha256, "{checksum}"',
+                  f'tokenizer_sha256": "{checksum}"',
+                  f"tokenizer.json', '{checksum}'",
+                  f"tokenizer_config.json', '{checksum}'"):
+        assert re.search(pattern, match), match
+    for match in (f'api_key = "{checksum}"',
+                  f'tokenizer_api_key = "{checksum}"',
+                  f'tokenizer_secret = "{checksum}"',
+                  f'content_tokenizer_sha256="{checksum}0"',
+                  f'content_tokenizer_sha256="{checksum[:-1]}"'):
+        assert not re.search(pattern, match), match
+
+
 def test_lint_installs_the_ruff_range_the_project_declares(test_workflow) -> None:
     """A second copy of Ruff's range in the workflow kept linting with an older
     release after the project adopted a newer one."""
@@ -443,7 +491,9 @@ def test_preflight_runs_metadata_checks_and_resolves_only_the_light_tier(test_wo
     lint = test_workflow['jobs']['lint']
     assert lint['outputs'] == {'coverage': '${{ steps.policy.outputs.coverage }}'}
     checkout = next(step for step in lint['steps'] if step.get('uses', '').startswith('actions/checkout@'))
-    assert checkout['with']['fetch-depth'] == 2
+    # The coverage policy needs the PR merge and both parents; the secret scan
+    # needs every commit. A full-history checkout supplies both.
+    assert checkout['with']['fetch-depth'] == 0
     plan = next(step for step in lint['steps'] if step.get('id') == 'policy')
     assert plan['run'] == 'python scripts/ci_policy.py plan'
     assert 'if' not in plan
