@@ -83,23 +83,18 @@ change. Linux wheels use the manylinux 2.28 baseline. A source archive remains
 available to source builders, including on other platforms. Package metadata
 limits installation to Python 3.14.
 
-Publish a companion release with a `core-v<version>` tag after reviewing its
-platform results, in two steps on that one tag. Publishing the GitHub release as
-a pre-release rehearses `core-publish.yml`: a build from the tag is verified and
-uploaded to TestPyPI, then one wheel is read back from TestPyPI, compared by
-digest with the one that run built, installed and exercised. Changing the
-pre-release into a release builds from the tag again and publishes to PyPI. The
-release run checks its own build and does not depend on the rehearsal having
-run, so the two steps are the operator's procedure. Each run checks the tag, all
-twelve wheels, their metadata, required components, notices, and source archive
-before publication. Configure the TestPyPI and PyPI projects `daecore-core` with
-that workflow as their trusted publisher, bound to the protected `core-testpypi`
-and `core-pypi` GitHub environments respectively; a manual dispatch can publish
-to neither. Publish this dependency before releasing a Daecore package that
-requires it: the main package's own rehearsal installs the compiled core from
-the public index. Main-package tags remain `v<version>`.
-The main release gate installs its wheel from PyPI with a binary-only compiled
-dependency and runs the core smoke check before publishing.
+A companion release uses a `core-v<version>` tag and two release events over
+one build. Publishing the GitHub release as a pre-release runs
+`core-publish.yml`: once the tag's commit has passed CI, it builds the three
+wheels and the source archive once, keeps them for 90 days, checks the tag, the
+wheels' metadata, required components, notices and the source archive, uploads
+them to TestPyPI, reads every file back by digest, and installs and exercises
+its own Linux wheel. Converting the pre-release into a release publishes exactly
+those files to PyPI without building, then reads every file back. Each registry
+trusts that workflow through the protected `core-testpypi` and `core-pypi`
+GitHub environments; a manual dispatch can publish to neither. Publish this
+package before the Daecore release that requires it. The steps are in
+[releasing](https://github.com/tuan-hg/daecore/blob/main/docs/development/releasing.md).
 
 An unpublished wheel can be qualified through the ordinary sandbox verifier:
 

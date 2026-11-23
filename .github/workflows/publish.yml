@@ -1,21 +1,21 @@
 name: publish
 
-# Two release events on one `v<version>` tag of the main package:
+# Two release events on one `v<version>` tag of the main package, over one build:
 #
-#   * publishing the GitHub release as a PRE-release rehearses this workflow
-#     (`rehearse`): the custody bundle is built from the tag, the attested
-#     wheel is installed with the published compiled core on every supported
-#     operating system and Python version, the bundle is uploaded to TestPyPI
-#     under the `testpypi` environment, and the exact wheel is read back from
-#     TestPyPI and compared byte for byte with the one this run built;
-#   * changing that pre-release into a release (`released`) builds from the
-#     tag again and publishes to PyPI under the `pypi` environment.
+#   * publishing the GitHub release as a PRE-release checks that the tag's
+#     commit passed ci-gate, builds the custody bundle once and keeps it for 90
+#     days, installs the attested wheel on every supported operating system and
+#     Python version with the compiled core that core.lock names, uploads the
+#     bundle to TestPyPI under the `testpypi` environment, reads every file back
+#     and compares its bytes, and only then records a receipt of what it proved;
+#   * changing that pre-release into a release (`released`) builds nothing. It
+#     refuses anything but a plain X.Y.Z tag, fetches the build that this
+#     release's rehearsal proved, refuses while PyPI does not yet serve the
+#     compiled core, publishes exactly those files to PyPI under the `pypi`
+#     environment and reads every file back. A release never rehearsed, or
+#     published straight to final, has no receipt and publishes nothing.
 #
-# The compiled core must already be released on PyPI: every install here
-# resolves daecore-core from the public index, binary only. The release run
-# does not depend on the rehearsal having run; GitHub cannot chain the two
-# events, so the two-step order is the operator's procedure.
-#
+# The conversion is the approval: docs/development/releasing.md has the steps.
 # Trusted Publishers binds each registry to this file and one environment, so
 # no long-lived token lives in the repository. Actions are pinned by commit:
 # a tag is mutable, so a tag-pinned action could change what runs inside a job
@@ -23,7 +23,8 @@ name: publish
 # built only by scripts/build_release.py, which enforces exactly one wheel and
 # one source archive, proves version and tag identity, required payload,
 # residue and metadata, and emits the custody manifest that every consumer
-# re-verifies before use.
+# re-verifies before use. scripts/release_run.py carries the build between the
+# two events.
 
 on:
   release:
@@ -32,14 +33,36 @@ on:
 permissions:
   contents: read
 
+# One run at a time per tag, never cancelled: a half-finished publication must
+# be able to finish.
+concurrency:
+  group: publish-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
+
 jobs:
-  build:
-    # A release that arrives already final fires `published` too; only its
-    # `released` run builds, so one tag is built once per publication.
+  gate:
+    # A release that arrives already final fires `published` too; only a
+    # pre-release builds, so one tag is built once.
     if: >-
       ${{ startsWith(github.event.release.tag_name, 'v')
-          && ((github.event.action == 'published' && github.event.release.prerelease)
-              || (github.event.action == 'released' && !github.event.release.prerelease)) }}
+          && github.event.action == 'published' && github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: The tag's commit passed ci-gate on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/release_run.py gate --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA"
+
+  build:
+    needs: gate
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -72,8 +95,9 @@ jobs:
           fi
           python scripts/build_release.py --release-tag "$RELEASE_TAG"
       - name: Upload the custody bundle
-        # Every later job re-verifies these exact bytes against the manifest
-        # instead of trusting this process or the artifact transfer.
+        # The release publishes these exact bytes, so they are kept for the
+        # 90 days a release may wait between its rehearsal and its conversion.
+        # Every later job re-verifies them against the manifest.
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: release-custody
@@ -81,6 +105,41 @@ jobs:
             dist/packages/
             dist/release-custody.json
           if-no-files-found: error
+          retention-days: 90
+
+  core:
+    # The compiled core this release's core.lock names: from PyPI when it is
+    # already published, otherwise from the rehearsed build of its core
+    # pre-release. Every wheel is checked against the lock's hashes, and
+    # TestPyPI is never asked for it.
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Gather the core wheels core.lock names
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python scripts/release_run.py core-wheels --repo "$GITHUB_REPOSITORY"
+          --lock src/daecore/_release/core.lock --dest core-wheels --source-out core-source.json
+      - name: Keep the core wheels for this run's later jobs
+        # Kept as long as the build, so a failed job re-run days later still
+        # finds the wheels it rehearsed against.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: core-wheels
+          path: |
+            core-wheels/
+            core-source.json
+          if-no-files-found: error
+          retention-days: 90
 
   wheel-smoke:
     name: wheel entry points (${{ matrix.os }}, py${{ matrix.python-version }})
@@ -89,7 +148,7 @@ jobs:
     # a launcher may run on, and on the Python the runtime uses its locked list
     # installs and its core storage works. Installed-system scenarios stay with
     # scripts/verify_installation.py.
-    needs: build
+    needs: [build, core]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -109,13 +168,21 @@ jobs:
           path: dist
       - name: Re-verify downloaded release bytes
         run: python scripts/build_release.py --verify-manifest dist/release-custody.json
+      - name: Download the compiled core
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: core-wheels
+          path: core-download
       - name: Install the exact wheel
+        # Its one dependency, uv, comes from tools.lock by its locked hashes
+        # rather than from whatever PyPI serves that day.
         shell: bash
         run: |
           set -euo pipefail
           wheel=$(ls dist/packages/*.whl)
           python -m pip install --upgrade pip
-          python -m pip install "$wheel"
+          python -m pip install --index-url https://pypi.org/simple --require-hashes -r src/daecore/_release/tools.lock
+          python -m pip install --no-deps "$wheel"
       - name: Dependency resolution is complete
         run: python -m pip check
       - name: Console entry points load
@@ -143,8 +210,12 @@ jobs:
       - name: The installed package reports its version
         run: daecore --version
       - name: Install the runtime's locked list
+        # Third-party packages from PyPI by their locked hashes; the compiled
+        # core from the gathered wheels, by the same lock's hashes.
         if: matrix.python-version == '3.14'
-        run: python -m pip install --index-url https://pypi.org/simple --require-hashes -r src/daecore/_release/runtime.lock -r src/daecore/_release/core.lock
+        run: |
+          python -m pip install --index-url https://pypi.org/simple --require-hashes -r src/daecore/_release/runtime.lock
+          python -m pip install --no-index --find-links core-download/core-wheels --require-hashes -r src/daecore/_release/core.lock
       - name: The compiled core works on this platform
         if: matrix.python-version == '3.14'
         run: python core/smoke.py
@@ -156,7 +227,7 @@ jobs:
     if: >-
       ${{ startsWith(github.event.release.tag_name, 'v')
           && github.event.action == 'published' && github.event.release.prerelease }}
-    needs: [build, wheel-smoke]
+    needs: [build, wheel-smoke, core]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -177,6 +248,11 @@ jobs:
           path: dist
       - name: Re-verify downloaded release bytes
         run: python scripts/build_release.py --verify-manifest dist/release-custody.json
+      - name: Download the compiled core's source record
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: core-wheels
+          path: core-record
       - name: Rehearse publication on TestPyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # release/v1
         with:
@@ -187,49 +263,47 @@ jobs:
           # read-back below then compares against the bytes it already holds,
           # and a rebuild that differs is a red result, correctly.
           skip-existing: true
-      - name: Read the exact wheel back from TestPyPI
+      - name: Read every file back from TestPyPI
+        # Each file is downloaded by its exact name and compared by digest;
+        # nothing is resolved or installed from TestPyPI.
+        run: |
+          version=$(python -c "import json; print(json.load(open('dist/release-custody.json'))['package']['version'])")
+          python scripts/release_run.py readback --index testpypi --project daecore --version "$version" --dist dist/packages
+      - name: The read-back wheel installs and answers
         shell: bash
-        # Downloaded alone, by exact version, from TestPyPI only, and compared
-        # by digest with the wheel this run attested before anything is
-        # installed: TestPyPI hosts unrelated uploads under real package names,
-        # so resolving dependencies there would install whatever sorts highest.
         run: |
           set -euo pipefail
-          wheel=$(ls dist/packages/*.whl)
-          name=$(basename "$wheel")
-          version=$(echo "$name" | cut -d- -f2)
-          for attempt in 1 2 3 4 5 6 7 8 9 10; do
-            if python -m pip download --no-deps --only-binary=:all: \
-                 --index-url https://test.pypi.org/simple/ --dest readback "daecore==$version"; then
-              break
-            fi
-            if [ "$attempt" = 10 ]; then
-              echo "::error::TestPyPI never served daecore==$version"
-              exit 1
-            fi
-            sleep 30
-          done
-          python - "$wheel" "readback/$name" <<'PY'
-          import hashlib
-          import sys
-          built, served = (hashlib.sha256(open(path, 'rb').read()).hexdigest() for path in sys.argv[1:])
-          if built != served:
-              raise SystemExit(f'TestPyPI serves different bytes for this version: built {built}, served {served}')
-          print(f'read back {sys.argv[2]}: sha256 {served}')
-          PY
-          python -m pip install --index-url https://pypi.org/simple --only-binary=daecore-core "readback/$name"
+          python -m pip install --index-url https://pypi.org/simple --require-hashes -r src/daecore/_release/tools.lock
+          python -m pip install --no-deps "$(ls dist/packages/*.whl)"
           python -m pip check
           daecore --version
+      - name: Record what this rehearsal proved
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_ID: ${{ github.event.release.id }}
+        run: >-
+          python scripts/release_run.py receipt --out receipt/rehearsal-receipt.json --dist dist/packages
+          --repo "$GITHUB_REPOSITORY" --package daecore --tag "$RELEASE_TAG" --sha "$GITHUB_SHA"
+          --release-id "$RELEASE_ID" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
+          --core-source core-record/core-source.json
+      - name: Keep the receipt with the build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: rehearsal-receipt-${{ github.event.release.id }}
+          path: receipt/rehearsal-receipt.json
+          if-no-files-found: error
+          retention-days: 90
 
   publish:
+    # Builds nothing: it publishes the build this release's rehearsal proved.
     if: >-
       ${{ startsWith(github.event.release.tag_name, 'v')
           && github.event.action == 'released' && !github.event.release.prerelease }}
-    needs: [build, wheel-smoke]
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
+      actions: read
       id-token: write
     environment:
       # Only this release-only job enters the Trusted Publisher environment
@@ -241,20 +315,41 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.12'
-      - name: Download the custody bundle
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          name: release-custody
-          path: dist
-      - name: Re-verify downloaded release bytes
+      - name: Only a plain X.Y.Z release reaches PyPI
+        id: version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: python scripts/release_run.py stable --tag "$RELEASE_TAG"
+      - name: Fetch the build this release's rehearsal proved
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_ID: ${{ github.event.release.id }}
+        run: >-
+          python scripts/release_run.py fetch-rehearsal --repo "$GITHUB_REPOSITORY" --workflow publish.yml
+          --package daecore --tag "$RELEASE_TAG" --sha "$GITHUB_SHA" --release-id "$RELEASE_ID"
+          --artifact release-custody --dest dist
+      - name: Re-verify the release bytes
         run: python scripts/build_release.py --verify-manifest dist/release-custody.json
+      - name: The compiled core is already on PyPI
+        run: python scripts/release_run.py core-ready --lock src/daecore/_release/core.lock
+      - name: Files already on PyPI are these files
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: python scripts/release_run.py precheck --index pypi --project daecore --version "$VERSION" --dist dist/packages
       - name: Publish to PyPI
         # No `password:` field: the action exchanges the job's OIDC token for
         # a short-lived upload token. The publisher sees the package directory
-        # only; the custody manifest is a sibling of it and can never be
-        # mistaken for a distribution. The step repeats the release condition
-        # so a trigger added to `on:` later still cannot reach it.
+        # only. The precheck above proved every file PyPI already holds is one
+        # of these, so skipping those lets an interrupted publication finish.
+        # The step repeats the release condition so a trigger added to `on:`
+        # later still cannot reach it.
         if: github.event_name == 'release'
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # release/v1
         with:
           packages-dir: dist/packages
+          skip-existing: true
+      - name: Read every file back from PyPI
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: python scripts/release_run.py readback --index pypi --project daecore --version "$VERSION" --dist dist/packages

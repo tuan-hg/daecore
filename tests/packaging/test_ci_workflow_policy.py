@@ -158,7 +158,9 @@ def test_every_workflow_limits_publishing_authority_to_a_release(all_workflows):
             if not (publishes or privileged):
                 continue
             assert publishes and privileged, (label, name)
-            assert job['permissions'] == {'contents': 'read', 'id-token': 'write'}, (label, name)
+            # A final release also reads its rehearsal's run and artifacts; nothing else may be granted.
+            assert job['permissions'] in ({'contents': 'read', 'id-token': 'write'},
+                                          {'contents': 'read', 'actions': 'read', 'id-token': 'write'}), (label, name)
             assert set(workflow['on']) == {'release'}, (label, name)
             assert 'github.event.action' in job['if'], (label, name)
             environment = job['environment']['name']
@@ -251,6 +253,7 @@ def test_every_downloaded_custody_bundle_is_verified_before_use(test_workflow, p
         download = next(
             index for index, step in enumerate(steps)
             if 'download-artifact' in str(step.get('uses', '')) and 'release-custody' in str(step.get('with', {}))
+            or 'fetch-rehearsal' in str(step.get('run', ''))
         )
         verify = _index(steps, run='--verify-manifest')
         consume = next(
@@ -704,61 +707,112 @@ def test_a_core_wheel_set_is_cached_only_after_a_complete_build(core_build_workf
 
 # --- The release tier ----------------------------------------------------------
 
-@pytest.mark.parametrize(('workflow_path', 'prefix', 'package'), [
-    (PUBLISH_WORKFLOW, 'v', 'daecore'),
-    (CORE_PUBLISH_WORKFLOW, 'core-v', 'daecore-core'),
-])
-def test_a_prerelease_rehearses_on_testpypi_and_reads_itself_back(workflow_path, prefix, package) -> None:
-    """One tag: its pre-release rehearses on TestPyPI, its release publishes.
+RELEASE_WORKFLOWS = [(PUBLISH_WORKFLOW, 'v', 'daecore'), (CORE_PUBLISH_WORKFLOW, 'core-v', 'daecore-core')]
 
-    The read-back downloads the exact version alone from TestPyPI, compares
-    its digest with the wheel this run attested, and only then installs it:
-    TestPyPI hosts unrelated uploads under real package names.
-    """
+
+@pytest.mark.parametrize(('workflow_path', 'prefix', 'package'), RELEASE_WORKFLOWS)
+def test_a_prerelease_builds_once_rehearses_and_records_what_it_proved(workflow_path, prefix, package) -> None:
+    """A pre-release checks its commit, builds once, rehearses on TestPyPI and
+    reads every file back; only a rehearsal that got that far leaves the
+    receipt its release will need."""
     workflow = _load(workflow_path)
     assert workflow['on'] == {'release': {'types': ['published', 'released']}}
+    assert workflow['concurrency']['cancel-in-progress'] is False, 'a half-finished publication must finish'
     jobs = workflow['jobs']
-    assert {'build', 'rehearse', 'publish'} <= set(jobs)
-    assert f"startsWith(github.event.release.tag_name, '{prefix}')" in jobs['build']['if']
-    assert 'prerelease' in jobs['build']['if'] and repr('released') in jobs['build']['if']
+    gate = jobs['gate']
+    for name in ('gate', 'rehearse'):
+        condition = jobs[name]['if']
+        assert f"startsWith(github.event.release.tag_name, '{prefix}')" in condition
+        assert "'published'" in condition and "'released'" not in condition
+        assert 'github.event.release.prerelease' in condition and '!github.event.release.prerelease' not in condition
+    assert 'release_run.py gate' in _runs(workflow, 'gate') and gate['permissions'] == {'contents': 'read', 'actions': 'read'}
+    assert jobs['build']['needs'] == 'gate', 'nothing is built for a commit that did not pass ci-gate'
     scope = 'core-' if package == 'daecore-core' else ''
-    environments = {'rehearse': f'{scope}testpypi', 'publish': f'{scope}pypi'}
-    for name, action, repository in (('rehearse', 'published', 'https://test.pypi.org/legacy/'), ('publish', 'released', None)):
-        job = jobs[name]
-        assert job['environment']['name'] == environments[name]
-        assert repr(action) in job['if'] and 'github.event.release.prerelease' in job['if']
-        assert ('!github.event.release.prerelease' in job['if']) == (name == 'publish')
-        steps = job['steps']
-        upload = _index(steps, uses='pypi-publish')
-        assert steps[upload]['with'].get('repository-url') == repository
-        assert steps[upload]['with'].get('skip-existing', False) is (name == 'rehearse'), (
-            'a repeated rehearsal tolerates files TestPyPI already holds; a release never does'
-        )
-    steps = jobs['rehearse']['steps']
+    rehearse = jobs['rehearse']
+    assert rehearse['environment']['name'] == f'{scope}testpypi'
+    steps = rehearse['steps']
     upload = _index(steps, uses='pypi-publish')
-    readback = _index(steps, run='test.pypi.org/simple/')
-    assert upload < readback
-    body = steps[readback]['run']
-    assert '--no-deps' in body and f'"{package}==$version"' in body
-    assert 'hashlib.sha256' in body and 'exit 1' in body
-    assert 'extra-index-url' not in body, 'a second index would let TestPyPI resolve a dependency'
+    assert steps[upload]['with']['repository-url'] == 'https://test.pypi.org/legacy/'
+    assert steps[upload]['with']['skip-existing'] is True, 'a repeated rehearsal tolerates files TestPyPI already holds'
+    readback = _index(steps, run='readback --index testpypi')
+    assert f'--project {package}' in steps[readback]['run']
+    receipt = _index(steps, run='release_run.py receipt')
+    keep = _index(steps, uses='upload-artifact')
+    assert upload < readback < receipt < keep
+    assert steps[keep]['with']['name'] == 'rehearsal-receipt-${{ github.event.release.id }}'
+    assert steps[keep]['with']['retention-days'] == 90
+    body = _runs(workflow, 'rehearse')
+    assert 'test.pypi.org/simple' not in body and 'extra-index-url' not in body, (
+        'TestPyPI hosts unrelated uploads under real names, so nothing is resolved from it')
+
+
+@pytest.mark.parametrize(('workflow_path', 'prefix', 'package'), RELEASE_WORKFLOWS)
+def test_a_release_publishes_only_the_build_its_rehearsal_proved(workflow_path, prefix, package) -> None:
+    """Converting the pre-release builds nothing: an rc, a release never
+    rehearsed, or any file PyPI already holds with other bytes stops it."""
+    workflow = _load(workflow_path)
+    publish = workflow['jobs']['publish']
+    assert f"startsWith(github.event.release.tag_name, '{prefix}')" in publish['if']
+    assert "'released'" in publish['if'] and '!github.event.release.prerelease' in publish['if']
+    assert 'needs' not in publish, 'the release must run with every build job skipped'
+    scope = 'core-' if package == 'daecore-core' else ''
+    assert publish['environment']['name'] == f'{scope}pypi'
+    steps = publish['steps']
+    order = [_index(steps, run='release_run.py stable'), _index(steps, run='release_run.py fetch-rehearsal'),
+             _index(steps, run='release_run.py precheck --index pypi'), _index(steps, uses='pypi-publish'),
+             _index(steps, run='release_run.py readback --index pypi')]
+    assert order == sorted(order)
+    assert f'--project {package}' in steps[order[-1]]['run'] and f'--package {package}' in steps[order[1]]['run']
+    assert steps[order[3]]['with'].get('repository-url') is None
+    assert steps[order[3]]['with']['skip-existing'] is True, 'only after the precheck proved those files identical'
+    body = _runs(workflow, 'publish')
+    assert 'build_release.py --release-tag' not in body and 'core-build' not in str(publish)
+    if package == 'daecore':
+        assert order[0] < _index(steps, run='release_run.py core-ready') < order[3], 'the compiled core goes first'
 
 
 def test_the_release_candidate_is_exercised_on_every_supported_platform_and_python(publish_workflow) -> None:
     job = publish_workflow['jobs']['wheel-smoke']
     assert set(job['strategy']['matrix']['os']) == {'ubuntu-latest', 'windows-latest', 'macos-latest'}
     assert set(job['strategy']['matrix']['python-version']) == SUPPORTED_PYTHONS
-    for name in ('rehearse', 'publish'):
-        assert set(publish_workflow['jobs'][name]['needs']) == {'build', 'wheel-smoke'}
+    assert set(job['needs']) == {'build', 'core'}
+    assert set(publish_workflow['jobs']['rehearse']['needs']) == {'build', 'wheel-smoke', 'core'}
     body = _runs(publish_workflow, 'wheel-smoke')
     assert '--index-url https://pypi.org/simple --require-hashes -r src/daecore/_release/runtime.lock' in body
+    # The compiled core comes from the wheels its lock names, never from an index lookup.
+    assert '--no-index --find-links core-download/core-wheels --require-hashes -r src/daecore/_release/core.lock' in body
     assert 'core/smoke.py' in body
+    assert 'release_run.py core-wheels' in _runs(publish_workflow, 'core')
 
 
-def test_the_core_release_builds_every_platform(core_publish_workflow) -> None:
+def test_the_wheel_and_its_uv_install_by_locked_hashes(publish_workflow) -> None:
+    """Where the built wheel is installed, uv comes from tools.lock by hash and the wheel brings nothing else."""
+    for job_name in ('wheel-smoke', 'rehearse'):
+        installs = [line.strip() for line in _runs(publish_workflow, job_name).splitlines()
+                    if 'pip install' in line and '--upgrade pip' not in line]
+        wheel = [line for line in installs if 'dist/packages' in line or '"$wheel"' in line]
+        assert wheel and all('--no-deps' in line for line in wheel), job_name
+        assert ('python -m pip install --index-url https://pypi.org/simple --require-hashes '
+                '-r src/daecore/_release/tools.lock') in installs, job_name
+        assert all('--no-deps' in line or '--require-hashes' in line for line in installs), job_name
+
+
+def test_the_jobs_the_release_script_asks_about_keep_their_names(test_workflow) -> None:
+    """GitHub reports a job by its `name:`, or else its key; scripts/release_run.py asks for `ci-gate` and `rehearse`."""
+    assert test_workflow['jobs']['ci-gate'].get('name', 'ci-gate') == 'ci-gate'
+    for workflow_path, _, _ in RELEASE_WORKFLOWS:
+        assert _load(workflow_path)['jobs']['rehearse'].get('name', 'rehearse') == 'rehearse', workflow_path
+
+
+def test_release_builds_are_kept_until_the_release_can_use_them(publish_workflow, core_publish_workflow) -> None:
+    """A release may follow its rehearsal by up to 90 days."""
+    uploads = {step['with']['name']: step['with']['retention-days'] for _, step in _steps(publish_workflow)
+               if 'upload-artifact' in step.get('uses', '')}
+    assert set(uploads) == {'release-custody', 'core-wheels', 'rehearsal-receipt-${{ github.event.release.id }}'}
+    assert set(uploads.values()) == {90}, 'a failed job re-run, or the release itself, needs every one of them'
     build = core_publish_workflow['jobs']['build']
     assert build['uses'] == './.github/workflows/core-build.yml'
-    assert 'with' not in build, 'a release builds the default, complete platform set'
+    assert build['with'] == {'artifact-retention-days': 90}, 'a release builds the default, complete platform set'
 
 
 # --- Dependency updates -------------------------------------------------------------

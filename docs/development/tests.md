@@ -156,14 +156,15 @@ instead of discovering it, and CI runs it again on every push.
   unknown packages retain full verification before merge. Missing or ambiguous
   change evidence also selects full verification.
 - **A release candidate**, when a `v<version>` or `core-v<version>` GitHub
-  release is published as a pre-release: the wheel is exercised on every
-  supported operating system and Python version, uploaded to TestPyPI, and
-  read back from there by digest. Converting the pre-release into a release
-  publishes to PyPI, and that conversion is the human step between a rehearsal
-  and anything public. Each upload runs in an environment that accepts only
-  its own release tags; a required reviewer on those environments needs a
-  public repository, so it is added when this one becomes public. Publish the
-  compiled core before the main package that requires it.
+  release is published as a pre-release: once its commit has passed `ci-gate`,
+  the build is made once and kept for 90 days, the wheel is exercised on every
+  supported operating system and Python version, and every file is uploaded to
+  TestPyPI and read back from there by digest. Converting the pre-release into
+  a release publishes exactly those files to PyPI without building, then reads
+  every file back; that conversion is the human step between a rehearsal and
+  anything public. Each upload runs in an environment that accepts only its own
+  release tags. The compiled core is published before the main package that
+  requires it. [Releasing](releasing.md) has the steps.
 
 `ci-gate` is the one aggregator; a branch rule that requires anything should
 require only that name. Cheap preflight checks must succeed before expensive

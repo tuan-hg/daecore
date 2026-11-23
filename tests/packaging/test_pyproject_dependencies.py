@@ -1,6 +1,7 @@
 """Package metadata checks for runtime dependencies."""
 from __future__ import annotations
 
+import importlib.util
 import tarfile
 import tomllib
 import zipfile
@@ -86,7 +87,11 @@ def test_compiled_core_is_one_pinned_runtime_dependency() -> None:
 
     deps = {Requirement(raw).name: Requirement(raw) for raw in data['dependency-groups']['runtime']}
     native = tomllib.loads((ROOT / 'core' / 'Cargo.toml').read_text(encoding='utf-8'))
-    assert str(deps['daecore-core'].specifier) == f"=={native['package']['version']}"
+    # The pin names the wheel version, which spells a release candidate the Python way.
+    spec = importlib.util.spec_from_file_location('core_check_release', ROOT / 'core' / 'check_release.py')
+    check_release = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check_release)
+    assert str(deps['daecore-core'].specifier) == f"=={check_release.python_version(native['package']['version'])}"
     assert {'sqlcipher3', 'sqlcipher3-wheels', 'tantivy'}.isdisjoint(deps)
 
 
