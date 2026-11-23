@@ -1,0 +1,83 @@
+name: Bug report
+description: Something in Daecore does not work the way its documentation says.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting it. Please search the existing issues first; if yours is there, add a 👍 to it instead of opening a new one.
+
+        Make sure you run the latest release (`daecore update`): the bug may already be fixed. For a security problem, use private reporting from the Security tab instead of this form.
+  - type: input
+    id: version
+    attributes:
+      label: Daecore version
+      description: The output of `daecore --version`.
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      description: Daecore is tested on Windows 11 x64. macOS and Linux may work but have not been fully tested.
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS
+        - Linux
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Exact platform
+      description: |
+        Windows: run `"$([Environment]::OSVersion.VersionString) $([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)"` in PowerShell.
+        macOS and Linux: run `uname -mprs`.
+  - type: dropdown
+    id: agent-app
+    attributes:
+      label: Agent app
+      description: The app your agent runs in when the problem happens. Pick every one that shows it.
+      multiple: true
+      options:
+        - Claude Code
+        - Codex CLI
+        - Cursor
+        - GitHub Copilot
+        - OpenCode
+        - Antigravity CLI
+        - Devin CLI
+        - Hermes Agent
+        - Another MCP app
+        - None (the daecore command only)
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: The full error message or output, as text rather than a screenshot. Remove memory text, document content, keys and local paths first.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What you ran, or what you asked your agent to do, from the start.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Doctor report
+      description: |
+        Run `daecore doctor --json` and paste the output. Review it before you submit, as
+        [sharing diagnostics](https://github.com/tuan-hg/daecore/blob/main/docs/privacy-and-security.md#diagnostics-and-sharing-logs)
+        describes. If Doctor cannot run, write `not available` and say what it printed.
+      render: json

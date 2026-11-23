@@ -1,0 +1,21 @@
+name: Idea
+description: Suggest a new capability or a change to how Daecore works.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Please search the existing issues first; if your idea is there, add a 👍 to it
+        instead of opening a new one.
+  - type: textarea
+    id: situation
+    attributes:
+      label: What you are trying to do
+      description: The situation, and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+      description: The change you have in mind, or what a good result would look like.

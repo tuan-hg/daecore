@@ -1,0 +1,52 @@
+# Contributing
+
+Thanks for your interest in Daecore. I build and maintain it on my own, so
+please open an issue before starting anything bigger than a small fix, and we
+can agree on the approach before you spend time on it. Bug reports, ideas and
+questions are all welcome as issues. Report security problems privately, as
+[SECURITY.md](SECURITY.md) describes, and follow the
+[code of conduct](CODE_OF_CONDUCT.md) everywhere in the project.
+
+## License
+
+Contributions are accepted under the [Apache License 2.0](LICENSE), as its
+section 5 describes. There is nothing extra to sign.
+
+## Using AI tools
+
+AI-assisted contributions are welcome. Say in the pull request which tools you
+used and how, and review every line yourself: you are responsible for what you
+submit.
+
+## Setting up
+
+Daecore develops on Python 3.14 with [uv](https://docs.astral.sh/uv/). From a
+clone of the repository:
+
+```text
+uv venv --managed-python --seed --python 3.14
+uv pip install --require-hashes -r src/daecore/_release/core.lock -r src/daecore/_release/runtime.lock -r .github/ci-dev.lock
+uv pip install --no-deps --build-constraint .github/ci-dev.lock -e .
+```
+
+These install the locked dependencies the tests run with, including the
+published compiled core, into `.venv`. Activate it as `uv venv` prints before
+running the commands below. uv's own Python builds can load SQLite extensions,
+which the compiled core needs on macOS, and `--seed` adds pip, which some tests
+use. Changing the core itself means building it from `core/`, which
+[core/README.md](core/README.md) describes.
+
+## Making a change
+
+- Keep a pull request to one change, with tests for the behavior it changes.
+  The [test guide](docs/development/tests.md) explains where tests belong.
+- Before opening it, run `ruff check src tests tools scripts core` and the
+  tests the change touches, then the quick gate: `python -m pytest -m smoke`.
+- If users would notice the change, add a release note as
+  [changelog.d/README.md](changelog.d/README.md) describes.
+
+Releases are numbered 0.3.N; a breaking change can ship in any of them and is
+listed first in the changelog.
+
+History before the first public release was cleaned up: abandoned prototypes
+and some sample data were removed, so older commits may not build.

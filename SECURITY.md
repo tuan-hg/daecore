@@ -1,24 +1,38 @@
 # Security policy
 
-## Reporting a vulnerability or suspected tampering
+## Supported versions
 
-Use the repository's **Security** tab and select **Report a vulnerability**
-to submit details privately. Include the Daecore version, the approximate
-event time, the affected command or component, relevant hashes, and the
-smallest redacted log excerpt that demonstrates the problem.
+Security fixes go into the latest release only. Run `daecore update` to move
+to it; [updating](docs/usage.md#updating-and-edited-host-files) covers what an
+update replaces.
 
-Do not attach secrets, decrypted memory content, private corpus text, or
-unredacted local paths. Preserve original logs and affected files before
-attempting repair.
+## Reporting a vulnerability
 
-If private vulnerability reporting is unavailable, open a minimal public
-issue requesting a private reporting channel. Do not include exploit details
-or sensitive evidence in that issue.
+Report it privately: open the repository's **Security** tab and select
+**Report a vulnerability**. Please do not describe a vulnerability in a public
+issue.
 
-For an audit-chain break, stop the affected Daecore processes until the event
-is understood. Run `daecore doctor` to identify the failed integrity
-proof. If integrity cannot be proven, restore a trusted checkpoint with
-`daecore memory restore`; do not accept a new trust baseline merely because the
-failure can be acknowledged. Read [checkpoint recovery](docs/troubleshooting.md#restoring-from-a-checkpoint)
-before applying a restore, and [log privacy](docs/privacy-and-security.md#diagnostics-and-sharing-logs)
+Include the Daecore version (`daecore --version`), the affected command or
+component, what happened and roughly when, and the smallest redacted log
+excerpt that shows the problem. Do not attach secrets, decrypted memory content,
+private document text or unredacted local paths, and keep the original logs and
+affected files before trying a repair.
+
+If private reporting is unavailable, open a short public issue that asks for a
+private channel. Do not include exploit details or any other detail of the
+problem in that issue.
+
+Daecore has a single maintainer, so responses are best effort. A confirmed
+vulnerability is fixed in a new release, and its release notes name the fix
+once the release is out.
+
+## Suspected tampering
+
+If `daecore doctor` reports a broken audit chain, stop the affected Daecore
+processes until you understand what happened. Doctor names the integrity proof
+that failed. If integrity cannot be proven, restore a trusted checkpoint with
+`daecore memory restore` instead of accepting a new baseline just because the
+failure can be acknowledged. Read
+[checkpoint recovery](docs/troubleshooting.md#restoring-from-a-checkpoint)
+before a restore, and [log privacy](docs/privacy-and-security.md#diagnostics-and-sharing-logs)
 before sharing diagnostic output.
