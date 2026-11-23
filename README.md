@@ -185,7 +185,7 @@ Indexing reports the work being done, with counts and timing beside the operatio
   <source media="(max-width: 600px)" srcset="assets/terminal/ingestion-mobile-light.gif">
   <source media="(prefers-color-scheme: dark)" srcset="assets/terminal/ingestion-dark.gif">
   <source srcset="assets/terminal/ingestion-light.gif">
-  <img src="https://raw.githubusercontent.com/tuan-hg/daecore/main/assets/terminal/ingestion-light.gif" alt="Illustrated add flow: detect relevant files, review and confirm the workspace's 781 documents, classify 8,003 sections, embed 8,536 texts, and finish with 8,701 chunks in workspace 'cedar'." width="854">
+  <img src="https://raw.githubusercontent.com/tuan-hg/daecore/main/assets/terminal/ingestion-light.gif" alt="Illustrated add flow: detect relevant files, review and confirm the workspace's 781 documents, embed 8,536 texts, and finish with 8,701 chunks in workspace 'cedar'." width="854">
 </picture>
 
 *Illustrated add flow using the counts from a measured add of one local workspace.
@@ -285,10 +285,6 @@ Two published models run locally through ONNX Runtime. Daecore combines
 EmbeddingGemma vectors with Rust/Tantivy keyword search and uses Ettin to rerank
 candidates on supported GPU profiles.
 
-An optional classifier adds descriptive labels to results. It is off by default
-because labels have not been shown to improve agent results. Install it with
-`daecore update --models --classifier install`.
-
 Local inference requires no LLM API key. Any subscription or API costs for the
 connected agent are separate.
 
@@ -296,7 +292,6 @@ connected agent are separate.
 |---|---|---|
 | EmbeddingGemma 300M | Meaning-based retrieval | [Hugging Face](https://huggingface.co/Daecore/embeddinggemma-300m-memory-ft-v2) |
 | Ettin 150M | Candidate reranking | [Hugging Face](https://huggingface.co/Daecore/ettin-150m-memory-reranker-ft-v1) |
-| GLiClass (optional) | Passage labels | [Hugging Face](https://huggingface.co/Daecore/gliclass-knowledge-classifier-v2) |
 
 The following are **component measurements on development panels reused during
 model development**:

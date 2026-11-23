@@ -1,8 +1,9 @@
-"""The shipped package attributes every model it downloads, with its license.
+"""The shipped package attributes every model a default installation downloads, with its license.
 
 Publication step A1 requires the package to name the license of each model
 artifact it fetches at runtime; the root NOTICE is that attribution and the
-project's license-files list ships it with every distribution.
+project's license-files list ships it with every distribution. The optional classifier is
+left out: nothing a person sees reveals it unless it is installed (ruled 2026-11-22).
 """
 import re
 from pathlib import Path
@@ -20,13 +21,11 @@ def test_every_runtime_model_repository_is_attributed_with_a_license():
         DEFAULT_RERANKER_MODEL,
     )
     from daecore.inference.model.registry import EMBED_MODEL_SPECS
-    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
     from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
 
     notice = _notice()
     reranker = RERANK_BUNDLE_SPECS[DEFAULT_RERANKER_MODEL]
     repositories = {
-        CLASSIFIER_BUNDLE.hf_repo,
         EMBED_MODEL_SPECS[DEFAULT_EMBED_MODEL].hf_repo,
         reranker.hf_repo,
     }
@@ -34,12 +33,6 @@ def test_every_runtime_model_repository_is_attributed_with_a_license():
         line = next((line for line in notice.splitlines() if repository in line), None)
         assert line is not None, f'NOTICE does not attribute {repository}'
         assert re.search(r'\((Apache License 2\.0|MIT License|Gemma Terms of Use)\)', line), f'NOTICE names no license for {repository}'
-
-
-def test_the_classifier_notice_names_its_upstream_lineage():
-    notice = _notice()
-    assert 'knowledgator/gliclass-base-v3.0' in notice
-    assert 'microsoft/deberta-v3-base' in notice
 
 
 def test_the_notice_ships_with_the_distribution():

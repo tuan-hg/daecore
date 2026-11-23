@@ -46,8 +46,7 @@ def render(tools=None) -> str:
         'Do not edit by hand.', '',
         'Each entry preserves the description and complete input schema served in the tool list. '
         'See [first use](../quickstart.md) to connect your agent.', '',
-        'Installing the optional classifier adds `focus`, label filters and groupings, score sections '
-        'and label fields. Read the connected server\'s tool list for its current schema.', '',
+        'Read the connected server\'s tool list for its current schema.', '',
         'See [reply contracts](mcp-results.md) for result discovery, omission rules, '
         'reviewed-state tokens and recovery.', '',
         '**Tools:** ' + ' · '.join(f'[`{tool.name}`](#{tool.name})' for tool in tools), '',

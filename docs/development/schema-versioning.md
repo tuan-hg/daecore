@@ -38,7 +38,7 @@ inventory entry alone does not prove that its boundary behavior has been tested.
 Before an update activates a runtime, that runtime reads each saved file it
 accepts at only one version with the file owner's strict reader: the settings,
 registry, permissions, automatic-sync choice, memory store, integrity state and
-erasure ledger above, plus the classifier installation, execution profile,
+erasure ledger above, plus the execution profile,
 corpus pause and setup records. A file it cannot read stops the update with that
 file's path, and nothing changes. The index is rebuilt and restore checks each
 checkpoint, so the update leaves both out. A new exact-version file joins
@@ -91,12 +91,9 @@ maintenance decisions. Passages use the index-wide geometry contract rather
 than duplicate version columns; independently exported evaluation records keep
 the geometry identity needed by their own readers.
 
-Corpus rows carry the SHA-256 digest of their exact logical-section input,
-assembled by [classifier/inputs.py](../../src/daecore/classifier/inputs.py).
+Corpus rows carry the SHA-256 digest of their exact logical-section input.
 Overflow parents and their passages copy that digest from the canonical unit.
-Labels and their inference contract belong to the canonical store's derived
-label table, outside the index and its build identity. A change to input assembly
-changes the digest; a classifier upgrade does not require an index generation.
+A change to input assembly changes the digest.
 
 ## Changing a contract
 

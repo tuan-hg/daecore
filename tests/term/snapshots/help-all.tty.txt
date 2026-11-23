@@ -28,8 +28,6 @@ Advanced
   refresh                    Rebuild the index from workspace files
   memory restore             Recover from a verified backup; replaces current
                              memory state
-  memory reclassify          Label memories and documents that are not labeled
-                             yet
   memory rebuild-word-index  Rebuild the word index that exact-word search reads
   setup --accelerator MODE   Choose how models run, or auto to let Daecore
                              pick; for troubleshooting

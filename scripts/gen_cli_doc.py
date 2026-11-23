@@ -32,8 +32,6 @@ def render():
              'here, which Daecore names when one is needed. See [first use](../quickstart.md), '
              '[approval rules](approvals.md) and [intentional erasure](../erasure.md) for workflow and safety '
              'details.', '',
-             'Installing the optional classifier with `daecore update --models --classifier install` '
-             'moves `memory reclassify` into normal help and adds `search --focus`.', '',
              "Output shows times in the machine's local time, a source's timestamps included, and a JSON "
              'result writes each one as an ISO 8601 timestamp to the second with the offset then in force. '
              "A date written without a time, and a transfer peer's own message, show as written; stored "

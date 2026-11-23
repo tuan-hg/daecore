@@ -310,8 +310,8 @@ cannot change the tested payload.
 **Compare preserved state.**
 
 Before/after probes compare saved memory field by field, event history
-in order, and corpus source atoms, require exact memory index entries, reject
-pending work, and execute any installed classifier on its recorded provider.
+in order, and corpus source atoms, require exact memory index entries, and reject
+pending work.
 
 After a rollback, stored rows must also
 match byte for byte, and the index pointer, update provenance, and
@@ -379,9 +379,6 @@ cannot establish physical retirement or a complete storage observation.
 #### Full release lifecycle
 
 `--profile release` retains the full cold lifecycle and measurement contract.
-After its measurements it proves the default runs without the classifier, then
-installs and removes it, reading the record, the model files, the label table
-and the served tool list at each step.
 It bypasses the reusable model cache, refuses the weak encryption fallback,
 and on Windows requires a read-back of the sandbox's DPAPI-sealed key.
 `--accelerator` also selects this lane's expected runtime. The Metal lane

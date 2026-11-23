@@ -61,7 +61,7 @@ def build_parser(*, classifier_installed: bool = False) -> argparse.ArgumentPars
     # --- Standalone verbs + group members (top-level order lives here) --------
     _wire_workspace_verbs(sub)
     _wire_lifecycle_verbs(sub)
-    _wire_versioning_verbs(sub)
+    _wire_versioning_verbs(sub, classifier_installed=classifier_installed)
     _wire_daemon_verbs(sub, classifier_installed=classifier_installed)
     _wire_memory_root_verbs(sub)
 

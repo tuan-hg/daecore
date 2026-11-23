@@ -1270,7 +1270,8 @@ def test_health_packets_report_state_without_failing_the_call(index_present, mon
         assert packet['faults']['window_seconds'] == 24 * 3600
         if index_present:
             assert packet['outcome'] in {'healthy', 'degraded'} and readiness.index == 'ready'
-            assert set(packet['models']) == {'embedder', 'reranker', 'classifier'}
+            # The optional classifier is reported only once installed.
+            assert set(packet['models']) == {'embedder', 'reranker'}
             # Stored as epoch seconds, shown as the request calendar shows times.
             assert packet['index']['indexed_at'] == '2023-11-14T22:13:20+00:00'
             assert packet['content'] == {'corpus_chunks': 0, 'current_memories': 0}

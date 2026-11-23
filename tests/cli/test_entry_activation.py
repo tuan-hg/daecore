@@ -59,29 +59,30 @@ def test_update_rejects_retired_no_refresh_flag():
     assert exc.value.code == 2
 
 
-def test_update_exposes_one_direct_operator_surface():
-    parser = parser_builder.build_parser()
+def _visible_update_options(parser):
     subparsers = next(
         action
         for action in parser._actions
         if isinstance(action, argparse._SubParsersAction)
     )
-    update_parser = subparsers.choices["update"]
-    visible_options = {
+    return {
         option
-        for action in update_parser._actions
+        for action in subparsers.choices["update"]._actions
         if action.help != argparse.SUPPRESS
         for option in action.option_strings
     }
 
-    assert visible_options == {
-        "-h",
-        "--help",
-        "--source",
-        "--models",
-        "--classifier",
-        "--yes",
+
+def test_update_exposes_one_direct_operator_surface():
+    parser = parser_builder.build_parser()
+    # The optional classifier's switch stays out of help until it is installed,
+    # but still works when typed.
+    assert _visible_update_options(parser) == {"-h", "--help", "--source", "--models"}
+    assert _visible_update_options(parser_builder.build_parser(classifier_installed=True)) == {
+        "-h", "--help", "--source", "--models", "--classifier", "--yes",
     }
+    typed = parser.parse_args(["update", "--models", "--classifier", "remove", "--yes"])
+    assert (typed.classifier, typed.yes) == ("remove", True)
     for retired in ("--auto", "--check", "--json", "--full", "--project-root", "--no-restart", "--skip-models"):
         with pytest.raises(SystemExit) as exc:
             parser.parse_args(["update", retired])

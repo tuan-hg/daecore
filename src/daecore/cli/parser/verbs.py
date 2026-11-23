@@ -170,7 +170,7 @@ def _wire_lifecycle_verbs(sub):
     )
 
 
-def _wire_versioning_verbs(sub):
+def _wire_versioning_verbs(sub, *, classifier_installed: bool = False):
     """Update, daemon restart & diagnostics: update,
     restart, enable, status, doctor."""
     update_p = _command(sub, 'update')
@@ -187,9 +187,17 @@ def _wire_versioning_verbs(sub):
              'Daecore stops for the repair and then starts again. Not allowed '
              'with --source',
     )
-    update_p.add_argument('--classifier', choices=('install', 'remove'),
-                          help='Install or remove optional classifier labels and tools; requires --models')
-    update_p.add_argument('--yes', action='store_true', help='Approve classifier removal without prompting')
+    # The optional classifier is experimental: no help shows its switch until it is
+    # installed, though the options still work when typed.
+    update_p.add_argument(
+        '--classifier', choices=('install', 'remove'),
+        help=('Install or remove optional classifier labels and tools; requires --models'
+              if classifier_installed else argparse.SUPPRESS),
+    )
+    update_p.add_argument(
+        '--yes', action='store_true',
+        help='Approve classifier removal without prompting' if classifier_installed else argparse.SUPPRESS,
+    )
     _command(sub, 'restart')
 
     enable_p = _command(sub, 'enable')

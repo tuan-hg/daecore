@@ -401,14 +401,37 @@ def test_health_names_a_rejected_calibration(indexed, monkeypatch):
 
 
 def test_health_names_models_as_status_does_and_leaves_out_settled_internals(indexed):
-    from daecore.model_ids import CLASSIFIER_MODEL_ID, EMBEDDER_MODEL_ID
+    from daecore.model_ids import EMBEDDER_MODEL_ID
 
     packet, _ = surfaces()
     models = packet['models']
-    assert (models['embedder']['model'], models['classifier']['model']) == (EMBEDDER_MODEL_ID, CLASSIFIER_MODEL_ID)
+    assert models['embedder']['model'] == EMBEDDER_MODEL_ID
+    # Nothing reveals the optional classifier unless it is installed.
+    assert 'classifier' not in models
     assert models['embedder']['state'] == 'ready'
     # A loaded selector and an unchecked consistency say nothing an agent acts on.
     assert 'selector' not in packet and 'consistency' not in packet['memory_search']
+
+
+def test_health_names_the_classifier_once_it_is_installed(indexed, monkeypatch):
+    from daecore.model_ids import CLASSIFIER_MODEL_ID
+
+    monkeypatch.setattr('daecore.classifier.installation.installed', lambda home_dir=None: True)
+    packet, _ = surfaces()
+    assert packet['models']['classifier']['model'] == CLASSIFIER_MODEL_ID
+
+
+def test_the_model_list_counts_an_unreadable_classifier_record_as_installed(indexed, monkeypatch):
+    from daecore.classifier.installation import ClassifierInstallationError
+
+    def damaged(home_dir=None):
+        raise ClassifierInstallationError('classifier installation state is invalid; run daecore doctor')
+
+    monkeypatch.setattr('daecore.classifier.installation.installed', damaged)
+    packet, _ = surfaces()
+    # A damaged record is not proof of absence, so the model list reports the classifier rather than failing.
+    # (The fixture stubs the profile's own read of the record, which still fails on damage before this one.)
+    assert {'embedder', 'reranker', 'classifier'} <= set(packet['models'])
 
 
 def test_health_proves_the_memory_plane_without_an_index(configured):

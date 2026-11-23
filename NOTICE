@@ -89,12 +89,6 @@ They are not part of this source distribution; each is fetched from its
 public repository at the exact revision pinned in the source and verified by
 checksum before use. Their licenses accompany them in their repositories.
 
-- Daecore/gliclass-knowledge-classifier-v2 (Apache License 2.0), the
-  five-facet memory classifier. A modified derivative of
-  knowledgator/gliclass-base-v3.0 (Apache License 2.0), which builds on
-  microsoft/deberta-v3-base (MIT License): fine-tuned, exported to ONNX, and
-  INT8-quantized on its token-embedding table by the Daecore maintainers.
-  Neither upstream author endorses the derivative.
 - Daecore/embeddinggemma-300m-memory-ft-v2 (Gemma Terms of Use), the embedding
   model, fine-tuned from google/embeddinggemma-300m and exported to ONNX.
   Its published bundle carries the Gemma Terms, use policy, and modification notice.

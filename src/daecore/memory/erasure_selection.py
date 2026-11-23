@@ -114,7 +114,8 @@ def decode_filter(text: str) -> dict:
 def reject_classifier_selectors(raw) -> None:
     """Classifier descriptions never decide permanent erasure membership."""
     if isinstance(raw, dict) and (selectors := set(raw) & LABEL_FILTER_KEYS):
-        raise ForgetError('forget does not support classifier selectors: ' + ', '.join(sorted(selectors))
+        # Worded without naming the optional classifier, which nothing reveals unless installed.
+        raise ForgetError('forget does not support these selectors: ' + ', '.join(sorted(selectors))
                           + '; find candidates with browse, then forget their exact mem_ references')
 
 

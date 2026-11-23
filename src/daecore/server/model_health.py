@@ -71,6 +71,7 @@ def _outcomes(evidence, calendar) -> dict[str, Any]:
 
 def model_states(serving: ModelServing) -> tuple[dict[str, dict], list[dict]]:
     """Every model's health entry, and the notices naming why any is not ready."""
+    from daecore.classifier.installation import ClassifierInstallationError, installed
     from daecore.inference.failures import accelerator_message
     from daecore.inference.profile import ModelRole, active_profile, effective_suspect
     from daecore.inference.role_health import ROLE_HEALTH
@@ -100,7 +101,15 @@ def model_states(serving: ModelServing) -> tuple[dict[str, dict], list[dict]]:
         notices.append({'code': 'execution_profile_degraded',
                         'message': active.detail or 'A model provider is marked degraded.',
                         'action': 'Run daecore doctor for the affected provider and repair.'})
+    # The optional classifier is reported only once installed, so nothing reveals it otherwise.
+    try:
+        classifier_shown = installed()
+    except (OSError, ClassifierInstallationError):
+        # A damaged record is not proof the classifier is absent, and health must still answer.
+        classifier_shown = True
     for group, roles in _GROUPS.items():
+        if group == 'classifier' and not classifier_shown:
+            continue
         placements = [active.profile.placement(ModelRole(role)) for role in roles]
         evidence = {placement.role.value: ROLE_HEALTH.evidence(placement.role) for placement in placements}
         failures = [(placement.role.value, failure) for placement in placements

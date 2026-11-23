@@ -221,6 +221,36 @@ Usage
   daecore update [options]
 
 Options
+  -h, --help     Show help
+  --source PATH  Install from a local source tree instead of the published
+                 package
+  --models       Only repair the installed version's models: download missing or
+                 damaged files and test each model. With GPU acceleration a
+                 running Daecore stops for the repair and then starts again. Not
+                 allowed with --source
+
+Notes
+  Installs the newest stable release, or a local source tree with --source,
+  beside the current version. It then refreshes agent connections, finishes any
+  index rebuild it needs, verifies the result and restarts Daecore. It reuses
+  earlier work and never starts a from-scratch rebuild on its own. With --models
+  it only repairs the installed version's models.
+
+Examples
+  daecore update
+  daecore update --models
+
+Exit codes: 0 success; 1 failed; 2 invalid usage; 4 partly complete;
+130 cancelled
+
+daecore update --help · with the classifier installed
+daecore update
+Update Daecore, or repair the current version
+
+Usage
+  daecore update [options]
+
+Options
   -h, --help               Show help
   --source PATH            Install from a local source tree instead of the
                            published package
@@ -549,7 +579,6 @@ Back up, transfer and correct saved memories
 Advanced
   restore             Recover from a verified backup; replaces current memory
                       state
-  reclassify          Label memories and documents that are not labeled yet
   rebuild-word-index  Rebuild the word index that exact-word search reads
 
 daecore memory <subcommand> --help for details

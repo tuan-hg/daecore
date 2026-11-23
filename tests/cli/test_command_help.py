@@ -18,15 +18,17 @@ def _routes_in_help(classifier_installed: bool):
     return [route for route in routes if route.in_normal_help or route in listed]
 
 
-@pytest.mark.parametrize('classifier_installed', [False, True], ids=['classifier-absent', 'classifier-installed'])
-def test_every_command_any_help_lists_has_exactly_one_entry(classifier_installed):
-    listed = {route.spelling for route in _routes_in_help(classifier_installed)}
-    assert listed == set(command_help.COMMANDS)
+def test_every_command_any_help_lists_has_exactly_one_entry():
+    installed = {route.spelling for route in _routes_in_help(True)}
+    assert installed == set(command_help.COMMANDS)
+    # Nothing reveals the optional classifier while it is absent: its command alone leaves every help.
+    assert {route.spelling for route in _routes_in_help(False)} == installed - {'memory reclassify'}
 
 
 def test_each_page_has_a_one_line_summary_examples_that_parse_and_exit_codes():
-    root = build_parser()
-    for route in _routes_in_help(False):
+    # The installed parser lists every command, so every page's examples are checked.
+    root = build_parser(classifier_installed=True)
+    for route in _routes_in_help(True):
         entry = command_help.COMMANDS[route.spelling]
         assert entry.summary and '\n' not in entry.summary and not entry.summary.endswith('.'), route.spelling
         if route.kind is RouteKind.GROUP:

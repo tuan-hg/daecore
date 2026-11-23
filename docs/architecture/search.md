@@ -169,7 +169,7 @@ It applies no additional relevance cutoff and grants no lifecycle credit. CLI
 search caps the selected list at 10.
 
 The MCP `recall` request has no result-count argument. A longer query does not
-request more results, and changing `focus` does not change selection. Neither
+request more results. Neither
 interface's returned list is an exhaustive count of everything in the store;
 use an exact search or count when completeness matters.
 
@@ -205,17 +205,6 @@ deployment procedure has changed since indexing, check the file through your
 host's file tools before relying on the excerpt. Correct a document claim at
 its source; use memory correction tools for an owned memory.
 
-With the optional classifier installed, `focus` makes the same evidence easier
-to read for a particular purpose, such as a decision, constraint or procedure. It changes neither source
-wording nor ranking. Classification labels describe the kind of content a
-passage appears to contain; they do not certify it. Missing current
-classification is unknown, not proof that a passage lacks a particular role.
-The index stores an exact input digest rather than labels or classifier scores.
-Label results live in a shared derived table in the canonical store and are
-looked up after recall membership and order are fixed. Index builds and file
-updates publish content independently of that background labeling work.
-Repeating an otherwise identical query under different focuses therefore does
-not explore a new search space.
 
 A just-saved memory may also appear separately as `pending` while its search
 entry is being published. At most one eligible pending record matching the query,

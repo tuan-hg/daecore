@@ -73,7 +73,7 @@ false` in [settings](configuring.md#installation-wide-tables), then run
 the log elsewhere, so account for that path and its retained segments separately.
 
 The query log is the only place Daecore keeps query text. The encrypted memory
-database records which results each recall delivered, when, with which focus and
+database records which results each recall delivered, when and
 for which agent, or the CLI, but not what was asked. Disabling query logs does
 not disable those records. Memory erasure removes their links to the erased
 memories, and deliveries left with no links.

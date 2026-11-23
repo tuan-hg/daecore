@@ -11,9 +11,7 @@ Read `daecore://capabilities` for the `result_contracts.uri` resource.
 That resource lists the current feature profile,
 a digest of its result definitions, and one schema resource per tool, such as
 `daecore://contracts/inspect`. Fetch only the definitions your code needs.
-From a source checkout, export both profiles with
-`python scripts/gen_mcp_doc.py --results --output C:/tmp/mcp-results.json`.
-Generated JSON exports stay outside Git. The schemas describe public success,
+The schemas describe public success,
 refusal and error replies, rather than the richer
 internal packets used by the implementation. The ordinary MCP result channel
 remains unchanged.
@@ -27,9 +25,7 @@ do not guess field meanings or strip unfamiliar write arguments and retry.
 Optional fields are additive only for consumers that tolerate them or refresh
 their schema. MCP protocol negotiation and stored-data versions are separate.
 
-Without the optional classifier, its inputs, labels and score sections disappear
-together. A missing classifier field is not a negative classification. Resource
-discovery and the tool list describe the same application configuration.
+Resource discovery and the tool list describe the same application configuration.
 
 ## Read the result before choosing another action
 

@@ -93,50 +93,6 @@ second ranking. Use the returned identity to inspect the saved record when you
 need to check the write itself, and distinguish that check from proving normal
 search publication has finished.
 
-## Optional labels
-
-The passage classifier is optional and off by default. Installed, it labels the
-role a passage appears to play, such as a decision, constraint, mechanism or
-procedure. You do not need to add those tags to a `remember` request, and a
-`type:` line in the text is ordinary text. Saving, importing, indexing and recall
-never call or wait for the classifier.
-
-Labels are derived data kept beside canonical memory. Each is keyed by the exact
-text the classifier read and by the classifier contract: the model, its input
-preparation, calibration and thresholds. Text without a label under the current
-contract is owed. One background labeler works that debt down in small batches,
-memories first and then document sections. It classifies outside every store
-transaction and commits each batch in one short transaction, so saves do not
-wait for inference. A save can briefly wait for a label commit. A failed input
-waits longer after each failure, up to a day,
-and stays owed; a busy accelerator or a model being staged costs no attempt.
-`daecore memory reclassify` runs the same batches in the foreground.
-
-A managed installation record selects the agent interface at startup.
-`daecore update --models --classifier install` verifies the model before
-enabling it, then labels existing text in the background; stopping the progress
-display leaves that work running. Labeling runs only while Daecore does, so with
-no agent connected it pauses when the daemon exits and resumes at its next start.
-`remove` records absence before purging labels
-and retries, and reclaims only model files no other runtime needs. A generation
-check prevents a batch started before removal from repopulating those tables.
-Saved text, history and backups remain intact. When absent, tools omit classifier
-parameters, fields and historical classification events. Those events remain
-retained history. Rolling back to a runtime that requires the classifier can
-label the text again.
-
-The `labels` field lists labels under the current classifier contract.
-Inspection also shows the stored scores, the classifier identity and a
-`classification` state, when installed: `complete` when the exact text is labeled, `pending`
-while labeling has not reached it, and `unavailable` when no classifier is
-staged. Pending or unavailable is unknown, not a confident decision that no
-role applies. An unlabeled record differs from a labeled passage
-whose labels fall back to `observation`. Neither is a verdict about truth,
-importance or completeness. In the example, a decision label can help you read
-for the choice and reason, but it cannot establish that the deployment system
-actually follows that choice. Read the evidence and check the relevant source
-when the distinction matters.
-
 ## Follow a publication failure
 
 Suppose the build decision is saved successfully, then the search index cannot
@@ -260,7 +216,7 @@ without additional CLI save flags. Correction and adoption reasons are trimmed,
 then refused if empty or longer than 256 characters.
 
 Use `annotate_memory` when the core claim still stands but needs an additional
-condition, qualification or warning. Notes leave the body and its classification,
+condition, qualification or warning. Notes leave the body,
 ranking and lifecycle state unchanged. They can be added to owned or imported
 memory; a document passage must be corrected at its source. Notes have a bounded
 active set, and editing or withdrawing an existing note uses its revision
@@ -319,8 +275,6 @@ Import reads are bounded and validate the source files. Unsafe or unreadable
 inputs, oversized bodies and invalid text are reported; a file changed during
 parsing is not accepted as a stable read. Parsing maps source content into
 memory records, which then use the durable publication queue to reach search.
-Import never runs the classifier. When it is installed, the background labeler
-labels imported text as it does saved memory.
 
 Imported dates describe the section's text, not the first time Daecore imported
 its file. At the sync that first sees that text, the section takes the source

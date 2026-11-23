@@ -41,10 +41,6 @@ A client name in `created_by` or `contributed_by` matches the stored name or tha
 name's first word, so `cursor` also selects `cursor-vscode`; add `"exact": true`
 to match the stored name alone. The dry run counts
 every match before anything is erased, and with `--json` lists each one.
-Classifier selectors (`label`, `strict` and `scored`) are refused, even when the
-classifier is installed. Labels describe content; they never select it for erasure.
-Use browse to find candidates by label, review their content, then forget exact
-`mem_` references.
 If supplied, `id_prefix` must be `["mem_"]`; it is not a selection predicate.
 The default revision state is `current`; choose `retired` or `all` explicitly.
 The workspace and all-memory shortcuts include retained history. Link filters and

@@ -221,23 +221,6 @@ Read publication and pending-work notices. Fix an invalid settings file before
 requesting document work; ordinary reads can retain the accepted settings while
 strict setup and rebuild operations refuse the invalid file.
 
-### Content labels are missing or pending
-
-The passage classifier is optional and off by default. Without it, tools omit
-label fields and filters. Install it with
-`daecore update --models --classifier install`.
-`daecore status` shows the installed models and background labeling progress;
-Doctor reports failed labeling or inputs waiting to retry.
-
-When installed, role labels, such as decision or procedure, are added in the background after
-text is saved, imported or indexed. A restore or a classifier upgrade makes
-existing text owed again. Until labeling reaches a text, inspection reports its
-classification as `pending` and label filters do not match it. Run
-`daecore memory reclassify --dry-run` to count what is owed, or
-`daecore memory reclassify` to label it now. While background labeling is
-running, the command shows that progress instead of labeling twice.
-Interrupting it keeps every label already stored.
-
 ## Search / retrieval
 
 For unexpected results, inspect the result notices, the workspace scope and the

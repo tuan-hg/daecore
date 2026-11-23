@@ -5,9 +5,9 @@ retained local observations and show installation management; agents use memory
 through MCP.
 
 - **Ingestion:** an illustrated `add` flow with discovery and admission, workspace
-  confirmation, classification and embedding. It uses the counts from a measured
+  confirmation and embedding. It uses the counts from a measured
   first add of one local workspace into an isolated installation on 2026-10-20
-  UTC: 781 documents, 8,003 classified sections, 8,536 embedded texts and 8,701
+  UTC: 781 documents, 8,536 embedded texts and 8,701
   chunks. Command typing, intermediate positions and the condensed sequence are
   illustrative. Elapsed times are omitted so the illustration is not read as a
   benchmark. `cedar` is a neutral example path.

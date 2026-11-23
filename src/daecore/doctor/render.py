@@ -330,8 +330,8 @@ _REASON_MESSAGES = {
         "its full health report in time."
     ),
     "service_models_not_serving": (
-        "Models in the running Daecore are failing or recovering, so search, indexing or "
-        "labeling may be incomplete until they run successfully again."
+        "One or more models in the running Daecore are failing or recovering; the work "
+        "they do may be incomplete until they run successfully again."
     ),
     "service_not_checked": "not checked: Daecore did not answer in full; the Background service check says why.",
     "service_probe_failed": "The Daecore health probe could not complete.",
