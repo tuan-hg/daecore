@@ -37,6 +37,9 @@ _SERVICE_CHECKS = (
     ("background.labeling", "Labeling", AssuranceArea.BACKGROUND_SERVICES, 300.0),
     ("background.memory-imports", "Agent memory sync", AssuranceArea.BACKGROUND_SERVICES, 900.0),
 )
+# The optional classifier's own check. The monitor always observes it; Doctor runs
+# it only once the classifier is installed, so no Doctor view reveals the feature.
+LABELING_HEALTH_ID = "background.labeling.health"
 _MCP_CONTINUITY_PROVIDER_ID = "background.mcp-continuity.provider"
 
 
@@ -126,4 +129,4 @@ def assurance_declarations() -> FeatureDeclarations:
     )
 
 
-__all__ = ["assurance_declarations"]
+__all__ = ["LABELING_HEALTH_ID", "assurance_declarations"]

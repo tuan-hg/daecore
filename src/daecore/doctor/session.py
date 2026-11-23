@@ -20,7 +20,12 @@ from daecore.assurance.contracts import AssuranceArea
 from daecore.assurance.intent import load_validated_intent_registry
 from daecore.assurance.monitoring import AssuranceMonitor
 from daecore.assurance_runtime.authority import open_assurance_authority, resolve_assurance_master
-from daecore.assurance_runtime.builtin import build_builtin_catalog
+from daecore.assurance_runtime.builtin import (
+    NOTHING_ABSENT,
+    AbsentFeatures,
+    absent_features,
+    build_builtin_catalog,
+)
 from daecore.assurance_runtime.provider_set import (
     build_assurance_provider_set,
     load_assurance_runtime_context,
@@ -68,11 +73,12 @@ def _unsealed_result(
     completeness: ScanCompleteness,
     started_at: datetime,
     started_monotonic: float,
+    absent: AbsentFeatures = NOTHING_ABSENT,
 ) -> DoctorResult:
     area_order = {area: index for index, area in enumerate(AssuranceArea)}
     proofs = tuple(
         sorted(
-            catalog.health_contracts.values(),
+            (proof for proof in catalog.health_contracts.values() if proof.health_id not in absent.checks),
             key=lambda proof: (area_order[proof.area], proof.health_id),
         )
     )
@@ -163,6 +169,8 @@ def run_doctor(
     started_at = datetime.now(UTC)
     home = resolve_assurance_home(home_dir, config_override)
     catalog = build_builtin_catalog()
+    # Decided once, so every path below covers the same checks.
+    absent = absent_features(home)
     runtime_context = load_assurance_runtime_context(config_override)
     config = runtime_context.config
     from daecore.held_lock import acquire_held_lock
@@ -175,7 +183,7 @@ def run_doctor(
                 catalog, home=home, reason_code="doctor_scan_busy", owner="Doctor campaign",
                 action="Wait for the active Doctor campaign to finish.",
                 completeness=ScanCompleteness.INTERRUPTED, started_at=started_at,
-                started_monotonic=started_monotonic,
+                started_monotonic=started_monotonic, absent=absent,
             )
         lifetime.callback(scan_lease.release)
         authority = None
@@ -228,7 +236,7 @@ def run_doctor(
         runner = CampaignRunner(
             catalog, provider_set.campaign, store, identity=identity, intents=intents,
             scratch_capacity=lambda: _scratch_capacity(scratch_root),
-            unavailable=provider_set.unavailable, blocker=blocker,
+            unavailable=provider_set.unavailable, blocker=blocker, absent=absent,
         )
         result = runner.run(progress_factory=progress_factory)
         return replace(result, duration_ms=max(0, round((time.monotonic() - started_monotonic) * 1000)))

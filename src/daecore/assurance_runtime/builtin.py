@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from daecore.assurance.catalog import (
@@ -189,6 +190,36 @@ def build_builtin_catalog() -> AssuranceCatalog:
     return build_catalog_from_declarations(builtin_feature_declarations())
 
 
+@dataclass(frozen=True, slots=True)
+class AbsentFeatures:
+    """What a Doctor campaign leaves out for optional features this installation lacks."""
+
+    checks: frozenset[str] = frozenset()
+    """Health ids left out of the whole campaign: plan, progress, results, seal and diagnostics."""
+    reasons: frozenset[str] = frozenset()
+    """Reason codes whose earlier findings on a check that stays are left out of the diagnostics."""
+
+
+# An installation with every optional feature, or a caller that leaves nothing out.
+NOTHING_ABSENT = AbsentFeatures()
+
+
+def absent_features(home: Path) -> AbsentFeatures:
+    """The optional features' checks and reasons a Doctor campaign on ``home`` leaves out.
+
+    Nothing a Doctor view shows then reveals a feature that is not installed. The
+    background monitor keeps observing every check, so an earlier finding still
+    resolves after the feature is removed; the ledger keeps every finding.
+    """
+    from daecore.classifier.installation import visible
+    from daecore.daemon.assurance import LABELING_HEALTH_ID
+
+    if visible(home):
+        return NOTHING_ABSENT
+    # The model check's own warning about the classifier's model, as its provider words it.
+    return AbsentFeatures(frozenset({LABELING_HEALTH_ID}), frozenset({'classifier_model_unavailable'}))
+
+
 def reconcile_builtin_intents(
     *,
     source: str,
@@ -210,6 +241,9 @@ def reconcile_builtin_intents(
 
 
 __all__ = [
+    "AbsentFeatures",
+    "NOTHING_ABSENT",
+    "absent_features",
     "build_catalog_from_declarations",
     "build_builtin_catalog",
     "builtin_feature_declarations",

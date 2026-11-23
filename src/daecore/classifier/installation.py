@@ -7,6 +7,7 @@ classifier is opt-in, so a missing record means not installed.
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -58,6 +59,23 @@ def installed(home_dir: Path | None = None) -> bool:
     return (read_installation() if home_dir is None else read_installation(home_dir)).installed
 
 
+def visible(home_dir: Path | None = None) -> bool:
+    """Whether anything a person sees may mention the classifier.
+
+    It is experimental, so it stays out of sight unless installed. No record, or a home
+    that cannot even be listed, means it was never installed. A record that exists but
+    cannot be read is not proof of absence, so the classifier stays visible and its
+    own checks report the damage.
+    """
+    path = installation_path(home_dir)
+    if not os.path.isfile(path):
+        return False
+    try:
+        return installed(home_dir)
+    except (OSError, ClassifierInstallationError):
+        return True
+
+
 def _write(state: ClassifierInstallation) -> ClassifierInstallation:
     if not atomic_write_bytes(installation_path(),
                               (json.dumps({'schema': INSTALLATION_SCHEMA_VERSION, **asdict(state)}, sort_keys=True) + '\n').encode()):
@@ -106,4 +124,4 @@ def complete_cleanup(generation: int) -> None:
 
 
 __all__ = ['ClassifierInstallation', 'ClassifierInstallationError', 'complete_cleanup', 'installation_path',
-           'installed', 'publish_installation', 'read_installation']
+           'installed', 'publish_installation', 'read_installation', 'visible']

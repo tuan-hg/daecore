@@ -30,6 +30,27 @@ def test_absent_authority_is_partial_unsealed_and_non_provisioning(tmp_path) -> 
     assert records['monitoring.repair.provider'].reason_code == 'authority_absent'
     assert records['runtime.settings.provider'].terminal.value == 'observed'
     assert records['observability.event-schema.provider'].terminal.value == 'observed'
+    # No classifier installation record: its Labeling check is in no part of the result.
+    assert 'background.labeling.provider' not in records
+    assert 'Labeling' not in {check.name for area in result.areas for check in area.checks}
+
+
+def test_an_installed_classifier_keeps_its_labeling_check(tmp_path, monkeypatch) -> None:
+    from daecore.doctor.session import run_doctor
+
+    monkeypatch.setattr('daecore.classifier.installation.visible', lambda home_dir=None: True)
+    home = tmp_path / "absent-home"
+    result = run_doctor(
+        home_dir=home,
+        config_override=SimpleNamespace(
+            resources=ResourcesConfig(),
+            repo_root=tmp_path,
+            index_path=home / "index.db",
+        ),
+    )
+
+    assert 'background.labeling.provider' in {record.provider_id for record in result.scan.providers}
+    assert 'Labeling' in {check.name for area in result.areas for check in area.checks}
 
 
 def test_session_holds_and_releases_one_campaign_lease(
@@ -159,6 +180,8 @@ def test_active_campaign_returns_typed_interrupted_result_without_waiting(
     assert result.scan.completeness.value == "interrupted"
     assert result.completed is False
     assert result.evidence_persisted is False
+    # The busy result covers the same checks a run would: no Labeling without the classifier.
+    assert 'background.labeling.provider' not in {record.provider_id for record in result.scan.providers}
     assert result.blocker == {
         "reason_code": "doctor_scan_busy",
         "owner": "Doctor campaign",

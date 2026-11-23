@@ -24,6 +24,7 @@ from daecore.assurance.providers import (
     ProviderResult,
     digest_evidence,
 )
+from daecore.assurance_runtime.builtin import NOTHING_ABSENT, AbsentFeatures
 from daecore.doctor.contracts import (
     CheckResult,
     DoctorResult,
@@ -157,8 +158,11 @@ class CampaignRunner:
         unavailable: dict[str, str] | None = None,
         blocker: dict[str, str | None] | None = None,
         workers: int = CHECK_WORKERS,
+        absent: AbsentFeatures = NOTHING_ABSENT,
     ) -> None:
         self.catalog = catalog
+        # An optional feature this installation lacks: its checks are left out of the whole campaign.
+        self.absent = absent
         self.providers = providers
         self.store = store
         self.identity = identity
@@ -172,7 +176,8 @@ class CampaignRunner:
         self.workers = workers
 
     def _ordered_health(self):
-        return self.catalog.ordered_health_contracts
+        return tuple(health for health in self.catalog.ordered_health_contracts
+                     if health.health_id not in self.absent.checks)
 
     @staticmethod
     def _on_caller(provider, plan) -> bool:
@@ -721,7 +726,7 @@ class CampaignRunner:
                 started_at=started_at,
                 ended_at=ended_at,
             )
-            diagnostics = self.store.diagnostics(integrity_proof, self.catalog)
+            diagnostics = self.store.diagnostics(integrity_proof, self.catalog, absent=self.absent)
             self.store.seal_terminal(provisional)
             terminal_sealed = True
             return self._result(

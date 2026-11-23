@@ -9,6 +9,7 @@ from daecore.classifier.installation import (
     installed,
     publish_installation,
     read_installation,
+    visible,
 )
 from daecore.operations.contract import Initiator
 from daecore.operations.runtime import operation_scope
@@ -128,3 +129,26 @@ def test_absent_choice_omits_model_placement_and_classifier_incident_state(home,
     assert shown['provider_circuits'] == {}
     assert 'Classification:' not in model_runtime_notice('cpu')
     assert 'Embedding:' in model_runtime_notice('cpu') and 'Reranking:' in model_runtime_notice('cpu')
+
+
+def test_nothing_shows_the_classifier_until_it_is_installed(home):
+    assert not visible()
+    with operation_scope('daecore.cli.update', initiator=Initiator.CLI):
+        publish_installation(True)
+        assert visible()
+        publish_installation(False)
+    assert not visible()
+
+
+def test_a_damaged_record_keeps_the_classifier_visible_so_its_checks_report(home):
+    (home / 'classifier-installation.json').write_text('{not json', encoding='utf-8')
+    assert visible()
+
+
+def test_a_home_that_refuses_reading_reads_as_never_installed(home, monkeypatch):
+    def refused(*_args, **_kwargs):
+        raise PermissionError('the home folder cannot be listed')
+
+    # Reading would fail before learning whether a record exists; with none on disk, nothing shows.
+    monkeypatch.setattr('daecore.classifier.installation.read_control_bytes', refused)
+    assert not visible()

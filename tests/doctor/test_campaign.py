@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -122,7 +123,8 @@ class _Store:
     def seal_terminal(self, scan, *, reason_code=None):
         self.actions.append(("terminal", scan.completeness.value, reason_code))
 
-    def diagnostics(self, _proof, _catalog):
+    def diagnostics(self, _proof, _catalog, *, absent=None):
+        self.actions.append(("diagnostics", None if absent is None else tuple(sorted(absent.checks))))
         return {'findings': [], 'repairs': [], 'breaches': [], 'truncated': False}
 
 class _Identity:
@@ -455,6 +457,29 @@ def test_scratch_shortage_does_not_skip_independent_checks() -> None:
     assert result.scan.completeness.value == 'partial'
     assert result.verdict.value == 'failed'
     assert next(r for r in result.scan.providers if r.provider_id == recovery_id).reason_code == 'insufficient_scratch_space'
+
+
+def test_an_absent_feature_check_is_left_out_of_the_whole_campaign() -> None:
+    from daecore.assurance_runtime.builtin import AbsentFeatures
+
+    LABELING_HEALTH_ID = 'background.labeling.health'
+    checks_told = []
+
+    @contextmanager
+    def progress(checks):
+        checks_told.append(checks)
+        yield None
+
+    runner, catalog, calls = _runner(absent=AbsentFeatures(frozenset({LABELING_HEALTH_ID})))
+    result = runner.run(progress_factory=progress)
+
+    expected = [h.health_id for h in catalog.ordered_health_contracts if h.health_id != LABELING_HEALTH_ID]
+    assert [record.health_id for record in result.scan.providers] == expected
+    assert LABELING_HEALTH_ID not in {health_id for _action, health_id in calls}
+    assert checks_told == [len(expected)]
+    assert LABELING_HEALTH_ID not in {check.check_id for area in result.areas for check in area.checks}
+    assert result.scan.completeness.value == "complete"
+    assert ("diagnostics", (LABELING_HEALTH_ID,)) in runner.store.actions
 
 
 def test_campaign_proof_set_is_exactly_the_registered_health_catalog() -> None:
