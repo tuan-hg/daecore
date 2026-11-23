@@ -93,8 +93,10 @@ def check_source(source: Path, version: str) -> None:
     inputs.extend((ROOT / 'python').rglob('*.py'))
     expected_inputs = {prefix + path.relative_to(ROOT).as_posix(): path for path in inputs}
     required_names = set(expected_inputs)
-    if (ROOT / '.gitignore').is_file():
-        expected_inputs[prefix + '.gitignore'] = ROOT / '.gitignore'
+    # Tracked files the build may carry into the archive; each must match this tree when present.
+    for optional in ('.gitignore', 'CHANGELOG.md'):
+        if (ROOT / optional).is_file():
+            expected_inputs[prefix + optional] = ROOT / optional
     allowed = set(expected_inputs) | {prefix + 'PKG-INFO'}
     directories = {prefix.rstrip('/')}
     for name in allowed:

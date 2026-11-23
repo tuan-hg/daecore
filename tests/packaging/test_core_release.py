@@ -176,6 +176,7 @@ def test_release_accepts_bound_optional_source_metadata_and_directories(release)
         for member, body in entries:
             archive.addfile(member, io.BytesIO(body))
         for name, body in {'.gitignore': (ROOT / '.gitignore').read_bytes(),
+                           'CHANGELOG.md': (ROOT / 'CHANGELOG.md').read_bytes(),
                            'PKG-INFO': b'Metadata-Version: 2.4\nName: daecore-core\nVersion: 0.1.0\n'}.items():
             info = tarfile.TarInfo(prefix + name)
             info.size = len(body)
