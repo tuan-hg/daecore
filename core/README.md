@@ -76,14 +76,12 @@ successful runtime selection. Older entries without that evidence rebuild.
 
 ## Release
 
-`core-build.yml` builds and tests CPython 3.12, 3.13 and 3.14 wheels on
-Windows x64, Linux x64, and both macOS architectures. A wheel set is cached by
-the exact core build inputs that produced it, so per-push verification rebuilds
-only when those inputs change, then for Linux, Windows and Apple silicon macOS;
-Intel macOS is built on a release, or by running that workflow directly. Linux
-wheels use the manylinux 2.28 baseline. A source archive
-remains available to source builders. Package metadata limits installation to
-these three Python minors.
+`core-build.yml` builds and tests CPython 3.14 wheels on Windows x64, Linux x64
+and Apple silicon macOS. A wheel set is cached by the exact core build inputs
+that produced it, so per-push verification rebuilds only when those inputs
+change. Linux wheels use the manylinux 2.28 baseline. A source archive remains
+available to source builders, including on other platforms. Package metadata
+limits installation to Python 3.14.
 
 Publish a companion release with a `core-v<version>` tag after reviewing its
 platform results, in two steps on that one tag. Publishing the GitHub release as
