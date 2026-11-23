@@ -186,6 +186,8 @@ dev = [
     "onnx>=1.21,<1.24",
     # Calendar tests pin named zones; Windows has no system zone database.
     "tzdata>=2024.1; sys_platform == 'win32'",
+    # A release assembles CHANGELOG.md from the notes in changelog.d/.
+    "towncrier>=26.9",
 ]
 
 # ---------------------------------------------------------------------
@@ -278,6 +280,51 @@ only-include = [
 # ---------------------------------------------------------------------
 # Tooling
 # ---------------------------------------------------------------------
+
+[tool.towncrier]
+# A release assembles CHANGELOG.md from the notes in changelog.d/; its README
+# says when a change gets a note. Always pass the version, read from the same
+# file the package build uses: towncrier build --version "$(python -m hatchling version)".
+# Without it, Towncrier trusts an installed copy's metadata, which can still
+# name the previous release.
+directory = "changelog.d"
+filename = "CHANGELOG.md"
+title_format = "## {version} — {project_date}"
+issue_format = "[#{issue}](https://github.com/tuan-hg/daecore/issues/{issue})"
+# Refuse a note whose section is unknown, such as `fix` for `fixed`, instead of
+# skipping it.
+ignore = []
+
+# Sections appear in this order: what needs action first.
+[[tool.towncrier.type]]
+directory = "breaking"
+name = "Breaking"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "security"
+name = "Security"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "added"
+name = "Added"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "changed"
+name = "Changed"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "removed"
+name = "Removed"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "fixed"
+name = "Fixed"
+showcontent = true
 
 [tool.ruff]
 line-length = 100

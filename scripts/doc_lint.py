@@ -24,7 +24,7 @@ SCAN_SUFFIXES = {
     '.tmpl', '.txt', '.yaml', '.yml',
 }
 ROOT_FILES = {'README.md', 'CHANGELOG.md', 'SECURITY.md', 'pyproject.toml'}
-SCAN_DIRS = {'docs', 'scripts', 'src', 'core'}
+SCAN_DIRS = {'changelog.d', 'docs', 'scripts', 'src', 'core'}
 SKIP_PARTS = {
     '.git',
     '.mypy_cache',

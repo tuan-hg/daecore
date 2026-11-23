@@ -72,6 +72,9 @@ def _public_markdown_paths(root: Path) -> list[Path]:
         root / 'README.md',
         root / 'SECURITY.md',
     ]
+    # Release notes waiting for the next version become CHANGELOG.md text, and
+    # Towncrier accepts a note whose name lacks the .md ending.
+    paths.extend(path for path in (root / 'changelog.d').iterdir() if path.is_file())
     for directory, children, files in os.walk(root / 'docs'):
         children[:] = [name for name in children if name != 'master-design']
         paths.extend(Path(directory) / name for name in files if name.endswith('.md'))

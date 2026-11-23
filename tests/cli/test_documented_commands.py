@@ -11,8 +11,10 @@ from daecore.cli.parser.builder import build_parser
 from daecore.cli.parser.surface import RouteKind, command_routes
 
 ROOT = Path(__file__).resolve().parents[2]
-# The changelog records commands as they were when each release shipped.
+# The changelog records commands as they were when each release shipped, and a
+# release note waiting in changelog.d/ may name a command its change removed.
 _HISTORY = {'CHANGELOG.md'}
+_NOTES = 'changelog.d/'
 _CODE_SPAN = re.compile(r'`([^`\n]+)`')
 _FENCE = re.compile(r'^```[^\n]*\n(.*?)^```', re.MULTILINE | re.DOTALL)
 # Words that end a command inside a shell line.
@@ -23,7 +25,8 @@ def _documents() -> list[Path]:
     listed = subprocess.run(['git', 'ls-files', '*.md'], cwd=ROOT, capture_output=True, text=True,
                             check=True).stdout.split()
     return [ROOT / name for name in listed
-            if name not in _HISTORY and not name.startswith('eval/')]
+            if name not in _HISTORY and not name.startswith('eval/')
+            and not (name.startswith(_NOTES) and name != f'{_NOTES}README.md')]
 
 
 def _commands(text: str):
