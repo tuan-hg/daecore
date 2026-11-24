@@ -8,7 +8,7 @@ then traces a checkpoint restore through verification, replacement and failure.
 For commands and approval prompts, use [checkpoint troubleshooting](../troubleshooting.md#restoring-from-a-checkpoint)
 and the [approval reference](../reference/approvals.md).
 
-**On this page:** [Data and keys](#which-files-own-the-data) · [Checkpoints](#what-a-checkpoint-includes) · [Restore](#a-restore-begins-with-a-proved-plan) · [Moving memories](#moving-memories-between-devices)
+**On this page:** [Data and keys](#which-files-own-the-data) · [Checkpoints](#what-a-checkpoint-includes) · [Restore](#a-restore-begins-with-a-proved-plan) · [Folder location](#where-daecores-folder-is-recorded) · [Moving memories](#moving-memories-between-devices)
 
 ## Which files own the data
 
@@ -365,6 +365,36 @@ known deletion and claiming every historical copy has vanished. See
 [retained-copy boundaries](../privacy-and-security.md#erasure-and-retained-copies)
 before treating a backup, recovery copy or software purge as physical-media
 sanitization.
+
+## Where Daecore's folder is recorded
+
+Every Daecore program, including the relay an agent app starts, finds Daecore's
+folder through one
+[location owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/relay_support/home_location.py).
+It uses `DAECORE_HOME` when that is set, then the location recorded in
+`home.json` in a per-user control directory outside every Daecore folder
+(`%LOCALAPPDATA%\DaecoreControl\control` on Windows), then `~/.daecore`. That
+record is the only lasting copy of the location. Each lookup reads it again,
+so a program that started before a move follows the move.
+
+`DAECORE_HOME` is a temporary override for tests, development and a one-off
+`daecore setup` into a chosen folder. Setup records that folder, so nothing
+needs to stay set, and `daecore status` warns when the variable names a
+different folder than the record. A record that exists but cannot be trusted
+stops every command instead of falling back to `~/.daecore`, which would start
+a second, empty installation beside the real one. The refusal names the file
+and says to run `daecore setup` once with `DAECORE_HOME` set to Daecore's
+folder, which writes the record again.
+
+Agent apps start the relay from beside Daecore's private Python, outside every
+Daecore folder, so moving the folder changes no agent app configuration.
+`daecore relocate` renames the folder when it can and otherwise copies and
+checks it, then records the new location. Recording it is the moment the move
+commits: an interruption before it leaves the original folder in use, and one
+after it is completed rather than undone. The old folder is removed once
+nothing uses it. Until the next move, Daecore keeps a record of that move, so
+`daecore status` can say what is left of the old folder and Doctor can name
+programs still set to start Daecore from it.
 
 ## Moving memories between devices
 
