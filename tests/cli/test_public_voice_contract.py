@@ -130,10 +130,21 @@ def test_shipped_agent_instructions_use_neutral_professional_voice() -> None:
         assert 'the maintainer' not in text.casefold(), path
 
 
+# The design-decisions page opens with the author's own account in the first person; from its first section
+# heading on it uses the neutral voice, and it never refers to its author in the third person.
+_AUTHOR_PAGES = frozenset({'docs/design-decisions.md'})
+_THIRD_PERSON_AUTHOR = re.compile(r'\bthe maintainer\b', re.IGNORECASE)
+
+
 def test_public_documentation_uses_neutral_professional_voice() -> None:
     root = Path(__file__).parents[2]
+    assert all((root / page).is_file() for page in _AUTHOR_PAGES)
     for path in _public_markdown_paths(root):
         prose = _without_markdown_code(path.read_text(encoding='utf-8'))
+        if path.relative_to(root).as_posix() in _AUTHOR_PAGES:
+            opening, heading, prose = prose.partition('\n## ')
+            assert heading, path
+            assert _THIRD_PERSON_AUTHOR.search(opening) is None, path
         assert _FIRST_PERSON.search(prose) is None, path
 
 

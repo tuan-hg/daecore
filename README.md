@@ -54,6 +54,8 @@ Each row is a question a connected agent can answer, and the tool it uses.
 | **Which saved knowledge rests on a source that changed?** | Memories whose cited files or passages changed, moved or disappeared, each flagged with the repair to make. [`recall`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#recall), [`daecore memory health`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/cli.md#daecore-memory-health) |
 | **What changed since the last session?** | The latest changes to saved memory and workspace documents, from any agent, newest first. [`recent_context`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#recent_context) |
 
+[Why it works this way](https://github.com/tuan-hg/daecore/blob/main/docs/design-decisions.md): the agent decides what changes, corrections keep their history, and a changed source calls for a check, not a rewrite.
+
 ## What to expect
 
 | Area | What to know |

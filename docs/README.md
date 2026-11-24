@@ -40,6 +40,7 @@ capability discovery and the setup skill.
 
 ## How it works and how to contribute
 
+- [Why Daecore works this way](design-decisions.md): the design decisions that set Daecore apart, and the tradeoff each one makes.
 - [Architecture](architecture/README.md)
 - [How search works](architecture/search.md): scope, ranking, fallbacks and exact reads.
 - [How memory works](architecture/memory.md): saving, publication, corrections, lifecycle and imports.
