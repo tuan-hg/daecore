@@ -119,9 +119,9 @@ def _wire_lifecycle_verbs(sub):
     uninstall_p.add_argument(
         '--purge',
         action='store_true',
-        help='Remove everything, memory included: the store, index, configuration '
-             'and the rest of `~/.daecore/`. Interactive use asks you to type PURGE; '
-             'unattended use needs --yes --confirm-purge PURGE',
+        help="Remove everything, memory included: the store, index, configuration, the rest of Daecore's "
+             'folder and the Daecore files left in folders it moved from. Interactive use asks you to type '
+             'PURGE; unattended use needs --yes --confirm-purge PURGE',
     )
     uninstall_p.add_argument(
         '--confirm-purge',

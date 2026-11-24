@@ -139,7 +139,8 @@ Usage
 Options
   -h, --help             Show help
   --purge                Remove everything, memory included: the store, index,
-                         configuration and the rest of ~/.daecore/.
+                         configuration, the rest of Daecore's folder and the
+                         Daecore files left in folders it moved from.
                          Interactive use asks you to type PURGE; unattended use
                          needs --yes --confirm-purge PURGE
   --confirm-purge PURGE  Typed purge intent for unattended use; valid only with

@@ -139,7 +139,7 @@ Remove this Daecore installation while preserving memory
 | Argument | Meaning |
 |---|---|
 | `-h, --help` | Show help |
-| `--purge` | Remove everything, memory included: the store, index, configuration and the rest of `~/.daecore/`. Interactive use asks you to type PURGE; unattended use needs --yes --confirm-purge PURGE |
+| `--purge` | Remove everything, memory included: the store, index, configuration, the rest of Daecore's folder and the Daecore files left in folders it moved from. Interactive use asks you to type PURGE; unattended use needs --yes --confirm-purge PURGE |
 | `--confirm-purge PURGE` | Typed purge intent for unattended use; valid only with --yes and the exact value PURGE |
 | `--dry-run` | Preview what would be removed without making changes |
 | `--yes` | Approve the resolved changes without prompting; purge also needs --confirm-purge PURGE |
