@@ -30,8 +30,8 @@ since? A new agent can read every file in your project and still miss the
 answers, because they sit in earlier sessions, often with another agent.
 
 Agents give better answers when they reason from the right context rather than
-starting cold. Daecore gives them your project's context, in one memory on your
-machine. Your agents save what is worth keeping, such as facts, preferences,
+starting cold. Daecore gives them your project's context, in one shared memory
+on your machine. Your agents save what is worth keeping, such as facts, preferences,
 plans, decisions and lessons. The next agent, whichever app or model it runs on,
 can find it, check it against the current sources and correct it with a reason,
 so its suggestions and choices build on what your project already knows.
