@@ -246,6 +246,7 @@ from the encrypted export file. On the other device, run `daecore memory import 
 Import adds new memories and keeps this device’s copy of any exact match.
 Before saving changes, each command shows a preview and asks for approval.
 After approval, you can link projects to folders on this device. Repeating the same import adds no memories and offers any matching projects you left unlinked.
+[Moving to another device](https://github.com/tuan-hg/daecore/blob/main/docs/moving.md) walks through both sides.
 
 | Task | Command |
 |---|---|

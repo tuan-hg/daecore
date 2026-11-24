@@ -90,6 +90,11 @@ rebuilds the index; it does not merge selected memories into a live store or
 serve restored memory beside an unfinished index. See
 [checkpoint recovery](troubleshooting.md#restoring-from-a-checkpoint).
 
+Because a checkpoint restores only the installation that made it, it does not
+help when a device is lost. Export now and then with `daecore memory export`,
+and keep the file and its code apart; see
+[moving to another device](moving.md#keep-an-export-in-case-this-device-is-lost).
+
 `daecore memory export [FOLDER]` saves an encrypted file. `daecore memory import FILE`
 adds new saved memories alongside the ones already on this device. It works
 without a workspace and while agent memory is connected. You can link projects with the same Git remote or a unique matching name. If several local folders share the remote, run `daecore add FOLDER` on the one you want. An exact match keeps

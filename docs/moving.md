@@ -1,0 +1,82 @@
+# Moving to another device
+
+Your saved memories live on one device. To use them on another, export them on this device into one encrypted
+file, then add that file on the other device. The same file is also how your memories survive losing this device,
+so it is worth keeping a recent one.
+
+To move Daecore's folder to another drive on the same device, see
+[moving Daecore's folder](#moving-daecores-folder-on-the-same-device) instead.
+
+## What moves and what stays
+
+| In the export file | Stays on this device |
+|---|---|
+| Saved memories, current and retired, with their history, corrections, notes and citations | Your project folders and documents; each device indexes its own |
+| Agent memory from connected agent apps, which arrives as saved memory | Agent app connections, settings, models and keys |
+| The project each memory belongs to, by name and Git remote | Search history, usage and scheduled forgets |
+
+The file captures one point in time. After the move, the two devices are independent: a later change on one does
+not reach the other. To bring later memories over, export again.
+
+## Before you start
+
+- Set up Daecore on the other device with [first use](quickstart.md). It does not need any projects or memories
+  yet, and it can also be a device you already use.
+- Update both devices with `daecore update`. Import never converts a file, so a file in a different stored format
+  is refused.
+- Use an interactive terminal on both devices. Both commands ask questions, also with `--json`.
+
+## Export on this device
+
+1. Run `daecore memory export FOLDER`, naming a folder outside Daecore's own folder, such as a USB drive. Without
+   `FOLDER`, the file goes in the current folder.
+2. If a permanent forget is scheduled, export asks whether to run it now. Pressing Enter keeps its undo window and
+   cancels the export.
+3. Check the counts and approve.
+4. Daecore writes `daecore-memories-YYYY-MM-DD.daecore` and shows a six-word code once. Write the code down and
+   keep it apart from the file.
+
+Anyone with both the file and the code can read your memories. Without the code, the file shows only its export
+date, in its name. If the code never appeared, nobody can open the file; run the export again.
+
+## Add the memories on the other device
+
+1. Run `daecore memory import FILE`.
+2. Enter the code. Spaces, hyphens or commas can separate the words, and case does not matter.
+3. Check the preview. It names the device and time of the export and shows how many memories will be added and how
+   much space is needed. It also counts the memories that are:
+   - **already here:** an exact match keeps this device's copy and its history;
+   - **withheld:** this device permanently forgot them, so they stay forgotten;
+   - **skipped:** their correction history cannot be separated from memories already here.
+4. Approve to add the memories. Daecore takes a checkpoint first, so the import can be undone.
+5. Link projects. For each project in the file that matches one here by Git remote, or else by a unique name,
+   import asks whether to link them; the default is No. A linked project's memories show under this device's
+   project, and their document citations are checked against this device's folder. When several folders here
+   share the remote, run `daecore add FOLDER` on the one you mean.
+6. Choose whether to delete the export file. The default keeps it.
+
+## After the move
+
+- Connect this device's agent apps with `daecore setup`, and its Claude Code or Codex memory with
+  `daecore sync connect`.
+- Add your project folders with `daecore add FOLDER`. When a folder matches a project from the file, `add` offers
+  the link too.
+- Importing the same file again adds no memories and offers any project links you declined.
+- To undo a mistaken import, restore the checkpoint it took with `daecore memory restore`. Restore replaces saved
+  memory as a whole, so changes made after the import are undone too. See
+  [restoring from a checkpoint](troubleshooting.md#restoring-from-a-checkpoint).
+
+If the code is refused or the file comes from a different Daecore version, see
+[troubleshooting](troubleshooting.md#an-export-file-does-not-open).
+
+## Keep an export in case this device is lost
+
+A checkpoint restores only the installation that made it, so it cannot bring your memories to a new device. An
+export file and its code can. Export now and then, and keep the file and the code in separate places.
+
+## Moving Daecore's folder on the same device
+
+`daecore relocate PATH` moves Daecore's folder to another folder on a fixed local drive, for example out of a
+cloud-synced folder. Daecore records the new location, every program and agent app finds it there without a
+restart, and the old folder is removed once nothing uses it. If the move is refused or the service does not start
+afterwards, see [troubleshooting](troubleshooting.md#setup-refuses-a-cloud-synced-or-network-home).

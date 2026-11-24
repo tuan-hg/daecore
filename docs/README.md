@@ -10,6 +10,7 @@ for configuration, and [troubleshooting](troubleshooting.md) when something fail
 - [Settings and workspace sources](configuring.md): settings, source selection and ignore rules.
 - [Privacy and security](privacy-and-security.md): local processing, agent access, keys, logs and retained copies.
 - [Troubleshooting](troubleshooting.md): diagnose failures and follow repair steps.
+- [Moving to another device](moving.md): export saved memories and add them on another device, or move Daecore's folder.
 - [Intentional erasure](erasure.md): preview and confirm permanent memory removal.
 - [Limitations](limitations.md): supported boundaries and non-goals.
 - [Evaluation and evidence](evaluation.md): model-card populations, limits and a public parser-equivalence rerun.

@@ -1,9 +1,11 @@
 # Configuring Daecore
 
-Edit the installation's `daecore.toml`, normally `~/.daecore/daecore.toml`.
-`DAECORE_HOME` selects a different home; it does not move existing data there.
-For an existing installation, follow the relocation action reported by
-[filesystem troubleshooting](troubleshooting.md#setup-refuses-a-cloud-synced-or-network-home).
+Edit the installation's `daecore.toml` in Daecore's folder, normally
+`~/.daecore/daecore.toml`. Setup or `daecore relocate` may have recorded another
+folder; `daecore status -v` shows where it is. `DAECORE_HOME` is a temporary
+override, for a one-off setup into a chosen folder; it does not move existing
+data. To move an existing installation, see
+[moving Daecore's folder](moving.md#moving-daecores-folder-on-the-same-device).
 
 This is the settings file for the whole installation and its registered
 workspaces. There is no `--config` flag. Repository-local `daecore.toml` and

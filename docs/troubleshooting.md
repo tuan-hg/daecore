@@ -85,28 +85,31 @@ state. Setup refuses a network filesystem, cloud-backed reparse point, or a
 location it cannot verify. A folder name associated with a sync service is a
 separate advisory.
 
-For a fresh installation, choose a local, non-synced `DAECORE_HOME`. Setting that
-variable does not move existing files. For an existing installation, use the
-reported relocation action, `daecore relocate --to PATH`, with your chosen
-local destination.
+For a new installation, run setup once with `DAECORE_HOME` set to a folder on a
+fixed local drive. Setup records that folder as Daecore's location, so the
+variable does not need to stay set; clear it afterwards. For an existing
+installation, run `daecore relocate PATH` with a local folder. Setting
+`DAECORE_HOME` never moves existing files.
 
-Relocation copies and verifies the destination, rebinds its managed runtime and
-any internal model-directory setting, then activates the new home. The original
-home stays inert at its existing path while recovery or running processes may
-still need it. If activation is interrupted, the journal restores that original
-home and preserves the destination in place. Keep both copies when recovery
-reports a blocker. An older runtime without a relocatable layout must first be
-replaced through `daecore update`.
+Relocation renames the folder when it can, which needs the destination on the
+same drive, and otherwise copies it and checks the copy. Daecore stops briefly, records the new
+location and starts again there; agent apps reconnect by themselves. Before
+copying, relocation checks the space it needs, and a shortfall leaves the
+original folder untouched. If the move is interrupted before the new location
+is recorded, the original folder stays in use; once it is recorded, the move is
+completed rather than undone.
 
-Owned host launch settings move with the home and share its rollback. Customized
-or unowned references remain unchanged and keep the old copy protected. After
-verified completion, automatic cleanup retires redundant copies when their
-running processes and remaining references are gone. Changed or damaged copies
-remain available for review. `daecore status -v` lists copies whose cleanup is
-waiting, with their size and the reason; `daecore status --json -v` lists every
-copy. Relocation checks
-additional copy and recovery-metadata space before cutover; unavailable or
-insufficient capacity leaves the original files intact.
+Relocation refuses while `DAECORE_HOME` is set, in the terminal or saved for
+your account, because the variable outranks the recorded location; the refusal
+says how to clear it. It also refuses when `DAECORE_MODELS_HOME` names a folder
+inside Daecore's folder, and when the installed `daecore` command is older than
+the runtime: run `daecore update` first.
+
+Agent app files you edited by hand to start Daecore from inside its folder are
+not changed. The result lists them so you can point them at the relay script
+that `daecore setup` installs. The old folder is removed automatically once
+nothing uses it; see
+[the old folder is still being removed](#the-old-folder-is-still-being-removed-after-a-move).
 
 `--force-virtualized-fs` on full setup accepts only the folder-name advisory.
 It does not override a network, cloud-tagged or unverifiable filesystem, and
@@ -412,6 +415,40 @@ stay in place. A missing or inconsistent completion record keeps the encrypted
 job and its recovery files available for investigation. Check `daecore status -v`.
 If the result could not be saved, retry `daecore memory import FILE` with the
 same file and code.
+
+## Moving memories and Daecore's folder
+
+[Moving to another device](moving.md) covers the normal steps.
+
+### An export file does not open
+
+"That code doesn't open this file" means the words are valid but not this
+file's code. Check each word against the code you wrote down; spaces, hyphens
+or commas can separate them, and case does not matter. "Word N isn't in the
+code list" points to a misspelled word, and "the code has 6 words" to a missing
+or extra one. After three failed attempts import ends with nothing changed; run
+it again to retry. Without the code, the file cannot be opened: export again on
+the original device.
+
+"This file was made by a newer Daecore; update this device" means the importing
+device is older. Run `daecore update` on it, then import again. "This file was
+made by an older Daecore" means the exporting device is older. Update it to the
+importing device's version, export again and import the new file: import never
+converts a file, so the old file is refused again.
+
+### The old folder is still being removed after a move
+
+`daecore status` shows the folder Daecore moved from as "being removed" while
+something still uses it, and `daecore status -v` adds why removal is waiting.
+Removal retries by itself and finishes once nothing uses the folder. Doctor
+names programs still set to start Daecore from the old folder. Files there that
+were never Daecore's stay in place, and status lists them.
+
+### The service did not start after a move
+
+The move result shows the service "did not start at the new folder". The
+storage has already moved; only the start failed. Run `daecore restart`, and
+`daecore doctor` if it fails again.
 
 ## Restoring from a checkpoint
 

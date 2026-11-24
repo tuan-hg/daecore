@@ -16,7 +16,7 @@ boolean to use its default. Empty values of other types are treated as unset.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `DAECORE_HOME` | Path | _(unset)_ | Override for ~/.daecore |
+| `DAECORE_HOME` | Path | _(unset)_ | Temporary override of Daecore's folder for tests, development or a one-off `daecore setup`, which records the folder as the lasting location |
 | `DAECORE_MODELS_HOME` | Path | _(unset)_ | Override for the model-asset directory |
 
 ## Troubleshooting

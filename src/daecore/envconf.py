@@ -112,7 +112,8 @@ _REGISTRY: dict[str, EnvVar] = {
     # === Paths ===
     'DAECORE_HOME': EnvVar(
         'DAECORE_HOME', Path, None,
-        'Override for ~/.daecore', OwnerCategory.PATHS,
+        "Temporary override of Daecore's folder for tests, development or a one-off `daecore setup`, "
+        'which records the folder as the lasting location', OwnerCategory.PATHS,
         category=EnvCategory.EVERYDAY,
     ),
     'DAECORE_MODELS_HOME': EnvVar(
