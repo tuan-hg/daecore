@@ -29,10 +29,13 @@ Why was this decision made? What was already tried and failed? What has changed
 since? A new agent can read every file in your project and still miss the
 answers, because they sit in earlier sessions, often with another agent.
 
-Daecore gives your agents one memory on your machine. They save the decisions,
-lessons and corrections worth keeping; the next agent, whichever app or model it
-runs on, can find them, check them against the current sources and correct them
-with a reason. Daecore is built for agents to use and for you to
+Agents give better answers when they reason from the right context rather than
+starting cold. Daecore gives them your project's context, in one memory on your
+machine. Your agents save what is worth keeping, such as facts, preferences,
+plans, decisions and lessons. The next agent, whichever app or model it runs on,
+can find it, check it against the current sources and correct it with a reason,
+so its suggestions and choices build on what your project already knows.
+Daecore is built for agents to use and for you to
 [inspect](https://github.com/tuan-hg/daecore/blob/main/docs/usage.md#search-and-save).
 
 Agents connect through **MCP**, the protocol they use to call external tools.
@@ -45,7 +48,7 @@ Each row is a question a connected agent can answer, and the tool it uses.
 | Question | What comes back |
 |---|---|
 | **What is already known about this?** | Ranked results from saved memories, agent memory and workspace documents, each naming its source. [`recall`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#recall) |
-| **How did this decision change, and why?** | A correction keeps the version it replaced and the reason given, so its history can be traced. [`inspect`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#inspect) |
+| **How has this changed, and why?** | A correction keeps the version it replaced and the reason given, so its history can be traced. [`inspect`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#inspect) |
 | **How is the memory made up?** | Exact counts split by author, date, state, workspace or link, one call per question, and the records behind each count, so no script is needed. [`fetch_stats`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#fetch_stats), [`browse`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#browse) |
 | **What is connected to this?** | The memories, documents and headings an item cites or links to, and what refers back to it, such as the memories that rely on a file you plan to rename. [`explore_link`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#explore_link) |
 | **Which saved knowledge rests on a source that changed?** | Memories whose cited files or passages changed, moved or disappeared, each flagged with the repair to make. [`recall`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#recall), [`daecore memory health`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/cli.md#daecore-memory-health) |
@@ -314,9 +317,10 @@ model development**:
 The retriever panel contains 925 answerable queries over 82,719 passages; the
 reranker comparison uses 873 answerable candidate pools.
 
-The data is mostly generated and model-judged, without a human reference panel.
-The retrieval models also lose ground on some public benchmarks. These results
-measure components; improved agent task performance remains unproven. The
+These numbers measure the two models on their own. The data is mostly generated
+and model-judged, without a human reference panel, and the models lose ground on
+some public benchmarks. To see what Daecore does for your agents, connect them
+and use it on a real project. The
 [evaluation guide](https://github.com/tuan-hg/daecore/blob/main/docs/evaluation.md)
 links the methods, runtime qualifications and public-benchmark trade-offs.
 
