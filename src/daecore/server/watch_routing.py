@@ -399,6 +399,21 @@ def is_corpus_event_candidate(path: Path) -> bool:
     return path.suffix.lower() in PARSER_DOCUMENT_SUFFIXES
 
 
+def declared_source_may_hold(config: Config, abs_path: Path) -> bool:
+    """Whether a declaration of the event's workspace can select this path.
+
+    A declaration takes files of any suffix, so a path the suffix filter drops
+    still goes on to routing when it lies where a declaration can select it.
+    """
+    from daecore.eligibility import within_declaration
+
+    root = Path(config.repo_root)
+    return any(
+        within_declaration(source.path, root, abs_path)
+        for source in getattr(config, 'sources', ()) if getattr(source, 'origin', 'declared') != 'discovered'
+    )
+
+
 def _lexically_within_or_equal(path: str | Path, root: str | Path) -> bool:
     """Whether ``path`` is ``root`` or under it, comparing normalized absolute text without resolving links."""
     path_text = os.path.normcase(os.path.abspath(os.fspath(path)))

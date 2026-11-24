@@ -5,7 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from daecore.eligibility import ExcludedPath, consider_discovered, walk_discovered
+from daecore.eligibility import (
+    ExcludedPath,
+    consider_discovered,
+    walk_discovered,
+    within_declaration,
+)
 from daecore.ignore_policy import WorkspaceIgnore
 
 _NOTE = '# Note\n\nThis note records a decision and the reason for it.\n'
@@ -132,3 +137,15 @@ def test_an_edit_event_never_reads_a_discovered_file_an_ignore_line_now_names(tm
         assert delta.unchanged_source_projection(config, keep) is None
     # The file discovery still takes is hashed, which shows the count sees the reader's opens.
     assert opens[secret] == 0 and opens[keep] > 0
+
+
+@pytest.mark.parametrize(('declared', 'path', 'within'), [
+    ('docs', 'docs/a/b.py', True),
+    ('docs', 'docs', True),
+    ('pyproject.toml', 'pyproject.toml', True),
+    ('docs', 'docs2/a.md', False),
+    ('docs', 'notes/a.md', False),
+    ('docs/a.md', 'docs/a.md.bak', False),
+])
+def test_a_declaration_can_select_only_its_file_or_inside_its_folder(tmp_path, declared, path, within):
+    assert within_declaration(declared, tmp_path, tmp_path / path) is within

@@ -326,6 +326,23 @@ def visit_source_files(source_path: str, files: Sequence[str], repo_root: Path,
             raise TraversalIncompleteError(result.report)
 
 
+def within_declaration(source_path: str, repo_root: Path, path: Path) -> bool:
+    """Whether ``path`` is a declaration's file or lies inside its folder: the only paths it can select.
+
+    Decided from names alone, so a caller can let a path of any suffix through
+    to the declaration's own lines without walking its folder.
+    """
+    anchor = Path(source_path).expanduser()
+    if not anchor.is_absolute():
+        anchor = Path(repo_root) / anchor
+    try:
+        anchor_key = os.path.normcase(str(resolved_logical_path(anchor)))
+        path_key = os.path.normcase(str(resolved_logical_path(path)))
+    except (OSError, ValueError):
+        return False
+    return path_key == anchor_key or path_key.startswith(anchor_key.rstrip(os.sep) + os.sep)
+
+
 def expand_paths(source_path: str, files: Sequence[str], repo_root: Path) -> list[Path]:
     """Return sorted, resolved, unique members of a declared source."""
     contained_by_identity: dict[str, Path] = {}
@@ -343,6 +360,7 @@ def expand_paths(source_path: str, files: Sequence[str], repo_root: Path) -> lis
 
 
 __all__ = [
-    'DiscoveredFile', 'ExcludedPath', 'LARGE_CHANGELOG_BYTES', 'consider_discovered', 'discovery_check',
-    'discovery_suffix', 'expand_paths', 'visit_source_files', 'walk_discovered',
+    'DiscoveredFile', 'ExcludedPath', 'LARGE_CHANGELOG_BYTES', 'consider_discovered',
+    'discovery_check', 'discovery_suffix', 'expand_paths', 'visit_source_files', 'walk_discovered',
+    'within_declaration',
 ]

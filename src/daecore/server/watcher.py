@@ -758,9 +758,11 @@ class WatcherService:
             return False
         if self._is_native_memory_event_path(config, candidate):
             return False
-        if not watch_routing.is_corpus_event_candidate(candidate):
-            return False
+        document = watch_routing.is_corpus_event_candidate(candidate)
         try:
+            # A declaration takes files of any suffix; other paths need a document suffix.
+            if not document and not self._declared_source_may_hold(candidate):
+                return False
             if self._unverified_workspace(candidate) is not None:
                 return True
             match_cfg = self._config_for_event_path(candidate)
@@ -769,6 +771,10 @@ class WatcherService:
             return watch_routing.corpus_event_route(match_cfg, candidate) is not None
         except Exception:  # noqa: BLE001 - a dropped event is recovered by the next sweep
             return False
+
+    def _declared_source_may_hold(self, candidate: Path) -> bool:
+        match_cfg = self._config_for_event_path(candidate)
+        return match_cfg is not None and watch_routing.declared_source_may_hold(match_cfg, candidate)
 
 
     def _accept_corpus_deletion(self, path: str) -> bool:
@@ -779,9 +785,10 @@ class WatcherService:
             return False
         if self._is_native_memory_event_path(config, candidate):
             return False
-        if not watch_routing.is_corpus_event_candidate(candidate):
-            return False
         try:
+            if (not watch_routing.is_corpus_event_candidate(candidate)
+                    and not self._declared_source_may_hold(candidate)):
+                return False
             match_cfg = self._config_for_event_path(candidate)
             if match_cfg is not None:
                 route = watch_routing.corpus_event_route(match_cfg, candidate)

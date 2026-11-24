@@ -144,8 +144,8 @@ def test_one_worker_coalesces_paths_and_shutdown_drains_the_pending_batch(watche
     assert len(harness.receipts('modified')) == 2
 
 
-@pytest.mark.parametrize('relative', ['notes.md', 'docs/module.py', '.daecoreignore', 'docs/drafts/deep/private.md'])
-def test_unowned_unsupported_and_excluded_paths_do_no_delta_work(watched_corpus, deltas, relative):
+@pytest.mark.parametrize('relative', ['notes.md', '.daecoreignore', 'docs/drafts/deep/private.md'])
+def test_unowned_and_excluded_paths_do_no_delta_work(watched_corpus, deltas, relative):
     path = watched_corpus.root / relative
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text('unchanged source policy', encoding='utf-8')
@@ -153,6 +153,49 @@ def test_unowned_unsupported_and_excluded_paths_do_no_delta_work(watched_corpus,
     watched_corpus.serving.close()
     assert deltas == []
     assert not watched_corpus.receipts('modified')
+
+
+def _store_declared_file(index_path, rel_path: str) -> None:
+    """Record in the index what a build that parsed ``rel_path`` under the `docs` declaration leaves."""
+    from contextlib import closing
+
+    from daecore.storage.index import connections, ingestion_reports
+    from tests._helpers.serving_index import generation_lease_when_free
+
+    def entry(kind, **fields):
+        return ingestion_reports.IngestionReportEntry(
+            workspace_id='ws-test', entry_kind=kind, source_name='docs', source_path=rel_path,
+            origin='declared', **fields)
+
+    with generation_lease_when_free(index_path), closing(connections.open_db(index_path)) as conn:
+        ingestion_reports.begin_ingestion_report(
+            conn, workspace_id='ws-test', admission_snapshot_sha256=None, ignore_sha256=None,
+            source_manifest_sha256='a' * 64, enumeration_complete=True, enumeration_error=None,
+            directories_seen=1, files_seen=1, prototype_fingerprint=None, embedder_fingerprint=None,
+        )
+        ingestion_reports.upsert_ingestion_entries(conn, [
+            entry('admission', reason='declared source', verdict='admit', stage='declared'),
+            entry('parser', reason='parsed', parser_disposition='parsed', chunk_count=1,
+                  input_content_sha256='b' * 64),
+        ])
+        ingestion_reports.finalize_ingestion_report(conn, 'ws-test')
+        conn.commit()
+
+
+def test_a_declared_file_of_any_suffix_is_updated_live(watched_corpus, deltas):
+    # The `docs` declaration takes every file directly inside it, and a build
+    # indexes `module.py` as text; an edit and a deletion reach the same update.
+    path = watched_corpus.root / 'docs' / 'module.py'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('"""A module the docs folder declares."""\n', encoding='utf-8')
+    watched_corpus.emit(FileModifiedEvent(str(path)))
+    wait_for(lambda: deltas)
+    # The stand-in update stores nothing, so record what a real one leaves: the index holds the file.
+    _store_declared_file(watched_corpus.serving.config().index_path, 'docs/module.py')
+    path.unlink()
+    watched_corpus.emit(FileDeletedEvent(str(path)))
+    wait_for(lambda: len(deltas) == 2)
+    assert [item[1] for item in deltas] == [path, path]
 
 
 def test_unmodified_projection_keeps_the_reader_and_skips_delta_and_admission(watched_corpus, monkeypatch):
