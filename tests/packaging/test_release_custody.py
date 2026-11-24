@@ -888,9 +888,12 @@ def test_publish_workflow_refuses_a_release_event_without_a_tag() -> None:
 
 
 def test_publish_workflow_installs_twine() -> None:
+    """Twine checks the metadata the builder writes, and comes by hash like the rest of the build tools."""
     scripts = ' '.join(step.get('run', '') for step in _publish_steps())
+    lock = (ROOT / '.github' / 'release-tools.lock').read_text(encoding='utf-8')
 
-    assert re.search(r'pip install .*\btwine\b', scripts)
+    assert 'pip install --require-hashes -r .github/release-tools.lock' in scripts
+    assert re.search(r'^twine==\S+ \\$', lock, re.MULTILINE)
 
 
 def test_publish_workflow_uploads_the_custody_bundle() -> None:

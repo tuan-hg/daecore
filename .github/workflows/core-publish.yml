@@ -93,7 +93,7 @@ jobs:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           python core/check_release.py core-dist --tag "$RELEASE_TAG"
-          python -m pip install twine
+          python -m pip install --require-hashes -r .github/release-tools.lock
           python -m twine check core-dist/*
       - name: Rehearse publication on TestPyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # release/v1
@@ -176,7 +176,7 @@ jobs:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           python core/check_release.py core-dist --tag "$RELEASE_TAG"
-          python -m pip install twine
+          python -m pip install --require-hashes -r .github/release-tools.lock
           python -m twine check core-dist/*
       - name: Files already on PyPI are these files
         env:

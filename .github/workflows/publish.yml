@@ -77,10 +77,9 @@ jobs:
           python-version: '3.12'
       - name: Install build tooling
         # Twine is required, not optional: the builder fails loudly rather
-        # than skipping metadata validation when it is absent.
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install build twine
+        # than skipping metadata validation when it is absent. pip, build
+        # and twine come by the hashes in .github/release-tools.lock.
+        run: python -m pip install --require-hashes -r .github/release-tools.lock
       - name: Build and verify the release pair
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}

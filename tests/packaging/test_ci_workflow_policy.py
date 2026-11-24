@@ -797,6 +797,23 @@ def test_the_wheel_and_its_uv_install_by_locked_hashes(publish_workflow) -> None
         assert all('--no-deps' in line or '--require-hashes' in line for line in installs), job_name
 
 
+@pytest.mark.parametrize(('workflow_path', 'prefix', 'package'), RELEASE_WORKFLOWS)
+def test_release_jobs_install_their_tools_by_hash(workflow_path, prefix, package) -> None:
+    """pip, build and twine come from .github/release-tools.lock; nothing is installed by name alone.
+
+    The smoke and rehearsal jobs still let pip upgrade itself before their
+    hashed installs; that is the one named exception.
+    """
+    workflow = _load(workflow_path)
+    installs = [line.strip() for job in workflow['jobs'] for line in _runs(workflow, job).splitlines()
+                if 'pip install' in line]
+    assert installs
+    unhashed = [line for line in installs if '--require-hashes' not in line and '--no-deps' not in line
+                and line != 'python -m pip install --upgrade pip']
+    assert unhashed == []
+    assert any('-r .github/release-tools.lock' in line for line in installs), workflow_path
+
+
 def test_the_jobs_the_release_script_asks_about_keep_their_names(test_workflow) -> None:
     """GitHub reports a job by its `name:`, or else its key; scripts/release_run.py asks for `ci-gate` and `rehearse`."""
     assert test_workflow['jobs']['ci-gate'].get('name', 'ci-gate') == 'ci-gate'
