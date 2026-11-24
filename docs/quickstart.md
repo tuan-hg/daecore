@@ -155,7 +155,7 @@ the connection. If the agent skips the tool, ask it to use Daecore explicitly;
 that verifies tool access, without proving automatic memory use.
 
 <details>
-<summary>Check memory from the command line</summary>
+<summary>Check memory from the command line (Click to expand)</summary>
 
 ```bash
 daecore remember "Cedar project documents use UK English."

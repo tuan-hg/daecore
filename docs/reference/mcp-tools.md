@@ -74,7 +74,7 @@ refusal lists them in `references`; inspect with include
 ```
 
 <details>
-<summary>Input schema</summary>
+<summary>Input schema (Click to expand)</summary>
 
 ```json
 {
@@ -224,7 +224,7 @@ cursor without it.
 ```
 
 <details>
-<summary>Input schema</summary>
+<summary>Input schema (Click to expand)</summary>
 
 ```json
 {
@@ -759,7 +759,7 @@ instead.
 ```
 
 <details>
-<summary>Input schema</summary>
+<summary>Input schema (Click to expand)</summary>
 
 ```json
 {
@@ -925,7 +925,7 @@ retrieval_changed and read_incomplete are retryable.
 ```
 
 <details>
-<summary>Input schema</summary>
+<summary>Input schema (Click to expand)</summary>
 
 ```json
 {
@@ -1072,7 +1072,7 @@ retry.
 ```
 
 <details>
-<summary>Input schema</summary>
+<summary>Input schema (Click to expand)</summary>
 
 ```json
 {
@@ -1647,7 +1647,7 @@ read is null. During an integrity breach nothing is read but the breach.
 ```
 
 <details>
-<summary>Input schema</summary>
+<summary>Input schema (Click to expand)</summary>
 
 ```json
 {
@@ -1748,7 +1748,7 @@ lifecycle credit.
 ```
 
 <details>
-<summary>Input schema</summary>
+<summary>Input schema (Click to expand)</summary>
 
 ```json
 {
@@ -1894,7 +1894,7 @@ a `corp_` claim in its source document.
 ```
 
 <details>
-<summary>Input schema</summary>
+<summary>Input schema (Click to expand)</summary>
 
 ```json
 {
@@ -2024,7 +2024,7 @@ model runs and nothing earns lifecycle credit.
 ```
 
 <details>
-<summary>Input schema</summary>
+<summary>Input schema (Click to expand)</summary>
 
 ```json
 {
@@ -2144,7 +2144,7 @@ as named, or null. Errors say whether a retry can help.
 ```
 
 <details>
-<summary>Input schema</summary>
+<summary>Input schema (Click to expand)</summary>
 
 ```json
 {
@@ -2264,7 +2264,7 @@ action.
 ```
 
 <details>
-<summary>Input schema</summary>
+<summary>Input schema (Click to expand)</summary>
 
 ```json
 {
@@ -2346,7 +2346,7 @@ text or repeated in it: fix the quote.
 ```
 
 <details>
-<summary>Input schema</summary>
+<summary>Input schema (Click to expand)</summary>
 
 ```json
 {

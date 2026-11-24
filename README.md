@@ -71,7 +71,7 @@ newer; setup then fetches the Python Daecore runs on into a private folder,
 leaving your system Python unchanged. Use local storage outside cloud-sync folders.
 
 <details>
-<summary><strong>Install uv on Windows</strong></summary>
+<summary><strong>Install uv on Windows</strong> (Click to expand)</summary>
 
 Open PowerShell and install uv with
 [WinGet](https://learn.microsoft.com/windows/package-manager/winget/):
@@ -103,7 +103,7 @@ add `--python 3.14` to the install command. If the command is not found after
 installation, run `uv tool update-shell` and reopen the terminal.
 
 <details>
-<summary><strong>Use pipx instead</strong></summary>
+<summary><strong>Use pipx instead</strong> (Click to expand)</summary>
 
 ```bash
 pipx install daecore
@@ -133,7 +133,7 @@ Setup works from any directory. Adding that directory's documents is a separate
 choice.
 
 <details>
-<summary>Let an agent handle setup</summary>
+<summary>Let an agent handle setup (Click to expand)</summary>
 
 Paste this into an agent that can run local commands:
 

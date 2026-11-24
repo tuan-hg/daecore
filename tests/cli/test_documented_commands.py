@@ -1,4 +1,4 @@
-"""The documentation names only commands and options the CLI has, and lists every host guide."""
+"""The documentation names only commands and options the CLI has, lists every host guide and marks collapsed sections."""
 from __future__ import annotations
 
 import re
@@ -112,3 +112,22 @@ def test_every_host_guide_is_listed_where_readers_choose_a_host():
     assert len(guides) >= 8
     assert [name for name in guides if f'(integrations/{name})' not in index] == []
     assert [name for name in guides if f'/docs/integrations/{name})' not in readme] == []
+
+
+_CLOSED_SECTION = re.compile(r'<details(?![^>]*\bopen\b)[^>]*>\s*<summary>(.*?)</summary>', re.DOTALL)
+
+
+def test_every_collapsed_section_says_it_expands():
+    """A reader cannot tell a collapsed section opens unless its summary says so."""
+    unmarked = [f'{document.relative_to(ROOT)}: {summary}'
+                for document in _documents()
+                for summary in _CLOSED_SECTION.findall(document.read_text(encoding='utf-8'))
+                if not summary.endswith('(Click to expand)')]
+    assert not unmarked, '\n'.join(unmarked)
+
+
+def test_the_expand_check_finds_an_unmarked_collapsed_section():
+    text = ('<details>\n<summary>Hidden</summary>\n</details>\n'
+            '<details open>\n<summary>Shown</summary>\n</details>\n'
+            '<details>\n<summary><strong>Marked</strong> (Click to expand)</summary>\n</details>\n')
+    assert [s for s in _CLOSED_SECTION.findall(text) if not s.endswith('(Click to expand)')] == ['Hidden']

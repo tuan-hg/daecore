@@ -58,7 +58,7 @@ def render(tools=None) -> str:
         lines.extend([
             f'## `{tool.name}`', '', 'Description:', '',
             fence + 'text', description, fence, '',
-            '<details>', '<summary>Input schema</summary>', '', '```json',
+            '<details>', '<summary>Input schema (Click to expand)</summary>', '', '```json',
             json.dumps(tool.input_schema, ensure_ascii=False, indent=2, sort_keys=True),
             '```', '', '</details>', '',
         ])

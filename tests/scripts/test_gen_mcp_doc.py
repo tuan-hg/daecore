@@ -31,7 +31,7 @@ def test_reference_preserves_the_registered_inventory_descriptions_and_complete_
     content = generator.render()
     entries = re.findall(
         r'^## `([^`]+)`\n\nDescription:\n\n(`{3,})text\n(.*?)\n\2\n\n'
-        r'<details>\n<summary>Input schema</summary>\n\n```json\n(.*?)\n```\n\n</details>',
+        r'<details>\n<summary>Input schema \(Click to expand\)</summary>\n\n```json\n(.*?)\n```\n\n</details>',
         content, re.MULTILINE | re.DOTALL,
     )
     tools = generator.registered_tools()

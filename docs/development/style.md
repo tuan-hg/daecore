@@ -32,7 +32,9 @@ buried in dense prose.
   vocabulary in an opening paragraph.
 - **Keep detail close to its use.** Show the smallest useful example. Put long
   schemas and optional implementation detail in a reference section or a
-  disclosure, while leaving prerequisites and material limits visible.
+  disclosure, while leaving prerequisites and material limits visible. A
+  collapsed disclosure ends its summary with "(Click to expand)", so readers
+  can tell it opens.
 - **Use emphasis sparingly.** Bold a decision, result or important boundary.
   Avoid decorative badges, repeated warnings and bold text in every sentence.
 - **Check the rendered page.** Inspect heading hierarchy, spacing, tables,
