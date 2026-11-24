@@ -63,7 +63,7 @@ Every pattern list in `daecore.toml` is matched as `.gitignore` lines by one
 [matcher](https://github.com/tuan-hg/daecore/blob/main/src/daecore/ignore_policy.py):
 ignore patterns from the workspace root and a source's `files` from its folder.
 The
-[path expansion code](https://github.com/tuan-hg/daecore/blob/main/src/daecore/parsers/__init__.py)
+[path expansion code](https://github.com/tuan-hg/daecore/blob/main/src/daecore/eligibility.py)
 owns a source's walk, entering only the folders a `files` line can reach, with
 containment and traversal errors. Keep overlapping source definitions
 deliberate: per-file updates choose the first matching declared source. The

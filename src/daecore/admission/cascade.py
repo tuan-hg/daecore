@@ -56,7 +56,6 @@ from daecore.admission.cache import AdmissionDecisionCache
 from daecore.admission.decisions import ModelDecisions, decision_memory, reuse_or_decide
 from daecore.admission.discovery import (
     Candidate,
-    ExcludedPath,
     _fallback_ignore_rules,
     consider_discovery_file,
     discover_candidates_with_report,
@@ -79,6 +78,7 @@ from daecore.admission.student import (
     StudentModel,
     load_student_model,
 )
+from daecore.eligibility import ExcludedPath
 from daecore.filesystem_walk import resolved_logical_path
 from daecore.ignore_policy import WorkspaceIgnore
 

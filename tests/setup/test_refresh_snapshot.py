@@ -15,11 +15,11 @@ from daecore.admission.discovery import (
     CandidateFingerprint,
     DiscoveryContentSnapshotStore,
     DiscoveryInventory,
-    ExcludedPath,
 )
 from daecore.admission.report import AdmissionReport, FileVerdict
 from daecore.admission.report_codec import report_from_payload, report_to_payload
 from daecore.config import SourceConfig
+from daecore.eligibility import ExcludedPath
 from daecore.operation_files import WorkArea
 from daecore.parsers.auto import parse_auto_outcome
 from daecore.paths import home

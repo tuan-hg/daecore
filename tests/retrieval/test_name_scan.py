@@ -616,7 +616,7 @@ def test_git_comparison_settings_changed_during_read_make_scan_incomplete(worksp
 
 
 def test_declared_alias_anchor_keeps_both_names_and_parser_resolution(workspace):
-    from daecore.parsers import expand_paths
+    from daecore.eligibility import expand_paths
     from tests.core.test_rooted_file_read import _alias
 
     root, _ = workspace

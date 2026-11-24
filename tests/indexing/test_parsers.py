@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from daecore import parsers
+from daecore import eligibility, parsers
 from daecore.chunking import structural
 from daecore.chunking.structural import MAX_SECTION_CHARS
 from daecore.parsers import builtin
@@ -499,7 +499,7 @@ class PathContainmentTests(unittest.TestCase):
             root = Path(tmp)
             (root / 'docs').mkdir()
             (root / 'docs' / 'a.md').write_text('hi', encoding='utf-8')
-            paths = list(parsers.expand_paths('docs', ('/*.md',), root))
+            paths = list(eligibility.expand_paths('docs', ('/*.md',), root))
         self.assertEqual([p.name for p in paths], ['a.md'])
 
     def test_outside_repo_rejected(self):
@@ -508,7 +508,7 @@ class PathContainmentTests(unittest.TestCase):
             outside_md = Path(outside) / 'a.md'
             outside_md.write_text('hi', encoding='utf-8')
             with self.assertRaises(ValueError) as ctx:
-                list(parsers.expand_paths(str(outside), ('/*.md',), Path(repo)))
+                list(eligibility.expand_paths(str(outside), ('/*.md',), Path(repo)))
         self.assertIn('outside', str(ctx.exception))
 
     def test_outside_repo_has_no_environment_override(self):
@@ -519,7 +519,7 @@ class PathContainmentTests(unittest.TestCase):
             os.environ['DAECORE_ALLOW_OUTSIDE_REPO'] = '1'
             try:
                 with self.assertRaises(ValueError):
-                    list(parsers.expand_paths(str(outside), ('/*.md',), Path(repo)))
+                    list(eligibility.expand_paths(str(outside), ('/*.md',), Path(repo)))
             finally:
                 del os.environ['DAECORE_ALLOW_OUTSIDE_REPO']
 
@@ -532,7 +532,7 @@ class PathContainmentTests(unittest.TestCase):
             (root / '.daecore' / 'state.md').write_text('hi', encoding='utf-8')
             for anchor in ('.git', '.daecore'):
                 with self.assertRaises(ValueError) as ctx:
-                    list(parsers.expand_paths(anchor, ('/*.md',), root))
+                    list(eligibility.expand_paths(anchor, ('/*.md',), root))
                 self.assertIn('never indexable', str(ctx.exception))
 
     def test_files_resolving_into_intrinsic_trees_are_dropped(self):
@@ -542,7 +542,7 @@ class PathContainmentTests(unittest.TestCase):
             (root / 'docs' / 'a.md').write_text('hi', encoding='utf-8')
             (root / '.git' / 'docs').mkdir(parents=True)
             (root / '.git' / 'docs' / 'b.md').write_text('hi', encoding='utf-8')
-            paths = list(parsers.expand_paths('.', ('*.md',), root))
+            paths = list(eligibility.expand_paths('.', ('*.md',), root))
         self.assertEqual([p.name for p in paths], ['a.md'])
 
 

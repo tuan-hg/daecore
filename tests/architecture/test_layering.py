@@ -58,6 +58,8 @@ LEAF_IMPORTABLE_LEAVES = {
 # relay consumers. Runtime admission is also stdlib-only and cannot import
 # its relay callers; its standalone control helpers are generated from them.
 LEAF_FOUNDATIONS = {
+    # The eligibility rules walk a workspace's folders and apply its ignore rules.
+    'eligibility': {'filesystem_walk', 'ignore_policy'},
     # Coverage proofs reuse the ignore matcher and name eligibility rules.
     'name_coverage': {'ignore_policy', 'name_presence'},
     # The fields of exact reads name link kinds, directions and citation conditions.
@@ -204,7 +206,6 @@ ALLOWED: dict[str, set[str]] = {
         "memory",
         "observability",
         "operations",
-        "parsers",
         "request_deadline",  # Shared loads spend the caller's original budget.
         "storage",
         "subprocesses",

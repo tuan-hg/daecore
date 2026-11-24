@@ -701,8 +701,8 @@ def test_a_discovered_source_takes_only_admitted_files(tmp_path):
     # Rejected and walker-dropped files (an oversize CHANGELOG, an empty file)
     # stay on disk where the source's `files` line matches them; the admitted
     # paths in the receipt keep them out.
-    from daecore.admission.discovery import ExcludedPath
     from daecore.config import Config
+    from daecore.eligibility import ExcludedPath
     from daecore.retrieval.build.discovery import paths_for_source
     from daecore.retrieval.workspace_resolution import sources_from_admission_report
 

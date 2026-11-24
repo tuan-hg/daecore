@@ -17,9 +17,9 @@ import pytest
 
 from daecore.admission.discovery import (
     DEFAULT_NOISE_IGNORE_PATTERNS,
-    INTRINSIC_SKIP_DIRS,
     discover_candidates_with_report,
 )
+from daecore.filesystem_walk import INTRINSIC_SKIP_DIRS
 
 
 @pytest.mark.parametrize('name', [

@@ -66,7 +66,7 @@ class SourceConfig:
     # One file or one folder, relative to the workspace root.
     path: str
     # The files a folder source takes: lines read as a .gitignore placed in
-    # that folder would read them (`parsers.expand_paths`). A file takes none.
+    # that folder would read them (`eligibility.expand_paths`). A file takes none.
     files: tuple[str, ...] = ()
     parser: str = "auto"
     parser_options: dict = field(default_factory=dict)

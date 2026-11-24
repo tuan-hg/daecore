@@ -10,6 +10,7 @@ from dataclasses import replace
 from pathlib import Path, PurePosixPath
 
 from daecore import exception_text
+from daecore.eligibility import visit_source_files
 from daecore.file_read import (
     FileChangedError,
     lexical_path,
@@ -30,7 +31,6 @@ from daecore.ignore_policy import (
 )
 from daecore.name_coverage import NameCoverage
 from daecore.name_presence import MAX_CODE_BYTES, code_file, code_tokens, matching_policy_digest
-from daecore.parsers import visit_source_files
 from daecore.storage.index.name_inventory import (
     InventoryFile,
     InventoryWriter,

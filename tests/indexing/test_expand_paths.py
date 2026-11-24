@@ -10,7 +10,7 @@ from unittest import mock
 
 import pytest
 
-from daecore import filesystem_walk, parsers
+from daecore import eligibility, filesystem_walk, parsers
 from daecore.filesystem_walk import (
     TraversalIssue,
     TraversalReport,
@@ -35,11 +35,11 @@ class ExpandPathTraversalTests(unittest.TestCase):
             repo = Path(tmp)
             (repo / "docs").mkdir()
             with mock.patch.object(
-                parsers,
+                eligibility,
                 "walk_files",
                 return_value=TraversalResult(files=(), report=report),
             ), self.assertRaisesRegex(ValueError, "outside"):
-                list(parsers.expand_paths("docs", ("*",), repo))
+                list(eligibility.expand_paths("docs", ("*",), repo))
 
     def test_declared_directory_alias_outside_repo_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -56,7 +56,7 @@ class ExpandPathTraversalTests(unittest.TestCase):
                 self.skipTest(f"directory symlinks are unavailable: {exc}")
 
             with self.assertRaisesRegex(ValueError, "outside"):
-                list(parsers.expand_paths("docs", ("*.md",), repo))
+                list(eligibility.expand_paths("docs", ("*.md",), repo))
 
     def test_anchored_files_lines_prune_folders_that_cannot_match(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -75,7 +75,7 @@ class ExpandPathTraversalTests(unittest.TestCase):
                 return real_scandir(path)
 
             with mock.patch.object(filesystem_walk.os, "scandir", guarded_scandir):
-                paths = list(parsers.expand_paths(".", ("/projects/*/docs/*.md",), root))
+                paths = list(eligibility.expand_paths(".", ("/projects/*/docs/*.md",), root))
 
         self.assertEqual([path.name for path in paths], ["guide.md"])
 
@@ -87,7 +87,7 @@ class ExpandPathTraversalTests(unittest.TestCase):
             (root / "a" / "sub" / "nested.md").write_text("a", encoding="utf-8")
             (root / "outside.md").write_text("a", encoding="utf-8")
 
-            paths = list(parsers.expand_paths(".", ("/a/**/*.md",), root))
+            paths = list(eligibility.expand_paths(".", ("/a/**/*.md",), root))
 
         self.assertEqual(sorted(path.name for path in paths), ["nested.md", "top.md"])
 
@@ -99,8 +99,8 @@ class ExpandPathTraversalTests(unittest.TestCase):
             (root / "docs" / "sub" / "note.md").write_text("a", encoding="utf-8")
             (root / "docs" / "nested" / "sub" / "deep.md").write_text("a", encoding="utf-8")
 
-            anchored = parsers.expand_paths("docs", ("sub/*.md",), root)
-            anywhere = parsers.expand_paths("docs", ("**/sub/*.md",), root)
+            anchored = eligibility.expand_paths("docs", ("sub/*.md",), root)
+            anywhere = eligibility.expand_paths("docs", ("**/sub/*.md",), root)
 
         self.assertEqual([path.name for path in anchored], ["note.md"])
         self.assertEqual(sorted(path.name for path in anywhere), ["deep.md", "note.md"])
@@ -119,7 +119,7 @@ class ExpandPathTraversalTests(unittest.TestCase):
                 reachable_path.parent.mkdir(parents=True)
                 reachable_path.write_text("knowledge", encoding="utf-8")
 
-                paths = list(parsers.expand_paths("docs", ("*.md",), root))
+                paths = list(eligibility.expand_paths("docs", ("*.md",), root))
             finally:
                 if os.name == "nt":
                     shutil.rmtree(Path(f"\\\\?\\{root}"), ignore_errors=True)
@@ -135,7 +135,7 @@ def _write(path: Path) -> Path:
 
 
 def _taken(root: Path, path: str, *files: str) -> list[str]:
-    return [p.relative_to(root).as_posix() for p in parsers.expand_paths(path, files, root)]
+    return [p.relative_to(root).as_posix() for p in eligibility.expand_paths(path, files, root)]
 
 
 def test_a_folder_source_takes_what_its_files_lines_match(tmp_path):
@@ -163,10 +163,10 @@ def test_a_matched_folder_takes_everything_inside_it(tmp_path):
 def test_a_folder_needs_files_and_a_file_takes_none(tmp_path):
     note = _write(tmp_path / 'docs' / 'a.md')
     with pytest.raises(ValueError, match='is a folder; list the files'):
-        parsers.expand_paths('docs', (), tmp_path)
+        eligibility.expand_paths('docs', (), tmp_path)
     with pytest.raises(ValueError, match='is a file'):
-        parsers.expand_paths('docs/a.md', ('*',), tmp_path)
-    assert parsers.expand_paths('docs/a.md', (), tmp_path) == [note]
+        eligibility.expand_paths('docs/a.md', ('*',), tmp_path)
+    assert eligibility.expand_paths('docs/a.md', (), tmp_path) == [note]
 
 
 def test_an_anchored_source_never_enters_folders_it_cannot_reach(tmp_path, monkeypatch):
@@ -174,14 +174,14 @@ def test_an_anchored_source_never_enters_folders_it_cannot_reach(tmp_path, monke
     _write(tmp_path / 'docs' / 'sub' / 'deeper' / 'x.md')
     _write(tmp_path / 'docs' / 'page.md' / 'inside.txt')
     asked: dict[str, bool] = {}
-    walk = parsers.walk_files
+    walk = eligibility.walk_files
 
     def recording_walk(root, **options):
         descend = options['should_descend']
         options['should_descend'] = lambda folder: asked.setdefault(folder, descend(folder))
         return walk(root, **options)
 
-    monkeypatch.setattr(parsers, 'walk_files', recording_walk)
+    monkeypatch.setattr(eligibility, 'walk_files', recording_walk)
     # A folder the line matches is entered and taken whole, as in git.
     assert _taken(tmp_path, 'docs', '/*.md') == ['docs/page.md/inside.txt', 'docs/top.md']
     assert asked == {'page.md': True, 'sub': False}

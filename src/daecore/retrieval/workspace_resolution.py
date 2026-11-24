@@ -621,7 +621,7 @@ def _report_beyond_declared_sources(cfg: Config, report):
     synthesis still excludes the path from a sibling discovery glob,
     while the persisted report has one authoritative admission vote.
     """
-    from daecore.admission.discovery import ExcludedPath
+    from daecore.eligibility import ExcludedPath
     from daecore.retrieval.build import discovery as discovery_module
 
     declared_paths = {

@@ -10,7 +10,7 @@ from pathlib import Path
 
 from daecore import file_probe, term
 from daecore.config import Config
-from daecore.parsers import expand_paths
+from daecore.eligibility import expand_paths
 
 
 class DiscoveryInputsChangedError(RuntimeError):

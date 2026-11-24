@@ -265,8 +265,7 @@ def test_a_dead_stderr_never_hides_a_stale_index(tmp_path, monkeypatch, stream_e
 def test_format_policy_change_withdraws_discovery_but_keeps_declared_sources(
     tmp_path, monkeypatch, declared, keep_guide, suffix,
 ):
-    from daecore import document_formats
-    from daecore.admission import discovery
+    from daecore import document_formats, eligibility
     from daecore.server.watch_routing import corpus_event_route
     from tests._authority_fixtures import sync_authority_with_registry
 
@@ -309,7 +308,7 @@ def test_format_policy_change_withdraws_discovery_but_keeps_declared_sources(
     with monkeypatch.context() as previous_policy:
         old_suffixes = document_formats.CONVENTION_DOCUMENT_SUFFIXES | {suffix}
         previous_policy.setattr(document_formats, "CONVENTION_DOCUMENT_SUFFIXES", old_suffixes)
-        previous_policy.setattr(discovery, "CONVENTION_DOCUMENT_SUFFIXES", old_suffixes)
+        previous_policy.setattr(eligibility, "CONVENTION_DOCUMENT_SUFFIXES", old_suffixes)
         old_config = load_config(repo_root=repo)
         _build_global(old_config, load_registry())
         before = indexed_rows(old_config)

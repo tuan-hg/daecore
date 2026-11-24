@@ -14,13 +14,13 @@ from daecore.admission.discovery import (
     discover_candidates_with_report,
 )
 from daecore.admission.prototypes import RELEASE_BANDS
+from daecore.eligibility import expand_paths
 from daecore.filesystem_walk import (
     TraversalIncompleteError,
     TraversalLimits,
     logical_path,
     walk_files,
 )
-from daecore.parsers import expand_paths
 from daecore.retrieval.build import discovery
 
 
@@ -140,7 +140,7 @@ def test_declared_recursive_limit_raises_instead_of_returning_partial_files(
     tmp_path, monkeypatch,
 ):
     from daecore import filesystem_walk
-    from daecore.parsers import visit_source_files
+    from daecore.eligibility import visit_source_files
 
     _write_documents(tmp_path, 2)
     monkeypatch.setattr(filesystem_walk, 'MAX_TRAVERSAL_FILES', 1)

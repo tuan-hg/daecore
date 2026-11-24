@@ -1,44 +1,38 @@
-"""Admission's convention-based corpus discovery.
+"""Admission's view of convention-based corpus discovery.
 
-The walker identifies supported files while the admission cascade decides
-whether their content is useful knowledge.  Traversal is bounded and reports
-whether enumeration completed; an incomplete walk may be inspected, but it is
-never authoritative for index publication.
+`daecore.eligibility` owns the discovery rules and the walk; this module turns
+their results into the candidates the admission cascade judges, and holds the
+inventory and content snapshots admission binds to.  Traversal is bounded and
+reports whether enumeration completed; an incomplete walk may be inspected,
+but it is never authoritative for index publication.
 """
 from __future__ import annotations
 
 import hashlib
-import os
 import weakref
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from daecore import exception_text
 from daecore.config import packaged_default_ignore_patterns
-from daecore.document_formats import CONVENTION_DOCUMENT_SUFFIXES
+from daecore.eligibility import DiscoveredFile, ExcludedPath, consider_discovered, walk_discovered
 from daecore.file_hash import sha256_file
 from daecore.file_read import FileChangedError, lexical_path
 from daecore.filesystem_walk import (
-    INTRINSIC_SKIP_DIRS,
     TraversalLimits,
     TraversalReport,
     logical_path,
-    logical_relative_path,
     resolved_logical_path,
     usable_path,
-    walk_files,
 )
 from daecore.ignore_policy import WorkspaceIgnore
 from daecore.input_budget import CaptureBudget, DocumentLimitExceeded, OverLimitInput
 from daecore.source_capture import capture_source
 
-# Intrinsic safety boundaries (`filesystem_walk.INTRINSIC_SKIP_DIRS`, imported
-# above): never walked, never configurable, and a `!` negation in ignore
-# policy cannot re-allow them. VCS metadata plus Daecore's own mutable
-# workspace state, shared with the declared-source lane. Everything that is
-# merely NOISE (dependencies, build output, caches, editor state) lives
-# in editable ignore policy instead — see DEFAULT_NOISE_IGNORE_PATTERNS.
+# Everything that is merely NOISE (dependencies, build output, caches, editor
+# state) lives in editable ignore policy, not in the intrinsic folders the
+# eligibility rules always skip — see DEFAULT_NOISE_IGNORE_PATTERNS.
 
 # Configurable noise defaults have one authoring surface: the packaged
 # authority template. Direct walker callers use that exact parsed pattern set;
@@ -46,17 +40,6 @@ from daecore.source_capture import capture_source
 DEFAULT_NOISE_IGNORE_PATTERNS: tuple[str, ...] = (
     packaged_default_ignore_patterns()
 )
-
-
-def _suffix(rel_path: str) -> str:
-    """The lowercased last suffix of a path's final name, read as `PurePath.suffix` reads it.
-
-    The walk calls this for every file it visits, so it avoids building a path
-    object; the walk and the single-file check share it so they always agree.
-    """
-    name = rel_path.rpartition('/')[2].lstrip('.')
-    index = name.rfind('.')
-    return name[index:].lower() if index != -1 else ''
 
 
 def _fallback_ignore_rules(root: Path) -> WorkspaceIgnore:
@@ -67,14 +50,6 @@ def _fallback_ignore_rules(root: Path) -> WorkspaceIgnore:
     files with the packaged noise defaults on top.
     """
     return WorkspaceIgnore(root, DEFAULT_NOISE_IGNORE_PATTERNS)
-
-# CHANGELOG files larger than this are treated as rotation artifacts —
-# their size hurts retrieval (tons of low-signal "bumped X to Y" lines)
-# and they're rarely the docs an agent recalls. An operator can declare one
-# explicitly in the workspace's authority stanza.
-LARGE_CHANGELOG_BYTES: int = 100_000
-
-ExcludeReason = str
 
 
 @dataclass(frozen=True)
@@ -92,13 +67,6 @@ class Candidate:
     snapshot_admission_sample: str | None = None
     snapshot_failed: bool = False
     extraction_failure: str | None = None
-
-
-@dataclass(frozen=True)
-class ExcludedPath:
-    """A path the walker considered but rejected. Surfaces in the report."""
-    rel_path: str              # POSIX
-    reason: ExcludeReason      # human-readable, e.g. 'matched skip-dir node_modules'
 
 
 @dataclass(frozen=True)
@@ -501,6 +469,10 @@ def capture_discovery_inventory(
     )
 
 
+def _candidate(item: DiscoveredFile) -> Candidate:
+    return Candidate(path=item.path, rel_path=item.rel_path, size_bytes=item.size_bytes)
+
+
 def consider_discovery_file(
     repo_root: Path,
     path: Path,
@@ -508,52 +480,13 @@ def consider_discovery_file(
     extra_skip_dirs: Iterable[str] = (),
     ignore_rules: WorkspaceIgnore | None = None,
 ) -> tuple[Candidate | None, ExcludedPath | None]:
-    """Apply the walker's path policy to one live filesystem event.
-
-    This is the incremental counterpart to the full discovery walk. It does no
-    directory enumeration, but applies the same containment, intrinsic
-    skip-directory, ignore-policy pruning, suffix, size, and empty-file rules.
-    """
-
+    """Apply the discovery rules to one live filesystem event, without listing a folder."""
     root = resolved_logical_path(repo_root)
-    candidate_path = Path(path)
-    try:
-        rel_path = logical_relative_path(candidate_path, root)
-    except (OSError, ValueError):
-        return None, ExcludedPath(
-            rel_path=str(candidate_path).replace("\\", "/"),
-            reason="resolves outside repo_root (symlink/junction)",
-        )
-    parts = PurePosixPath(rel_path).parts
-    normalized_skips = {
-        os.path.normcase(name)
-        for name in INTRINSIC_SKIP_DIRS | frozenset(extra_skip_dirs)
-    }
-    for part in parts[:-1]:
-        if os.path.normcase(part) in normalized_skips:
-            return None, ExcludedPath(
-                rel_path=rel_path,
-                reason=f"matched skip-dir {part!r}",
-            )
     rules = ignore_rules if ignore_rules is not None else _fallback_ignore_rules(root)
-    excluded_folder = rules.excluded_ancestor(rel_path)
-    if excluded_folder is not None:
-        return None, ExcludedPath(
-            rel_path=rel_path,
-            reason=f"ignore policy excludes directory {excluded_folder!r}",
-        )
-    # Admission decides the file itself later; read its folder's ignore files
-    # now so the walk's record lists them.
-    rules.read_rules_for(rel_path)
-    suffix = _suffix(rel_path)
-    if suffix not in CONVENTION_DOCUMENT_SUFFIXES:
-        return None, ExcludedPath(
-            rel_path=rel_path,
-            reason=f"unsupported discovery suffix {suffix or '<none>'!r}",
-        )
-    excluded: list[ExcludedPath] = []
-    candidate = _consider_file(candidate_path, root, excluded)
-    return candidate, excluded[0] if excluded else None
+    decision = consider_discovered(root, path, ignore_rules=rules, extra_skip_dirs=extra_skip_dirs)
+    if isinstance(decision, ExcludedPath):
+        return None, decision
+    return _candidate(decision), None
 
 
 def discover_candidates_with_report(
@@ -566,96 +499,12 @@ def discover_candidates_with_report(
     """Discover candidates and retain the traversal completeness receipt.
 
     ``ignore_rules`` holds the workspace's ignore rules: its repository's
-    ignore files, then the composed `daecore.toml` patterns. The walk never
-    enters an ignored directory: as in git, nothing beneath it can be brought
-    back. Intrinsic boundaries prune regardless of policy.
+    ignore files, then the composed `daecore.toml` patterns. Without them the
+    packaged noise defaults apply.
     """
-
-    repo_root = resolved_logical_path(repo_root)
-    extra_skip_dirs = tuple(extra_skip_dirs)
-    rules = ignore_rules if ignore_rules is not None else _fallback_ignore_rules(repo_root)
-
-    def _prune_reason(rel_path: str) -> str | None:
-        if rules.excludes(rel_path, is_dir=True):
-            return 'ignore policy excludes this directory'
-        return None
-
-    traversal = walk_files(
-        repo_root,
-        recursive=True,
-        skip_dirs=INTRINSIC_SKIP_DIRS | frozenset(extra_skip_dirs),
-        containment_root=repo_root,
-        limits=limits,
-        directory_prune_reason=_prune_reason,
-        # Only documents can become candidates, so the walk holds no other file.
-        keep_file=lambda rel_path: _suffix(rel_path) in CONVENTION_DOCUMENT_SUFFIXES,
+    root = resolved_logical_path(repo_root)
+    rules = ignore_rules if ignore_rules is not None else _fallback_ignore_rules(root)
+    files, excluded, report = walk_discovered(
+        root, ignore_rules=rules, extra_skip_dirs=extra_skip_dirs, limits=limits,
     )
-    candidates: list[Candidate] = []
-    excluded = [
-        ExcludedPath(rel_path=issue.rel_path, reason=issue.reason)
-        for issue in traversal.report.issues
-    ]
-    for item in traversal.files:
-        candidate, exclusion = consider_discovery_file(
-            repo_root, item.path, extra_skip_dirs=extra_skip_dirs, ignore_rules=rules,
-        )
-        if candidate is not None:
-            candidates.append(candidate)
-        elif exclusion is not None and not exclusion.reason.startswith('unsupported '):
-            excluded.append(exclusion)
-
-    # Sort by rel_path so output is deterministic across OSes.
-    candidates.sort(key=lambda c: c.rel_path)
-    excluded.sort(key=lambda e: (e.rel_path, e.reason))
-    return candidates, excluded, traversal.report
-
-
-def _consider_file(
-    path: Path,
-    repo_root: Path,
-    excluded: list[ExcludedPath],
-) -> Candidate | None:
-    """Decide whether one convention-supported file becomes a candidate."""
-    try:
-        resolved_rel_path = logical_relative_path(path, repo_root)
-    except (OSError, ValueError):
-        # File resolved outside repo_root (junction/symlink). Drop it
-        # rather than index a path that resolves outside repo_root.
-        excluded.append(ExcludedPath(
-            rel_path=str(path).replace('\\', '/'),
-            reason='resolves outside repo_root (symlink/junction)',
-        ))
-        return None
-
-    try:
-        size = path.stat().st_size
-    except OSError as e:
-        excluded.append(ExcludedPath(
-            rel_path=resolved_rel_path,
-            reason=f'stat failed: {exception_text.error_kind(e)}',
-        ))
-        return None
-
-    # Drop oversize CHANGELOGs. The agent rarely needs to recall release
-    # notes, and embedding 100 KB+ of "bumped X to Y" lines wastes both
-    # build time and retrieval relevance.
-    if path.name.upper() == 'CHANGELOG.MD' and size > LARGE_CHANGELOG_BYTES:
-        excluded.append(ExcludedPath(
-            rel_path=resolved_rel_path,
-            reason=f'CHANGELOG.md too large ({size:,} bytes; cap {LARGE_CHANGELOG_BYTES:,})',
-        ))
-        return None
-
-    # Empty files contribute nothing to retrieval. Quietly drop.
-    if size == 0:
-        excluded.append(ExcludedPath(
-            rel_path=resolved_rel_path,
-            reason='empty file',
-        ))
-        return None
-
-    return Candidate(
-        path=usable_path(path),
-        rel_path=resolved_rel_path,
-        size_bytes=size,
-    )
+    return [_candidate(item) for item in files], excluded, report

@@ -6,11 +6,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
-    from daecore.admission.discovery import (
-        DiscoveryContentSnapshotStore,
-        DiscoveryInventory,
-        ExcludedPath,
-    )
+    from daecore.admission.discovery import DiscoveryContentSnapshotStore, DiscoveryInventory
+    from daecore.eligibility import ExcludedPath
 
 Verdict = Literal['admit', 'reject', 'unsure']
 

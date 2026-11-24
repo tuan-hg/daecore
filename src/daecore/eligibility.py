@@ -1,0 +1,336 @@
+"""Which files a workspace's two lanes take, and why every other file is left out.
+
+A declaration selects files by its own lines and keeps them through the ignore rules. Discovery takes a file
+whose suffix is a discovery suffix when no ignore rule excludes a folder above it, and the file is not empty.
+Both lanes stay inside the workspace and outside the intrinsic folders, and decide from names and file metadata
+without opening a document. This module holds those rules for the discovery walk, one discovered path, and the
+expansion of one declaration.
+"""
+from __future__ import annotations
+
+import os
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+
+from daecore import exception_text, file_probe
+from daecore.document_formats import CONVENTION_DOCUMENT_SUFFIXES
+from daecore.filesystem_walk import (
+    INTRINSIC_SKIP_DIRS,
+    TraversalIncompleteError,
+    TraversalLimits,
+    TraversalReport,
+    logical_relative_path,
+    physical_path,
+    resolved_logical_path,
+    usable_path,
+    walk_files,
+)
+from daecore.ignore_policy import IgnoreRules, PatternList, WorkspaceIgnore, workspace_ignore_case
+
+# CHANGELOG files larger than this are treated as rotation artifacts:
+# their size hurts retrieval (tons of low-signal "bumped X to Y" lines)
+# and they're rarely the docs an agent recalls. An operator can declare one
+# explicitly in the workspace's authority stanza.
+LARGE_CHANGELOG_BYTES: int = 100_000
+
+
+@dataclass(frozen=True)
+class ExcludedPath:
+    """A path the rules considered and left out. Surfaces in the report."""
+    rel_path: str              # POSIX
+    reason: str                # human-readable, e.g. 'matched skip-dir node_modules'
+
+
+@dataclass(frozen=True)
+class DiscoveredFile:
+    """A discovered file the rules take, with the size its metadata gave."""
+    path: Path                 # absolute, usable for I/O
+    rel_path: str              # POSIX, workspace-root-relative
+    size_bytes: int
+
+
+def discovery_suffix(rel_path: str) -> str:
+    """The lowercased last suffix of a path's final name, read as `PurePath.suffix` reads it.
+
+    The walk calls this for every file it visits, so it avoids building a path
+    object; the walk and the single-file check share it so they always agree.
+    """
+    name = rel_path.rpartition('/')[2].lstrip('.')
+    index = name.rfind('.')
+    return name[index:].lower() if index != -1 else ''
+
+
+def consider_discovered(
+    root: Path,
+    path: Path,
+    *,
+    ignore_rules: WorkspaceIgnore,
+    extra_skip_dirs: Iterable[str] = (),
+) -> DiscoveredFile | ExcludedPath:
+    """Apply the discovery rules to one path without listing a folder.
+
+    Containment, intrinsic folders, an ignored folder above the path, suffix,
+    size and emptiness, in that order. The file itself is decided later by the
+    admission pass; its folder's ignore files are read now, so the walk's
+    record lists them.
+    """
+    root = resolved_logical_path(root)
+    candidate_path = Path(path)
+    try:
+        rel_path = logical_relative_path(candidate_path, root)
+    except (OSError, ValueError):
+        return ExcludedPath(
+            rel_path=str(candidate_path).replace('\\', '/'),
+            reason='resolves outside repo_root (symlink/junction)',
+        )
+    parts = PurePosixPath(rel_path).parts
+    normalized_skips = {
+        os.path.normcase(name)
+        for name in INTRINSIC_SKIP_DIRS | frozenset(extra_skip_dirs)
+    }
+    for part in parts[:-1]:
+        if os.path.normcase(part) in normalized_skips:
+            return ExcludedPath(rel_path=rel_path, reason=f'matched skip-dir {part!r}')
+    excluded_folder = ignore_rules.excluded_ancestor(rel_path)
+    if excluded_folder is not None:
+        return ExcludedPath(
+            rel_path=rel_path,
+            reason=f'ignore policy excludes directory {excluded_folder!r}',
+        )
+    ignore_rules.read_rules_for(rel_path)
+    suffix = discovery_suffix(rel_path)
+    if suffix not in CONVENTION_DOCUMENT_SUFFIXES:
+        return ExcludedPath(
+            rel_path=rel_path,
+            reason=f'unsupported discovery suffix {suffix or "<none>"!r}',
+        )
+    return _consider_file(candidate_path, root)
+
+
+def _consider_file(path: Path, root: Path) -> DiscoveredFile | ExcludedPath:
+    """Decide one discovery-suffixed file from its metadata."""
+    try:
+        resolved_rel_path = logical_relative_path(path, root)
+    except (OSError, ValueError):
+        # File resolved outside the root (junction/symlink). Drop it
+        # rather than index a path that resolves outside the workspace.
+        return ExcludedPath(
+            rel_path=str(path).replace('\\', '/'),
+            reason='resolves outside repo_root (symlink/junction)',
+        )
+    try:
+        size = path.stat().st_size
+    except OSError as e:
+        return ExcludedPath(rel_path=resolved_rel_path, reason=f'stat failed: {exception_text.error_kind(e)}')
+    # Drop oversize CHANGELOGs. The agent rarely needs to recall release
+    # notes, and embedding 100 KB+ of "bumped X to Y" lines wastes both
+    # build time and retrieval relevance.
+    if path.name.upper() == 'CHANGELOG.MD' and size > LARGE_CHANGELOG_BYTES:
+        return ExcludedPath(
+            rel_path=resolved_rel_path,
+            reason=f'CHANGELOG.md too large ({size:,} bytes; cap {LARGE_CHANGELOG_BYTES:,})',
+        )
+    # Empty files contribute nothing to retrieval. Quietly drop.
+    if size == 0:
+        return ExcludedPath(rel_path=resolved_rel_path, reason='empty file')
+    return DiscoveredFile(path=usable_path(path), rel_path=resolved_rel_path, size_bytes=size)
+
+
+def walk_discovered(
+    root: Path,
+    *,
+    ignore_rules: WorkspaceIgnore,
+    extra_skip_dirs: Iterable[str] = (),
+    limits: TraversalLimits | None = None,
+) -> tuple[list[DiscoveredFile], list[ExcludedPath], TraversalReport]:
+    """Walk the workspace once and apply the discovery rules to every file it finds.
+
+    The walk never enters an ignored folder: as in git, nothing beneath it can
+    be brought back. Intrinsic folders are pruned regardless of the rules. The
+    report says whether enumeration completed; an incomplete walk may be
+    inspected, but it is never authoritative for index publication.
+    """
+    root = resolved_logical_path(root)
+    extra_skip_dirs = tuple(extra_skip_dirs)
+
+    def _prune_reason(rel_path: str) -> str | None:
+        if ignore_rules.excludes(rel_path, is_dir=True):
+            return 'ignore policy excludes this directory'
+        return None
+
+    traversal = walk_files(
+        root,
+        recursive=True,
+        skip_dirs=INTRINSIC_SKIP_DIRS | frozenset(extra_skip_dirs),
+        containment_root=root,
+        limits=limits,
+        directory_prune_reason=_prune_reason,
+        # Only documents can be taken, so the walk holds no other file.
+        keep_file=lambda rel_path: discovery_suffix(rel_path) in CONVENTION_DOCUMENT_SUFFIXES,
+    )
+    files: list[DiscoveredFile] = []
+    excluded = [
+        ExcludedPath(rel_path=issue.rel_path, reason=issue.reason)
+        for issue in traversal.report.issues
+    ]
+    for item in traversal.files:
+        decision = consider_discovered(
+            root, item.path, ignore_rules=ignore_rules, extra_skip_dirs=extra_skip_dirs,
+        )
+        if isinstance(decision, DiscoveredFile):
+            files.append(decision)
+        elif not decision.reason.startswith('unsupported '):
+            excluded.append(decision)
+    # Sorted by relative path so output is deterministic across systems.
+    files.sort(key=lambda item: item.rel_path)
+    excluded.sort(key=lambda item: (item.rel_path, item.reason))
+    return files, excluded, traversal.report
+
+
+def _ensure_within_repo(p: Path, repo_root: Path) -> Path:
+    """Reject source paths that resolve outside `repo_root`.
+
+    Without this fence, a configuration with `path = "~/.ssh"` or
+    `path = "/etc"` would be expanded as-is, indexed, and exposed via
+    the fixed MCP recall tools. Workspace containment is an intrinsic
+    safety boundary: declared sources never bypass it, and no override
+    exists.
+    """
+    resolved = resolved_logical_path(p)
+    rr = resolved_logical_path(repo_root)
+    try:
+        resolved.relative_to(rr)
+    except ValueError:
+        raise ValueError(
+            f"source path {p!s} resolves to {resolved!s} which is outside "
+            f"repo_root {rr!s}. Daecore sources must live inside the "
+            f"workspace root; containment is not configurable."
+        ) from None
+    return usable_path(resolved)
+
+
+def _reject_intrinsic_source_anchor(anchor: Path, repo_root: Path) -> None:
+    """A source may not point INTO an intrinsic tree (`.git`, `.daecore`, …).
+
+    VCS metadata and Daecore's own mutable state are structural boundaries
+    every intake lane shares; a declared source naming one is an operator
+    error, not a preference.
+    """
+    try:
+        rel = logical_relative_path(anchor, repo_root)
+    except (OSError, ValueError):
+        return
+    components = PurePosixPath(rel).parts
+    intrinsic = set(components) & INTRINSIC_SKIP_DIRS
+    if intrinsic:
+        raise ValueError(
+            f"source path {rel!r} enters {sorted(intrinsic)!r}: VCS metadata "
+            "and Daecore-internal state are never indexable"
+        )
+
+
+def visit_source_files(source_path: str, files: Sequence[str], repo_root: Path,
+                       visitor: Callable[[Path], None], *,
+                       cancelled: Callable[[], bool] | None = None,
+                       preserve_aliases: bool = False) -> None:
+    """Visit a declaration's members under the declared lane's membership rules.
+
+    Every visited path is checked for containment and intrinsic exclusions.
+    A failed visit or traversal raises; earlier visits do not prove complete
+    coverage. The visitor keeps lexical names; `expand_paths` resolves and
+    deduplicates them for the document parser.
+
+    `path` names one file or one folder relative to `repo_root`. A file is the
+    source's only member and lists no `files`. A folder must list them, and
+    they read as a .gitignore placed in that folder would, under the
+    workspace's case rule: the last matching line decides, a `!` line drops a
+    path again, and a matched folder takes everything inside it. The walk
+    enters only the folders a line can reach.
+    """
+    sp = Path(source_path).expanduser()
+    if not sp.is_absolute():
+        sp = repo_root / sp
+    # Enforce repo-root containment BEFORE any filesystem walk so a
+    # malicious `path = "/etc"` can't even get a directory listing.
+    contained_anchor = _ensure_within_repo(sp, repo_root)
+    _reject_intrinsic_source_anchor(contained_anchor, repo_root)
+    if not preserve_aliases:
+        sp = contained_anchor
+
+    def visit(path: Path) -> None:
+        if cancelled is not None and cancelled():
+            raise InterruptedError('declared source visit cancelled')
+        contained = _ensure_within_repo(path, repo_root)
+        rel_parts = PurePosixPath(logical_relative_path(contained, repo_root)).parts
+        if not set(rel_parts[:-1]) & INTRINSIC_SKIP_DIRS:
+            visitor(path)
+
+    if file_probe.path_is_file(os.fspath(physical_path(sp))):
+        if files:
+            raise ValueError(
+                f"source path {source_path!r} is a file; `files` selects "
+                "inside a folder only"
+            )
+        visit(sp)
+    elif file_probe.path_is_dir(os.fspath(physical_path(sp))):
+        if not files:
+            raise ValueError(
+                f"source path {source_path!r} is a folder; list the files it "
+                "takes with `files`"
+            )
+        lines = PatternList(
+            '\n'.join(files), ignore_case=workspace_ignore_case(repo_root),
+        )
+        # A path the lines match, alone or through a folder above it, is
+        # taken: exactly the paths git would ignore.
+        taken = IgnoreRules((lines,))
+        def keep_file(relative: str) -> bool:
+            if taken.is_ignored(relative):
+                visit(sp / relative)
+            return False
+
+        result = walk_files(
+            sp,
+            recursive=True,
+            skip_dirs=INTRINSIC_SKIP_DIRS,
+            containment_root=repo_root,
+            should_descend=lambda folder: (
+                taken.is_ignored(folder, is_dir=True)
+                or lines.may_match_inside(folder)
+            ),
+            keep_file=keep_file,
+            cancelled=cancelled,
+            preserve_aliases=preserve_aliases,
+        )
+        # A cancelled walk is reported as cancelled, whatever else it met before it stopped.
+        if result.report.error == 'TraversalCancelled':
+            raise TraversalIncompleteError(result.report)
+        outside = next((issue for issue in result.report.issues
+                        if issue.reason.startswith('resolves outside traversal boundary')), None)
+        if outside is not None:
+            raise ValueError(f'source path resolves outside repo_root: {outside.rel_path}')
+        if not result.report.complete:
+            raise TraversalIncompleteError(result.report)
+
+
+def expand_paths(source_path: str, files: Sequence[str], repo_root: Path) -> list[Path]:
+    """Return sorted, resolved, unique members of a declared source."""
+    contained_by_identity: dict[str, Path] = {}
+
+    def collect(path: Path) -> None:
+        contained = _ensure_within_repo(path, repo_root)
+        identity = os.path.normcase(str(resolved_logical_path(contained)))
+        contained_by_identity[identity] = contained
+
+    visit_source_files(source_path, files, repo_root, collect)
+    return sorted(
+        contained_by_identity.values(),
+        key=lambda path: os.path.normcase(str(resolved_logical_path(path))),
+    )
+
+
+__all__ = [
+    'DiscoveredFile', 'ExcludedPath', 'LARGE_CHANGELOG_BYTES', 'consider_discovered', 'discovery_suffix',
+    'expand_paths', 'visit_source_files', 'walk_discovered',
+]

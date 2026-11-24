@@ -14,10 +14,10 @@ from pathlib import Path
 
 from daecore.admission.discovery import (
     DEFAULT_NOISE_IGNORE_PATTERNS,
-    INTRINSIC_SKIP_DIRS,
-    LARGE_CHANGELOG_BYTES,
     discover_candidates_with_report,
 )
+from daecore.eligibility import LARGE_CHANGELOG_BYTES
+from daecore.filesystem_walk import INTRINSIC_SKIP_DIRS
 from daecore.ignore_policy import WorkspaceIgnore
 
 

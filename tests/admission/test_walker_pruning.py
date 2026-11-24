@@ -13,10 +13,10 @@ from pathlib import Path
 
 from daecore.admission.discovery import (
     DEFAULT_NOISE_IGNORE_PATTERNS,
-    INTRINSIC_SKIP_DIRS,
     consider_discovery_file,
     discover_candidates_with_report,
 )
+from daecore.filesystem_walk import INTRINSIC_SKIP_DIRS
 from daecore.ignore_policy import WorkspaceIgnore
 
 # Bring the root vendor folder back, exclude its contents again, then bring

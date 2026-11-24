@@ -187,7 +187,7 @@ def inventory_from_payload(payload: object):
 def report_from_payload(payload: object, *, root: Path):
     """Validate and restore one content-free admission decision receipt."""
 
-    from daecore.admission.discovery import ExcludedPath
+    from daecore.eligibility import ExcludedPath
 
     if payload is None:
         return None
