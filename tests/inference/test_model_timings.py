@@ -6,7 +6,7 @@ import pytest
 from daecore.inference.execution import ModelScheduler, inference_request
 from daecore.inference.sessions import model_worker as worker
 from daecore.observability import rolling
-from daecore.observability.timings import CallTimings, bind_timings, stage
+from daecore.stage_timings import CallTimings, bind_timings, stage
 
 
 def test_background_holds_include_failed_work_but_not_interactive_work(monkeypatch):

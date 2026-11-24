@@ -12,6 +12,7 @@ from daecore.config import Config
 from daecore.filesystem_walk import logical_relative_path
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.server import watch_events, watch_routing
+from daecore.stage_timings import FILE_UPDATE_STAGES, CallTimings, bind_timings, stage
 
 if TYPE_CHECKING:
     from daecore.server.watcher import WatcherService
@@ -55,15 +56,6 @@ class CorpusMutation:
         and defers without spending that retry budget. ``replay`` marks the
         startup sweep's work in the event log.
         """
-        from daecore.retrieval import workspace_resolution
-        from daecore.retrieval.build.discovery import DiscoveryPolicyDriftError
-        from daecore.retrieval.delta import (
-            delta_update_discovered_file,
-            delta_update_for_file,
-            unchanged_source_projection,
-        )
-        from daecore.storage.index import errors
-
         # The config carries the right repo_root, sources, and workspace_id so
         # the delta is scoped to that workspace's rows in the shared index. None
         # means no registered workspace owns this path -> skip. Registry loading
@@ -90,7 +82,24 @@ class CorpusMutation:
         if (entry is None or entry.disabled or entry.availability != 'available'
                 or root_key(entry.root_path) != root_key(config.repo_root)):
             return True  # A queued event cannot restore a removed or moved root.
-        t0 = time.perf_counter()
+        timings = CallTimings(time.perf_counter(), FILE_UPDATE_STAGES)
+        with bind_timings(timings):
+            return self._apply_owned_delta(abs_path, config, entry, replay=replay, timings=timings)
+
+    def _apply_owned_delta(
+        self, abs_path: Path, config: Config, entry, *, replay: bool, timings: CallTimings,
+    ) -> bool | None:
+        """Apply one event for a workspace that still owns its root, and record where the time went."""
+        from daecore.retrieval import workspace_resolution
+        from daecore.retrieval.build.discovery import DiscoveryPolicyDriftError
+        from daecore.retrieval.delta import (
+            delta_update_discovered_file,
+            delta_update_for_file,
+            unchanged_source_projection,
+        )
+        from daecore.storage.index import errors
+        from daecore.workspace.identity import root_key
+
         if envconf.get('DAECORE_LIVE_REINDEX_DEBUG'):
             stderr_note(f"  APPLY: {abs_path}")
 
@@ -98,8 +107,10 @@ class CorpusMutation:
             rel_posix = logical_relative_path(abs_path, config.repo_root)
         except (OSError, ValueError):
             return True  # outside repo
-        route = watch_routing.corpus_event_route(config, abs_path)
-        if route is None and watch_routing._corpus_event_is_ignored(config, abs_path):
+        with stage('lookup'):
+            route = watch_routing.corpus_event_route(config, abs_path)
+            ignored = route is None and watch_routing._corpus_event_is_ignored(config, abs_path)
+        if ignored:
             return True
         if file_probe.path_is_file(abs_path) and route is None:
             return True
@@ -119,19 +130,20 @@ class CorpusMutation:
                 # not yet applied, or its state unreadable) decides nothing,
                 # so the event waits for it.
                 routed = config
-                try:
-                    config = workspace_resolution.with_published_discovery(config)
-                except workspace_resolution.WorkspaceConfigObsolete:
-                    self._watcher._invalidate_workspace_routing()
-                    config = self._watcher._config_for_event_path(abs_path)
-                    if config is None:
-                        return None
-                    config = workspace_resolution.with_published_discovery(config)
-                if config is not routed:
-                    route = watch_routing.corpus_event_route(config, abs_path)
-                    if route is None and (file_probe.path_is_file(abs_path)
-                                          or watch_routing._corpus_event_is_ignored(config, abs_path)):
-                        return True
+                with stage('lookup'):
+                    try:
+                        config = workspace_resolution.with_published_discovery(config)
+                    except workspace_resolution.WorkspaceConfigObsolete:
+                        self._watcher._invalidate_workspace_routing()
+                        config = self._watcher._config_for_event_path(abs_path)
+                        if config is None:
+                            return None
+                        config = workspace_resolution.with_published_discovery(config)
+                    if config is not routed:
+                        route = watch_routing.corpus_event_route(config, abs_path)
+                        if route is None and (file_probe.path_is_file(abs_path)
+                                              or watch_routing._corpus_event_is_ignored(config, abs_path)):
+                            return True
                 # A file whose bytes the index already projected changes nothing:
                 # a policy change rebuilds the whole workspace and never arrives
                 # as a file event. Ending here keeps a read-triggered or touched
@@ -221,7 +233,8 @@ class CorpusMutation:
         if envconf.get('DAECORE_LIVE_REINDEX_DEBUG'):
             stderr_note(f"  RESULT: {result}")
 
-        duration_ms = int((time.perf_counter() - t0) * 1000)
+        ended = time.perf_counter()
+        duration_ms = int((ended - timings.started) * 1000)
 
         event = {
             'kind': result['action'],
@@ -233,6 +246,10 @@ class CorpusMutation:
             'inserted_ids': result.get('inserted_ids', []),
             'deleted_ids': result.get('deleted_ids', []),
             'duration_ms': duration_ms,
+            'stage_ms': {
+                name.removesuffix('_ms'): round(spent, 1)
+                for name, spent in timings.snapshot(ended).items()
+            },
         }
         if replay:
             event['replay'] = True

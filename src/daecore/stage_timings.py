@@ -1,8 +1,10 @@
-"""Content-free, exclusive stage durations for one tool call.
+"""Content-free, exclusive stage durations for one tool call or one file update.
 
 The request passes its collector explicitly to its worker. A snapshot clips open
 stages at reply/timeout, so late work cannot rewrite the reported observation.
 Nested waits subtract from their enclosing stage; uninstrumented work is other.
+A collector measures the stages it declares: a stage that belongs to the other
+kind of work passes through unmeasured, so shared code can name its stage once.
 """
 from __future__ import annotations
 
@@ -14,6 +16,11 @@ from threading import Lock
 
 STAGES = ('worker_wait', 'reader_wait', 'model_queue_wait', 'query_embedding',
           'search', 'reranking', 'reply', 'other')
+# One file update, in the order the work happens. `admission` is the model gate
+# on a discovered file; waiting for the embedder is separate from embedding.
+FILE_UPDATE_STAGES = ('lookup', 'admission', 'read', 'decode', 'structure', 'packing',
+                      'model_queue_wait', 'embedding', 'write', 'other')
+_DECLARED = frozenset(STAGES) | frozenset(FILE_UPDATE_STAGES)
 
 
 @dataclass
@@ -27,13 +34,14 @@ class _Span:
 class CallTimings:
     """One thread-safe collector, with no query, path, identity or model input."""
 
-    def __init__(self, started: float):
+    def __init__(self, started: float, stages: tuple[str, ...] = STAGES):
         self.started = started
+        self.stages = stages
         self._lock = Lock()
         self._spans: list[_Span] = []
 
     def begin(self, name: str, parent: int | None = None) -> int:
-        if name not in STAGES:
+        if name not in self.stages:
             raise ValueError('unknown timing stage')
         with self._lock:
             self._spans.append(_Span(name, time.perf_counter(), parent))
@@ -46,7 +54,7 @@ class CallTimings:
 
     def add_elapsed(self, name: str, seconds: float) -> None:
         """Charge a worker-reported wait inside the caller's current stage."""
-        if name not in STAGES:
+        if name not in self.stages:
             raise ValueError('unknown timing stage')
         ended = time.perf_counter()
         with self._lock:
@@ -58,7 +66,7 @@ class CallTimings:
             durations = [max(0., min(span.ended if span.ended is not None else ended, ended)
                                 - max(span.started, self.started)) for span in spans]
             exclusive = durations.copy()
-            totals = dict.fromkeys(STAGES, 0.)
+            totals = dict.fromkeys(self.stages, 0.)
             accounted = 0.
             for index, span in enumerate(spans):
                 if span.parent is None:
@@ -93,7 +101,7 @@ def bind_timings(timings: CallTimings | None):
 def stage(name: str):
     """Measure a synchronous phase or decorate a non-generator function."""
     timings = current_timings()
-    if timings is None:
+    if timings is None or (name not in timings.stages and name in _DECLARED):
         yield
         return
     index = timings.begin(name, _PARENT.get())
@@ -105,4 +113,4 @@ def stage(name: str):
         _PARENT.reset(token)
 
 
-__all__ = ['CallTimings', 'STAGES', 'bind_timings', 'current_timings', 'stage']
+__all__ = ['CallTimings', 'FILE_UPDATE_STAGES', 'STAGES', 'bind_timings', 'current_timings', 'stage']

@@ -3,11 +3,11 @@
 from copy import deepcopy
 
 from daecore.memory.read_facts import MemoryReadFacts, show_note_times
-from daecore.observability.timings import stage
 from daecore.retrieval.presentation import (
     OPTIONAL_METADATA,
 )
 from daecore.server.rendering import ReplyView, capture_view
+from daecore.stage_timings import stage
 from daecore.time_utils import UTC_CALENDAR, Calendar
 
 from . import packet_contracts as limits

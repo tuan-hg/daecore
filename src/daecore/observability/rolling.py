@@ -98,7 +98,7 @@ STORE_LEASE_HOLDS = RollingWindow()
 
 
 def record_mcp_call(tool: str, outcome: str, duration_ms: float, *, stages: dict | None = None) -> None:
-    from daecore.observability.timings import STAGES
+    from daecore.stage_timings import STAGES
 
     MCP_CALLS.record(tool=tool, outcome=outcome, duration_ms=round(duration_ms, 1),
                      **{'stage_' + name + '_ms': round(stages[name + '_ms'], 1)

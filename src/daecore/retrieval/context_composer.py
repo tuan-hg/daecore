@@ -22,8 +22,8 @@ from daecore.memory.records.origin_rights import (
     mirrored_header_length,
 )
 from daecore.memory.search import MemorySearchHit
-from daecore.observability.timings import stage
 from daecore.retrieval.presentation import focus_map, present_evidence
+from daecore.stage_timings import stage
 from daecore.time_utils import Calendar
 
 # The MCP adapter owns the final 40,000-byte delivery bound, including the

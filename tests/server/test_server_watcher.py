@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -65,6 +66,31 @@ def deltas(monkeypatch):
 
     monkeypatch.setattr(delta_module, 'delta_update_for_file', delta)
     return calls
+
+
+def test_a_file_update_receipt_says_where_its_time_went(watched_corpus, monkeypatch):
+    """Later work is measured by this log: the stages must cover the whole update, with no time counted twice."""
+    from daecore.stage_timings import FILE_UPDATE_STAGES, stage
+
+    def delta(config, path, **_kwargs):
+        with stage('structure'):
+            time.sleep(0.03)
+            with stage('read'):
+                time.sleep(0.03)
+        with stage('query_embedding'):  # a tool call's stage: uncounted here, so its time is `other`
+            time.sleep(0.03)
+        return {'action': 'modified', 'source_path': path.relative_to(config.repo_root).as_posix(),
+                'inserted': 0, 'deleted': 0, 'unchanged': 3, 'chunk_count': 3}
+
+    monkeypatch.setattr(delta_module, 'delta_update_for_file', delta)
+    path = write_document(watched_corpus)
+    watched_corpus.emit(FileModifiedEvent(str(path)))
+    row = wait_for(lambda: watched_corpus.receipts('modified'))[0]
+    stages = row['stage_ms']
+    assert set(stages) == set(FILE_UPDATE_STAGES)
+    assert min(stages['structure'], stages['read'], stages['other']) >= 20
+    # `duration_ms` is cut to a whole millisecond and each stage is rounded to a tenth.
+    assert abs(sum(stages.values()) - row['duration_ms']) <= 2
 
 
 def test_an_index_fault_halts_live_reindex_while_its_generation_is_published(watched_corpus, deltas):

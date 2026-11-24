@@ -12,6 +12,7 @@ from typing import Any, Literal
 
 from daecore.file_read import lexical_path, open_checked_regular
 from daecore.input_budget import DocumentLimitExceeded, OverLimitInput, bounded_text_lines, charge
+from daecore.stage_timings import stage
 
 ChunkDict = dict[str, Any]
 
@@ -74,7 +75,8 @@ def extract_source_document(filepath: Path, *, sha256: str):
 
     session = _EXTRACTION_SESSION.get()
     extract = session.extract if session is not None else extract_document
-    return extract(resolve_source_path(filepath), suffix=filepath.suffix, sha256=sha256)
+    with stage('decode'):
+        return extract(resolve_source_path(filepath), suffix=filepath.suffix, sha256=sha256)
 
 
 @dataclass(frozen=True)
@@ -132,7 +134,7 @@ def read_source_text(filepath: Path) -> str:
     if held is not None and held[0] == lexical_path(filepath):
         return held[1]
     resolved = resolve_source_path(filepath)
-    with open_checked_regular(resolved) as fd:
+    with stage('read'), open_checked_regular(resolved) as fd:
         size = os.fstat(fd).st_size
         charge(allocation=size * 12)
         with os.fdopen(os.dup(fd), 'rb') as binary:

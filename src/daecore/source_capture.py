@@ -16,6 +16,7 @@ from daecore.input_budget import (
     document_input_limit,
     limit_size,
 )
+from daecore.stage_timings import stage
 
 
 @dataclass(frozen=True)
@@ -36,7 +37,7 @@ def capture_source(path, *, root, budget=None, destination=None, retain=False, o
     or exceeding an explicit ``max_bytes``, raises; a plain hash names it by its
     size, so every inventory of the unchanged file agrees.
     """
-    with open_checked_regular(path, root=root) as fd:
+    with stage('read'), open_checked_regular(path, root=root) as fd:
         info = os.fstat(fd)
         explicit = max_bytes is not None
         if max_bytes is None and Path(path).suffix.lower() == '.json':

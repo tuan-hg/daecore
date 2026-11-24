@@ -229,7 +229,7 @@ def record_call(tool_name: str, outcome: str, elapsed_ms: float) -> None:
     """Count one guarded call in the rolling window."""
     try:
         from daecore.observability.rolling import record_mcp_call
-        from daecore.observability.timings import current_timings
+        from daecore.stage_timings import current_timings
 
         timing = current_timings()
         stages = timing.snapshot(timing.started + elapsed_ms / 1000) if timing is not None else None

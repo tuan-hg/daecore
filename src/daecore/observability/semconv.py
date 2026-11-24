@@ -452,6 +452,12 @@ _REPLAY_FIELDS = {
     'replay': BOOL,
     'content_unchanged': BOOL,
 }
+# Where a file update's time went, in milliseconds by stage; the stages are
+# `FILE_UPDATE_STAGES` and add up to `duration_ms`. Every outcome of an applied
+# update carries it, including one that found no owner or no index.
+_STAGE_FIELDS = {
+    'stage_ms': DICT,
+}
 _REINDEX_FILE_EVENT = _schema({
     'source_path': STR,
     'duration_ms': INT,
@@ -459,6 +465,7 @@ _REINDEX_FILE_EVENT = _schema({
 }, {
     'inserted_ids': LIST,
     'deleted_ids': LIST,
+    **_STAGE_FIELDS,
     **_REPLAY_FIELDS,
 })
 _REINDEX_NO_INDEX_EVENT = _schema({
@@ -468,6 +475,7 @@ _REINDEX_NO_INDEX_EVENT = _schema({
     'duration_ms': INT,
     'inserted_ids': LIST,
     'deleted_ids': LIST,
+    **_STAGE_FIELDS,
     **_REPLAY_FIELDS,
 })
 _REINDEX_EVENTS = {

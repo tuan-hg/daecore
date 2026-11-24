@@ -114,10 +114,12 @@ are distinct from the search entry published from them: a completed save can
 precede search visibility, and current-record checks prevent stale search
 entries from reviving retired memory.
 
-The observability package owns content-free call timings. Storage reader
-acquisition, retrieval stages and model admission use its shared timing collector;
-the tool guard carries that collector into its worker. Health reports the bounded
-process windows. Timings do not change storage, ranking or execution admission.
+One base module owns content-free stage timings. Storage reader acquisition,
+retrieval stages and model admission share its collector for a tool call, and the
+tool guard carries that collector into its worker. Each file update has a collector
+of its own for its stages, from finding the file's owner to writing its passages.
+Health reports the bounded process windows. Timings do not change storage, ranking
+or execution admission.
 
 Captured evidence dates share their vocabulary and calendar display in
 `evidence_dates`. That owner reads no storage or memory state. Memory's origin

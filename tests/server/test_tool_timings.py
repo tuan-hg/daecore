@@ -10,7 +10,7 @@ from daecore.storage.database import ReadPool
 
 
 def test_guard_records_real_embedding_and_reader_phases(monkeypatch):
-    from daecore.observability.timings import stage
+    from daecore.stage_timings import stage
 
     monkeypatch.setattr(rolling, 'MCP_CALLS', rolling.RollingWindow())
 

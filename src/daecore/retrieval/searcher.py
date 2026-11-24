@@ -27,7 +27,6 @@ from typing import Any
 
 from daecore import envconf, file_probe
 from daecore.observability import profile_io as _profile_io
-from daecore.observability.timings import stage
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.retrieval.channel_fusion import (
     RERANK_MAX,
@@ -36,6 +35,7 @@ from daecore.retrieval.channel_fusion import (
 from daecore.retrieval.reranking import RerankerLifetime, rerank_requested
 from daecore.retrieval.resource_budget import INDEX_PAGE_CACHE_KIB
 from daecore.retrieval.selection import ChunkSelection
+from daecore.stage_timings import stage
 from daecore.storage.database import DB_ERRORS, DB_OPERATIONAL_ERRORS
 from daecore.storage.index import connections, errors, metadata, model_policy, profiles
 

@@ -75,14 +75,6 @@
         "daemon"
       ]
     },
-    "observability": {
-      "owner": "observability module interfaces",
-      "reason": "Security calls resolve log encryption.",
-      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
-      "targets": [
-        "security"
-      ]
-    },
     "reconcile": {
       "owner": "reconcile module interfaces",
       "reason": "These existing calls run after import and participate in package-level cycles.",

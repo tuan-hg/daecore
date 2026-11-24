@@ -13,6 +13,7 @@ from daecore.evidence_dates import CORPUS_DATE_BASIS_KEY
 from daecore.file_read import open_checked_regular
 from daecore.retrieval.build.discovery import paths_for_source
 from daecore.retrieval.corpus_date import GitState, parse_frontmatter, resolve_corpus_date
+from daecore.stage_timings import stage
 
 
 def logical_windows(chunks: list[dict], *, max_groups: int):
@@ -170,12 +171,13 @@ def parse_source_path(source, path: Path, repo_root: Path):
     """Parse one path and consume its evidence-bearing parser outcome."""
     from daecore.parsers import get as get_parser
 
-    outcome = get_parser(source.parser)(
-        path,
-        source.name,
-        source.parser_options,
-        repo_root,
-    )
+    with stage('structure'):
+        outcome = get_parser(source.parser)(
+            path,
+            source.name,
+            source.parser_options,
+            repo_root,
+        )
     if (
         outcome.disposition != 'parsed'
         or not outcome.chunks

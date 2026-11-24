@@ -167,6 +167,12 @@ def test_reindex_replay_attribution_fields_are_registered() -> None:
     assert validate_event_record(
         'reindex_events', {**replayed, 'replay': 'yes'},
     ) != []
+    # Every outcome an applied update can log carries its stages; an event
+    # that fails validation is dropped, so a missing registration loses it.
+    for kind in ('created', 'modified', 'deleted', 'no_chunks', 'no_match', 'no_index'):
+        timed = {**replayed, 'kind': kind, 'stage_ms': {'read': 1.5}}
+        assert validate_event_record('reindex_events', timed) == [], kind
+    assert validate_event_record('reindex_events', {**replayed, 'stage_ms': [1.5]}) != []
     sweep = {
         'ts': '2026-09-03T00:00:00Z',
         'kind': 'watcher_sweep',

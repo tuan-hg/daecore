@@ -3,8 +3,8 @@ from contextlib import contextmanager
 from threading import Condition
 
 from daecore import exception_text
-from daecore.observability.timings import stage
 from daecore.request_deadline import check_read_budget, current_deadline, wait_condition
+from daecore.stage_timings import stage
 
 READ_POOL_CAPACITY = 8
 READ_PAGE_CACHE_KIB = 2 * 1024

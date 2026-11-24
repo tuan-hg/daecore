@@ -95,9 +95,6 @@
   "memory/forget.py",
   "memory/projection_outbox.py"
  ],
- "observability->security": [
-  "observability/telemetry_seal.py"
- ],
  "reconcile->config": [
   "reconcile.py"
  ],

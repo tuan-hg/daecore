@@ -473,6 +473,20 @@ class DeltaUpdateTests:
         deleted = delta.delta_update_for_file(self.cfg, self.f)
         assert deleted["content_unchanged"] is None
 
+    def test_a_real_update_marks_every_stage_it_passes_through(self) -> None:
+        """Later work is measured by these markers: one removed from the real path must fail here."""
+        from daecore import stage_timings
+
+        self.f.write_text(f"## H2 A\n\n{LONG_BODY_A}\n\n## H2 New\n\n{LONG_BODY_C}\n")
+        update = stage_timings.CallTimings(time.perf_counter(), stage_timings.FILE_UPDATE_STAGES)
+        with stage_timings.bind_timings(update):
+            assert delta.unchanged_source_projection(self.cfg, self.f) is None
+            result = delta.delta_update_for_file(self.cfg, self.f)
+        assert result["action"] == "modified" and result["inserted"]
+        spent = update.snapshot(time.perf_counter())
+        expected = {'lookup', 'read', 'structure', 'packing', 'embedding', 'write'}
+        assert {name for name in expected if spent[name + '_ms'] > 0} == expected
+
     def test_create_new_file_inserts_chunks(self) -> None:
         """A second file under the same source glob picks up its own chunks."""
         new_file = self.repo / "docs" / "fresh.md"

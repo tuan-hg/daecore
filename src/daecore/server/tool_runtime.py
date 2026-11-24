@@ -29,7 +29,6 @@ from typing import Any, TypeVar
 from mcp.shared.exceptions import MCPError
 
 from daecore import envconf, exception_text, read_posture
-from daecore.observability.timings import CallTimings, bind_timings, current_timings, stage
 from daecore.relay_support import protocol
 from daecore.request_deadline import RequestDeadline, RequestDeadlineExceeded, bind_deadline
 from daecore.server import content_access, tool_audit
@@ -40,6 +39,7 @@ from daecore.server.tool_codes import (
     MCP_TOOL_TIMEOUT_HARD_EXIT_CODE,
 )
 from daecore.server.tool_inventory import write_audit_tools
+from daecore.stage_timings import CallTimings, bind_timings, current_timings, stage
 
 _T = TypeVar('_T')
 

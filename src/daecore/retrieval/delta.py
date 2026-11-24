@@ -15,6 +15,7 @@ from daecore.retrieval.build import discovery
 from daecore.retrieval.build import ingest as build_ingest
 from daecore.retrieval.build import ingestion_report as build_report
 from daecore.retrieval.build import source as build_source
+from daecore.stage_timings import stage
 from daecore.storage.database import DB_ERRORS
 from daecore.storage.index import (
     chunk_projection,
@@ -104,15 +105,16 @@ def matching_source(
     sources and dedupes via chunk_id, preserving today's
     behavior on the periodic-rebuild path.
     """
-    abs_path = abs_path.resolve()
-    for source in config.sources:
-        for resolved in discovery.paths_for_source(config, source):
-            try:
-                if resolved.resolve() == abs_path:
-                    return source, build_source.normalize_source_path(abs_path, config.repo_root)
-            except OSError:
-                continue
-    return None
+    with stage('lookup'):
+        abs_path = abs_path.resolve()
+        for source in config.sources:
+            for resolved in discovery.paths_for_source(config, source):
+                try:
+                    if resolved.resolve() == abs_path:
+                        return source, build_source.normalize_source_path(abs_path, config.repo_root)
+                except OSError:
+                    continue
+        return None
 
 
 def delta_update_for_file(
@@ -299,79 +301,81 @@ def delta_update_for_file(
         # Embed inserts BEFORE the transaction. ONNX inference can take
         # 100ms+ per chunk; doing it inside the transaction would hold
         # SQLite write locks longer than necessary.
-        new_embeddings = _embed_inserts(
-            to_insert + retexted,
-            workspace_id=workspace_id,
-            document_embedder=document_embedder,
-            model_id=effective_embedder,
-        )
+        with stage('embedding'):
+            new_embeddings = _embed_inserts(
+                to_insert + retexted,
+                workspace_id=workspace_id,
+                document_embedder=document_embedder,
+                model_id=effective_embedder,
+            )
 
         # Single transaction: apply all deletes + inserts atomically.
         cur = conn.cursor()
-        cur.execute('BEGIN')
-        try:
-            report_workspace_id = str(workspace_id or '')
-            previous_report = _record_ingestion_evidence(
-                conn,
-                config,
-                source,
-                abs_path,
-                source_path_str=source_path_str,
-                report_workspace_id=report_workspace_id,
-                file_exists=file_exists,
-                file_is_projected=file_is_projected,
-                refresh_discovered_admission=refresh_discovered_admission,
-                readmission_entries=readmission_entries,
-                parse_outcome=parse_outcome,
-                parser_evidence_chunks=parser_evidence_chunks,
-            )
-            now_epoch = _apply_chunk_diff(
-                conn,
-                cur,
-                to_delete=to_delete,
-                to_insert=to_insert,
-                new_embeddings=new_embeddings,
-                stale_parent_ids=existing_parent_ids - new_parent_ids,
-                overflow_parents=overflow_parents,
-                document=document,
-                workspace_id=workspace_id,
-                source_path_str=source_path_str,
-            )
-            _refresh_unchanged_chunks(
-                conn,
-                parsed_chunks=parsed_chunks,
-                unchanged_ids=unchanged,
-                new_embeddings=new_embeddings,
-                workspace_id=workspace_id,
-                now_epoch=now_epoch,
-            )
-            _write_delta_meta(
-                conn,
-                config,
-                report_workspace_id=report_workspace_id,
-                now_epoch=now_epoch,
-                bump_watermark=bump_watermark,
-                refresh_discovered_admission=refresh_discovered_admission,
-            )
-            ingestion_reports.finalize_ingestion_report(
-                conn,
-                report_workspace_id,
-                changed_paths=(source_path_str,),
-                previous_report_sha256=previous_report.report_sha256,
-            )
-            from daecore.memory.projection_outbox import (
-                enqueue_query_result_withdrawals,
-            )
+        with stage('write'):
+            cur.execute('BEGIN')
+            try:
+                report_workspace_id = str(workspace_id or '')
+                previous_report = _record_ingestion_evidence(
+                    conn,
+                    config,
+                    source,
+                    abs_path,
+                    source_path_str=source_path_str,
+                    report_workspace_id=report_workspace_id,
+                    file_exists=file_exists,
+                    file_is_projected=file_is_projected,
+                    refresh_discovered_admission=refresh_discovered_admission,
+                    readmission_entries=readmission_entries,
+                    parse_outcome=parse_outcome,
+                    parser_evidence_chunks=parser_evidence_chunks,
+                )
+                now_epoch = _apply_chunk_diff(
+                    conn,
+                    cur,
+                    to_delete=to_delete,
+                    to_insert=to_insert,
+                    new_embeddings=new_embeddings,
+                    stale_parent_ids=existing_parent_ids - new_parent_ids,
+                    overflow_parents=overflow_parents,
+                    document=document,
+                    workspace_id=workspace_id,
+                    source_path_str=source_path_str,
+                )
+                _refresh_unchanged_chunks(
+                    conn,
+                    parsed_chunks=parsed_chunks,
+                    unchanged_ids=unchanged,
+                    new_embeddings=new_embeddings,
+                    workspace_id=workspace_id,
+                    now_epoch=now_epoch,
+                )
+                _write_delta_meta(
+                    conn,
+                    config,
+                    report_workspace_id=report_workspace_id,
+                    now_epoch=now_epoch,
+                    bump_watermark=bump_watermark,
+                    refresh_discovered_admission=refresh_discovered_admission,
+                )
+                ingestion_reports.finalize_ingestion_report(
+                    conn,
+                    report_workspace_id,
+                    changed_paths=(source_path_str,),
+                    previous_report_sha256=previous_report.report_sha256,
+                )
+                from daecore.memory.projection_outbox import (
+                    enqueue_query_result_withdrawals,
+                )
 
-            # The corpus row deletion and its durable handoff to the memory
-            # owner are one index transaction.  The worker removes delivered
-            # links later, so store contention cannot turn a committed file
-            # update into a failed watcher event.
-            enqueue_query_result_withdrawals(conn, to_delete)
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
+                # The corpus row deletion and its durable handoff to the memory
+                # owner are one index transaction.  The worker removes delivered
+                # links later, so store contention cannot turn a committed file
+                # update into a failed watcher event.
+                enqueue_query_result_withdrawals(conn, to_delete)
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
 
         # Determine action label for the SSE event consumer.
         if not file_exists:
@@ -455,7 +459,8 @@ def _parse_for_projection(config: Config, source, abs_path: Path, repo_root: Pat
     from daecore.retrieval.build.identity import passage_geometry_for_config
 
     geometry = passage_geometry_for_config(config)
-    canonical_chunks = geometry.canonicalize(parsed_chunks)
+    with stage('packing'):
+        canonical_chunks = geometry.canonicalize(parsed_chunks)
     return parse_outcome, parser_evidence_chunks, geometry, canonical_chunks
 
 
@@ -542,11 +547,15 @@ def _project_file(
         chunk["workspace_id"] = resolved_workspace_id
     from daecore.retrieval.document_projection import CorpusPass
 
-    corpus = CorpusPass.opened(conn, at=time.time())
+    # Reads what the index holds for every file, not only this one, so its cost
+    # grows with the index: counted as lookup, beside finding the file's owner.
+    with stage('lookup'):
+        corpus = CorpusPass.opened(conn, at=time.time())
     corpus.projector.project_source(canonical_chunks, source)
     if geometry is None:
         raise AssertionError("projected source has no passage geometry")
-    projection = geometry.project(canonical_chunks)
+    with stage('packing'):
+        projection = geometry.project(canonical_chunks)
     passages = projection.passages
     overflow_parents = projection.overflow_parents
     document = corpus.document(workspace_id=resolved_workspace_id, outcome=parse_outcome, chunks=canonical_chunks)
@@ -870,11 +879,12 @@ def delta_update_discovered_file(
         subtype = "cascade" if declared_sources else "convention"
     abs_path = Path(abs_path)
     source_path = build_source.normalize_source_path(abs_path, Path(config.repo_root))
-    updated = build_ingest.reconcile_discovered_admission(
-        config,
-        source_path,
-        present=file_probe.path_is_file(abs_path),
-    )
+    with stage('admission'):
+        updated = build_ingest.reconcile_discovered_admission(
+            config,
+            source_path,
+            present=file_probe.path_is_file(abs_path),
+        )
     updated = dataclasses.replace(
         updated,
         sources=declared_sources + workspace_resolution.sources_from_admission_report(

@@ -16,9 +16,9 @@ from queue import Empty, SimpleQueue
 from daecore import read_posture
 from daecore._exclusive_lock import ExecutionQueueLockError
 from daecore.inference.failures import AcceleratorError, accelerator_failure
-from daecore.observability.timings import stage
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.request_deadline import RequestDeadlineExceeded, current_deadline, read_budget
+from daecore.stage_timings import stage
 
 AVAILABILITY_WAIT_SECONDS = 2.0
 # One step of waiting for a one-row memory shortage to clear before admission

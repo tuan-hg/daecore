@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from daecore.observability import timings
+from daecore import stage_timings as timings
 
 
 def test_nested_waits_are_exclusive_and_open_spans_are_clipped(monkeypatch):
@@ -59,3 +59,26 @@ def test_unregistered_stage_cannot_store_content():
     with timings.bind_timings(call), pytest.raises(ValueError, match='unknown timing stage'):
         with timings.stage('a query or path'):
             pass
+
+
+def test_a_file_update_measures_its_own_stages_and_lets_query_stages_pass(monkeypatch):
+    """Shared code names its stage once: an update must not fail on, or count, a stage of a tool call."""
+    clock = [0.]
+    monkeypatch.setattr(timings.time, 'perf_counter', lambda: clock[0])
+    update = timings.CallTimings(0., timings.FILE_UPDATE_STAGES)
+    with timings.bind_timings(update):
+        with timings.stage('structure'):
+            clock[0] = 2.
+            with timings.stage('read'):
+                clock[0] = 3.
+        with timings.stage('query_embedding'):
+            clock[0] = 7.
+        with pytest.raises(ValueError, match='unknown timing stage'), timings.stage('a query or path'):
+            pass
+    snapshot = update.snapshot(7.)
+    assert set(snapshot) == {name + '_ms' for name in timings.FILE_UPDATE_STAGES}
+    assert (snapshot['structure_ms'], snapshot['read_ms'], snapshot['other_ms']) == (2000., 1000., 4000.)
+    call = timings.CallTimings(0.)
+    with timings.bind_timings(call), timings.stage('packing'):
+        clock[0] = 9.
+    assert call.snapshot(9.) == {**dict.fromkeys((name + '_ms' for name in timings.STAGES), 0.), 'other_ms': 9000.}
