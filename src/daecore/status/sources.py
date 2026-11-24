@@ -75,11 +75,10 @@ def _decisions(rows, *, source_path, include_all):
                 workspace_id = row['workspace_id']
                 summary = ingestion_reports.verify_ingestion_report_summary(conn, workspace_id)
                 if source_path is not None or include_all:
+                    # A path the last build never recorded is explained by its eligibility instead.
                     entries = ingestion_reports.read_ingestion_report_entries(
                         conn, workspace_id=workspace_id, source_path=source_path,
                     )
-                    if source_path is not None and not entries:
-                        raise SourceSelectionError(f'no stored decision exists for {source_path!r}')
                     truncated = False
                 else:
                     entries, truncated = ingestion_reports.read_ingestion_report_anomalies(
@@ -118,6 +117,22 @@ def _decisions(rows, *, source_path, include_all):
             conn.close()
 
 
+def _eligibility(entry, relative: str) -> dict:
+    """Which lane takes one path now, read from the workspace's policy and the file's name and metadata."""
+    from daecore.config import load_authority_document, resolve_workspace_policy
+    from daecore.eligibility import decide_path
+    from daecore.ignore_policy import WorkspaceIgnore
+
+    root = Path(entry.root_path)
+    policy = resolve_workspace_policy(load_authority_document(), entry.workspace_id)
+    verdict = decide_path(
+        root, root / relative, declarations=policy.sources, discovers=not policy.sources or policy.cascade,
+        ignore_rules=WorkspaceIgnore(root, policy.ignore_patterns),
+    )
+    return {'path': verdict.rel_path, 'lane': verdict.lane, 'declared_by': verdict.owner,
+            'also_declared_by': list(verdict.also), 'reason': verdict.reason}
+
+
 def build_sources_snapshot(*, workspace=None, source_path=None, include_all=False, cwd=None) -> dict:
     """Observe independently owned sections; never repair or scan a source."""
     entry, relative = _selection(workspace, source_path, include_all, cwd)
@@ -138,8 +153,18 @@ def build_sources_snapshot(*, workspace=None, source_path=None, include_all=Fals
         row['decisions_error'] = None
         row['searchable_files'] = None
     _decisions(rows, source_path=relative, include_all=include_all)
+    eligibility_error = None
+    if relative is not None:
+        try:
+            eligibility = _eligibility(entry, relative)
+        except Exception as exc:  # noqa: BLE001 - the stored decisions stand without it
+            eligibility, eligibility_error = None, str(exc)
+        for row in rows:
+            row['eligibility'] = eligibility
     sections = {name: {'complete': error is None, 'error': error}
                 for name, error in snapshot.sections.items()}
+    if relative is not None:
+        sections['eligibility'] = {'complete': eligibility_error is None, 'error': eligibility_error}
     if snapshot.error and not any(not section['complete'] for section in sections.values()):
         sections['connections'] = {'complete': False, 'error': snapshot.error}
     decision_errors = [row['decisions_error'] for row in rows if row['decisions_error']]

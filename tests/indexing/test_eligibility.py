@@ -1,6 +1,7 @@
 """The eligibility rules decide from names and metadata, before any document is read."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -149,3 +150,86 @@ def test_an_edit_event_never_reads_a_discovered_file_an_ignore_line_now_names(tm
 ])
 def test_a_declaration_can_select_only_its_file_or_inside_its_folder(tmp_path, declared, path, within):
     assert within_declaration(declared, tmp_path, tmp_path / path) is within
+
+
+def test_one_path_answers_what_the_declarations_and_the_walk_take(tmp_path):
+    from types import SimpleNamespace
+
+    from daecore.eligibility import decide_path, expand_paths
+    from daecore.filesystem_walk import logical_relative_path
+
+    root = _workspace(tmp_path / 'ws', gitignore='secret.md\n')
+    for rel, body in (('build/keep.md', _NOTE), ('build/generated.md', _NOTE), ('declared/a.md', _NOTE),
+                      ('declared/b.txt', 'plain text'), ('pyproject.toml', '[project]\n'), ('notes/empty.md', '')):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(body, encoding='utf-8')
+    declarations = (
+        SimpleNamespace(name='first', path='declared', files=('*',)),
+        SimpleNamespace(name='second', path='declared', files=('a.md',)),
+        SimpleNamespace(name='kept', path='build', files=('keep.md',)),
+        SimpleNamespace(name='project', path='pyproject.toml', files=()),
+    )
+    taken: dict[str, tuple[str, str | None]] = {}
+    for item in declarations:
+        for path in expand_paths(item.path, item.files, root):
+            taken.setdefault(logical_relative_path(path, root), ('declared', item.name))
+    walked, _excluded, _report = walk_discovered(root, ignore_rules=WorkspaceIgnore(root, ('build/',)))
+    for item in walked:
+        taken.setdefault(item.rel_path, ('discovered', None))
+
+    answered = {}
+    for path in (path for path in root.rglob('*') if path.is_file() and '.git' not in path.relative_to(root).parts):
+        verdict = decide_path(root, path, declarations=declarations, discovers=True,
+                              ignore_rules=WorkspaceIgnore(root, ('build/',)))
+        if verdict.lane is not None:
+            answered[verdict.rel_path] = (verdict.lane, verdict.owner)
+    assert answered == taken
+    assert set(taken) == {'build/keep.md', 'declared/a.md', 'declared/b.txt', 'pyproject.toml', 'docs/keep.md'}
+    overlap = decide_path(root, root / 'declared' / 'a.md', declarations=declarations, discovers=True,
+                          ignore_rules=WorkspaceIgnore(root, ('build/',)))
+    assert (overlap.owner, overlap.also) == ('first', ('second',))
+
+
+def _directory_link(path: Path, target: Path) -> None:
+    if os.name == 'nt':
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(path))
+    else:
+        path.symlink_to(target, target_is_directory=True)
+
+
+def test_a_file_reached_through_a_link_belongs_to_the_declaration_whose_link_selects_it(tmp_path):
+    """The first declaration selects `x.md` through a linked folder; a later one names the file itself.
+    Expansion resolves the link, so both select the one file and the first owns it, however it is spelled."""
+    from types import SimpleNamespace
+
+    from daecore.eligibility import decide_path, expand_paths
+
+    root = _workspace(tmp_path / 'ws')
+    (root / 'real').mkdir()
+    (root / 'real' / 'x.md').write_text(_NOTE, encoding='utf-8')
+    _directory_link(root / 'docs' / 'linked', root / 'real')
+    declarations = (
+        SimpleNamespace(name='through-link', path='docs', files=('linked/x.md',)),
+        SimpleNamespace(name='by-name', path='real/x.md', files=()),
+    )
+    assert [expand_paths(item.path, item.files, root) for item in declarations] == [[root / 'real' / 'x.md']] * 2
+    for spelled in (root / 'real' / 'x.md', root / 'docs' / 'linked' / 'x.md'):
+        verdict = decide_path(root, spelled, declarations=declarations, discovers=False, ignore_rules=None)
+        assert (verdict.rel_path, verdict.owner, verdict.also) == ('real/x.md', 'through-link', ('by-name',))
+
+
+def test_a_declaration_that_cannot_be_expanded_leaves_every_path_undecided(tmp_path):
+    """A build refuses such a declaration, so no path gets an answer that build would not give."""
+    from types import SimpleNamespace
+
+    from daecore.eligibility import decide_path
+
+    root = _workspace(tmp_path / 'ws')
+    declarations = (
+        SimpleNamespace(name='docs', path='docs', files=('*.md',)),
+        SimpleNamespace(name='outside', path='..', files=('*.md',)),
+    )
+    with pytest.raises(ValueError, match='outside repo_root'):
+        decide_path(root, root / 'docs' / 'keep.md', declarations=declarations, discovers=False, ignore_rules=None)

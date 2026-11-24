@@ -3,9 +3,9 @@
 A declaration selects files by its own lines and keeps them through the ignore rules. Discovery takes a file
 whose suffix is a discovery suffix when no ignore rule excludes it or a folder above it, and the file is not
 empty.
-Both lanes stay inside the workspace and outside the intrinsic folders, and decide from names and file metadata
-without opening a document. This module holds those rules for the discovery walk, one discovered path, and the
-expansion of one declaration.
+The first declaration, in stanza order, that selects a file owns it. Both lanes stay inside the workspace and
+outside the intrinsic folders, and decide from names and file metadata without opening a document. This module
+holds those rules for the discovery walk, one path, and the expansion of one declaration.
 """
 from __future__ import annotations
 
@@ -343,24 +343,75 @@ def within_declaration(source_path: str, repo_root: Path, path: Path) -> bool:
     return path_key == anchor_key or path_key.startswith(anchor_key.rstrip(os.sep) + os.sep)
 
 
+@dataclass(frozen=True)
+class PathVerdict:
+    """Which lane takes one path, or why neither does."""
+    rel_path: str
+    lane: str | None = None            # 'declared' or 'discovered'
+    owner: str | None = None           # the first declaration that selects it
+    also: tuple[str, ...] = ()         # later declarations that also select it
+    reason: str | None = None          # why no lane takes it
+
+
+def decide_path(
+    root: Path,
+    path: Path,
+    *,
+    declarations: Sequence,
+    discovers: bool,
+    ignore_rules: WorkspaceIgnore | None,
+) -> PathVerdict:
+    """Answer for one path what the walk and a declaration's expansion would.
+
+    ``declarations`` are the stanza's sources in order, each with ``name``,
+    ``path`` and ``files``. Each is expanded as a build expands it, so a link
+    selects the file it leads to; the first whose members include the path
+    owns it, through the ignore rules. Otherwise discovery decides, when it is
+    on. Nothing is read but names and metadata. A declaration that cannot be
+    expanded raises, as it makes a build refuse.
+    """
+    root = resolved_logical_path(root)
+    path = Path(path)
+    try:
+        rel_path = logical_relative_path(path, root)
+    except (OSError, ValueError):
+        return PathVerdict(str(path).replace('\\', '/'), reason='resolves outside repo_root (symlink/junction)')
+    if not file_probe.path_is_file(os.fspath(physical_path(path))):
+        return PathVerdict(rel_path, reason='no such file')
+    member = _member_identity(_ensure_within_repo(path, root))
+    selecting = [
+        item.name for item in declarations
+        if member in {_member_identity(found) for found in expand_paths(item.path, item.files, root)}
+    ]
+    if selecting:
+        return PathVerdict(rel_path, 'declared', selecting[0], tuple(selecting[1:]))
+    if not discovers or ignore_rules is None:
+        return PathVerdict(rel_path, reason='no declared source selects it and discovery is off')
+    decision = consider_discovered(root, path, ignore_rules=ignore_rules)
+    if isinstance(decision, ExcludedPath):
+        return PathVerdict(rel_path, reason=decision.reason)
+    return PathVerdict(decision.rel_path, 'discovered')
+
+
+def _member_identity(contained: Path) -> str:
+    """One member of a declaration however it is spelled: its resolved path under the platform's case rule."""
+    return os.path.normcase(str(resolved_logical_path(contained)))
+
+
 def expand_paths(source_path: str, files: Sequence[str], repo_root: Path) -> list[Path]:
     """Return sorted, resolved, unique members of a declared source."""
     contained_by_identity: dict[str, Path] = {}
 
     def collect(path: Path) -> None:
         contained = _ensure_within_repo(path, repo_root)
-        identity = os.path.normcase(str(resolved_logical_path(contained)))
-        contained_by_identity[identity] = contained
+        contained_by_identity[_member_identity(contained)] = contained
 
     visit_source_files(source_path, files, repo_root, collect)
-    return sorted(
-        contained_by_identity.values(),
-        key=lambda path: os.path.normcase(str(resolved_logical_path(path))),
-    )
+    return sorted(contained_by_identity.values(), key=_member_identity)
 
 
 __all__ = [
-    'DiscoveredFile', 'ExcludedPath', 'LARGE_CHANGELOG_BYTES', 'consider_discovered',
-    'discovery_check', 'discovery_suffix', 'expand_paths', 'visit_source_files', 'walk_discovered',
-    'within_declaration',
+    'DiscoveredFile', 'ExcludedPath', 'LARGE_CHANGELOG_BYTES', 'PathVerdict', 'consider_discovered',
+    'decide_path', 'discovery_check', 'discovery_suffix', 'expand_paths', 'visit_source_files',
+    'walk_discovered', 'within_declaration',
 ]

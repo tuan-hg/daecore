@@ -112,10 +112,11 @@ Run inside the directory, `daecore add` needs no path.
 Source selection and ignore rules belong in [the settings file](configuring.md).
 Repository-local `daecore.toml` and `.daecoreignore` files have no effect.
 
-To see why a file was or wasn't indexed, run `daecore sources --path docs/previews.md`
-inside the workspace. From elsewhere, name the workspace:
-`daecore sources -w Cedar --path docs/previews.md`, where the path is relative to
-its root. `daecore sources -w Cedar --all` lists every stored file decision.
+To see why a file was or wasn't indexed, and whether a source takes it now, run
+`daecore sources --path docs/previews.md` inside the workspace. From elsewhere,
+name the workspace: `daecore sources -w Cedar --path docs/previews.md`, where the
+path is relative to its root. `daecore sources -w Cedar --all` lists every stored
+file decision.
 
 To stop indexing a workspace, preview the removal, then approve it:
 

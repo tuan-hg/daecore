@@ -123,16 +123,30 @@ def _render_unconnected(found, *, verbose, listed) -> None:
                   detail=term.for_details('daecore sources -v'), stream=sys.stdout)
 
 
+def _eligibility_phrase(eligibility) -> str:
+    """Which lane takes the file now, or why none does."""
+    if eligibility['lane'] == 'declared':
+        also = eligibility['also_declared_by']
+        return f"taken by declared source {eligibility['declared_by']}" + (
+            f" (also selected by {', '.join(also)})" if also else '')
+    if eligibility['lane'] == 'discovered':
+        return 'taken by discovery'
+    return f"left out: {eligibility['reason']}"
+
+
 def _render_decisions(row, dot, *, verbose) -> None:
     """A workspace's stored file decisions that need attention, or the ones asked for."""
     if row['decisions_error']:
         term.step('warn', f"File decisions unavailable for {row['display_attribution']}",
                   detail=row['decisions_error'], stream=sys.stdout)
     decisions = row['decisions']
-    if not decisions or not (decisions['entries'] or decisions['entries_truncated']):
+    eligibility = row.get('eligibility')
+    if not eligibility and (not decisions or not (decisions['entries'] or decisions['entries_truncated'])):
         return
     term.section(f"Files in {row['display_attribution']}", stream=sys.stdout)
-    for item in decisions['entries']:
+    if eligibility:
+        term.step('info', eligibility['path'], detail=f'now: {_eligibility_phrase(eligibility)}', stream=sys.stdout)
+    for item in decisions['entries'] if decisions else ():
         state, phrase = _decision(item)
         detail = f'{state}: {phrase}'
         if item['chunk_count'] is not None:
@@ -143,7 +157,7 @@ def _render_decisions(row, dot, *, verbose) -> None:
             detail += f" {dot} intake margin {item['margin']}"
         term.step('warn' if item['needs_attention'] else 'info',
                   item['source_path'], detail=detail, stream=sys.stdout)
-    if decisions['entries_truncated']:
+    if decisions and decisions['entries_truncated']:
         from daecore.workspace.scope import command_argument
 
         term.step('info', 'More file decisions available',

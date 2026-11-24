@@ -23,6 +23,9 @@ def source_home(tmp_path, monkeypatch):
     (root / 'docs').mkdir(parents=True)
     monkeypatch.setenv('DAECORE_HOME', str(home))
     register_workspace(WorkspaceEntry(workspace_id='ws-alpha', display_name='Alpha', root_path=str(root)))
+    # The workspace discovers its files and ignores one by name.
+    (home / 'daecore.toml').write_text(
+        'schema_version = 2\n\n[workspace."ws-alpha".ignore]\npatterns = ["private.md"]\n', encoding='utf-8')
     # The default source view reads persisted availability; it must never
     # walk or probe these source directories to invent freshness.
     index = home / 'index.db'
@@ -447,11 +450,14 @@ def test_missing_index_preserves_connections_and_unknown_counts(source_home):
     assert result['sections']['file_decisions']['error']
 
 
-def test_selected_row_tamper_and_missing_path_are_not_success(source_home):
+def test_a_path_never_recorded_is_explained_and_a_tampered_row_is_not_success(source_home):
     home, _ = source_home
     missing = build_sources_snapshot(workspace='Alpha', source_path='not-recorded.md')
-    assert not missing['complete']
-    assert 'no stored decision' in missing['sources'][0]['decisions_error']
+    assert missing['complete']
+    row = missing['sources'][0]
+    assert row['decisions_error'] is None and row['decisions']['entries'] == []
+    assert row['eligibility'] == {'path': 'not-recorded.md', 'lane': None, 'declared_by': None,
+                                  'also_declared_by': [], 'reason': 'no such file'}
     conn = connections.open_db(home / 'index.db')
     try:
         conn.execute("UPDATE ingestion_report_entries SET reason='tampered' WHERE source_path='README.md'")
@@ -542,3 +548,23 @@ def test_owed_rescans_read_in_the_right_number(owed, expected):
     stream = io.StringIO()
     render_watcher({'corpus': {'state': 'active', 'dirty_scopes': owed}}, pending_unknown=False, stream=stream)
     assert expected in stream.getvalue()
+
+
+@pytest.mark.parametrize(('relative', 'lane', 'reason', 'shown'), [
+    ('docs/guide.md', 'discovered', None, 'now: taken by discovery'),
+    ('docs/private.md', None, 'ignore policy excludes this file',
+     'now: left out: ignore policy excludes this file'),
+    ('notes.txt', None, "unsupported discovery suffix '.txt'", "now: left out: unsupported discovery suffix '.txt'"),
+])
+def test_a_path_says_which_lane_takes_it_now(source_home, capsys, relative, lane, reason, shown):
+    from daecore.cli.commands.sources import render_sources
+
+    _, root = source_home
+    for name in ('docs/guide.md', 'docs/private.md', 'notes.txt'):
+        (root / name).write_text('# Note\n\nA decision and its reason.\n', encoding='utf-8')
+    payload = build_sources_snapshot(workspace='Alpha', source_path=relative)
+    assert payload['complete'] and payload['sections']['eligibility']['complete']
+    eligibility = payload['sources'][0]['eligibility']
+    assert (eligibility['lane'], eligibility['reason']) == (lane, reason)
+    render_sources(payload)
+    assert shown in ' '.join(capsys.readouterr().out.split())

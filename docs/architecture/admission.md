@@ -77,8 +77,9 @@ judged on a part that does not represent the whole.
 
 ## Read a decision
 
-`daecore sources --path <file>` shows one file's decision in plain words. The common
-ones are:
+`daecore sources --path <file>` first says whether a source takes the file now, decided
+from its name and the rules without reading it, then shows the decision the last scan
+stored, in plain words. The common stored decisions are:
 
 | Shown as | Meaning |
 |---|---|
