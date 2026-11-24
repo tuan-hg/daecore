@@ -178,8 +178,7 @@ class BrandPanelTests(unittest.TestCase):
             lines = self._tty_lines(tagline=True)
         self.assertTrue(all(len(line) <= 38 for line in lines), lines)
         self.assertTrue(lines[2].endswith('   Daecore v9.9.9'), lines[2])
-        self.assertEqual(lines[6:], ['  one local-first memory shared across', '  your AI agents',
-                                     '  Service  Online'])
+        self.assertEqual(lines[6:], ['  one memory for all your AI agents', '  Service  Online'])
 
     def test_logo_falls_back_to_the_plain_name_off_utf8(self):
         class _AsciiTTY(io.StringIO):

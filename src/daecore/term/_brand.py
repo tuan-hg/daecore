@@ -14,7 +14,7 @@ import sys
 from .capabilities import glyph, style, use_unicode
 from .rendering import _emit_text, _is_tty, _row_width, _visible_len, _wrap_row, panel
 
-TAGLINE = 'one local-first memory shared across your AI agents'
+TAGLINE = 'one memory for all your AI agents'
 
 LOGO = (
     '⠀⠀⠀⠀⣠⣾⣷⣄⠀⠀⠀⠀',

@@ -1,7 +1,7 @@
   ⠀⠀⠀⠀⣠⣾⣷⣄⠀⠀⠀⠀
   ⠀⠀⣠⣾⡿⠛⠛⢿⣷⣄⠀⠀
   ⣀⣀⣀⠀⠀⣠⣄⠀⠙⣿⣷⣄   Daecore v0.3.0
-  ⠙⢿⣿⣄⠀⠙⠋⠀⠀⠉⠉⠉   one local-first memory shared across your AI agents
+  ⠙⢿⣿⣄⠀⠙⠋⠀⠀⠉⠉⠉   one memory for all your AI agents
   ⠀⠀⠙⢿⣷⣤⣤⣾⡿⠋⠀⠀
   ⠀⠀⠀⠀⠙⢿⡿⠋⠀⠀⠀⠀
 
