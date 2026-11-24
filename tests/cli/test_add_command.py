@@ -79,7 +79,7 @@ def test_public_intake_preview_never_provisions_or_runs_recovery(tmp_path, monke
                    'daecore.workspace.reattach.recover_reattach',
                    'daecore.workspace.intake.perform_workspace_intake',
                    'daecore.retrieval.rebuild.rebuild_index',
-                   'daecore.retrieval.embedders.make_admission_embedder',
+                   'daecore.retrieval.embedders.make_embedder',
                    'daecore.cli.dispatch._maybe_capture_drift', 'daecore.cli.dispatch._maybe_release_notice'):
         monkeypatch.setattr(target, forbidden)
     before = {p.relative_to(home()): p.read_bytes() for p in home().rglob('*') if p.is_file()}
@@ -91,7 +91,7 @@ def test_public_intake_preview_never_provisions_or_runs_recovery(tmp_path, monke
     assert payload['ok'] and payload['action'] == 'preview' and payload['change'] == 'register'
     assert payload['document_count'] == int(with_documents)
     assert payload['documents'] == (['README.md'] if with_documents else [])
-    assert payload['complete'] is (payload['pending_admission_count'] == 0)
+    assert payload['complete'] is True and 'pending_admission_count' not in payload
     assert not load_registry().workspaces
     after = {p.relative_to(home()): p.read_bytes() for p in home().rglob('*') if p.is_file()}
     assert after == before
@@ -315,6 +315,52 @@ def test_repeat_absorb_uses_authority_and_never_reimports_repository_files(
     stanza = load_authority_document().stanzas[entry.workspace_id]
     assert stanza.sources == ()
     assert stanza.cascade is True
+
+
+@pytest.mark.parametrize('registered', [False, True], ids=['new', 'registered-unpublished'])
+def test_add_indexes_the_bytes_it_froze_while_an_edit_comes_and_goes(tmp_path, monkeypatch, registered):
+    """`add` builds the copies its approved plan froze, never the file read again while the plan freezes.
+
+    A registered workspace is planned again only while it has no publication, after a failed first build.
+    """
+    import hashlib
+
+    from daecore.retrieval.build import discovery
+    from daecore.storage.index import connections
+    from daecore.storage.index.pointer import resolve_index_path
+
+    root = tmp_path / 'repo'
+    body = b'# Guide\n\nEnough durable workspace knowledge to index this file.\n'
+    root.mkdir()
+    (root / 'docs').mkdir()
+    guide = root / 'docs' / 'guide.md'
+    guide.write_bytes(body)
+    if registered:
+        with mock.patch.object(workspace_build, 'build_workspace_index',
+                               side_effect=RuntimeError('first build interrupted')):
+            assert _add(root) == exit_codes.PARTIAL
+    freeze = discovery.freeze_build_source_plan
+    frozen = []
+
+    def freeze_while_edited(config):
+        frozen.append(config.workspace_id)
+        guide.write_bytes(b'# Guide\n\nAn edit that was undone before the build finished.\n')
+        try:
+            return freeze(config)
+        finally:
+            guide.write_bytes(body)
+
+    monkeypatch.setattr(discovery, 'freeze_build_source_plan', freeze_while_edited)
+    assert _add(root) == exit_codes.OK
+
+    conn = connections.open_db_readonly(resolve_index_path(tmp_path / 'home' / 'index.db'), allow_wal=True)
+    try:
+        parsed = [tuple(row) for row in conn.execute(
+            "SELECT input_content_sha256 FROM ingestion_report_entries "
+            "WHERE entry_kind = 'parser' AND source_path = 'docs/guide.md'")]
+    finally:
+        conn.close()
+    assert frozen and parsed == [(hashlib.sha256(body).hexdigest(),)]
 
 
 def test_repeat_absorb_refuses_to_narrow_a_registered_workspace_root(

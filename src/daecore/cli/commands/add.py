@@ -25,8 +25,7 @@ def _plan_payload(plan) -> dict:
     return {**common, 'change': 'resume' if plan.is_update else 'register',
             'source_count': plan.source_count, 'document_count': plan.document_count,
             'documents': [path.relative_to(entry.root_path).as_posix() for path in plan.resolved_files],
-            'pending_admission_count': plan.pending_admission_count,
-            'complete': plan.pending_admission_count == 0, 'index_build_required': bool(plan.document_count),
+            'complete': True, 'index_build_required': bool(plan.document_count),
             'agent_memory': None if plan.is_update else _agent_memory_note()}
 
 
@@ -51,8 +50,6 @@ def _render_plan(plan, payload, out) -> None:
     else:
         rows.extend([('provenance', plan.entry.git_remote or 'no git provenance'),
                      ('sources', str(plan.source_count)), ('documents', str(plan.document_count))])
-        if plan.pending_admission_count:
-            rows.append(('unresolved', f'{plan.pending_admission_count} file decisions require model-based admission'))
         if payload['agent_memory']:
             rows.append(('agent memory', payload['agent_memory']))
         collisions = [w for w in plan.registry.workspaces if w.display_name == plan.entry.display_name

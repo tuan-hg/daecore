@@ -287,7 +287,6 @@ class WorkspaceIntakePlan:
     authority_exists: bool
     authority_hash: str | None
     registry: Any
-    pending_admission_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -386,12 +385,12 @@ def resolve_intake(path=None, *, reattach=None, preview=False):
     with ExitStack() as resources:
         if registered:
             cfg = workspace_resolution.resolve_workspace_config(
-                registered, embedder_model=root_config.embedder_model, embed_for_admission=not preview,
-                persistent_admission_cache=not preview, scope_label=root.name)
+                registered, embedder_model=root_config.embedder_model, freeze_inputs=not preview,
+                scope_label=root.name)
         else:
             cfg = workspace_resolution.autodetect_workspace_config(
-                WorkspaceAdmission.from_policy(root, policy, root_config.embedder_model),
-                admission_pass=AdmissionPass(embed=not preview, persistent_cache=not preview),
+                WorkspaceAdmission.from_policy(root, policy),
+                admission_pass=AdmissionPass(freeze=not preview),
                 scope_label=root.name)
         if cfg is None:
             raise ValueError('workspace source resolution returned no configuration')
@@ -414,7 +413,6 @@ def resolve_intake(path=None, *, reattach=None, preview=False):
             authority_path=authority_path, authority_exists=authority_payload is not None,
             authority_hash=hashlib.sha256(authority_payload).hexdigest() if authority_payload is not None else None,
             registry=registry,
-            pending_admission_count=sum(v.stage == 'fail-open' for v in report.admitted) if preview and report else 0,
         )
 
 

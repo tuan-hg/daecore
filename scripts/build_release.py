@@ -131,14 +131,13 @@ SDIST_METADATA_PREFIXES = ('docs/',)
 
 # The runtime floor, in wheel coordinates: the console-script entry stub, the
 # package itself, the relay hosts launch and the source modules it is generated
-# from, the setup/launcher assets, the offline admission assets, the
-# configuration template that holds discovery's default ignore rules, the
-# reranker's relevance calibration, and the locked lists a runtime is built from.
-# Losing any of these produces an installable package that cannot run its relay,
-# set itself up, classify offline, apply its default ignore rules, build its
-# runtime, or calibrate relevance (a missing calibration only degrades search,
-# silently), so their absence is a build failure rather than a reviewer's job to
-# notice.
+# from, the setup/launcher assets, the configuration template that holds
+# discovery's default ignore rules, the reranker's relevance calibration, and the
+# locked lists a runtime is built from. Losing any of these produces an
+# installable package that cannot run its relay, set itself up, apply its default
+# ignore rules, build its runtime, or calibrate relevance (a missing calibration
+# only degrades search, silently), so their absence is a build failure rather
+# than a reviewer's job to notice.
 REQUIRED_RUNTIME_FILES = (
     '_daecore_entry.py',
     'daecore/__init__.py',
@@ -156,9 +155,6 @@ REQUIRED_RUNTIME_FILES = (
     'daecore/relay_support/startup.py',
     'daecore/relay_support/transport.py',
     'daecore/scripts/mcp_launcher.py',
-    'daecore/data/admission_prototypes.jsonl',
-    'daecore/data/admission_student.json',
-    'daecore/data/admission_student.provenance.json',
     'daecore/data/rerank_calibration.json',
     'daecore/templates/global-config.toml',
     'daecore/_release/python-version',

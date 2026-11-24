@@ -60,9 +60,9 @@ OCR, protected files, legacy Office formats and embedded active content are
 unsupported. See [document formats](reference/document-formats.md) and
 [source settings](configuring.md#workspace-sources-and-discovery).
 
-Only admitted files enter the index. Ignore policy, source containment, supported
-formats and parser decisions can exclude a file even when its directory is
-registered. Use `daecore sources` to inspect the stored decision. Automatic
+A registered directory does not index every file in it: ignore policy, source
+containment, supported formats and parser decisions can leave a file out. Use
+`daecore sources` to inspect the stored decision. Automatic
 synchronization covers local workspace files and connected agent memory; it is
 not hosted synchronization between machines.
 

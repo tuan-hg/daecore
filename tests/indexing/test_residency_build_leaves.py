@@ -109,12 +109,10 @@ class TestBuildEmbedderLease:
         assert made == []
 
 
-@pytest.mark.parametrize('admission', [False, True])
-def test_build_release_frees_the_cpu_session_without_waiting_for_later_work(tmp_path, monkeypatch, admission):
+def test_build_release_frees_the_cpu_session_without_waiting_for_later_work(tmp_path, monkeypatch):
     import onnx
     from onnx import TensorProto, helper
 
-    from daecore.inference.admission_teacher import AdmissionTeacherEmbedder
     from daecore.inference.sessions.model_worker import create_resident_session
     from tests._helpers.model_memory import held_sessions, wait_until_released
 
@@ -131,47 +129,36 @@ def test_build_release_frees_the_cpu_session_without_waiting_for_later_work(tmp_
         return SimpleNamespace(close=session.close)
 
     monkeypatch.setattr(embedders, 'make_embedder', make)
-    monkeypatch.setattr(embedders, 'make_admission_embedder', lambda **kw: AdmissionTeacherEmbedder(
-        make(**kw), tokenizer=None, max_tokens=512))
     lease = embedders.BuildEmbedderLease(model_id='build-release', providers=['CPUExecutionProvider'])
-    if admission:
-        lease.admission_session()
-    else:
-        lease.session()
+    lease.session()
     held = held_sessions()
     assert len(held) == 1
-    if admission:
-        lease.release_admission()
-    else:
-        lease.release()
-    assert not lease.live and not lease.admission_live
+    lease.release()
+    assert not lease.live
     # The worker frees the session's memory on its own, before any later model work.
     wait_until_released(held)
 
 
-def test_build_release_keeps_failed_owners_for_retry_and_closes_the_other_session(monkeypatch):
+def test_a_failed_release_keeps_the_session_for_a_retry(monkeypatch):
     calls = []
     blocked = [True]
 
-    def close_admission():
-        calls.append('admission')
+    def close():
+        calls.append('close')
         if blocked[0]:
             raise RuntimeError('release temporarily blocked')
 
-    monkeypatch.setattr(embedders, 'make_admission_embedder', lambda **kw: SimpleNamespace(close=close_admission))
-    monkeypatch.setattr(embedders, 'make_embedder', lambda **kw: SimpleNamespace(close=lambda: calls.append('dense')))
+    monkeypatch.setattr(embedders, 'make_embedder', lambda **kw: SimpleNamespace(close=close))
     lease = embedders.BuildEmbedderLease(model_id='release-retry')
-    lease.admission_session()
     lease.session()
-    with pytest.raises(ExceptionGroup, match='embedding sessions'):
+    with pytest.raises(RuntimeError, match='temporarily blocked'):
         lease.release()
-    assert calls == ['admission', 'dense']
-    assert lease.admission_live and not lease.live
+    assert lease.live
     blocked[0] = False
     lease.release()
     lease.release()
-    assert calls == ['admission', 'dense', 'admission']
-    assert not lease.admission_live and not lease.live
+    assert calls == ['close', 'close']
+    assert not lease.live
 
 # --------------------------------------------------------------------------
 # FacetClassifier.release: drop the ONNX session for sequential residency

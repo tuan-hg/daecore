@@ -81,7 +81,6 @@ class ConfigObserver:
         baseline_doc,
         rebuild_workspace,
         rebuild_all,
-        readmission_failed=None,
         synchronous: bool = False,
         hard_refresh_pending: bool = False,
         clock=time.monotonic,
@@ -94,10 +93,6 @@ class ConfigObserver:
         self._baseline = baseline_doc
         self._rebuild_workspace = rebuild_workspace
         self._rebuild_all = rebuild_all
-        # Settles or pauses one workspace whose admission rebuild failed for the
-        # last time; False asks to try again. Without it, admission requests
-        # take the configuration handling.
-        self._readmission_failed = readmission_failed
         self._synchronous = synchronous
         self._clock = clock
         self._retry_base_seconds = retry_base_seconds
@@ -107,10 +102,6 @@ class ConfigObserver:
         self._boot_reconcile_pending = False
         self._dispatch_lock = threading.Lock()
         self._pending_scopes: set[str] = set()
-        # Failed attempts of workspaces queued only for admission under a
-        # changed admission policy, while pending or running; their failures
-        # pause only that workspace.
-        self._readmissions: dict[str, int] = {}
         self._running_scope: str | None = None
         self._worker: threading.Thread | None = None
         self._retry_attempts = 0
@@ -532,10 +523,8 @@ class ConfigObserver:
         with self._dispatch_lock:
             if global_scope or len(scopes) > 1:
                 self._pending_scopes = {'*'}
-                self._readmissions.clear()
             elif scopes and '*' not in self._pending_scopes:
                 self._pending_scopes.add(scopes[0])
-                self._readmissions.pop(scopes[0], None)
 
     def _resume_after_hard_refresh_if_ready(self) -> None:
         if not self._hard_refresh_pending:
@@ -562,25 +551,12 @@ class ConfigObserver:
             return
         self._start_worker()
 
-    def dispatch_scope(self, scope: str, *, readmission: bool = False) -> None:
-        """Queue one workspace or installation-wide corpus reconciliation.
-
-        ``readmission`` queues a workspace only because its admission receipt
-        was decided under another admission policy. Its failures pause that
-        workspace alone; a configuration change queued for it keeps the
-        installation-wide handling.
-        """
+    def dispatch_scope(self, scope: str) -> None:
+        """Queue one workspace or installation-wide corpus reconciliation."""
         with self._dispatch_lock:
             if scope == '*':
                 self._pending_scopes = {'*'}
-                self._readmissions.clear()
             elif '*' not in self._pending_scopes:
-                queued = scope in self._pending_scopes or scope == self._running_scope
-                if not readmission:
-                    self._readmissions.pop(scope, None)
-                elif not queued and self._readmission_failed is not None:
-                    # Only new work is admission-only; queued work keeps its kind.
-                    self._readmissions.setdefault(scope, 0)
                 self._pending_scopes.add(scope)
             self._retry_attempts = 0
             self._retry_after = 0.0
@@ -669,10 +645,8 @@ class ConfigObserver:
                 if '*' in self._pending_scopes:
                     scope = '*'
                     self._pending_scopes.clear()
-                    self._readmissions.clear()
                 else:
                     scope = self._pending_scopes.pop()
-                # Until its outcome is recorded, the work keeps its kind.
                 self._running_scope = scope
             outcome = self._run_one(scope)
             if outcome is True:
@@ -680,11 +654,6 @@ class ConfigObserver:
                     self._running_scope = None
                     self._retry_attempts = 0
                     self._retry_after = 0.0
-                    if scope in self._readmissions:
-                        if scope in self._pending_scopes:
-                            self._readmissions[scope] = 0
-                        else:
-                            del self._readmissions[scope]
                 continue
             if outcome is None:
                 # Maintenance, lifecycle disable, or another admitted
@@ -699,29 +668,6 @@ class ConfigObserver:
                     elif '*' not in self._pending_scopes:
                         self._pending_scopes.add(scope)
                     self._retry_after = self._clock() + self._retry_base_seconds
-                    self._worker = None
-                return
-            with self._dispatch_lock:
-                attempts = self._readmissions.get(scope)
-                if attempts is not None:
-                    attempts = self._readmissions[scope] = attempts + 1
-            if attempts is not None:
-                # Admission under a changed policy failed for this workspace
-                # alone: it settles or pauses alone, and the other pending
-                # scopes keep going.
-                if (attempts >= self._max_rebuild_attempts
-                        and self._readmission_failed(scope, attempts)):
-                    with self._dispatch_lock:
-                        self._running_scope = None
-                        self._readmissions.pop(scope, None)
-                    continue
-                with self._dispatch_lock:
-                    self._running_scope = None
-                    if '*' not in self._pending_scopes:
-                        self._pending_scopes.add(scope)
-                    self._retry_after = self._clock() + min(
-                        60.0, self._retry_base_seconds * (2 ** min(attempts - 1, 6)),
-                    )
                     self._worker = None
                 return
             with self._dispatch_lock:
@@ -814,7 +760,6 @@ def start_config_observer(*, serving, baseline_doc=None) -> ConfigObserver | Non
         baseline_doc=baseline,
         rebuild_workspace=watcher.rebuild_workspace,
         rebuild_all=watcher.rebuild_all,
-        readmission_failed=watcher.readmission_failed,
         hard_refresh_pending=hard_pending,
     )
     enabled = bool(

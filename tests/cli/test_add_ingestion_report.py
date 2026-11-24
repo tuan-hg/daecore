@@ -44,7 +44,7 @@ def test_toml_less_add_persists_discovery_and_parser_evidence(
     assert any(
         entry.entry_kind == "admission"
         and entry.origin == "discovered"
-        and entry.stage in {"stage1", "stage2", "fail-open"}
+        and entry.stage == "eligible"
         for entry in entries
     )
     assert any(

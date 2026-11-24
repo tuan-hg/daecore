@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
@@ -108,13 +107,7 @@ def test_every_route_names_the_same_owner_for_every_file(tmp_path, monkeypatch):
     from daecore.retrieval.build.inventory import capture_current_inventory
     from daecore.retrieval.delta import matching_source
     from daecore.server.watch_routing import corpus_event_route
-    from tests.admission._support import _inject_stub_prototypes, _MarkerEmbedder
 
-    # The admission gate's model stage and its reference documents answer at once.
-    _inject_stub_prototypes(monkeypatch)
-    teacher = _MarkerEmbedder({'JUNKMARK': [0., 1.]}, [1., 0.])
-    monkeypatch.setattr(embedders, 'make_admission_embedder', lambda **_kwargs: SimpleNamespace(
-        embed=lambda texts, **_options: teacher(texts), close=lambda: None))
     root = tmp_path / 'repo'
     for rel, body in _FILES.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -133,7 +126,6 @@ def test_every_route_names_the_same_owner_for_every_file(tmp_path, monkeypatch):
     passages, parsers = _stored_owners(config.index_path)
     served = workspace_resolution.resolve_workspace_config(
         entry, embedder_model=config.embedder_model, manifest_index_path=config.index_path,
-        persistent_admission_cache=False,
     )
     # The publication check captures the same members, under the same sources, as the build's parser records.
     captured: dict[str, set[str]] = {}

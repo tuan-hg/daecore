@@ -236,9 +236,9 @@ def build_global_index_leased(
         admit_started = time.perf_counter()
         if checked_sources is None:
             registry, prepared, skipped, unavailable = prepare_workspaces(
-                config, registry, cold=cold, allow_empty=allow_empty,
+                config, registry, allow_empty=allow_empty,
                 persist_workspace_availability=persist_workspace_availability,
-                workspace_config_overrides=workspace_config_overrides, embed_lease=embed_lease,
+                workspace_config_overrides=workspace_config_overrides,
                 resolved_workspace_configs=resolved_workspace_configs,
             )
         else:

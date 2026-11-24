@@ -221,7 +221,7 @@ def _show_candidate(state, cold):
             delta = state.candidate_chunks - state.served_chunks
             # Growth is the ordinary direction for a corpus (new files, new
             # workspaces). Only a LARGE relative jump warrants attention —
-            # it can mean the admission cascade started indexing content the
+            # it can mean discovery started indexing content the
             # operator did not intend — and the row must name the actual
             # review command, not a bare instruction to "review admission".
             large_growth = (

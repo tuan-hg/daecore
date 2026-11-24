@@ -9,6 +9,8 @@ from __future__ import annotations
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 from daecore.inference.providers import (
     resident_intra_op_threads,
     resident_session_options,
@@ -43,6 +45,11 @@ class ResidentSessionOptionsTests:
         # exposes read-back for session config entries.
         assert so.get_session_config_entry('session.intra_op.allow_spinning') == '0'
         assert so.get_session_config_entry('session.inter_op.allow_spinning') == '0'
+
+    def test_an_explicit_thread_count_is_used_and_must_be_positive(self) -> None:
+        assert resident_session_options(intra_op_threads=7).intra_op_num_threads == 7
+        with pytest.raises(ValueError, match='positive'):
+            resident_session_options(intra_op_threads=0)
 
     def test_log_severity_passthrough(self) -> None:
         assert resident_session_options(log_severity_level=3).log_severity_level == 3

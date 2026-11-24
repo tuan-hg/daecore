@@ -519,11 +519,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='evaluation-artifact', compatibility='frozen-artifact',
         disposition='retrieval-evaluation', test_owner=None, rows={
-            'src/daecore/admission/cache.py:_SCHEMA':
-                'admission.decision-cache',
-            'src/daecore/admission/student.py:_SCHEMA': 'admission.student',
-            'src/daecore/admission/student.py:_PROVENANCE_SCHEMA':
-                'admission.student-provenance',
             'src/daecore/inference/roles/classifier_artifacts.py:ARTIFACT_METADATA_SCHEMA_VERSION':
                 'classifier.artifact-metadata',
             'src/daecore/inference/roles/classifier_artifacts.py:GLICLASS_METADATA_SCHEMA_VERSION':
@@ -588,9 +583,6 @@ ANONYMOUS_IDENTITY_DISPOSITIONS: dict[str, str] = {
     'embeddinggemma-300m-memory-ft-v2-fp32.query-fp32.v1': 'current',
     'embeddinggemma-300m-memory-ft-v2-metal.query-fp32.v1': 'current',
     'daecore.acceleration-assurance.v1': 'assurance-maintenance',
-    'daecore.admission-decision-input.v1': 'retrieval-evaluation',
-    'daecore.admission-decision-route.v1': 'retrieval-evaluation',
-    'daecore.admission-runtime.v1': 'retrieval-evaluation',
     'daecore.append-only-event-subject-invalid.v2': 'assurance-maintenance',
     'daecore.append-only-event-subject.v2': 'assurance-maintenance',
     'daecore.assurance-controller-subject.v1': 'assurance-maintenance',

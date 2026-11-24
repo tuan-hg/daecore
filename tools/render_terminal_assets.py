@@ -68,7 +68,7 @@ def render_frames(sample: dict, name: str, columns: int) -> list[tuple[str, int]
                             columns - 2, prefix=term.style(f'│ {mark} ', 'cyan', stream=stream),
                             hang='│   ')
                         frames.append((prefix + loading, 200))
-                    # The real add command resolves admission before the plan
+                    # The real add command resolves its files before the plan
                     # and approval. Keep the reviewed document count visible.
                     term.panel('Workspace', [('workspace', 'cedar'),
                                              ('root', r'C:\projects\cedar'),

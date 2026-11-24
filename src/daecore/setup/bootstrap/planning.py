@@ -444,7 +444,7 @@ def _refresh_install_plan_currentness(
         indexable = False
         for entry in registry.enabled_workspaces():
             workspace_config = resolve_workspace_config(
-                entry, embedder_model=config.embedder_model, embed_for_admission=False,
+                entry, embedder_model=config.embedder_model,
                 manifest_index_path=serving,
             )
             if workspace_config is None:

@@ -59,8 +59,8 @@ reports a problem, it names the next step, usually on a line that starts with
     transfer and failure recovery.
   - [Documents and indexing](architecture/documents.md): discovery, parsing,
     document structure and sync.
-  - [How admission works](architecture/admission.md): which discovered files enter
-    the index, and why uncertain ones stay.
+  - [How discovery chooses files](architecture/discovery.md): which undeclared files
+    enter the index, and how to read a decision.
   - [How chunking works](architecture/chunking.md): how documents become passages,
     and the alternatives left out.
 

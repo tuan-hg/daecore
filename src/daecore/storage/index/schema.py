@@ -163,6 +163,7 @@ CREATE TABLE IF NOT EXISTS ingestion_reports (
     enumeration_error             TEXT,
     directories_seen              INTEGER NOT NULL CHECK (directories_seen >= 0),
     files_seen                    INTEGER NOT NULL CHECK (files_seen >= 0),
+    -- The three fingerprints and flagged_files are no longer written.
     prototype_fingerprint         TEXT,
     embedder_fingerprint          TEXT,
     student_fingerprint           TEXT,
@@ -211,7 +212,7 @@ CREATE TABLE IF NOT EXISTS ingestion_report_entries (
     stage                         TEXT,
     reason                        TEXT NOT NULL,
     flagged                       INTEGER NOT NULL DEFAULT 0 CHECK (flagged IN (0, 1)),
-    margin                        REAL,
+    margin                        REAL,  -- no longer written
     parser_name                   TEXT,
     parser_shape                  TEXT,
     parser_band                   TEXT,

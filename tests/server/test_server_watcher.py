@@ -171,7 +171,7 @@ def _store_declared_file(index_path, rel_path: str) -> None:
         ingestion_reports.begin_ingestion_report(
             conn, workspace_id='ws-test', admission_snapshot_sha256=None, ignore_sha256=None,
             source_manifest_sha256='a' * 64, enumeration_complete=True, enumeration_error=None,
-            directories_seen=1, files_seen=1, prototype_fingerprint=None, embedder_fingerprint=None,
+            directories_seen=1, files_seen=1,
         )
         ingestion_reports.upsert_ingestion_entries(conn, [
             entry('admission', reason='declared source', verdict='admit', stage='declared'),

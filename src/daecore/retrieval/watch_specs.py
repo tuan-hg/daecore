@@ -45,7 +45,7 @@ def derive_watch_specs(configs: Iterable[object]) -> list[tuple[Path, bool]]:
             # that happened to contain admitted files at build time. This also
             # covers a declared-plus-discovery workspace before its first
             # additional file is admitted. Every event still passes through
-            # the one-file walker and admission cascade before projection.
+            # the one-file walker before projection.
             specs.append((Path(cfg.repo_root).resolve(), True))
         for source in cfg.sources:
             p = (cfg.repo_root / source.path).resolve()

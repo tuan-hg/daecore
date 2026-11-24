@@ -112,7 +112,7 @@ def _workspaces_behind(config: Any, entries: list[Any]) -> set[str]:
             continue
         try:
             resolved = resolve_workspace_config(
-                entry, embedder_model=config.embedder_model, embed_for_admission=False,
+                entry, embedder_model=config.embedder_model,
                 manifest_index_path=config.index_path,
             )
             if resolved is None or not workspace_matches_index(

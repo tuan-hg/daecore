@@ -1,10 +1,10 @@
-"""Two-lane hybrid discovery admission tests.
+"""Two-lane hybrid discovery tests.
 
 Covers `resolve_workspace_config`'s HYBRID behavior when a workspace's
 authority stanza declares `[[sources]]`: those sources stay SOVEREIGN
-(bypass the admission cascade), but a second discovery lane sweeps the repo
-remainder through the SAME cascade a source-less stanza uses, gated by the
-stanza's `[discovery] cascade` (default True).
+(discovery never judges them), but a second discovery lane sweeps the repo
+remainder the way a source-less stanza is swept, gated by the stanza's
+`[discovery] cascade` (default True).
 
   - the `[discovery]` parse / `DiscoveryConfig` -- loader + schema plumbing.
   - Both lanes admit when `cascade` is on (default); declared-lane-only when
@@ -15,20 +15,15 @@ stanza's `[discovery] cascade` (default True).
   - Merge semantics: declared wins identity (no double-indexed files);
     cross-lane source-name collisions are resolved, not silently shadowed.
   - Repository-local `daecore.toml` / `.daecoreignore` files are inert.
-
-Uses `embed_fn=None` (fail-open, no model) for most scenarios -- Stage-1/
-Stage-2 mechanics are already covered by `test_admission_cascade.py`; this
-file's job is the two-lane PLUMBING, not the cascade's internal decisions.
 """
 from __future__ import annotations
 
 from pathlib import Path
 from unittest import mock
 
-import numpy as np
 import pytest
 
-import daecore.admission.cascade as admission
+import daecore.admission.receipt as admission
 from daecore.config import (
     Config,
     ConfigError,
@@ -37,29 +32,12 @@ from daecore.config import (
 from tests._authority_fixtures import write_authority
 from tests._config_factory import config_section
 from tests._helpers.embedders import FakeEmbedder
-from tests.admission._support import _AbstainingStudent
 
 # Run every test in this module under the registered store+index write capability; index builds and
 # store seeding reach guarded writers that refuse without an admitted operation.
 pytestmark = pytest.mark.usefixtures('index_and_store_write_authority')
 
 
-def test_discovery_read_and_build_use_the_same_embedder_threshold_identity(tmp_path, monkeypatch):
-    from daecore.admission.prototypes import RELEASE_BANDS
-    from daecore.retrieval.workspace_admission import AdmissionPass, WorkspaceAdmission
-
-    calls = []
-    monkeypatch.setattr(admission, 'classify_workspace', lambda root, **kwargs: calls.append(kwargs))
-    policy = WorkspaceAdmission(tmp_path, 'daecore/embeddinggemma-300m-memory-ft-v2', policy_hash='policy')
-    for enabled in (False, True):
-        policy.classify_workspace(
-            AdmissionPass(embed=enabled), rules=policy.ignore_rules(), task_message='admission check',
-        )
-    assert len(calls) == 2
-    assert calls[0]['bands'] == calls[1]['bands'] == RELEASE_BANDS
-    assert calls[0]['embedder_fingerprint'] == calls[1]['embedder_fingerprint']
-    assert calls[0]['embedder_fingerprint'] is not None
-    assert calls[0]['embed_fn'] is None and callable(calls[1]['embed_fn'])
 _INDEX_KEY = b"h" * 32
 
 
@@ -133,18 +111,15 @@ def _stanza_workspace(
 
 _PROSE_A = (
     "# Doc A\n\nA genuine knowledge document with several sentences of real\n"
-    "explanatory content spread across multiple lines of varying length so\n"
-    "the Stage-1 data-dump sniff reads it as prose, not a machine dump.\n"
+    "explanatory content spread across multiple lines of varying length.\n"
 )
 _PROSE_B = (
-    "# Doc B\n\nAnother real documentation body with enough varied-length\n"
-    "sentences for the sniff to pass cleanly and for this to look like a\n"
-    "genuine second knowledge document rather than a duplicate fixture.\n"
+    "# Doc B\n\nAnother real documentation body: a genuine second knowledge\n"
+    "document rather than a duplicate fixture.\n"
 )
 _STRAY_PROSE = (
-    "# Stray note\n\nRoot-level prose outside any declared source and outside\n"
-    "any knowledge-root path segment, so Stage-1 leaves it UNSURE and the\n"
-    "no-embedder fail-open path admits it via cold-start.\n"
+    "# Stray note\n\nRoot-level prose outside any declared source, which only\n"
+    "the discovery lane can take.\n"
 )
 
 
@@ -264,13 +239,13 @@ def test_cascade_false_declared_lane_only_and_never_invokes_cascade(tmp_path, mo
     _write(repo, "STRAY.md", _STRAY_PROSE)
 
     calls = {"n": 0}
-    real = admission.classify_workspace
+    real = admission.receipt_for_workspace
 
     def _spy(*args, **kwargs):
         calls["n"] += 1
         return real(*args, **kwargs)
 
-    with mock.patch.object(admission, "classify_workspace", side_effect=_spy):
+    with mock.patch.object(admission, "receipt_for_workspace", side_effect=_spy):
         cfg = workspace_resolution.resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
 
     assert cfg is not None
@@ -467,13 +442,13 @@ def test_skip_discovery_lane_flag_bypasses_merge_directly(tmp_path, monkeypatch)
     _write(repo, "STRAY.md", _STRAY_PROSE)
 
     calls = {"n": 0}
-    real = admission.classify_workspace
+    real = admission.receipt_for_workspace
 
     def _spy(*args, **kwargs):
         calls["n"] += 1
         return real(*args, **kwargs)
 
-    with mock.patch.object(admission, "classify_workspace", side_effect=_spy):
+    with mock.patch.object(admission, "receipt_for_workspace", side_effect=_spy):
         cfg = workspace_resolution.resolve_workspace_config(
             _entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2", skip_discovery_lane=True,
         )
@@ -498,13 +473,13 @@ def test_registry_signature_fold_never_invokes_discovery_lane(tmp_path, monkeypa
     _write(repo, "STRAY.md", _STRAY_PROSE)
 
     calls = {"n": 0}
-    real = admission.classify_workspace
+    real = admission.receipt_for_workspace
 
     def _spy(*args, **kwargs):
         calls["n"] += 1
         return real(*args, **kwargs)
 
-    with mock.patch.object(admission, "classify_workspace", side_effect=_spy):
+    with mock.patch.object(admission, "receipt_for_workspace", side_effect=_spy):
         cfg = load_config(repo_root=repo)  # triggers registry_signature's fold
 
     assert cfg.is_global is True
@@ -515,99 +490,28 @@ def test_registry_signature_fold_never_invokes_discovery_lane(tmp_path, monkeypa
 
 
 # ---------------------------------------------------------------------------
-# embed_for_admission gating on the hybrid lane (hot-path model-load safety)
+# Resolving the hybrid lane builds no model
 # ---------------------------------------------------------------------------
 
-_DIM = 8
-
-
-class _FakeEmbedder:
-    def embed(self, texts, batch_size=None, parallel=None):
-        return [np.ones(_DIM, dtype=np.float32) for _ in texts]
-
-
-def _write_trusted_centroid_and_stray(repo: Path) -> None:
-    """>= CENTROID_MIN_ADMIT_DOCS (3) knowledge-root docs (Stage-1 ADMIT, so
-    Stage-2's centroid is trusted, not cold-start) plus a root-level stray
-    file (Stage-1 UNSURE) that only Stage-2 can resolve -- forces the
-    discovery lane's embed_fn to actually be reachable when embedding is
-    requested (mirrors `test_autodetect_loads_embedder_once_for_stage2`'s
-    exact fixture shape in test_admission_cascade.py)."""
-    for i in range(3):
-        _write(
-            repo, f"docs/k{i}.md",
-            f"# Knowledge {i}\n\nReal documentation body number {i} with several\n"
-            "sentences of varying length so the dump sniff reads it as prose.\n",
-        )
-    _write(repo, "STRAY.md", _STRAY_PROSE)
-
-
-def test_hybrid_default_does_not_load_embedder(tmp_path, monkeypatch):
-    """Hot-path callers (embed_for_admission=False, the default) must never
-    load the Stage-3 embedder even when the discovery lane leaves an UNSURE
-    remainder file -- same contract `autodetect_workspace_config` already
-    gives the source-less path (daemon crash-loop regression class)."""
-    from daecore.retrieval import embedders, workspace_resolution
-
-    repo = _stanza_workspace(
-        monkeypatch, tmp_path, sources=_docs_source("ws-a"),
-    )
-    _write_trusted_centroid_and_stray(repo)
-
-    calls = {"n": 0}
-
-    def _factory(*args, **kwargs):
-        calls["n"] += 1
-        return _FakeEmbedder()
-
-    with (
-        mock.patch.object(embedders, "make_embedder", side_effect=_factory),
-        mock.patch(
-            "daecore.admission.cascade.load_student_model",
-            return_value=_AbstainingStudent(),
-        ),
-    ):
-        cfg = workspace_resolution.resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
-
-    assert cfg is not None
-    assert calls["n"] == 0, "default (no embed_for_admission) must never load a model"
-
-
-def test_hybrid_build_path_loads_embedder_once(tmp_path, monkeypatch):
-    """The real index-BUILD path (embed_for_admission=True) DOES load the
-    Stage-3 embedder for the discovery lane (a trusted, non-cold-start
-    centroid resolves the stray file), memoized to exactly one instance."""
+@pytest.mark.parametrize('freeze_inputs', [False, True])
+def test_hybrid_resolution_builds_no_model(tmp_path, monkeypatch, freeze_inputs):
     from daecore.retrieval import embedders, workspace_resolution
     from daecore.retrieval.build.discovery import collect_source_files
 
-    repo = _stanza_workspace(
-        monkeypatch, tmp_path, sources=_docs_source("ws-a"),
-    )
-    _write_trusted_centroid_and_stray(repo)
+    repo = _stanza_workspace(monkeypatch, tmp_path, sources=_docs_source("ws-a"))
+    _write(repo, "docs/a.md", _PROSE_A)
+    _write(repo, "STRAY.md", _STRAY_PROSE)
 
-    calls = {"n": 0}
-
-    def _factory(*args, **kwargs):
-        calls["n"] += 1
-        return _FakeEmbedder()
-
-    with (
-        mock.patch.object(embedders, "make_embedder", side_effect=_factory),
-        mock.patch(
-            "daecore.admission.cascade.load_student_model",
-            return_value=_AbstainingStudent(),
-        ),
-    ):
+    with mock.patch.object(embedders, "make_embedder", side_effect=AssertionError("no model may be built")):
         cfg = workspace_resolution.resolve_workspace_config(
-            _entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2", embed_for_admission=True,
+            _entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2",
+            freeze_inputs=freeze_inputs,
         )
-
-    assert cfg is not None
-    assert calls["n"] == 1, f"embedder built {calls['n']} times; must be memoized to exactly 1"
-    # Sanity: the trusted centroid (all-ones fake vectors, cosine=1.0 to
-    # everything) genuinely resolved STRAY.md as a discovery-lane remainder.
-    files = {p for p in collect_source_files(cfg)}
-    assert (repo / "STRAY.md").resolve() in files
+    try:
+        assert (repo / "STRAY.md").resolve() in set(collect_source_files(cfg))
+    finally:
+        if cfg.discovery_content_snapshot_store is not None:
+            cfg.discovery_content_snapshot_store.close()
 
 
 # ---------------------------------------------------------------------------
@@ -720,7 +624,7 @@ def test_watcher_resolve_uses_pinned_manifest_not_failopen_superset(tmp_path, mo
     assert manifest, "build must persist a manifest for the cascade workspace (oscillation-guard write)"
 
     calls = {"n": 0}
-    real = admission.classify_workspace
+    real = admission.receipt_for_workspace
 
     def _spy(*args, **kwargs):
         calls["n"] += 1
@@ -728,7 +632,7 @@ def test_watcher_resolve_uses_pinned_manifest_not_failopen_superset(tmp_path, mo
 
     # Watcher-style resolve: manifest_index_path set, embed_for_admission False.
     with mock.patch.object(
-        admission, "classify_workspace", side_effect=_spy
+        admission, "receipt_for_workspace", side_effect=_spy
     ), mock.patch(
         "daecore.storage.index.key.resolve_index_key",
         return_value=_INDEX_KEY,
@@ -755,7 +659,7 @@ def test_watcher_resolve_uses_pinned_manifest_not_failopen_superset(tmp_path, mo
     # Control: WITHOUT the manifest path, the same workspace DOES re-run the
     # cascade (the pre-guard fail-open path) — proves the manifest is what pins it.
     calls["n"] = 0
-    with mock.patch.object(admission, "classify_workspace", side_effect=_spy):
+    with mock.patch.object(admission, "receipt_for_workspace", side_effect=_spy):
         workspace_resolution.resolve_workspace_config(
             _entry("ws-m2", repo, "repo"), embedder_model=cfg.embedder_model,
         )

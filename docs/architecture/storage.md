@@ -20,7 +20,7 @@ recovery checks. Neither is interchangeable with the retrieval index. Rebuilding
 search does not reconstruct lost memory from your original documents.
 
 The retrieval index contains passages, document structure, filtering data and
-search representations derived from admitted sources and memory. Settings,
+search representations derived from indexed sources and memory. Settings,
 workspace registration, model files and operation journals have their own
 owners. A recovery operation names the files it replaces instead of treating
 the home directory as an undifferentiated backup. The
@@ -69,8 +69,8 @@ checkpoint escaping its work budget.
 
 ## Reusable database space
 
-Shared payload catalogs and the admission decision cache use incremental vacuum
-where their existing layout supports it. The same budgeting rule retains 16–64 MiB
+Shared payload catalogs use incremental vacuum where their existing layout
+supports it. The same budgeting rule retains 16–64 MiB
 of reusable pages for ordinary churn; measured volume free space below 512 MiB
 reduces that allowance to 1 MiB. A vacuum statement covers at most 256 pages, and
 a quantum covers at most 4,096. Catalog deletion also limits payload bytes per

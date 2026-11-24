@@ -27,12 +27,11 @@ class SourceCapture:
     data: bytes | None
 
 
-def capture_source(path, *, root, budget=None, destination=None, retain=False, observe=None,
+def capture_source(path, *, root, budget=None, destination=None, retain=False,
                    max_bytes=None) -> SourceCapture:
     """Bound work before reading and never follow growth beyond the opened size.
 
     A destination is an already exclusively created, caller-owned private file.
-    The observer receives bounded blocks from the same handle that is hashed.
     A file over its format's input limit is never read. Copying or keeping it,
     or exceeding an explicit ``max_bytes``, raises; a plain hash names it by its
     size, so every inventory of the unchanged file agrees.
@@ -45,7 +44,7 @@ def capture_source(path, *, root, budget=None, destination=None, retain=False, o
         if max_bytes is None and Path(path).suffix.lower() in DOCUMENT_EXTRACTION_SUFFIXES:
             max_bytes = document_input_limit(Path(path).suffix.lower())
         if max_bytes is not None and info.st_size > max_bytes:
-            if explicit or destination is not None or retain or observe is not None:
+            if explicit or destination is not None or retain:
                 raise DocumentLimitExceeded(path, f'input byte limit exceeded ({limit_size(max_bytes)})')
             identity = hashlib.sha256(b'daecore over-limit input\0%d' % info.st_size).hexdigest()
             return SourceCapture(identity, info.st_size, b'', None)
@@ -73,8 +72,6 @@ def capture_source(path, *, root, budget=None, destination=None, retain=False, o
                 kept.extend(block)
             if destination is not None:
                 destination.write(block)
-            if observe is not None:
-                observe(block, position, info.st_size)
             position += len(block)
         if destination is not None:
             destination.flush()

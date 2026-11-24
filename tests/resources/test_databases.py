@@ -7,7 +7,6 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import resources
-from daecore.admission.cache import AdmissionCachedDecision, AdmissionDecisionCache
 from daecore.artifact_observation import ArtifactObservation, ObservationBudget
 from daecore.backup.checkpoint.inventory import observe_managed
 from daecore.daemon_process.database_observation import observe_databases
@@ -45,8 +44,6 @@ def test_background_page_evidence_preserves_files_and_uses_the_existing_census(t
         chunk_projection.init_schema(index, embed_dim=3)
         index.commit()
         catalog_path = index.payloads.catalog.path
-    cache = AdmissionDecisionCache(home / 'admission' / 'decisions.sqlite3')
-    assert cache.store('a' * 64, 'b' * 64, AdmissionCachedDecision('admit', 'stage3', 'fixture', .8, False))
     immutable = home / 'backups' / 'immutable.enc'
     immutable.parent.mkdir()
     immutable.write_bytes(b'immutable fixture is never opened for page collection')
@@ -76,7 +73,6 @@ def test_background_page_evidence_preserves_files_and_uses_the_existing_census(t
     data = {item.path: item.database for item in measured if item.database is not None}
     assert data[str(home / 'meta.enc')].reclamation == 'reuse-only'
     assert data[str(catalog_path)].reclamation == 'incremental'
-    assert data[str(cache.path)].reclamation == 'incremental'
     assert all(item.usage.page_size == 4096 and item.main.complete for item in data.values())
     assert data[str(catalog_path)].main.logical == catalog_path.stat().st_size
     assert data[str(catalog_path)].main.allocated is not None

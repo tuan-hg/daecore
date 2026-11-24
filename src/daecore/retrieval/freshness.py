@@ -361,9 +361,8 @@ def workspace_matches_index(config: Config, *, sweep: SweepReport | None = None)
     """Whether one workspace's current files are exactly what the served index holds.
 
     ``config`` is the workspace's configuration pinned to the served index. Its
-    source files must show no change since indexing, its admission receipt must
-    come from this runtime's policy, and its discovery candidates must match
-    the inventory the index stored, by content.
+    source files must show no change since indexing, and its discovery
+    candidates must match the inventory the index stored, by content.
     """
     # Installation also needs the census count; reuse its sweep instead of
     # walking and hashing every file twice.
@@ -372,9 +371,6 @@ def workspace_matches_index(config: Config, *, sweep: SweepReport | None = None)
     if sweep is None:
         sweep = files_changed_since_indexed(config)
     if sweep.paths or sweep.degraded:
-        return False
-    report = getattr(config, 'admission_report', None)
-    if report is not None and discovery.admission_identity_drift(report, config.embedder_model):
         return False
     try:
         conn = connections.open_db_readonly(str(config.index_path), allow_wal=True, require_current_schema=True)

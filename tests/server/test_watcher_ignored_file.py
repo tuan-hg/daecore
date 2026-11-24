@@ -38,7 +38,6 @@ def test_an_edit_to_a_discovered_file_an_ignore_line_now_names_never_opens_it(mo
     from daecore.workspace.registry import load_registry
     from tests._helpers.watching import CorpusHarness
     from tests._server_test_helpers import configured_server
-    from tests.admission._support import _inject_stub_prototypes, _MarkerEmbedder
 
     configured_server(
         'schema_version = 2\n'
@@ -56,22 +55,13 @@ def test_an_edit_to_a_discovered_file_an_ignore_line_now_names_never_opens_it(mo
     guide = root / 'notes' / 'guide.md'
     guide.parent.mkdir()
     guide.write_text(_NOTE.format(title='guide'), encoding='utf-8')
-    # The admission gate's model stage and its reference documents answer at once.
-    _inject_stub_prototypes(monkeypatch)
-    teacher = _MarkerEmbedder({'JUNKMARK': [0., 1.]}, [1., 0.])
-    models = []
-
-    def admission_embedder(**_kwargs):
-        models.append('admission')
-        return SimpleNamespace(embed=lambda texts, **_options: teacher(texts), close=lambda: None)
-
-    monkeypatch.setattr(embedders, 'make_admission_embedder', admission_embedder)
     with mock.patch.dict(os.environ), mock.patch.object(embedders, 'make_embedder',
                                                          mock.Mock(return_value=_FakeEmbedder())):
         os.environ.pop('DAECORE_CLASSIFIER_DIR', None)
         global_build.build_global_index(load_config(repo_root=root), load_registry())
 
-    observers = []
+    models, observers = [], []
+    monkeypatch.setattr(embedders, 'make_embedder', lambda **_kwargs: models.append('embedder') or _FakeEmbedder())
 
     def observer():
         instance = PollingObserver(timeout=60)
@@ -84,7 +74,7 @@ def test_an_edit_to_a_discovered_file_an_ignore_line_now_names_never_opens_it(mo
         config = load_config(repo_root=root)
         served = workspace_resolution.resolve_workspace_config(
             load_registry().get('ws-test'), embedder_model=config.embedder_model,
-            manifest_index_path=config.index_path, persistent_admission_cache=False,
+            manifest_index_path=config.index_path,
         )
         return freshness.files_changed_since_indexed(served).paths
 
@@ -96,7 +86,6 @@ def test_an_edit_to_a_discovered_file_an_ignore_line_now_names_never_opens_it(mo
         guide.write_text(_NOTE.format(title='edited guide'), encoding='utf-8')
         # Sync now finds the workspace behind on this file.
         assert changed_for_sync() == (guide.resolve(),)
-        models.clear()
         with counted_opens(guide) as opens:
             harness.emit(FileModifiedEvent(str(guide)))
 

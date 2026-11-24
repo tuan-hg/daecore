@@ -3,9 +3,8 @@ from __future__ import annotations
 import subprocess
 from unittest import mock
 
-import daecore.admission.cascade as admission
+import daecore.admission.receipt as admission
 from daecore.admission.discovery import consider_discovery_file
-from daecore.admission.prototypes import RELEASE_BANDS
 
 
 def _write(path, text="useful prose"):
@@ -76,10 +75,10 @@ def test_one_file_leaves_the_ignore_file_list_to_the_workspace_receipt(tmp_path)
     document = tmp_path / "docs" / "guide.md"
     _write(document, "# Guide\n\nUseful operating guidance.\n")
 
-    one = admission.classify_discovery_file(
-        tmp_path, document, ignore_rules=WorkspaceIgnore(tmp_path, ()), bands=RELEASE_BANDS,
+    one = admission.receipt_for_file(
+        tmp_path, document, ignore_rules=WorkspaceIgnore(tmp_path, ()),
     )
-    whole = admission.classify_workspace(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, ()), bands=RELEASE_BANDS)
+    whole = admission.receipt_for_workspace(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, ()))
 
     assert one.discovery_inventory.ignore_files == ()
     assert whole.discovery_inventory.ignore_files != ()
@@ -90,10 +89,10 @@ def test_single_file_admission_does_not_enumerate_the_workspace(tmp_path):
     _write(document, "# Guide\n\nUseful operating guidance.\n")
 
     with mock.patch(
-        "daecore.admission.cascade.discover_candidates_with_report",
+        "daecore.admission.receipt.discover_candidates_with_report",
         side_effect=AssertionError("single-file admission enumerated the workspace"),
     ):
-        report = admission.classify_discovery_file(tmp_path, document, bands=RELEASE_BANDS)
+        report = admission.receipt_for_file(tmp_path, document)
 
     assert report.admitted_paths == ("docs/guide.md",)
     assert report.discovery_inventory is not None

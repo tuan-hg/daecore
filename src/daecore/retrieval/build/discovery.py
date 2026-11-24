@@ -14,7 +14,7 @@ from daecore.eligibility import expand_paths
 
 
 class DiscoveryInputsChangedError(RuntimeError):
-    """Discovery inputs changed after admission and before publication."""
+    """Discovery inputs changed after discovery and before publication."""
 
 
 class DiscoveryInputsDriftedError(DiscoveryInputsChangedError):
@@ -27,71 +27,6 @@ class DiscoveryInputsDriftedError(DiscoveryInputsChangedError):
     than a discard; a snapshot that is unavailable, incomplete, or
     unrevalidatable stays the base class and remains fail-closed.
     """
-
-
-class DiscoveryPolicyDriftError(DiscoveryInputsChangedError):
-    """A workspace's admission receipt was decided under another admission policy.
-
-    Its prototype, embedder or student identity differs from the runtime's, as
-    after an update that brings other inference libraries. Admitting one file
-    again cannot repair that; the whole workspace needs admission under the
-    current policy. ``drifted`` maps each differing identity to its receipt and
-    current values.
-    """
-
-    def __init__(self, drifted: dict[str, tuple[str | None, str | None]]):
-        self.drifted = dict(drifted)
-        changes = '; '.join(
-            f'{name} {_identity_change(receipt, current)}'
-            for name, (receipt, current) in self.drifted.items()
-        )
-        super().__init__(
-            f'discovery admission policy differs from the workspace receipt ({changes}); '
-            'the workspace needs admission again'
-        )
-
-
-def current_admission_identities(embedder_model: str) -> dict[str, str | None]:
-    """This runtime's prototype, embedder and student identities, as single-file admission stamps them.
-
-    No model loads: the identities come from package metadata and shipped artifacts.
-    """
-    from daecore.admission.identity import admission_embedder_fingerprint
-    from daecore.admission.prototypes import prototype_fingerprint
-    from daecore.admission.student import load_student_model
-
-    embedder = admission_embedder_fingerprint(embedder_model)
-    try:
-        student = str(load_student_model().fingerprint)
-    except Exception:  # noqa: BLE001 - admission stamps no student when it cannot load one
-        student = None
-    return {'prototype': prototype_fingerprint(embedder), 'embedder': embedder, 'student': student}
-
-
-def admission_identity_drift(report, embedder_model: str) -> dict[str, tuple[str | None, str | None]]:
-    """The admission identities in which ``report`` differs from this runtime's, as (receipt, current).
-
-    Empty when the receipt was decided under the current policy.
-    """
-    drifted = {}
-    for name, current in current_admission_identities(embedder_model).items():
-        receipt = getattr(report, f'{name}_fingerprint')
-        if receipt != current:
-            drifted[name] = (receipt, current)
-    return drifted
-
-
-def _identity_change(receipt: str | None, current: str | None) -> str:
-    """The first ``|`` component that differs between two identities, shortened for a log line."""
-    def shorten(text: str) -> str:
-        return text if len(text) <= 40 else text[:37] + '...'
-
-    receipt_parts = str(receipt).split('|')
-    current_parts = str(current).split('|')
-    for old, new in zip(receipt_parts, current_parts, strict=False):
-        if old != new:
-            return f'{shorten(old)} -> {shorten(new)}'
-    return f'{len(receipt_parts)} -> {len(current_parts)} components'
 
 
 def ws_discovery_inventory_key(workspace_id: str) -> str:
@@ -606,10 +541,8 @@ def _guard_declared_source_data_loss(
     (it sweeps only `CONVENTION_DOCUMENT_SUFFIXES`). Result: indexed knowledge gone,
     no error, no warning.
 
-    Polarity note: the admission cascade fails OPEN (uncertain → admit + flag)
-    to avoid MISSING new knowledge; this rebuild guard fails CLOSED to avoid
-    DESTROYING already-indexed knowledge. Both protect knowledge — keep them
-    distinct. The operator override is the SAME `DAECORE_ALLOW_EMPTY_REBUILD`
+    This rebuild guard fails CLOSED to avoid DESTROYING already-indexed
+    knowledge. The operator override is the SAME `DAECORE_ALLOW_EMPTY_REBUILD`
     the whole-index guard already uses.
 
     ALWAYS warns (stderr) for every zero-matching source — even on a first

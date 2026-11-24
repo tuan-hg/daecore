@@ -1,9 +1,8 @@
 # Documents and indexing
 
 A file becoming visible to Daecore is not the same as its content becoming
-searchable. Discovery finds candidates, admission decides which discovered
-content to keep, parsing extracts passages, and index publication makes a checked
-result available. Document structure and written links travel with those
+searchable. Discovery takes the eligible files, parsing extracts passages, and
+index publication makes a checked result available. Document structure and written links travel with those
 passages. This page follows an edited guide through that path and explains
 where a failure leaves the earlier index intact. For everyday commands, start
 with [ongoing use](../usage.md).
@@ -26,7 +25,7 @@ the registry identifies the workspace; [settings](../configuring.md#workspace-so
 describe what to read there. Agent memory consent has its own path; registering
 a workspace implies it only for Claude Code's memory of that project.
 
-## Document formats share one admission path
+## Document formats share one discovery path
 
 The [shared format policy](https://github.com/tuan-hg/daecore/blob/main/src/daecore/document_formats.py)
 defines automatic discovery for Markdown, text markup (reStructuredText,
@@ -42,8 +41,8 @@ discovery. This distinction keeps copied text corpora, run logs, structured
 datasets and other machine output from entering ordinary search merely because
 the parser can read them.
 
-Document providers validate the captured file's format and extract its text before
-the admission cascade samples it. They run in a separate process with a time
+Document providers validate the captured file's format and extract its text
+before the file is taken. They run in a separate process with a time
 limit and an OS allocation limit. Original bytes and their identity remain
 distinct from the generated text representation. No remote resources, macros
 or scripts are executed.
@@ -51,8 +50,8 @@ or scripts are executed.
 ## Declared sources and discovery take different routes
 
 A declared source is an explicit selection: one file, or one folder with the
-`files` lines it takes, plus parser options. Discovery considers the eligible
-remainder through the admission rules. The repository's own ignore files, then
+`files` lines it takes, plus parser options. Discovery takes the eligible
+remainder. The repository's own ignore files, then
 the installation and workspace ignore patterns, govern discovery; a declared
 source answers only to its own `files` lines. Declaring a source also does not
 override intrinsic filesystem safety boundaries. These differences are why
@@ -86,36 +85,27 @@ inventory can explain a failure but cannot justify publishing a complete
 replacement. This protects against a misleading rebuild that deletes earlier
 searchable material simply because a scan stopped before reaching it.
 
-## Admission judges discovered content
+## Discovery takes every eligible file
 
-The [admission cascade](https://github.com/tuan-hg/daecore/blob/main/src/daecore/admission/cascade.py)
-first applies path and structural checks, then a selective inexpensive classifier,
-then semantic scoring for the remaining uncertain candidates. The inexpensive
-classifier can admit suitable knowledge-shaped content or abstain; it does not
-exclude a file. Semantic scoring compares a bounded sample against shipped
-examples of useful knowledge and disposable output. Confident unwanted content
-can be excluded; uncertainty is retained and flagged for review.
-[How admission works](admission.md) explains each check and how to read a decision.
+The [eligibility rules](https://github.com/tuan-hg/daecore/blob/main/src/daecore/eligibility.py)
+decide from a file's name, place and size, and
+[discovery](https://github.com/tuan-hg/daecore/blob/main/src/daecore/admission/receipt.py)
+takes every file they leave in. Nothing judges what a file says. The one file
+left out after being read is a PDF, Word or PowerPoint document whose text
+cannot be extracted; its reason is stored.
+[How discovery chooses files](discovery.md) lists the rules and how to read a decision.
 
-An unavailable or failed semantic scorer also admits and flags rather than
-silently discarding uncertain knowledge. This fallback concerns the content
-decision, not permission to read an unsafe path or publish an incomplete capture.
-Samples include bounded regions from a document rather than assuming the opening
-lines represent everything. Exact decision reuse depends on matching content
-and policy identities; a cached result is not permanent permission for later
-bytes at the same filename.
+## The build reads the bytes it captured
 
-## The build reads the bytes that were admitted
-
-Admission can capture source bytes and bind them to a candidate inventory and
-the chosen policy. The [build discovery owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/retrieval/build/discovery.py)
+A build's discovery pass captures source bytes and binds them to a candidate
+inventory and the chosen policy. The [build discovery owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/retrieval/build/discovery.py)
 freezes per-source membership and validates those copies. Parsing then reads
 the captured inputs, not an unrelated later version fetched by filename. A
 changed or unverifiable copy refuses the build. A source plan is not safely
 reusable after its owned copies have been released.
 
 PDF, HTML, DOCX and PPTX extraction shares one bounded decoder within a build.
-Admission and parsing reuse a disk-backed result only for matching source bytes
+Capture and parsing reuse a disk-backed result only for matching source bytes
 and format. Each document keeps its own 30-second deadline. The memory limit
 belongs to the decoder process, which is recycled after 32 inputs; a memory
 limit or failure in a reused decoder counts only after a fresh decoder repeats
@@ -293,7 +283,7 @@ merely because the watcher saw its previous version.
 
 The [mutation owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/server/corpus_mutation.py)
 serializes the update against index publication. An unchanged content identity
-can avoid repeated admission and writes. Changed bytes pass
+can avoid repeated parsing and writes. Changed bytes pass
 through parsing and document construction; newly required passages are embedded
 before the database write transaction begins. Deletion and unchanged-content
 paths do not need to load an embedder simply to remove or retain existing rows.
@@ -358,7 +348,7 @@ for setup or daemon restart as the [settings page](../configuring.md) specifies.
 
 ## Reading completion and historical content
 
-The index stores admission decisions, parser dispositions and publication
+The index stores discovery decisions, parser dispositions and publication
 evidence alongside search data. These answer different questions: a file can
 be eligible but unreadable, parsed but empty, or included in a checked snapshot
 that still owes catch-up. `daecore sources`, status and Doctor expose the relevant

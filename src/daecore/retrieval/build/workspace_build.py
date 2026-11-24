@@ -171,7 +171,7 @@ def build_workspace_index(
                     'publication_incomplete': 'workspace-unavailable'}
 
     pcfg = workspace_config_override or workspace_resolution.resolve_workspace_config(
-        entry, embedder_model=effective_embedder, embed_for_admission=True,
+        entry, embedder_model=effective_embedder, freeze_inputs=True,
     )
     if pcfg is None:
         return global_build.build_global_index(config, registry,

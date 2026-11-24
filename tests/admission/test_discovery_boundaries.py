@@ -59,8 +59,8 @@ def test_discovered_source_glob_cannot_admit_an_unreviewed_sibling(tmp_path, mon
 
     approved = tmp_path / 'docs/approved.md'
     _write(approved, '# Approved\n\nKnown documentation.')
-    report = AdmissionReport(root=tmp_path, admitted=(FileVerdict('docs/approved.md', 'admit', 'stage1', 'test'),),
-                             rejected=(), unsure=())
+    report = AdmissionReport(root=tmp_path, admitted=(FileVerdict('docs/approved.md', 'admit', 'eligible', 'test'),),
+                             rejected=())
     config = Config(repo_root=tmp_path, config_path=tmp_path / 'config.toml', index_path=tmp_path / 'index.db',
                     embedder_model='test', reranker_model='test',
                     sources=sources_from_admission_report(report), admission_report=report)
@@ -110,14 +110,13 @@ def test_evaluation_logs_and_plain_text_need_a_declared_source(tmp_path):
 def test_the_admission_receipt_records_the_ignore_files_its_walk_read(tmp_path):
     import json
 
-    from daecore.admission.cascade import classify_workspace
-    from daecore.admission.prototypes import RELEASE_BANDS
+    from daecore.admission.receipt import receipt_for_workspace
     from daecore.admission.report_codec import report_from_payload, report_to_payload
 
     _write(tmp_path / '.git' / 'HEAD', 'ref: refs/heads/main\n')
     _write(tmp_path / '.gitignore', 'drafts/\n')
     _write(tmp_path / 'docs' / 'guide.md', '# Guide\n\nUseful operating guidance worth keeping.')
-    report = classify_workspace(tmp_path, embed_fn=None, bands=RELEASE_BANDS)
+    report = receipt_for_workspace(tmp_path)
 
     recorded = {Path(path): (in_tree, digest) for path, in_tree, digest in report.discovery_inventory.ignore_files}
     in_tree, digest = recorded[tmp_path / '.gitignore']
@@ -130,12 +129,11 @@ def test_the_admission_receipt_records_the_ignore_files_its_walk_read(tmp_path):
 
 
 def test_admission_and_its_publication_check_record_the_same_ignore_files(tmp_path):
-    from daecore.admission.cascade import classify_workspace
     from daecore.admission.discovery import (
         DEFAULT_NOISE_IGNORE_PATTERNS,
         capture_discovery_inventory,
     )
-    from daecore.admission.prototypes import RELEASE_BANDS
+    from daecore.admission.receipt import receipt_for_workspace
     from daecore.eligibility import ExcludedPath
     from daecore.ignore_policy import WorkspaceIgnore
 
@@ -145,7 +143,7 @@ def test_admission_and_its_publication_check_record_the_same_ignore_files(tmp_pa
     _write(tmp_path / 'docs' / 'deep' / '.gitignore', 'private.md\n')
     _write(tmp_path / 'docs' / 'deep' / 'guide.md', '# Guide\n\nUseful operating guidance worth keeping.')
     _write(tmp_path / 'docs' / 'deep' / 'private.md', '# Private\n\nKept out by its folder.')
-    report = classify_workspace(tmp_path, embed_fn=None, bands=RELEASE_BANDS)
+    report = receipt_for_workspace(tmp_path)
     captured = capture_discovery_inventory(
         tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, DEFAULT_NOISE_IGNORE_PATTERNS),
     )

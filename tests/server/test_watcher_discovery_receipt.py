@@ -1,4 +1,5 @@
-"""A live discovery delta judges its file against the receipt the served generation pins now."""
+"""A live discovery delta judges its file against the receipt the served generation pins now, and an
+ignore-file change asks for an ordinary rescan."""
 from __future__ import annotations
 
 import hashlib
@@ -11,21 +12,16 @@ from types import SimpleNamespace
 import pytest
 from watchdog.events import FileCreatedEvent, FileDeletedEvent, FileModifiedEvent
 
-from daecore.admission import cascade, prototypes
+from daecore.admission import receipt as receipts
 from daecore.admission.discovery import CandidateFingerprint, DiscoveryInventory
 from daecore.admission.report import AdmissionReport, FileVerdict
 from daecore.retrieval import delta as delta_module
 from daecore.retrieval import workspace_resolution
-from daecore.retrieval.build import discovery, ingest
 from daecore.storage.index import connections, metadata
 from tests._helpers.serving_index import generation_lease_when_free
 from tests._helpers.watching import wait_for
 
 GUIDE = 'notes/guide.md'
-# The admission identities this runtime reports; a receipt stamped otherwise was decided under another policy.
-_RUNTIME = {'prototype': 'prototype|runtime', 'embedder': 'embedder|runtime', 'student': 'student-runtime'}
-# Stamped by the runtime before an update that brought other inference libraries.
-_BEFORE_UPDATE = {**_RUNTIME, 'embedder': 'embedder|admission-runtime=old'}
 
 
 @dataclass(frozen=True)
@@ -41,21 +37,16 @@ class _CarriedConfig:
     discovery_inventory: object = None
 
 
-def _receipt(
-    root: Path, policy_hash: str, content: bytes, tag: str, *, identities=_RUNTIME, ignore_files=(),
-) -> AdmissionReport:
+def _receipt(root: Path, policy_hash: str, content: bytes, tag: str, *, ignore_files=()) -> AdmissionReport:
     inventory = DiscoveryInventory(
         (CandidateFingerprint(GUIDE, hashlib.sha256(content).hexdigest()),), ignore_sha256=policy_hash,
         ignore_files=ignore_files,
     )
     return AdmissionReport(
         root=root,
-        admitted=(FileVerdict(GUIDE, 'admit', 'stage1', 'fixture', discovered_by='cascade'),),
-        # Names the receipt a delta was judged against: admitting one file again keeps every other verdict.
-        rejected=(FileVerdict(f'receipt-{tag}.md', 'reject', 'stage1', 'fixture'),),
-        unsure=(), discovery_inventory=inventory,
-        prototype_fingerprint=identities['prototype'], embedder_fingerprint=identities['embedder'],
-        student_fingerprint=identities['student'],
+        admitted=(FileVerdict(GUIDE, 'admit', 'eligible', 'fixture', discovered_by='cascade'),),
+        # Names the receipt a delta was judged against: taking one file again keeps every other verdict.
+        rejected=(FileVerdict(f'receipt-{tag}.md', 'reject', 'extraction', 'fixture'),), discovery_inventory=inventory,
     )
 
 
@@ -82,21 +73,9 @@ def _publish_declared_only(index_path: Path, sources=()) -> None:
         conn.commit()
 
 
-@dataclass(frozen=True)
-class _Served:
-    """What the published receipt records: admission identities and the ignore files its walk read."""
-
-    identities: dict
-    ignore_files: tuple = ()
-
-
 @pytest.fixture
 def discovered_corpus(monkeypatch, request):
-    """A served cascade workspace whose published receipt carries ``request.param`` (default: current identities).
-
-    The parameter is the receipt's admission identities, or a `_Served` that
-    also lists the ignore files the receipt's walk read.
-    """
+    """A served cascade workspace whose published receipt lists ``request.param`` as the ignore files its walk read."""
     import watchdog.observers
     from watchdog.observers.polling import PollingObserver
 
@@ -129,7 +108,6 @@ def discovered_corpus(monkeypatch, request):
 
     monkeypatch.setattr(watchdog.observers, 'Observer', observer)
     monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=True))
-    monkeypatch.setattr(discovery, 'current_admission_identities', lambda _model: dict(_RUNTIME))
     serving = get_context()
     base = serving.config().index_path
     create_index(base)
@@ -138,14 +116,12 @@ def discovered_corpus(monkeypatch, request):
         metadata.set_meta(conn, 'authority_geometry_hash', serving.config().authority_geometry_hash)
         conn.commit()
     policy = resolve_workspace_policy(load_authority_document(), 'ws-test')
-    served = getattr(request, 'param', _RUNTIME)
-    if not isinstance(served, _Served):
-        served = _Served(served)
-    if served.ignore_files:
+    ignore_files = getattr(request, 'param', ())
+    if ignore_files:
         (root / '.gitignore').write_bytes(b'drafts/\n')
     _publish(base, policy, _receipt(
-        root, policy.policy_hash, guide.read_bytes(), 'before-update', identities=served.identities,
-        ignore_files=tuple((str(root / path), in_tree, digest) for path, in_tree, digest in served.ignore_files),
+        root, policy.policy_hash, guide.read_bytes(), 'before-update',
+        ignore_files=tuple((str(root / path), in_tree, digest) for path, in_tree, digest in ignore_files),
     ))
     serving.watchers.start_corpus()
     yield SimpleNamespace(
@@ -157,12 +133,11 @@ def discovered_corpus(monkeypatch, request):
 def test_a_delta_uses_the_receipt_published_after_its_workspace_was_routed(discovered_corpus, monkeypatch):
     corpus = discovered_corpus
     # The watcher routed this workspace under the old receipt. A rebuild in
-    # another process then publishes the receipt the current runtime decides.
+    # another process then publishes a newer one.
     corpus.guide.write_bytes(b'# Guide\n\nEdited notes.\n')
     current = _receipt(corpus.root, corpus.policy.policy_hash, corpus.guide.read_bytes(), 'after-update')
     _publish(corpus.base, corpus.policy, current)
-    monkeypatch.setattr(prototypes, 'admission_bands', lambda _model: None)
-    monkeypatch.setattr(cascade, 'classify_discovery_file', lambda *_args, **_kwargs: current)
+    monkeypatch.setattr(receipts, 'receipt_for_file', lambda *_args, **_kwargs: current)
     judged = []
 
     def delta(config, _path, **_kwargs):
@@ -189,7 +164,7 @@ def test_an_unreadable_published_receipt_defers_the_delta_until_it_reads(discove
     carried = _receipt(corpus.root, corpus.policy.policy_hash, corpus.guide.read_bytes(), 'before-update')
     _publish(corpus.base, corpus.policy, replace(
         carried,
-        admitted=carried.admitted + (FileVerdict('notes/sibling.md', 'admit', 'stage1', 'fixture'),),
+        admitted=carried.admitted + (FileVerdict('notes/sibling.md', 'admit', 'eligible', 'fixture'),),
         discovery_inventory=replace(carried.discovery_inventory, candidates=(
             *carried.discovery_inventory.candidates,
             CandidateFingerprint('notes/sibling.md', hashlib.sha256(sibling.read_bytes()).hexdigest()),
@@ -197,8 +172,7 @@ def test_an_unreadable_published_receipt_defers_the_delta_until_it_reads(discove
     ))
     corpus.guide.write_bytes(b'# Guide\n\nEdited notes.\n')
     current = _receipt(corpus.root, corpus.policy.policy_hash, corpus.guide.read_bytes(), 'before-update')
-    monkeypatch.setattr(prototypes, 'admission_bands', lambda _model: None)
-    monkeypatch.setattr(cascade, 'classify_discovery_file', lambda *_args, **_kwargs: current)
+    monkeypatch.setattr(receipts, 'receipt_for_file', lambda *_args, **_kwargs: current)
     judged = []
 
     def delta(config, _path, **_kwargs):
@@ -231,14 +205,13 @@ def test_a_publication_that_newly_rejects_a_deleted_path_routes_it_to_discovery(
     # Published after routing: the carried receipt never heard of this path.
     _publish(corpus.base, corpus.policy, replace(
         previous,
-        rejected=(FileVerdict('notes/rejected.md', 'reject', 'stage1', 'fixture'),),
+        rejected=(FileVerdict('notes/rejected.md', 'reject', 'extraction', 'fixture'),),
         discovery_inventory=replace(previous.discovery_inventory, candidates=(
             *previous.discovery_inventory.candidates, CandidateFingerprint('notes/rejected.md', 'f' * 64),
         )),
     ))
     gone = replace(previous, admitted=(), discovery_inventory=replace(previous.discovery_inventory, candidates=()))
-    monkeypatch.setattr(prototypes, 'admission_bands', lambda _model: None)
-    monkeypatch.setattr(cascade, 'classify_discovery_file',
+    monkeypatch.setattr(receipts, 'receipt_for_file',
                         lambda _root, path, **_kwargs: gone if path == deleted else previous)
     judged = []
 
@@ -282,9 +255,8 @@ def _route_under_new_policy(corpus, request, stanza):
 
 
 def _stub_admission(corpus, monkeypatch, tag: str) -> list:
-    """Classify with ``tag`` under whatever policy is asked; record each judged delta."""
-    monkeypatch.setattr(prototypes, 'admission_bands', lambda _model: None)
-    monkeypatch.setattr(cascade, 'classify_discovery_file', lambda _root, _path, **kwargs: _receipt(
+    """Take the file with ``tag`` under whatever policy is asked; record each judged delta."""
+    monkeypatch.setattr(receipts, 'receipt_for_file', lambda _root, _path, **kwargs: _receipt(
         corpus.root, kwargs['policy_hash'], corpus.guide.read_bytes(), tag,
     ))
     judged = []
@@ -390,62 +362,6 @@ def test_an_event_routed_before_another_policy_was_published_runs_under_that_pol
     assert not corpus.harness.receipts('error')
 
 
-@pytest.mark.parametrize(('field', 'receipt_value', 'current_value', 'shown'), [
-    ('prototype_fingerprint', 'prototype|bands=a1', 'prototype|bands=b2', 'prototype bands=a1 -> bands=b2'),
-    ('embedder_fingerprint', 'model|admission-runtime=d4c8', 'model|admission-runtime=7f05',
-     'embedder admission-runtime=d4c8 -> admission-runtime=7f05'),
-    ('student_fingerprint', 'student-old', 'student-new', 'student student-old -> student-new'),
-])
-def test_a_receipt_from_another_admission_policy_is_refused_before_admission_runs(
-    tmp_path, monkeypatch, field, receipt_value, current_value, shown,
-):
-    name = field.removesuffix('_fingerprint')
-    guide = tmp_path / 'notes' / 'guide.md'
-    guide.parent.mkdir()
-    guide.write_bytes(b'# Guide\n')
-    receipt = replace(_receipt(tmp_path, 'a' * 64, guide.read_bytes(), 'same'), **{field: receipt_value})
-    monkeypatch.setattr(discovery, 'current_admission_identities', lambda _model: {**_RUNTIME, name: current_value})
-    monkeypatch.setattr(prototypes, 'admission_bands', lambda _model: None)
-
-    def classify(*_args, **_kwargs):
-        raise AssertionError('a receipt from another policy reached admission')
-
-    monkeypatch.setattr(cascade, 'classify_discovery_file', classify)
-    config = SimpleNamespace(
-        repo_root=tmp_path, admission_report=receipt, embedder_model='model',
-        ignore_patterns=(), policy_hash='a' * 64,
-    )
-
-    with pytest.raises(discovery.DiscoveryPolicyDriftError) as caught:
-        ingest.reconcile_discovered_admission(config, GUIDE, present=True)
-
-    assert caught.value.drifted == {name: (receipt_value, current_value)}
-    assert shown in str(caught.value)
-
-
-def test_the_runtime_identities_are_the_ones_single_file_admission_stamps(tmp_path):
-    from daecore.admission.identity import admission_embedder_fingerprint
-    from daecore.storage.index.model_policy import EMBED_MODEL
-
-    guide = tmp_path / GUIDE
-    guide.parent.mkdir()
-    guide.write_bytes(b'# Release review\n\nThe team reviews each release on Friday.\n')
-    no_cache = SimpleNamespace(lookup_many=lambda *_args: {}, store_many=lambda _rows: None)
-    # No embedder: a model-free pass stamps the same identities a full one does.
-    stamped = cascade.classify_discovery_file(
-        tmp_path, guide, embedder_fingerprint=admission_embedder_fingerprint(EMBED_MODEL),
-        bands=prototypes.admission_bands(EMBED_MODEL), decision_cache=no_cache,
-    )
-
-    assert stamped.student_fingerprint, 'the packaged student must take part in the comparison'
-    assert discovery.current_admission_identities(EMBED_MODEL) == {
-        'prototype': stamped.prototype_fingerprint,
-        'embedder': stamped.embedder_fingerprint,
-        'student': stamped.student_fingerprint,
-    }
-    assert discovery.admission_identity_drift(stamped, EMBED_MODEL) == {}
-
-
 def test_only_a_published_receipt_for_the_current_policy_replaces_the_carried_one(tmp_path):
     from tests._helpers.serving_index import create_index
 
@@ -521,38 +437,10 @@ def test_published_state_that_cannot_be_trusted_is_never_mistaken_for_none(tmp_p
         workspace_resolution.with_published_discovery(carried)
 
 
-def _admission_requests(corpus) -> list[str]:
-    return [row['scope'] for row in corpus.harness.receipts('config_rebuild_queued')
-            if row.get('trigger') == 'admission-drift']
-
-
-def _observer(corpus, *, synchronous: bool):
-    """The daemon's configuration observer over this corpus, retrying at once."""
-    from daecore.config import load_authority_document
-    from daecore.server.config_observer import ConfigObserver
-
-    watchers = corpus.harness.serving.watchers
-    return ConfigObserver(
-        serving=corpus.harness.serving, baseline_doc=load_authority_document(),
-        rebuild_workspace=watchers.rebuild_workspace, rebuild_all=watchers.rebuild_all,
-        readmission_failed=watchers.readmission_failed,
-        synchronous=synchronous, retry_base_seconds=0,
-    )
-
-
-class _Dispatcher(list):
-    """Records each workspace the watcher hands to the configuration observer for admission."""
-
-    def __call__(self, scope, *, readmission=False):
-        assert readmission, 'an admission request must say so, or its failure pauses everything'
-        self.append(scope)
-
-
 class _Rescans(list):
     """Records each workspace the watcher hands over for an ordinary rescan."""
 
-    def __call__(self, scope, *, readmission=False):
-        assert not readmission, 'a rescan is an ordinary rebuild, not an admission request'
+    def __call__(self, scope):
         self.append(scope)
 
 
@@ -560,8 +448,8 @@ _DRAFTS_DIGEST = hashlib.sha256(b'drafts/\n').hexdigest()
 
 
 @pytest.mark.parametrize(('discovered_corpus', 'rescanned'), [
-    (_Served(_RUNTIME, (('.gitignore', True, _DRAFTS_DIGEST),)), []),
-    (_Served(_RUNTIME, (('.gitignore', True, hashlib.sha256(b'old/\n').hexdigest()),)), ['ws-test']),
+    ((('.gitignore', True, _DRAFTS_DIGEST),), []),
+    ((('.gitignore', True, hashlib.sha256(b'old/\n').hexdigest()),), ['ws-test']),
 ], ids=['unchanged', 'edited-while-stopped'], indirect=['discovered_corpus'])
 def test_starting_the_watcher_rescans_a_workspace_whose_ignore_files_changed(discovered_corpus, rescanned):
     watchers = discovered_corpus.harness.serving.watchers
@@ -592,275 +480,43 @@ def test_a_gitignore_edit_rescans_its_workspace_unless_discovery_skips_its_folde
     assert handed == ['ws-test']
 
 
-@pytest.mark.parametrize('discovered_corpus', [_BEFORE_UPDATE], indirect=True)
-def test_an_edit_judged_by_a_receipt_from_another_policy_waits_for_its_workspace_admission(
-    discovered_corpus, monkeypatch,
-):
-    corpus = discovered_corpus
-    watchers = corpus.harness.serving.watchers
-    classified = []
-
-    def classify(_root, _path, **kwargs):
-        classified.append(kwargs['policy_hash'])
-        return _receipt(corpus.root, kwargs['policy_hash'], corpus.guide.read_bytes(), 'admitted-again')
-
-    monkeypatch.setattr(prototypes, 'admission_bands', lambda _model: None)
-    monkeypatch.setattr(cascade, 'classify_discovery_file', classify)
-    judged = []
-
-    def delta(config, _path, **_kwargs):
-        judged.append(_receipt_tags(config.admission_report))
-        return {'action': 'modified', 'source_path': GUIDE, 'inserted': 1, 'deleted': 1,
-                'unchanged': 0, 'chunk_count': 1}
-
-    monkeypatch.setattr(delta_module, 'delta_update_for_file', delta)
-    dispatched = _Dispatcher()
-
-    corpus.guide.write_bytes(b'# Guide\n\nEdited after the update.\n')
-    corpus.harness.emit(FileModifiedEvent(str(corpus.guide)))
-
-    # The edit was judged, deferred and kept, with no admission run against the stale receipt.
-    wait_for(lambda: watchers.snapshot()['corpus']['oldest_deferred_age_seconds'] is not None)
-    for _tick in range(2):
-        watchers.reconcile_corpus(on_available=dispatched)
-    assert dispatched == ['ws-test'] and _admission_requests(corpus) == ['ws-test']
-    assert watchers.snapshot()['corpus']['readmission_pending'] == ['ws-test']
-    assert classified == [] and judged == []
-    # The background rebuild publishes a receipt decided under the current policy.
-    _publish(corpus.base, corpus.policy, _receipt(
-        corpus.root, corpus.policy.policy_hash, corpus.guide.read_bytes(), 'rebuilt',
-    ))
-    watchers.workspaces_republished(('ws-test',))
-
-    wait_for(lambda: corpus.harness.receipts('modified'))
-    assert judged == [['receipt-rebuilt.md']]
-    assert watchers.snapshot()['corpus']['readmission_pending'] == []
-    assert dispatched == ['ws-test']
-    assert not corpus.harness.receipts('error')
-
-
-@pytest.mark.parametrize(('discovered_corpus', 'requested'), [
-    (_RUNTIME, []), (_BEFORE_UPDATE, ['ws-test']),
-], ids=['current', 'another-policy'], indirect=['discovered_corpus'])
-def test_starting_the_watcher_asks_for_admission_only_when_the_served_receipt_drifted(
-    discovered_corpus, requested,
-):
-    watchers = discovered_corpus.harness.serving.watchers
-    dispatched = _Dispatcher()
-
-    def not_ready(_scope, **_kwargs):
-        raise OSError('configuration observer not ready')
-
-    # No edit is needed: routing read the served receipt when the watcher started.
-    # A hand-over that fails keeps the request for the next tick.
-    assert watchers.reconcile_corpus(on_available=not_ready) is None
-    for _tick in range(2):
-        watchers.reconcile_corpus(on_available=dispatched)
-
-    assert dispatched == requested and _admission_requests(discovered_corpus) == requested
-    assert watchers.snapshot()['corpus']['readmission_pending'] == requested
-
-
-@pytest.mark.parametrize('discovered_corpus', [_BEFORE_UPDATE], indirect=True)
-@pytest.mark.parametrize('published', [_RUNTIME, _BEFORE_UPDATE], ids=['admitted-again', 'still-another-policy'])
-def test_a_receipt_still_drifted_after_admission_pauses_the_workspace_instead_of_rebuilding_again(
-    discovered_corpus, monkeypatch, published,
-):
-    from daecore.corpus_pause import read_corpus_pause
-
-    corpus = discovered_corpus
-    watchers = corpus.harness.serving.watchers
-    _stub_admission(corpus, monkeypatch, 'rebuilt')
-    dispatched = _Dispatcher()
-    watchers.reconcile_corpus(on_available=dispatched)
-    assert dispatched == ['ws-test']
-    _publish(corpus.base, corpus.policy, _receipt(
-        corpus.root, corpus.policy.policy_hash, corpus.guide.read_bytes(), 'rebuilt', identities=published,
-    ))
-    watchers.workspaces_republished(('ws-test',))
-    # A caller that read the receipt the rebuild replaced reports the old drift.
-    config = SimpleNamespace(
-        workspace_id='ws-test', index_path=corpus.base, repo_root=corpus.root, embedder_model='model',
-    )
-    drift = {'embedder': (_BEFORE_UPDATE['embedder'], _RUNTIME['embedder'])}
-
-    if published is _RUNTIME:
-        outcome = watchers.readmission_needed(config, drift)
-    else:
-        # The startup replay retries against the drifted receipt and briefly holds the lease.
-        outcome = wait_for(lambda: watchers.readmission_needed(config, drift))
-
-    watchers.reconcile_corpus(on_available=dispatched)
-    assert dispatched == ['ws-test']
-    pause = read_corpus_pause(scope='ws-test')
-    if published is _RUNTIME:
-        # The served receipt is current: nothing is left to admit, and nothing pauses.
-        assert outcome is None and pause is None
-        assert watchers.snapshot()['corpus']['readmission_pending'] == []
-        # The replayed edit applies under the current receipt, which settles the workspace.
-        wait_for(lambda: corpus.harness.receipts('modified'))
-        # Settled, a later receipt from another policy asks for admission again.
-        _publish(corpus.base, corpus.policy, _receipt(
-            corpus.root, corpus.policy.policy_hash, corpus.guide.read_bytes(), 'later', identities=_BEFORE_UPDATE,
-        ))
-        assert watchers.readmission_needed(config, drift) is None
-        watchers.reconcile_corpus(on_available=dispatched)
-        assert dispatched == ['ws-test', 'ws-test'] and read_corpus_pause(scope='ws-test') is None
-    else:
-        assert outcome is True
-        assert (pause.reason, pause.required_action) == ('admission_policy_drift', 'daecore refresh')
-        assert [row['reason'] for row in corpus.harness.receipts('watcher_paused')] == ['admission_policy_drift']
-
-
-@pytest.mark.parametrize('discovered_corpus', [_BEFORE_UPDATE], indirect=True)
-def test_the_guard_waits_while_a_publication_may_be_replacing_the_receipt(discovered_corpus):
-    import threading
-
-    from daecore.corpus_pause import read_corpus_pause
-
-    corpus = discovered_corpus
-    watchers = corpus.harness.serving.watchers
-    watchers.reconcile_corpus(on_available=_Dispatcher())
-    config = SimpleNamespace(
-        workspace_id='ws-test', index_path=corpus.base, repo_root=corpus.root, embedder_model='model',
-    )
-    drift = {'embedder': (_BEFORE_UPDATE['embedder'], _RUNTIME['embedder'])}
-    held, release = threading.Event(), threading.Event()
-
-    def publisher():
-        with generation_lease_when_free(corpus.base):
-            held.set()
-            assert release.wait(30)
-
-    thread = threading.Thread(target=publisher)
-    thread.start()
-    try:
-        assert held.wait(60)
-        # The rebuild lands while a publication owns the lease: its receipt may
-        # replace this one, so nothing pauses. Marked any earlier, the startup
-        # replay could pause the workspace before the lease is taken.
-        watchers.workspaces_republished(('ws-test',))
-        assert watchers.readmission_needed(config, drift) is None
-        assert read_corpus_pause(scope='ws-test') is None
-    finally:
-        release.set()
-        thread.join(5)
-    # The startup replay may still take the lease for a moment between its retries.
-    assert wait_for(lambda: watchers.readmission_needed(config, drift)) is True
-    assert read_corpus_pause(scope='ws-test').reason == 'admission_policy_drift'
-
-
-@pytest.mark.parametrize('discovered_corpus', [_BEFORE_UPDATE], indirect=True)
-def test_a_workspace_turned_off_is_not_reported_as_awaiting_admission(discovered_corpus):
-    from daecore.workspace.config_transaction import set_workspace_disabled
-
-    watchers = discovered_corpus.harness.serving.watchers
-
-    def pending():
-        corpus = watchers.snapshot()['corpus']
-        return corpus['readmission_pending'], corpus['readmission_pending_count']
-
-    assert pending() == (['ws-test'], 1)
-    set_workspace_disabled('ws-test', True)
-    assert pending() == ([], 0)
-
-
 def _pause_reasons() -> dict[str, str]:
     from daecore.corpus_pause import read_corpus_pauses
 
     return {pause.scope: pause.reason for pause in read_corpus_pauses()}
 
 
-@pytest.mark.parametrize('discovered_corpus', [_BEFORE_UPDATE], indirect=True)
-@pytest.mark.parametrize('case', [
-    'failing', 'lease-held', 'configuration-first', 'configuration-after', 'refreshed-meanwhile',
-])
-def test_a_failing_admission_pauses_only_its_workspace_and_a_held_lease_is_backpressure(
+@pytest.mark.parametrize('case', ['failing', 'lease-held'])
+def test_a_failing_rescan_pauses_the_installation_and_a_held_lease_is_backpressure(
     discovered_corpus, monkeypatch, case,
 ):
+    from daecore.config import load_authority_document
     from daecore.retrieval import rebuild
+    from daecore.server.config_observer import ConfigObserver
     from daecore.storage.index.generations import GenerationLeaseHeldError
 
     corpus = discovered_corpus
     watchers = corpus.harness.serving.watchers
-    _stub_admission(corpus, monkeypatch, 'refreshed')
     attempts = []
 
     def unavailable(*_args, **_kwargs):
         attempts.append(case)
-        if case == 'refreshed-meanwhile' and len(attempts) == 3:
-            # A refresh in another process publishes a current receipt during the last attempt.
-            _publish(corpus.base, corpus.policy, _receipt(
-                corpus.root, corpus.policy.policy_hash, corpus.guide.read_bytes(), 'refreshed',
-            ))
         raise (GenerationLeaseHeldError if case == 'lease-held' else OSError)('the index is busy')
 
     monkeypatch.setattr(rebuild, 'rebuild_index', unavailable)
-    observer = _observer(corpus, synchronous=True)
-    if case == 'configuration-first':
-        # A configuration change queued for the same workspace keeps its installation-wide handling.
-        observer.dispatch_scope('ws-test')
-
+    observer = ConfigObserver(
+        serving=corpus.harness.serving, baseline_doc=load_authority_document(),
+        rebuild_workspace=watchers.rebuild_workspace, rebuild_all=watchers.rebuild_all,
+        synchronous=True, retry_base_seconds=0,
+    )
+    (corpus.root / '.gitignore').write_bytes(b'notes/\n')
+    corpus.harness.emit(FileCreatedEvent(str(corpus.root / '.gitignore')))
     watchers.reconcile_corpus(on_available=observer.dispatch_scope)
-    if case == 'configuration-after':
-        # A configuration change for a workspace queued for admission takes it over.
-        observer.dispatch_scope('ws-test')
 
+    for _tick in range(6):
+        observer.poll()
     if case == 'lease-held':
-        for _tick in range(6):
-            observer.poll()
         # Another publisher's lease is backpressure: retried every tick, never counted, never paused.
         assert len(attempts) >= 4 and _pause_reasons() == {}
-    elif case == 'failing':
-        # The last failure pauses this workspace alone. The guard behind it may
-        # meet the startup replay's lease, which only asks the observer to retry.
-        wait_for(lambda: observer.poll() or _pause_reasons())
-        assert len(attempts) >= 3 and _pause_reasons() == {'ws-test': 'admission_rebuild_failed'}
-    elif case == 'refreshed-meanwhile':
-        # The served receipt was repaired before the last failure counted: nothing pauses.
-        wait_for(lambda: observer.poll() or (
-            len(attempts) >= 3 and watchers.snapshot()['corpus']['readmission_pending'] == []
-        ))
-        for _tick in range(3):
-            observer.poll()
-        assert _pause_reasons() == {}
     else:
-        for _tick in range(6):
-            observer.poll()
-        # In either order the configuration handling owns the failures. Every
-        # dispatch restarts its budget, so the second dispatch bought one more
-        # attempt before the installation pause.
-        assert len(attempts) == 4 and _pause_reasons() == {'*': 'global_config_rebuild_failed'}
-
-
-@pytest.mark.parametrize('discovered_corpus', [_BEFORE_UPDATE], indirect=True)
-def test_an_admission_request_for_a_running_configuration_rebuild_keeps_its_handling(
-    discovered_corpus, monkeypatch,
-):
-    import threading
-
-    from daecore.retrieval import rebuild
-
-    corpus = discovered_corpus
-    watchers = corpus.harness.serving.watchers
-    _stub_admission(corpus, monkeypatch, 'unused')
-    running, release = threading.Event(), threading.Event()
-    attempts = []
-
-    def failing(*_args, **_kwargs):
-        attempts.append(True)
-        if len(attempts) == 1:
-            running.set()
-            assert release.wait(5)
-        raise OSError('the index is busy')
-
-    monkeypatch.setattr(rebuild, 'rebuild_index', failing)
-    observer = _observer(corpus, synchronous=False)
-    observer.dispatch_scope('ws-test')
-    assert running.wait(5)
-    # While that configuration rebuild runs, the watcher hands over admission for the same workspace.
-    watchers.reconcile_corpus(on_available=observer.dispatch_scope)
-    release.set()
-
-    wait_for(lambda: observer.poll() or _pause_reasons())
-    assert _pause_reasons() == {'*': 'global_config_rebuild_failed'}
+        assert len(attempts) == 3 and _pause_reasons() == {'*': 'global_config_rebuild_failed'}

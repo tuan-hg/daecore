@@ -2,9 +2,6 @@
  "agent_use->assurance_runtime": [
   "agent_use/capabilities.py"
  ],
- "artifact_cleanup->admission": [
-  "artifact_cleanup.py"
- ],
  "artifact_cleanup->backup": [
   "artifact_cleanup.py"
  ],
@@ -114,8 +111,7 @@
   "security/key_material/__init__.py"
  ],
  "server->admission": [
-  "server/watch_routing.py",
-  "server/watcher.py"
+  "server/watch_routing.py"
  ],
  "server->setup": [
   "server/health.py"

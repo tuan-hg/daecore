@@ -12,10 +12,9 @@ def _report(root: Path, *paths: str) -> AdmissionReport:
     return AdmissionReport(
         root=root,
         admitted=tuple(
-            FileVerdict(path, "admit", "stage1", "test") for path in paths
+            FileVerdict(path, "admit", 'eligible', "test") for path in paths
         ),
         rejected=(),
-        unsure=(),
     )
 
 

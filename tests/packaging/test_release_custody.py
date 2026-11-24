@@ -46,9 +46,6 @@ RUNTIME_PAYLOAD: dict[str, bytes] = {
     'daecore/relay_support/transport.py': b'def main():\n    return 0\n',
     'daecore/setup/templates/constitution-section.md.tmpl': b'# template\n',
     'daecore/scripts/mcp_launcher.py': b'def main():\n    return 0\n',
-    'daecore/data/admission_prototypes.jsonl': b'{"id": 1}\n',
-    'daecore/data/admission_student.json': b'{"weights": []}\n',
-    'daecore/data/admission_student.provenance.json': b'{"evidence": []}\n',
     'daecore/data/rerank_calibration.json': b'{"calibrations": []}\n',
     'daecore/templates/global-config.toml': b'[global]\n',
     'daecore/_release/python-version': b'3.14.8\n',
@@ -339,12 +336,12 @@ def test_wheel_missing_a_required_member_fails(build_release, tmp_path: Path) ->
 def test_source_archive_missing_a_required_member_fails(build_release, tmp_path: Path) -> None:
     payload = {
         k: v for k, v in RUNTIME_PAYLOAD.items()
-        if k != 'daecore/data/admission_student.json'
+        if k != 'daecore/data/rerank_calibration.json'
     }
     sdist_path = write_sdist(tmp_path / f'daecore-{VERSION}.tar.gz', payload=payload)
     contents = build_release.read_sdist(sdist_path, VERSION)
 
-    with pytest.raises(build_release.ReleaseError, match='admission_student.json'):
+    with pytest.raises(build_release.ReleaseError, match='rerank_calibration.json'):
         build_release.require_runtime_payload('source archive', contents.runtime)
 
 
@@ -403,9 +400,7 @@ def test_removing_a_package_data_declaration_fails_the_build(build_release) -> N
             'artifacts': [
                 'src/daecore/setup/templates/**',
                 'src/daecore/scripts/**',
-                'src/daecore/data/admission_prototypes.jsonl',
-                # admission_student.json / .provenance.json deliberately dropped
-                'src/daecore/data/rerank_calibration.json',
+                # rerank_calibration.json deliberately dropped
                 'src/daecore/templates/global-config.toml',
                 'src/daecore/_release/**',
             ],
@@ -413,7 +408,7 @@ def test_removing_a_package_data_declaration_fails_the_build(build_release) -> N
         }}}}},
     }
 
-    with pytest.raises(build_release.ReleaseError, match='admission_student.json'):
+    with pytest.raises(build_release.ReleaseError, match='rerank_calibration.json'):
         build_release.require_declarations_cover_required_payload(pyproject)
 
 
@@ -426,7 +421,7 @@ def test_package_declaration_alone_does_not_cover_data_assets(build_release) -> 
         }}}}},
     }
 
-    with pytest.raises(build_release.ReleaseError, match='admission_prototypes.jsonl'):
+    with pytest.raises(build_release.ReleaseError, match='rerank_calibration.json'):
         build_release.require_declarations_cover_required_payload(pyproject)
 
 

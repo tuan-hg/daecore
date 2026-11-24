@@ -50,20 +50,9 @@ def _resolved_hybrid_config(tmp_path: Path):
     config = workspace_resolution.resolve_workspace_config(
         entry,
         embedder_model=model_policy.EMBED_MODEL,
-        persistent_admission_cache=False,
     )
     assert config is not None
     return config, document
-
-
-def test_declared_sources_cannot_hide_an_unqualified_discovery_model(tmp_path):
-    from daecore.admission.prototypes import UnqualifiedAdmissionEmbedder
-
-    repo = tmp_path / 'repo'
-    repo.mkdir()
-    entry = _stanza_workspace(repo, 'ws-invalid', '[[workspace."ws-invalid".sources]]\nname = "docs"\npath = "docs"\nfiles = ["/*.md"]')
-    with pytest.raises(UnqualifiedAdmissionEmbedder, match='qualified models:'):
-        workspace_resolution.resolve_workspace_config(entry, embedder_model='unqualified/model', persistent_admission_cache=False)
 
 
 def test_declared_overlap_stays_single_sourced_with_discovery_remainder(tmp_path):
@@ -81,7 +70,6 @@ def test_declared_overlap_stays_single_sourced_with_discovery_remainder(tmp_path
     config = workspace_resolution.resolve_workspace_config(
         entry,
         embedder_model=model_policy.EMBED_MODEL,
-        persistent_admission_cache=False,
     )
     assert config is not None
 
@@ -163,7 +151,6 @@ def test_long_declared_overlap_uses_logical_path_identity(tmp_path):
     config = workspace_resolution.resolve_workspace_config(
         entry,
         embedder_model=model_policy.EMBED_MODEL,
-        persistent_admission_cache=False,
     )
 
     assert config is not None

@@ -160,7 +160,6 @@ LAYERS = {
             'daecore.inference.webgpu',
         ),
         'profile': (
-            'daecore.inference.admission_teacher',
             'daecore.inference.batch_geometry',
             'daecore.inference.profile',
             'daecore.inference.role_health',

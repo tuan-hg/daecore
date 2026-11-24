@@ -82,23 +82,16 @@ class CapturedSources:
 
 @contextmanager
 def capture_sources(config, registry, *, workspace_config_overrides=None, allow_empty=False):
-    """Share ordinary admission, then own the selected snapshots through publication."""
-    from daecore.retrieval.embedders import BuildEmbedderLease
-
+    """Share ordinary discovery, then own the selected snapshots through publication."""
     resolved = {}
-    embedder = BuildEmbedderLease(model_id=config.embedder_model)
     try:
         selected, workspaces, skipped, unavailable = prepare_workspaces(
-            config, registry, cold=True, allow_empty=allow_empty, persist_workspace_availability=False,
-            workspace_config_overrides=workspace_config_overrides, embed_lease=embedder,
-            resolved_workspace_configs=resolved,
+            config, registry, allow_empty=allow_empty, persist_workspace_availability=False,
+            workspace_config_overrides=workspace_config_overrides, resolved_workspace_configs=resolved,
         )
         yield CapturedSources(tuple(workspaces), selected, tuple(skipped), unavailable)
     finally:
-        try:
-            embedder.release()
-        finally:
-            release_sources(resolved.values())
+        release_sources(resolved.values())
 
 
 def release_sources(configs):
@@ -112,14 +105,12 @@ def prepare_workspaces(
     config: Config,
     registry,
     *,
-    cold: bool,
     allow_empty: bool,
     persist_workspace_availability: bool,
     workspace_config_overrides: dict[str, Config | None] | None,
-    embed_lease,
     resolved_workspace_configs: dict[str, Config],
 ):
-    """Resolve, admit and freeze every enabled workspace for the build.
+    """Resolve, discover and freeze every enabled workspace for the build.
 
     Returns the registry (availability may replace it), the prepared workspaces, the workspaces skipped, and
     the unavailable ones with their reasons. Each resolved config is registered in
@@ -173,24 +164,17 @@ def prepare_workspaces(
             else None
         )
         if pcfg is None:
-            # --cold re-derives EVERYTHING from scratch, admission
-            # verdicts included: the flag's contract is a trust-nothing
-            # rebuild, so it must not read the decision cache even though
-            # re-scoring identical content is expensive (Stage-3 runs
-            # deliberate batch-1 CPU forwards for determinism).
             pcfg = workspace_resolution.resolve_workspace_config(
                 entry,
                 embedder_model=config.embedder_model,
-                embed_for_admission=True,
+                freeze_inputs=True,
                 scope_label='all workspaces',
-                reuse_admission_decisions=not cold,
-                embed_lease=embed_lease,
             )
         if pcfg is None:
             skipped.append(entry.workspace_id)
             continue
         # Register for the finally-release IMMEDIATELY: the identity check,
-        # snapshot admission, and source-plan freeze below can all raise
+        # snapshot capture, and source-plan freeze below can all raise
         # while pcfg's discovery_content_snapshot_store is already live —
         # an unregistered raise would leak its transient on-disk copies on
         # every retried build. Re-registered after each transform so the
@@ -222,10 +206,6 @@ def prepare_workspaces(
             entry=entry,
             config=pcfg,
         ))
-    # Admission uses a deterministic CPU-only session shared across the
-    # workspace loop. Drop it before any dense-provider session can be
-    # constructed by the pipeline.
-    embed_lease.release_admission()
     if skipped and not allow_empty:
         raise discovery.EmptyRebuildError(
             "registered workspace(s) could not be resolved completely; "

@@ -30,9 +30,6 @@ def _begin(conn, workspace_id: str = "ws-a") -> None:
         enumeration_error=None,
         directories_seen=4,
         files_seen=7,
-        prototype_fingerprint="model|prototypes|maxseq=512",
-        embedder_fingerprint="model",
-        student_fingerprint="student-model",
     )
 
 
@@ -51,7 +48,7 @@ def _admission(
         origin=origin,
         origin_subtype="convention" if origin == "discovered" else None,
         verdict="admit",
-        stage="stage2" if origin == "discovered" else "declared",
+        stage="eligible" if origin == "discovered" else "declared",
         reason="approved for indexing",
         flagged=False,
         input_content_sha256=digest,
@@ -135,10 +132,9 @@ def test_report_finalization_persists_counts_and_content_hash(tmp_path):
                     origin="discovered",
                     origin_subtype="convention",
                     verdict="reject",
-                    stage="stage2",
+                    stage="extraction",
                     reason="confident junk",
                     flagged=False,
-                    margin=-0.3,
                     input_content_sha256="e" * 64,
                 ),
                 IngestionReportEntry(
@@ -165,7 +161,6 @@ def test_report_finalization_persists_counts_and_content_hash(tmp_path):
         assert summary.parser_files == 1
         assert summary.zero_chunk_files == 0
         assert summary.emitted_chunks == 2
-        assert summary.student_fingerprint == "student-model"
         assert len(summary.source_snapshot_sha256) == 64
         assert len(summary.report_sha256) == 64
         assert ingestion_reports.verify_ingestion_report(conn, "ws-a") == summary

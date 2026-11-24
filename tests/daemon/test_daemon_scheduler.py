@@ -569,13 +569,6 @@ def test_scheduler_stop_interrupts_its_idle_wait(monkeypatch, tmp_path):
 
 
 def test_quick_maintenance_runs_real_database_owners_when_daily_cleanup_is_not_due(tmp_path, monkeypatch):
-    import time
-
-    from daecore.admission.cache import (
-        MAX_IDLE_SECONDS,
-        AdmissionCachedDecision,
-        AdmissionDecisionCache,
-    )
     from daecore.daemon_process.services import start_scheduler
     from daecore.security.key_material import derive_index_key, resolve_master
     from daecore.sqlite_space import database_family_paths
@@ -583,9 +576,6 @@ def test_quick_maintenance_runs_real_database_owners_when_daily_cleanup_is_not_d
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.delenv('DAECORE_ARTIFACT_PRUNE_DISABLED', raising=False)
-    cache = AdmissionDecisionCache(tmp_path / 'admission' / 'decisions.sqlite3',
-                                   clock=lambda: time.time() - MAX_IDLE_SECONDS - 1)
-    assert cache.store('a' * 64, 'b' * 64, AdmissionCachedDecision('admit', 'stage3', 'expired', .8, False))
     key = derive_index_key(resolve_master(home=tmp_path).key)
     from contextlib import closing
 
@@ -608,9 +598,6 @@ def test_quick_maintenance_runs_real_database_owners_when_daily_cleanup_is_not_d
     assert recorded_task(state, 'artifact_prune') == daily
     assert recorded_task(state, 'released_work_prune') is not None
     assert not path.exists()
-    assert AdmissionDecisionCache(cache.path).lookup('a' * 64, 'b' * 64) is None
-    receipts = [json.loads(line) for line in (tmp_path / 'prune_audit.jsonl').read_text().splitlines()]
-    assert any(row['kind'] == 'cache_entries' and '1 unused admission decisions removed' in row['reason'] for row in receipts)
 
 
 class DefaultStatePathTests:

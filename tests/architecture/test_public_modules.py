@@ -178,7 +178,6 @@ PUBLIC_MODULES = {
     'daecore.inference': frozenset({
         'daecore.inference',
         'daecore.inference.accelerator',
-        'daecore.inference.admission_teacher',
         'daecore.inference.execution',
         'daecore.inference.failures',
         'daecore.inference.memory_budget',

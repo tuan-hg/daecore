@@ -271,8 +271,8 @@ daecore sources -w WORKSPACE --path docs/example.md
 ```
 
 Replace the workspace with its displayed name or qualified name. Check whether
-the file exists, belongs to a declared or discovered source, passes ignore and
-admission rules, and has a supported format. A source's `files` lines read from
+the file exists, belongs to a declared or discovered source, passes the ignore
+rules, and has a supported format. A source's `files` lines read from
 its folder, and a line without a `/` matches at any depth below it. Sources
 resolving outside the workspace root are refused. See
 [source matching](configuring.md#ignore-policy).
@@ -474,7 +474,7 @@ its own storage budget and disk reserve. A later shortage fails
 - Database files can keep free pages for later writes. `daecore status --json -v`
   lists dated page counts and the main, WAL and SHM sizes of each database;
   reusable pages are not necessarily space that can be freed.
-- Only shared payload catalogs and supported admission caches shrink automatically,
+- Only shared payload catalogs shrink automatically,
   in small maintenance steps with reusable headroom. Readers, writers, an unusually
   large write log or an oversized payload can defer those steps, and the
   housekeeping logs record why. Saved-memory and assurance databases are never

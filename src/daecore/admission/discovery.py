@@ -1,8 +1,8 @@
 """Admission's view of convention-based corpus discovery.
 
 `daecore.eligibility` owns the discovery rules and the walk; this module turns
-their results into the candidates the admission cascade judges, and holds the
-inventory and content snapshots admission binds to.  Traversal is bounded and
+their results into the candidates a discovery pass captures, and holds the
+inventory and content snapshots the pass binds to.  Traversal is bounded and
 reports whether enumeration completed; an incomplete walk may be inspected,
 but it is never authoritative for index publication.
 """
@@ -54,18 +54,14 @@ def _fallback_ignore_rules(root: Path) -> WorkspaceIgnore:
 
 @dataclass(frozen=True)
 class Candidate:
-    """One convention-supported file considered for admission."""
+    """One convention-supported file a discovery pass takes."""
     path: Path                 # absolute, resolved
     rel_path: str              # POSIX, repo-root-relative
     size_bytes: int
-    # Admission-only bounded samples captured from the same sequential byte
-    # stream as `snapshot_sha256`. The walker leaves these unset; the cascade
-    # fills them before evaluating a verdict so receipt and decision cannot
-    # observe different file versions.
+    # Set by the capture that read the file: its digest, and why a native
+    # document's text could not be extracted. The walker leaves them unset,
+    # and a file whose read failed keeps them unset.
     snapshot_sha256: str | None = None
-    snapshot_sniff_sample: str | None = None
-    snapshot_admission_sample: str | None = None
-    snapshot_failed: bool = False
     extraction_failure: str | None = None
 
 

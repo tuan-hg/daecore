@@ -1,5 +1,4 @@
-"""Embedders for builds and admission: the factory, the admission embedder, and the build
-embedder lease."""
+"""Embedders for builds: the factory and the build embedder lease."""
 from __future__ import annotations
 
 import sys
@@ -92,12 +91,11 @@ def make_embedder(
     providers=None,
     model_id: str | None = None,
     *,
-    intra_op_threads: int | None = None,
     cpu_batch_cap: int | None = None,
     share_with=None,
     role=ModelRole.CORPUS_EMBEDDING,
 ):
-    """Return the release-fixed managed embedder, serving ``role`` (None for no placement role).
+    """Return the release-fixed managed embedder, serving ``role``.
 
     ``model_id`` remains explicit so stored-index identity and every serving
     call meet at one validator; any value other than this release's pinned
@@ -140,13 +138,7 @@ def make_embedder(
     # The managed encoder uses the shared resident-session factory: bounded
     # threads, idle spinning disabled, and Vulkan isolated in its worker.
     from daecore.inference.providers import resident_intra_op_threads
-    threads = (
-        intra_op_threads
-        if intra_op_threads is not None
-        else resident_intra_op_threads()
-    )
-    if threads < 1:
-        raise ValueError("intra-op thread count must be positive")
+    threads = resident_intra_op_threads()
 
     def _load_fastembed():
         return create_embedder(
@@ -165,90 +157,15 @@ def make_embedder(
     return result
 
 
-def make_admission_embedder(*, model_id: str):
-    """Build the deterministic CPU embedder at the exact admission budget.
-
-    The registered dense model permits 1,024 tokens. Stage-3 admission is a
-    separate 512-token contract, so its dedicated session narrows the mutable
-    tokenizer after construction. The dense session is built independently and
-    retains its full passage window.
-    """
-
-    from daecore.admission.prototypes import ADMISSION_SAMPLE_MAX_TOKENS
-    from daecore.inference.admission_teacher import ADMISSION_TEACHER_BATCH_SIZE
-    from daecore.inference.hardware import CPU_PROVIDER
-    from daecore.inference.providers import admission_intra_op_threads
-
-    result = make_embedder(
-        providers=[CPU_PROVIDER],
-        model_id=model_id,
-        intra_op_threads=admission_intra_op_threads(),
-        cpu_batch_cap=ADMISSION_TEACHER_BATCH_SIZE,
-        # Admission is not a placement role; its CPU passes prove no route.
-        role=None,
-    )
-    engine = getattr(result, "model", None)
-    tokenizer = getattr(engine, "tokenizer", None)
-    if tokenizer is None:
-        tokenizer = getattr(result, "tokenizer", None)
-    serialize_tokenizer = getattr(tokenizer, "to_str", None)
-    clone_tokenizer = getattr(type(tokenizer), "from_str", None)
-    if not callable(serialize_tokenizer) or not callable(clone_tokenizer):
-        raise RuntimeError(
-            "admission embedder does not expose a cloneable tokenizer"
-        )
-    analysis_tokenizer = clone_tokenizer(serialize_tokenizer())
-    no_truncation = getattr(analysis_tokenizer, "no_truncation", None)
-    no_padding = getattr(analysis_tokenizer, "no_padding", None)
-    if not callable(no_truncation) or not callable(no_padding):
-        raise RuntimeError(
-            "admission embedder does not expose tokenizer geometry controls"
-        )
-    no_truncation()
-    no_padding()
-    if getattr(analysis_tokenizer, "truncation", None) is not None:
-        raise RuntimeError("admission analysis tokenizer remained truncated")
-    enable_truncation = getattr(tokenizer, "enable_truncation", None)
-    if not callable(enable_truncation):
-        raise RuntimeError(
-            "admission embedder does not expose a configurable tokenizer"
-        )
-    enable_truncation(max_length=ADMISSION_SAMPLE_MAX_TOKENS)
-    truncation = getattr(tokenizer, "truncation", None)
-    if (
-        not isinstance(truncation, dict)
-        or truncation.get("max_length") != ADMISSION_SAMPLE_MAX_TOKENS
-    ):
-        raise RuntimeError("admission tokenizer did not accept the 512-token limit")
-    from daecore.inference.admission_teacher import AdmissionTeacherEmbedder
-    from daecore.inference.model.registry import get_embed_spec
-
-    spec = get_embed_spec(model_id)
-    return AdmissionTeacherEmbedder(
-        result,
-        tokenizer=analysis_tokenizer,
-        max_tokens=ADMISSION_SAMPLE_MAX_TOKENS,
-        input_prefix=spec.document_prefix if spec is not None else '',
-    )
-
-
 class BuildEmbedderLease:
-    """Build-local deterministic-admission and dense embedder sessions.
-
-    Stage-3 admission uses the CPU execution qualified for its fixed thresholds.
-    Dense corpus embedding retains the configured provider list. Both are
-    lazy and build-local; callers release the admission session before dense
-    embedding, so the two sessions need not coexist.
-    """
+    """The build-local dense embedder session, constructed on first use with the configured providers."""
 
     def __init__(self, *, model_id: str, providers=None, cpu_batch_cap: int | None = None):
         self._model_id = model_id
         self._providers = tuple(providers) if providers is not None else None
         self._cpu_batch_cap = cpu_batch_cap
         self._session = None
-        self._admission_session = None
         self.constructions = 0
-        self.admission_constructions = 0
 
     @property
     def model_id(self) -> str:
@@ -257,10 +174,6 @@ class BuildEmbedderLease:
     @property
     def live(self) -> bool:
         return self._session is not None
-
-    @property
-    def admission_live(self) -> bool:
-        return self._admission_session is not None
 
     def session(self):
         if self._session is None:
@@ -284,43 +197,9 @@ class BuildEmbedderLease:
     def embed(self, texts, batch_size: int = EMBED_BATCH_SIZE, parallel=None):
         return self.session().embed(texts, batch_size=batch_size, parallel=parallel)
 
-    def admission_session(self):
-        if self._admission_session is None:
-            self._admission_session = make_admission_embedder(
-                model_id=self._model_id,
-            )
-            self.admission_constructions += 1
-        return self._admission_session
-
-    def embed_admission(
-        self,
-        texts,
-        batch_size: int = EMBED_BATCH_SIZE,
-        parallel=None,
-    ):
-        return self.admission_session().embed(
-            texts,
-            batch_size=batch_size,
-            parallel=parallel,
-        )
-
-    def release_admission(self) -> None:
-        self._release_session('_admission_session')
-
-    def _release_session(self, name: str) -> None:
-        session = getattr(self, name)
-        if session is not None:
+    def release(self) -> None:
+        if self._session is not None:
             # Native finalizers defer disposal until later scheduler work.
             # Builds release now; retain the owner if close needs a retry.
-            session.close()
-            setattr(self, name, None)
-
-    def release(self) -> None:
-        failures = []
-        for name in ('_admission_session', '_session'):
-            try:
-                self._release_session(name)
-            except Exception as exc:  # noqa: BLE001 - try every release, then report all failures
-                failures.append(exc)
-        if failures:
-            raise ExceptionGroup('Build embedding sessions could not be released', failures)
+            self._session.close()
+            self._session = None

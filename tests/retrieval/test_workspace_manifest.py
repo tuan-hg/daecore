@@ -49,7 +49,6 @@ class ManifestTests:
         assert cfg is not None
         assert cfg.sources[0].name == 'notes'
         assert cfg.sources[0].path == 'ghost_dir'
-        assert cfg.admission_report.student_fingerprint == 'student'
         assert cfg.discovery_inventory is cfg.admission_report.discovery_inventory
 
     def test_missing_manifest_returns_none(self):

@@ -233,14 +233,6 @@ packages = ["src/daecore"]
 # package so adopters get an absolute path that exists after
 # `pip install daecore` — without this, Codex `config.toml` bakes in a
 # nonexistent path and the MCP server fails to start.
-# `daecore/data/admission_prototypes.jsonl` ships the in-wheel document-
-# admission Stage-3 prototype exemplars (`daecore.admission.prototypes`) so
-# the knowledge-vs-junk axis is available offline on a fresh install — no
-# separate download, no re-derivation from the (gitignored, eval-only)
-# admission-probe corpus.
-# `daecore/data/admission_student.json` is the dependency-free selective
-# Stage-2 readout that admits only high-confidence knowledge; its adjacent
-# provenance manifest binds the exact model bytes to passing grouped evidence.
 # `daecore/data/rerank_calibration.json` is the reranker's relevance
 # calibration, `daecore/templates/global-config.toml` the configuration
 # template whose ignore rules discovery applies by default, and
@@ -248,9 +240,6 @@ packages = ["src/daecore"]
 artifacts = [
     "src/daecore/setup/templates/**",
     "src/daecore/scripts/**",
-    "src/daecore/data/admission_prototypes.jsonl",
-    "src/daecore/data/admission_student.json",
-    "src/daecore/data/admission_student.provenance.json",
     "src/daecore/data/rerank_calibration.json",
     "src/daecore/templates/global-config.toml",
     "src/daecore/_release/**",

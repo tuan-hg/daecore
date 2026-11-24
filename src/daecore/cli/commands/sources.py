@@ -37,22 +37,10 @@ def _state(row) -> str:
     }.get(row['lifecycle'], 'not connected')
 
 
-def _admission_phrase(item) -> str:
-    """Why discovery kept or excluded a file, as a person would say it."""
-    reason = item['reason']
-    if item['stage'] == 'stage2':
-        return 'structural document'
-    if item['flagged']:
-        return 'low confidence'
-    if item['stage'] == 'stage3':
-        return 'like your useful documents' if item['verdict'] == 'admit' else 'like noise'
-    return reason
-
-
 def _decision(item) -> tuple[str, str]:
     """One stored file decision: its state and the reason in plain words."""
     if item['entry_kind'] == 'admission':
-        return ('kept' if item['verdict'] == 'admit' else 'excluded'), _admission_phrase(item)
+        return ('kept' if item['verdict'] == 'admit' else 'excluded'), item['reason']
     reason = item['reason'].replace('_', ' ')
     if item['entry_kind'] == 'walker':
         return 'excluded', reason
@@ -69,7 +57,7 @@ def _unrecognized(row) -> str | None:
 
 
 def _source_rows(row, dot, *, verbose):
-    """One panel row per source; -v adds its folders and low-confidence files."""
+    """One panel row per source; -v adds its folders."""
     details = [_state(row)]
     if row['kind'] == 'corpus' and row['searchable_files'] is not None:
         details.append(f"{term.count(row['searchable_files'], 'file')} {dot} "
@@ -90,10 +78,6 @@ def _source_rows(row, dot, *, verbose):
             folders.append(unknown)
         folders.extend(leaving_note(Path(item['path']), item['leaves_at']) for item in missing)
     rows = [(source_name(row, dot), f' {dot} '.join(details)), *(('', folder) for folder in folders)]
-    # Files the intake check kept although it was unsure; nobody is asked to review them.
-    unsure = ((row['decisions'] or {}).get('summary') or {}).get('flagged_files')
-    if verbose and unsure:
-        rows.append(('', f"{term.count(unsure, 'file')} kept with low confidence"))
     if row['repair'] and row['lifecycle'] != 'current':
         rows.append(('', f"fix: {row['repair']}"))
     return rows
@@ -134,7 +118,7 @@ def _eligibility_phrase(eligibility) -> str:
     return f"left out: {eligibility['reason']}"
 
 
-def _render_decisions(row, dot, *, verbose) -> None:
+def _render_decisions(row, dot) -> None:
     """A workspace's stored file decisions that need attention, or the ones asked for."""
     if row['decisions_error']:
         term.step('warn', f"File decisions unavailable for {row['display_attribution']}",
@@ -151,10 +135,6 @@ def _render_decisions(row, dot, *, verbose) -> None:
         detail = f'{state}: {phrase}'
         if item['chunk_count'] is not None:
             detail += f" {dot} {term.count(item['chunk_count'], 'chunk')}"
-        if verbose and item['entry_kind'] == 'admission' and phrase != item['reason']:
-            detail += f" {dot} {item['reason']}"
-        if verbose and item['margin'] is not None:
-            detail += f" {dot} intake margin {item['margin']}"
         term.step('warn' if item['needs_attention'] else 'info',
                   item['source_path'], detail=detail, stream=sys.stdout)
     if decisions and decisions['entries_truncated']:
@@ -185,7 +165,7 @@ def render_sources(payload, *, verbose=False):
     if found:
         _render_unconnected(found, verbose=verbose, listed=bool(connected))
     for row in corpus:
-        _render_decisions(row, dot, verbose=verbose)
+        _render_decisions(row, dot)
     for name, section in payload['sections'].items():
         if not section['complete'] and name != 'file_decisions':
             term.step('warn', f"{name.replace('_', ' ').capitalize()} unavailable",

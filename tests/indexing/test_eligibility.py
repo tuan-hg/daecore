@@ -47,10 +47,9 @@ def test_the_walk_and_one_path_leave_out_a_file_an_ignore_line_names(tmp_path, g
 
 
 @_LAYERS
-def test_admission_never_reads_a_file_an_ignore_line_names(tmp_path, monkeypatch, gitignore, patterns):
+def test_discovery_never_reads_a_file_an_ignore_line_names(tmp_path, monkeypatch, gitignore, patterns):
     from daecore import source_capture
-    from daecore.admission.cascade import classify_workspace
-    from daecore.admission.prototypes import RELEASE_BANDS
+    from daecore.admission.receipt import receipt_for_workspace
 
     root = _workspace(tmp_path / 'ws', gitignore=gitignore)
     read: list[str] = []
@@ -61,8 +60,7 @@ def test_admission_never_reads_a_file_an_ignore_line_names(tmp_path, monkeypatch
         return capture(path, **options)
 
     monkeypatch.setattr(source_capture, 'capture_source', recording_capture)
-    report = classify_workspace(root, embed_fn=None, reuse_decisions=False,
-                                ignore_rules=WorkspaceIgnore(root, patterns), bands=RELEASE_BANDS)
+    report = receipt_for_workspace(root, ignore_rules=WorkspaceIgnore(root, patterns))
     assert [verdict.rel_path for verdict in report.admitted] == ['docs/keep.md']
     assert 'docs/secret.md' not in {verdict.rel_path for verdict in report.rejected}
     assert read == ['keep.md']
@@ -82,13 +80,7 @@ def test_sync_never_reads_a_discovered_file_an_ignore_line_now_names(tmp_path, m
     from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
     from tests._authority_fixtures import sync_authority_with_registry
     from tests._helpers.opens import counted_opens
-    from tests.admission._support import _inject_stub_prototypes, _MarkerEmbedder
 
-    # The admission gate's model stage and its reference documents answer at once.
-    _inject_stub_prototypes(monkeypatch)
-    teacher = _MarkerEmbedder({'JUNKMARK': [0., 1.]}, [1., 0.])
-    monkeypatch.setattr(embedders, 'make_admission_embedder', lambda **_kwargs: SimpleNamespace(
-        embed=lambda texts, **_options: teacher(texts), close=lambda: None))
     embedder = SimpleNamespace(embed=lambda texts, **_options: [np.ones(768, dtype=np.float32) for _ in texts],
                                close=lambda: None)
     root = _workspace(tmp_path / 'ws')
@@ -105,7 +97,6 @@ def test_sync_never_reads_a_discovered_file_an_ignore_line_now_names(tmp_path, m
     with counted_opens(secret, keep) as opens:
         served = workspace_resolution.resolve_workspace_config(
             entry, embedder_model=config.embedder_model, manifest_index_path=config.index_path,
-            persistent_admission_cache=False,
         )
         assert freshness.files_changed_since_indexed(served).paths == (secret.resolve(),)
     # The file discovery still takes is hashed, which shows the count sees the check's reads.
@@ -124,8 +115,8 @@ def test_an_edit_event_never_reads_a_discovered_file_an_ignore_line_now_names(tm
     root = _workspace(tmp_path / 'ws')
     report = AdmissionReport(
         root=root,
-        admitted=tuple(FileVerdict(f'docs/{name}', 'admit', 'stage2', 'x') for name in ('keep.md', 'secret.md')),
-        rejected=(), unsure=(), walker_excluded=(),
+        admitted=tuple(FileVerdict(f'docs/{name}', 'admit', 'eligible', 'x') for name in ('keep.md', 'secret.md')),
+        rejected=(), walker_excluded=(),
     )
     config = Config(
         repo_root=root, config_path=None, index_path=tmp_path / 'index.db', embedder_model='test',

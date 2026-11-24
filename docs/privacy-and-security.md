@@ -11,7 +11,7 @@ Saved memories and connected agent memory are shared across your installation; w
 
 ## What you connect and share
 
-Adding a workspace makes its admitted documents available to search. It also
+Adding a workspace makes the documents it indexes available to search. It also
 connects Claude Code's memory for that project at the next sync, unless you
 disconnected it or left it unticked in setup.
 

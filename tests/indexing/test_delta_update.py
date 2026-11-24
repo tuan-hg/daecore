@@ -243,9 +243,7 @@ class DeltaUpdateTests:
         self.f.unlink()
         inventory = capture_discovery_inventory(self.repo, ignore_rules=WorkspaceIgnore(self.repo))
         assert inventory.complete and not inventory.candidates
-        identities = freshness.discovery.current_admission_identities(self.cfg.embedder_model)
-        report = AdmissionReport(self.repo, (), (), (), discovery_inventory=inventory,
-                                 **{f'{key}_fingerprint': value for key, value in identities.items()})
+        report = AdmissionReport(self.repo, (), (), discovery_inventory=inventory)
         cfg = replace(self.cfg, sources=(SourceConfig(
             name='records', path='records', files=('/*.csv',), parser='auto'),),
             discovery=DiscoveryConfig(cascade=True), admission_report=report, discovery_inventory=inventory)

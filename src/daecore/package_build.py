@@ -78,7 +78,7 @@ def source_tree_hash(install_spec: str) -> str | None:
 
     Fingerprints EVERY file the wheel ships from ``src/`` — not just ``*.py``.
     The Hatch wheel sets ``packages = ["src/daecore"]``, so it carries package
-    data (setup templates, admission model data, ...) alongside the modules. Hashing only ``*.py`` would let a
+    data (setup templates, ...) alongside the modules. Hashing only ``*.py`` would let a
     template- or asset-only fix share a fingerprint with the
     installed build, so the no-op fast path would wrongly skip shipping it. Build
     noise (``__pycache__``/``*.pyc``/``.DS_Store``) is excluded so the hash is

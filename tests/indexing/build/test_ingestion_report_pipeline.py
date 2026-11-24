@@ -40,8 +40,6 @@ def test_ingestion_entry_batch_commits_without_a_chunk_window(tmp_path: Path) ->
             enumeration_error=None,
             directories_seen=0,
             files_seen=0,
-            prototype_fingerprint=None,
-            embedder_fingerprint="model",
         )
         conn.commit()
         stage_ingestion_entry_batch(
@@ -55,7 +53,7 @@ def test_ingestion_entry_batch_commits_without_a_chunk_window(tmp_path: Path) ->
                     origin="discovered",
                     origin_subtype="convention",
                     verdict="reject",
-                    stage="stage1",
+                    stage="extraction",
                     reason="not an indexable extension",
                 ),
             ),

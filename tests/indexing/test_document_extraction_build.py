@@ -182,14 +182,11 @@ _NOTES_SOURCE = '[[workspace."ws-discovery".sources]]\nname = "notes"\npath = "n
 
 def _built_document_workspace(tmp_path, monkeypatch, stanza, *, notes=True):
     """A guide PDF and, unless ``notes`` is false, Markdown notes, already published under ``stanza``."""
-    from types import SimpleNamespace
 
     from daecore.config import load_config
-    from daecore.retrieval import embedders
     from daecore.retrieval.build import global_build
     from daecore.workspace.registry import load_registry
     from tests._authority_fixtures import sync_authority_with_registry
-    from tests.admission._support import _inject_stub_prototypes, _MarkerEmbedder
 
     root = tmp_path / 'repo'
     root.mkdir()
@@ -200,10 +197,6 @@ def _built_document_workspace(tmp_path, monkeypatch, stanza, *, notes=True):
                            added_at='2026-10-19T00:00:00Z')
     register_workspace(entry)
     sync_authority_with_registry({'ws-discovery': stanza})
-    _inject_stub_prototypes(monkeypatch)
-    embed = _MarkerEmbedder({'JUNKMARK': [0., 1.]}, [1., 0.])
-    monkeypatch.setattr(embedders, 'make_admission_embedder',
-                        lambda **_kwargs: SimpleNamespace(embed=lambda texts, **_options: embed(texts)))
     config = load_config(repo_root=root)
     global_build.build_global_index(config, load_registry())
     assert set(_documents(config)) == ({'guide.pdf', 'notes.md'} if notes else {'guide.pdf'})
@@ -238,8 +231,7 @@ def test_discovery_extraction_failure_preserves_the_full_published_index(tmp_pat
 
     monkeypatch.setattr(session, 'python_module_command', failed_worker)
     with pytest.raises(RuntimeError, match='document extraction'):
-        workspace_resolution.resolve_workspace_config(entry, embedder_model=config.embedder_model,
-                                                      persistent_admission_cache=False)
+        workspace_resolution.resolve_workspace_config(entry, embedder_model=config.embedder_model)
     with pytest.raises(RuntimeError, match='document extraction'):
         global_build.build_global_index(config, load_registry())
     assert _documents(config) == before
@@ -327,3 +319,47 @@ def test_a_left_out_document_excuses_only_its_own_workspace_from_the_empty_guard
     with pytest.raises(discovery.EmptyRebuildError, match='refusing to wipe it'):
         global_build.build_global_index(config, load_registry())
     assert _passages(config) == before
+
+
+def test_sync_asks_for_no_rebuild_over_an_unchanged_document_without_text(tmp_path):
+    """A PDF with no text layer is left out with its reason, and only a change to it makes sync refresh.
+
+    A PDF with one page without text is indexed, and its parser record says content was omitted.
+    """
+    import os
+
+    from daecore.config import load_config
+    from daecore.retrieval.build import global_build
+    from daecore.sync.catchup import catch_up_all
+    from daecore.workspace.registry import load_registry
+    from tests._authority_fixtures import sync_authority_with_registry
+
+    root = tmp_path / 'repo'
+    root.mkdir()
+    scan = fixtures.pdf(root / 'scan.pdf', ('',))
+    fixtures.pdf(root / 'mixed.pdf', (fixtures.TEXT, ''))
+    (root / 'notes.md').write_text('# Notes\n\n' + fixtures.TEXT, encoding='utf-8')
+    register_workspace(WorkspaceEntry(workspace_id='ws-discovery', display_name='Discovery', root_path=str(root),
+                                      added_at='2026-10-19T00:00:00Z'))
+    sync_authority_with_registry({'ws-discovery': ''})
+    config = load_config(repo_root=root)
+    global_build.build_global_index(config, load_registry())
+    assert set(_documents(config)) == {'notes.md', 'mixed.pdf'} and not _passages(config, 'scan.pdf')
+    entry = _attention_entry(config, 'scan.pdf')
+    assert (entry.entry_kind, entry.stage, entry.reason) == ('admission', 'extraction', 'no_text_layer')
+    omitted = _attention_entry(config, 'mixed.pdf')
+    assert (omitted.entry_kind, omitted.parser_disposition, omitted.flagged) == ('parser', 'parsed', True)
+    assert _passages(config, 'mixed.pdf')
+
+    def refreshes():
+        asked = []
+        lanes = catch_up_all(refresh=lambda entry: asked.append(None if entry is None else entry.workspace_id) or 0)
+        assert all(lane.ok for lane in lanes if lane.family == 'corpus')
+        return asked
+
+    assert refreshes() == [] and refreshes() == []
+    # Another document without text in its place: the same check now finds the workspace behind.
+    stamp = scan.stat().st_mtime
+    fixtures.pdf(scan, ('', ''))
+    os.utime(scan, (stamp + 5, stamp + 5))
+    assert refreshes() == ['ws-discovery']

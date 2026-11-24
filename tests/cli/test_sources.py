@@ -36,7 +36,7 @@ def source_home(tmp_path, monkeypatch):
             conn, workspace_id='ws-alpha', admission_snapshot_sha256=None,
             ignore_sha256=None, source_manifest_sha256='a' * 64,
             enumeration_complete=True, enumeration_error=None,
-            directories_seen=1, files_seen=3, prototype_fingerprint=None, embedder_fingerprint='model',
+            directories_seen=1, files_seen=3,
         )
         parser = IngestionReportEntry(
             workspace_id='ws-alpha', entry_kind='parser', source_name='docs', source_path='README.md',
@@ -147,7 +147,7 @@ def test_sources_name_each_source_plainly_and_keep_ids_for_commands(capsys):
     from daecore.cli.commands.sources import render_sources
 
     rows = [_row('corpus', 'workspace', 'Atlas', searchable_files=124, indexed_count=986,
-                 decisions={'summary': {'flagged_files': 3}, 'entries': [], 'entries_truncated': False}),
+                 decisions={'summary': {}, 'entries': [], 'entries_truncated': False}),
             _row('native', 'claude', 'Atlas', imported_count=424),
             _row('native', 'codex', 'Codex', imported_count=309),
             _row('native', 'claude', 'Claude Code', consent='unconsented', enabled='disabled', lifecycle='available',
@@ -160,12 +160,11 @@ def test_sources_name_each_source_plainly_and_keep_ids_for_commands(capsys):
     assert 'Claude Code · Atlas connected · 424 memories' in plain and 'Codex connected · 309 memories' in plain
     # A folder nobody connected is one quiet line, not a demand for approval.
     assert '1 more Claude Code memory folder found, not connected' in plain
-    assert 'low confidence' not in plain and '@' not in plain
+    assert '@' not in plain
     assert 'automatic sync on · 1 workspace · 2 agent memory sources' in plain
     render_sources(payload, verbose=True)
     detailed = ' '.join(capsys.readouterr().out.split())
     assert f"986 chunks · {Path('C:/data/Atlas')}" in detailed and str(Path('C:/data/Codex')) in detailed
-    assert '3 files kept with low confidence' in detailed
     assert 'reference: claude:Atlas@1a2b' in detailed  # what sync disconnect takes
     assert 'connect: daecore sync connect claude:unregistered@08a8ee61' in detailed
 
@@ -296,7 +295,7 @@ def test_attention_is_bounded_and_full_listing_keeps_every_decision(source_home)
     assert not all_decisions['entries_truncated'] and len(all_decisions['entries']) == 115
 
 
-@pytest.mark.parametrize('kind', ['flagged', 'unreadable', 'malformed', 'unsupported', 'malformed_records', 'empty'])
+@pytest.mark.parametrize('kind', ['unreadable', 'malformed', 'unsupported', 'malformed_records', 'empty'])
 def test_file_attention_survives_listing_mode_and_clears_after_repair(source_home, capsys, kind):
     from argparse import Namespace
 
@@ -305,7 +304,7 @@ def test_file_attention_survives_listing_mode_and_clears_after_repair(source_hom
     fields = {'workspace_id': 'ws-alpha', 'source_name': 'docs', 'source_path': 'sample.md',
               'origin': 'declared', 'input_content_sha256': 'c' * 64}
     admission = IngestionReportEntry(**fields, entry_kind='admission', verdict='admit',
-                                     stage='declared', reason='declared source', flagged=kind == 'flagged')
+                                     stage='declared', reason='declared source')
     parser = IngestionReportEntry(**fields, entry_kind='parser', parser_name='markdown', reason=kind,
                                   parser_disposition=kind if kind in {'unreadable', 'malformed', 'unsupported', 'empty'} else 'parsed',
                                   malformed_records=int(kind == 'malformed_records'), chunk_count=0)
@@ -316,8 +315,7 @@ def test_file_attention_survives_listing_mode_and_clears_after_repair(source_hom
         conn.commit()
     finally:
         conn.close()
-    # An uncertain admission is kept by design: counted for review, never a problem.
-    expected = 0 if kind in {'empty', 'flagged'} else 3
+    expected = 0 if kind == 'empty' else 3
     for extra in ({}, {'all': True}, {'path': 'sample.md'}):
         assert cmd_sources(Namespace(workspace='Alpha', json=True, **extra)) == expected
         payload = json.loads(capsys.readouterr().out)
@@ -336,7 +334,7 @@ def test_file_attention_survives_listing_mode_and_clears_after_repair(source_hom
     conn = connections.open_db(source_home[0] / 'index.db')
     try:
         ingestion_reports.upsert_ingestion_entries(conn, [
-            replace(admission, flagged=False),
+            admission,
             replace(parser, parser_disposition='parsed', malformed_records=0, chunk_count=1),
         ])
         ingestion_reports.finalize_ingestion_report(conn, 'ws-alpha')
@@ -482,7 +480,7 @@ def test_a_path_never_recorded_is_explained_and_a_tampered_row_is_not_success(so
 @pytest.mark.parametrize(('given_up_count', 'record_unreadable', 'expected'), [
     (0, False, 0), (3, False, 3), (0, True, 3),
 ])
-def test_sources_names_admission_and_files_the_daemon_gave_up_on(
+def test_sources_names_the_files_the_daemon_gave_up_on(
     source_home, monkeypatch, capsys, given_up_count, record_unreadable, expected,
 ):
     from argparse import Namespace
@@ -492,14 +490,13 @@ def test_sources_names_admission_and_files_the_daemon_gave_up_on(
     monkeypatch.setattr('daecore.daemon.status.build_snapshot', lambda: {
         'alive': True, 'live_updates': {'corpus': {
             'state': 'active', 'queue_depth': 0, 'inflight': 0, 'dirty_scopes': 0, 'blocked_scopes': 0,
-            'worker_running': True, 'readmission_pending': ['ws-alpha'], 'readmission_pending_count': 1,
+            'worker_running': True,
             'given_up_paths': ['C:/notes/broken.md'] if given_up_count else [], 'given_up_count': given_up_count,
             'given_up_record_unreadable': record_unreadable,
         }},
     })
     assert cmd_sources(Namespace(json=False)) == expected
     output = capsys.readouterr().out
-    assert '1 workspace being admitted again' in output
     assert ('C:/notes/broken.md' in output, '2 more not shown' in output) == (bool(given_up_count),) * 2
     assert ('record could not be read' in output) == record_unreadable
 

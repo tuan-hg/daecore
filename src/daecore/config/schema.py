@@ -180,16 +180,16 @@ class MemoryConfig:
 
 @dataclass(frozen=True)
 class DiscoveryConfig:
-    """`[discovery]` table — the two-lane hybrid admission kill switch.
+    """`[discovery]` table — the switch of the discovery lane beside declared sources.
 
     A workspace authority stanza with ``[[sources]]`` keeps those sources
     sovereign:
-    they bypass the admission cascade entirely (operator intent: facet
+    discovery never decides them (operator intent: facet
     seeds, parser routing, authority). `cascade` controls
     whether a SECOND discovery lane ALSO sweeps the remainder of the repo
     (every path not already resolved by a declared source, minus the composed
-    authority ignore policy) through the same admission cascade a source-less
-    stanza uses, merging any newly-admitted files into the served source
+    authority ignore policy) the way a source-less stanza is swept,
+    merging the files it takes into the served source
     list. Declared sources are never touched in identity -- the discovery
     lane only ADDS paths the declared sources don't already resolve to.
 
@@ -197,7 +197,7 @@ class DiscoveryConfig:
     full-repo coverage without hand-declaring every corpus dir.
     Set False to fall back to declared-lane-only -- the pre-hybrid behavior,
     and the operational kill switch if a real-world repo surfaces a
-    pathological admission pattern post-ship.
+    pathological discovery pattern post-ship.
 
     `cascade_explicit` is True iff the operator explicitly set
     ``discovery.cascade = true|false`` in the workspace stanza -- False when

@@ -109,8 +109,6 @@ def test_parser_evidence_names_post_filter_zero_chunks(tmp_path):
             enumeration_error=None,
             directories_seen=0,
             files_seen=1,
-            prototype_fingerprint=None,
-            embedder_fingerprint=config.embedder_model,
         )
         ingestion_reports.upsert_ingestion_entries(conn, entries)
         conn.commit()
@@ -125,22 +123,18 @@ def test_discovered_parse_reuses_hash_bound_admission_decision(tmp_path):
     verdict = FileVerdict(
         rel_path="guide.md",
         verdict="admit",
-        stage="stage2",
-        reason="prototype margin accepted",
-        confidence=0.2,
+        stage="eligible",
+        reason="eligible",
         discovered_by="cascade",
     )
     report = AdmissionReport(
         root=tmp_path,
         admitted=(verdict,),
         rejected=(),
-        unsure=(),
         discovery_inventory=DiscoveryInventory(
             candidates=(CandidateFingerprint("guide.md", digest),),
             ignore_sha256=None,
         ),
-        prototype_fingerprint="prototype-fingerprint",
-        embedder_fingerprint="test-embedder",
     )
     config = _config(tmp_path, report=report, origin="discovered")
     source = config.sources[0]
@@ -158,7 +152,6 @@ def test_discovered_parse_reuses_hash_bound_admission_decision(tmp_path):
     assert len(seeded) == 1
     admission = seeded[0]
     assert admission.reason == verdict.reason
-    assert admission.margin == verdict.confidence
     assert admission.input_content_sha256 == digest
     assert len(entries) == 1
     parser = entries[0]
@@ -173,16 +166,14 @@ def test_discovered_parse_uses_prefix_free_logical_source_path(tmp_path):
     verdict = FileVerdict(
         rel_path="guide.md",
         verdict="admit",
-        stage="stage2",
-        reason="prototype margin accepted",
-        confidence=0.2,
+        stage="eligible",
+        reason="eligible",
         discovered_by="cascade",
     )
     report = AdmissionReport(
         root=tmp_path,
         admitted=(verdict,),
         rejected=(),
-        unsure=(),
         discovery_inventory=DiscoveryInventory(
             candidates=(CandidateFingerprint("guide.md", digest),),
             ignore_sha256=None,
@@ -236,7 +227,6 @@ def test_admission_snapshot_identity_ignores_traversal_counters(tmp_path):
         root=tmp_path,
         admitted=(),
         rejected=(),
-        unsure=(),
         discovery_inventory=inventory,
     )
     first = _config(tmp_path, report=report, origin="discovered")
@@ -268,8 +258,8 @@ def test_report_seed_contains_every_discovery_decision_before_parsing(tmp_path):
             FileVerdict(
                 rel_path="guide.md",
                 verdict="admit",
-                stage="stage2",
-                reason="prototype margin accepted",
+                stage="eligible",
+                reason="eligible",
                 discovered_by="cascade",
             ),
         ),
@@ -277,12 +267,11 @@ def test_report_seed_contains_every_discovery_decision_before_parsing(tmp_path):
             FileVerdict(
                 rel_path="dump.txt",
                 verdict="reject",
-                stage="stage1",
+                stage="extraction",
                 reason="machine-shaped data",
                 discovered_by="cascade",
             ),
         ),
-        unsure=(),
         discovery_inventory=DiscoveryInventory(
             candidates=(
                 CandidateFingerprint("guide.md", "a" * 64),

@@ -143,8 +143,8 @@ class ManagedTextEmbedding:
     encoder qualified by the release. FastEmbed parallel workers are disabled;
     every session runs in the model worker for its provider. ``role`` is the
     placement role this view serves, which its successful batches prove, whatever
-    the input role of the text; a view that serves none, such as admission,
-    proves nothing.
+    the input role of the text; a view that serves none (``role=None``) proves
+    nothing.
     """
 
     def __init__(self, spec: EmbedModelSpec, *, providers, threads, specific_model_path,

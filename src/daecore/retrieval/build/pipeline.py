@@ -620,11 +620,7 @@ def _take_in_sources(
 
 
 def _report_sources_detected(workspaces: tuple[PreparedWorkspace, ...], plan: _SourcePlan, staged_rows: int) -> None:
-    """Leave the intake totals (walk, admission, parse, staging) to outlive the animation."""
-    flagged_total = sum(
-        len(getattr(getattr(prepared.config, "admission_report", None), "unsure", ()) or ())
-        for prepared in workspaces
-    )
+    """Leave the intake totals (walk, parse, staging) to outlive the animation."""
     term.step(
         "ok",
         "Sources detected",
@@ -632,7 +628,6 @@ def _report_sources_detected(workspaces: tuple[PreparedWorkspace, ...], plan: _S
             f"{term.count(plan.total, 'file')} across "
             f"{term.count(len(workspaces), 'workspace')}; "
             f"{term.count(staged_rows, 'chunk')} staged"
-            + (f"; {flagged_total} admission-flagged for review" if flagged_total else "")
         ),
         stream=sys.stderr,
     )

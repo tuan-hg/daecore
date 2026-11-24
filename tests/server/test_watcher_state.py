@@ -5,17 +5,39 @@ from unittest.mock import patch
 from daecore.server import watch_routing
 
 
-def test_registry_routing_memo_refuses_a_retired_file_that_appears(tmp_path, monkeypatch):
-    from daecore.server.watcher import WatcherService
+def test_an_event_is_not_applied_once_a_retired_registry_file_appears(watched_corpus, monkeypatch):
+    from watchdog.events import FileModifiedEvent
 
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    (tmp_path / 'workspaces.toml').write_bytes(b'registry_version = 3\n')
-    watcher = WatcherService(SimpleNamespace())
-    # An absent workspace needs no readmission; this also primes routing's memo.
-    assert watcher.readmission_failed('ws-absent', 1) is True
-    (tmp_path / 'config.toml').write_bytes(b'registry_version = 3\n')
+    from daecore.paths import home
+    from daecore.retrieval import delta as delta_module
+    from tests._helpers.watching import wait_for
 
-    assert watcher.readmission_failed('ws-absent', 1) is False
+    applied = []
+
+    def delta(_config, path, **_kwargs):
+        applied.append(path.read_text(encoding='utf-8'))
+        return {'action': 'modified', 'source_path': f'docs/{path.name}', 'inserted': 1, 'deleted': 0,
+                'unchanged': 0, 'chunk_count': 1}
+
+    monkeypatch.setattr(delta_module, 'delta_update_for_file', delta)
+    note = watched_corpus.root / 'docs' / 'note.md'
+    note.write_text('first', encoding='utf-8')
+    # Routing this edit remembers the registry it read.
+    watched_corpus.emit(FileModifiedEvent(str(note)))
+    wait_for(lambda: applied == ['first'])
+    retired = home() / 'config.toml'
+    retired.write_bytes(b'registry_version = 3\n')
+    try:
+        note.write_text('second', encoding='utf-8')
+        watched_corpus.emit(FileModifiedEvent(str(note)))
+        # The remembered registry must not hide the refusal: nothing is queued or applied.
+        queue = watched_corpus.serving.watchers.snapshot()['corpus']
+        assert (queue['queue_depth'], queue['inflight'], applied) == (0, 0, ['first'])
+    finally:
+        retired.unlink()
+    # With the file gone the same edit is routed and applied again.
+    watched_corpus.emit(FileModifiedEvent(str(note)))
+    wait_for(lambda: applied == ['first', 'second'])
 
 
 def test_successful_full_build_clears_a_prior_corpus_pause(monkeypatch, tmp_path):

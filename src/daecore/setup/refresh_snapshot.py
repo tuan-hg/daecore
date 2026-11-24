@@ -91,8 +91,7 @@ def _resolve_request(request_path: Path, output_root: Path) -> None:
         config = resolve_workspace_config(
             entry,
             embedder_model=embedder_model,
-            embed_for_admission=True,
-            persistent_admission_cache=False,
+            freeze_inputs=True,
             authority_doc=authority_doc,
         )
         if config is None:

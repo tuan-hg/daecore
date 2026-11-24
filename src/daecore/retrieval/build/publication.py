@@ -433,7 +433,7 @@ def complete_interrupted_publication(config: Config, registry):
                 pcfg = workspace_resolution.resolve_workspace_config(
                     entry,
                     embedder_model=config.embedder_model,
-                    embed_for_admission=True,
+                    freeze_inputs=True,
                     # The interrupted build pinned this workspace's source set
                     # into the index it published; reusing it keeps the capture
                     # comparable to what the generation attested.

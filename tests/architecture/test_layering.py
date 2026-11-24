@@ -92,7 +92,7 @@ ALLOWED: dict[str, set[str]] = {
     # The root package exposes version metadata and holds its runtime-use pin.
     # Discovery walker + config schema feed classify_workspace/build_config_data.
     # Admission fingerprints bind the registered model realization.
-    "admission": {"config", "inference"},
+    "admission": {"config"},
     # Assurance owns the durable contract/ledger/repair control plane;
     # admitted mutations bind the shared operation authority.
     "assurance": {"operations"},

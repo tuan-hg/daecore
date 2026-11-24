@@ -279,7 +279,7 @@ def test_build_releases_source_snapshots_when_model_release_fails(tmp_path, monk
         return result
 
     monkeypatch.setattr(discovery, 'release_discovery_content_snapshot', observed)
-    with pytest.raises(ExceptionGroup, match='embedding sessions'):
+    with pytest.raises(RuntimeError, match='embedding release failed'):
         _build_recording_events(cfg, monkeypatch, snapshot=_ROOMY, release_error=True)
     assert len(cleaned) == 1
 
@@ -305,9 +305,6 @@ def test_unknown_cpu_capacity_forces_batch_one_on_the_dense_session(
         return _StubEmbedder()
 
     monkeypatch.setattr(embedders, "make_embedder", _make_embedder)
-    monkeypatch.setattr(
-        embedders, "make_admission_embedder", lambda **_kwargs: _StubEmbedder(),
-    )
     monkeypatch.setattr(
         embedders,
         "embed_providers_for_model",

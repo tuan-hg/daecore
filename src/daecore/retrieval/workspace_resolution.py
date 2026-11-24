@@ -137,13 +137,13 @@ def sources_from_admission_report(
     return tuple(rebuilt)
 
 
-def _with_admission_evidence(cfg: Config, report, *, embed: bool) -> Config:
-    """Carry an admission report, and the copies it froze, on the Config built from it."""
+def _with_admission_evidence(cfg: Config, report, *, freeze: bool) -> Config:
+    """Carry a discovery receipt, and the copies it froze, on the Config built from it."""
     return dataclasses.replace(
         cfg,
         discovery_inventory=report.discovery_inventory,
         admission_report=report,
-        discovery_snapshot_required=embed,
+        discovery_snapshot_required=freeze,
         discovery_content_snapshot_store=report.content_snapshot_store,
     )
 
@@ -154,35 +154,23 @@ def autodetect_workspace_config(
 ):
     """Build a Config for a source-less authority workspace stanza.
 
-    Runs `admission.classify_workspace` -- deterministic rules, the selective
-    sparse student, and the semantic prototype fallback -- over discovered files,
-    then synthesizes a `[[sources]]` set directly from the admitted file set
-    (one source per admitted directory and suffix, whose members are exactly
-    the admitted files). Admission is a knowledge-vs-junk
-    gate, not parser-shape inference, and emits no repository file.
+    Runs `admission.classify_workspace`, which takes every eligible discovered
+    file, then synthesizes a `[[sources]]` set directly from the taken file set
+    (one source per directory and suffix, whose members are exactly the taken
+    files), and emits no repository file.
 
-    `admission_pass.embed` gates the Stage-3 prototype teacher (the model cost); the
-    default pass embeds nothing. It is
-    True ONLY on the index BUILD path, where knowledge-vs-junk filtering is the
-    job. The recall-tool surface and the watcher's routing map resolve sources
-    without embedding, leaving this False: student abstentions fail open (and
-    load no model). The registry-signature fold never calls this
-    function for convention-only workspaces at all -- it uses a cheap sentinel
-    instead (see `resolve_workspace_config`). A no-embed
-    pass over-admits slightly vs the build, but the index built WITH the embed is
-    authoritative, so an over-listed source merely yields an empty recall tool or
-    a no-op delta. When the embedder can't be loaded (or isn't requested),
-    admission fails OPEN -- a doc is never dropped because the model was absent.
-
-    When requested, the Stage-3 teacher loads only for rows on which Stage 1 and
-    the student abstain. A workspace resolved before Stage 3 pays no model cost.
+    `admission_pass.freeze` copies the taken files for a build to read; it is
+    True only on the index build path. The recall-tool surface and the
+    watcher's routing map resolve sources without copies. The
+    registry-signature fold never calls this function for convention-only
+    workspaces at all -- it uses a cheap sentinel instead (see
+    `resolve_workspace_config`).
 
     Resource limits and decoder failures abort resolution rather than publish
     incomplete source membership. Other unexpected failures return None; the
     build owns whether a skipped workspace is safe. A workspace that legitimately
     admits zero docs returns a Config with an empty source list.
     """
-    from daecore.admission.prototypes import UnqualifiedAdmissionEmbedder
     from daecore.config import load_config
     from daecore.retrieval.build import discovery as discovery_module
 
@@ -210,16 +198,11 @@ def autodetect_workspace_config(
             sources=sources_from_admission_report(report),
         )
         return discovery_module.freeze_build_source_plan(
-            _with_admission_evidence(base, report, embed=admission_pass.embed),
+            _with_admission_evidence(base, report, freeze=admission_pass.freeze),
         )
     except (discovery_module.DiscoveryInputsChangedError, InputBudgetExceeded, DocumentExtractionError):
         # Changed inputs, resource limits and decoder failures cannot authorize
         # publication of a partial source plan.
-        raise
-    except UnqualifiedAdmissionEmbedder:
-        # A configuration fault, not one bad workspace: under an embedder
-        # without qualified bands every workspace would silently contribute
-        # nothing, so the build stops and names it.
         raise
     except Exception as e:  # noqa: BLE001 — one bad workspace must not kill the build
         stderr_note(
@@ -575,10 +558,9 @@ def _discovery_lane_report(
     Authority, input-budget and decoder faults propagate: a declared-only
     fallback would otherwise withdraw previously discovered content.
 
-    ``admission`` runs the same cascade a source-less stanza runs, so
-    convention and additive discovery share one model and cache policy.
+    ``admission`` runs the same discovery pass a source-less stanza runs, so
+    convention and additive discovery take files by one policy.
     """
-    from daecore.admission.prototypes import UnqualifiedAdmissionEmbedder
     from daecore.retrieval.build import discovery as discovery_module
 
     root = admission.root
@@ -587,8 +569,7 @@ def _discovery_lane_report(
             admission_pass, rules=rules,
             task_message=f'discovery lane: sweeping repo remainder ({scope_label or root.name})',
         )
-    except (UnqualifiedAdmissionEmbedder, discovery_module.DiscoveryInputsChangedError,
-            InputBudgetExceeded, DocumentExtractionError):
+    except (discovery_module.DiscoveryInputsChangedError, InputBudgetExceeded, DocumentExtractionError):
         raise
     except Exception as e:  # noqa: BLE001 -- discovery lane is additive; a
         # bug or a walk failure here must never break the declared lane.
@@ -599,7 +580,7 @@ def _discovery_lane_report(
         return None
 
 
-def _with_lane_report(cfg: Config, report, *, embed: bool) -> Config:
+def _with_lane_report(cfg: Config, report, *, freeze: bool) -> Config:
     """Bind the lane's receipt to the Config, refusing one taken under another policy."""
     from daecore.retrieval.build import discovery as discovery_module
 
@@ -610,14 +591,14 @@ def _with_lane_report(cfg: Config, report, *, embed: bool) -> Config:
         raise discovery_module.DiscoveryInputsChangedError(
             "corpus policy changed while resolving workspace sources"
         )
-    return _with_admission_evidence(cfg, report, embed=embed)
+    return _with_admission_evidence(cfg, report, freeze=freeze)
 
 
 def _report_beyond_declared_sources(cfg: Config, report):
     """The lane's report without the paths declared sources already own.
 
     Declared ownership removes an overlapping path from the discovery
-    admission set. Record that boundary as a walker exclusion so source
+    set. Record that boundary as a walker exclusion so source
     synthesis still excludes the path from a sibling discovery glob,
     while the persisted report has one authoritative admission vote.
     """
@@ -649,11 +630,6 @@ def _report_beyond_declared_sources(cfg: Config, report):
             for verdict in report.rejected
             if verdict.rel_path not in covered_paths
         ),
-        unsure=tuple(
-            verdict
-            for verdict in report.unsure
-            if verdict.rel_path not in covered_paths
-        ),
         walker_excluded=tuple(
             item
             for item in report.walker_excluded
@@ -678,19 +654,19 @@ def _merge_discovery_lane(
     stanza. When `cfg.discovery.cascade` is True, this ALSO sweeps
     the remainder of the repo (every path the declared `[[sources]]` don't
     already resolve to, minus the composed ignore policy) through the SAME
-    admission cascade a source-less stanza uses (`admission.classify_workspace`), and
-    merges any newly-admitted files into `cfg.sources` as additional
+    discovery pass a source-less stanza uses (`admission.classify_workspace`), and
+    merges any newly taken files into `cfg.sources` as additional
     synthetic sources. Declared sources are never touched in identity:
     discovery only ADDS paths the declared sources don't already cover.
 
     `skip_discovery_lane` is a SEPARATE kill switch from `cfg.discovery.
     cascade`: it yields declared-only sources for a caller that wants the
-    stanza's sovereign contribution without paying a full repo walk +
-    Stage-1 sniff. (The registry-signature fold, its original consumer,
+    stanza's sovereign contribution without paying a full repo walk.
+    (The registry-signature fold, its original consumer,
     now hashes stanza policy directly and never resolves a workspace.)
 
     Ignore-policy precedence (LOCKED): ignore patterns govern the DISCOVERY
-    lane only (Stage-1, `admission.stage1_classify`, plus walk-time pruning).
+    lane only, applied by the walk before any file is read.
     Declared sources are authoritative allowlists — ignore never suppresses
     them; each source's `files` lines choose what it takes. The policy itself is
     the composed authority layers in ``admission``, the same `ignore_patterns` /
@@ -702,7 +678,6 @@ def _merge_discovery_lane(
     if skip_discovery_lane or not cfg.discovery.cascade:
         return cfg
 
-    from daecore.admission.prototypes import UnqualifiedAdmissionEmbedder
     from daecore.retrieval.build import discovery as discovery_module
 
     try:
@@ -712,7 +687,7 @@ def _merge_discovery_lane(
         )
         if report is None:
             return cfg
-        cfg = _with_lane_report(cfg, report, embed=admission_pass.embed)
+        cfg = _with_lane_report(cfg, report, freeze=admission_pass.freeze)
         effective_report = _report_beyond_declared_sources(cfg, report)
         cfg = dataclasses.replace(cfg, admission_report=effective_report)
         if not effective_report.admitted:
@@ -723,8 +698,7 @@ def _merge_discovery_lane(
             reserved_names=tuple(source.name for source in cfg.sources),
         )
         return dataclasses.replace(cfg, sources=cfg.sources + discovered_sources)
-    except (UnqualifiedAdmissionEmbedder, discovery_module.DiscoveryInputsChangedError,
-            InputBudgetExceeded, DocumentExtractionError):
+    except (discovery_module.DiscoveryInputsChangedError, InputBudgetExceeded, DocumentExtractionError):
         raise
     except Exception as e:  # noqa: BLE001 -- this whole lane is additive; any
         # bug here must fail open to the declared (sovereign) config, never
@@ -790,19 +764,15 @@ class _SourceResolution:
             policy_hash=policy.policy_hash,
         )
         lane_applies = cfg.discovery.cascade and not self.skip_discovery_lane
-        # Watcher/hot-path oscillation guard. A hot-path caller
-        # (the watcher) passes `manifest_index_path` and resolves with
-        # embed_for_admission=False. Re-running `_merge_discovery_lane`
-        # under that flag skips Stage 3, so each student abstention admits
-        # fail-open. That produces a superset of the build's source set, so
-        # a live edit to a file the build confidently EXCLUDED gets
-        # delta-indexed until the next full rebuild re-excludes it. When the
-        # build wrote a pinned manifest for this cascade workspace, reuse
-        # that build-time source set (declared and discovered) instead — the
-        # SAME build-pinned contract the
-        # source-less path already gets via `convention`. The
-        # stanza's own Config-level fields are preserved; the manifest
-        # supplies the build-pinned sources and their admission evidence.
+        # Hot-path guard. A hot-path caller (the watcher) passes
+        # `manifest_index_path`: re-running `_merge_discovery_lane` would walk
+        # the whole repository on every resolve and could take files the
+        # build has not published yet. When the build wrote a pinned manifest
+        # for this cascade workspace, reuse that build-time source set
+        # (declared and discovered) instead — the SAME build-pinned contract
+        # the source-less path already gets via `convention`. The stanza's
+        # own Config-level fields are preserved; the manifest supplies the
+        # build-pinned sources and their discovery receipt.
         # `skip_discovery_lane` keeps declared-only, never pinned.
         pinned = self._pinned_manifest() if lane_applies else None
         if pinned is not None:
@@ -827,12 +797,10 @@ class _SourceResolution:
 
 
 def resolve_workspace_config(
-    entry, *, embedder_model: str, embed_for_admission: bool = False,
+    entry, *, embedder_model: str, freeze_inputs: bool = False,
     manifest_index_path=None, scope_label: str | None = None,
     skip_discovery_lane: bool = False,
-    persistent_admission_cache: bool = True,
-    reuse_admission_decisions: bool = True,
-    embed_lease=None, authority_doc=None,
+    authority_doc=None,
     manifest_only: bool = False,
 ):
     """Resolve one registered workspace's indexing Config.
@@ -851,18 +819,18 @@ def resolve_workspace_config(
     fails loud on that state before any resolve is reachable, so there is
     no fallback here.
 
-    `embed_for_admission` forwards to the discovery path: default False (no
-    Stage-3 model cost -- the recall-tool and watcher callers);
-    the index build passes True for the knowledge-vs-junk prototype gate.
+    `freeze_inputs` copies every discovered file the pass takes and freezes the
+    build's source plan, so a build reads exactly the bytes its receipt hashed.
+    Default False: the recall-tool and watcher callers keep no copy; the index
+    build passes True.
 
     `manifest_index_path`, when set, lets a workspace reconstruct its source set
     from the manifest persisted at the last build -- the daemon-boot recall/watcher
     callers pass the live index here. A source-less stanza skips the os.walk
-    discovery; a declared CASCADE workspace skips the fail-open discovery
-    re-resolution and reuses the build-pinned declared+discovered set, keeping
-    only the stanza's Config-level fields. The build path leaves it None (it is
-    the manifest's WRITER, and re-reading a stale/absent manifest would defeat
-    the embed-gated resolve). A manifest miss falls back (discovery / live
+    discovery; a declared CASCADE workspace skips the discovery re-resolution
+    and reuses the build-pinned declared+discovered set, keeping only the
+    stanza's Config-level fields. The build path leaves it None: it is the
+    manifest's WRITER, and must walk the current tree. A manifest miss falls back (discovery / live
     merge), so this is purely an optimization. Manifest reuse requires the
     manifest's recorded policy hash to equal the CURRENT stanza policy hash.
 
@@ -877,10 +845,10 @@ def resolve_workspace_config(
 
     `manifest_only` refuses the discovery fall-through: a source-less or
     cascade workspace whose build-pinned manifest is absent, or was pinned
-    under another policy, resolves to None instead of walking. A no-embed
-    walk over-admits relative to the build that wrote the rows, so a check
-    that compares the current tree against those rows must see the build's
-    own source set or nothing. Declared-only stanzas need no manifest and
+    under another policy, resolves to None instead of walking. A fresh walk
+    can take files the build that wrote the rows has not published, so a
+    check that compares the current tree against those rows must see the
+    build's own source set or nothing. Declared-only stanzas need no manifest and
     resolve as usual.
     """
     from daecore.config import config_from_authority, resolve_workspace_policy
@@ -901,20 +869,15 @@ def resolve_workspace_config(
     installation = config_from_authority(
         doc, root, validate_registry=False,
     )
-    # Both discovery lanes admit under the stanza's composed policy, judged
-    # by the resolving embedder, and run admission the way the caller asked.
+    # Both discovery lanes take files under the stanza's composed policy, and
+    # freeze copies only when the caller builds.
     resolution = _SourceResolution(
         workspace_id=entry.workspace_id,
         root=root,
         policy=policy,
         installation=installation,
-        admission=WorkspaceAdmission.from_policy(root, policy, embedder_model),
-        admission_pass=AdmissionPass(
-            embed=embed_for_admission,
-            persistent_cache=persistent_admission_cache,
-            reuse_decisions=reuse_admission_decisions,
-            lease=embed_lease,
-        ),
+        admission=WorkspaceAdmission.from_policy(root, policy),
+        admission_pass=AdmissionPass(freeze=freeze_inputs),
         manifest_index_path=manifest_index_path,
         manifest_only=manifest_only,
         scope_label=scope_label,
@@ -932,7 +895,7 @@ def resolve_workspace_config(
         ignore_patterns=policy.ignore_patterns,
         policy_hash=policy.policy_hash,
     )
-    if embed_for_admission:
+    if freeze_inputs:
         if resolved.discovery_content_snapshot_store is None:
             from daecore.admission.discovery import DiscoveryContentSnapshotStore
 

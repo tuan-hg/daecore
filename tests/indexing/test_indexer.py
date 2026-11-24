@@ -192,7 +192,6 @@ class RerankerImportPathTests:
         assert hasattr(lora_reranker, 'LoraOnnxReranker')
 
     def test_managed_embedder_exposes_factory(self):
-        from daecore.retrieval import embedders
         # `make_embedder` is the entry point that searcher / cli /
         # server all import. It MUST be on `daecore.retrieval.embedders` (not just on
         # bare `embedders`) for installed-package mode to work.
@@ -260,7 +259,7 @@ class RefreshScopeLabelTests:
             ) as auto:
                 workspace_resolution.resolve_workspace_config(
                     self._fake_entry(tmp), embedder_model='m',
-                    embed_for_admission=True, scope_label='all workspaces',
+                    freeze_inputs=True, scope_label='all workspaces',
                 )
             auto.assert_called_once()
             assert auto.call_args.kwargs.get('scope_label') == 'all workspaces'
@@ -271,7 +270,7 @@ class RefreshScopeLabelTests:
                 workspace_resolution, 'autodetect_workspace_config', return_value=None,
             ) as auto:
                 workspace_resolution.resolve_workspace_config(
-                    self._fake_entry(tmp), embedder_model='m', embed_for_admission=True,
+                    self._fake_entry(tmp), embedder_model='m', freeze_inputs=True,
                 )
             assert auto.call_args.kwargs.get('scope_label') is None
 
@@ -298,20 +297,6 @@ class RefreshScopeLabelTests:
                 side_effect=AssertionError('an invalid config must not fall back'),
             ), pytest.raises(ConfigError, match='did you mean daemon.keep_running'):
                 workspace_resolution.resolve_workspace_config(entry, embedder_model='m')
-
-
-class DiscoveredAdmissionBandTests:
-    """An embedder without qualified Stage-3 bands is a configuration fault, not a retry."""
-
-    def test_unqualified_embedder_is_not_relabelled_as_a_transient_retry(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            config = types.SimpleNamespace(
-                repo_root=Path(tmp),
-                embedder_model='unqualified/embedder',
-                admission_report=types.SimpleNamespace(discovery_inventory=object()),
-            )
-            with pytest.raises(ValueError, match='no qualified Stage-3 admission bands'):
-                build_ingest.reconcile_discovered_admission(config, 'docs/a.md', present=True)
 
 
 class DiscoveryInventoryPublicationTests:
@@ -363,8 +348,8 @@ class DiscoveryInventoryPublicationTests:
             )
             guide.write_text(original, encoding='utf-8')
             config = workspace_resolution.autodetect_workspace_config(
-                WorkspaceAdmission(root, model_policy.EMBED_MODEL),
-                admission_pass=AdmissionPass(embed=True),
+                WorkspaceAdmission(root),
+                admission_pass=AdmissionPass(freeze=True),
             )
             assert config is not None
             snapshot_store = config.discovery_content_snapshot_store
@@ -434,14 +419,11 @@ class DiscoveryInventoryPublicationTests:
                 display_name='declared-rejected',
                 root_path=str(root),
             )
-            # Run the admission/snapshot path with deterministic vectors. This
-            # test proves byte custody, not the released model's relevance.
-            with mock.patch.object(embedders, 'make_admission_embedder', return_value=_RecordingEmbedder(3)):
-                config = workspace_resolution.resolve_workspace_config(
-                    entry,
-                    embedder_model=model_policy.EMBED_MODEL,
-                    embed_for_admission=True,
-                )
+            config = workspace_resolution.resolve_workspace_config(
+                entry,
+                embedder_model=model_policy.EMBED_MODEL,
+                freeze_inputs=True,
+            )
             assert config is not None
 
             snapshot = config.discovery_content_snapshot_store
@@ -473,8 +455,8 @@ class DiscoveryInventoryPublicationTests:
             (docs / 'a.md').write_text('# A\n\nApproved source.\n', encoding='utf-8')
             late = docs / 'late.md'
             config = workspace_resolution.autodetect_workspace_config(
-                WorkspaceAdmission(root, model_policy.EMBED_MODEL),
-                admission_pass=AdmissionPass(embed=True),
+                WorkspaceAdmission(root),
+                admission_pass=AdmissionPass(freeze=True),
             )
             assert config is not None
             snapshot = config.discovery_content_snapshot_store
@@ -510,7 +492,7 @@ class DiscoveryInventoryPublicationTests:
             (docs / 'guide.md').write_text('# Guide\n\nStable notes.\n', encoding='utf-8')
 
             config = workspace_resolution.autodetect_workspace_config(
-                WorkspaceAdmission(root, model_policy.EMBED_MODEL),
+                WorkspaceAdmission(root),
             )
 
             assert config is not None
@@ -544,7 +526,7 @@ class DiscoveryInventoryPublicationTests:
             config = workspace_resolution.resolve_workspace_config(
                 entry,
                 embedder_model=model_policy.EMBED_MODEL,
-                embed_for_admission=True,
+                freeze_inputs=True,
             )
             assert config is not None
             snapshot = config.discovery_content_snapshot_store
@@ -595,7 +577,7 @@ class DiscoveryInventoryPublicationTests:
             config = workspace_resolution.resolve_workspace_config(
                 entry,
                 embedder_model=model_policy.EMBED_MODEL,
-                embed_for_admission=True,
+                freeze_inputs=True,
             )
             assert config is not None
 
@@ -627,7 +609,7 @@ class DiscoveryInventoryPublicationTests:
             config = workspace_resolution.resolve_workspace_config(
                 entry,
                 embedder_model=model_policy.EMBED_MODEL,
-                embed_for_admission=True,
+                freeze_inputs=True,
             )
             assert config is not None
             try:
@@ -709,7 +691,6 @@ class EmbedProviderFilterTests:
     """`embed_providers_for_model` — registry exclusions on the embed path."""
 
     def test_registered_model_keeps_qualified_cuda(self):
-        from daecore.retrieval import embedders
 
         filtered = embedders.embed_providers_for_model(
             'daecore/embeddinggemma-300m-memory-ft-v2',
@@ -718,7 +699,6 @@ class EmbedProviderFilterTests:
         assert filtered == ['CUDAExecutionProvider', 'CPUExecutionProvider']
 
     def test_unspecced_model_keeps_cuda(self):
-        from daecore.retrieval import embedders
 
         providers = ['CUDAExecutionProvider', 'CPUExecutionProvider']
         assert embedders.embed_providers_for_model('daecore/bge-base-lora', providers) == providers

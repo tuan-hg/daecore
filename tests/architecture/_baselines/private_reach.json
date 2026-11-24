@@ -6,10 +6,6 @@
  "daecore._durable_file": [
   "_win_move_file_ex"
  ],
- "daecore.admission.prototypes": [
-  "_load_prototypes_cached",
-  "_prototypes_raw_bytes"
- ],
  "daecore.cli.commands.memory.backup": [
   "_checkpoint_engine",
   "_plan_restore",

@@ -126,35 +126,6 @@ def resident_intra_op_threads() -> int:
     return max(1, min(4, os.cpu_count() or 1))
 
 
-def admission_intra_op_threads() -> int:
-    """Thread cap for the bounded CPU-only Stage-3 admission pass.
-
-    Unlike daemon-resident query sessions, admission embeds a bulk file set and
-    releases its dedicated model afterward. Use up to one and a half workers per
-    physical core, bounded by the logical-core count and eighteen. That includes
-    useful SMT capacity with a bounded host-derived allocation. The current
-    model's local thread sweep retained this cap; affinity bounds it on
-    restricted hosts. The global ORT override remains authoritative.
-    """
-    override = _configured_intra_op_threads()
-    if override is not None:
-        return override
-    from daecore.cpu_capacity import available_cpu_count
-
-    logical = available_cpu_count()
-    physical = None
-    try:
-        import psutil
-
-        physical = psutil.cpu_count(logical=False)
-    except Exception:  # noqa: BLE001 - topology probing must degrade safely
-        pass
-    if not physical:
-        physical = max(1, (logical + 1) // 2)
-    topology_target = (3 * int(physical) + 1) // 2
-    return max(1, min(18, logical, topology_target))
-
-
 def resident_session_options(
     *,
     log_severity_level: int | None = None,
@@ -250,7 +221,6 @@ def session_arguments(providers: list[str], *, options=None, cuda_memory_limit_b
 __all__ = [
     'embedder_providers',
     'ensure_cuda_ready',
-    'admission_intra_op_threads',
     'bulk_classifier_providers',
     'provider_entries',
     'query_path_providers',

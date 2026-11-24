@@ -11,8 +11,7 @@ import dataclasses
 
 import pytest
 
-import daecore.admission.cascade as admission
-from daecore.admission.prototypes import RELEASE_BANDS
+import daecore.admission.receipt as admission
 from daecore.config import AuthorityConfigError
 from daecore.retrieval import workspace_resolution
 from daecore.retrieval import workspace_resolution as workspace_resolution_module
@@ -87,7 +86,7 @@ def test_repo_daecoreignore_directory_is_inert(tmp_path):
     # never stats repository policy paths, so the snapshot stays complete.
     (tmp_path / ".daecoreignore").mkdir()
 
-    report = admission.classify_workspace(tmp_path, embed_fn=None, bands=RELEASE_BANDS)
+    report = admission.receipt_for_workspace(tmp_path)
 
     assert report.discovery_inventory is not None
     assert report.discovery_inventory.complete is True
@@ -105,6 +104,6 @@ def test_repo_daecoreignore_invalid_bytes_are_inert(tmp_path):
         encoding="utf-8",
     )
 
-    report = admission.classify_workspace(tmp_path, embed_fn=None, bands=RELEASE_BANDS)
+    report = admission.receipt_for_workspace(tmp_path)
 
     assert "docs/a.md" in {v.rel_path for v in report.admitted}

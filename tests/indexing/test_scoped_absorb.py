@@ -15,7 +15,6 @@ from unittest import mock
 import numpy as np
 import pytest
 
-from daecore.admission.prototypes import RELEASE_BANDS
 from daecore.retrieval.build import discovery
 from daecore.retrieval.build import residency as build_residency
 from daecore.retrieval.build.discovery import EmptyRebuildError
@@ -336,12 +335,11 @@ class TestManifestWritten:
         # Build a minimal config for the source-less workspace pointing at its docs
         toml_less_cfg = _lc(repo_root=root_toml_less)
         # Redirect sources path to the toml-less docs
-        from daecore.admission.cascade import classify_workspace
+        from daecore.admission.receipt import receipt_for_workspace
 
-        admission_report = classify_workspace(
+        admission_report = receipt_for_workspace(
             root_toml_less,
-            embed_fn=None,
-            capture_content_snapshot=True, bands=RELEASE_BANDS,
+            capture_content_snapshot=True,
         )
         from daecore.retrieval.workspace_resolution import (
             sources_from_admission_report,
@@ -360,7 +358,7 @@ class TestManifestWritten:
         )
         toml_less_cfg = discovery.freeze_build_source_plan(toml_less_cfg)
 
-        def _fake_resolve(entry, *, embedder_model, embed_for_admission=False,
+        def _fake_resolve(entry, *, embedder_model, freeze_inputs=False,
                           manifest_index_path=None):
             if entry.workspace_id == "ws-sourceless":
                 return toml_less_cfg

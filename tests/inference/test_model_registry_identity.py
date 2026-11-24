@@ -1,14 +1,10 @@
 """Identity contracts for the registered dense model bundle."""
 from __future__ import annotations
 
-import importlib
-import sys
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
-from daecore.admission import identity
 from daecore.config import DEFAULT_EMBED_MODEL
 from daecore.inference.model import registry as mr
 from daecore.inference.sequence_budget import (
@@ -57,43 +53,6 @@ class SpecConsistencyTests:
 
         assert original != changed
         assert original == mr.embed_model_fingerprint(MODEL)
-
-    def test_admission_fingerprint_binds_the_deterministic_cpu_realization(self, monkeypatch):
-        base = mr.embed_model_fingerprint(MODEL)
-
-        with (
-            mock.patch(
-                "daecore.inference.providers.admission_intra_op_threads",
-                return_value=7,
-            ),
-            mock.patch("importlib.metadata.version", side_effect=lambda name: f"test-{name}"),
-            monkeypatch.context() as runtime,
-        ):
-            runtime.setitem(sys.modules, "onnxruntime", SimpleNamespace(__version__="test-ort"))
-            # Reload the owner to exercise its cached version identity through
-            # the published fingerprint operation with fixed library versions.
-            importlib.reload(identity)
-            try:
-                fingerprint = identity.admission_embedder_fingerprint(MODEL)
-            finally:
-                importlib.reload(identity)
-
-        assert fingerprint == (f"{base}|admission-provider=CPUExecutionProvider"
-            "|admission-max-tokens=512"
-            "|admission-compaction="
-            "full-sample-head-half-middle-quarter-late-quarter-roundtrip-v2"
-            "|admission-batch-size=1|admission-runtime=55c5eb93d228560622a935cc7883867a202ee38443aeb679637d2913285587df"
-            "|admission-intra-op-threads=7")
-
-    def test_admission_fingerprint_reads_the_owned_token_budget(self):
-        from daecore.admission import prototypes
-
-        with mock.patch.object(prototypes, "ADMISSION_SAMPLE_MAX_TOKENS", 384):
-            fingerprint = identity.admission_embedder_fingerprint(
-                MODEL,
-            )
-
-        assert "|admission-max-tokens=384|" in fingerprint
 
 
 # The tokenizer-drift staging refusal is pinned in

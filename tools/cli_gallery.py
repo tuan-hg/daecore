@@ -91,7 +91,7 @@ def sources():
                      'imported_count': count, 'decisions_error': None,
                      'repair': f'daecore sync connect {ref}' if consent == 'unconsented' else None,
                      'indexed_count': 986 if kind == 'corpus' else count, 'searchable_files': 124,
-                     'decisions': {'summary': {'parser_files': 124, 'emitted_chunks': 986, 'flagged_files': 3},
+                     'decisions': {'summary': {'parser_files': 124, 'emitted_chunks': 986},
                                    'entries': [{'entry_kind': 'parser', 'source_path': 'notes/scan.pdf',
                                                 'verdict': None, 'stage': None, 'reason': 'no_extractable_text',
                                                 'parser_disposition': 'unsupported', 'flagged': False,

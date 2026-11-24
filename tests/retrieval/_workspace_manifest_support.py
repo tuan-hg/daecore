@@ -16,13 +16,9 @@ def persist_workspace_manifest(
         root=root,
         admitted=(),
         rejected=(),
-        unsure=(),
         discovery_inventory=DiscoveryInventory(
             candidates=(), ignore_sha256=ignore_sha256,
         ),
-        prototype_fingerprint="prototype",
-        embedder_fingerprint="embedder",
-        student_fingerprint="student",
     )
     index_path = root / "index.db"
     conn = connections.open_db(str(index_path))

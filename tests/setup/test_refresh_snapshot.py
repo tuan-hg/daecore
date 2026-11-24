@@ -155,22 +155,16 @@ def test_admission_codec_round_trips_content_free_refresh_evidence(tmp_path: Pat
     admitted = FileVerdict(
         rel_path="docs/guide.md",
         verdict="admit",
-        stage="stage2",
-        reason="prototype margin accepted",
-        confidence=0.25,
+        stage="eligible",
+        reason="eligible",
         discovered_by="cascade",
     )
     report = AdmissionReport(
         root=tmp_path,
         admitted=(admitted,),
         rejected=(),
-        unsure=(admitted,),
         walker_excluded=(ExcludedPath("tests", "matched skip-dir 'tests'"),),
         discovery_inventory=inventory,
-        prototype_fingerprint="prototype-set",
-        embedder_fingerprint="embedder-model",
-        student_fingerprint="student-model",
-        student_error=None,
     )
 
     payload = report_to_payload(report)
@@ -180,12 +174,8 @@ def test_admission_codec_round_trips_content_free_refresh_evidence(tmp_path: Pat
     assert restored.root == tmp_path
     assert restored.admitted == report.admitted
     assert restored.rejected == report.rejected
-    assert restored.unsure == report.unsure
     assert restored.walker_excluded == report.walker_excluded
     assert restored.discovery_inventory == inventory
-    assert restored.prototype_fingerprint == "prototype-set"
-    assert restored.embedder_fingerprint == "embedder-model"
-    assert restored.student_fingerprint == "student-model"
     assert restored.content_snapshot_store is None
     assert "content" not in repr(payload).lower()
 
@@ -217,19 +207,15 @@ def test_frozen_manifest_restores_discovered_admission_for_finalization(tmp_path
     verdict = FileVerdict(
         rel_path="docs/guide.md",
         verdict="admit",
-        stage="stage1",
+        stage="eligible",
         reason="knowledge directory",
-        confidence=1.0,
         discovered_by="convention",
     )
     report = AdmissionReport(
         root=workspace,
         admitted=(verdict,),
         rejected=(),
-        unsure=(),
         discovery_inventory=inventory,
-        prototype_fingerprint="prototype-set",
-        embedder_fingerprint="test-embedder",
     )
     bundle = install_work.payload
     snapshot_dir = hashlib.sha256(b"ws-a").hexdigest()[:24]

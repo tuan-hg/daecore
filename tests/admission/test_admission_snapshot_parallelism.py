@@ -6,10 +6,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from daecore.admission import cascade, snapshot
+from daecore.admission import snapshot
 from daecore.admission.discovery import discover_candidates_with_report
-from daecore.admission.prototypes import RELEASE_BANDS
-from tests.admission._support import _AbstainingStudent
+from daecore.admission.receipt import receipt_for_workspace
 
 
 def test_snapshot_capture_parallelizes_without_reordering(tmp_path, monkeypatch):
@@ -35,9 +34,7 @@ def test_snapshot_capture_parallelizes_without_reordering(tmp_path, monkeypatch)
     monkeypatch.setattr(source_capture, 'open_checked_regular', recording_open)
     monkeypatch.setattr(snapshot, "available_cpu_count", lambda: 12)
 
-    report = cascade.classify_workspace(
-        tmp_path, student_model=_AbstainingStudent(), bands=RELEASE_BANDS,
-    )
+    report = receipt_for_workspace(tmp_path)
 
     discovered, _excluded, _report = discover_candidates_with_report(tmp_path)
     assert [item.rel_path for item in report.discovery_inventory.candidates] == [
@@ -67,9 +64,7 @@ def test_snapshot_workers_respect_the_process_cpu_allocation(
 
     monkeypatch.setattr(snapshot, "available_cpu_count", lambda: available_cpus)
     monkeypatch.setattr(snapshot, "ThreadPoolExecutor", capture_pool)
-    report = cascade.classify_workspace(
-        tmp_path, student_model=_AbstainingStudent(), bands=RELEASE_BANDS,
-    )
+    report = receipt_for_workspace(tmp_path)
 
     assert configured_workers == ([] if expected_workers is None else [expected_workers])
     assert report.discovery_inventory.complete is True
@@ -92,10 +87,7 @@ def test_snapshot_submission_is_bounded_for_large_candidate_sets(tmp_path, monke
     monkeypatch.setattr(snapshot, "ThreadPoolExecutor", RecordingPool)
     monkeypatch.setattr(snapshot, "available_cpu_count", lambda: 4)
 
-    report = cascade.classify_workspace(
-        tmp_path, student_model=_AbstainingStudent(), bands=RELEASE_BANDS,
-        reuse_decisions=False,
-    )
+    report = receipt_for_workspace(tmp_path)
 
     assert windows == [256, 256, 88]
     assert len(report.admitted) == 600

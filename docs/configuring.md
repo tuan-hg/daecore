@@ -76,8 +76,8 @@ documents out, ignore them; Daecore has no archived state.
 Putting an installation setting inside it does not configure that setting; it
 is reported as an unknown key.
 
-Without declared sources, Daecore discovers supported documents and checks
-whether their content is suitable for indexing. Declared sources explicitly
+Without declared sources, Daecore discovers supported documents and indexes
+the ones your ignore rules leave in. Declared sources explicitly
 select files and bypass discovery ignore rules, but still obey safety checks,
 including workspace containment, protected paths and symlink escape prevention.
 A declared source names one file, or one folder and the files it takes: the

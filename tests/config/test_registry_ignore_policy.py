@@ -89,8 +89,8 @@ root.mkdir()
 registry = Registry((WorkspaceEntry('ws', 'workspace', str(root)),))
 registry_signature(registry, 'embedder', 'reranker')
 blocked = {
-    'daecore.admission.cascade',
-    'daecore.admission.prototypes',
+    'daecore.admission.receipt',
+    'daecore.admission.snapshot',
     'daecore.retrieval.build.discovery',
     'daecore.retrieval.build.global_build',
     'daecore.retrieval.build.ingest',

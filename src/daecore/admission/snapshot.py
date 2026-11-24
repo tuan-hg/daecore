@@ -1,14 +1,14 @@
-"""Capture the exact bytes admission judges.
+"""Capture the exact bytes a discovery pass takes.
 
-One sequential read of each candidate yields its fingerprint, its samples and
-the parser's copy, so a verdict and its receipt cannot describe different
-versions of a file. The samples feed Stage 1's sniff and the semantic gates;
-the raw readers serve callers that hold a candidate no capture has seen.
+One sequential read of each candidate yields its fingerprint and, for a build,
+the parser's copy, so a receipt and the build cannot describe different
+versions of a file. A native document is extracted once here, so one whose
+text cannot be extracted is refused with its reason before any build reads it.
 """
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import replace
@@ -23,33 +23,11 @@ from daecore.admission.discovery import (
     DiscoveryContentSnapshotStore,
     DiscoveryInventory,
 )
-from daecore.admission.prototypes import ADMISSION_SAMPLE_MAX_CHARS
 from daecore.cpu_capacity import available_cpu_count
 from daecore.document_formats import DOCUMENT_EXTRACTION_SUFFIXES
 from daecore.file_read import FileChangedError
 from daecore.input_budget import CaptureBudget, DocumentLimitExceeded, document_input_limit
 
-# A file is sampled (not fully read) for the sniff -- a dump reveals its shape
-# in the first window, and reading a 50 MB log to classify it is wasteful.
-SNIFF_SAMPLE_BYTES: int = 64_000
-
-# --- Shared Stage-2/Stage-3 admission-sample parameters --------------------
-#
-# Admission extracts a bounded SAMPLE for each Stage-1-UNSURE file. The sample
-# is the document HEAD plus up to
-# two INTERIOR windows: head-only sampling misreads TOC-headed /
-# heterogeneous files (a README whose head is a link index; a source file whose
-# head is a license banner) where the knowledge-vs-junk signal sits in the body.
-# Stage 2 handles the common case without inference; only its abstentions incur
-# one independent Stage-3 sample embedding.
-#
-# Admission is a file-classification path, separate from retrieval and reranker
-# passage geometry. Samples first use a 2,048-character I/O envelope; the
-# dedicated admission wrapper then enforces the independent exact 512-token
-# content budget by selecting token-level head, middle, and tail regions. Both
-# limits live in `prototypes`; the token geometry is part of the vector-cache
-# key.
-ADMISSION_SEMANTIC_SAMPLE_GEOMETRY = "head-half-middle-quarter-late-quarter-v3"
 _SNAPSHOT_PARALLEL_MIN_FILES = 32
 _SNAPSHOT_MAX_WORKERS = 8
 _SNAPSHOT_TASK_WINDOW = 256
@@ -63,85 +41,13 @@ class AdmissionInputs(NamedTuple):
     content_store: DiscoveryContentSnapshotStore | None
 
 
-def _read_sample(path: Path, n_bytes: int, *, offset: int = 0) -> str | None:
-    """Read up to `n_bytes` of `path` starting at byte `offset`, decoded UTF-8
-    (errors replaced). None on IO error.
-
-    `offset` defaults to 0 -- a plain head read, the Stage-1 dump-sniff's
-    contract. The admission sampler (`read_admission_sample`) passes interior
-    byte offsets to append body windows past the head. Seeking mid-file can
-    split a multibyte char at the window boundary; `errors='replace'` turns that
-    into a lone replacement char rather than a decode failure -- harmless for an
-    embedding sample.
-    """
-    try:
-        with open(path, 'rb') as f:
-            if offset:
-                f.seek(offset)
-            raw = f.read(n_bytes)
-    except OSError:
-        return None
-    return raw.decode('utf-8', errors='replace')
-
-
-def _admission_windows(size: int, max_chars: int) -> dict[str, tuple[int, int]]:
-    """Byte offsets and read lengths; decoding still uses a character envelope."""
-    if size <= max_chars:
-        return {'admission_head': (0, max_chars)}
-    return {
-        'admission_head': (0, max_chars // 2),
-        'admission_mid': (size // 2, max_chars // 4),
-        'admission_late': ((size * 3) // 4, max_chars // 4),
-    }
-
-
-def _assemble_admission_sample(parts: Iterable[str | None], max_chars: int) -> str | None:
-    """Require the head, omit missing interiors, and cap the assembled text."""
-    samples = iter(parts)
-    head = next(samples)
-    if head is None:
-        return None
-    return '\n[...]\n'.join([head, *(sample for sample in samples if sample)])[:max_chars]
-
-
 def _snapshot_candidate(candidate: Candidate, destination: Path | None, root: Path, budget, extraction) -> Candidate:
-    """Take samples and the parser copy from the one authorized capture."""
+    """Fingerprint one candidate, and copy it for the parser when a build asked for copies."""
     if candidate.path.suffix.lower() in DOCUMENT_EXTRACTION_SUFFIXES:
         return _snapshot_extracted_candidate(candidate, destination, root, budget, extraction)
-
-    max_chars = ADMISSION_SAMPLE_MAX_CHARS
-    captured = {}
-
-    def observe(block, position, size):
-        windows = _admission_windows(size, max_chars)
-        ranges = {'sniff': (0, min(size, SNIFF_SAMPLE_BYTES)),
-                  **{name: (offset, min(size, offset + length))
-                     for name, (offset, length) in windows.items()}}
-        block_end = position + len(block)
-        for name, (start, end) in ranges.items():
-            overlap_start = max(start, position)
-            overlap_end = min(end, block_end)
-            if overlap_start < overlap_end:
-                captured.setdefault(name, bytearray()).extend(
-                    block[overlap_start - position:overlap_end - position]
-                )
-
     with destination.open('xb') if destination is not None else nullcontext() as output:
-        capture = source_capture.capture_source(candidate.path, root=root, budget=budget, destination=output, observe=observe)
-    windows = _admission_windows(capture.size, max_chars)
-
-    def _decode(name: str) -> str:
-        return bytes(captured.get(name, b'')).decode('utf-8', errors='replace')
-
-    sniff_sample = _decode('sniff')
-    admission_sample = _assemble_admission_sample((_decode(name) for name in windows), max_chars)
-    return replace(
-        candidate,
-        size_bytes=capture.size,
-        snapshot_sha256=capture.sha256,
-        snapshot_sniff_sample=sniff_sample,
-        snapshot_admission_sample=admission_sample,
-    )
+        capture = source_capture.capture_source(candidate.path, root=root, budget=budget, destination=output)
+    return replace(candidate, size_bytes=capture.size, snapshot_sha256=capture.sha256)
 
 
 def _snapshot_extracted_candidate(candidate, destination, root, budget, extraction):
@@ -158,17 +64,9 @@ def _snapshot_extracted_candidate(candidate, destination, root, budget, extracti
             extracted = extraction.extract(destination, suffix=candidate.path.suffix, sha256=capture.sha256)
         except DocumentLimitExceeded as exc:
             return _left_out(candidate, capture, exc.reason)
-        data = extracted.text.encode('utf-8')
-        windows = _admission_windows(len(data), ADMISSION_SAMPLE_MAX_CHARS)
-        sample = _assemble_admission_sample(
-            (data[offset:offset + length].decode('utf-8', errors='replace')
-             for offset, length in windows.values()), ADMISSION_SAMPLE_MAX_CHARS,
-        )
-        snapshot = replace(candidate, snapshot_sniff_sample=data[:SNIFF_SAMPLE_BYTES].decode('utf-8', errors='replace'),
-                           snapshot_admission_sample=sample)
         if extracted.disposition != 'parsed':
-            return _left_out(snapshot, capture, extracted.reason)
-        return replace(snapshot, size_bytes=capture.size, snapshot_sha256=capture.sha256)
+            return _left_out(candidate, capture, extracted.reason)
+        return replace(candidate, size_bytes=capture.size, snapshot_sha256=capture.sha256)
 
 
 def _left_out(candidate, capture, reason):
@@ -252,7 +150,7 @@ class _CaptureReceipt:
             assert snapshot is not None
         else:
             assert isinstance(exc, OSError)
-            snapshot = replace(candidate, snapshot_failed=True)
+            snapshot = candidate
             self._complete = False
             self._error = self._error or exception_text.type_name(exc)
         if destination is not None:
@@ -296,7 +194,7 @@ def _finish_capture(executor, extraction, content_store, primary: BaseException 
             content_store.close()
         else:
             extraction.stop_worker()
-    except Exception as cleanup:  # noqa: BLE001 - preserve the admission failure
+    except Exception as cleanup:  # noqa: BLE001 - preserve the capture failure
         if primary is None:
             raise
         primary.add_note(f'document extraction cleanup failed: {cleanup}')
@@ -310,7 +208,7 @@ def snapshot_admission_inputs(
     policy_hash: str | None = None,
     ignore_files: tuple[tuple[str, bool, str | None], ...] = (),
 ) -> AdmissionInputs:
-    """Freeze the exact bytes used by admission and their inventory receipt.
+    """Freeze the exact bytes a discovery pass takes, and their inventory receipt.
 
     ``policy_hash`` is the canonical identity of the composed ignore patterns
     (recorded as the inventory's ``ignore_sha256``) and ``ignore_files`` the
@@ -345,48 +243,3 @@ def snapshot_admission_inputs(
     finally:
         _finish_capture(executor, extraction, content_store, primary)
     return AdmissionInputs(receipt.snapshots, receipt.inventory(policy_hash, ignore_files), content_store)
-
-
-def candidate_admission_sample(candidate: Candidate) -> str | None:
-    """The sample the semantic gates read; None when the candidate could not be captured."""
-    if candidate.snapshot_failed:
-        return None
-    if candidate.snapshot_sha256 is not None:
-        return candidate.snapshot_admission_sample
-    return read_admission_sample(candidate.path)
-
-
-def candidate_sniff_sample(candidate: Candidate) -> str | None:
-    """The head Stage 1 reads; None when the candidate could not be captured."""
-    if candidate.snapshot_failed:
-        return None
-    if candidate.snapshot_sha256 is not None:
-        return candidate.snapshot_sniff_sample
-    return _read_sample(candidate.path, SNIFF_SAMPLE_BYTES)
-
-
-def read_admission_sample(path: Path) -> str | None:
-    """Assemble the semantic admission sample: the document HEAD plus up to
-    two INTERIOR windows, concatenated at the 2,048-character sampling
-    envelope. The admission teacher separately compacts the result across its
-    head, middle, and tail to 512 exact model tokens.
-
-    None when stat or the head is unreadable; unavailable interior windows are
-    omitted. The caller admits and flags an unreadable sample (fail-open).
-
-    A small file (<= the char budget) is returned head-only (interior windows
-    would just re-read the head). A larger file is sampled at the head (half the
-    budget, the most signal-dense region) plus ~mid-file and ~three-quarters
-    through (a quarter each), so a TOC / license-banner head cannot dominate the
-    file-level vector -- the whole point of interior windows.
-    """
-    max_chars = ADMISSION_SAMPLE_MAX_CHARS
-    try:
-        size = path.stat().st_size
-    except OSError:
-        return None
-    return _assemble_admission_sample(
-        (_read_sample(path, length, offset=offset)
-         for offset, length in _admission_windows(size, max_chars).values()),
-        max_chars,
-    )

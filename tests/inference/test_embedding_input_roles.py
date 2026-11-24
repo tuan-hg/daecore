@@ -137,21 +137,6 @@ def test_separate_planning_views_keep_native_inputs_and_one_footprint(embedding)
     assert original_session.execution_identity is None
     wait_until_released(before)
 
-def test_admission_preserves_its_window_after_adding_the_document_prefix(embedding):
-    from tokenizers import Tokenizer
-
-    from daecore.inference.admission_teacher import AdmissionTeacherEmbedder
-
-    tokenizer = Tokenizer.from_str(embedding.model.tokenizer.to_str())
-    tokenizer.no_truncation()
-    tokenizer.no_padding()
-    teacher = AdmissionTeacherEmbedder(embedding, tokenizer=tokenizer, max_tokens=5,
-                                       input_prefix='passage ', separator_text='')
-    # CLS + passage prefix + two retained payload tokens + SEP. The teacher
-    # returns raw selected text; the model adds the prefix exactly once.
-    np.testing.assert_array_equal(list(teacher.embed(['x ' * 20])), [[17.0]])
-
-
 @pytest.mark.parametrize('kwargs', [{'input_role': 'unknown'}, {'batch_size': 0}, {'batch_size': True}, {'parallel': 2}])
 def test_invalid_input_geometry_is_refused(embedding, kwargs):
     with pytest.raises(ValueError):

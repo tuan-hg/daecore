@@ -57,13 +57,6 @@ def ingestion_report_header(config: Config) -> dict[str, object]:
         "enumeration_error": enumeration_error,
         "directories_seen": directories_seen,
         "files_seen": files_seen,
-        "prototype_fingerprint": getattr(report, "prototype_fingerprint", None),
-        "student_fingerprint": getattr(report, "student_fingerprint", None),
-        "embedder_fingerprint": getattr(
-            report,
-            "embedder_fingerprint",
-            config.embedder_model,
-        ),
     }
 
 
@@ -91,7 +84,6 @@ def ingestion_report_seed_entries(config: Config):
         else ("cascade" if config.discovery.cascade else "convention")
     )
     workspace_id = config.workspace_id or ""
-    flagged = {item.rel_path for item in report.unsure}
     entries = [
         IngestionReportEntry(
             workspace_id=workspace_id,
@@ -103,8 +95,6 @@ def ingestion_report_seed_entries(config: Config):
             verdict=verdict.verdict,
             stage=verdict.stage,
             reason=verdict.reason,
-            flagged=verdict.rel_path in flagged,
-            margin=verdict.confidence,
             input_content_sha256=content_hashes.get(verdict.rel_path),
         )
         for verdict in tuple(report.admitted) + tuple(report.rejected)

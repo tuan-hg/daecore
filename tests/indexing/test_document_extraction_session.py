@@ -169,14 +169,13 @@ def test_a_document_over_its_own_limit_leaves_the_session_usable(tmp_path, monke
 
 
 def test_admission_inside_an_exception_handler_keeps_its_snapshots(tmp_path):
-    from daecore.admission.cascade import classify_workspace
-    from daecore.admission.prototypes import RELEASE_BANDS
+    from daecore.admission.receipt import receipt_for_workspace
 
     path = fixtures.pdf(tmp_path / 'guide.pdf')
     try:
         raise RuntimeError('an unrelated failure the caller is handling')
     except RuntimeError:
-        report = classify_workspace(tmp_path, bands=RELEASE_BANDS, capture_content_snapshot=True)
+        report = receipt_for_workspace(tmp_path, capture_content_snapshot=True)
     store = report.content_snapshot_store
     try:
         assert not store.closed
@@ -293,9 +292,8 @@ def test_failed_finalizer_keeps_leases_until_the_next_decoder_retries_stop(tmp_p
 
 @pytest.mark.parametrize('failed_stop', [False, True])
 def test_read_only_admission_keeps_raw_input_until_its_decoder_finishes(tmp_path, monkeypatch, failed_stop):
-    from daecore.admission.cascade import classify_workspace
     from daecore.admission.discovery import consider_discovery_file
-    from daecore.admission.prototypes import RELEASE_BANDS
+    from daecore.admission.receipt import receipt_for_workspace
     from daecore.subprocesses import python_command
 
     path = fixtures.pdf(tmp_path / 'guide.pdf')
@@ -318,12 +316,12 @@ def test_read_only_admission_keeps_raw_input_until_its_decoder_finishes(tmp_path
                 fault.setattr(extraction, 'stop_process_tree',
                               lambda child, failure: failure.add_note('injected cleanup refusal'))
                 with pytest.raises(DocumentExtractionError, match='could not be stopped') as caught:
-                    classify_workspace(tmp_path, bands=RELEASE_BANDS, capture_content_snapshot=False)
+                    receipt_for_workspace(tmp_path, capture_content_snapshot=False)
                 assert any('time limit' in note for note in caught.value.__notes__)
                 assert raw[0].is_file()
                 assert extraction._ACTIVE_RESOURCES.worker.child.poll() is None
             else:
-                classify_workspace(tmp_path, bands=RELEASE_BANDS, capture_content_snapshot=False)
+                receipt_for_workspace(tmp_path, capture_content_snapshot=False)
                 assert not raw[0].exists()
     finally:
         extraction._ACTIVE_RESOURCES.close()

@@ -10,8 +10,7 @@ from unittest import mock
 import numpy as np
 import pytest
 
-import daecore.admission.cascade as admission
-from daecore.admission.prototypes import RELEASE_BANDS
+import daecore.admission.receipt as admission
 from daecore.chunk_identity import canonical_json
 from daecore.config import load_config
 from daecore.retrieval import delta as delta_module
@@ -115,7 +114,6 @@ def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
     assert "SECOND-READMISSION" in content
     assert "Guidance that is removed" not in content
     assert report.complete
-    assert report.student_fingerprint is not None
 
     from daecore.config import (
         load_authority_document,
@@ -124,12 +122,10 @@ def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
     from daecore.ignore_policy import WorkspaceIgnore
 
     policy = resolve_workspace_policy(load_authority_document(), "ws-discovered")
-    current_admission = admission.classify_workspace(
+    current_admission = admission.receipt_for_workspace(
         repo,
-        embed_fn=None,
-        embedder_fingerprint=config.embedder_model,
         ignore_rules=WorkspaceIgnore(repo, policy.ignore_patterns),
-        policy_hash=policy.policy_hash, bands=RELEASE_BANDS,
+        policy_hash=policy.policy_hash,
     )
     identity_payload = discovery.discovery_inventory_identity_payload(
         current_admission.discovery_inventory
@@ -140,7 +136,7 @@ def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
     assert report.admission_snapshot_sha256 == expected_snapshot
 
     watcher_config = workspace_resolution.autodetect_workspace_config(
-        WorkspaceAdmission.from_policy(repo, policy, config.embedder_model),
+        WorkspaceAdmission.from_policy(repo, policy),
     )
     assert watcher_config is not None
     watcher_config = replace(

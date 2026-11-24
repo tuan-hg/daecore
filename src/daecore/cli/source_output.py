@@ -76,20 +76,10 @@ def _emit_status_pending(
 
 
 def _emit_status_corpus_unresolved(watcher: dict[str, Any] | None, *, stream) -> None:
-    """Name workspace admission in progress and files the running daemon gave up on."""
+    """Name the files the running daemon gave up on."""
     corpus = watcher.get('corpus') if isinstance(watcher, dict) else None
     if not isinstance(corpus, dict):
         return
-    readmitting = corpus.get('readmission_pending_count')
-    if type(readmitting) is int and readmitting > 0:
-        term.step(
-            'info', 'Workspace admission',
-            detail=(
-                f'{term.count(readmitting, "workspace")} being admitted again under the '
-                'current policy; new edits apply when it finishes'
-            ),
-            stream=stream,
-        )
     shown = corpus.get('given_up_paths') if isinstance(corpus.get('given_up_paths'), list) else []
     for path in shown:
         term.step(

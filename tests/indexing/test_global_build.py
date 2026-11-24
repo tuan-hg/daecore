@@ -187,7 +187,7 @@ def test_sync_refreshes_only_the_workspace_edited_since_the_build(tmp_path):
 
 @pytest.mark.parametrize("change", [
     "new-folder-document", "backdated-edit", "declared-only-edit", "parser-rules", "chunking-rules",
-    "source-settings", "admission-policy", "stale-index",
+    "source-settings", "stale-index",
 ])
 def test_sync_notices_what_a_whole_build_would_change(tmp_path, monkeypatch, change):
     from tests._authority_fixtures import docs_source_stanza, sync_authority_with_registry
@@ -229,12 +229,6 @@ def test_sync_notices_what_a_whole_build_would_change(tmp_path, monkeypatch, cha
         from daecore.chunking import contract
 
         monkeypatch.setattr(contract, "CHUNKING_CONTRACT_VERSION", contract.CHUNKING_CONTRACT_VERSION + 1)
-    elif change == "admission-policy":
-        # An update that brings other inference libraries admits files differently.
-        monkeypatch.setattr(
-            discovery_module, "current_admission_identities",
-            lambda _model: {"prototype": "another", "embedder": "another", "student": None},
-        )
     else:
         sync_authority_with_registry({"ws-a": docs_source_stanza("ws-a", name="renamed_documents")})
 
@@ -320,7 +314,7 @@ def test_format_policy_change_withdraws_discovery_but_keeps_declared_sources(
     assert freshness.index_is_stale(config) is True
     resolved = workspace_resolution.resolve_workspace_config(
         entry, embedder_model=config.embedder_model,
-        manifest_index_path=config.index_path, persistent_admission_cache=False,
+        manifest_index_path=config.index_path,
     )
     assert resolved is not None
     assert discovered.resolve() not in discovery_module.collect_source_files(resolved)

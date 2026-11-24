@@ -79,7 +79,7 @@ checked 4 days ago (stale)
   quarantined index  256 MiB · no verified replacement publication is recorded
      managed backup  256 MiB · incompatible with this runtime
   unrecognized file  256 MiB · unsupported format
-  · 6 more retained files — daecore status --json -v for details
+  · 5 more retained files — daecore status --json -v for details
   · Workspace file updates — 2 queued · 1 in flight
 
 ✓ 1 workspace · 1,248 usable memories · <t>

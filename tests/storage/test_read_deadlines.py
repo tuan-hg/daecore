@@ -67,7 +67,7 @@ def test_index_observers_bound_open_and_recover(tmp_path, monkeypatch, isolated_
         ingestion_reports.begin_ingestion_report(
             writer, workspace_id=workspace, admission_snapshot_sha256=None, ignore_sha256=None,
             source_manifest_sha256='a' * 64, enumeration_complete=True, enumeration_error=None,
-            directories_seen=1, files_seen=0, prototype_fingerprint=None, embedder_fingerprint=None,
+            directories_seen=1, files_seen=0,
         )
         ingestion_reports.finalize_ingestion_report(writer, workspace)
         writer.commit()

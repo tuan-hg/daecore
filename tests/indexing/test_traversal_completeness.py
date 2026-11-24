@@ -8,12 +8,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.admission.cascade import classify_workspace
 from daecore.admission.discovery import (
     DiscoveryContentSnapshotStore,
     discover_candidates_with_report,
 )
-from daecore.admission.prototypes import RELEASE_BANDS
+from daecore.admission.receipt import receipt_for_workspace
 from daecore.eligibility import expand_paths
 from daecore.filesystem_walk import (
     TraversalIncompleteError,
@@ -103,7 +102,7 @@ def test_incomplete_admission_inventory_blocks_authoritative_publication(
     _write_documents(tmp_path, 2)
     monkeypatch.setattr(filesystem_walk, 'MAX_TRAVERSAL_FILES', 1)
 
-    report = classify_workspace(tmp_path, embed_fn=None, bands=RELEASE_BANDS)
+    report = receipt_for_workspace(tmp_path)
 
     assert report.discovery_inventory is not None
     assert report.discovery_inventory.complete is False
@@ -120,6 +119,33 @@ def test_incomplete_admission_inventory_blocks_authoritative_publication(
         discovery.require_complete_discovery_snapshot(config)
 
 
+def test_a_file_that_cannot_be_read_blocks_authoritative_publication(tmp_path, monkeypatch):
+    """A failed read leaves the capture incomplete under its own error; the build refuses that plan."""
+    from daecore import source_capture
+
+    _write_documents(tmp_path, 2)
+    unreadable = tmp_path / 'document-0.md'
+    original = source_capture.open_checked_regular
+
+    def failing_open(path, **kwargs):
+        if Path(path) == unreadable:
+            raise OSError('read refused')
+        return original(path, **kwargs)
+
+    monkeypatch.setattr(source_capture, 'open_checked_regular', failing_open)
+
+    report = receipt_for_workspace(tmp_path, capture_content_snapshot=True)
+    try:
+        inventory = report.discovery_inventory
+        assert (inventory.complete, inventory.error) == (False, 'OSError')
+        assert [item.rel_path for item in inventory.candidates] == ['document-1.md']
+        config = SimpleNamespace(discovery_inventory=inventory, discovery_snapshot_required=True)
+        with pytest.raises(discovery.DiscoveryInputsChangedError, match='admission snapshot is incomplete'):
+            discovery.require_complete_discovery_snapshot(config)
+    finally:
+        report.content_snapshot_store.close()
+
+
 def test_invalid_utf8_repo_ignore_file_is_inert(tmp_path):
     # Repository-local `.daecoreignore` is never read under the single
     # configuration authority: invalid bytes there no longer abort
@@ -132,7 +158,7 @@ def test_invalid_utf8_repo_ignore_file_is_inert(tmp_path):
         encoding="utf-8",
     )
 
-    report = classify_workspace(tmp_path, embed_fn=None, bands=RELEASE_BANDS)
+    report = receipt_for_workspace(tmp_path)
     assert "docs/guide.md" in {v.rel_path for v in report.admitted}
 
 
@@ -302,7 +328,7 @@ def test_a_document_changing_while_it_is_read_never_stops_admission(tmp_path, mo
         return capture(path, **kwargs)
 
     monkeypatch.setattr(source_capture, 'capture_source', changing)
-    report = classify_workspace(tmp_path, embed_fn=None, bands=RELEASE_BANDS, capture_content_snapshot=True)
+    report = receipt_for_workspace(tmp_path, capture_content_snapshot=True)
     store = report.content_snapshot_store
     try:
         inventory = report.discovery_inventory

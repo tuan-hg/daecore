@@ -91,7 +91,6 @@ class CorpusMutation:
     ) -> bool | None:
         """Apply one event for a workspace that still owns its root, and record where the time went."""
         from daecore.retrieval import workspace_resolution
-        from daecore.retrieval.build.discovery import DiscoveryPolicyDriftError
         from daecore.retrieval.delta import (
             delta_update_discovered_file,
             delta_update_for_file,
@@ -165,7 +164,6 @@ class CorpusMutation:
                         workspace_id = str(config.workspace_id or "")
                         if workspace_id:
                             self._watcher._remember_workspace_config(workspace_id, config)
-                            self._watcher.readmission_settled(workspace_id)
                     else:
                         result = delta_update_for_file(
                             config, abs_path, document_embedder=document_embedder,
@@ -174,11 +172,6 @@ class CorpusMutation:
             # Another process is publishing. The queue retries this event;
             # ordinary writer backpressure is not an indexing error.
             return None
-        except DiscoveryPolicyDriftError as e:
-            # The served receipt was decided under another admission policy,
-            # as after an update. The whole workspace is admitted again in the
-            # background; this event waits for that publication.
-            return self._watcher.readmission_needed(config, e.drifted)
         except (
             errors.PassageGeometryMismatchError,
             errors.EmbeddingCompatibilityMismatchError,

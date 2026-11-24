@@ -29,7 +29,6 @@ class IngestionReportEntry:
     verdict: str | None = None
     stage: str | None = None
     flagged: bool = False
-    margin: float | None = None
     parser_name: str | None = None
     parser_shape: str | None = None
     parser_band: str | None = None
@@ -44,8 +43,8 @@ class IngestionReportEntry:
 
     @property
     def needs_attention(self) -> bool:
-        # An uncertain admission is kept by design and only counted for
-        # review; a file the parser could not use is the actionable problem.
+        # A file whose text could not be extracted, or that the parser could
+        # not fully use, is the actionable problem.
         return (self.entry_kind == 'admission' and self.stage == 'extraction') or (
             self.entry_kind == 'parser' and (
                 self.parser_disposition in _ATTENTION_DISPOSITIONS or self.malformed_records > 0 or self.flagged
@@ -64,13 +63,9 @@ class IngestionReportSummary:
     enumeration_error: str | None
     directories_seen: int
     files_seen: int
-    prototype_fingerprint: str | None
-    embedder_fingerprint: str | None
-    student_fingerprint: str | None
     admission_candidates: int
     admitted_files: int
     rejected_files: int
-    flagged_files: int
     walker_excluded: int
     parser_files: int
     nonparsed_files: int
@@ -87,7 +82,6 @@ _COUNT_COLUMNS = (
     "admission_candidates",
     "admitted_files",
     "rejected_files",
-    "flagged_files",
     "walker_excluded",
     "parser_files",
     "nonparsed_files",
@@ -148,7 +142,6 @@ def _entry_count_contribution(values) -> dict[str, int]:
         "admission_candidates": int(kind == "admission"),
         "admitted_files": int(kind == "admission" and verdict == "admit"),
         "rejected_files": int(kind == "admission" and verdict == "reject"),
-        "flagged_files": int(kind == "admission" and bool(values["flagged"])),
         "walker_excluded": int(kind == "walker"),
         "parser_files": int(kind == "parser"),
         "nonparsed_files": int(kind == "parser" and disposition != "parsed"),
@@ -187,9 +180,6 @@ def begin_ingestion_report(
     enumeration_error: str | None,
     directories_seen: int,
     files_seen: int,
-    prototype_fingerprint: str | None,
-    embedder_fingerprint: str | None,
-    student_fingerprint: str | None = None,
 ) -> None:
     """Start one workspace report and discard an incomplete predecessor."""
 
@@ -205,13 +195,11 @@ def begin_ingestion_report(
             workspace_id, admission_snapshot_sha256,
             source_snapshot_sha256, ignore_sha256, source_manifest_sha256,
             enumeration_complete, enumeration_error, directories_seen,
-            files_seen, prototype_fingerprint, embedder_fingerprint,
-            student_fingerprint,
-            entry_accumulator, source_accumulator,
-            admission_candidates, admitted_files, rejected_files, flagged_files,
+            files_seen, entry_accumulator, source_accumulator,
+            admission_candidates, admitted_files, rejected_files,
             walker_excluded, parser_files, nonparsed_files, zero_chunk_files,
             emitted_chunks, complete, report_sha256, finalized_at
-        ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL, NULL)
+        ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL, NULL)
         ON CONFLICT(workspace_id) DO UPDATE SET
             admission_snapshot_sha256 = excluded.admission_snapshot_sha256,
             source_snapshot_sha256 = NULL,
@@ -221,15 +209,11 @@ def begin_ingestion_report(
             enumeration_error = excluded.enumeration_error,
             directories_seen = excluded.directories_seen,
             files_seen = excluded.files_seen,
-            prototype_fingerprint = excluded.prototype_fingerprint,
-            embedder_fingerprint = excluded.embedder_fingerprint,
-            student_fingerprint = excluded.student_fingerprint,
             entry_accumulator = excluded.entry_accumulator,
             source_accumulator = excluded.source_accumulator,
             admission_candidates = 0,
             admitted_files = 0,
             rejected_files = 0,
-            flagged_files = 0,
             walker_excluded = 0,
             parser_files = 0,
             nonparsed_files = 0,
@@ -248,9 +232,6 @@ def begin_ingestion_report(
             enumeration_error,
             int(directories_seen),
             int(files_seen),
-            prototype_fingerprint,
-            embedder_fingerprint,
-            student_fingerprint,
             _ACCUMULATOR_IDENTITY,
             _ACCUMULATOR_IDENTITY,
         ),
@@ -269,9 +250,6 @@ def refresh_ingestion_report_header(
     enumeration_error: str | None,
     directories_seen: int,
     files_seen: int,
-    prototype_fingerprint: str | None,
-    embedder_fingerprint: str | None,
-    student_fingerprint: str | None = None,
 ) -> None:
     """Refresh report provenance while preserving its accumulated evidence.
 
@@ -305,9 +283,6 @@ def refresh_ingestion_report_header(
             enumeration_error = ?,
             directories_seen = ?,
             files_seen = ?,
-            prototype_fingerprint = ?,
-            embedder_fingerprint = ?,
-            student_fingerprint = ?,
             complete = 0,
             finalized_at = NULL
         WHERE workspace_id = ?
@@ -320,9 +295,6 @@ def refresh_ingestion_report_header(
             enumeration_error,
             int(directories_seen),
             int(files_seen),
-            prototype_fingerprint,
-            embedder_fingerprint,
-            student_fingerprint,
             workspace_id,
         ),
     )
@@ -711,9 +683,6 @@ def _report_sha256(
         "enumeration_error": header["enumeration_error"],
         "directories_seen": int(header["directories_seen"]),
         "files_seen": int(header["files_seen"]),
-        "prototype_fingerprint": header["prototype_fingerprint"],
-        "embedder_fingerprint": header["embedder_fingerprint"],
-        "student_fingerprint": header["student_fingerprint"],
         "entry_accumulator": entry_accumulator,
         **counts,
     }
@@ -792,7 +761,7 @@ def finalize_ingestion_report(
         """
         UPDATE ingestion_reports SET
             source_snapshot_sha256 = ?, admission_candidates = ?,
-            admitted_files = ?, rejected_files = ?, flagged_files = ?,
+            admitted_files = ?, rejected_files = ?,
             walker_excluded = ?, parser_files = ?, nonparsed_files = ?,
             zero_chunk_files = ?, emitted_chunks = ?, complete = 1,
             report_sha256 = ?, finalized_at = ?
@@ -803,7 +772,6 @@ def finalize_ingestion_report(
             counts["admission_candidates"],
             counts["admitted_files"],
             counts["rejected_files"],
-            counts["flagged_files"],
             counts["walker_excluded"],
             counts["parser_files"],
             counts["nonparsed_files"],

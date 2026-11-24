@@ -67,10 +67,10 @@ def _parse_posture(data: dict) -> PostureConfig:
 
 
 def _parse_discovery(d: dict) -> DiscoveryConfig:
-    """Parse `[discovery]` -- the two-lane hybrid admission kill switch.
+    """Parse `[discovery]` -- the switch of the discovery lane beside declared sources.
 
     ``cascade`` is DEFAULT-ON: a workspace-stanza author still gets
-    full-repo admission-cascade coverage over paths their declared
+    full-repo discovery coverage over paths their declared
     ``[[sources]]`` do not reach; see `DiscoveryConfig`. A
     quoted-string TOML value (e.g. ``cascade = "false"``) coerces truthy
     under ``bool(...)`` and would silently leave the cascade running when

@@ -64,9 +64,9 @@ def reconcile_discovered_admission(
     *,
     present: bool,
 ) -> Config:
-    """Re-admit one discovery-owned path without enumerating its workspace.
+    """Take one discovery-owned path again without enumerating its workspace.
 
-    The file is judged under the policy the build pinned on ``config``, by the
+    The file is taken under the policy the build pinned on ``config``, by the
     same `WorkspaceAdmission` a full sweep runs; any other rules would stamp
     another inventory identity and read as spurious policy drift.
     """
@@ -79,13 +79,6 @@ def reconcile_discovered_admission(
         )
 
     policy = WorkspaceAdmission.of(config)
-    # An embedder without qualified bands is a permanent configuration fault;
-    # it must not be relabelled as a transient build retry below.
-    policy.bands()
-    # Refuse a receipt decided under another policy before any model loads.
-    drifted = discovery.admission_identity_drift(previous_report, config.embedder_model)
-    if drifted:
-        raise discovery.DiscoveryPolicyDriftError(drifted)
     try:
         current_report = policy.classify_file(Path(config.repo_root) / source_path)
     except Exception as exc:
@@ -110,17 +103,6 @@ def reconcile_discovered_admission(
         raise discovery.DiscoveryInputsChangedError(
             "discovery ignore rules changed during publication; retry the build"
         )
-    drifted = {
-        name: (receipt, current)
-        for name, receipt, current in (
-            ("prototype", previous_report.prototype_fingerprint, current_report.prototype_fingerprint),
-            ("embedder", previous_report.embedder_fingerprint, current_report.embedder_fingerprint),
-            ("student", previous_report.student_fingerprint, current_report.student_fingerprint),
-        )
-        if receipt != current
-    }
-    if drifted:
-        raise discovery.DiscoveryPolicyDriftError(drifted)
 
     current_verdict = next((
         verdict
@@ -162,14 +144,6 @@ def reconcile_discovered_admission(
     if current_verdict is not None:
         target = admitted if current_verdict.verdict == "admit" else rejected
         target.append(current_verdict)
-    unsure_paths = {verdict.rel_path for verdict in current_report.unsure}
-    unsure = [
-        verdict
-        for verdict in previous_report.unsure
-        if verdict.rel_path != source_path
-    ]
-    if current_verdict is not None and source_path in unsure_paths:
-        unsure.append(current_verdict)
     walker_excluded = [
         item
         for item in previous_report.walker_excluded
@@ -181,7 +155,6 @@ def reconcile_discovered_admission(
         previous_report,
         admitted=tuple(sorted(admitted, key=lambda item: item.rel_path)),
         rejected=tuple(sorted(rejected, key=lambda item: item.rel_path)),
-        unsure=tuple(sorted(unsure, key=lambda item: item.rel_path)),
         walker_excluded=tuple(sorted(
             walker_excluded,
             key=lambda item: (item.rel_path, item.reason),

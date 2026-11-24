@@ -80,7 +80,6 @@ def incremental_cleanup_owners(home: Path, *, index_path: Path | None = None):
     Runtime retirement belongs here because an update usually cannot retire
     its predecessor while the old daemon is still exiting; the quick pass
     retires it within minutes instead of leaving gigabytes for a day."""
-    from daecore.admission.cache import AdmissionDecisionCache
     from daecore.daemon.maintenance.completion import collect_completed_operation_work
     from daecore.daemon.relocation.copy import relocation_work_home
     from daecore.daemon.relocation.retirement import collect_relocation_artifacts
@@ -92,9 +91,6 @@ def incremental_cleanup_owners(home: Path, *, index_path: Path | None = None):
         (home / 'runtime', lambda: collect_runtime_artifacts(home)),
         (relocation_work_home(), collect_relocation_artifacts),
         (index_path or home / 'index.db', lambda: collect_shared_storage(index_path or home / 'index.db')),
-        (home / 'admission' / 'decisions.sqlite3', lambda: (
-            AdmissionDecisionCache(home / 'admission' / 'decisions.sqlite3').collect(),
-        )),
     )
 
 
@@ -104,7 +100,6 @@ def artifact_cleanup_owners(home: Path, *, index_path: Path | None = None):
     This composition owns registration; each domain owns its deletion
     rules, and the janitor owns execution and durable audit delivery.
     """
-    from daecore.admission.cache import PrototypeCache
     from daecore.backup.checkpoint.engine import collect_checkpoint_artifacts
     from daecore.daemon.runtime import lease_runtime_targets
     from daecore.daemon.update.artifacts import collect_update_artifacts
@@ -123,9 +118,6 @@ def artifact_cleanup_owners(home: Path, *, index_path: Path | None = None):
         (home / 'recovery', lambda: collect_checkpoint_artifacts(home)),
         (home / 'core-wheels', lambda: collect_core_wheels(home)),
         (home / 'runtime' / PACKAGE_CACHE_NAME, lambda: collect_package_cache(home)),
-        (home / 'admission' / 'prototype_cache', lambda: (
-            PrototypeCache(owner_home=home).collect()
-        )),
         (models_home(), lambda: collect_model_artifacts(runtime_targets=lease_runtime_targets)),
     )
 

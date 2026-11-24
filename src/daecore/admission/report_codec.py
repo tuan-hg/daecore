@@ -1,8 +1,7 @@
-"""Content-free serialization for durable admission decision receipts."""
+"""Content-free serialization for durable discovery receipts."""
 
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -10,8 +9,8 @@ from typing import Any
 from daecore.admission.report import AdmissionReport, FileVerdict
 from daecore.digests import is_sha256
 
-_VERDICTS = frozenset({"admit", "reject", "unsure"})
-_STAGES = frozenset({"stage1", "stage2", "stage3", "fail-open", "extraction"})
+_VERDICTS = frozenset({"admit", "reject"})
+_STAGES = frozenset({"eligible", "extraction"})
 
 
 def _required_text(value: object, name: str) -> str:
@@ -47,7 +46,6 @@ def _verdict_payload(verdict: Any) -> dict[str, object]:
         "verdict": verdict.verdict,
         "stage": verdict.stage,
         "reason": verdict.reason,
-        "confidence": verdict.confidence,
         "discovered_by": verdict.discovered_by,
     }
 
@@ -59,19 +57,11 @@ def _verdict_from_payload(payload: object):
     stage = _required_text(payload.get("stage"), "stage")
     if verdict not in _VERDICTS or stage not in _STAGES:
         raise ValueError("admission receipt verdict metadata is invalid")
-    confidence = payload.get("confidence")
-    if confidence is not None and (
-        not isinstance(confidence, int | float)
-        or isinstance(confidence, bool)
-        or not math.isfinite(float(confidence))
-    ):
-        raise ValueError("admission receipt confidence must be finite")
     return FileVerdict(
         rel_path=_required_text(payload.get("rel_path"), "verdict path"),
         verdict=verdict,
         stage=stage,
         reason=_required_text(payload.get("reason"), "verdict reason"),
-        confidence=float(confidence) if confidence is not None else None,
         discovered_by=_optional_text(payload.get("discovered_by"), "discovery lane"),
     )
 
@@ -159,16 +149,11 @@ def report_to_payload(report: Any | None) -> dict[str, object] | None:
     return {
         "admitted": [_verdict_payload(item) for item in report.admitted],
         "rejected": [_verdict_payload(item) for item in report.rejected],
-        "unsure": [_verdict_payload(item) for item in report.unsure],
         "walker_excluded": [
             {"rel_path": item.rel_path, "reason": item.reason}
             for item in report.walker_excluded
         ],
         "discovery_inventory": _inventory_payload(report.discovery_inventory),
-        "prototype_fingerprint": report.prototype_fingerprint,
-        "embedder_fingerprint": report.embedder_fingerprint,
-        "student_fingerprint": report.student_fingerprint,
-        "student_error": report.student_error,
     }
 
 
@@ -185,7 +170,7 @@ def inventory_from_payload(payload: object):
 
 
 def report_from_payload(payload: object, *, root: Path):
-    """Validate and restore one content-free admission decision receipt."""
+    """Validate and restore one content-free discovery receipt."""
 
     from daecore.eligibility import ExcludedPath
 
@@ -194,7 +179,7 @@ def report_from_payload(payload: object, *, root: Path):
     if not isinstance(payload, Mapping):
         raise ValueError("admission receipt must be an object")
     buckets: dict[str, tuple] = {}
-    for name in ("admitted", "rejected", "unsure"):
+    for name in ("admitted", "rejected"):
         rows = payload.get(name)
         if not isinstance(rows, list):
             raise ValueError(f"admission receipt {name} must be a list")
@@ -213,8 +198,6 @@ def report_from_payload(payload: object, *, root: Path):
     if len(walker_excluded) != len(excluded):
         raise ValueError("admission receipt walker exclusions are invalid")
     admitted_paths = {item.rel_path for item in buckets["admitted"]}
-    if not {item.rel_path for item in buckets["unsure"]} <= admitted_paths:
-        raise ValueError("flagged admission rows must also be admitted")
     if admitted_paths & {item.rel_path for item in buckets["rejected"]}:
         raise ValueError("admission receipt contains contradictory verdicts")
     inventory = _inventory_from_payload(payload.get("discovery_inventory"))
@@ -222,20 +205,9 @@ def report_from_payload(payload: object, *, root: Path):
         root=Path(root),
         admitted=buckets["admitted"],
         rejected=buckets["rejected"],
-        unsure=buckets["unsure"],
         walker_excluded=walker_excluded,
         discovery_inventory=inventory,
         content_snapshot_store=None,
-        prototype_fingerprint=_optional_text(
-            payload.get("prototype_fingerprint"), "prototype fingerprint"
-        ),
-        embedder_fingerprint=_optional_text(
-            payload.get("embedder_fingerprint"), "embedder fingerprint"
-        ),
-        student_fingerprint=_optional_text(
-            payload.get("student_fingerprint"), "student fingerprint"
-        ),
-        student_error=_optional_text(payload.get("student_error"), "student error"),
     )
 
 

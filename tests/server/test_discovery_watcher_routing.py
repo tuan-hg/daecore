@@ -174,7 +174,7 @@ def test_deleted_declared_non_admission_format_uses_sealed_report_route(
             conn, workspace_id=config.workspace_id, admission_snapshot_sha256=None,
             ignore_sha256=None, source_manifest_sha256='a' * 64,
             enumeration_complete=True, enumeration_error=None, directories_seen=1,
-            files_seen=1, prototype_fingerprint=None, embedder_fingerprint=None,
+            files_seen=1,
         )
         ingestion_reports.upsert_ingestion_entries(conn, [
             ingestion_reports.IngestionReportEntry(

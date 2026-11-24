@@ -7,7 +7,7 @@ the source application; Daecore keeps the current indexed projection.
 ## Supported inputs
 
 The table distinguishes automatic discovery from explicitly declared sources.
-Discovery applies ignore rules, protected directories and content admission. A supported extension does not
+Discovery applies ignore rules and protected directories. A supported extension does not
 guarantee that a file is readable or useful to index.
 
 For file exclusions, see [ignore rules and declared-source exclusions](../configuring.md#ignore-policy).
@@ -112,4 +112,4 @@ fit all other limits.
 
 Use [`daecore sources`](cli.md#daecore-sources) to inspect an excluded or partially
 extracted file. [Documents and indexing](../architecture/documents.md) explains
-admission, source identity, citations and refresh behavior.
+discovery, source identity, citations and refresh behavior.

@@ -26,7 +26,7 @@ Establish which boundary failed before changing anything:
   for. `--verbose` expands the evidence without changing the checks.
 - **Workspace or imported content is missing:** inspect `daecore sources`.
   For one workspace file, use `daecore sources -w WORKSPACE --path PATH`.
-  Check admission, freshness and import consent. Ordinary exclusions
+  Check file decisions, freshness and import consent. Ordinary exclusions
   are not failures; unavailable evidence is not an empty or healthy source.
 - **A read misses expected evidence:** read its notices and suggested next
   action. Documents follow the request's workspace; saved and imported
