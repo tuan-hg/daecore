@@ -6,7 +6,9 @@
   </picture>
 </p>
 
-<h3 align="center">One local-first memory shared across your AI agents.</h3>
+<h3 align="center">What one agent learns, every agent can build on.</h3>
+
+<p align="center">One memory for all your AI agents.</p>
 
 <div align="center">
 
@@ -16,34 +18,57 @@
 [![Windows 11 x64](https://img.shields.io/badge/Windows_11-x64-3775A9?style=flat-square)](https://github.com/tuan-hg/daecore/blob/main/docs/limitations.md#supported-operating-conditions)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-555555?style=flat-square)](https://github.com/tuan-hg/daecore/blob/main/LICENSE)
 
+[What agents can ask](#what-your-agents-can-ask) ·
 [Get started](#get-started) ·
 [Connect an agent](#connect-an-agent) ·
-[Documentation](https://github.com/tuan-hg/daecore/blob/main/docs/README.md) ·
-[Models and evaluation](#models-and-evaluation)
+[Documentation](https://github.com/tuan-hg/daecore/blob/main/docs/README.md)
 
 </div>
 
-Daecore keeps facts, preferences, plans, decisions and lessons available across
-conversations and AI agents. Agents can search saved memories, agent memory and
-workspace documents together, inspect the evidence, and correct what has changed.
+Why was this decision made? What was already tried and failed? What has changed
+since? A new agent can read every file in your project and still miss the
+answers, because they sit in earlier sessions, often with another agent.
 
-It runs on your machine and connects through **MCP**, the protocol agents use
-to call external tools. Claude Code, Codex, Cursor and other compatible agents
-share the same memory.
+Daecore gives your agents one memory on your machine. They save the decisions,
+lessons and corrections worth keeping; the next agent, whichever app or model it
+runs on, can find them, check them against the current sources and correct them
+with a reason. Daecore is built for agents to use and for you to
+[inspect](https://github.com/tuan-hg/daecore/blob/main/docs/usage.md#search-and-save).
+
+Agents connect through **MCP**, the protocol they use to call external tools.
+Claude Code, Codex, Cursor and other compatible agents share the same memory.
+
+## What your agents can ask
+
+Each row is a question a connected agent can answer, and the tool it uses.
+
+| Question | What comes back |
+|---|---|
+| **What is already known about this?** | Ranked results from saved memories, agent memory and workspace documents, each naming its source. [`recall`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#recall) |
+| **How did this decision change, and why?** | A correction keeps the version it replaced and the reason given, so its history can be traced. [`inspect`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#inspect) |
+| **How is the memory made up?** | Exact counts split by author, date, state, workspace or link, one call per question, and the records behind each count, so no script is needed. [`fetch_stats`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#fetch_stats), [`browse`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#browse) |
+| **What is connected to this?** | The memories, documents and headings an item cites or links to, and what refers back to it, such as the memories that rely on a file you plan to rename. [`explore_link`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#explore_link) |
+| **Which saved knowledge rests on a source that changed?** | Memories whose cited files or passages changed, moved or disappeared, each flagged with the repair to make. [`recall`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#recall), [`daecore memory health`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/cli.md#daecore-memory-health) |
+| **What changed since the last session?** | The latest changes to saved memory and workspace documents, from any agent, newest first. [`recent_context`](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md#recent_context) |
+
+## What to expect
+
+| Area | What to know |
+|---|---|
+| **Platforms** | Tested on Windows 11 x64. macOS and Linux may work, but they have not been fully tested; see [platform limits](https://github.com/tuan-hg/daecore/blob/main/docs/limitations.md#supported-operating-conditions). |
+| **Hardware** | A GPU is optional. Without one, search reranks its results on the CPU, much more slowly, and can time out on a busy machine, so a supported GPU is recommended. |
+| **Downloads** | Daecore and its packages come from PyPI, the Python it runs on is fetched by uv, and its models come from [Hugging Face](https://huggingface.co/Daecore). |
+| **Network** | Retrieval and model inference run on your machine. Connected agents receive the evidence Daecore returns and handle it under their own settings and provider policies. Daecore itself goes online to install, update and prepare models, and for a release check against PyPI that you can [turn off](https://github.com/tuan-hg/daecore/blob/main/docs/privacy-and-security.md#local-processing-and-network-access). |
+| **Your data** | Saved memory and indexes are stored encrypted under the Daecore home, normally `~/.daecore`. Daecore does not encrypt your original files, which stay where they are. |
+| **Removal** | `daecore uninstall` keeps an encrypted memory bundle for a later setup; `daecore uninstall --purge` removes it and its keys permanently. See [uninstalling](https://github.com/tuan-hg/daecore/blob/main/docs/usage.md#uninstalling). |
 
 ## Get started
 
-> **Before the first release:** Daecore is not yet published on PyPI. The package
-> commands below describe the release installation and require both `daecore`
-> and its compiled core package to be published.
+> **Not yet on PyPI.** The commands below install the first release once it is published.
 
-Daecore is tested on **Windows 11 x64**, using **uv or pipx**.
-The `daecore` command runs on Python **3.12 or newer**. Setup then fetches the
-Python Daecore runs on into a private folder, leaving your system Python unchanged.
-Use local storage outside cloud-sync folders. A GPU is optional; setup checks
-the available hardware and prepares an execution profile. Without a GPU, search
-still reranks its results on the CPU, much more slowly, and can time out on a
-busy machine, so a supported GPU is recommended.
+Install with **uv** or **pipx**. The `daecore` command runs on Python 3.12 or
+newer; setup then fetches the Python Daecore runs on into a private folder,
+leaving your system Python unchanged. Use local storage outside cloud-sync folders.
 
 <details>
 <summary><strong>Install uv on Windows</strong></summary>
@@ -105,8 +130,7 @@ call Daecore's `health` tool. Then follow the
 to confirm that saved information is available in another session or agent.
 
 Setup works from any directory. Adding that directory's documents is a separate
-choice. macOS and Linux may work, but they have not been fully tested; see
-[platform limits](https://github.com/tuan-hg/daecore/blob/main/docs/limitations.md#supported-operating-conditions).
+choice.
 
 <details>
 <summary>Let an agent handle setup</summary>
@@ -194,29 +218,20 @@ Playback is condensed; elapsed times are omitted.*
 
 ## Keep memory current
 
-### Keep corrections connected to the original
+### Correct and retrieve
 
-Agents can replace an outdated memory with `correct_memory` and record why it changed. The same tool
-also retires information and merges duplicates; agents can add context or undo a mistaken correction.
-Earlier versions remain available for inspection. Agent memory stays owned by
-its agent app. Correcting a saved memory never rewrites that app’s file.
-`daecore memory health` lists the memories whose citations point at changed or
-removed sources, ready to hand to an agent, and shows how saved memory is made up.
+Agents replace an outdated memory with `correct_memory` and record why it
+changed; the same tool retires information and merges duplicates, and a
+mistaken correction can be undone. Agent memory stays owned by its agent app:
+correcting a saved memory never rewrites that app's file.
 
-### Retrieve evidence, then inspect it
-
-`recall` combines keyword and meaning-based search, then reranks the candidates,
-on a supported GPU or, much more slowly, on the CPU. Results identify their sources, and
-`inspect` opens the retained evidence and history. An agent can check the live
-source when currency matters.
-
-For exact selection and chronology, agents start with `browse`: list records by
-words, phrases, identifiers, dates and other filters, or follow a topic's retained
-revisions oldest first. `fetch_stats` counts and groups the same population.
-Authorship, lifecycle and link filters apply to memories only. Use `recall`
-when the question needs relevance ranking, and `inspect` for full evidence,
-including an indexed file or heading. See the
+For exact selection and chronology, agents start with `browse`; `recall` serves
+questions that need relevance ranking, and `inspect` opens the full evidence,
+including an indexed file or heading. An agent can check the live source when
+currency matters. See the
 [agent workflows](https://github.com/tuan-hg/daecore/blob/main/docs/usage.md#choose-the-read-that-fits-the-question).
+You can run the same search with `daecore search`, and open one result and its
+history with `daecore search --inspect REF`.
 
 ### Recover and maintain the installation
 
@@ -258,17 +273,11 @@ sections of the full status output.*
 
 Use Daecore's update command to manage its runtime. Keep personal host
 instructions outside Daecore-managed sections, which updates can replace.
-Normal uninstall retains an encrypted memory bundle for later setup;
-[purge](https://github.com/tuan-hg/daecore/blob/main/docs/usage.md#uninstalling)
-permanently removes that retained data and key material.
 
 ## Privacy and operating limits
 
-Retrieval and model inference run on your machine. Connected agents receive the evidence Daecore returns and handle it under their own settings and provider policies.
-
 | Area | Boundary |
 |---|---|
-| **Storage** | Saved memory and retrieval data use encrypted local storage. Daecore does not encrypt original source files. |
 | **Query history** | Agents' recall queries are kept in an encrypted log until you delete its files; a setting turns the log off. Memory erasure does not remove them. |
 | **Erasure** | Deletion can be previewed and cancelled during its 24-hour waiting period. |
 | **Capture** | Agents decide what to save and retrieve. Daecore does not capture every conversation automatically. |
