@@ -14,10 +14,11 @@ describes how to choose.
 
 ## Before the content checks
 
-Discovery applies its path rules first. Files outside the workspace, in ignored
-folders or in unsupported formats never become candidates, and neither do empty
-files or very large changelogs. Discovery treats every eligible folder alike, so a
-file under a documentation folder gets no special route.
+Discovery applies its path rules first. Files outside the workspace, files and
+folders your ignore rules name, and unsupported formats never become candidates,
+and neither do empty files or very large changelogs. None of them is read.
+Discovery treats every eligible folder alike, so a file under a documentation
+folder gets no special route.
 
 Structured data such as CSV, JSON, JSONL and NDJSON needs a declared source, so it
 does not reach these checks. [Document formats](../reference/document-formats.md)
@@ -28,8 +29,8 @@ lists what discovery can read.
 The [admission cascade](https://github.com/tuan-hg/daecore/blob/main/src/daecore/admission/cascade.py)
 looks at a sample of each candidate instead of reading it for meaning.
 
-1. **Route by shape.** A file matching your ignore rules, or a document that could
-   not be extracted, is rejected here. Nothing else is. A file whose lines mostly
+1. **Route by shape.** A document that could not be extracted is rejected here.
+   Nothing else is. A file whose lines mostly
    share one length, or hold one JSON record each, goes straight to the third
    check, because shape alone cannot separate repeated facts from machine output.
    Ordinary prose moves on to the second check.
@@ -85,7 +86,7 @@ ones are:
 | `kept: like your useful documents` | The comparison preferred useful examples |
 | `kept: low confidence` | Uncertain, or a check could not run, so it stayed with a review flag |
 | `excluded: like noise` | The comparison preferred noise and closely matched a noise example |
-| `excluded: matches your ignore rules` | Your ignore rules cover this file |
+| `excluded: ignore policy excludes this file` | Your ignore rules cover this file, so it was never read |
 
 To keep an excluded file, declare it as a source; to drop a kept one, add an
 [ignore rule](../configuring.md#ignore-policy). The

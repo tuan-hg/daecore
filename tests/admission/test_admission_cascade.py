@@ -42,6 +42,7 @@ from daecore.admission.discovery import discover_candidates_with_report
 from daecore.admission.prototypes import RELEASE_BANDS
 from daecore.admission.report import AdmissionReport, FileVerdict
 from daecore.admission.source_naming import build_config_data
+from daecore.eligibility import ExcludedPath
 from daecore.ignore_policy import WorkspaceIgnore
 from daecore.retrieval.workspace_admission import AdmissionPass, WorkspaceAdmission
 from tests._helpers.embedders import FakeEmbedder
@@ -209,10 +210,10 @@ def test_stage1_markdown_uniformity_signal_routes_to_semantic_review(
 # Ignore policy
 # ---------------------------------------------------------------------------
 
-def test_ignore_policy_rejects_matching_file_under_knowledge_root(tmp_path):
-    # An operator can ignore a path even under docs/ (the ignore check runs
-    # before any content model). The ignored file routes through
-    # a Stage-1 reject, so it never joins the admitted paths.
+def test_ignore_policy_leaves_out_a_matching_file_before_admission_reads_it(tmp_path):
+    # An operator can ignore a path even under docs/. The eligibility rules
+    # leave the file out before it is captured, so no content gate reads it
+    # and it never joins the admitted paths.
     _write(
         tmp_path, "docs/real.md",
         "# Real\n\nGenuine knowledge prose that should be admitted with several\n"
@@ -228,9 +229,8 @@ def test_ignore_policy_rejects_matching_file_under_knowledge_root(tmp_path):
         ignore_rules=WorkspaceIgnore(tmp_path, ("docs/scratch/wip.md",)), bands=RELEASE_BANDS,
     )
     assert "docs/real.md" in {v.rel_path for v in report.admitted}
-    rejected = {v.rel_path: v for v in report.rejected}
-    assert "docs/scratch/wip.md" in rejected
-    assert "ignore policy" in rejected["docs/scratch/wip.md"].reason
+    assert "docs/scratch/wip.md" not in {v.rel_path for v in report.rejected}
+    assert ExcludedPath("docs/scratch/wip.md", "ignore policy excludes this file") in report.walker_excluded
 
 
 def test_ignored_directory_is_pruned_before_admission(tmp_path):
@@ -702,7 +702,6 @@ def test_a_discovered_source_takes_only_admitted_files(tmp_path):
     # stay on disk where the source's `files` line matches them; the admitted
     # paths in the receipt keep them out.
     from daecore.config import Config
-    from daecore.eligibility import ExcludedPath
     from daecore.retrieval.build.discovery import paths_for_source
     from daecore.retrieval.workspace_resolution import sources_from_admission_report
 

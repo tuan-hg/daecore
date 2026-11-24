@@ -136,6 +136,7 @@ def test_admission_and_its_publication_check_record_the_same_ignore_files(tmp_pa
         capture_discovery_inventory,
     )
     from daecore.admission.prototypes import RELEASE_BANDS
+    from daecore.eligibility import ExcludedPath
     from daecore.ignore_policy import WorkspaceIgnore
 
     _write(tmp_path / '.git' / 'HEAD', 'ref: refs/heads/main\n')
@@ -152,4 +153,4 @@ def test_admission_and_its_publication_check_record_the_same_ignore_files(tmp_pa
     recorded = {Path(path) for path, _in_tree, _digest in report.discovery_inventory.ignore_files}
     assert tmp_path / 'docs' / 'deep' / '.gitignore' in recorded
     assert captured.ignore_files == report.discovery_inventory.ignore_files
-    assert 'docs/deep/private.md' in {verdict.rel_path for verdict in report.rejected}
+    assert ExcludedPath('docs/deep/private.md', 'ignore policy excludes this file') in report.walker_excluded

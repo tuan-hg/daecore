@@ -1,7 +1,8 @@
 """Which files a workspace's two lanes take, and why every other file is left out.
 
 A declaration selects files by its own lines and keeps them through the ignore rules. Discovery takes a file
-whose suffix is a discovery suffix when no ignore rule excludes a folder above it, and the file is not empty.
+whose suffix is a discovery suffix when no ignore rule excludes it or a folder above it, and the file is not
+empty.
 Both lanes stay inside the workspace and outside the intrinsic folders, and decide from names and file metadata
 without opening a document. This module holds those rules for the discovery walk, one discovered path, and the
 expansion of one declaration.
@@ -68,12 +69,12 @@ def consider_discovered(
     ignore_rules: WorkspaceIgnore,
     extra_skip_dirs: Iterable[str] = (),
 ) -> DiscoveredFile | ExcludedPath:
-    """Apply the discovery rules to one path without listing a folder.
+    """Apply the discovery rules to one path without listing a folder or reading the file.
 
     Containment, intrinsic folders, an ignored folder above the path, suffix,
-    size and emptiness, in that order. The file itself is decided later by the
-    admission pass; its folder's ignore files are read now, so the walk's
-    record lists them.
+    an ignore line naming the file itself, then size and emptiness, in that
+    order. The ignore files that decide the path are read on the way, so the
+    walk's record lists them.
     """
     root = resolved_logical_path(root)
     candidate_path = Path(path)
@@ -105,6 +106,8 @@ def consider_discovered(
             rel_path=rel_path,
             reason=f'unsupported discovery suffix {suffix or "<none>"!r}',
         )
+    if ignore_rules.excludes(rel_path, is_dir=False):
+        return ExcludedPath(rel_path=rel_path, reason='ignore policy excludes this file')
     return _consider_file(candidate_path, root)
 
 

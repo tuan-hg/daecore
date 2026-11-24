@@ -40,8 +40,6 @@ def _state(row) -> str:
 def _admission_phrase(item) -> str:
     """Why discovery kept or excluded a file, as a person would say it."""
     reason = item['reason']
-    if reason == 'matched ignore policy':
-        return 'matches your ignore rules'
     if item['stage'] == 'stage2':
         return 'structural document'
     if item['flagged']:

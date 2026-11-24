@@ -26,7 +26,7 @@ def sampled(monkeypatch):
             return [ProtoScore(0.8, 0.1, 0.7, 'admit') for _ in texts]
 
     monkeypatch.setattr(cascade, 'ProtoScorer', Scorer)
-    monkeypatch.setattr(cascade, 'stage1_classify', lambda candidate, _rules:
+    monkeypatch.setattr(cascade, 'stage1_classify', lambda candidate:
                         FileVerdict(candidate.rel_path, 'unsure', 'stage1', STAGE2_ELIGIBLE_PROSE_REASON))
 
     def read(path, *, snapshot):

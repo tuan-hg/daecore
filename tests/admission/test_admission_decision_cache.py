@@ -146,7 +146,7 @@ def test_decision_cache_recomputes_for_changed_samples_of_identical_bytes(tmp_pa
             return [ProtoScore(0.8, 0.1, 0.7, 'admit') for _ in texts]
 
     monkeypatch.setattr(cascade, 'ProtoScorer', Scorer)
-    monkeypatch.setattr(cascade, 'stage1_classify', lambda candidate, _rules:
+    monkeypatch.setattr(cascade, 'stage1_classify', lambda candidate:
                         FileVerdict(candidate.rel_path, 'unsure', 'stage1', STAGE2_ELIGIBLE_PROSE_REASON))
     arguments = dict(student_model=_AbstainingStudent(), embed_fn=lambda texts: [[1.0, 0.0] for _ in texts],
                      embedder_fingerprint='test', decision_cache=AdmissionDecisionCache(tmp_path / 'cache.sqlite3'),
@@ -233,7 +233,7 @@ def test_cascade_does_not_reuse_a_shortcut_across_stage1_routes(
     route = {"reason": STAGE2_ELIGIBLE_PROSE_REASON}
     calls = {"scores": 0}
 
-    def classify(candidate, _ignore_rules):
+    def classify(candidate):
         return FileVerdict(
             candidate.rel_path,
             "unsure",
@@ -350,7 +350,7 @@ def test_cold_deduplication_never_crosses_stage1_routes(tmp_path, monkeypatch):
     (tmp_path / "outside-a.md").write_text(text, encoding="utf-8")
     (tmp_path / "outside-b.md").write_text(text, encoding="utf-8")
 
-    def classify(candidate, _ignore_rules):
+    def classify(candidate):
         reason = (
             STAGE2_ELIGIBLE_PROSE_REASON
             if candidate.rel_path == "outside-a.md"

@@ -6,9 +6,9 @@ or disposable machine output that slipped the walker.
 
 Three stages, cheapest first:
 
-  Stage-1 (pure-Python, no model): the operator's ignore policy + a structural
-    sniff (line-length uniformity plus JSONL shape detection). Verdict per file:
-      REJECT  -- an ignored file, or a document that could not be extracted
+  Stage-1 (pure-Python, no model): a structural sniff (line-length uniformity
+    plus JSONL shape detection). Verdict per file:
+      REJECT  -- a document that could not be extracted
       UNSURE  -- eligible content requires a content decision
 
   Stage-2 (selective structural gate, eligible UNSURE files only): a small,
@@ -36,9 +36,10 @@ Design invariants:
   - OPERATOR-REVIEWABLE: every verdict carries a reason + the stage that
     decided it (see `AdmissionReport`).
 
-Folders that the repository's ignore files or the operator's patterns
-exclude, such as dependency folders under the shipped defaults, are pruned by the
-walker before Stage 1. A directory name alone is not evidence of junk.
+Files and folders that the repository's ignore files or the operator's patterns
+exclude, such as dependency folders under the shipped defaults, are left out by the
+walker before Stage 1, so Stage 1 never reads them. A directory name alone is not
+evidence of junk.
 
 The three-band decision thresholds (`AdmissionBands`, in `prototypes`) are
 qualified per embedder and held constant unless governed evidence justifies a
@@ -131,7 +132,7 @@ LINE_LENGTH_BUCKET: int = 4
 # allowlists whose `files` lines are their own.
 
 # ---------------------------------------------------------------------------
-# Stage-1: pure-Python ignore check and shape sniff
+# Stage-1: pure-Python shape sniff
 # ---------------------------------------------------------------------------
 
 def _machine_shape(sample: str) -> str | None:
@@ -196,25 +197,18 @@ def _machine_shape(sample: str) -> str | None:
     return None
 
 
-def stage1_classify(
-    candidate: Candidate,
-    ignore_rules: WorkspaceIgnore | None = None,
-) -> FileVerdict:
+def stage1_classify(candidate: Candidate) -> FileVerdict:
     """Stage-1 verdict for one walker candidate (no model).
 
-    The walker already applied folder and extension exclusions, including the
-    repository's ignore files, so every candidate reaching here is an eligible
-    file outside the excluded folders. Stage 1 adds, in order:
-    the operator's composed ignore policy and the shape sniff. A folder
-    name is not sufficient evidence to bypass the content gates.
+    The eligibility rules already applied every ignore rule, the file's own
+    included, before the candidate was read, so every candidate reaching here
+    is an eligible file. Stage 1 adds the shape sniff. A folder name is not
+    sufficient evidence to bypass the content gates.
     """
     rel = candidate.rel_path
 
     if candidate.extraction_failure is not None:
         return FileVerdict(rel, 'reject', 'extraction', candidate.extraction_failure)
-
-    if ignore_rules is not None and ignore_rules.is_ignored(rel):
-        return FileVerdict(rel, 'reject', 'stage1', 'matched ignore policy')
 
     sample = candidate_sniff_sample(candidate)
     if sample is None:
@@ -418,7 +412,6 @@ class _Judges:
     as one admitted in a full pass.
     """
 
-    ignore_rules: WorkspaceIgnore
     bands: AdmissionBands
     embed_fn: EmbedFn | None
     embedder_fingerprint: str | None
@@ -429,7 +422,7 @@ class _Judges:
     def judge(self, root: Path, inputs: AdmissionInputs, walker_excluded: Iterable[ExcludedPath]) -> AdmissionReport:
         """Decide every captured file and gather the verdicts for review."""
         by_path = {candidate.rel_path: candidate for candidate in inputs.candidates}
-        stage1 = [stage1_classify(candidate, self.ignore_rules) for candidate in inputs.candidates]
+        stage1 = [stage1_classify(candidate) for candidate in inputs.candidates]
         stage1_reasons = {verdict.rel_path: verdict.reason for verdict in stage1 if verdict.verdict == 'unsure'}
         student, load_error = self._student()
         student_fingerprint = None if student is None else str(student.fingerprint)
@@ -583,7 +576,7 @@ def classify_workspace(
         directories_seen=traversal.directories_seen,
         files_seen=traversal.files_seen,
     ))
-    judges = _Judges(rules, bands, embed_fn, embedder_fingerprint, student_model, reuse_decisions, decision_cache)
+    judges = _Judges(bands, embed_fn, embedder_fingerprint, student_model, reuse_decisions, decision_cache)
     return judges.judge(root, inputs, walker_excluded)
 
 
@@ -619,5 +612,5 @@ def classify_discovery_file(
         capture_content_snapshot=False,
         policy_hash=policy_hash,
     )
-    judges = _Judges(rules, bands, embed_fn, embedder_fingerprint, student_model, reuse_decisions, decision_cache)
+    judges = _Judges(bands, embed_fn, embedder_fingerprint, student_model, reuse_decisions, decision_cache)
     return judges.judge(root, inputs, [] if exclusion is None else [exclusion])
