@@ -50,7 +50,6 @@ capability discovery and the setup skill.
 - [Tests](https://github.com/tuan-hg/daecore/blob/main/docs/development/tests.md)
 - [Schema versioning](https://github.com/tuan-hg/daecore/blob/main/docs/development/schema-versioning.md)
 - [Dependency updates](https://github.com/tuan-hg/daecore/blob/main/docs/development/dependencies.md)
-- [Documentation style](https://github.com/tuan-hg/daecore/blob/main/docs/development/style.md)
 - [Security reporting](https://github.com/tuan-hg/daecore/blob/main/SECURITY.md)
 - [Release notes](../CHANGELOG.md)
 
