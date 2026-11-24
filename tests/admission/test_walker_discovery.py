@@ -16,7 +16,6 @@ from daecore.admission.discovery import (
     DEFAULT_NOISE_IGNORE_PATTERNS,
     discover_candidates_with_report,
 )
-from daecore.eligibility import LARGE_CHANGELOG_BYTES
 from daecore.filesystem_walk import INTRINSIC_SKIP_DIRS
 from daecore.ignore_policy import WorkspaceIgnore
 
@@ -153,14 +152,14 @@ def test_generic_content_directory_names_are_not_globally_pruned(tmp_path):
     assert not ({f"{name}/" for name in ambiguous} & set(DEFAULT_NOISE_IGNORE_PATTERNS))
 
 
-def test_excludes_oversize_changelog(tmp_path):
+def test_takes_a_large_changelog_like_any_document(tmp_path):
     _seed(tmp_path, {
-        "CHANGELOG.md": "x" * (LARGE_CHANGELOG_BYTES + 1),
+        "CHANGELOG.md": "- A change and its reason.\n" * 5_000,
         "docs/notes.md": "# notes",
     })
     cands, excluded, _report = discover_candidates_with_report(tmp_path)
-    assert "CHANGELOG.md" not in {c.rel_path for c in cands}
-    assert any("CHANGELOG" in e.reason for e in excluded)
+    assert {c.rel_path for c in cands} == {"CHANGELOG.md", "docs/notes.md"}
+    assert not excluded
 
 
 def test_excludes_empty_files(tmp_path):

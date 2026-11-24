@@ -233,3 +233,21 @@ def test_a_declaration_that_cannot_be_expanded_leaves_every_path_undecided(tmp_p
     )
     with pytest.raises(ValueError, match='outside repo_root'):
         decide_path(root, root / 'docs' / 'keep.md', declarations=declarations, discovers=False, ignore_rules=None)
+
+
+@pytest.mark.skipif(os.path.normcase('.Daecore') != '.daecore', reason='this file system tells case apart')
+def test_daecore_s_own_folder_in_another_case_is_never_selected(tmp_path):
+    from types import SimpleNamespace
+
+    from daecore.eligibility import decide_path, expand_paths
+
+    root = _workspace(tmp_path / 'ws')
+    (root / '.Daecore').mkdir()
+    (root / '.Daecore' / 'notes.md').write_text(_NOTE, encoding='utf-8')
+    with pytest.raises(ValueError, match='never indexable'):
+        expand_paths('.Daecore', ('*',), root)
+    assert expand_paths('.', ('*.md',), root) == [root / 'docs' / 'keep.md', root / 'docs' / 'secret.md']
+    verdict = decide_path(root, root / '.Daecore' / 'notes.md',
+                          declarations=(SimpleNamespace(name='all', path='.', files=('**/*.md',)),),
+                          discovers=True, ignore_rules=WorkspaceIgnore(root, ()))
+    assert verdict.lane is None and verdict.reason == "matched skip-dir '.Daecore'"

@@ -16,7 +16,7 @@ describes how to choose.
 
 Discovery applies its path rules first. Files outside the workspace, files and
 folders your ignore rules name, and unsupported formats never become candidates,
-and neither do empty files or very large changelogs. None of them is read.
+and neither do empty files. None of them is read.
 Discovery treats every eligible folder alike, so a file under a documentation
 folder gets no special route.
 

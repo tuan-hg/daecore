@@ -29,11 +29,13 @@ from daecore.filesystem_walk import (
 )
 from daecore.ignore_policy import IgnoreRules, PatternList, WorkspaceIgnore, workspace_ignore_case
 
-# CHANGELOG files larger than this are treated as rotation artifacts:
-# their size hurts retrieval (tons of low-signal "bumped X to Y" lines)
-# and they're rarely the docs an agent recalls. An operator can declare one
-# explicitly in the workspace's authority stanza.
-LARGE_CHANGELOG_BYTES: int = 100_000
+# Intrinsic folder names as this platform compares them: on a system that
+# ignores case, `.Daecore` is Daecore's own folder.
+_INTRINSIC_KEYS = frozenset(os.path.normcase(name) for name in INTRINSIC_SKIP_DIRS)
+
+
+def _enters_intrinsic(parts: Iterable[str]) -> bool:
+    return any(os.path.normcase(part) in _INTRINSIC_KEYS for part in parts)
 
 
 @dataclass(frozen=True)
@@ -72,8 +74,7 @@ def consider_discovered(
     """Apply the discovery rules to one path without listing a folder or reading the file.
 
     Containment, intrinsic folders, an ignored folder above the path, suffix,
-    an ignore line naming the file itself, then size and emptiness, in that
-    order. The ignore files that decide the path are read on the way, so the
+    an ignore line naming the file itself, then emptiness, in that order. The ignore files that decide the path are read on the way, so the
     walk's record lists them.
     """
     root = resolved_logical_path(root)
@@ -126,14 +127,6 @@ def _consider_file(path: Path, root: Path) -> DiscoveredFile | ExcludedPath:
         size = path.stat().st_size
     except OSError as e:
         return ExcludedPath(rel_path=resolved_rel_path, reason=f'stat failed: {exception_text.error_kind(e)}')
-    # Drop oversize CHANGELOGs. The agent rarely needs to recall release
-    # notes, and embedding 100 KB+ of "bumped X to Y" lines wastes both
-    # build time and retrieval relevance.
-    if path.name.upper() == 'CHANGELOG.MD' and size > LARGE_CHANGELOG_BYTES:
-        return ExcludedPath(
-            rel_path=resolved_rel_path,
-            reason=f'CHANGELOG.md too large ({size:,} bytes; cap {LARGE_CHANGELOG_BYTES:,})',
-        )
     # Empty files contribute nothing to retrieval. Quietly drop.
     if size == 0:
         return ExcludedPath(rel_path=resolved_rel_path, reason='empty file')
@@ -233,8 +226,7 @@ def _reject_intrinsic_source_anchor(anchor: Path, repo_root: Path) -> None:
         rel = logical_relative_path(anchor, repo_root)
     except (OSError, ValueError):
         return
-    components = PurePosixPath(rel).parts
-    intrinsic = set(components) & INTRINSIC_SKIP_DIRS
+    intrinsic = {part for part in PurePosixPath(rel).parts if os.path.normcase(part) in _INTRINSIC_KEYS}
     if intrinsic:
         raise ValueError(
             f"source path {rel!r} enters {sorted(intrinsic)!r}: VCS metadata "
@@ -275,7 +267,7 @@ def visit_source_files(source_path: str, files: Sequence[str], repo_root: Path,
             raise InterruptedError('declared source visit cancelled')
         contained = _ensure_within_repo(path, repo_root)
         rel_parts = PurePosixPath(logical_relative_path(contained, repo_root)).parts
-        if not set(rel_parts[:-1]) & INTRINSIC_SKIP_DIRS:
+        if not _enters_intrinsic(rel_parts[:-1]):
             visitor(path)
 
     if file_probe.path_is_file(os.fspath(physical_path(sp))):
@@ -411,7 +403,7 @@ def expand_paths(source_path: str, files: Sequence[str], repo_root: Path) -> lis
 
 
 __all__ = [
-    'DiscoveredFile', 'ExcludedPath', 'LARGE_CHANGELOG_BYTES', 'PathVerdict', 'consider_discovered',
+    'DiscoveredFile', 'ExcludedPath', 'PathVerdict', 'consider_discovered',
     'decide_path', 'discovery_check', 'discovery_suffix', 'expand_paths', 'visit_source_files',
     'walk_discovered', 'within_declaration',
 ]
