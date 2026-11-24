@@ -1,8 +1,10 @@
 # Brand assets
 
-The logo and symbol use the original Daecore brand artwork dated 2026-09-20.
-The horizontal SVGs are unchanged copies. The social preview changes placement
-and scale only; the symbol and wordmark retain their original paths.
+The symbol is the original Daecore artwork dated 2026-09-20, unchanged. The
+wordmark is a modular design adopted on 2026-11-24: heavy, even strokes with
+rounded corners, where curved strokes end in angled cuts and straight strokes
+end flat. The horizontal logos set the name at 52% of the symbol's height,
+centered beside it. The social preview uses the same name and symbol.
 
 - `logo-light` and `logo-dark`: transparent horizontal logo, in SVG and PNG.
 - `social-preview`: the 1280 × 640 repository preview, in SVG and PNG.
