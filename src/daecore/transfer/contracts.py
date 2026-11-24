@@ -164,25 +164,27 @@ def parse_utc(value: object) -> datetime | None:
 def payload_schema_refusal(manifest) -> TransferRefusal | None:
     """The manifest must name exactly this runtime's payload and store schemas.
 
-    A transfer never converts: an older or newer source is refused before a
-    member is decoded, naming both sides so the operator updates the older
-    installation instead of guessing.
+    A transfer never converts, so an older or newer file is refused before a member is decoded. The
+    reason names the device to update: this one when the file is newer, or else the exporting one,
+    which must then export again, because the refused file keeps its schemas. Schemas only grow from
+    one release to the next, so a file that is not newer in both is older.
     """
     from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
     from daecore.schema_versions import MEMORY_SCHEMA_VERSION
 
-    if (
-        manifest.memory_schema_version != MEMORY_SCHEMA_VERSION
-        or manifest.encrypted_schema_version != ENCRYPTED_SCHEMA_VERSION
-    ):
-        return TransferRefusal(
-            'payload_schema_mismatch',
-            f'the export file uses memory payload schema {manifest.memory_schema_version} '
-            f'and store schema {manifest.encrypted_schema_version}; this device accepts '
-            f'only payload schema {MEMORY_SCHEMA_VERSION} and store schema '
-            f'{ENCRYPTED_SCHEMA_VERSION}. Update the older installation, then open the export file again',
-        )
-    return None
+    found = (manifest.memory_schema_version, manifest.encrypted_schema_version)
+    here = (MEMORY_SCHEMA_VERSION, ENCRYPTED_SCHEMA_VERSION)
+    if found == here:
+        return None
+    schemas = (f' (the file has memory payload schema {found[0]} and store schema {found[1]}; '
+               f'this device has {here[0]} and {here[1]})')
+    if all(file >= device for file, device in zip(found, here, strict=True)):
+        return TransferRefusal('payload_schema_mismatch',
+                               'this file was made by a newer Daecore; update this device' + schemas,
+                               repair='daecore update')
+    return TransferRefusal('payload_schema_mismatch',
+                           'this file was made by an older Daecore; update the device that exported it to '
+                           "this device's version, export again and import the new file" + schemas)
 
 
 TRANSFER_COUNT_KEYS = (

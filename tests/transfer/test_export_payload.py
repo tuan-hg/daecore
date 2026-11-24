@@ -114,6 +114,7 @@ def assert_refused(tmp_path, plaintext, expected, *, cut=None, staged_prefix=Fal
         if staged_prefix:
             assert db.total_changes > 0  # A real insert was rolled back.
         assert db.execute('SELECT COUNT(*) FROM staged').fetchone() == (0,)
+    return refused.value
 
 
 @pytest.mark.parametrize('cut', [
@@ -169,6 +170,20 @@ def test_nesting_is_bounded_in_both_export_line_types(tmp_path, field):
 def test_export_manifest_fields_bind_the_file(tmp_path, change, refusal):
     manifest = replace(manifest_for([]), **change)
     assert_refused(tmp_path, manifest.line(), refusal)
+
+
+@pytest.mark.parametrize(('step', 'update', 'repair'), [
+    (1, 'update this device', 'daecore update'),
+    (-1, 'update the device that exported it', None),
+], ids=['newer-file', 'older-file'])
+def test_a_schema_mismatch_names_the_device_to_update(tmp_path, step, update, repair):
+    # A newer file needs this device updated; an older one needs its exporting device updated and a new
+    # export, because opening the refused file again would fail the same way.
+    manifest = replace(manifest_for([]), encrypted_schema_version=ENCRYPTED_SCHEMA_VERSION + step)
+    refused = assert_refused(tmp_path, manifest.line(), 'payload_schema_mismatch')
+    assert update in refused.reason
+    assert ('export again' in refused.reason) is (step < 0)
+    assert refused.repair == repair
 
 
 @pytest.mark.parametrize('label', ['device\u202espoof', 'device\x1b[2J', 'device\x1b]52;c;Zm9v\x07',
