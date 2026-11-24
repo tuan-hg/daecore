@@ -235,7 +235,9 @@ def files_changed_since_indexed(config: Config) -> SweepReport:
     a file that parses to zero chunks is remembered through its ingestion
     entry, so it is not re-detected as new and re-parsed at every start.
     Returned deleted paths need not exist — the delta engine uses their stored
-    workspace-relative identity to remove the old rows and entries.
+    workspace-relative identity to remove the old rows and entries. A
+    discovered file the discovery rules no longer take is returned without
+    being read.
     """
     from daecore.storage.index.pointer import resolve_index_path
 
@@ -281,7 +283,17 @@ def files_changed_since_indexed(config: Config) -> SweepReport:
 
     t_compare = time.perf_counter()
     changed: dict[str, Path] = {}
+    discovered = {source.name for source in config.sources if getattr(source, 'origin', 'declared') == 'discovered'}
+    if discovered:
+        from daecore.eligibility import discovery_check
+
+        discovery_takes = discovery_check(Path(config.repo_root), getattr(config, 'ignore_patterns', ()))
     for source_path, (path, observed, owner) in current.items():
+        if owner in discovered and not discovery_takes(path):
+            # The receipt can predate an ignore rule that now names the file:
+            # the update withdraws it without anything reading it here.
+            changed.setdefault(os.path.normcase(str(path)), path)
+            continue
         if indexed is not None and config.workspace_id is not None:
             expected = indexed.get(source_path, {}).get(owner)
             if expected is not None:

@@ -778,7 +778,9 @@ def unchanged_source_projection(config: Config, abs_path: Path) -> dict | None:
     delta; ``unchanged`` counts the file's live chunks and ``chunk_count`` the
     index total. None means changed, new, deleted, re-owned, unreadable, or
     unknown — every case the delta must see — so a failed read here costs one
-    delta, never a missed edit.
+    delta, never a missed edit. A discovered file the discovery rules no longer
+    take is None before anything reads it: the receipt that admitted it may
+    predate an ignore rule that names it.
     """
     abs_path = Path(abs_path)
     try:
@@ -790,6 +792,11 @@ def unchanged_source_projection(config: Config, abs_path: Path) -> dict | None:
     if match is None:
         return None
     source, source_path = match
+    if source.origin == 'discovered':
+        from daecore.eligibility import discovery_check
+
+        if not discovery_check(Path(config.repo_root), getattr(config, 'ignore_patterns', ()))(abs_path):
+            return None
     digest = _file_sha256_for_delta(abs_path, root=config.repo_root)
     if digest is None:
         return None

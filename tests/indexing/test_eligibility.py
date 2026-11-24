@@ -60,3 +60,75 @@ def test_admission_never_reads_a_file_an_ignore_line_names(tmp_path, monkeypatch
     assert [verdict.rel_path for verdict in report.admitted] == ['docs/keep.md']
     assert 'docs/secret.md' not in {verdict.rel_path for verdict in report.rejected}
     assert read == ['keep.md']
+
+
+@pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
+def test_sync_never_reads_a_discovered_file_an_ignore_line_now_names(tmp_path, monkeypatch):
+    """The published receipt still admits the file. Sync's check reports it changed without reading it,
+    so the update that follows withdraws it."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from daecore.config import load_config
+    from daecore.retrieval import embedders, freshness, workspace_resolution
+    from daecore.retrieval.build import global_build
+    from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
+    from tests._authority_fixtures import sync_authority_with_registry
+    from tests._helpers.opens import counted_opens
+    from tests.admission._support import _inject_stub_prototypes, _MarkerEmbedder
+
+    # The admission gate's model stage and its reference documents answer at once.
+    _inject_stub_prototypes(monkeypatch)
+    teacher = _MarkerEmbedder({'JUNKMARK': [0., 1.]}, [1., 0.])
+    monkeypatch.setattr(embedders, 'make_admission_embedder', lambda **_kwargs: SimpleNamespace(
+        embed=lambda texts, **_options: teacher(texts), close=lambda: None))
+    embedder = SimpleNamespace(embed=lambda texts, **_options: [np.ones(768, dtype=np.float32) for _ in texts],
+                               close=lambda: None)
+    root = _workspace(tmp_path / 'ws')
+    entry = WorkspaceEntry(workspace_id='ws-a', display_name='ws', root_path=str(root),
+                           added_at='2026-11-24T00:00:00Z')
+    register_workspace(entry)
+    sync_authority_with_registry({'ws-a': '[workspace."ws-a".discovery]\ncascade = true\n'})
+    config = load_config(repo_root=root)
+    monkeypatch.delenv('DAECORE_CLASSIFIER_DIR', raising=False)
+    monkeypatch.setattr(embedders, 'make_embedder', lambda *_args, **_kwargs: embedder)
+    global_build.build_global_index(config, load_registry())
+    (root / '.gitignore').write_text('secret.md\n', encoding='utf-8')
+    secret, keep = root / 'docs' / 'secret.md', root / 'docs' / 'keep.md'
+    with counted_opens(secret, keep) as opens:
+        served = workspace_resolution.resolve_workspace_config(
+            entry, embedder_model=config.embedder_model, manifest_index_path=config.index_path,
+            persistent_admission_cache=False,
+        )
+        assert freshness.files_changed_since_indexed(served).paths == (secret.resolve(),)
+    # The file discovery still takes is hashed, which shows the count sees the check's reads.
+    assert opens[secret] == 0 and opens[keep] > 0
+
+
+def test_an_edit_event_never_reads_a_discovered_file_an_ignore_line_now_names(tmp_path):
+    """The receipt admitted the file before the ignore line existed. The event's
+    unchanged-file check must not open it to compare its bytes."""
+    from daecore.admission.report import AdmissionReport, FileVerdict
+    from daecore.config import Config
+    from daecore.retrieval import delta
+    from daecore.retrieval.workspace_resolution import sources_from_admission_report
+    from tests._helpers.opens import counted_opens
+
+    root = _workspace(tmp_path / 'ws')
+    report = AdmissionReport(
+        root=root,
+        admitted=tuple(FileVerdict(f'docs/{name}', 'admit', 'stage2', 'x') for name in ('keep.md', 'secret.md')),
+        rejected=(), unsure=(), walker_excluded=(),
+    )
+    config = Config(
+        repo_root=root, config_path=None, index_path=tmp_path / 'index.db', embedder_model='test',
+        reranker_model='test', sources=sources_from_admission_report(report), admission_report=report,
+        ignore_patterns=('docs/secret.md',),
+    )
+    secret, keep = root / 'docs' / 'secret.md', root / 'docs' / 'keep.md'
+    with counted_opens(secret, keep) as opens:
+        assert delta.unchanged_source_projection(config, secret) is None
+        assert delta.unchanged_source_projection(config, keep) is None
+    # The file discovery still takes is hashed, which shows the count sees the reader's opens.
+    assert opens[secret] == 0 and opens[keep] > 0
