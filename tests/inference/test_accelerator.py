@@ -151,8 +151,9 @@ def test_vulkan_plan_names_the_managed_recovery_command():
     assert "Vulkan" in notice
     assert "daecore setup --accelerator vulkan" in notice
     assert "pip install" not in notice
-    assert "Indexing will use CPU" in notice
-    assert "Reranking is off in the CPU runtime" in notice
+    # Reranking still runs, on the CPU; the notice must not say it is off.
+    assert "Indexing and reranking will use the CPU" in notice
+    assert "is off" not in notice
 
 
 def test_vulkan_on_nvidia_reports_placements_and_recommends_cuda():

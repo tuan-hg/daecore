@@ -471,7 +471,7 @@ def accelerator_notice(status: AcceleratorStatus | None = None) -> str | None:
             if status.accelerated_providers
             else ""
         )
-        effect = "Indexing will use CPU. Reranking is off in the CPU runtime"
+        effect = "Indexing and reranking will use the CPU, which is much slower"
         return (
             f"GPU hardware detected{detail}, but the required {plan.label} "
             f"runtime is unavailable.{current} {effect}; {repair}."
