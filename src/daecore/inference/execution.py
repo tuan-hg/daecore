@@ -422,7 +422,8 @@ def wait_for_memory() -> bool:
         return False
     started = time.perf_counter()
     try:
-        with stage('memory_wait'):
+        # Timed as a model queue wait: it spends the same availability allowance.
+        with stage('model_queue_wait'):
             time.sleep(step)
     finally:
         _spend_wait(started)

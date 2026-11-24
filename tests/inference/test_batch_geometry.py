@@ -589,24 +589,30 @@ def test_measured_pressure_withdraws_a_trial_without_counting_it_failed():
 @pytest.mark.parametrize('allowance', [.6, 0., None], ids=['allowance-left', 'allowance-spent', 'no-request'])
 def test_a_one_row_shortage_waits_a_bounded_step_of_the_requests_allowance(allowance):
     """A transient shortage at the smallest batch may clear within the request; the wait spends the
-    request's availability allowance, and work outside a request keeps its own pacing."""
+    request's availability allowance and is timed as a model queue wait in the timings every tool
+    call binds. Work outside a request keeps its own pacing."""
     from daecore.inference.execution import MEMORY_RETRY_SECONDS, inference_request
+    from daecore.stage_timings import CallTimings, bind_timings
 
     plan, _now = _clocked()
     shortage = AcceleratorError('gpu_memory_insufficient', provider='CPUExecutionProvider', operation='admission')
-    if allowance is None:
-        assert plan.retry_rows(shortage, 1, 768) is None
-        return
-    with inference_request(deadline=time.perf_counter() + 10) as budget:
-        budget.wait_remaining = allowance
-        started = time.perf_counter()
-        retry = plan.retry_rows(shortage, 1, 768)
-        waited = time.perf_counter() - started
+    call = CallTimings(time.perf_counter())
+    with bind_timings(call):
+        if allowance is None:
+            assert plan.retry_rows(shortage, 1, 768) is None
+            return
+        with inference_request(deadline=time.perf_counter() + 10) as budget:
+            budget.wait_remaining = allowance
+            started = time.perf_counter()
+            retry = plan.retry_rows(shortage, 1, 768)
+            waited = time.perf_counter() - started
+    queued_ms = call.snapshot(time.perf_counter())['model_queue_wait_ms']
     if allowance:
         assert retry == 1 and waited >= MEMORY_RETRY_SECONDS * .9
         assert budget.wait_remaining == pytest.approx(allowance - MEMORY_RETRY_SECONDS, abs=.05)
+        assert queued_ms >= MEMORY_RETRY_SECONDS * 900
     else:
-        assert retry is None and waited < .05
+        assert retry is None and waited < .05 and queued_ms == 0
 
 
 def test_a_trial_opens_only_on_freshly_measured_capacity():
