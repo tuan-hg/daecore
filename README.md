@@ -41,10 +41,11 @@ Daecore is tested on **Windows 11 x64**, using **uv or pipx**.
 The `daecore` command runs on Python **3.12 or newer**. Setup then fetches the
 Python Daecore runs on into a private folder, leaving your system Python unchanged.
 Use local storage outside cloud-sync folders. A GPU is optional; setup checks
-the available hardware and prepares an execution profile. The CPU profile
-provides search without the GPU reranker.
+the available hardware and prepares an execution profile. Without a GPU, search
+still reranks its results on the CPU, much more slowly, and can time out on a
+busy machine, so a supported GPU is recommended.
 
-<details open>
+<details>
 <summary><strong>Install uv on Windows</strong></summary>
 
 Open PowerShell and install uv with
@@ -76,7 +77,7 @@ uv downloads a Python when it finds none. If your default Python is older than 3
 add `--python 3.14` to the install command. If the command is not found after
 installation, run `uv tool update-shell` and reopen the terminal.
 
-<details open>
+<details>
 <summary><strong>Use pipx instead</strong></summary>
 
 ```bash
@@ -107,7 +108,7 @@ Setup works from any directory. Adding that directory's documents is a separate
 choice. macOS and Linux may work, but they have not been fully tested; see
 [platform limits](https://github.com/tuan-hg/daecore/blob/main/docs/limitations.md#supported-operating-conditions).
 
-<details open>
+<details>
 <summary>Let an agent handle setup</summary>
 
 Paste this into an agent that can run local commands:
@@ -204,8 +205,8 @@ removed sources, ready to hand to an agent, and shows how saved memory is made u
 
 ### Retrieve evidence, then inspect it
 
-`recall` combines keyword and meaning-based search. Supported GPU profiles add
-reranking to refine the candidate order. Results identify their sources, and
+`recall` combines keyword and meaning-based search, then reranks the candidates,
+on a supported GPU or, much more slowly, on the CPU. Results identify their sources, and
 `inspect` opens the retained evidence and history. An agent can check the live
 source when currency matters.
 
@@ -283,7 +284,7 @@ covers supported formats and operating environments.
 
 Two published models run locally through ONNX Runtime. Daecore combines
 EmbeddingGemma vectors with Rust/Tantivy keyword search and uses Ettin to rerank
-candidates on supported GPU profiles.
+the candidates, on a supported GPU or on the CPU.
 
 Local inference requires no LLM API key. Any subscription or API costs for the
 connected agent are separate.

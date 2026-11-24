@@ -22,8 +22,12 @@ capability discovery and the setup skill.
 
 - [Claude Code](integrations/claude-code.md)
 - [Codex](integrations/codex.md)
-- [GitHub Copilot](integrations/copilot.md)
 - [Cursor](integrations/cursor.md)
+- [GitHub Copilot](integrations/copilot.md)
+- [OpenCode](integrations/opencode.md)
+- [Antigravity CLI](integrations/antigravity.md)
+- [Devin CLI](integrations/devin.md)
+- [Hermes Agent](integrations/hermes.md)
 
 ## Reference
 

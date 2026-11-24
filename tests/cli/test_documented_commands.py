@@ -1,4 +1,4 @@
-"""Every command and option the documentation names exists in the CLI."""
+"""The documentation names only commands and options the CLI has, and lists every host guide."""
 from __future__ import annotations
 
 import re
@@ -102,3 +102,13 @@ def test_the_check_finds_a_command_or_option_the_cli_lacks():
         'unknown option --zip in `daecore memory backup D:/b --zip`',
         'unknown option --allow-editable-runtime in `daecore setup --host claude --allow-editable-runtime | tee log`',
     ]
+
+
+def test_every_host_guide_is_listed_where_readers_choose_a_host():
+    """A guide missing from the documentation index or the README's host table is one readers never find."""
+    guides = sorted(path.name for path in (ROOT / 'docs' / 'integrations').glob('*.md') if path.name != 'README.md')
+    index = (ROOT / 'docs' / 'README.md').read_text(encoding='utf-8')
+    readme = (ROOT / 'README.md').read_text(encoding='utf-8')
+    assert len(guides) >= 8
+    assert [name for name in guides if f'(integrations/{name})' not in index] == []
+    assert [name for name in guides if f'/docs/integrations/{name})' not in readme] == []
