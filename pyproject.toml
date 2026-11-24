@@ -30,7 +30,9 @@ classifiers = [
     # PEP 639: license is expressed via the top-level `license = "Apache-2.0"`
     # SPDX field. Adding a `License ::` classifier alongside it is rejected
     # by modern setuptools (>=77).
-    "Operating System :: OS Independent",
+    "Operating System :: Microsoft :: Windows :: Windows 11",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
