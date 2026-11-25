@@ -411,6 +411,42 @@ def test_an_empty_candidate_keeps_an_unchanged_files_history_as_a_copy_does(tmp_
     assert _history(workspaces.served_path(), 'docs/a.md') == inherited
 
 
+_ROWS = b'name,value\nalpha,the first row of the table\nbeta,the second row of the table\n'
+# One file two declarations select and cut differently, a row a passage and two rows a passage, beside notes.
+_TWO_CUTS = ('[[workspace."ws-a".sources]]\nname = "one"\npath = "docs"\nfiles = ["rows.csv"]\n'
+             '[workspace."ws-a".sources.parser_options]\ncsv_rows_per_chunk = 1\n\n'
+             '[[workspace."ws-a".sources]]\nname = "two"\npath = "docs"\nfiles = ["*.csv"]\n'
+             '[workspace."ws-a".sources.parser_options]\ncsv_rows_per_chunk = 2\n\n'
+             '[[workspace."ws-a".sources]]\nname = "notes"\npath = "docs"\nfiles = ["*.md"]\n')
+
+
+def _passages_by_source(path: Path, source_path: str) -> dict[str, int]:
+    with closing(connections.open_db(path)) as conn:
+        return dict(conn.execute('SELECT source, COUNT(*) FROM chunks WHERE memory_id IS NULL AND source_path = ? '
+                                 'GROUP BY source', (source_path,)).fetchall())
+
+
+@pytest.mark.parametrize('cold', [False, True], ids=['a copy that reads the file again', 'an empty start'])
+def test_a_file_the_predecessor_stored_under_two_declarations_is_read_once_under_its_first(tmp_path, cold):
+    from tests._authority_fixtures import sync_authority_with_registry
+
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'rows.csv': _ROWS}})
+    sync_authority_with_registry({'ws-a': _TWO_CUTS})
+    # The old full build stores the file under both declarations, so it holds two revisions of one source.
+    workspaces.full_build()
+    assert _passages_by_source(workspaces.served_path(), 'docs/rows.csv') == {'one': 2, 'two': 1}
+    inherited = _history(workspaces.served_path(), 'docs/a.md')
+    rows = _ROWS + (b'' if cold else b'gamma,a third row\n')
+    workspaces.write('ws-a', 'rows.csv', rows)
+
+    candidate, result = workspaces.candidate('ws-a', cold=cold)
+
+    assert result['start'] == ('cold' if cold else 'copy')
+    # Neither earlier revision is the file's history, so its passages start a new one.
+    assert _passages_by_source(candidate, 'docs/rows.csv') == {'one': rows.count(b'\n') - 1}
+    assert _history(candidate, 'docs/a.md') == inherited
+
+
 def test_how_a_candidate_starts_is_part_of_what_it_is_built_from(tmp_path):
     workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
 

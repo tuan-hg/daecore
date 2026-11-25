@@ -19,7 +19,12 @@ from daecore.documents.identity import document_id, normalize_path
 from daecore.documents.outline import outline_document
 from daecore.documents.text import normalize_document_text
 from daecore.evidence_dates import source_date
-from daecore.retrieval.projection import CorpusProjector, read_previous_source_revisions
+from daecore.retrieval.projection import (
+    CorpusProjectionError,
+    CorpusProjector,
+    PreviousSourceRevision,
+    read_previous_source_revisions,
+)
 from daecore.storage.index.document_writers import IndexedDocument
 from daecore.time_utils import format_time
 
@@ -105,6 +110,15 @@ def document_for_file(
     )
 
 
+def _file_revisions(conn, file: tuple[str, str]) -> dict[str, PreviousSourceRevision]:
+    """One file's revisions, read by its key. A file an index holds under two revisions, as a full build could store a
+    file two declarations select, has no one history to inherit, so its passages start a new revision."""
+    try:
+        return read_previous_source_revisions(conn, file=file)
+    except CorpusProjectionError:
+        return {}
+
+
 @dataclass(frozen=True)
 class CorpusPass:
     """One build's reading of its source files: when it saw them, and what it inherits."""
@@ -135,10 +149,9 @@ class CorpusPass:
         """
         observed_at = format_time(datetime.fromtimestamp(at, tz=UTC))
         file = (workspace_id, source_path)
-        revisions, dates = read_previous_source_revisions(conn, file=file), read_previous_document_dates(conn, file=file)
+        revisions, dates = _file_revisions(conn, file), read_previous_document_dates(conn, file=file)
         if earlier is not None and not revisions and not dates:
-            revisions = read_previous_source_revisions(earlier, file=file)
-            dates = read_previous_document_dates(earlier, file=file)
+            revisions, dates = _file_revisions(earlier, file), read_previous_document_dates(earlier, file=file)
         return cls(observed_at, CorpusProjector(updated_at=observed_at, previous_revisions=revisions), dates)
 
     def document(self, *, workspace_id: str, outcome, chunks: list[dict]) -> IndexedDocument | None:
