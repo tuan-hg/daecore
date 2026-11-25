@@ -15,6 +15,7 @@ delivery contract is tested separately; this module locks delta behavior:
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import sqlite3
 import tempfile
@@ -29,10 +30,12 @@ from daecore.config import Config, DiscoveryConfig, LiveReindexConfig, SourceCon
 from daecore.ignore_policy import WorkspaceIgnore
 from daecore.inference import profile as execution_profile
 from daecore.inference.roles import classifier as classifier_role
-from daecore.retrieval import delta, freshness, workspace_resolution
-from daecore.retrieval.build import global_build
+from daecore.retrieval import delta, embedders, freshness, workspace_resolution
+from daecore.retrieval.build import global_build, workspace_build
 from daecore.retrieval.build import source as build_source
-from daecore.storage.index import connections, metadata, model_policy
+from daecore.storage.index import connections, metadata, model_policy, vector_encoding
+from daecore.storage.index.payloads import hydrate_text_rows
+from daecore.storage.index.search_atoms import chunk_vector_relation
 from daecore.workspace.registry import (
     WorkspaceEntry,
     load_registry,
@@ -621,25 +624,51 @@ class FrontmatterOnlyEditRefreshesUnchangedChunksTests:
             assert after["corpus_date"] == "2026-05-31"
 
 
+def _text_vector(text: str) -> list[float]:
+    """A vector that depends on the text alone, so a vector left from another text would show."""
+    return [byte / 255.0 for byte in hashlib.sha256(text.encode('utf-8')).digest()] * 24
+
+
+class _TextEmbedder:
+    def embed(self, texts, batch_size=None, parallel=None):  # noqa: ARG002
+        for text in texts:
+            yield _text_vector(text)
+
+    def close(self):
+        """No native model allocation to release."""
+
+
+def _build_workspace(cfg: Config, _note: Path) -> None:
+    with mock.patch.object(workspace_resolution, "resolve_workspace_config", return_value=cfg):
+        workspace_build.build_workspace_index(cfg, load_registry(), cfg.workspace_id)
+
+
 class KeptPassageWithNewTextTests:
     """An edit can change a kept passage's exact text without changing its identity, as when an added section
-    makes the parser cut a one-section note into sections. The passage must then carry its new text's vector, or
-    vector search misses it until a full rebuild."""
+    makes the parser cut a one-section note into sections. Whether the per-file update or a workspace build writes
+    it, the passage must then carry its new text's vector, or vector search misses it, or matches its old text,
+    until a full rebuild."""
 
     _NOTE = "# a.md\n\nThe a.md note records a decision and the reason for it, for a person to read.\n"
 
-    def _passages(self, db_path: Path) -> dict[str, tuple[str, int | None]]:
-        """Each passage of the note: the digest of its exact text, and the vector that text has."""
+    def _passages(self, db_path: Path) -> dict[str, tuple[str, bytes | None]]:
+        """Each passage of the note: its exact text, and the vector stored for it."""
         conn = connections.open_db(db_path)
         try:
-            return {str(row[0]): (str(row[1]), row[2]) for row in conn.execute(
-                "SELECT c.id, c.content_ref, v.rowid FROM chunks c "
-                "JOIN chunk_search_atoms r ON r.chunk_id = c.id LEFT JOIN vec_chunks v ON v.rowid = r.atom_id "
-                "WHERE c.memory_id IS NULL AND c.source_path = 'docs/a.md'")}
+            rows = hydrate_text_rows(conn, conn.execute(
+                f"SELECT c.id, c.content_ref, v.embedding_ref FROM chunks c "
+                f"LEFT JOIN {chunk_vector_relation(conn)} v ON v.rowid = c.rowid "
+                "WHERE c.memory_id IS NULL AND c.source_path = 'docs/a.md'").fetchall())
+            stored = iter(conn.payloads.read(row['embedding_ref'] for row in rows if row['embedding_ref'] is not None))
+            return {row['id']: (row['content'], None if row['embedding_ref'] is None else next(stored))
+                    for row in rows}
         finally:
             conn.close()
 
-    def test_a_kept_passage_whose_text_changed_gets_its_new_texts_vector(self) -> None:
+    @pytest.mark.parametrize('update', [delta.delta_update_for_file, _build_workspace],
+                             ids=['per-file update', 'workspace build'])
+    def test_a_kept_passage_whose_text_changed_gets_its_new_texts_vector(self, monkeypatch, update) -> None:
+        monkeypatch.setattr(embedders, 'make_embedder', mock.MagicMock(return_value=_TextEmbedder()))
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp).resolve()
             (repo / "docs").mkdir()
@@ -650,12 +679,13 @@ class KeptPassageWithNewTextTests:
             before = self._passages(cfg.index_path)
             note.write_text(self._NOTE + "\n## Later\n\nA section added after the first build.\n", encoding="utf-8")
 
-            result = delta.delta_update_for_file(cfg, note)
+            update(cfg, note)
 
             after = self._passages(cfg.index_path)
-            kept = [chunk_id for chunk_id in before if chunk_id in after and before[chunk_id][0] != after[chunk_id][0]]
-            assert kept and result["unchanged"] == len(kept)
-            assert all(vector is not None for _text, vector in after.values())
+        kept = [chunk_id for chunk_id in before if chunk_id in after and before[chunk_id][0] != after[chunk_id][0]]
+        assert kept
+        assert {chunk_id: vector for chunk_id, (_text, vector) in after.items()} == {
+            chunk_id: vector_encoding.pack_embedding(_text_vector(text)) for chunk_id, (text, _vector) in after.items()}
 
 
 class FreshnessWatermarkTests:

@@ -471,7 +471,11 @@ def _read_existing_embeddings(
     embedder_model: str | None = None,
     embed_dim: int | None = None,
 ) -> dict[str, bytes]:
-    """Read {chunk_id: embedding} from the existing index for cache reuse.
+    """Read {exact-text digest: embedding} from the existing index for cache reuse.
+
+    Keyed by exact text, not passage id: an edit can change a kept
+    passage's text without changing its id, and that passage needs its
+    new text's vector.
 
     Cache is invalidated (returned empty) if the stored embedder model,
     dim, or dense sequence-budget geometry (`embedder_max_seq`) doesn't
@@ -518,7 +522,7 @@ def _read_existing_embeddings(
     try:
         relation = chunk_vector_relation(conn)
         rows = conn.execute(
-            "SELECT chunks.id, v.embedding_ref "
+            "SELECT chunks.content_ref, v.embedding_ref "
             f"FROM chunks JOIN {relation} v ON chunks.rowid = v.rowid"
         ).fetchall()
     except (SchemaMismatchError, *DB_ERRORS):
@@ -527,4 +531,4 @@ def _read_existing_embeddings(
 
     rows = [row for row in rows if row['embedding_ref'] is not None]
     vectors = payloads(conn).read(row['embedding_ref'] for row in rows)
-    return {row['id']: vector for row, vector in zip(rows, vectors, strict=True)}
+    return {row['content_ref']: vector for row, vector in zip(rows, vectors, strict=True)}
