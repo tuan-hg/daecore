@@ -152,17 +152,23 @@ class _InputInspection:
     stamp: ReadStamp | None = None
 
 
+def input_limit(filepath: Path) -> int | None:
+    """The size a file's format allows before the reader opens it; a larger file is refused unread."""
+    suffix = Path(filepath).suffix.lower()
+    if suffix in DOCUMENT_EXTRACTION_SUFFIXES:
+        from daecore.input_budget import document_input_limit
+
+        return document_input_limit(suffix)
+    return JSON_MAX_INPUT_BYTES if suffix == '.json' else None
+
+
 def _inspect_input(filepath: Path, *, retain: bool, copy_to=None, root=None) -> _InputInspection:
     """Hash an input, retaining its detector head and, for a text document, its bytes.
 
     A record file is hashed with bounded memory. A text document's extractor
     reads the whole file anyway, so its bytes are kept for that one read.
     """
-    limit = JSON_MAX_INPUT_BYTES if filepath.suffix.lower() == '.json' else None
-    if filepath.suffix.lower() in DOCUMENT_EXTRACTION_SUFFIXES:
-        from daecore.input_budget import document_input_limit
-
-        limit = document_input_limit(filepath.suffix)
+    limit = input_limit(filepath)
     source = resolve_source_path(filepath)
     capture = capture_source(source, root=root, retain=retain, destination=copy_to, max_bytes=limit)
     return _InputInspection(

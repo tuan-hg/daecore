@@ -21,6 +21,7 @@ from ._source import (
     ExtractionOutcome,
     ParseDisposition,
     Parser,
+    captured_source_path,
     extract_source_document,
     held_source_text,
     open_source_text,
@@ -41,7 +42,8 @@ from daecore.parsers import (  # noqa: E402
 )
 
 __all__ = [
-    'ChunkDict', 'ParseDisposition', 'Parser', 'source_text_overrides', 'extract_source_document',
+    'ChunkDict', 'ParseDisposition', 'Parser', 'captured_source_path', 'source_text_overrides',
+    'extract_source_document',
     'ExtractionOutcome', 'resolve_source_path', 'held_source_text', 'read_source_text',
     'open_source_text', 'relpath', 'register', 'get', 'names', 'PARSER_CONTRACT_VERSION',
     'auto', 'builtin',

@@ -293,13 +293,20 @@ def doc_frontmatter(config: Config, source_path: str | None, cache: dict) -> tup
     fm: dict = {}
     head = ''
     try:
+        from daecore.parsers import captured_source_path
+
         source = source_path_to_abs(config, source_path)
         snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
-        if snapshot_store is not None:
+        # The copy this parse pass captured, when there is one: the head comes from the bytes the parser read.
+        captured = captured_source_path(source)
+        if captured is not None:
+            source = captured
+        elif snapshot_store is not None:
             source = snapshot_store.snapshot_for(config.repo_root, source)
             if source is None:
                 raise OSError('source is absent from the frozen input plan')
-        with open_checked_regular(source, root=None if snapshot_store is not None else config.repo_root) as fd:
+        rooted = captured is None and snapshot_store is None
+        with open_checked_regular(source, root=config.repo_root if rooted else None) as fd:
             # Four bytes per UTF-8 character cover the former text prefix,
             # without rejecting large regular documents or following an alias.
             head = os.read(fd, min(os.fstat(fd).st_size, 4 * 4096)).decode('utf-8', errors='replace')

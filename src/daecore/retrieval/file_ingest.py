@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import stat
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -20,6 +21,7 @@ from pathlib import Path
 from daecore import file_probe
 from daecore.document_extraction.result import DecoderCrashed
 from daecore.exception_text import type_name
+from daecore.file_read import FileChangedError
 from daecore.input_budget import DocumentLimitExceeded, InputBudgetExceeded
 from daecore.retrieval import file_passages
 from daecore.retrieval.build import ledger_rows
@@ -76,6 +78,8 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
     file. A budget the whole operation shares, the disk reserve and a failed index write stop the operation;
     every other failure is the file's.
     """
+    from daecore.parsers import source_text_overrides
+    from daecore.parsers.auto import input_limit
     from daecore.retrieval.build.identity import passage_geometry_for_config
 
     if not config.workspace_id:
@@ -97,10 +101,51 @@ def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | Non
     if step.observed['observed_locality'] == 'nonlocal':
         # Reading it would download it: left out on what was observed, and never opened.
         return step.leave_out('not_local', 'the content is not on this device', fingerprint=None)
-    confirmed = step.stored_bytes(path)
-    if confirmed is not None:
-        return step.confirm(confirmed)
-    outcome, chunks, failure = _read(source, path, config.repo_root)
+    limit = input_limit(path)
+    if limit is not None and info.st_size > limit:
+        # Over its format's limit: the reader refuses it without opening it.
+        return _read_and_decide(step, source, path, geometry=geometry, embed=embed)
+    with _captured(path, config.repo_root) as (capture, copy, failure):
+        if failure is not None:
+            return step.attempt('input_changed' if isinstance(failure, FileChangedError) else 'input_unreadable')
+        if step.reusable(capture):
+            return step.confirm(capture)
+        # The parser and the document's dates read the one copy, whose stamp is the read of the file itself.
+        step.stamp = capture.stamp
+        logical = build_source.source_path_to_abs(config, step.key)
+        with source_text_overrides({path: copy, logical: copy}):
+            return _read_and_decide(step, source, path, geometry=geometry, embed=embed)
+
+
+@contextmanager
+def _captured(path: Path, root: Path):
+    """The file read once into a private copy: that read's capture and the copy, or the failure that stopped it.
+
+    A file that changes while it is read is read once more.
+    """
+    from daecore.operation_files import WorkArea
+    from daecore.paths import home
+
+    with WorkArea(home()).allocate('parser-input', reason='parser input copy is no longer in use') as work:
+        capture = failure = None
+        for mode in ('xb', 'wb'):
+            try:
+                with work.payload.open(mode) as target:
+                    capture = capture_source(path, root=root, destination=target)
+                failure = None
+                break
+            except InputBudgetExceeded:
+                raise  # A budget the whole operation shares, or the disk reserve: never one file's failure.
+            except FileChangedError as exc:
+                failure = exc
+            except OSError as exc:
+                failure = exc
+                break
+        yield capture, work.payload, failure
+
+
+def _read_and_decide(step: _Step, source, path: Path, *, geometry, embed: Embed) -> IngestResult:
+    outcome, chunks, failure = _read(source, path, step.config.repo_root)
     if failure is not None:
         cause = getattr(failure, 'cause', None) or f'unknown:{type_name(failure)}'
         return step.attempt(cause, fingerprint=getattr(failure, 'input_sha256', None),
@@ -136,6 +181,8 @@ class _Step:
         self.row = file_ledger.read_file(conn, self.workspace_id, key)
         self.reader = ledger_rows.reader_identity(source, key) if source is not None else None
         self.observed: dict = {}
+        # The stamp of this run's own read of the file, when the reader read a copy of it.
+        self.stamp = None
 
     def observe(self, info) -> None:
         self.observed = {
@@ -144,25 +191,18 @@ class _Step:
             'observed_at': ledger_rows.ledger_time(self.now),
         }
 
-    def stored_bytes(self, path: Path):
-        """The read that finds the stored outcome built from these very bytes, or None. A refusal binds to the
-        bytes and the reader; stored passages also bind to the lane and parser options they were built under."""
+    def reusable(self, capture) -> bool:
+        """A refusal binds to bytes and reader. Stored passages also bind to the owner they were built under."""
         row = self.row
-        if row is None or row.verdict not in ('indexed', 'left_out'):
-            return None
+        if row is None:
+            return False
         if row.verdict == 'left_out':
-            if row.verdict_fingerprint is None or row.verdict_reader != self.reader:
-                return None
-        elif any(getattr(row, name) != value for name, value in ledger_rows.built_under(self.source, self.key).items()):
-            return None
-        try:
-            capture = capture_source(path, root=self.config.repo_root)
-        except InputBudgetExceeded:
-            raise
-        except Exception:  # noqa: BLE001 - the full read meets the same failure and classifies it
-            return None
-        expected = row.verdict_fingerprint if row.verdict == 'left_out' else row.stored_fingerprint
-        return capture if capture.sha256 == expected else None
+            return row.verdict_fingerprint == capture.sha256 and row.verdict_reader == self.reader
+        if row.verdict != 'indexed':
+            return False
+        if any(getattr(row, name) != value for name, value in ledger_rows.built_under(self.source, self.key).items()):
+            return False
+        return capture.sha256 == row.stored_fingerprint
 
     def confirm(self, capture) -> IngestResult:
         """Equal bytes under an equal reader: note the read and clear any attempt; the passages stay untouched."""
@@ -201,7 +241,10 @@ class _Step:
             self.conn, workspace_id=self.workspace_id, source_path=self.key, passages=passages,
             overflow_parents=list(overflow), document=document, embed=embed,
         )
-        row = self._bound(ledger_rows.file_row(self.config, self.source, self.key, outcome, len(change.ids)))
+        row = ledger_rows.file_row(self.config, self.source, self.key, outcome, len(change.ids))
+        if getattr(outcome, 'input_stamp', None) is None and self.stamp is not None:
+            row = ledger_rows.stamped(row, self.stamp)
+        row = self._bound(row)
         self._write(row, change)
         return IngestResult(row.verdict, row, outcome.cause)
 

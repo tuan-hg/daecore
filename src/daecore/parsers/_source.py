@@ -111,6 +111,13 @@ def resolve_source_path(filepath: Path) -> Path:
     return resolved
 
 
+def captured_source_path(filepath: Path) -> Path | None:
+    """The copy this parse pass reads in place of a logical source path, or None when it reads the path itself."""
+    overrides = _SOURCE_PATH_OVERRIDES.get()
+    resolved = overrides.get(lexical_path(filepath)) if overrides is not None else None
+    return resolved if isinstance(resolved, Path) else None
+
+
 @contextmanager
 def held_source_text(filepath: Path, data: bytes):
     """Decode captured bytes once and share the text with whole-file extractors.

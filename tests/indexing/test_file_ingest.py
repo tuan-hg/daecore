@@ -1,6 +1,7 @@
 """The ingestion step over the existing readers: what it stores, confirms, keeps, leaves out and withdraws."""
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 from contextlib import closing, contextmanager
@@ -307,6 +308,81 @@ def test_a_limit_while_projecting_one_file_is_classified_by_its_cause(tmp_path, 
         assert (result.action, result.row.reason, result.row.verdict_fingerprint) == ('left_out', 'file_limit', digest)
     else:
         assert (result.action, result.row.attempt_cause, result.row.attempt_fingerprint) == ('attempt', limit, digest)
+
+
+@contextmanager
+def _original_opens(root: Path):
+    """Count each open of a file under the workspace, by its path below it, through every way Python and the
+    readers open a file on Windows."""
+    import builtins
+    import io
+
+    import win32file
+
+    base = os.path.normcase(os.path.abspath(root)) + os.sep
+    opened: list[str] = []
+
+    def counted(real):
+        def call(path, *args, **kwargs):
+            if isinstance(path, (str, bytes, os.PathLike)):
+                text = os.path.normcase(os.path.abspath(os.fsdecode(path).removeprefix('\\\\?\\')))
+                if text.startswith(base):
+                    opened.append(text[len(base):].replace('\\', '/'))
+            return real(path, *args, **kwargs)
+        return call
+
+    with pytest.MonkeyPatch.context() as patch:
+        for owner, name in ((builtins, 'open'), (io, 'open'), (os, 'open'), (win32file, 'CreateFile')):
+            patch.setattr(owner, name, counted(getattr(owner, name)))
+        yield opened
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='counts every open through the Windows file API')
+def test_the_step_opens_a_file_once_whether_it_reuses_or_reads_it(tmp_path):
+    root = tmp_path / 'ws-a'
+    (root / 'docs').mkdir(parents=True)
+    extracted_documents.pdf(root / 'docs' / 'guide.pdf')
+    _workspaces(tmp_path, **{'ws-a': {'notes.md': _NOTE, 'table.csv': b'name,value\nalpha,1\nbeta,2\n'}})
+    changes = {'notes.md': lambda path: path.write_bytes(_LATER),
+               'table.csv': lambda path: path.write_bytes(path.read_bytes() + b'gamma,3\n'),
+               'guide.pdf': lambda path: extracted_documents.pdf(path, ('The replacement keeps the deployment.',))}
+
+    seen = {}
+    for name, change in changes.items():
+        with _original_opens(root) as unchanged:
+            reused = _ingest(root, name)
+        change(root / 'docs' / name)
+        with _original_opens(root) as changed:
+            read = _ingest(root, name, now=_NOW + timedelta(minutes=1))
+        seen[name] = (reused.action, unchanged.count(f'docs/{name}'), read.action, changed.count(f'docs/{name}'))
+
+    # The reader, the decoder and the document's dates read the step's one copy, never the file again.
+    assert seen == {name: ('reused', 1, 'indexed', 1) for name in changes}
+
+
+def test_a_file_saved_again_after_its_read_is_stored_as_it_was_read(tmp_path, monkeypatch):
+    read_version = b'---\ndate: 2026-01-05\n---\n' + _LATER
+    later_version = b'---\ndate: 2020-02-02\n---\n' + _NOTE + b'\n## Meanwhile\n\nSaved while the file was read.\n'
+    root = _workspaces(tmp_path, **{'ws-a': {'guide.md': _NOTE}})['ws-a']
+    path = root / 'docs' / 'guide.md'
+    path.write_bytes(read_version)
+    parse = build_source.parse_source_path
+
+    def saved_meanwhile(*args, **kwargs):
+        # Saved again after the step read the file and before the reader parses what it read.
+        path.write_bytes(later_version)
+        return parse(*args, **kwargs)
+
+    monkeypatch.setattr(build_source, 'parse_source_path', saved_meanwhile)
+    result = _ingest(root, 'guide.md')
+
+    with closing(connections.open_db(load_config(repo_root=root).index_path)) as conn:
+        (recorded_at,), = conn.execute("SELECT recorded_at FROM documents WHERE workspace_id = 'ws-a' "
+                                       "AND source_path = 'docs/guide.md'")
+    # The passages rest on the bytes the reader hashed, and the document's date on the same read.
+    assert (result.action, result.row.stored_fingerprint, result.row.verdict_size) == (
+        'indexed', hashlib.sha256(read_version).hexdigest(), len(read_version))
+    assert recorded_at.startswith('2026-01-05')
 
 
 def test_content_not_on_this_device_is_left_out_without_being_opened(tmp_path, monkeypatch):
