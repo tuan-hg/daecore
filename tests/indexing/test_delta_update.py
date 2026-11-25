@@ -621,6 +621,43 @@ class FrontmatterOnlyEditRefreshesUnchangedChunksTests:
             assert after["corpus_date"] == "2026-05-31"
 
 
+class KeptPassageWithNewTextTests:
+    """An edit can change a kept passage's exact text without changing its identity, as when an added section
+    makes the parser cut a one-section note into sections. The passage must then carry its new text's vector, or
+    vector search misses it until a full rebuild."""
+
+    _NOTE = "# a.md\n\nThe a.md note records a decision and the reason for it, for a person to read.\n"
+
+    def _passages(self, db_path: Path) -> dict[str, tuple[str, int | None]]:
+        """Each passage of the note: the digest of its exact text, and the vector that text has."""
+        conn = connections.open_db(db_path)
+        try:
+            return {str(row[0]): (str(row[1]), row[2]) for row in conn.execute(
+                "SELECT c.id, c.content_ref, v.rowid FROM chunks c "
+                "JOIN chunk_search_atoms r ON r.chunk_id = c.id LEFT JOIN vec_chunks v ON v.rowid = r.atom_id "
+                "WHERE c.memory_id IS NULL AND c.source_path = 'docs/a.md'")}
+        finally:
+            conn.close()
+
+    def test_a_kept_passage_whose_text_changed_gets_its_new_texts_vector(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve()
+            (repo / "docs").mkdir()
+            note = repo / "docs" / "a.md"
+            note.write_text(self._NOTE, encoding="utf-8")
+            cfg = _make_config(repo)
+            _seed(cfg)
+            before = self._passages(cfg.index_path)
+            note.write_text(self._NOTE + "\n## Later\n\nA section added after the first build.\n", encoding="utf-8")
+
+            result = delta.delta_update_for_file(cfg, note)
+
+            after = self._passages(cfg.index_path)
+            kept = [chunk_id for chunk_id in before if chunk_id in after and before[chunk_id][0] != after[chunk_id][0]]
+            assert kept and result["unchanged"] == len(kept)
+            assert all(vector is not None for _text, vector in after.values())
+
+
 class FreshnessWatermarkTests:
     """A delta must bump `indexed_at` and `rebuild_nonce` so the next
     process restart's `index_is_stale` check doesn't trigger an

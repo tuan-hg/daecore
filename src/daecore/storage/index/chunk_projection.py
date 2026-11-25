@@ -436,14 +436,17 @@ def refresh_chunk_projection(
     *,
     chunk: dict,
     now_epoch: int,
+    embedding: bytes | None = None,
 ) -> None:
     """Refresh every projected field while preserving FTS/vector sidecars.
 
     Chunk identity excludes derived metadata, so a source-revision or
     frontmatter-only change can keep the same row/vector while changing stable
     revision identities, provenance, temporal fields, or classifier input digests.
-    The ordinary row serializer remains the single writer for both rebuild and
-    delta paths.
+    Identity also leaves out part of the exact text a parse gives a passage, so
+    a refresh can bind the row to another text: ``embedding`` is that text's
+    vector, stored unless the text already has one. The ordinary row serializer
+    remains the single writer for both rebuild and delta paths.
     """
 
     existing = conn.execute(
@@ -457,6 +460,8 @@ def refresh_chunk_projection(
         chunk_id_value=chunk_id_val,
         now_epoch=now_epoch,
     )
+    if embedding is not None:
+        insert_vector_batch(conn, [(rowid, pack_embedding(embedding))])
     if rowid != int(existing[0]):
         raise RuntimeError("chunk projection refresh changed the SQLite rowid")
 

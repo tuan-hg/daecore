@@ -25,6 +25,7 @@ from daecore.storage.index import (
     profiles,
     vector_encoding,
 )
+from daecore.storage.index.search_atoms import exact_text_sha256
 from daecore.term import task as _term_task
 
 
@@ -286,12 +287,20 @@ def delta_update_for_file(
             if cid not in existing_id_set
         ]
         unchanged = existing_id_set & new_id_set
+        # A vector belongs to an exact text, so a kept passage whose text
+        # changed needs its new text's vector too: a passage's identity
+        # leaves out part of the text its parse gives it.
+        stored_text = {r['id']: r['content_ref'] for r in rows}
+        retexted = [
+            c for c, cid in zip(parsed_chunks, new_ids, strict=True)
+            if cid in unchanged and exact_text_sha256(c['content']) != stored_text[cid]
+        ]
 
         # Embed inserts BEFORE the transaction. ONNX inference can take
         # 100ms+ per chunk; doing it inside the transaction would hold
         # SQLite write locks longer than necessary.
         new_embeddings = _embed_inserts(
-            to_insert,
+            to_insert + retexted,
             workspace_id=workspace_id,
             document_embedder=document_embedder,
             model_id=effective_embedder,
@@ -332,6 +341,7 @@ def delta_update_for_file(
                 conn,
                 parsed_chunks=parsed_chunks,
                 unchanged_ids=unchanged,
+                new_embeddings=new_embeddings,
                 workspace_id=workspace_id,
                 now_epoch=now_epoch,
             )
@@ -469,7 +479,7 @@ def _existing_rows(conn, source_path_str: str, workspace_id):
     same-relative-path rows.
     """
     rows = conn.execute(
-        "SELECT id, rowid FROM chunks WHERE memory_id IS NULL "
+        "SELECT id, rowid, content_ref FROM chunks WHERE memory_id IS NULL "
         "AND source_path = ? AND workspace_id = ?",
         (source_path_str, workspace_id),
     ).fetchall()
@@ -544,7 +554,7 @@ def _project_file(
 
 
 def _embed_inserts(to_insert: list[dict], *, workspace_id, document_embedder, model_id) -> dict[str, bytes]:
-    """Packed vectors for the chunks the delta inserts, by chunk id."""
+    """Packed vectors for the chunks the delta inserts or whose exact text changed, by chunk id."""
     new_embeddings: dict[str, bytes] = {}
     if to_insert:
         texts = [c['content'] for c in to_insert]
@@ -682,14 +692,17 @@ def _refresh_unchanged_chunks(
     *,
     parsed_chunks: list[dict],
     unchanged_ids,
+    new_embeddings: dict[str, bytes],
     workspace_id,
     now_epoch: int,
 ) -> None:
-    """Refresh dates, input digests and source metadata without replacing vectors.
+    """Refresh dates, input digests and source metadata of the passages that keep their identity.
 
     An edited fragment changes the input of its entire logical group,
-    including passages whose own content and identity did not change.
-    All refreshed fields commit in the same transaction as the delta.
+    including passages whose own content and identity did not change. A
+    kept passage keeps its vector unless its exact text changed; then
+    ``new_embeddings`` holds its new text's vector. All refreshed fields
+    commit in the same transaction as the delta.
     """
     projected = {
         chunk_projection.resolve_chunk_id(chunk, workspace_id=workspace_id): chunk
@@ -698,6 +711,7 @@ def _refresh_unchanged_chunks(
     for chunk_id in unchanged_ids:
         chunk_projection.refresh_chunk_projection(
             conn, chunk_id, chunk=projected[chunk_id], now_epoch=now_epoch,
+            embedding=new_embeddings.get(chunk_id),
         )
 
 
