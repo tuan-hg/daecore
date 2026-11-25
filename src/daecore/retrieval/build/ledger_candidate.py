@@ -297,10 +297,12 @@ def _available(workspace: CandidateWorkspace) -> bool:
 
 @dataclass(frozen=True)
 class _Look:
-    """The last look a settled workspace's build took: what its rows are checked against before the seal."""
+    """The last look a settled workspace's build took: what its rows are checked against before the seal, and
+    whether its files met an ignore file its policy was not applied with, so it owes its policy pass."""
 
     survey: object
     result: sweep.SweepResult
+    policy_owed: bool
 
 
 def _policy_pass(conn, workspace: CandidateWorkspace, *, now: datetime) -> str:
@@ -329,11 +331,11 @@ def _settle(conn, workspace: CandidateWorkspace, *, embed, now: datetime, histor
         surveys[:] = [workspace.survey()]
         return surveys[0]
 
-    result = sweep.settle_candidate(workspace.config, conn, workspace.workspace_id, workspace.root,
-                                    survey_for=survey, sources=sweep.workspace_sources(workspace.policy),
-                                    policy_sha256=workspace.policy.policy_hash,
-                                    ignore_rules=workspace.ignore_rules(), embed=embed, now=now, history=history)
-    return _Look(surveys[0], result)
+    settled = sweep.settle_candidate(workspace.config, conn, workspace.workspace_id, workspace.root,
+                                     survey_for=survey, sources=sweep.workspace_sources(workspace.policy),
+                                     policy_sha256=workspace.policy.policy_hash,
+                                     ignore_rules_for=workspace.ignore_rules, embed=embed, now=now, history=history)
+    return _Look(surveys[0], settled.last, settled.policy_owed)
 
 
 def _verify_ledger(conn, copied: dict[str, tuple[str, str | None]] | None, workspaces: tuple[CandidateWorkspace, ...],
@@ -363,7 +365,10 @@ def _settled_faults(conn, workspace: CandidateWorkspace, look: _Look) -> list[st
     workspace_id, survey = workspace.workspace_id, look.survey
     faults = []
     record = file_ledger.read_workspace(conn, workspace_id)
-    if record is None or record.policy_sha256 != workspace.policy.policy_hash or record.policy_owed is not None:
+    # An ignore file the policy was not applied with, met while the files were read, leaves the policy pass owed and
+    # the rows as the last look left them.
+    owed = workspace.policy.policy_hash if look.policy_owed else None
+    if record is None or record.policy_sha256 != workspace.policy.policy_hash or record.policy_owed != owed:
         faults.append(f'{workspace_id} does not record the policy the build applied')
     rows = file_ledger.read_files(conn, workspace_id)
     for key, seen in survey.files.items():

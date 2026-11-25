@@ -1208,7 +1208,8 @@ def test_an_ordinary_build_reads_a_file_already_waiting_that_its_own_survey_find
         sweep.settle_candidate(
             workspace.config, conn, 'ws-a', workspace.root, survey_for=workspace.survey, sources=workspace.sources(),
             policy_sha256=workspace.policy().policy_hash,
-            ignore_rules=WorkspaceIgnore(workspace.root, workspace.policy().ignore_patterns), embed=_embed, now=_T0)
+            ignore_rules_for=lambda: WorkspaceIgnore(workspace.root, workspace.policy().ignore_patterns), embed=_embed,
+            now=_T0)
         row = file_ledger.read_file(conn, 'ws-a', 'docs/a.md')
 
     assert (row.pending, row.verdict_fingerprint) == (None, hashlib.sha256(edited).hexdigest())
@@ -1235,10 +1236,12 @@ def test_an_ordinary_build_publishes_what_settled_and_owes_the_rest(tmp_path, in
     workspace.write('docs/restless.md', _NOTE + b'restless 0')
     (workspace.root / 'docs' / 'gone.md').unlink()
     with _candidate(workspace) as (target, conn), _locked('locked.md'), _unlistable(workspace, 'notes/private'):
-        result = sweep.settle_candidate(
+        settled = sweep.settle_candidate(
             workspace.config, conn, 'ws-a', workspace.root, survey_for=workspace.survey, sources=sources,
             policy_sha256=workspace.policy().policy_hash,
-            ignore_rules=WorkspaceIgnore(workspace.root, workspace.policy().ignore_patterns), embed=restless, now=_T0)
+            ignore_rules_for=lambda: WorkspaceIgnore(workspace.root, workspace.policy().ignore_patterns),
+            embed=restless, now=_T0)
+        result = settled.last
         rows = file_ledger.read_files(conn, 'ws-a')
         owed = file_ledger.read_workspace(conn, 'ws-a')
 

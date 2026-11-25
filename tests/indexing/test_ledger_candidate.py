@@ -1285,3 +1285,111 @@ def test_a_copy_of_a_generation_a_ledger_build_published_starts_its_own_handoff(
     assert result['start'] == 'copy'
     handoff = _handoff(candidate)
     assert (handoff.dropped, json.loads(handoff.basis_json)['predecessor']) == ((), first.name)
+
+
+def _ignore_edited_between_reads(workspaces: _Workspaces, monkeypatch, *, created: bool = False) -> None:
+    """A workspace in a repository whose files are found by discovery, with a folder's ignore file that a build
+    meets after its first read: edited right after it, or ``created`` then, to leave out the folder's file the
+    build reads next."""
+    from daecore.retrieval import file_ingest
+    from tests._authority_fixtures import sync_authority_with_registry
+    from tests._helpers.git import run_git
+
+    root = workspaces.roots['ws-a']
+    run_git(root, 'init', '-q')
+    if not created:
+        (root / 'docs' / 'sub' / '.gitignore').write_bytes(b'other.md\n')
+    sync_authority_with_registry({})
+    workspaces.full_build()
+    for name in ('a.md', 'sub/b.md'):
+        workspaces.write('ws-a', name, _note(name) + b'edited')
+    real = file_ingest.ingest_file
+
+    def call(*args, **kwargs):
+        result = real(*args, **kwargs)
+        (root / 'docs' / 'sub' / '.gitignore').write_bytes(b'b.md\n')
+        return result
+
+    monkeypatch.setattr(file_ingest, 'ingest_file', call)
+
+
+@pytest.mark.parametrize('created', [False, True], ids=['edited', 'created'])
+def test_an_ignore_file_edited_while_files_are_read_leaves_its_policy_owed_and_reads_nothing_more(
+        tmp_path, monkeypatch, created):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'sub/b.md': _note('b.md')}})
+    with monkeypatch.context() as patch:
+        _ignore_edited_between_reads(workspaces, patch, created=created)
+        served = _passage_ids(workspaces.served_path(), 'ws-a', 'docs/sub/b.md')
+        read = _reads(patch)
+        candidate, result = workspaces.candidate('ws-a')
+
+    # The next file is not read under rules the workspace's policy has not applied: its pass is owed instead.
+    assert (read, result['outcomes']) == (['a.md'], {'ws-a': 'settled'})
+    rows = _rows(candidate, 'ws-a')
+    assert rows['record'].policy_owed == workspaces.workspace('ws-a').policy.policy_hash
+    assert rows['ledger']['docs/sub/b.md'].pending == 'read'
+    assert served and _passage_ids(candidate, 'ws-a', 'docs/sub/b.md') == served
+
+
+def test_a_candidate_whose_first_read_has_the_wrong_owner_is_refused_though_its_policy_is_owed(
+        tmp_path, monkeypatch):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'sub/b.md': _note('b.md')}})
+    with monkeypatch.context() as patch:
+        _ignore_edited_between_reads(workspaces, patch)
+        _damaged_after_settling(patch, lambda conn: conn.execute(
+            "UPDATE ledger_files SET lane = 'declared', source_name = 'docs' WHERE source_path = 'docs/a.md'"))
+        with pytest.raises(BuildStateIntegrityError, match='docs/a.md is owned by docs, not discovered'):
+            workspaces.candidate('ws-a')
+
+
+def test_a_candidate_owing_a_policy_its_build_did_not_find_changed_is_refused(tmp_path, monkeypatch):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    owed = workspaces.workspace('ws-a').policy.policy_hash
+    _damaged_after_settling(monkeypatch, lambda conn: conn.execute(
+        'UPDATE ledger_workspaces SET policy_owed = ?', (owed,)))
+
+    with pytest.raises(BuildStateIntegrityError, match='does not record the policy the build applied'):
+        workspaces.candidate('ws-a')
+
+
+def test_an_empty_candidate_whose_ignore_file_changed_while_it_read_does_not_drop_what_it_left_unread(
+        tmp_path, monkeypatch):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'sub/b.md': _note('b.md')}})
+    with monkeypatch.context() as patch:
+        _ignore_edited_between_reads(workspaces, patch)
+        _forced_fresh(workspaces)
+        # An empty candidate holds nothing of what it did not read, so it cannot keep the served passages.
+        with pytest.raises(LossNotProven, match='docs/sub/b.md'):
+            workspaces.candidate('ws-a')
+
+
+def test_a_root_ignore_file_edited_after_the_build_read_it_withdraws_nothing_under_rules_never_applied(
+        tmp_path, monkeypatch):
+    from daecore.retrieval import file_ingest
+    from tests._authority_fixtures import sync_authority_with_registry
+    from tests._helpers.git import run_git
+
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'b.md': _note('b.md')}})
+    root = workspaces.roots['ws-a']
+    run_git(root, 'init', '-q')
+    sync_authority_with_registry({})
+    workspaces.full_build()
+    for name in ('a.md', 'b.md'):
+        workspaces.write('ws-a', name, _note(name) + b'edited')
+    real = file_ingest.ingest_file
+
+    def call(*args, **kwargs):
+        result = real(*args, **kwargs)
+        # Read already by the build's ignore rules when its first file was read.
+        (root / '.gitignore').write_bytes(b'docs/b.md\n')
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(file_ingest, 'ingest_file', call)
+        candidate, _result = workspaces.candidate('ws-a')
+
+    rows = _rows(candidate, 'ws-a')
+    assert rows['record'].policy_owed == workspaces.workspace('ws-a').policy.policy_hash
+    # The file the new rules leave out keeps its row and passages until the policy pass applies them.
+    assert rows['ledger']['docs/b.md'].verdict == 'indexed'
+    assert _passage_ids(candidate, 'ws-a', 'docs/b.md')

@@ -566,9 +566,19 @@ class _Turns:
                                        embed=self.embed, now=self.now, history=self.history).action
 
 
+@dataclass(frozen=True)
+class SettleResult:
+    """How an ordinary build left one workspace: the last comparison it took, and whether a file's turn met an ignore
+    file the workspace's policy was not applied with, so it owes its policy pass and no later comparison was taken."""
+
+    last: SweepResult
+    policy_owed: bool
+
+
 def settle_candidate(config, conn, workspace_id: str, root: Path, *, survey_for: Callable[[], object],
-                     sources: Mapping, policy_sha256: str, ignore_rules, embed: file_ingest.Embed, now: datetime,
-                     rounds: int = SETTLE_ROUNDS, history=None) -> SweepResult:
+                     sources: Mapping, policy_sha256: str, ignore_rules_for: Callable[[], object],
+                     embed: file_ingest.Embed, now: datetime, rounds: int = SETTLE_ROUNDS,
+                     history=None) -> SettleResult:
     """End an ordinary build: look at the workspace again and bring the candidate up to it, a bounded number of
     times.
 
@@ -576,19 +586,23 @@ def settle_candidate(config, conn, workspace_id: str, root: Path, *, survey_for:
     was already waiting, such as an edit only a full check could see. A file that keeps changing never holds the
     build: what is still due after the last round is left to a sweep the candidate records as owed, so it
     survives the generation switch, an interrupted publication and a publisher that exits before any worker runs.
-    A failed read keeps its own retry time and needs no mark. ``history`` is the generation before the
-    candidate, for a file the candidate holds no history of. Returns the last comparison.
+    A failed read keeps its own retry time and needs no mark. Each round reads the ignore files again
+    (``ignore_rules_for``), so a file's turn that meets one other than the one the workspace's policy was applied
+    with stops the workspace there, owing its policy pass: no further file is read and no further comparison is
+    taken. ``history`` is the generation before the candidate, for a file the candidate holds no history of.
     """
     result = sweep_workspace(conn, workspace_id, root, survey_for, sources=sources, now=now)
     for _ in range(rounds):
         if not result.due and not file_ledger.due_files(conn, workspace_id, ledger_rows.ledger_time(now)):
             break
         drain(config, conn, workspace_id, root, sources=sources, policy_sha256=policy_sha256,
-              ignore_rules=ignore_rules, embed=embed, now=now, history=history)
+              ignore_rules=ignore_rules_for(), embed=embed, now=now, history=history)
+        if file_ledger.read_workspace(conn, workspace_id).policy_owed is not None:
+            return SettleResult(result, policy_owed=True)
         result = sweep_workspace(conn, workspace_id, root, survey_for, sources=sources, now=now)
     if result.due:
         owe_sweep(conn, workspace_id, 'files still due at publication', now)
-    return result
+    return SettleResult(result, policy_owed=False)
 
 
 def publish_approved(config, conn, workspace_id: str, root: Path, approved: Mapping[str, tuple[str, str | None]], *,
@@ -611,6 +625,6 @@ def _time(text: str) -> datetime:
     return datetime.fromisoformat(text)
 
 
-__all__ = ['MASS_LOSS_FILES', 'SETTLE_ROUNDS', 'SWEEP_INTERVAL', 'PolicyResult', 'SweepResult', 'apply_policy',
-           'drain', 'needs_policy_pass', 'next_sweep_after', 'owe_sweep', 'publish_approved', 'record_sweep_owed',
-           'settle_candidate', 'sweep_workspace', 'unproven_losses', 'workspace_sources']
+__all__ = ['MASS_LOSS_FILES', 'SETTLE_ROUNDS', 'SWEEP_INTERVAL', 'PolicyResult', 'SettleResult', 'SweepResult',
+           'apply_policy', 'drain', 'needs_policy_pass', 'next_sweep_after', 'owe_sweep', 'publish_approved',
+           'record_sweep_owed', 'settle_candidate', 'sweep_workspace', 'unproven_losses', 'workspace_sources']
