@@ -234,11 +234,16 @@ def test_a_failed_read_waits_for_its_retry_unless_the_file_changes(tmp_path):
     workspace.write('docs/a.md', _NOTE + b'edited')
     with _locked('a.md'):
         assert workspace.settle(_T0) == {'docs/a.md': 'attempt'}
+    # Still waiting for its turn, which comes when the retry is due.
+    row = workspace.row('docs/a.md')
+    assert (row.pending, datetime.fromisoformat(row.next_attempt_at)) == ('read', _T0 + timedelta(minutes=15))
 
     assert workspace.sweep(_T0 + timedelta(minutes=10)).due == {}
     assert workspace.sweep(_T0 + timedelta(minutes=16)).due == {'docs/a.md': 'retry'}
     workspace.write('docs/a.md', _NOTE + b'edited again')
     assert workspace.sweep(_T0 + timedelta(minutes=10)).due == {'docs/a.md': 'changed'}
+    # Changed since that read, it waits no longer.
+    assert datetime.fromisoformat(workspace.row('docs/a.md').next_attempt_at) == _T0 + timedelta(minutes=10)
 
 
 def test_a_new_file_stays_due_until_it_is_read_even_across_a_restart(tmp_path):
@@ -251,8 +256,8 @@ def test_a_new_file_stays_due_until_it_is_read_even_across_a_restart(tmp_path):
     later = workspace.sweep(_T0 + timedelta(minutes=1))
     assert later.due == {'docs/new.md': 'new'}
     assert workspace.drain(later, _T0) == {'docs/new.md': 'indexed'}
-    # The read keeps the path its owner's walk reached the file by.
-    assert workspace.row('docs/new.md').selected_as == 'new.md'
+    # The read keeps the path its owner's walk reached the file by, and the file is owed nothing more.
+    assert (workspace.row('docs/new.md').selected_as, workspace.row('docs/new.md').pending) == ('new.md', None)
     assert workspace.sweep(_T0 + timedelta(minutes=2)).due == {}
 
 
@@ -403,6 +408,73 @@ def test_an_owner_seen_while_an_earlier_declaration_cannot_be_listed_is_not_take
 
     row = workspace.row('real/x.md')
     assert (result.due, row.source_name, row.selected_as) == ({}, 'first', 'linked/x.md')
+
+
+def test_a_proven_loss_is_held_when_a_later_sweep_holds_it(tmp_path):
+    # Files that parse to nothing store no passages, so only the count decides.
+    files = {f'records/r{number:02}.md': _BLANK + b' ' * number for number in range(11)}
+    workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE, **files})
+    (workspace.root / 'records' / 'r00.md').unlink()
+    workspace.sweep(_T0)
+    assert workspace.row('records/r00.md').pending == 'withdraw'
+
+    for key in files:
+        (workspace.root / key).unlink(missing_ok=True)
+    workspace.sweep(_T0 + timedelta(minutes=1))
+
+    # Every file of the declaration went at once now, so none of the losses stands alone any more.
+    assert {workspace.row(key).pending for key in files} == {'held'}
+
+
+def test_a_loss_a_later_look_cannot_prove_again_waits_for_one_that_can(tmp_path, monkeypatch):
+    from daecore import filesystem_walk
+
+    workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE, 'notes/b.md': _NOTE + b'b', 'notes/c.md': _NOTE + b'c'})
+    (workspace.root / 'notes' / 'b.md').unlink()
+    workspace.sweep(_T0)
+    assert workspace.row('notes/b.md').pending == 'withdraw'
+    workspace.write('notes/b.md', _NOTE + b'b again')
+    real = filesystem_walk.os.scandir
+
+    def scandir(path):
+        if os.path.basename(os.fspath(path).rstrip('\\/')) == 'notes':
+            raise PermissionError(13, 'denied', os.fspath(path))
+        return real(path)
+
+    monkeypatch.setattr(filesystem_walk.os, 'scandir', scandir)
+    workspace.sweep(_T0 + timedelta(minutes=1))
+
+    assert workspace.row('notes/b.md').pending == 'confirm'
+
+
+def test_a_loss_is_dropped_when_the_file_is_seen_eligible_and_unchanged(tmp_path):
+    workspace = _policy_workspace(tmp_path)
+    before = (workspace.root / 'notes' / 'a.md').stat()
+    workspace.write('notes/a.md', b'')
+    workspace.sweep(_T0)
+    assert workspace.row('notes/a.md').pending == 'withdraw'
+
+    # Emptied, then put back as it was before anything read it.
+    workspace.write('notes/a.md', _NOTE + b'a', mtime_ns=before.st_mtime_ns)
+    assert workspace.sweep(_T0 + timedelta(minutes=1)).due == {}
+    assert (workspace.row('notes/a.md').pending, workspace.row('notes/a.md').queued_at) == (None, None)
+
+
+def test_a_failed_read_seen_again_unchanged_keeps_waiting_for_its_retry(tmp_path):
+    workspace = _policy_workspace(tmp_path)
+    workspace.write('notes/a.md', _NOTE + b'edited')
+    with _locked('a.md'):
+        assert workspace.settle(_T0) == {'notes/a.md': 'attempt'}
+    edited = (workspace.root / 'notes' / 'a.md').stat()
+    workspace.write('notes/a.md', b'')
+    workspace.sweep(_T0 + timedelta(minutes=1))
+    assert workspace.row('notes/a.md').pending == 'withdraw'
+
+    workspace.write('notes/a.md', _NOTE + b'edited', mtime_ns=edited.st_mtime_ns)
+    workspace.sweep(_T0 + timedelta(minutes=2))
+
+    row = workspace.row('notes/a.md')
+    assert (row.pending, datetime.fromisoformat(row.next_attempt_at)) == ('read', _T0 + timedelta(minutes=15))
 
 
 @pytest.mark.parametrize(('count', 'held'), [(10, False), (11, True)])

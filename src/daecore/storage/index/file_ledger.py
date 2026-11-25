@@ -52,9 +52,11 @@ CREATE TABLE IF NOT EXISTS ledger_files (
     observed_at            TEXT,
     queued_at              TEXT,
     selected_as            TEXT,
+    pending                TEXT CHECK (pending IS NULL OR pending IN ('read', 'confirm', 'withdraw', 'held')),
     PRIMARY KEY (workspace_id, source_path),
     CHECK ((lane IS 'declared') = (source_name IS NOT NULL)),
     CHECK (lane IS 'declared' OR selected_as IS NULL),
+    CHECK ((pending IS NULL) = (queued_at IS NULL)),
     CHECK ((stored_lane IS 'declared') = (stored_source_name IS NOT NULL)),
     CHECK ((passage_count IS NULL) = (stored_fingerprint IS NULL)
            AND (passage_count IS NULL) = (stored_reader IS NULL)
@@ -148,6 +150,10 @@ class LedgerFile:
     # A declared file's path below its owner's folder as the owner's last walk reached it, links included; empty when
     # the declaration names the file itself, and unknown until a walk records it.
     selected_as: str | None = None
+    # What the file is owed while it waits: ``read``, its turn with the ingestion step; ``withdraw``, a loss a
+    # complete look proved; ``confirm``, a loss that needs such a look before it is applied; ``held``, a loss a
+    # data-loss guard holds until sync.
+    pending: str | None = None
 
 
 @dataclass(frozen=True)
@@ -223,12 +229,21 @@ def add_files(conn, rows) -> None:
     )
 
 
-def mark_due(conn, workspace_id: str, source_paths, queued_at: str) -> None:
-    """Mark files due, inside the caller's transaction, touching nothing else; a waiting file keeps its first-seen
-    time."""
+def mark(conn, workspace_id: str, marks, queued_at: str) -> None:
+    """Record what each file is owed, inside the caller's transaction, touching nothing else. ``marks`` maps each
+    path to what it is owed, or to None when it is owed nothing; a waiting file keeps its first-seen time."""
     conn.executemany(
-        'UPDATE ledger_files SET queued_at = COALESCE(queued_at, ?) WHERE workspace_id = ? AND source_path = ?',
-        [(queued_at, workspace_id, path) for path in source_paths],
+        'UPDATE ledger_files SET pending = ?, queued_at = CASE WHEN ? IS NULL THEN NULL '
+        'ELSE COALESCE(queued_at, ?) END WHERE workspace_id = ? AND source_path = ?',
+        [(pending, pending, queued_at, workspace_id, path) for path, pending in marks.items()],
+    )
+
+
+def wake(conn, workspace_id: str, source_paths, at: str) -> None:
+    """Make failed reads whose files changed due at ``at``, inside the caller's transaction."""
+    conn.executemany(
+        'UPDATE ledger_files SET next_attempt_at = ? WHERE workspace_id = ? AND source_path = ?',
+        [(at, workspace_id, path) for path in source_paths],
     )
 
 
@@ -314,12 +329,13 @@ __all__ = [
     'delete_file',
     'file_ledger_faults',
     'init_file_ledger',
-    'mark_due',
+    'mark',
     'move_files',
     'read_file',
     'read_files',
     'read_workspace',
     'settle_recheck',
+    'wake',
     'write_files',
     'write_workspace',
 ]

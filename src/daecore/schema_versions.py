@@ -65,7 +65,8 @@
 # Index schema 42 numbers each workspace's requests for a sweep and records the
 # latest one a complete sweep answered, so no clock decides whether one is owed,
 # and counts the sweeps and policy passes that wrote, so an overtaken one writes nothing.
-# Each declared file's row keeps the path its owner's walk reached it by.
+# Each declared file's row keeps the path its owner's walk reached it by, and each
+# waiting file's row what it is owed.
 INDEX_SCHEMA_VERSION = 42
 MEMORY_SCHEMA_VERSION = 23
 

@@ -312,9 +312,11 @@ class _Step:
         """Write the passage change and the row in one transaction.
 
         The row keeps the path its owner's walk reached the file by while it keeps that owner: a read does not see it.
+        A file still waiting, after a failed read, waits for its next turn with this step; any other is owed nothing.
         """
         if self.row is not None and (self.row.lane, self.row.source_name) == (row.lane, row.source_name):
             row = replace(row, selected_as=self.row.selected_as)
+        row = replace(row, pending='read' if row.queued_at is not None else None)
         self.conn.execute('BEGIN')
         try:
             if change is not None:
