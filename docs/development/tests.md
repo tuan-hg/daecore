@@ -233,8 +233,10 @@ Choose `--installer uv` or `--installer pipx` (the default), and use
 `--python-version 3.14` to exercise automatic Python selection and installation.
 The accepted versions are 3.12, 3.13 and 3.14. The receipt records the installer
 and the actual tool interpreter, and refuses an interpreter that does not match
-the requested version. Supply a compiled dependency wheel for that Python version
-with `--dependency-wheel` when testing unpublished artifacts.
+the requested version. When testing unpublished artifacts, supply the compiled
+core's wheel with `--dependency-wheel`. Build it for CPython 3.14 on the system
+under test, because the managed runtime installs it, whatever version the tool
+interpreter is.
 
 The quick profile's Codex check does not prove a live model session in every
 host. New host adapters also need fresh-session instruction and tool-use checks,
