@@ -1,5 +1,8 @@
 # Privacy and security
 
+What stays on your machine, what your agents receive, how stored data is
+encrypted, and what erasure removes.
+
 Retrieval and model inference run on your machine. Connected agents receive the evidence Daecore returns and handle it under their own settings and provider policies.
 
 Saved memories and connected agent memory are shared across your installation; workspaces scope documents, not memory.
@@ -78,12 +81,15 @@ for which agent, or the CLI, but not what was asked. Disabling query logs does
 not disable those records. Memory erasure removes their links to the erased
 memories, and deliveries left with no links.
 
-There is no query-history deletion command. To remove the history, run
-`daecore disable`, delete `queries.jsonl`, its numbered copies and the
-`queries.jsonl.archive` folder from the Daecore home, then run `daecore enable`.
-Removing an installation removes logs within the home that its removal plan
-covers; it does not promise to remove an overridden external log path or copies
-you made. Query logging is best-effort: missing keys or write failures drop the
+There is no command to delete query history. To remove it:
+
+1. Run `daecore disable`.
+2. Delete `queries.jsonl`, its numbered copies and the `queries.jsonl.archive`
+   folder from Daecore's folder.
+3. Run `daecore enable`.
+
+Uninstalling removes the logs inside Daecore's folder that its removal plan
+covers, but not a log you moved elsewhere or copies you made. Query logging is best-effort: missing keys or write failures drop the
 entry without failing recall, and a crash can lose the unsynced tail. It is not a
 complete audit of everything an agent saw.
 
@@ -122,12 +128,16 @@ restore's `recovery/damaged-<id>/` copies have their own retention. A later
 of physical-media sanitization. Read the reported removal outcome and the
 [uninstall approval contract](reference/approvals.md#uninstall-and-purge).
 
-An export file holds a snapshot of saved memories and their history. Anyone with
-the file and its six-word code can open it. Keep them apart. The code appears
-once on the exporting device and enters neither the JSON result nor the saved
-import record. When a memory or its history names a project, the file includes
-its project ID, display name, originating device label and any known portable
-Git remote. These project details omit local folder paths and Git credentials. A project ID is an attribution label. Confirming a link lets Daecore read citations under that local folder’s existing access rules. Moving
-the file leaves each device’s connections and workspace documents in place.
-An earlier export can still contain a memory you forgot later.
+An export file holds a snapshot of saved memories and their history, and anyone
+with the file and its six-word code can open it, so keep them apart.
+
+- The code appears once on the exporting device and enters neither the JSON
+  result nor the saved import record.
+- When a memory or its history names a project, the file includes its project ID
+  (an attribution label), display name, originating device label and any known
+  portable Git remote, but no local folder paths or Git credentials.
+- Confirming a project link lets Daecore read citations under that local
+  folder's existing access rules. Each device's connections and workspace
+  documents stay in place.
+- An earlier export can still contain a memory you erased later.
 See [limits of recovery and transfer](limitations.md#recovery-and-transfer).

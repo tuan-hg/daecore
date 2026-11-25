@@ -1,8 +1,8 @@
 # Deliberate memory erasure
 
-`daecore forget` is for an intentional request to erase saved memory. For ordinary
-corrections, agents use the MCP supersession tools, which preserve history. Erasure
-is a CLI operation and is not advertised in normal agent guidance.
+`daecore forget` permanently erases saved memories you choose. For an ordinary
+fix, agents use `correct_memory` instead, which keeps the history. Erasure is a
+command-line operation; agents are not told to use it.
 
 **Permanent erasure includes the selected memories and all their older revisions.**
 Daecore normally waits 24 hours. Undo remains available until execution begins. Once erasure
@@ -23,6 +23,8 @@ See [privacy and retained copies](privacy-and-security.md#erasure-and-retained-c
 and [checkpoint recovery](troubleshooting.md#restoring-from-a-checkpoint).
 
 ## 1. Preview the selection
+
+Choose one selector and preview what it would erase:
 
 ```text
 daecore forget MEM_REF --dry-run
@@ -76,8 +78,8 @@ never smaller successful plans.
 
 Run the same command without `--dry-run` to review its current impact and type the
 confirmation phrase. Explicitly authorized unattended use requires `--yes`; JSON
-never implies approval. Scheduling seals exact IDs and incarnations. It does not
-add new filter matches or newer replacements during the wait.
+never implies approval. Scheduling fixes the exact memories it will erase; it does
+not add new filter matches or newer replacements during the wait.
 
 ## 3. Check or cancel a pending request
 
@@ -87,21 +89,24 @@ daecore forget status REQUEST_ID
 daecore forget undo REQUEST_ID
 ```
 
-The receipt gives the scheduled execution time and the undo command. Execution can
-start later if Daecore is unavailable. Undo works only while the request remains
-pending; after execution starts, retries finish the same sealed set. Daecore's
-restore, import, replay and rebuild paths cannot revive erased incarnations.
-Deliberately remembering the same words later creates a new incarnation.
+The receipt gives the scheduled execution time and the undo command.
 
-During `daecore memory export`, Daecore shows the scope, count and scheduled time of
-each unfinished forget. Answering `y` or `yes` to every offer runs them before the
-export. Starting a scheduled forget ends its undo window immediately, even if you
-later cancel the export. Press Enter at any offer to cancel the export and leave
-all requests on their existing schedules. Running a forget requires Daecore to be enabled.
+- Execution can start later than scheduled if Daecore is unavailable.
+- Undo works only while the request is pending; once execution starts, retries
+  finish the same sealed set.
+- Daecore's restore, import, replay and rebuild paths cannot bring erased
+  memories back. Saving the same words again later creates a new memory.
 
-Forget decisions stay on the device that made them. Export skips agent memory
-when converting it to a saved memory would recreate wording this device forgot.
-The device opening the export file applies its own forget decisions, so import
-cannot restore an instance it erased. Import never changes those decisions.
-An interrupted import rolls back. Forgetting a memory does not remove it from
-an export file made earlier.
+## Erasure and moving memories
+
+- During `daecore memory export`, Daecore shows the scope, count and scheduled
+  time of each unfinished forget. Answering `y` or `yes` to every offer runs them
+  before the export, and starting one ends its undo window, even if you then
+  cancel the export. Pressing Enter at any offer cancels the export and leaves
+  every request on its schedule. Running a forget requires Daecore to be enabled.
+- Forget decisions stay on the device that made them. Export skips agent memory
+  whose conversion to saved memory would recreate wording this device forgot.
+- The device opening an export file applies its own forget decisions, so import
+  cannot restore a memory it erased, and never changes those decisions. An
+  interrupted import rolls back.
+- Forgetting a memory does not remove it from an export file made earlier.
