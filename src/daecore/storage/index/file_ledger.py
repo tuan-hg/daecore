@@ -5,6 +5,7 @@ ledger to decide anything yet: tests check it against the inventory, manifest an
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections.abc import Iterator
@@ -378,6 +379,17 @@ def membership(conn, workspace_id: str | None = None) -> Iterator[str]:
         yield f'workspace:{values[0]}\x00{json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}'
 
 
+def contents_sha256(conn) -> str:
+    """A digest of every field of every file row and workspace record, in key order: with the counters, times,
+    attempts and deadlines that ``membership`` leaves out."""
+    digest = hashlib.sha256()
+    for table, order in (('ledger_files', 'workspace_id, source_path'), ('ledger_workspaces', 'workspace_id')):
+        for row in conn.execute(f'SELECT * FROM {table} ORDER BY {order}'):
+            digest.update(json.dumps([table, *tuple(row)], ensure_ascii=False, separators=(',', ':')).encode())
+            digest.update(b'\n')
+    return digest.hexdigest()
+
+
 __all__ = [
     'FILE_LEDGER_DDL',
     'LOSS_PENDING',
@@ -386,6 +398,7 @@ __all__ = [
     'add_files',
     'clear_all',
     'clear_workspace',
+    'contents_sha256',
     'delete_file',
     'due_files',
     'file_ledger_faults',

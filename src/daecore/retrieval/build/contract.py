@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass
 from daecore.chunk_identity import canonical_json, sha256_text
 from daecore.digests import is_sha256
 
-BUILD_STATE_VERSION = 9
+BUILD_STATE_VERSION = 10
 
 
 def embedding_semantic_sha256(

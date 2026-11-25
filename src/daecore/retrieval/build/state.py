@@ -157,12 +157,16 @@ class FinalizedBuildReceipt:
     vectors_sha256: str
     ledger_count: int
     ledger_sha256: str
+    # A ledger build's handoff to its publication: where the generation it started from stood, and what it
+    # dropped. None for a build that hands over nothing.
+    handoff_sha256: str | None
 
     @property
     def canonical_json(self) -> str:
         return json.dumps(
             {
                 "build_id": self.build_id,
+                "handoff_sha256": self.handoff_sha256,
                 "ledger_count": self.ledger_count,
                 "ledger_sha256": self.ledger_sha256,
                 "rows_count": self.rows_count,
@@ -308,6 +312,11 @@ def initialize_ledger_build_state(
                  'VALUES (1, ?, ?, ?)', (basis_json, watermark_epoch, watermark_micro))
     conn.executemany('INSERT INTO build_ledger_copied(workspace_id, rows_sha256, record_json) VALUES (?, ?, ?)',
                      ((workspace_id, rows, record) for workspace_id, (rows, record) in sorted(copied.items())))
+    # A copy holds the handoff of the build that published the generation it copies: this build's replaces it.
+    conn.execute(_BUILD_HANDOFF_SCHEMA)
+    conn.execute('DELETE FROM build_handoff')
+    conn.execute("INSERT INTO build_handoff(singleton, dropped_json, resumed, phase) VALUES (1, '[]', 0, ?)",
+                 (HANDOFF_BUILDING,))
     conn.commit()
 
 
@@ -323,6 +332,90 @@ def read_ledger_build_record(conn: sqlite3.Connection) -> LedgerBuildRecord:
     copied = {str(workspace_id): (str(rows), None if record is None else str(record)) for workspace_id, rows, record
               in conn.execute('SELECT workspace_id, rows_sha256, record_json FROM build_ledger_copied')}
     return LedgerBuildRecord(str(row[0]), int(row[1]), float(row[2]), copied)
+
+
+# build_handoff, like build_publication, is kept through finalization and publication: it is what a ledger build
+# hands to the publication of its candidate, and what an interrupted publication is finished from. Singleton row.
+_BUILD_HANDOFF_SCHEMA = """
+CREATE TABLE IF NOT EXISTS build_handoff (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    basis_json TEXT,
+    dropped_json TEXT NOT NULL,
+    resumed INTEGER NOT NULL CHECK (resumed IN (0, 1)),
+    phase TEXT NOT NULL CHECK (phase IN ('building', 'sealed', 'handed_over', 'complete')),
+    operations_sha256 TEXT
+)
+"""
+HANDOFF_BUILDING = 'building'
+HANDOFF_SEALED = 'sealed'
+
+
+@dataclass(frozen=True)
+class LedgerHandoff:
+    """What a ledger build hands to the publication of its candidate.
+
+    Bound by the receipt: the ``basis_json`` the build started from (through the receipt's basis digest), what an
+    empty start ``dropped`` under the operator's leave, and whether the build was ``resumed`` after it stopped, so
+    the generation before it could change meanwhile. Kept beside them: the publication's ``phase``, and
+    ``operations_sha256``, the digest of every ledger field as the build or the publication's handoff left it.
+    """
+
+    basis_json: str | None
+    dropped: tuple[str, ...]
+    resumed: bool
+    phase: str
+    operations_sha256: str | None
+
+    @property
+    def sealed_sha256(self) -> str:
+        return sha256_text(canonical_json({'dropped': list(self.dropped), 'resumed': self.resumed}))
+
+
+def record_ledger_dropped(conn: sqlite3.Connection, dropped: Iterable[str]) -> None:
+    """Record what an empty start dropped under the operator's leave. Caller owns the transaction."""
+    conn.execute('UPDATE build_handoff SET dropped_json = ? WHERE singleton = 1', (canonical_json(sorted(dropped)),))
+
+
+def record_ledger_resumed(conn: sqlite3.Connection) -> None:
+    """Record that a stopped ledger build is continued. Caller owns the transaction."""
+    conn.execute('UPDATE build_handoff SET resumed = 1 WHERE singleton = 1')
+
+
+def read_ledger_handoff(conn: sqlite3.Connection) -> LedgerHandoff | None:
+    """Read a ledger build's handoff, or None when the candidate holds none."""
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'build_handoff'").fetchone() is None:
+        return None
+    row = conn.execute('SELECT basis_json, dropped_json, resumed, phase, operations_sha256 '
+                       'FROM build_handoff WHERE singleton = 1').fetchone()
+    if row is None:
+        return None
+    try:
+        dropped = tuple(str(item) for item in json.loads(row[1]))
+    except (TypeError, ValueError) as exc:
+        raise BuildStateIntegrityError('candidate handoff is malformed') from exc
+    return LedgerHandoff(None if row[0] is None else str(row[0]), dropped, bool(row[2]), str(row[3]),
+                         None if row[4] is None else str(row[4]))
+
+
+def _seal_handoff(conn: sqlite3.Connection) -> str:
+    """Seal a ledger build's handoff with its basis and the ledger as it stands, and return the digest its receipt
+    binds. The basis is copied from the build record, which finalization drops."""
+    handoff = read_ledger_handoff(conn)
+    if handoff is None or handoff.phase != HANDOFF_BUILDING:
+        raise BuildStateIntegrityError('a ledger build cannot finalize without the handoff it began')
+    conn.execute('UPDATE build_handoff SET basis_json = (SELECT basis_json FROM build_ledger WHERE singleton = 1), '
+                 'phase = ?, operations_sha256 = ? WHERE singleton = 1',
+                 (HANDOFF_SEALED, file_ledger.contents_sha256(conn)))
+    return handoff.sealed_sha256
+
+
+def _verify_handoff(conn: sqlite3.Connection, receipt: FinalizedBuildReceipt) -> None:
+    handoff = read_ledger_handoff(conn)
+    if (handoff is None or handoff.sealed_sha256 != receipt.handoff_sha256 or handoff.basis_json is None
+            or sha256_text(handoff.basis_json) != receipt.source_revision_sha256):
+        raise BuildStateIntegrityError('finalized build receipt does not match candidate handoff')
+    if handoff.operations_sha256 != file_ledger.contents_sha256(conn):
+        raise BuildStateIntegrityError("candidate file ledger's operational state does not match its handoff")
 
 
 def _begin_manifest(conn: sqlite3.Connection, *, contract: BuildSemanticContract, basis_sha256: str, build_id: str,
@@ -713,6 +806,7 @@ def _parse_finalized_build_receipt(raw: str) -> FinalizedBuildReceipt:
         ) from exc
     expected_keys = {
         "build_id",
+        "handoff_sha256",
         "ledger_count",
         "ledger_sha256",
         "rows_count",
@@ -737,6 +831,7 @@ def _parse_finalized_build_receipt(raw: str) -> FinalizedBuildReceipt:
             vectors_sha256=str(payload["vectors_sha256"]),
             ledger_count=int(payload["ledger_count"]),
             ledger_sha256=str(payload["ledger_sha256"]),
+            handoff_sha256=None if payload["handoff_sha256"] is None else str(payload["handoff_sha256"]),
         )
     except (TypeError, ValueError) as exc:
         raise BuildStateIntegrityError("finalized build receipt is malformed") from exc
@@ -750,6 +845,7 @@ def _parse_finalized_build_receipt(raw: str) -> FinalizedBuildReceipt:
         receipt.rows_sha256,
         receipt.vectors_sha256,
         receipt.ledger_sha256,
+        *(() if receipt.handoff_sha256 is None else (receipt.handoff_sha256,)),
     ):
         if not is_sha256(value):
             raise BuildStateIntegrityError("finalized build receipt has a malformed hash")
@@ -899,6 +995,8 @@ def verify_finalized_build_receipt(
         raise BuildStateIntegrityError(
             "finalized build receipt does not match candidate file ledger"
         )
+    if receipt.handoff_sha256 is not None:
+        _verify_handoff(conn, receipt)
     _verify_search_integrity(conn)
 
 
@@ -996,6 +1094,7 @@ def finalize_build_state(conn: sqlite3.Connection) -> None:
         vectors_sha256=vectors_sha256,
         ledger_count=ledger_count,
         ledger_sha256=ledger_sha256,
+        handoff_sha256=_seal_handoff(conn) if manifest.phase == "ledger" else None,
     )
     conn.execute(
         "INSERT INTO daecore_meta(key, value) VALUES (?, ?) "
@@ -1133,6 +1232,7 @@ __all__ = [
     "FINALIZED_BUILD_RECEIPT_META",
     "FinalizedBuildReceipt",
     "LedgerBuildRecord",
+    "LedgerHandoff",
     "PUBLICATION_COMPLETION_META",
     "PUBLICATION_EVIDENCE_META",
     "PublicationState",
@@ -1145,6 +1245,9 @@ __all__ = [
     "initialize_ledger_build_state",
     "read_build_manifest",
     "read_ledger_build_record",
+    "read_ledger_handoff",
+    "record_ledger_dropped",
+    "record_ledger_resumed",
     "reopen_stages",
     "read_completed_stages",
     "read_earned_publication_state",

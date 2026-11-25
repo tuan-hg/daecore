@@ -1189,3 +1189,98 @@ def test_a_sealed_candidate_is_not_continued_or_written_to(tmp_path):
     with closing(connections.open_db(workspaces.target)) as conn:
         assert state.read_finalized_build_receipt(conn) == receipt
         state.verify_finalized_build_receipt(conn, receipt)
+
+
+def _handoff(path: Path) -> state.LedgerHandoff:
+    with closing(connections.open_db(path)) as conn:
+        return state.read_ledger_handoff(conn)
+
+
+@pytest.mark.parametrize('start', ['copy', 'fresh', 'cold'])
+def test_a_sealed_candidate_hands_over_the_basis_it_was_built_from(tmp_path, start):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    if start == 'fresh':
+        _forced_fresh(workspaces)
+    served = workspaces.served_path()
+
+    candidate, result = workspaces.candidate('ws-a', cold=start == 'cold')
+
+    assert result['start'] == start
+    handoff = _handoff(candidate)
+    assert (handoff.dropped, handoff.resumed, handoff.phase) == ((), False, 'sealed')
+    basis = json.loads(handoff.basis_json)
+    assert (basis['predecessor'], basis['start']) == (served.name, start)
+
+
+def test_a_candidate_records_what_it_dropped_under_the_operators_leave(tmp_path, monkeypatch):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}, 'ws-b': {'b.md': _note('b.md')}})
+    monkeypatch.setenv('DAECORE_ALLOW_EMPTY_REBUILD', '1')
+
+    candidate, _result = workspaces.candidate('ws-a', cold=True)
+
+    assert _handoff(candidate).dropped == ('ws-b (not in this build)',)
+
+
+def test_a_continued_build_records_that_it_was_stopped(tmp_path, monkeypatch):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    _stopped(workspaces, monkeypatch, 'ws-a')
+
+    candidate, _result = workspaces.resume('ws-a')
+
+    assert _handoff(candidate).resumed
+
+
+@pytest.mark.parametrize('field, value', [('dropped_json', '["ws-b (not in this build)"]'), ('resumed', 1),
+                                          ('basis_json', '{}')],
+                         ids=['what was dropped', 'a resume', 'the basis'])
+def test_a_sealed_candidate_whose_handoff_changed_no_longer_matches_its_receipt(tmp_path, field, value):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    candidate, _result = workspaces.candidate('ws-a')
+
+    with closing(connections.open_db(candidate)) as conn:
+        receipt = state.read_finalized_build_receipt(conn)
+        state.verify_finalized_build_receipt(conn, receipt)
+        conn.execute(f'UPDATE build_handoff SET {field} = ?', (value,))
+        conn.commit()
+        with pytest.raises(BuildStateIntegrityError, match='does not match candidate handoff'):
+            state.verify_finalized_build_receipt(conn, receipt)
+
+
+@pytest.mark.parametrize('damage', [
+    "UPDATE ledger_files SET next_attempt_at = '2999-01-01T00:00:00Z' WHERE next_attempt_at IS NOT NULL",
+    'UPDATE ledger_files SET attempt_count = attempt_count + 1 WHERE attempt_count IS NOT NULL',
+    "UPDATE ledger_workspaces SET sweep_requested = sweep_requested + 1, sweep_owed_since = '2026-11-25T00:00:00Z', "
+    "sweep_owed_reason = 'forged'",
+], ids=['retry deadline', 'attempts', 'request number'])
+def test_a_sealed_candidate_whose_counters_or_deadlines_changed_is_refused(tmp_path, damage):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'b.md': _note('b.md')}})
+    workspaces.write('ws-a', 'b.md', _note('b.md') + b'edited')
+    # Held open, its read fails, so its row waits for a retry when the build seals.
+    with _held_open(workspaces.roots['ws-a'] / 'docs' / 'b.md'):
+        candidate, _result = workspaces.candidate('ws-a')
+
+    with closing(connections.open_db(candidate)) as conn:
+        receipt = state.read_finalized_build_receipt(conn)
+        state.verify_finalized_build_receipt(conn, receipt)
+        # A change the ledger's membership leaves out: only the sealed operational state can notice it.
+        assert conn.execute(damage).rowcount == 1
+        conn.commit()
+        with pytest.raises(BuildStateIntegrityError, match='operational state'):
+            state.verify_finalized_build_receipt(conn, receipt)
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+def test_a_copy_of_a_generation_a_ledger_build_published_starts_its_own_handoff(tmp_path, monkeypatch):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}, 'ws-b': {'b.md': _note('b.md')}})
+    monkeypatch.setenv('DAECORE_ALLOW_EMPTY_REBUILD', '1')
+    workspaces.candidate('ws-a', cold=True)
+    first = workspaces.target
+    # Served through the switch, it carries the handoff of the build that made it, which dropped ws-b.
+    generations.commit_generation(workspaces.config.index_path, first)
+    monkeypatch.delenv('DAECORE_ALLOW_EMPTY_REBUILD')
+
+    candidate, result = workspaces.candidate('ws-a')
+
+    assert result['start'] == 'copy'
+    handoff = _handoff(candidate)
+    assert (handoff.dropped, json.loads(handoff.basis_json)['predecessor']) == ((), first.name)

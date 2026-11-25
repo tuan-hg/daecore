@@ -165,6 +165,8 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
                              ordered_unique=True)
         state.complete_stage(conn, stage='ledger', item_ids=file_ledger.membership(conn), completed_at=completed_at,
                              ordered_unique=True)
+        # Publication asks for the operator's leave again before it drops what this run dropped.
+        state.record_ledger_dropped(conn, dropped)
         conn.commit()
         # The copy can hold a passage without a vector, as an older update could leave one: it is embedded here as
         # in a full build, and the stage then requires one vector per passage.
@@ -218,6 +220,8 @@ def _continued(conn, basis: dict) -> state.LedgerBuildRecord:
         raise CannotContinue('the candidate was started from another basis')
     candidate.verify_completed_stages(conn)
     state.reopen_stages(conn)
+    # While it was stopped, the generation before it could change: its publication owes each workspace a sweep.
+    state.record_ledger_resumed(conn)
     conn.commit()
     return record
 
