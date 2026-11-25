@@ -213,32 +213,111 @@ def _new_row(workspace_id: str, key: str, seen, now: datetime) -> LedgerFile:
                       observed_locality=seen.locality, observed_at=at, queued_at=at)
 
 
+def _swept(current: LedgerWorkspace | None, workspace_id: str, survey, now: datetime, *,
+           full_check: bool) -> LedgerWorkspace:
+    """The workspace's record after a sweep: what the walk could not list and since when, and what it pruned.
+
+    A folder keeps the time it was first found unlisted until a walk lists it again.
+    """
+    at = ledger_rows.ledger_time(now)
+    first_seen = json.loads(current.unlisted_folders) if current is not None else {}
+    unlisted = {folder: first_seen.get(folder, at) for folder in survey.unlisted}
+    return replace(
+        current or LedgerWorkspace(workspace_id, None, '[]', survey.complete),
+        walk_complete=survey.complete, walk_error=survey.error,
+        pruned_folders=json.dumps(list(survey.pruned), separators=(',', ':')),
+        unlisted_folders=json.dumps(unlisted, separators=(',', ':'), sort_keys=True), last_sweep_at=at,
+        last_full_check_at=at if full_check else (current.last_full_check_at if current is not None else None),
+    )
+
+
 def _write(conn, workspace_id: str, survey, now: datetime, *, new: list[LedgerFile], marked: list[str],
            settled: list[tuple[str, str | None]], full_check: bool) -> None:
     """Add the new rows, mark the due ones and clear settled recheck marks, touching no other field: a row the
     ingestion step wrote since the comparison keeps what it wrote."""
     at = ledger_rows.ledger_time(now)
-    conn.execute('BEGIN IMMEDIATE')
-    try:
+
+    def write() -> None:
         current = file_ledger.read_workspace(conn, workspace_id)
-        first_seen = json.loads(current.unlisted_folders) if current is not None else {}
-        unlisted = {folder: first_seen.get(folder, at) for folder in survey.unlisted}
-        workspace = replace(
-            current or LedgerWorkspace(workspace_id, None, '[]', survey.complete),
-            walk_complete=survey.complete, walk_error=survey.error,
-            pruned_folders=json.dumps(list(survey.pruned), separators=(',', ':')),
-            unlisted_folders=json.dumps(unlisted, separators=(',', ':'), sort_keys=True), last_sweep_at=at,
-            last_full_check_at=at if full_check else (current.last_full_check_at if current is not None else None),
-        )
         file_ledger.add_files(conn, new)
         file_ledger.mark_due(conn, workspace_id, marked, at)
         for key, fingerprint in settled:
             file_ledger.settle_recheck(conn, workspace_id, key, fingerprint)
-        file_ledger.write_workspace(conn, workspace)
+        file_ledger.write_workspace(conn, _swept(current, workspace_id, survey, now, full_check=full_check))
+
+    _commit(conn, write)
+
+
+def _commit(conn, write: Callable[[], object]) -> None:
+    """Run ``write`` in one transaction that holds the index's write lock from its first read."""
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        write()
         conn.commit()
     except BaseException:
         conn.rollback()
         raise
+
+
+@dataclass(frozen=True)
+class PolicyResult:
+    """Whether a new policy was applied, the files left due for the ingestion step, and those withdrawn."""
+
+    applied: bool
+    sweep: SweepResult
+    withdrawn: tuple[str, ...]
+
+
+def needs_policy_pass(conn, workspace_id: str, policy_sha256: str) -> bool:
+    """Whether the workspace's recorded policy, or an ignore file its last walk read, differs from now."""
+    from daecore.ignore_policy import ignore_file_digest
+
+    current = file_ledger.read_workspace(conn, workspace_id)
+    if current is None or current.policy_sha256 != policy_sha256 or current.policy_owed is not None:
+        return True
+    return any(ignore_file_digest(Path(path), in_tree=in_tree) != digest
+               for path, in_tree, digest in json.loads(current.ignore_files))
+
+
+def apply_policy(conn, workspace_id: str, root: Path, survey, *, policy_sha256: str, sources: Mapping,
+                 now: datetime) -> PolicyResult:
+    """Apply a changed policy, ignore file, declaration or parser option: the first of two steps.
+
+    ``survey`` is taken under the new policy. One transaction records that policy with its membership: it
+    withdraws each row no longer eligible, gives a row whose owner changed to its new owner, and adds a row for
+    each newly eligible file. A moved or new file is marked due and keeps its last good passages until the
+    ingestion step reads it, the second step. When the survey could not see the whole workspace, or a guard
+    holds a withdrawal, nothing changes: the prior policy stays in force and the new one is recorded as owed.
+    """
+    found = sweep_workspace(conn, workspace_id, root, survey, sources=sources, now=now, write=False)
+    if not found.complete or found.held:
+        def owe() -> None:
+            current = file_ledger.read_workspace(conn, workspace_id)
+            file_ledger.write_workspace(conn, replace(
+                current or LedgerWorkspace(workspace_id, None, '[]', survey.complete), policy_owed=policy_sha256))
+
+        _commit(conn, owe)
+        return PolicyResult(False, found, ())
+    held_rows = set(file_ledger.read_files(conn, workspace_id))
+    at = ledger_rows.ledger_time(now)
+    withdrawn = tuple(sorted(key for key, reason in found.due.items() if reason in {'gone', 'ineligible'}))
+    due = {key: reason for key, reason in found.due.items() if key not in withdrawn}
+    new = [_new_row(workspace_id, key, survey.files[key], now) for key in due if key not in held_rows]
+    moved = {key: found.owners[key] for key in due if key in held_rows}
+
+    def write() -> None:
+        current = file_ledger.read_workspace(conn, workspace_id)
+        for key in withdrawn:
+            file_ingest.withdraw_file(conn, workspace_id, key)
+        file_ledger.add_files(conn, new)
+        file_ledger.move_files(conn, workspace_id, moved)
+        file_ledger.mark_due(conn, workspace_id, moved, at)
+        file_ledger.write_workspace(conn, replace(
+            _swept(current, workspace_id, survey, now, full_check=False), policy_sha256=policy_sha256,
+            ignore_files=ledger_rows.ignore_files_json(survey.ignore_files), policy_owed=None))
+
+    _commit(conn, write)
+    return PolicyResult(True, replace(found, due=due, owners={key: found.owners[key] for key in due}), withdrawn)
 
 
 def drain(config, conn, workspace_id: str, root: Path, result: SweepResult, *, source_for: Callable,
@@ -263,4 +342,5 @@ def _time(text: str) -> datetime:
     return datetime.fromisoformat(text)
 
 
-__all__ = ['MASS_LOSS_FILES', 'SWEEP_INTERVAL', 'SweepResult', 'drain', 'next_sweep_after', 'sweep_workspace']
+__all__ = ['MASS_LOSS_FILES', 'SWEEP_INTERVAL', 'PolicyResult', 'SweepResult', 'apply_policy', 'drain', 'needs_policy_pass',
+           'next_sweep_after', 'sweep_workspace']

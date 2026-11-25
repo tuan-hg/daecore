@@ -15,7 +15,12 @@ import numpy as np
 import pytest
 
 from daecore import source_capture
-from daecore.config import load_authority_document, load_config, resolve_workspace_policy
+from daecore.config import (
+    SourceConfig,
+    load_authority_document,
+    load_config,
+    resolve_workspace_policy,
+)
 from daecore.eligibility import survey_workspace
 from daecore.ignore_policy import WorkspaceIgnore
 from daecore.retrieval import embedders, file_ingest, sweep, workspace_resolution
@@ -32,6 +37,10 @@ _CLOUD = _NOTE + b'kept in the cloud until it is opened'
 _T0 = datetime(2026, 11, 24, 12, 0, tzinfo=UTC)
 _VECTOR = np.ones(768, dtype=np.float32)
 _DECLARED = '[[workspace."ws-a".sources]]\nname = "{name}"\npath = "{name}"\nfiles = ["*"]\n'
+_DISCOVERY = '[workspace."ws-a".discovery]\ncascade = true\n'
+_IGNORE_SUB = '[workspace."ws-a".ignore]\npatterns = ["notes/sub/"]\n'
+# What reads a discovered file in these tests.
+_DISCOVERED = SourceConfig('discovered', '.', origin='discovered', origin_subtype='cascade')
 
 
 class _Embedder:
@@ -48,23 +57,40 @@ def _embed(chunks: list[dict]) -> dict[str, bytes]:
 
 
 class _Workspace:
-    """One workspace of declared folders, built once and then brought onto the ledger by the ingestion step."""
+    """One workspace, built once and then brought onto the ledger by the ingestion step.
 
-    def __init__(self, tmp_path: Path, files: dict[str, bytes]):
-        from tests._authority_fixtures import sync_authority_with_registry
+    Unless a stanza is given, each top folder is a declaration taking every file in it.
+    """
 
+    def __init__(self, tmp_path: Path, files: dict[str, bytes], *, stanza: str | None = None, git: bool = False):
         self.root = tmp_path / 'ws-a'
         # Written well before any read, so no read lands close enough to a file's time to need a recheck.
         old = time.time_ns() - 3_600_000_000_000
         for key, data in files.items():
             self.write(key, data, mtime_ns=old)
+        if git:
+            from tests._helpers.git import run_git
+
+            run_git(self.root, 'init', '-q')
         folders = sorted({key.split('/')[0] for key in files})
         register_workspace(WorkspaceEntry('ws-a', 'ws-a', str(self.root), added_at='2026-11-24T00:00:00Z'))
-        sync_authority_with_registry({'ws-a': ''.join(_DECLARED.format(name=name) for name in folders)})
+        self.declare(stanza if stanza is not None else ''.join(_DECLARED.format(name=name) for name in folders))
         with mock.patch.object(embedders, 'make_embedder', return_value=_Embedder()):
             global_build.build_global_index(load_config(repo_root=self.root), load_registry())
-        self.declared = {source.name: source for source in self.config().sources if source.origin == 'declared'}
+        # The configuration the index was published under; a later policy edit changes only the sources.
+        self.config = self._served()
         self.settle(_T0)
+
+    def declare(self, stanza: str) -> None:
+        from tests._authority_fixtures import sync_authority_with_registry
+
+        sync_authority_with_registry({'ws-a': stanza})
+
+    def policy(self):
+        return resolve_workspace_policy(load_authority_document(), 'ws-a')
+
+    def sources(self) -> dict:
+        return {**{source.name: source for source in self.policy().sources}, None: _DISCOVERED}
 
     def write(self, key: str, data: bytes, *, mtime_ns: int | None = None) -> Path:
         path = self.root / key
@@ -74,7 +100,7 @@ class _Workspace:
             os.utime(path, ns=(mtime_ns, mtime_ns))
         return path
 
-    def config(self):
+    def _served(self):
         config = load_config(repo_root=self.root)
         served = workspace_resolution.resolve_workspace_config(
             load_registry().get('ws-a'), embedder_model=config.embedder_model,
@@ -82,8 +108,8 @@ class _Workspace:
         return replace(served, index_path=config.index_path, is_global=True)
 
     def survey(self):
-        policy = resolve_workspace_policy(load_authority_document(), 'ws-a')
-        return survey_workspace(self.root, declarations=policy.sources, discovers=False,
+        policy = self.policy()
+        return survey_workspace(self.root, declarations=policy.sources, discovers=not policy.sources or policy.cascade,
                                 ignore_rules=WorkspaceIgnore(self.root, policy.ignore_patterns))
 
     def connect(self):
@@ -91,13 +117,20 @@ class _Workspace:
 
     def sweep(self, now: datetime, **kwargs) -> sweep.SweepResult:
         with self.connect() as conn:
-            return sweep.sweep_workspace(conn, 'ws-a', self.root, self.survey(), sources=self.declared, now=now,
+            return sweep.sweep_workspace(conn, 'ws-a', self.root, self.survey(), sources=self.sources(), now=now,
                                          **kwargs)
 
-    def drain(self, result: sweep.SweepResult, now: datetime) -> dict[str, str]:
+    def apply_policy(self, now: datetime) -> sweep.PolicyResult:
         with self.connect() as conn:
-            done = sweep.drain(self.config(), conn, 'ws-a', self.root, result,
-                               source_for=lambda _key, _lane, owner: self.declared[owner], embed=_embed, now=now)
+            return sweep.apply_policy(conn, 'ws-a', self.root, self.survey(), policy_sha256=self.policy().policy_hash,
+                                      sources=self.sources(), now=now)
+
+    def drain(self, result: sweep.SweepResult, now: datetime) -> dict[str, str]:
+        sources = self.sources()
+        with self.connect() as conn:
+            done = sweep.drain(self.config, conn, 'ws-a', self.root, result,
+                               source_for=lambda _key, lane, owner: sources[owner if lane == 'declared' else None],
+                               embed=_embed, now=now)
         return {key: outcome.action for key, outcome in done.items()}
 
     def settle(self, now: datetime, **kwargs) -> dict[str, str]:
@@ -294,9 +327,12 @@ def test_a_declaration_that_held_passages_and_now_matches_nothing_is_held(tmp_pa
 
 def test_nothing_is_withdrawn_when_the_workspace_root_is_missing(tmp_path):
     workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE})
+    sources = workspace.sources()
     shutil.rmtree(workspace.root)
 
-    result = workspace.sweep(_T0, release_held=True)
+    with workspace.connect() as conn:
+        result = sweep.sweep_workspace(conn, 'ws-a', workspace.root, workspace.survey(), sources=sources, now=_T0,
+                                       release_held=True)
 
     assert (result.due, result.held, result.complete) == ({}, {}, False)
     assert set(result.unexamined) == {'docs/a.md'}
@@ -392,10 +428,111 @@ def test_a_row_the_ingestion_step_writes_while_the_sweep_compares_keeps_what_it_
 
     with workspace.connect() as conn:
         result = sweep.sweep_workspace(conn, 'ws-a', workspace.root, workspace.survey(),
-                                       sources=IngestDuringComparison(workspace.declared), now=_T0)
+                                       sources=IngestDuringComparison(workspace.sources()), now=_T0)
 
     # The sweep marked the file it compared as changed; the newer row keeps its own verdict and adds the mark.
     assert result.due == {'docs/a.md': 'changed'}
     row = workspace.row('docs/a.md')
     assert row.verdict_fingerprint == hashlib.sha256(_NOTE + b'edited').hexdigest()
     assert row.queued_at is not None
+
+
+_MIXED = {'docs/guide.md': _NOTE, 'notes/a.md': _NOTE + b'a', 'notes/b.md': _NOTE + b'b',
+          'notes/sub/c.md': _NOTE + b'c'}
+
+
+def _policy_workspace(tmp_path, stanza: str = _DECLARED.format(name='docs') + _DISCOVERY, *,
+                      git: bool = False) -> _Workspace:
+    workspace = _Workspace(tmp_path, _MIXED, stanza=stanza, git=git)
+    assert workspace.apply_policy(_T0).applied
+    return workspace
+
+
+def test_an_ignore_edit_withdraws_exactly_the_files_it_now_excludes(tmp_path):
+    workspace = _policy_workspace(tmp_path)
+    with workspace.connect() as conn:
+        assert not sweep.needs_policy_pass(conn, 'ws-a', workspace.policy().policy_hash)
+    workspace.declare(_DECLARED.format(name='docs') + _DISCOVERY + _IGNORE_SUB)
+
+    with workspace.connect() as conn:
+        assert sweep.needs_policy_pass(conn, 'ws-a', workspace.policy().policy_hash)
+    result = workspace.apply_policy(_T0)
+
+    assert (result.applied, result.withdrawn, result.sweep.due) == (True, ('notes/sub/c.md',), {})
+    assert workspace.row('notes/sub/c.md') is None and workspace.row('notes/a.md').verdict == 'indexed'
+    assert workspace.workspace().policy_sha256 == workspace.policy().policy_hash
+
+
+def test_a_parser_option_edit_marks_exactly_its_declarations_files_due(tmp_path):
+    workspace = _Workspace(tmp_path, {**_MIXED, 'docs/blank.md': _BLANK},
+                           stanza=_DECLARED.format(name='docs') + _DISCOVERY)
+    assert workspace.apply_policy(_T0).applied
+    before = workspace.row('docs/guide.md')
+    assert workspace.row('docs/blank.md').verdict == 'left_out'
+    workspace.declare(_DECLARED.format(name='docs') + '[workspace."ws-a".sources.parser_options]\n'
+                      'csv_rows_per_chunk = 2\n' + _DISCOVERY)
+
+    result = workspace.apply_policy(_T0)
+
+    # Its last good passages stay in place until the ingestion step reads it under the new options. A file left
+    # out under the old options is read again too, since the new ones could change what it yields.
+    assert (result.applied, result.withdrawn, result.sweep.due) == (
+        True, (), {'docs/blank.md': 'reader', 'docs/guide.md': 'reader'})
+    row = workspace.row('docs/guide.md')
+    assert (row.verdict, row.passage_count, row.queued_at is not None) == ('indexed', before.passage_count, True)
+    assert workspace.drain(result.sweep, _T0) == {'docs/blank.md': 'left_out', 'docs/guide.md': 'indexed'}
+
+
+def test_a_declaration_reorder_moves_a_shared_files_owner_without_withdrawing_it(tmp_path):
+    one = '[[workspace."ws-a".sources]]\nname = "one"\npath = "docs"\nfiles = ["guide.md"]\n'
+    two = '[[workspace."ws-a".sources]]\nname = "two"\npath = "docs"\nfiles = ["*"]\n'
+    workspace = _policy_workspace(tmp_path, one + two + _DISCOVERY)
+    assert workspace.row('docs/guide.md').source_name == 'one'
+    workspace.declare(two + one + _DISCOVERY)
+
+    result = workspace.apply_policy(_T0)
+
+    assert (result.withdrawn, result.sweep.due) == ((), {'docs/guide.md': 'owner'})
+    row = workspace.row('docs/guide.md')
+    assert (row.source_name, row.stored_source_name, row.verdict) == ('two', 'one', 'indexed')
+
+
+def test_a_policy_that_cannot_be_evaluated_everywhere_stays_owed(tmp_path, monkeypatch):
+    from daecore import filesystem_walk
+    from daecore.filesystem_walk import logical_path
+
+    workspace = _policy_workspace(tmp_path)
+    applied = workspace.workspace().policy_sha256
+    rows = {key: workspace.row(key) for key in _MIXED}
+    workspace.declare(_DECLARED.format(name='docs') + _DISCOVERY + _IGNORE_SUB)
+    real_scandir = filesystem_walk.os.scandir
+
+    def scandir(path):
+        if logical_path(path) == (workspace.root / 'notes').resolve():
+            raise PermissionError(13, 'denied', str(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(filesystem_walk.os, 'scandir', scandir)
+    result = workspace.apply_policy(_T0)
+
+    assert (result.applied, result.withdrawn) == (False, ())
+    record = workspace.workspace()
+    assert (record.policy_sha256, record.policy_owed) == (applied, workspace.policy().policy_hash)
+    assert {key: workspace.row(key) for key in _MIXED} == rows
+
+
+def test_an_ignore_file_edit_in_the_tree_leaves_out_exactly_the_files_it_names(tmp_path):
+    workspace = _policy_workspace(tmp_path, git=True)
+    # A new ignore file below the root is read by the next walk; the sweep takes its effect.
+    workspace.write('notes/.gitignore', b'sub/\n')
+    result = workspace.sweep(_T0)
+    assert result.due == {'notes/sub/c.md': 'ineligible'}
+    assert workspace.drain(result, _T0) == {'notes/sub/c.md': 'withdrawn'}
+
+    # An edit to an ignore file the last walk read changes the policy the workspace ran under.
+    workspace.write('.gitignore', b'notes/b.md\n')
+    with workspace.connect() as conn:
+        assert sweep.needs_policy_pass(conn, 'ws-a', workspace.policy().policy_hash)
+    policy = workspace.apply_policy(_T0)
+    assert (policy.applied, policy.withdrawn, policy.sweep.due) == (True, ('notes/b.md',), {})
+    assert workspace.row('notes/a.md').verdict == 'indexed'

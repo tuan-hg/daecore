@@ -439,6 +439,8 @@ class Survey:
     # How many files each declaration's own lines select, whether or not an earlier declaration owns them.
     declared_matches: dict[str, int] = field(default_factory=dict)
     unlisted_declarations: frozenset[str] = frozenset()
+    # Each ignore file the rules read: its path, whether it lies in a working tree, and its digest.
+    ignore_files: tuple[tuple[str, bool, str | None], ...] = ()
 
 
 def survey_workspace(
@@ -522,7 +524,8 @@ def survey_workspace(
             errors.append(report.error or 'TraversalIncomplete')
     # A name that could not be examined leaves the survey incomplete, even where the walk itself finished.
     return Survey(files, unexamined, unlisted, tuple(sorted(pruned)), not (errors or unexamined or unlisted),
-                  errors[0] if errors else None, matches, frozenset(unlisted_declarations))
+                  errors[0] if errors else None, matches, frozenset(unlisted_declarations),
+                  ignore_rules.ignore_files() if ignore_rules is not None else ())
 
 
 __all__ = [

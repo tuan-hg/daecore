@@ -242,7 +242,13 @@ class _Step:
 
     def withdraw(self) -> IngestResult:
         """A file that is gone, or is now a folder: its row and its passages leave together."""
-        self._write(None, self._withdrawal())
+        self.conn.execute('BEGIN')
+        try:
+            withdraw_file(self.conn, self.workspace_id, self.key)
+            self.conn.commit()
+        except BaseException:
+            self.conn.rollback()
+            raise
         return IngestResult('withdrawn', None)
 
     def _withdrawal(self) -> file_passages.PassageChange:
@@ -259,16 +265,13 @@ class _Step:
         return replace(row, verdict_size=row.observed_size, verdict_mtime_ns=row.observed_mtime_ns,
                        verdict_identity=row.observed_identity, verdict_at=row.observed_at)
 
-    def _write(self, row: LedgerFile | None, change: file_passages.PassageChange | None = None) -> None:
-        """Write the passage change and the row, or remove the row, in one transaction."""
+    def _write(self, row: LedgerFile, change: file_passages.PassageChange | None = None) -> None:
+        """Write the passage change and the row in one transaction."""
         self.conn.execute('BEGIN')
         try:
             if change is not None:
                 file_passages.apply_change(self.conn, self.conn.cursor(), change)
-            if row is None:
-                file_ledger.delete_file(self.conn, self.workspace_id, self.key)
-            else:
-                file_ledger.write_files(self.conn, [row])
+            file_ledger.write_files(self.conn, [row])
             self.conn.commit()
         except BaseException:
             self.conn.rollback()
@@ -293,5 +296,14 @@ def _no_vectors(chunks: list[dict]) -> dict[str, bytes]:
     return {}
 
 
+def withdraw_file(conn, workspace_id: str, key: str) -> None:
+    """Remove one file's passages, document and row, handing its passages to the memory owner, inside the
+    caller's transaction."""
+    change = file_passages.plan_change(conn, workspace_id=workspace_id, source_path=key, passages=[],
+                                       overflow_parents=[], document=None, embed=_no_vectors)
+    file_passages.apply_change(conn, conn.cursor(), change)
+    file_ledger.delete_file(conn, workspace_id, key)
+
+
 __all__ = ['CRASHES_TO_LEAVE_OUT', 'FIRST_RETRY', 'IngestResult', 'LONGEST_RETRY', 'MOMENT_CAUSES', 'ingest_file',
-           'is_moment', 'retry_wait']
+           'is_moment', 'retry_wait', 'withdraw_file']

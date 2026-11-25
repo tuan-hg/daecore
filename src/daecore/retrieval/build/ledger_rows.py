@@ -60,10 +60,11 @@ def built_under(source, source_path: str) -> dict[str, str | None]:
 
 
 def reader_identity(source, source_path: str) -> str:
-    """The reader a file is read with: the parser and its contract, and a native document's decoder.
+    """The reader a file is read with: the parser, its contract and its options, and a native document's decoder.
 
     It comes from the file's format, not from a read, so a refused or failed read names the same reader as a
-    successful one, and a changed reader can be told without opening the file.
+    successful one, and a changed reader can be told without opening the file. The options are part of it, so a
+    file left out under some options is read again when they change.
     """
     from daecore.document_extraction.providers import decoder_identity, document_format
     from daecore.document_formats import DOCUMENT_EXTRACTION_SUFFIXES
@@ -71,8 +72,10 @@ def reader_identity(source, source_path: str) -> str:
 
     suffix = PurePosixPath(source_path).suffix.lower()
     decoder = decoder_identity(document_format(suffix)) if suffix in DOCUMENT_EXTRACTION_SUFFIXES else None
+    options = dict(source.parser_options or {})
     return canonical_json({
         'parser': source.parser, 'contract': PARSER_CONTRACT_VERSION, **({'decoder': decoder} if decoder else {}),
+        **({'options': options} if options else {}),
     })
 
 
@@ -150,14 +153,16 @@ def workspace_row(config) -> LedgerWorkspace:
     inventory = getattr(config, 'discovery_inventory', None) or getattr(report, 'discovery_inventory', None)
     if inventory is None:
         return LedgerWorkspace(str(config.workspace_id or ''), getattr(config, 'policy_hash', None), '[]', True)
-    ignore_files = json.dumps(
-        [list(item) for item in sorted(getattr(inventory, 'ignore_files', ()))], separators=(',', ':'),
-    )
     return LedgerWorkspace(
-        str(config.workspace_id or ''), inventory.ignore_sha256, ignore_files, bool(inventory.complete),
-        inventory.error,
+        str(config.workspace_id or ''), inventory.ignore_sha256,
+        ignore_files_json(getattr(inventory, 'ignore_files', ())), bool(inventory.complete), inventory.error,
     )
 
 
-__all__ = ['built_under', 'file_row', 'lane_of', 'ledger_time', 'reader_identity', 'refusal_row', 'refusal_rows',
-           'stamped', 'workspace_row']
+def ignore_files_json(ignore_files) -> str:
+    """How a workspace's record keeps the ignore files a walk read: path, in-tree flag and digest, in order."""
+    return json.dumps([list(item) for item in sorted(ignore_files)], separators=(',', ':'))
+
+
+__all__ = ['built_under', 'file_row', 'ignore_files_json', 'lane_of', 'ledger_time', 'reader_identity',
+           'refusal_row', 'refusal_rows', 'stamped', 'workspace_row']

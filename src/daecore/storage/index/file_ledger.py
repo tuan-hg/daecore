@@ -216,6 +216,15 @@ def mark_due(conn, workspace_id: str, source_paths, queued_at: str) -> None:
     )
 
 
+def move_files(conn, workspace_id: str, owners) -> None:
+    """Give files a new lane and owner, inside the caller's transaction; what their stored passages were built
+    under stays, so they keep serving until the ingestion step reads them again."""
+    conn.executemany(
+        'UPDATE ledger_files SET lane = ?, source_name = ? WHERE workspace_id = ? AND source_path = ?',
+        [(lane, name, workspace_id, path) for path, (lane, name) in owners.items()],
+    )
+
+
 def settle_recheck(conn, workspace_id: str, source_path: str, fingerprint: str | None) -> None:
     """Clear a file's recheck mark while its verdict still rests on ``fingerprint``, inside the caller's
     transaction."""
@@ -289,6 +298,7 @@ __all__ = [
     'file_ledger_faults',
     'init_file_ledger',
     'mark_due',
+    'move_files',
     'read_file',
     'read_files',
     'read_workspace',
