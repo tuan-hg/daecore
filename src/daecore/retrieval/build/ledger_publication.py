@@ -34,7 +34,9 @@ class CannotPublish(ValueError):
 
 
 def publish_ledger_candidate(root_config: Config, *, candidate_path: Path, target_encryption_key: bytes | None,
-                             now: datetime, built: str | None = None, watched_quiet: Iterable[str] = ()) -> dict:
+                             now: datetime, built: str | None = None, watched_quiet: Iterable[str] = (),
+                             approved: Iterable[tuple[ledger_candidate.CandidateWorkspace,
+                                                      ledger_candidate.Approval]] = ()) -> dict:
     """Publish the sealed ledger candidate at ``candidate_path`` in place of the served generation. The caller holds
     the generation lease and the authority to replace the served generation.
 
@@ -43,8 +45,10 @@ def publish_ledger_candidate(root_config: Config, *, candidate_path: Path, targe
     workspace the candidate holds is owed a sweep, and every one of them when an earlier run sealed the candidate or
     its build was resumed. A candidate whose build dropped what it could not see is published only with
     ``DAECORE_ALLOW_EMPTY_REBUILD=1`` set again, and one that would leave nothing where the served generation holds
-    passages or memories is refused unless that is set. The result names the generation now served, the
-    workspaces owed a sweep, and what was dropped.
+    passages or memories is refused unless that is set. A candidate built by setup or ``add`` is published only
+    with ``approved``, each approved workspace with the approval its build applied, and only while each still
+    describes its workspace (``ApprovalStale``). The result names the generation now served, the workspaces owed
+    a sweep, and what was dropped.
     """
     base = Path(root_config.index_path)
     served = global_build.resolve_rebuild_source(base)[0]
@@ -57,8 +61,14 @@ def publish_ledger_candidate(root_config: Config, *, candidate_path: Path, targe
             raise ValueError('only a sealed ledger candidate is published')
         state.verify_finalized_build_receipt(target, receipt)
         handoff = state.read_ledger_handoff(target)
-        if json.loads(handoff.basis_json)['predecessor'] != (None if served is None else served.name):
+        basis = json.loads(handoff.basis_json)
+        if basis['predecessor'] != (None if served is None else served.name):
             raise CannotPublish('the candidate was built from a generation that is no longer served')
+        approved = tuple(approved)
+        if {workspace.workspace_id: approval.sha256 for workspace, approval in approved} != basis['approved']:
+            raise CannotPublish('the candidate was built from other approvals than the ones it is published by')
+        for workspace, approval in approved:
+            ledger_candidate.check_approval(workspace, approval)
         serving = None if served is None else stack.enter_context(closing(connections.open_db_readonly(
             served, allow_wal=True, metadata_only=True)))
         # What the served generation took in since the build began, even a file edit whose size and time did not

@@ -11,9 +11,9 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import ExitStack, closing
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
@@ -67,12 +67,69 @@ class CandidateWorkspace:
                                 ignore_rules=self.ignore_rules())
 
 
+class ApprovalStale(ValueError):
+    """A setup or ``add`` approval no longer describes the workspace: its rules, its ignore files or what its
+    declarations select changed since. Nothing was read; the approval is asked for again."""
+
+
+@dataclass(frozen=True)
+class Approval:
+    """What a setup or ``add`` approval binds for one workspace: the rules it was made under and the files it listed.
+
+    ``policy_sha256`` and ``ignore_files`` are the composed rules and the ignore files the listing read. ``files``
+    gives each listed file's lane, the declaration that owns it (None for discovery), the path its owner reached it
+    by, and every declaration that selects it, owner first; ``declared_matches`` how many files each declaration
+    selected. File contents are not bound: a file edited after the approval is read as it is.
+    """
+
+    policy_sha256: str
+    ignore_files: tuple[tuple[str, bool, str | None], ...]
+    files: dict[str, tuple[str, str | None, str | None, tuple[str, ...]]]
+    declared_matches: dict[str, int]
+
+    @classmethod
+    def listed(cls, policy, survey) -> Approval:
+        """The approval of what ``survey``, a look under ``policy``, lists."""
+        return cls(policy.policy_hash, tuple(sorted(tuple(item) for item in survey.ignore_files)),
+                   {key: (seen.lane, seen.source_name, seen.spelling, survey.selectors.get(key, ()))
+                    for key, seen in survey.files.items()},
+                   dict(survey.declared_matches))
+
+    @property
+    def sha256(self) -> str:
+        return hashlib.sha256(canonical_json(asdict(self)).encode('utf-8')).hexdigest()
+
+
+def check_approval(workspace: CandidateWorkspace, approval: Approval):
+    """Look at the workspace again, reading no file, and raise ``ApprovalStale`` unless the approval still describes
+    it; return the look."""
+    survey = workspace.survey()
+    faults = []
+    if '.' in survey.unlisted:
+        faults.append('its folder cannot be listed')
+    if approval.policy_sha256 != workspace.policy.policy_hash:
+        faults.append('its rules changed')
+    if tuple(sorted(tuple(item) for item in survey.ignore_files)) != approval.ignore_files:
+        faults.append('an ignore file changed')
+    # A file another declaration now owns is built under its owner now, as any build would build it.
+    faults += [f'declaration {name!r} selects no file now' for name, count in approval.declared_matches.items()
+               if count and not survey.declared_matches.get(name) and name not in survey.unlisted_declarations]
+    if faults:
+        more = f' (and {len(faults) - 5} more)' if len(faults) > 5 else ''
+        raise ApprovalStale(f'the approval of {workspace.workspace_id} no longer describes it: '
+                            f'{"; ".join(faults[:5])}{more}')
+    return survey
+
+
 def ledger_basis(serving_path: Path | None, contract: BuildSemanticContract,
-                 workspaces: tuple[CandidateWorkspace, ...], *, start: str) -> dict:
+                 workspaces: tuple[CandidateWorkspace, ...], *, start: str,
+                 approvals: Mapping[str, Approval] | None = None) -> dict:
     """What a ledger build starts from, all known before it walks a folder: the generation before it, how it
-    starts (``copy``, ``fresh`` or ``cold``), the contract it builds under, and each workspace it brings up to date
-    with the policy it applies. A candidate started from another basis cannot be continued."""
+    starts (``copy``, ``fresh`` or ``cold``), the contract it builds under, each workspace it brings up to date
+    with the policy it applies, and the approval each approved workspace is published by. A candidate started from
+    another basis cannot be continued."""
     return {
+        'approved': {workspace_id: approval.sha256 for workspace_id, approval in sorted((approvals or {}).items())},
         'contract': contract.sha256,
         'predecessor': None if serving_path is None else Path(serving_path).name,
         'start': start,
@@ -83,7 +140,8 @@ def ledger_basis(serving_path: Path | None, contract: BuildSemanticContract,
 def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWorkspace, ...], candidate_path: Path,
                            serving_path: Path | None, embed: Callable[[list[dict]], dict[str, bytes]], embedder,
                            target_encryption_key: bytes | None, now: datetime,
-                           reuse_inference_artifacts: bool = True, adopted: bool = False) -> dict:
+                           reuse_inference_artifacts: bool = True, adopted: bool = False,
+                           approvals: Mapping[str, Approval] | None = None) -> dict:
     """Build a private candidate that brings ``workspaces`` up to their files, then seal it unpublished.
 
     The candidate starts as a copy of the served generation when that generation was cut and embedded under this
@@ -106,6 +164,10 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
     assessed with ``assess_ledger_candidate``: each file transaction it committed stands, its sealed stages are
     checked before anything is written and then reopened, and it keeps the instant it took before reading any
     file. A cold build always starts new.
+
+    A workspace in ``approvals`` ends as a setup or ``add`` build: it is brought to exactly the files its approval
+    listed, under the rules it was made with, and owes a sweep for the rest. An approval that no longer describes
+    its workspace raises ``ApprovalStale`` before anything is read or written.
     """
     if adopted != file_probe.path_exists(candidate_path):
         raise ValueError('a ledger candidate continues only one that exists, and starts new only where none does')
@@ -127,7 +189,10 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
         # model would give; a cold build embeds every text.
         lends = reusable and pipeline._serving_vectors_compatible(serving, contract, for_reuse=True)
         embedded = _Counted(embed, lender=serving if lends else None)
-        basis = ledger_basis(serving_path, contract, workspaces, start=start)
+        approvals = dict(approvals or {})
+        basis = ledger_basis(serving_path, contract, workspaces, start=start, approvals=approvals)
+        looked = {workspace.workspace_id: check_approval(workspace, approvals[workspace.workspace_id])
+                  for workspace in workspaces if workspace.workspace_id in approvals}
         # An existing candidate is never copied over: a continued one opens as it stands.
         conn, _seeded = pipeline._open_candidate(candidate_path, serving, serving_path, may_seed=start == 'copy',
                                                  target_encryption_key=target_encryption_key, connections=stack)
@@ -138,7 +203,9 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
             watermark = _begun(conn, contract, basis, start=start, serving=serving)
         allow_loss = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
         # The policy passes list folders and read no file, so a refusal comes before any file is read.
-        outcomes = {workspace.workspace_id: _policy_pass(conn, workspace, now=now) for workspace in workspaces}
+        # An approved workspace takes its policy from its approval when it settles.
+        outcomes = {workspace.workspace_id: 'ready' if workspace.workspace_id in looked
+                    else _policy_pass(conn, workspace, now=now) for workspace in workspaces}
         if adopted:
             _require_unchanged_since_it_began(conn, workspaces, outcomes, record.copied)
         dropped = [] if start == 'copy' else sorted(
@@ -148,9 +215,13 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
             raise LossNotProven(f'an empty candidate must read every workspace it serves: {", ".join(dropped)}')
         # A file the candidate holds no history for, as in an empty candidate, inherits the predecessor's, as a full
         # build's files do.
-        looks = {workspace.workspace_id: _settle(conn, workspace, embed=embedded, now=now, history=serving)
+        looks = {workspace.workspace_id: _settle_approved(conn, workspace, approvals[workspace.workspace_id],
+                                                          looked[workspace.workspace_id], embed=embedded, now=now,
+                                                          history=serving)
+                 if workspace.workspace_id in looked else
+                 _settle(conn, workspace, embed=embedded, now=now, history=serving)
                  for workspace in workspaces if outcomes[workspace.workspace_id] == 'ready'}
-        outcomes.update(dict.fromkeys(looks, 'settled'))
+        outcomes.update({workspace_id: 'approved' if workspace_id in looked else 'settled' for workspace_id in looks})
         if start != 'copy':
             lost = _unproven_losses(conn, serving, workspaces, looks)
             if lost and not allow_loss:
@@ -175,7 +246,7 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
             root_config=root_config,
             # Only a workspace brought up to date changes the source metadata the copy holds for it.
             workspaces=tuple(pipeline.PreparedWorkspace(workspace.entry, workspace.config) for workspace in workspaces
-                             if outcomes[workspace.workspace_id] == 'settled'),
+                             if outcomes[workspace.workspace_id] in ('settled', 'approved')),
             contract=contract, geometry=geometry, metrics=BuildMetrics(vectors_reused_serving=embedded.lent),
             git_state=git_state, conn=conn,
             serving=serving, watermark=watermark, reuse_inference_artifacts=reuse_inference_artifacts,
@@ -338,6 +409,22 @@ def _settle(conn, workspace: CandidateWorkspace, *, embed, now: datetime, histor
     return _Look(surveys[0], settled.last, settled.policy_owed)
 
 
+def _settle_approved(conn, workspace: CandidateWorkspace, approval: Approval, survey, *, embed, now: datetime,
+                     history) -> _Look:
+    """Bring an approved workspace's rows in the candidate to exactly the files its approval listed, from
+    ``survey``, the look that checked the approval, and return the look its rows are checked against."""
+    workspace_id = workspace.workspace_id
+    result = sweep.settle_approved(workspace.config, conn, workspace_id, workspace.root, survey, approval.files,
+                                   sources=sweep.workspace_sources(workspace.policy),
+                                   policy_sha256=approval.policy_sha256, ignore_rules=workspace.ignore_rules(),
+                                   embed=embed, now=now, history=history)
+    if result is None:
+        raise ApprovalStale(f'the approval of {workspace_id} cannot be applied: part of the workspace could not be '
+                            f'listed, or a loss could not be proven')
+    return _Look(replace(survey, files={key: seen for key, seen in survey.files.items() if key in approval.files}),
+                 result, False)
+
+
 def _verify_ledger(conn, copied: dict[str, tuple[str, str | None]] | None, workspaces: tuple[CandidateWorkspace, ...],
                    outcomes: dict[str, str], looks: dict[str, _Look]) -> None:
     """Check the candidate's file ledger against what the build saw, before the seal binds it.
@@ -459,7 +546,8 @@ def _passage_faults(conn) -> list[str]:
 
 def _unproven_losses(conn, serving, workspaces: tuple[CandidateWorkspace, ...], looks: dict[str, _Look]) -> list[str]:
     """What an empty candidate would drop of the files the generation before it serves passages of, in the
-    workspaces it read, without proof that they are gone, each as the workspace, the file and why."""
+    workspaces it read, without proof that they are gone, each as the workspace, the file and why. An approved
+    workspace's look holds only its approved files, so it proves a file the approval did not list ineligible."""
     if serving is None:
         return []
     lost = []
@@ -532,5 +620,5 @@ def _utc_text() -> str:
     return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
 
 
-__all__ = ['CandidateWorkspace', 'CannotContinue', 'LossNotProven', 'build_ledger_candidate', 'ledger_basis',
-           'served_state']
+__all__ = ['Approval', 'ApprovalStale', 'CandidateWorkspace', 'CannotContinue', 'LossNotProven',
+           'build_ledger_candidate', 'check_approval', 'ledger_basis', 'served_state']

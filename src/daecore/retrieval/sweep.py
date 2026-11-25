@@ -420,7 +420,7 @@ def needs_policy_pass(conn, workspace_id: str, policy_sha256: str) -> bool:
 
 
 def apply_policy(conn, workspace_id: str, root: Path, survey_for: Callable[[], object], *, policy_sha256: str,
-                 sources: Mapping, now: datetime) -> PolicyResult:
+                 sources: Mapping, now: datetime, release_held: bool = False) -> PolicyResult:
     """Apply a changed policy, ignore file, declaration or parser option: the first of two steps.
 
     ``survey_for`` takes the survey under the new policy. One transaction records that policy with its
@@ -431,14 +431,15 @@ def apply_policy(conn, workspace_id: str, root: Path, survey_for: Callable[[], o
     A workspace's first pass has no prior policy and no files to lose, so it takes what the survey could list and
     records the folders it could not, unless the root itself could not be listed. A pass that applies answers the
     requests for a sweep made before it began, as a sweep does; one that another sweep, policy pass or the
-    workspace's removal overtook while it walked changes nothing and does not apply.
+    workspace's removal overtook while it walked changes nothing and does not apply. ``release_held`` is an
+    approval's leave to withdraw what a guard would hold, never what rests on a folder that could not be listed.
     """
     start = _started(conn, workspace_id)
     # No policy applied and no file taken yet: a pass that could not list the root leaves only a record that owes one.
     recorded = file_ledger.read_workspace(conn, workspace_id)
     first = (recorded is None or recorded.policy_sha256 is None) and not file_ledger.holds_files(conn, workspace_id)
     survey = survey_for()
-    compared = _compare(conn, workspace_id, root, survey, sources=sources, now=now)
+    compared = _compare(conn, workspace_id, root, survey, sources=sources, now=now, release_held=release_held)
     found = compared.result
     # A root that is missing or could not be listed is recorded as '.'.
     enrolls = first and '.' not in survey.unlisted
@@ -605,20 +606,30 @@ def settle_candidate(config, conn, workspace_id: str, root: Path, *, survey_for:
     return SettleResult(result, policy_owed=False)
 
 
-def publish_approved(config, conn, workspace_id: str, root: Path, approved: Mapping[str, tuple[str, str | None]], *,
-                     source_for: Callable, embed: file_ingest.Embed,
-                     now: datetime) -> dict[str, file_ingest.IngestResult]:
-    """End a setup or ``add`` build: read exactly the approved files, each under its approved lane and owner.
+def settle_approved(config, conn, workspace_id: str, root: Path, survey, roster: Collection[str], *,
+                    sources: Mapping, policy_sha256: str, ignore_rules, embed: file_ingest.Embed, now: datetime,
+                    history=None) -> SweepResult | None:
+    """End a setup or ``add`` build: bring the candidate to exactly the approved files, under the approved rules.
 
-    An approved file that has gone since the approval is recorded as gone and gets no row. A file that appeared
-    after the approval is not added here: the candidate owes a sweep, so it arrives once the candidate is
-    published, through automatic sync or ``daecore sync``.
+    ``survey`` is a fresh look at the workspace under the rules the approval was made with, and ``roster`` the files
+    the approval listed. The policy pass takes the workspace's membership from the look restricted to the roster,
+    with the approval's leave to withdraw: a file that appeared after the approval, or one the candidate holds that
+    the approval did not list, is left out, and an approved file proven gone is withdrawn. An approval binds which
+    files, not their bytes, so every approved file is then compared by its content and read when it differs. The
+    candidate owes a sweep, so a file the approval did not list arrives once it is published. Returns the last
+    comparison, or None when the policy pass could not apply, as when part of the workspace could not be listed.
     """
-    done = {key: file_ingest.ingest_file(config, source_for(key, *owner), Path(root) / key, conn=conn, embed=embed,
-                                         now=now)
-            for key, owner in sorted(approved.items())}
+    approved = replace(survey, files={key: seen for key, seen in survey.files.items() if key in roster})
+    passed = apply_policy(conn, workspace_id, root, lambda: approved, policy_sha256=policy_sha256, sources=sources,
+                          now=now, release_held=True)
+    if not passed.applied:
+        return None
+    result = sweep_workspace(conn, workspace_id, root, lambda: approved, sources=sources, now=now,
+                             fingerprint_all=True)
+    drain(config, conn, workspace_id, root, sources=sources, policy_sha256=policy_sha256, ignore_rules=ignore_rules,
+          embed=embed, now=now, history=history)
     owe_sweep(conn, workspace_id, 'files the approval did not list', now)
-    return done
+    return result
 
 
 def _time(text: str) -> datetime:
@@ -626,5 +637,5 @@ def _time(text: str) -> datetime:
 
 
 __all__ = ['MASS_LOSS_FILES', 'SETTLE_ROUNDS', 'SWEEP_INTERVAL', 'PolicyResult', 'SettleResult', 'SweepResult',
-           'apply_policy', 'drain', 'needs_policy_pass', 'next_sweep_after', 'owe_sweep', 'publish_approved',
-           'record_sweep_owed', 'settle_candidate', 'sweep_workspace', 'unproven_losses', 'workspace_sources']
+           'apply_policy', 'drain', 'needs_policy_pass', 'next_sweep_after', 'owe_sweep', 'record_sweep_owed',
+           'settle_approved', 'settle_candidate', 'sweep_workspace', 'unproven_losses', 'workspace_sources']

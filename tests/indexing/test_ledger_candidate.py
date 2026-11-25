@@ -109,7 +109,7 @@ class _Workspaces:
                 vector_encoding.pack_embedding(_vector(chunk['content'])) for chunk in chunks}
 
     def candidate(self, *workspace_ids: str, prepared: tuple[CandidateWorkspace, ...] = (),
-                  cold: bool = False) -> tuple[Path, dict]:
+                  cold: bool = False, approvals=None) -> tuple[Path, dict]:
         """Build a candidate for the named workspaces, resolved now, or for workspaces resolved earlier, and return
         a copy of it. ``memory_embedded`` then holds the texts it embedded for memories, and ``target`` the
         candidate itself, which a build that stops leaves in place.
@@ -119,7 +119,7 @@ class _Workspaces:
         """
         self.target = generations.begin_generation(self.config.index_path)
         return self._build(prepared or tuple(self.workspace(workspace_id) for workspace_id in workspace_ids),
-                           cold=cold, adopted=False)
+                           cold=cold, adopted=False, approvals=approvals)
 
     def resume(self, *workspace_ids: str, prepared: tuple[CandidateWorkspace, ...] = (),
                cold: bool = False) -> tuple[Path, dict]:
@@ -128,14 +128,15 @@ class _Workspaces:
         return self._build(prepared or tuple(self.workspace(workspace_id) for workspace_id in workspace_ids),
                            cold=cold, adopted=True)
 
-    def _build(self, workspaces: tuple[CandidateWorkspace, ...], *, cold: bool, adopted: bool) -> tuple[Path, dict]:
+    def _build(self, workspaces: tuple[CandidateWorkspace, ...], *, cold: bool, adopted: bool,
+               approvals=None) -> tuple[Path, dict]:
         memory_embedder = _Embedder()
         self.memory_embedded = memory_embedder.texts
         with mock.patch.object(embedders, 'make_embedder', return_value=_Embedder()):
             result = build_ledger_candidate(
                 self.config, workspaces=workspaces, candidate_path=self.target, serving_path=self.served_path(),
                 embed=self.embed, embedder=memory_embedder, target_encryption_key=None, now=_NOW,
-                reuse_inference_artifacts=not cold, adopted=adopted)
+                reuse_inference_artifacts=not cold, adopted=adopted, approvals=approvals)
         self.built += 1
         kept = self.tmp_path / f'candidate-{self.built}-{self.target.name}'
         connections.snapshot_index_copy(self.target, kept)

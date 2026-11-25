@@ -298,3 +298,16 @@ def test_a_declaration_that_fails_takes_nothing_and_a_later_one_owns_its_files(t
     assert (survey.files['docs/guide.md'].lane, survey.files['docs/guide.md'].source_name) == ('declared', 'guide')
     assert (survey.unlisted_declarations, survey.declared_matches, survey.error) == (
         frozenset({'all'}), {'guide': 1}, 'ValueError')
+
+
+def test_the_survey_keeps_every_declaration_that_selects_a_file_beside_its_first_owner(tmp_path):
+    root = tmp_path / 'ws'
+    _notes(root, 'docs/guide.md', 'docs/sub/deep.md', 'other/plan.md')
+    (root / 'docs' / 'sub' / 'table.csv').write_text('a,b\n', encoding='utf-8')
+
+    survey = _survey(root, [_declared('tables', 'docs', ['*.csv']), _declared('all', 'docs', ['*'])])
+
+    # The first declaration owns a file both select; discovery's files have no declaration.
+    assert survey.files['docs/sub/table.csv'].source_name == 'tables'
+    assert survey.selectors == {'docs/sub/table.csv': ('tables', 'all'), 'docs/guide.md': ('all',),
+                                'docs/sub/deep.md': ('all',)}

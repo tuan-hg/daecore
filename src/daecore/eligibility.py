@@ -547,6 +547,9 @@ class Survey:
     ignore_files: tuple[tuple[str, bool, str | None], ...] = ()
     # The declarations in stanza order, the order in which they take files.
     declarations: tuple[str, ...] = ()
+    # Each declared file's selecting declarations in stanza order, its owner first, whether or not a later one
+    # takes it.
+    selectors: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     def provisional(self, seen: Observed) -> bool:
         """Whether a file's owner here rests on a declaration before it that could not be listed, which may select
@@ -573,6 +576,7 @@ class SurveyWalk:
         self.unlisted: dict[str, str] = {}
         self.errors: list[str] = []
         self.matches: dict[str, int] = {}
+        self.selectors: dict[str, list[str]] = {}
         self.unlisted_declarations: set[str] = set()
         self.rules: list[WalkRules] = []
         # Each declaration with its walk, and where the walk of its folder is in ``rules``.
@@ -616,6 +620,7 @@ class SurveyWalk:
             self.matches[declaration.name] = len(members)
             for member, reached in members:
                 key = logical_relative_path(member, self.root)
+                self.selectors.setdefault(key, []).append(declaration.name)
                 if key in self.files or key in self.unexamined:
                     continue  # The first declaration that selects a file owns it.
                 try:
@@ -659,7 +664,9 @@ class SurveyWalk:
                       not (self.errors or self.unexamined or self.unlisted), self.errors[0] if self.errors else None,
                       self.matches, frozenset(self.unlisted_declarations),
                       self.ignore_rules.ignore_files() if self.ignore_rules is not None else (),
-                      tuple(declaration.name for declaration, _, _ in self.declared))
+                      tuple(declaration.name for declaration, _, _ in self.declared),
+                      {key: tuple(names) for key, names in self.selectors.items()
+                       if key in self.files and self.files[key].lane == 'declared'})
 
 
 def _observed(lane: str, name: str | None, info: os.stat_result, spelling: str | None = None) -> Observed:

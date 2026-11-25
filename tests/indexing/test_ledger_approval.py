@@ -1,0 +1,146 @@
+"""A setup or ``add`` build: a ledger candidate brought to exactly the files an approval listed."""
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from daecore.retrieval.build.ledger_candidate import Approval, ApprovalStale, LossNotProven
+from daecore.retrieval.build.ledger_publication import CannotPublish, publish_ledger_candidate
+from tests._authority_fixtures import sync_authority_with_registry
+from tests._helpers.git import run_git
+from tests.indexing.test_ledger_candidate import (
+    _DOCS,
+    _NOW,
+    _forced_fresh,
+    _held_open,
+    _note,
+    _passage_ids,
+    _reads,
+    _rows,
+    _texts,
+    _Workspaces,
+)
+from tests.indexing.test_ledger_publication import _owes, _served, _settle_served
+
+pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
+
+
+def _approve(workspaces: _Workspaces) -> Approval:
+    """What setup or ``add`` approves for ws-a now: the files a look under its current rules lists."""
+    workspace = workspaces.workspace('ws-a')
+    return Approval.listed(workspace.policy, workspace.survey())
+
+
+def _listed_without(workspaces: _Workspaces, name: str) -> Approval:
+    """An approval made while ``name`` was away; it is back by the time the build runs."""
+    path = workspaces.roots['ws-a'] / 'docs' / name
+    data = path.read_bytes()
+    path.unlink()
+    approval = _approve(workspaces)
+    path.write_bytes(data)
+    return approval
+
+
+def _narrowed_rules() -> None:
+    sync_authority_with_registry({'ws-a': _DOCS.format(id='ws-a').replace('files = ["*"]', 'files = ["*.md"]')})
+
+
+def test_an_approved_workspace_holds_exactly_the_files_its_approval_listed(tmp_path):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'b.md': _note('b.md')}})
+    docs = workspaces.roots['ws-a'] / 'docs'
+    # Written well before the served build read it, so no recheck mark makes a sweep look at its content.
+    hour_ago = os.stat(docs / 'a.md').st_mtime_ns - 3_600_000_000_000
+    os.utime(docs / 'a.md', ns=(hour_ago, hour_ago))
+    workspaces.full_build()
+    _settle_served(workspaces)
+    approval = _approve(workspaces)
+    (docs / 'b.md').unlink()
+    workspaces.write('ws-a', 'later.md', _note('later.md'))
+    # Edited after the approval with its size and modified time kept: only its content tells.
+    stamp = os.stat(docs / 'a.md')
+    (docs / 'a.md').write_bytes(_note('a.md').replace(b'decision', b'DECISION'))
+    os.utime(docs / 'a.md', ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+
+    candidate, result = workspaces.candidate('ws-a', approvals={'ws-a': approval})
+
+    assert result['outcomes'] == {'ws-a': 'approved'}
+    rows = _rows(candidate, 'ws-a')
+    # The approved file that has gone is withdrawn; the file added after the approval waits for the owed sweep.
+    assert set(rows['ledger']) == {'docs/a.md'}
+    assert any('DECISION' in text for text in _texts(candidate, 'docs/a.md'))
+    assert (rows['record'].policy_owed, rows['record'].sweep_owed_reason) == (None, 'files the approval did not list')
+
+
+def test_an_approved_workspace_leaves_out_a_file_the_copy_held_that_its_approval_did_not_list(tmp_path):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'extra.md': _note('extra.md')}})
+    approval = _listed_without(workspaces, 'extra.md')
+    assert _passage_ids(workspaces.served_path(), 'ws-a', 'docs/extra.md')
+
+    candidate, result = workspaces.candidate('ws-a', approvals={'ws-a': approval})
+
+    assert result['start'] == 'copy'
+    assert not _passage_ids(candidate, 'ws-a', 'docs/extra.md')
+    assert set(_rows(candidate, 'ws-a')['ledger']) == {'docs/a.md'}
+
+
+@pytest.mark.parametrize('change', ['its rules', 'an ignore file it did not have', 'its declared folder'])
+def test_an_approval_that_no_longer_describes_its_workspace_is_refused_before_anything_is_read(
+        tmp_path, monkeypatch, change):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    root = workspaces.roots['ws-a']
+    if change == 'an ignore file it did not have':
+        run_git(root, 'init', '-q')
+    approval = _approve(workspaces)
+    if change == 'its rules':
+        _narrowed_rules()
+    elif change == 'an ignore file it did not have':
+        (root / 'docs' / '.gitignore').write_bytes(b'a.md\n')
+    else:
+        (root / 'docs').rename(root / 'moved')
+    read = _reads(monkeypatch)
+
+    with pytest.raises(ApprovalStale, match='no longer describes it'):
+        workspaces.candidate('ws-a', approvals={'ws-a': approval})
+
+    assert read == [] and not workspaces.target.exists()
+
+
+def test_an_empty_start_drops_what_an_approval_did_not_list_but_still_guards_an_approved_file(tmp_path):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'b.md': _note('b.md'),
+                                                 'extra.md': _note('extra.md')}})
+    approval = _listed_without(workspaces, 'extra.md')
+    _forced_fresh(workspaces)
+    workspaces.write('ws-a', 'b.md', _note('b.md') + b'edited')
+
+    # An approved file the served index holds, which this build cannot read.
+    with _held_open(workspaces.roots['ws-a'] / 'docs' / 'b.md'), pytest.raises(LossNotProven) as refused:
+        workspaces.candidate('ws-a', approvals={'ws-a': approval})
+
+    assert 'docs/b.md' in str(refused.value) and 'docs/extra.md' not in str(refused.value)
+
+
+@pytest.mark.parametrize('how', ['with its approval', 'without its approval', 'after its rules changed'])
+def test_publishing_an_approved_candidate_checks_its_approval_again(tmp_path, how):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    approval = _approve(workspaces)
+    _candidate, result = workspaces.candidate('ws-a', approvals={'ws-a': approval})
+    predecessor = _served(workspaces)
+    if how == 'after its rules changed':
+        _narrowed_rules()
+    approved = () if how == 'without its approval' else ((workspaces.workspace('ws-a'), approval),)
+
+    def publish():
+        return publish_ledger_candidate(workspaces.config, candidate_path=workspaces.target,
+                                        target_encryption_key=None, now=_NOW, built=result['build_id'],
+                                        watched_quiet={'ws-a'}, approved=approved)
+
+    if how != 'with its approval':
+        with pytest.raises(CannotPublish if how == 'without its approval' else ApprovalStale):
+            publish()
+        assert _served(workspaces) == predecessor
+        return
+    publish()
+    # Watched quiet or not, the files the approval did not list are owed a sweep.
+    requested, covered, reason = _owes(_served(workspaces), 'ws-a')
+    assert requested > covered and reason == 'files the approval did not list'

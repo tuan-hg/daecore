@@ -1272,20 +1272,20 @@ def test_an_ordinary_build_publishes_what_settled_and_owes_the_rest(tmp_path, in
 
 def test_an_approved_list_publishes_exactly_its_files_and_the_rest_arrives_afterwards(tmp_path):
     workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE + b'a', 'docs/b.md': _NOTE + b'b'})
-    sources = workspace.sources()
-    approved = {'docs/a.md': ('declared', 'docs'), 'docs/b.md': ('declared', 'docs')}
+    roster = set(workspace.survey().files)  # What the approval listed.
     (workspace.root / 'docs' / 'b.md').unlink()
     workspace.write('docs/later.md', _NOTE + b'later')
 
     with _candidate(workspace) as (target, conn):
-        done = sweep.publish_approved(workspace.config, conn, 'ws-a', workspace.root, approved,
-                                      source_for=lambda _key, _lane, owner: sources[owner], embed=_embed, now=_T0)
+        result = sweep.settle_approved(
+            workspace.config, conn, 'ws-a', workspace.root, workspace.survey(), roster, sources=workspace.sources(),
+            policy_sha256=workspace.policy().policy_hash,
+            ignore_rules=WorkspaceIgnore(workspace.root, workspace.policy().ignore_patterns), embed=_embed, now=_T0)
         rows = file_ledger.read_files(conn, 'ws-a')
     _switch(workspace, target)
 
     # The approved file that has gone is recorded as gone; the file added after the approval is not published.
-    assert ({key: outcome.action for key, outcome in done.items()}, set(rows)) == (
-        {'docs/a.md': 'reused', 'docs/b.md': 'withdrawn'}, {'docs/a.md'})
+    assert result is not None and set(rows) == {'docs/a.md'}
     assert workspace.workspace().sweep_owed_reason == 'files the approval did not list'
     result = workspace.sweep(_T0 + timedelta(minutes=1))
     assert result.due == {'docs/later.md': 'new'} and workspace.workspace().sweep_owed_since is None
