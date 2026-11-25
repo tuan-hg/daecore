@@ -20,6 +20,7 @@ import sys
 import sysconfig
 import tarfile
 import time
+import tomllib
 import urllib.request
 from contextlib import ExitStack, chdir, contextmanager
 from pathlib import Path
@@ -460,15 +461,28 @@ def _build_stage(root):
         _prune_builds(root.parent)
 
 
+def _declared_inputs():
+    """The files a wheel is built from, as ``[tool.daecore-core] build-inputs`` names them.
+
+    A source update keys compiled-core reuse on the same declaration and expands
+    a folder entry the same way, so the stage never holds a file that key misses.
+    """
+    project = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
+    names = []
+    for entry in project['tool']['daecore-core']['build-inputs']:
+        if entry.endswith('/'):
+            names.extend(path.relative_to(ROOT).as_posix() for path in (ROOT / entry).rglob('*') if path.is_file())
+        else:
+            names.append(entry)
+    return names
+
+
 @contextmanager
 def _prepare(timings=None):
     timings = timings if timings is not None else {}
     with _measure(timings, 'toolchain'):
         _rust_environment()
-    names = ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'pyproject.toml', 'build_backend.py', 'LICENSE', 'NOTICE', 'README.md',
-             'python/daecore_core/__init__.py']
-    names.extend(path.relative_to(ROOT).as_posix() for path in (ROOT / 'src').rglob('*') if path.is_file())
-    inputs = [(name, (ROOT / name).read_bytes()) for name in sorted(names)]
+    inputs = [(name, (ROOT / name).read_bytes()) for name in sorted(_declared_inputs())]
     digest = hashlib.sha256()
     for name, body in inputs:
         digest.update(name.encode() + b'\0' + hashlib.sha256(body).digest())

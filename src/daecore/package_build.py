@@ -1,9 +1,9 @@
 """Reuse of the compiled core across source updates.
 
-A source update compiles ``daecore-core`` from ``core/``. When nothing under
-that tree changed, the wheel an earlier update built and a selected runtime
-recorded is reused instead. The cache lives under the Daecore home and the
-artifact janitor bounds it. This module also owns the two fingerprints an
+A source update compiles ``daecore-core`` from ``core/``. While the files that
+``core/pyproject.toml`` declares as its build inputs are unchanged, the wheel an
+earlier update built and a selected runtime recorded is reused instead. The
+cache lives under the Daecore home and the artifact janitor bounds it. This module also owns the two fingerprints an
 update derives from build inputs: the source tree hash that names runtime
 directories and the native identity that names cache entries.
 """
@@ -119,21 +119,47 @@ class CompiledCore:
     binary_identity: str | None = None
 
 
-def native_core_identity(native: Path) -> str:
-    """Content hash of every native build input, with the tags its wheel carries.
+def core_build_files(native: Path) -> list[Path]:
+    """The files a compiled core is built from, as ``[tool.daecore-core] build-inputs`` names them.
 
-    Deliberately a superset of the build backend's own staging identity: the
-    backend hashes its manifests and ``src/``, this hashes the whole tree it
-    builds from. A superset can only miss a reuse opportunity; it can never
-    serve a wheel built from different source inputs. The compiler's target
-    directory is excluded because it is output, not input. The interpreter tag
-    and machine belong in the key because the wheel is specific to both. The
-    host toolchain is not part of the key: a compiler or linker upgrade leaves
-    a published wheel valid, and the next native source change rebuilds with
-    the new one.
+    The build backend copies exactly these into its stage and builds only from
+    that copy, so a file outside the declaration, such as a release note or a
+    release check, never reaches a wheel. A folder entry, ending in ``/``,
+    expands to every file beneath it as the backend expands it, so no staged
+    file escapes the key. A tree that declares nothing or lacks a declared
+    file cannot be built, and is refused before any compiling starts.
+    """
+    import tomllib
+
+    project = native / 'pyproject.toml'
+    try:
+        declared = tomllib.loads(project.read_text(encoding='utf-8'))['tool']['daecore-core']['build-inputs']
+    except (KeyError, TypeError, ValueError):
+        declared = None
+    if not isinstance(declared, list) or not all(isinstance(entry, str) and entry for entry in declared):
+        raise RuntimeError(f'compiled source is incomplete: {project} declares no build inputs')
+    files: list[Path] = []
+    for entry in declared:
+        path = native / entry
+        if entry.endswith('/') and file_probe.path_is_dir(path):
+            files.extend(child for child in file_probe.path_rglob(path, '*') if file_probe.path_is_file(child))
+        elif not entry.endswith('/') and file_probe.path_is_file(path):
+            files.append(path)
+        else:
+            raise RuntimeError(f'compiled source is incomplete: {path} is missing')
+    return files
+
+
+def native_core_identity(native: Path) -> str:
+    """Content hash of the files the core is built from, with the tags its wheel carries.
+
+    The interpreter tag and machine belong in the key because the wheel is
+    specific to both. The host toolchain is not part of the key: a compiler or
+    linker upgrade leaves a published wheel valid, and the next native source
+    change rebuilds with the new one.
     """
     seed = f'{sys.implementation.cache_tag}\0{platform.machine()}\0'.encode()
-    return digest_inputs(build_inputs(native, output=native / 'target'), root=native, seed=seed)
+    return digest_inputs(core_build_files(native), root=native, seed=seed)
 
 
 def native_binary_identity(native: Path) -> str | None:
@@ -146,7 +172,7 @@ def native_binary_identity(native: Path) -> str | None:
             return None
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    files = [path for path in build_inputs(native, output=native / 'target') if path != native / 'README.md']
+    files = [path for path in core_build_files(native) if path != native / 'README.md']
     seed = f'{sys.implementation.cache_tag}\0{platform.machine()}\0'.encode()
     return digest_inputs(files, root=native, seed=seed)
 

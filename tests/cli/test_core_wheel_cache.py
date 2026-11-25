@@ -28,7 +28,8 @@ def _source_tree(root: Path) -> Path:
     source = root / 'source'
     (source / 'core' / 'src').mkdir(parents=True)
     (source / 'pyproject.toml').write_text('[project]')
-    (source / 'core' / 'pyproject.toml').write_text('[project]')
+    (source / 'core' / 'pyproject.toml').write_text(
+        '[project]\n[tool.daecore-core]\nbuild-inputs = ["pyproject.toml", "src/"]\n')
     (source / 'core' / 'src' / 'lib.rs').write_text('fn a() {}')
     return source
 
@@ -63,6 +64,28 @@ def test_identity_tracks_native_inputs_and_ignores_compiler_output(tmp_path):
     assert package_build.native_core_identity(native) == identity, 'compiler output is not an input'
     (native / 'src' / 'lib.rs').write_text('fn b() {}')
     assert package_build.native_core_identity(native) != identity
+
+
+def test_files_outside_the_declared_build_inputs_never_change_the_identity(tmp_path):
+    native = _source_tree(tmp_path) / 'core'
+    identity = package_build.native_core_identity(native)
+    # A release note or a release check never reaches a wheel, so it must not force a compile.
+    (native / 'CHANGELOG.md').write_text('## 0.2.1\n', encoding='utf-8')
+    (native / 'check_release.py').write_text('"""Release check."""\n', encoding='utf-8')
+    assert package_build.native_core_identity(native) == identity
+    (native / 'src' / 'added.rs').write_text('fn b() {}', encoding='utf-8')
+    assert package_build.native_core_identity(native) != identity, 'every file beneath a declared folder counts'
+
+
+@pytest.mark.parametrize('declaration', ['', '[tool.daecore-core]\nbuild-inputs = ["pyproject.toml", "Cargo.lock"]\n'])
+def test_an_incomplete_declaration_refuses_before_any_build(tmp_path, monkeypatch, declaration):
+    source = _source_tree(tmp_path)
+    (source / 'core' / 'pyproject.toml').write_text('[project]\n' + declaration, encoding='utf-8')
+    built: list[str] = []
+    _use_builder(monkeypatch, _fake_builder(built))
+    with pytest.raises(RuntimeError, match='compiled source is incomplete'):
+        _wheels(source)
+    assert built == []
 
 
 def test_identity_of_fixed_inputs_is_pinned(tmp_path, monkeypatch):

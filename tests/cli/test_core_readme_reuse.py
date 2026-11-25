@@ -37,7 +37,9 @@ def _wheel(path):
 def published(tmp_path):
     native = tmp_path / 'core'
     native.mkdir()
-    (native / 'pyproject.toml').write_text('[project]\nreadme = "README.md"\n', encoding='utf-8')
+    (native / 'pyproject.toml').write_text(
+        '[project]\nreadme = "README.md"\n'
+        '[tool.daecore-core]\nbuild-inputs = ["pyproject.toml", "README.md", "lib.rs"]\n', encoding='utf-8')
     (native / 'README.md').write_text('Old README\n', encoding='utf-8')
     (native / 'lib.rs').write_text('fn source() {}', encoding='utf-8')
     wheel = tmp_path / 'daecore_core-0.2.0-cp312-cp312-win_amd64.whl'
@@ -72,6 +74,15 @@ def test_readme_change_preserves_compiled_members_and_updates_record(published):
                 data = wheel.read(name)
                 assert len(data) == int(size)
                 assert digest == 'sha256=' + base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b'=').decode()
+
+
+def test_readme_refresh_ignores_files_outside_the_build(published):
+    """The README, a release note and a release check changed together: nothing needs compiling."""
+    native, _identity, output, _ = published
+    (native / 'README.md').write_text('New description.\n', encoding='utf-8')
+    (native / 'CHANGELOG.md').write_text('## 0.2.1\n', encoding='utf-8')
+    (native / 'check_release.py').write_text('"""Release check."""\n', encoding='utf-8')
+    assert package_build.refresh_core_readme(native, package_build.native_binary_identity(native), output) is not None
 
 
 def test_refresh_inside_an_exception_handler_keeps_its_wheel(published):

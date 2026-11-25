@@ -11,6 +11,8 @@ import pytest
 from daecore import package_install, source_build
 from daecore.cli.commands import update as update
 
+_CORE_PROJECT = '[project]\nname="daecore-core"\n[tool.daecore-core]\nbuild-inputs = ["pyproject.toml"]\n'
+
 
 def _build(source: Path, wheel_dir: Path) -> source_build.SourceWheels:
     wheel_dir.mkdir()
@@ -26,7 +28,7 @@ def test_build_supplies_local_packages(tmp_path, monkeypatch, with_native):
     (source / 'pyproject.toml').write_text('[project]\nname="daecore"\n')
     if with_native:
         (source / 'core').mkdir()
-        (source / 'core/pyproject.toml').write_text('[project]\nname="daecore-core"\n')
+        (source / 'core/pyproject.toml').write_text(_CORE_PROJECT)
     built = set()
     wheel_dir = tmp_path / 'wheels'
 
@@ -53,7 +55,7 @@ def test_build_supplies_local_packages(tmp_path, monkeypatch, with_native):
 def test_core_build_failure_stops_before_install(tmp_path, monkeypatch):
     source = tmp_path / 'source'
     (source / 'core').mkdir(parents=True)
-    (source / 'core/pyproject.toml').write_text('[project]\nname="daecore-core"\n')
+    (source / 'core/pyproject.toml').write_text(_CORE_PROJECT)
     directories = []
 
     def refuse(command, **_kwargs):

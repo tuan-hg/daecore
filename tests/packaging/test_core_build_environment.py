@@ -153,16 +153,40 @@ def test_openssl_parallel_build_is_bounded_and_windows_only(backend, monkeypatch
         assert Path(pins[1]).read_text(encoding='utf-8') == '[replace_tool_requires]\njom/*: jom/1.1.4\n'
 
 
+def test_update_key_covers_every_file_the_backend_stages(backend, monkeypatch, tmp_path):
+    """Reusing a compiled core is sound only while no staged file escapes the update's key."""
+    from daecore import package_build
+
+    source = tmp_path / 'core'
+    for name in ('README.md', 'CHANGELOG.md', 'src/lib.rs', 'src/nested/mod.rs', 'src/.DS_Store',
+                 'src/__pycache__/stale.cpython-314.pyc'):
+        (source / name).parent.mkdir(parents=True, exist_ok=True)
+        (source / name).write_text(name, encoding='utf-8')
+    (source / 'pyproject.toml').write_text(
+        '[tool.daecore-core]\nbuild-inputs = ["pyproject.toml", "README.md", "src/"]\n', encoding='utf-8')
+    monkeypatch.setattr(backend, 'ROOT', source)
+    keyed = sorted(path.relative_to(source).as_posix() for path in package_build.core_build_files(source))
+    assert sorted(backend._declared_inputs()) == keyed
+    assert 'src/.DS_Store' in keyed and 'CHANGELOG.md' not in keyed, 'staged noise counts; undeclared files do not'
+
+
+_DECLARATION = '''[tool.daecore-core]
+build-inputs = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "pyproject.toml", "build_backend.py",
+                "LICENSE", "NOTICE", "README.md", "python/daecore_core/__init__.py", "src/"]
+'''
+
+
 @pytest.fixture
 def staged_build(backend, monkeypatch, tmp_path):
     """Run the wheel entry point with compilers, downloads and probes replaced."""
     source = tmp_path / 'source'
-    for name in ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'pyproject.toml',
+    for name in ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml',
                  'build_backend.py', 'LICENSE', 'NOTICE', 'README.md',
                  'python/daecore_core/__init__.py', 'src/lib.rs'):
         target = source / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(name, encoding='utf-8')
+    (source / 'pyproject.toml').write_text(_DECLARATION, encoding='utf-8')
     monkeypatch.setattr(backend, 'ROOT', source)
     monkeypatch.setattr(backend, '_rust_environment', lambda: None)
     monkeypatch.setattr(backend, '_compiler_environment', lambda: None)

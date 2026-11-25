@@ -12,6 +12,16 @@ requires-python = ">=3.14,<3.15"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 
+[tool.daecore-core]
+# The files a wheel is built from. The build backend copies exactly these into
+# a private stage and builds only from that copy, and a source update reuses a
+# compiled core while they are unchanged. An entry ending in "/" names every
+# file beneath that folder.
+build-inputs = [
+    "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "pyproject.toml", "build_backend.py",
+    "LICENSE", "NOTICE", "README.md", "python/daecore_core/__init__.py", "src/",
+]
+
 [tool.maturin]
 python-source = "python"
 module-name = "daecore_core._native"
