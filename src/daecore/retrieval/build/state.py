@@ -1103,6 +1103,11 @@ def read_publication_evidence(
     return payload if isinstance(payload, dict) else None
 
 
+def reopen_stages(conn: sqlite3.Connection) -> None:
+    """Withdraw every sealed stage of a candidate a build is about to change again. Caller owns the transaction."""
+    conn.execute("DELETE FROM build_stages")
+
+
 def rebase_source_revision(
     conn: sqlite3.Connection,
     source_revision: SourceRevision,
@@ -1140,6 +1145,7 @@ __all__ = [
     "initialize_ledger_build_state",
     "read_build_manifest",
     "read_ledger_build_record",
+    "reopen_stages",
     "read_completed_stages",
     "read_earned_publication_state",
     "read_finalized_build_receipt",

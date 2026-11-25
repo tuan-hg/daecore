@@ -39,7 +39,8 @@ class CandidateAssessment:
         return self.compatibility is not CandidateCompatibility.REJECT
 
 
-def _verify_completed_stages(conn) -> None:
+def verify_completed_stages(conn) -> None:
+    """Check each stage a candidate sealed against what it holds now; a mismatch is an integrity fault."""
     for stage in read_completed_stages(conn):
         if stage.stage == "rows":
             verify_stage_membership(
@@ -145,7 +146,7 @@ def _assess(path: str | Path, *, expected_contract: BuildSemanticContract, expec
                     stored_revision_sha256 = manifest.source_revision_sha256
                 else:
                     stored_revision_sha256 = read_source_revision(conn).sha256
-                _verify_completed_stages(conn)
+                verify_completed_stages(conn)
                 stored_contract_sha256 = manifest.semantic_contract_sha256
                 finalized = False
         finally:
@@ -191,4 +192,5 @@ __all__ = [
     "CandidateCompatibility",
     "assess_candidate",
     "assess_ledger_candidate",
+    "verify_completed_stages",
 ]

@@ -24,7 +24,7 @@ from daecore.config import Config
 from daecore.eligibility import survey_workspace
 from daecore.ignore_policy import WorkspaceIgnore
 from daecore.retrieval import embedders, freshness, sweep
-from daecore.retrieval.build import identity, pipeline, state, vectors
+from daecore.retrieval.build import candidate, identity, pipeline, state, vectors
 from daecore.retrieval.build.contract import BuildSemanticContract
 from daecore.retrieval.build.metrics import BuildMetrics
 from daecore.retrieval.corpus_date import GitState
@@ -34,6 +34,11 @@ from daecore.storage.index import chunk_projection, file_ledger, metadata, searc
 class LossNotProven(ValueError):
     """A candidate that started empty would drop content the generation before it serves, without proof that it is
     gone. ``DAECORE_ALLOW_EMPTY_REBUILD=1`` lets the build drop it."""
+
+
+class CannotContinue(ValueError):
+    """A stopped candidate this build may not continue, though it is sound: the caller sets it aside and starts a
+    new candidate."""
 
 
 @dataclass(frozen=True)
@@ -78,7 +83,7 @@ def ledger_basis(serving_path: Path | None, contract: BuildSemanticContract,
 def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWorkspace, ...], candidate_path: Path,
                            serving_path: Path | None, embed: Callable[[list[dict]], dict[str, bytes]], embedder,
                            target_encryption_key: bytes | None, now: datetime,
-                           reuse_inference_artifacts: bool = True) -> dict:
+                           reuse_inference_artifacts: bool = True, adopted: bool = False) -> dict:
     """Build a private candidate that brings ``workspaces`` up to their files, then seal it unpublished.
 
     The candidate starts as a copy of the served generation when that generation was cut and embedded under this
@@ -96,9 +101,16 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
     ``outcomes`` says which. ``embed`` gives the vectors of passages a file read adds, after the ingestion step has
     reused any vector the candidate holds for the same text and a warm build any the predecessor holds for it under
     the same embedding contract; ``embedder`` projects memories.
+
+    ``adopted`` continues a candidate an earlier build of the same basis left unsealed, which the caller has
+    assessed with ``assess_ledger_candidate``: each file transaction it committed stands, its sealed stages are
+    checked before anything is written and then reopened, and it keeps the instant it took before reading any
+    file. A cold build always starts new.
     """
-    if file_probe.path_exists(candidate_path):
-        raise ValueError('a ledger candidate starts new, and this candidate already exists')
+    if adopted != file_probe.path_exists(candidate_path):
+        raise ValueError('a ledger candidate continues only one that exists, and starts new only where none does')
+    if adopted and not reuse_inference_artifacts:
+        raise ValueError('a cold build starts new')
     bundle = identity.stage_embedder_bundle(root_config.embedder_model)
     geometry = identity.passage_geometry_for_config(root_config, embedder_bundle_path=bundle)
     contract = identity.semantic_contract_for_workspaces(
@@ -115,26 +127,20 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
         # model would give; a cold build embeds every text.
         lends = reusable and pipeline._serving_vectors_compatible(serving, contract, for_reuse=True)
         embedded = _Counted(embed, lender=serving if lends else None)
-        # Taken before any file is read, so an edit made while the build runs is newer than the candidate.
-        watermark = metadata.IndexWatermark.now()
+        basis = ledger_basis(serving_path, contract, workspaces, start=start)
+        # An existing candidate is never copied over: a continued one opens as it stands.
         conn, _seeded = pipeline._open_candidate(candidate_path, serving, serving_path, may_seed=start == 'copy',
                                                  target_encryption_key=target_encryption_key, connections=stack)
-        chunk_projection.init_schema(conn, embed_dim=contract.embedder_dim)
-        if start != 'copy':
-            # The ingestion step writes only into an index cut and embedded under its contracts. The parser rules
-            # are stamped by the seal, once every file has been read under them.
-            for key, value in contract.serving_meta().items():
-                if key != 'parser_contract_version':
-                    metadata.set_meta(conn, key, value)
-        # The record keeps what the copy holds before the build writes to it: the served generation may change
-        # meanwhile.
-        state.initialize_ledger_build_state(
-            conn, contract=contract, basis=ledger_basis(serving_path, contract, workspaces, start=start),
-            build_id=uuid4().hex, started_at=_utc_text(), watermark_epoch=watermark.epoch,
-            watermark_micro=watermark.micro, copied=_copied(conn) if start == 'copy' else {})
+        if adopted:
+            record = _continued(conn, basis)
+            watermark = metadata.IndexWatermark(record.watermark_epoch, record.watermark_micro)
+        else:
+            watermark = _begun(conn, contract, basis, start=start)
         allow_loss = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
         # The policy passes list folders and read no file, so a refusal comes before any file is read.
         outcomes = {workspace.workspace_id: _policy_pass(conn, workspace, now=now) for workspace in workspaces}
+        if adopted:
+            _require_unchanged_since_it_began(conn, workspaces, outcomes, record.copied)
         dropped = [] if start == 'copy' else sorted(
             [f'{workspace_id} ({outcome})' for workspace_id, outcome in outcomes.items() if outcome != 'ready']
             + [f'{workspace_id} (not in this build)' for workspace_id in _served_workspaces(serving) - set(outcomes)])
@@ -180,6 +186,53 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
                                  parser_rules=start != 'copy')
         return {**pipeline._candidate_result(run, memory=memory, embedded=result), 'outcomes': outcomes,
                 'start': start, 'start_reason': reason, 'dropped': dropped}
+
+
+def _begun(conn, contract: BuildSemanticContract, basis: dict, *, start: str) -> metadata.IndexWatermark:
+    """Set up a new candidate's state and return the instant it takes before reading any file."""
+    # Taken before any file is read, so an edit made while the build runs is newer than the candidate.
+    watermark = metadata.IndexWatermark.now()
+    chunk_projection.init_schema(conn, embed_dim=contract.embedder_dim)
+    if start != 'copy':
+        # The ingestion step writes only into an index cut and embedded under its contracts. The parser rules are
+        # stamped by the seal, once every file has been read under them.
+        for key, value in contract.serving_meta().items():
+            if key != 'parser_contract_version':
+                metadata.set_meta(conn, key, value)
+    # The record keeps what the copy holds before the build writes to it: the served generation may change
+    # meanwhile.
+    state.initialize_ledger_build_state(
+        conn, contract=contract, basis=basis, build_id=uuid4().hex, started_at=_utc_text(),
+        watermark_epoch=watermark.epoch, watermark_micro=watermark.micro,
+        copied=_copied(conn) if start == 'copy' else {})
+    return watermark
+
+
+def _continued(conn, basis: dict) -> state.LedgerBuildRecord:
+    """Check a stopped candidate before anything is written to it, reopen its sealed stages, and return its build
+    record."""
+    if state.read_finalized_build_receipt(conn) is not None:
+        raise ValueError('a sealed candidate is published, not continued')
+    record = state.read_ledger_build_record(conn)
+    if record.basis_json != canonical_json(basis):
+        raise CannotContinue('the candidate was started from another basis')
+    candidate.verify_completed_stages(conn)
+    state.reopen_stages(conn)
+    conn.commit()
+    return record
+
+
+def _require_unchanged_since_it_began(conn, workspaces: tuple[CandidateWorkspace, ...], outcomes: dict[str, str],
+                                      copied: dict[str, tuple[str, str | None]]) -> None:
+    """Refuse to continue when a workspace this run will not bring up to date no longer holds what the candidate held
+    when its build began: the stopped run changed it, and nothing now proves those changes or takes them back."""
+    by_id = {workspace.workspace_id: workspace for workspace in workspaces}
+    changed = sorted(workspace_id for workspace_id, outcome in outcomes.items() if outcome != 'ready' and _kept_faults(
+        conn, copied.get(workspace_id, (_NO_ROWS, None)), workspace_id,
+        by_id[workspace_id].policy.policy_hash if outcome == 'policy deferred' else None))
+    if changed:
+        raise CannotContinue(f'the stopped build changed workspaces it can no longer bring up to date: '
+                             f'{", ".join(changed)}')
 
 
 class _Counted:
@@ -442,4 +495,4 @@ def _utc_text() -> str:
     return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
 
 
-__all__ = ['CandidateWorkspace', 'LossNotProven', 'build_ledger_candidate', 'ledger_basis']
+__all__ = ['CandidateWorkspace', 'CannotContinue', 'LossNotProven', 'build_ledger_candidate', 'ledger_basis']

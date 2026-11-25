@@ -18,6 +18,7 @@ from daecore.retrieval import embedders, workspace_resolution
 from daecore.retrieval.build import global_build, state
 from daecore.retrieval.build.ledger_candidate import (
     CandidateWorkspace,
+    CannotContinue,
     LossNotProven,
     build_ledger_candidate,
 )
@@ -116,18 +117,28 @@ class _Workspaces:
         An unpublished candidate sits at the next generation's path, which the next build reserves and clears, so
         the tests read a copy that no later build can replace.
         """
-        target = self.target = generations.begin_generation(self.config.index_path)
+        self.target = generations.begin_generation(self.config.index_path)
+        return self._build(prepared or tuple(self.workspace(workspace_id) for workspace_id in workspace_ids),
+                           cold=cold, adopted=False)
+
+    def resume(self, *workspace_ids: str, prepared: tuple[CandidateWorkspace, ...] = (),
+               cold: bool = False) -> tuple[Path, dict]:
+        """Continue the candidate an earlier build left at ``target``, for the named workspaces resolved now or for
+        workspaces resolved earlier, and return a copy of it."""
+        return self._build(prepared or tuple(self.workspace(workspace_id) for workspace_id in workspace_ids),
+                           cold=cold, adopted=True)
+
+    def _build(self, workspaces: tuple[CandidateWorkspace, ...], *, cold: bool, adopted: bool) -> tuple[Path, dict]:
         memory_embedder = _Embedder()
         self.memory_embedded = memory_embedder.texts
         with mock.patch.object(embedders, 'make_embedder', return_value=_Embedder()):
             result = build_ledger_candidate(
-                self.config,
-                workspaces=prepared or tuple(self.workspace(workspace_id) for workspace_id in workspace_ids),
-                candidate_path=target, serving_path=self.served_path(), embed=self.embed, embedder=memory_embedder,
-                target_encryption_key=None, now=_NOW, reuse_inference_artifacts=not cold)
+                self.config, workspaces=workspaces, candidate_path=self.target, serving_path=self.served_path(),
+                embed=self.embed, embedder=memory_embedder, target_encryption_key=None, now=_NOW,
+                reuse_inference_artifacts=not cold, adopted=adopted)
         self.built += 1
-        kept = self.tmp_path / f'candidate-{self.built}-{target.name}'
-        connections.snapshot_index_copy(target, kept)
+        kept = self.tmp_path / f'candidate-{self.built}-{self.target.name}'
+        connections.snapshot_index_copy(self.target, kept)
         return kept, result
 
     def add(self, workspace_id: str, files: dict[str, bytes]) -> None:
@@ -902,22 +913,67 @@ def test_a_sealed_candidate_whose_ledger_changed_no_longer_matches_its_receipt(t
             state.verify_finalized_build_receipt(conn, receipt)
 
 
-class _Stopped(Exception):
-    """The build stopped here, as a crash would stop it."""
+class _Stopped(BaseException):
+    """The build stopped here, as a crash would stop it: no step may take it for one file's failure."""
 
 
-def _stopped(workspaces: _Workspaces, monkeypatch, *workspace_ids: str) -> Path:
-    """Build a candidate that stops right after its rows and file ledger are sealed, and return it."""
+def _stopped(workspaces: _Workspaces, monkeypatch, *workspace_ids: str, at: str = 'sealed rows') -> Path:
+    """Build a candidate that stops ``at`` one point, and return it: right after its rows and file ledger are
+    sealed, just before its seal (vectors and memories done), right after its first file's transaction commits, or
+    inside its second file's transaction."""
+    from daecore.retrieval import file_ingest
     from daecore.retrieval.build import vectors
+    from daecore.testing import crashpoints
 
     def stop(*_args, **_kwargs):
         raise _Stopped
 
+    def at_boundary(name):
+        def call(boundary):
+            if boundary == name:
+                raise _Stopped
+        return call
+
+    def after_first(real):
+        def call(*args, **kwargs):
+            real(*args, **kwargs)
+            raise _Stopped
+        return call
+
+    def inside_second(real):
+        # The second file in path order is b.md: its transaction stops at its first new passage.
+        def call(conn, *, chunk, **kwargs):
+            if chunk.get('source_path') == 'docs/b.md':
+                raise _Stopped
+            return real(conn, chunk=chunk, **kwargs)
+        return call
+
     with monkeypatch.context() as patch:
-        patch.setattr(vectors, 'embed_missing_vectors', stop)
+        if at == 'sealed rows':
+            patch.setattr(vectors, 'embed_missing_vectors', stop)
+        elif at == 'before the seal':
+            patch.setattr(crashpoints, 'crashpoint', at_boundary('build-memory-projection-committed'))
+        elif at == 'after a file':
+            patch.setattr(file_ingest, 'ingest_file', after_first(file_ingest.ingest_file))
+        else:
+            patch.setattr(chunk_projection, 'insert_chunk', inside_second(chunk_projection.insert_chunk))
         with pytest.raises(_Stopped):
             workspaces.candidate(*workspace_ids)
     return workspaces.target
+
+
+def _reads(monkeypatch) -> list[str]:
+    """The files the ingestion step is given from now on."""
+    from daecore.retrieval import file_ingest
+
+    read, real = [], file_ingest.ingest_file
+
+    def call(config, source, path, **kwargs):
+        read.append(Path(path).name)
+        return real(config, source, path, **kwargs)
+
+    monkeypatch.setattr(file_ingest, 'ingest_file', call)
+    return read
 
 
 def _assess(path: Path, *, basis_sha256: str | None = None):
@@ -1008,3 +1064,128 @@ def test_a_sealed_ledger_candidate_is_assessed_by_its_receipt(tmp_path):
     sealed = _assess(workspaces.target)
     assert (sealed.compatibility, sealed.finalized) == (CandidateCompatibility.EXACT, True)
     assert _assess(workspaces.target, basis_sha256='0' * 64).compatibility is CandidateCompatibility.REJECT
+
+
+def _build_id(path: Path) -> str:
+    with closing(connections.open_db(path)) as conn:
+        receipt = state.read_finalized_build_receipt(conn)
+        return receipt.build_id if receipt is not None else state.read_build_manifest(conn).build_id
+
+
+def _forced_fresh(workspaces: _Workspaces) -> None:
+    """Make the served generation one a warm build cannot copy, so it starts empty."""
+    with closing(connections.open_db(workspaces.served_path())) as conn:
+        metadata.set_meta(conn, 'passage_total_tokens', '1')
+        conn.commit()
+
+
+@pytest.mark.parametrize('start', ['copy', 'fresh'])
+@pytest.mark.parametrize('at', ['sealed rows', 'before the seal', 'after a file', 'inside a file'])
+def test_a_stopped_build_continues_to_what_a_clean_build_holds_reading_only_what_it_had_not_kept(
+        tmp_path, monkeypatch, start, at):
+    names = ('a.md', 'b.md', 'c.md')
+    workspaces = _Workspaces(tmp_path, {'ws-a': {name: _note(name) for name in names}})
+    for name in names:
+        workspaces.write('ws-a', name, _note(name) + b'edited')
+    if start == 'fresh':
+        _forced_fresh(workspaces)
+    stopped = _stopped(workspaces, monkeypatch, 'ws-a', at=at)
+    started_as = _build_id(stopped)
+    with closing(connections.open_db(stopped)) as conn:
+        began = state.read_ledger_build_record(conn).watermark_epoch
+    read = _reads(monkeypatch)
+
+    resumed, result = workspaces.resume('ws-a')
+    read = list(read)
+    clean, _result = workspaces.candidate('ws-a')
+
+    assert result['start'] == start and _build_id(resumed) == started_as
+    # It keeps the instant taken before the first read, so an edit made since still reads as newer than it.
+    with closing(connections.open_db(resumed)) as conn:
+        assert metadata.get_meta(conn, 'indexed_at') == str(began)
+    # The files whose transactions committed are not read again; one stopped inside its transaction is.
+    assert sorted(read) == {'sealed rows': [], 'before the seal': [], 'after a file': ['b.md', 'c.md'],
+                            'inside a file': ['b.md', 'c.md']}[at]
+    assert_semantic_equivalent(resumed, clean, exact_vector_ids=frozenset(_passage_ids(clean, 'ws-a')))
+    assert all(_history(resumed, f'docs/{name}') == _history(clean, f'docs/{name}') for name in names)
+
+
+def test_a_stopped_build_continues_with_a_file_edited_after_it_stopped(tmp_path, monkeypatch):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {name: _note(name) for name in ('a.md', 'b.md')}})
+    workspaces.write('ws-a', 'a.md', _note('a.md') + b'edited')
+    _stopped(workspaces, monkeypatch, 'ws-a')
+    workspaces.write('ws-a', 'b.md', _note('b.md') + b'edited after the stop')
+    read = _reads(monkeypatch)
+
+    resumed, _result = workspaces.resume('ws-a')
+    read = list(read)
+    clean, _result = workspaces.candidate('ws-a')
+
+    assert read == ['b.md']
+    assert_semantic_equivalent(resumed, clean, exact_vector_ids=frozenset(_passage_ids(clean, 'ws-a')))
+
+
+def test_a_stopped_build_cannot_continue_once_its_basis_changed(tmp_path, monkeypatch):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    _stopped(workspaces, monkeypatch, 'ws-a')
+    _change_policy('ws-a')
+
+    with pytest.raises(CannotContinue, match='another basis'):
+        workspaces.resume('ws-a')
+
+
+def test_a_cold_build_never_continues_a_stopped_candidate(tmp_path, monkeypatch):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    _stopped(workspaces, monkeypatch, 'ws-a')
+
+    with pytest.raises(ValueError, match='cold build starts new'):
+        workspaces.resume('ws-a', cold=True)
+
+
+def test_a_stopped_candidate_whose_sealed_rows_changed_is_not_written_to(tmp_path, monkeypatch):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {name: _note(name) for name in ('a.md', 'b.md')}})
+    stopped = _stopped(workspaces, monkeypatch, 'ws-a')
+    with closing(connections.open_db(stopped)) as conn:
+        conn.execute("DELETE FROM ledger_files WHERE source_path = 'docs/b.md'")
+        conn.commit()
+    read = _reads(monkeypatch)
+
+    with pytest.raises(BuildStateIntegrityError, match='ledger'):
+        workspaces.resume('ws-a')
+    assert read == []
+
+
+@pytest.mark.parametrize(('goes', 'refusal'), [('before the build resolves it', 'another basis'),
+                                               ('after the build resolves it', 'can no longer bring up to date: ws-a')])
+@pytest.mark.parametrize('start', ['copy', 'fresh'])
+def test_a_stopped_build_that_changed_a_workspace_now_unavailable_starts_new_instead(tmp_path, monkeypatch, start,
+                                                                                     goes, refusal):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {name: _note(name) for name in ('a.md', 'b.md')}})
+    for name in ('a.md', 'b.md'):
+        workspaces.write('ws-a', name, _note(name) + b'edited')
+    if start == 'fresh':
+        _forced_fresh(workspaces)
+        # Even with the operator's leave to drop it, rows the stopped run wrote must not outlive the workspace.
+        monkeypatch.setenv('DAECORE_ALLOW_EMPTY_REBUILD', '1')
+    _stopped(workspaces, monkeypatch, 'ws-a', at='after a file')
+    # Without its folder, a workspace resolves to nothing, which changes the contract and so the basis.
+    prepared = (workspaces.workspace('ws-a'),) if goes == 'after the build resolves it' else ()
+    workspaces.roots['ws-a'].rename(tmp_path / 'ws-a-away')
+    read = _reads(monkeypatch)
+
+    with pytest.raises(CannotContinue, match=refusal):
+        workspaces.resume('ws-a', prepared=prepared)
+    assert read == []
+
+
+def test_a_sealed_candidate_is_not_continued_or_written_to(tmp_path):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    workspaces.candidate('ws-a')
+    with closing(connections.open_db(workspaces.target)) as conn:
+        receipt = state.read_finalized_build_receipt(conn)
+
+    with pytest.raises(ValueError, match='sealed candidate is published'):
+        workspaces.resume('ws-a')
+    with closing(connections.open_db(workspaces.target)) as conn:
+        assert state.read_finalized_build_receipt(conn) == receipt
+        state.verify_finalized_build_receipt(conn, receipt)
