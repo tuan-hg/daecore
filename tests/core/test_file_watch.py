@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import threading
 
 import pytest
@@ -295,3 +296,91 @@ def test_timed_out_reader_start_must_be_cleaned_before_retry(tmp_path, monkeypat
     finally:
         release.set()
         observer.unschedule_all()
+
+
+def _wait_for(condition, seconds: float = 10.0) -> None:
+    import time
+
+    deadline = time.monotonic() + seconds
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows directory change reads')
+def test_a_burst_too_large_for_a_read_is_reported_as_lost_events(tmp_path, monkeypatch):
+    import time
+
+    from watchdog.events import FileSystemEventHandler
+    from watchdog.observers import winapi
+
+    # One record barely fits, so the system discards a burst and completes the read with no data.
+    monkeypatch.setattr(winapi, 'BUFFER_SIZE', 64)
+    lost = []
+    observer = file_watch.create_observer(on_lost=lost.append)
+    observer.schedule(FileSystemEventHandler(), str(tmp_path), recursive=True)
+    observer.start()
+    try:
+        time.sleep(0.5)
+        idle = list(lost)
+        for number in range(200):
+            (tmp_path / f'file-{number}.md').write_text('x', encoding='utf-8')
+        _wait_for(lambda: lost)
+    finally:
+        observer.stop()
+        observer.join()
+
+    # Starting, the empty startup notice and waiting lose nothing; stopping reports nothing either.
+    assert idle == [] and lost and set(lost) == {str(tmp_path)}
+
+
+def test_macos_reports_dropped_events_and_folders_to_rescan():
+    from types import SimpleNamespace
+
+    def event(**flags):
+        return SimpleNamespace(**{'must_scan_subdirs': False, 'is_user_dropped': False, 'is_kernel_dropped': False,
+                                  **flags})
+
+    assert not file_watch.events_lost([event(), event()])
+    for flag in ('must_scan_subdirs', 'is_user_dropped', 'is_kernel_dropped'):
+        assert file_watch.events_lost([event(), event(**{flag: True})])
+
+
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='Linux inotify')
+def test_an_inotify_queue_overflow_is_reported_with_its_root(tmp_path):
+    from watchdog.events import FileSystemEventHandler
+
+    lost = []
+    observer = file_watch.create_observer(on_lost=lost.append)
+    observer.schedule(FileSystemEventHandler(), str(tmp_path), recursive=True)
+    observer.start()
+    try:
+        next(iter(observer.emitters))._inotify.on_queue_overflow()
+    finally:
+        observer.stop()
+        observer.join()
+    assert lost == [str(tmp_path)]
+
+
+@pytest.mark.skipif(sys.platform != 'darwin', reason='macOS FSEvents')
+def test_an_fsevents_batch_with_dropped_events_is_reported_with_its_root(tmp_path):
+    from watchdog.events import FileSystemEventHandler
+
+    class Dropped:
+        """A native event whose only flag says events were dropped."""
+
+        path, inode, flags, event_id = str(tmp_path), 0, 0, 0
+        is_user_dropped = True
+
+        def __getattr__(self, name):
+            return False
+
+    lost = []
+    observer = file_watch.create_observer(on_lost=lost.append)
+    observer.schedule(FileSystemEventHandler(), str(tmp_path), recursive=True)
+    observer.start()
+    try:
+        next(iter(observer.emitters)).queue_events(0, [Dropped()])
+    finally:
+        observer.stop()
+        observer.join()
+    assert lost == [str(tmp_path)]

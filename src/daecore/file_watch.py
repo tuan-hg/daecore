@@ -1,8 +1,14 @@
-"""Filesystem observers with shared Windows notification and handle ownership."""
+"""Filesystem observers with shared Windows notification and handle ownership.
+
+Each system tells a watcher in its own way that it dropped events: on Windows a read completes with no data or
+asks for the folder to be listed again, the Linux queue overflows, and macOS flags dropped events or a folder to
+rescan. An observer reports each of these to its caller with the watched root, so the caller can sweep it.
+"""
 from __future__ import annotations
 
 import sys
 import threading
+from collections.abc import Callable, Iterable
 
 # Access, ACL and attribute changes are not edits to source content. Watchdog
 # reads this process-wide mask on each native directory read.
@@ -14,6 +20,14 @@ _WINDOWS_EDIT_NOTIFY_FLAGS = (
     'FILE_NOTIFY_CHANGE_CREATION',
 )
 _ERROR_NOT_FOUND = 1168  # CancelIoEx found no outstanding I/O on this handle.
+_ERROR_NOTIFY_ENUM_DIR = 1022  # The system kept no changes for this read: the folder must be listed again.
+
+LostEvents = Callable[[str], None]
+
+
+def events_lost(events: Iterable) -> bool:
+    """Whether a batch of macOS FSEvents says events were dropped or a folder must be scanned again."""
+    return any(event.must_scan_subdirs or event.is_user_dropped or event.is_kernel_dropped for event in events)
 
 
 def narrow_windows_notify_flags() -> None:
@@ -78,13 +92,57 @@ def _stop_windows_reader(reader) -> None:
         reader._reader_thread = None
 
 
-def create_observer():
-    """Construct an observer whose native cleanup tolerates repeated stops."""
+def _report_lost_events(observer, on_lost: LostEvents) -> None:
+    """Make a Linux or macOS observer report lost events with the root they concern.
+
+    A polling observer compares listings and loses nothing, so it is left as it is.
+    """
+    if sys.platform.startswith('linux'):
+        from watchdog.observers.inotify import InotifyEmitter as native
+    elif sys.platform == 'darwin':
+        from watchdog.observers.fsevents import FSEventsEmitter as native
+    else:
+        return
+    emitter_class = observer._emitter_class
+    if not issubclass(emitter_class, native):
+        return
+
+    if sys.platform.startswith('linux'):
+        class Reporting(emitter_class):
+            def on_thread_start(self):
+                super().on_thread_start()
+                group, path = self._inotify, self.watch.path
+                rebuild = group.on_queue_overflow
+
+                def overflowed():
+                    # The queue overflowed: watchdog rebuilds the watches, and the root needs a sweep.
+                    rebuild()
+                    on_lost(path)
+
+                group.on_queue_overflow = overflowed
+    else:
+        class Reporting(emitter_class):
+            def queue_events(self, timeout, events):
+                if events_lost(events):
+                    on_lost(self.watch.path)
+                super().queue_events(timeout, events)
+
+    observer._emitter_class = Reporting
+
+
+def create_observer(on_lost: LostEvents | None = None):
+    """Construct an observer whose native cleanup tolerates repeated stops.
+
+    ``on_lost`` is called with a watched root whenever the system reports that it dropped events under it.
+    """
     from watchdog.observers import Observer
 
     narrow_windows_notify_flags()
     if sys.platform != 'win32':
-        return Observer()
+        observer = Observer()
+        if on_lost is not None:
+            _report_lost_events(observer, on_lost)
+        return observer
 
     # Preserve polling fallback and replacement factories without importing a
     # backend that watchdog itself could not load.
@@ -95,6 +153,7 @@ def create_observer():
     from watchdog.observers import winapi
     from watchdog.observers.api import BaseObserver
 
+    lost = on_lost or (lambda _path: None)
     reader_type = getattr(winapi, 'DirectoryChangeReader', None)
     if reader_type is not None:
         class OwnedWindowsReader(reader_type):
@@ -109,7 +168,18 @@ def create_observer():
                     count = winapi.DWORD()
                     self._buf_queue.put((b'', self._extended))
                     while not self._should_stop:
-                        self._run_inner(handle, buffer, count)
+                        count.value = 0
+                        try:
+                            self._run_inner(handle, buffer, count)
+                        except OSError as exc:
+                            if getattr(exc, 'winerror', None) != _ERROR_NOTIFY_ENUM_DIR:
+                                raise
+                            lost(self._path)
+                            continue
+                        # A read that completes with no data while the reader runs means the system discarded
+                        # the changes it could not hold; the empty startup notice above is not one.
+                        if count.value == 0 and not self._should_stop:
+                            lost(self._path)
                 finally:
                     with self._lock:
                         self._should_stop = True

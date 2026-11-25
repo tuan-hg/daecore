@@ -536,3 +536,73 @@ def test_an_ignore_file_edit_in_the_tree_leaves_out_exactly_the_files_it_names(t
     policy = workspace.apply_policy(_T0)
     assert (policy.applied, policy.withdrawn, policy.sweep.due) == (True, ('notes/b.md',), {})
     assert workspace.row('notes/a.md').verdict == 'indexed'
+
+
+def test_a_sweep_owed_is_paid_only_by_a_complete_sweep_that_started_after_every_loss(tmp_path):
+    workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE})
+    with workspace.connect() as conn:
+        sweep.owe_sweep(conn, 'ws-a', 'lost events', _T0 + timedelta(minutes=1))
+        sweep.owe_sweep(conn, 'ws-a', 'lost events again', _T0 + timedelta(minutes=3))
+    owed = workspace.workspace()
+    # The first cause stands, with the time of the latest loss.
+    assert (datetime.fromisoformat(owed.sweep_owed_at), owed.sweep_owed_reason) == (
+        _T0 + timedelta(minutes=3), 'lost events')
+
+    # A sweep that started between the two losses answers only the first: it may have passed the folder the second
+    # one changed before that loss was reported.
+    workspace.sweep(_T0 + timedelta(minutes=2))
+    assert workspace.workspace().sweep_owed_at is not None
+    workspace.sweep(_T0 + timedelta(minutes=3))
+    assert workspace.workspace().sweep_owed_at is not None
+    workspace.sweep(_T0 + timedelta(minutes=4))
+    assert (workspace.workspace().sweep_owed_at, workspace.workspace().sweep_owed_reason) == (None, None)
+
+
+def test_a_sweep_that_could_not_fingerprint_a_marked_file_does_not_pay_what_is_owed(tmp_path):
+    workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE})
+    # Written now and read at once, so its row carries a recheck mark the next sweep must fingerprint.
+    workspace.write('docs/a.md', _NOTE + b'again')
+    workspace.settle(_T0)
+    assert workspace.row('docs/a.md').recheck
+    with workspace.connect() as conn:
+        sweep.owe_sweep(conn, 'ws-a', 'lost events', _T0)
+
+    with _locked('a.md'):
+        incomplete = workspace.sweep(_T0 + timedelta(minutes=1))
+    assert (incomplete.complete, workspace.workspace().sweep_owed_reason) == (False, 'lost events')
+    assert workspace.sweep(_T0 + timedelta(minutes=2)).complete
+    assert workspace.workspace().sweep_owed_at is None
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows directory change reads')
+def test_a_burst_that_drops_events_ends_with_every_changed_file_marked_due(tmp_path, monkeypatch):
+    from watchdog.events import FileSystemEventHandler
+    from watchdog.observers import winapi
+
+    from daecore import file_watch
+
+    files = {f'docs/n{number:02}.md': _NOTE + f'note {number}'.encode() for number in range(20)}
+    workspace = _Workspace(tmp_path, files)
+    monkeypatch.setattr(winapi, 'BUFFER_SIZE', 64)
+
+    def owe(_root: str) -> None:
+        with workspace.connect() as conn:
+            sweep.owe_sweep(conn, 'ws-a', 'lost events', _T0)
+
+    observer = file_watch.create_observer(on_lost=owe)
+    observer.schedule(FileSystemEventHandler(), str(workspace.root), recursive=True)
+    observer.start()
+    try:
+        for key, data in files.items():
+            workspace.write(key, data + b' edited')
+        deadline = time.monotonic() + 10
+        while workspace.workspace().sweep_owed_at is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+    finally:
+        observer.stop()
+        observer.join()
+
+    assert workspace.workspace().sweep_owed_reason == 'lost events'
+    result = workspace.sweep(_T0 + timedelta(minutes=1))
+    assert result.due == {key: 'changed' for key in files}
+    assert workspace.workspace().sweep_owed_at is None
