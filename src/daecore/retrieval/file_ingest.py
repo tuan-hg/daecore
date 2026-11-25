@@ -209,7 +209,7 @@ class _Step:
         lane, name = ledger_rows.lane_of(self.source)
         row = replace(self.row, **self.observed, **_NO_ATTEMPT, queued_at=None)
         if (row.lane, row.source_name) != (lane, name):
-            row = replace(row, lane=lane, source_name=name)
+            row = replace(row, lane=lane, source_name=name, selected_as=None)
         row = ledger_rows.stamped(row, capture.stamp)
         self._write(row)
         return IngestResult('reused', row)
@@ -309,7 +309,12 @@ class _Step:
                        verdict_identity=row.observed_identity, verdict_at=row.observed_at)
 
     def _write(self, row: LedgerFile, change: file_passages.PassageChange | None = None) -> None:
-        """Write the passage change and the row in one transaction."""
+        """Write the passage change and the row in one transaction.
+
+        The row keeps the path its owner's walk reached the file by while it keeps that owner: a read does not see it.
+        """
+        if self.row is not None and (self.row.lane, self.row.source_name) == (row.lane, row.source_name):
+            row = replace(row, selected_as=self.row.selected_as)
         self.conn.execute('BEGIN')
         try:
             if change is not None:

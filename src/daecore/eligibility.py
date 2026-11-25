@@ -474,16 +474,17 @@ def expand_paths(source_path: str, files: Sequence[str], repo_root: Path) -> lis
     """Return sorted, resolved, unique members of a declared source."""
     visited: list[Path] = []
     visit_source_files(source_path, files, repo_root, visited.append)
-    return _members(visited, repo_root)
+    return [contained for contained, _ in _members(visited, repo_root)]
 
 
-def _members(visited: Iterable[Path], repo_root: Path) -> list[Path]:
-    """The paths a declaration visited as its members: resolved, each file once, in a stable order."""
-    contained_by_identity: dict[str, Path] = {}
+def _members(visited: Iterable[Path], repo_root: Path) -> list[tuple[Path, Path]]:
+    """The paths a declaration visited as its members, each file once in a stable order: its resolved path, and the
+    path the walk first reached it by."""
+    chosen: dict[str, tuple[Path, Path]] = {}
     for path in visited:
         contained = _ensure_within_repo(path, repo_root)
-        contained_by_identity[_member_identity(contained)] = contained
-    return sorted(contained_by_identity.values(), key=_member_identity)
+        chosen.setdefault(_member_identity(contained), (contained, path))
+    return [chosen[identity] for identity in sorted(chosen)]
 
 
 @dataclass(frozen=True)
@@ -495,6 +496,9 @@ class Observed:
     mtime_ns: int
     identity: str | None
     locality: str              # 'local', or 'nonlocal' when a cloud provider keeps the content elsewhere
+    # A declared file's path below its owner's folder as the owner's walk reached it, links included; empty when
+    # the declaration names the file itself.
+    spelling: str | None = None
 
 
 @dataclass(frozen=True)
@@ -515,6 +519,15 @@ class Survey:
     unlisted_declarations: frozenset[str] = frozenset()
     # Each ignore file the rules read: its path, whether it lies in a working tree, and its digest.
     ignore_files: tuple[tuple[str, bool, str | None], ...] = ()
+    # The declarations in stanza order, the order in which they take files.
+    declarations: tuple[str, ...] = ()
+
+    def provisional(self, seen: Observed) -> bool:
+        """Whether a file's owner here rests on a declaration before it that could not be listed, which may select
+        it: discovery comes after every declaration."""
+        earlier = (self.declarations[:self.declarations.index(seen.source_name)] if seen.lane == 'declared'
+                   else self.declarations)
+        return not self.unlisted_declarations.isdisjoint(earlier)
 
 
 class SurveyWalk:
@@ -575,7 +588,7 @@ class SurveyWalk:
             self.unlisted[declaration.path] = f'declaration {declaration.name!r}: its path leads to no file or folder'
         else:
             self.matches[declaration.name] = len(members)
-            for member in members:
+            for member, reached in members:
                 key = logical_relative_path(member, self.root)
                 if key in self.files or key in self.unexamined:
                     continue  # The first declaration that selects a file owns it.
@@ -584,7 +597,8 @@ class SurveyWalk:
                 except OSError as exc:
                     self.unexamined[key] = f'stat failed: {exception_text.error_kind(exc)}'
                     continue
-                self.files[key] = _observed('declared', declaration.name, info)
+                spelling = reached.relative_to(walk.anchor).as_posix()
+                self.files[key] = _observed('declared', declaration.name, info, '' if spelling == '.' else spelling)
             return
         self.unlisted_declarations.add(declaration.name)
 
@@ -618,13 +632,14 @@ class SurveyWalk:
         return Survey(self.files, self.unexamined, self.unlisted, tuple(sorted(pruned)),
                       not (self.errors or self.unexamined or self.unlisted), self.errors[0] if self.errors else None,
                       self.matches, frozenset(self.unlisted_declarations),
-                      self.ignore_rules.ignore_files() if self.ignore_rules is not None else ())
+                      self.ignore_rules.ignore_files() if self.ignore_rules is not None else (),
+                      tuple(declaration.name for declaration, _, _ in self.declared))
 
 
-def _observed(lane: str, name: str | None, info: os.stat_result) -> Observed:
+def _observed(lane: str, name: str | None, info: os.stat_result, spelling: str | None = None) -> Observed:
     from daecore.source_capture import content_locality, file_identity
 
-    return Observed(lane, name, info.st_size, info.st_mtime_ns, file_identity(info), content_locality(info))
+    return Observed(lane, name, info.st_size, info.st_mtime_ns, file_identity(info), content_locality(info), spelling)
 
 
 def survey_workspace(

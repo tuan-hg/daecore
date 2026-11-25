@@ -183,13 +183,13 @@ def test_a_declaration_that_cannot_be_listed_is_reported_and_the_others_are_kept
 def test_each_declaration_takes_in_the_shared_walk_what_its_own_expansion_takes(tmp_path):
     root = tmp_path / 'ws'
     _notes(root, 'docs/guide.md', 'docs/sub/deep.md', 'docs/sub/skip.md', 'real/docs/linked.md', 'build/out.md',
-           'notes/café.md', 'notes/plan.md', 'elsewhere/x.md')
+           'notes/café.md', 'notes/plan.md', 'elsewhere/x.md', 'top.md')
     (root / 'docs' / 'table.csv').write_text('a,b\n', encoding='utf-8')
     (root / '.gitignore').write_text('build/\n', encoding='utf-8')
     _link(root / 'docs-link', root / 'real' / 'docs')
     _link(root / 'docs' / 'alias', root / 'elsewhere')
-    # Overlapping and nested declarations, one whose path is a link, one inside a folder discovery leaves out, and
-    # one naming a file that is not ASCII.
+    # Overlapping and nested declarations, one whose path is a link, one inside a folder discovery leaves out, one
+    # naming a file that is not ASCII, and one naming a file itself.
     declarations = [
         _declared('all-docs', 'docs', ['*']),
         _declared('guide', 'docs', ['guide.md']),
@@ -197,6 +197,7 @@ def test_each_declaration_takes_in_the_shared_walk_what_its_own_expansion_takes(
         _declared('linked', 'docs-link', ['*']),
         _declared('built', 'build', ['out.md']),
         _declared('notes', 'notes', ['café.md']),
+        _declared('one', 'top.md'),
     ]
 
     survey = _survey(root, declarations)
@@ -211,8 +212,15 @@ def test_each_declaration_takes_in_the_shared_walk_what_its_own_expansion_takes(
     assert survey.declared_matches == {name: len(keys) for name, keys in expanded.items()}
     assert owners == {'docs/guide.md': 'all-docs', 'docs/sub/deep.md': 'all-docs', 'docs/sub/skip.md': 'all-docs',
                       'docs/table.csv': 'all-docs', 'elsewhere/x.md': 'all-docs', 'real/docs/linked.md': 'linked',
-                      'build/out.md': 'built', 'notes/café.md': 'notes'}
+                      'build/out.md': 'built', 'notes/café.md': 'notes', 'top.md': 'one'}
     assert survey.files['notes/plan.md'].lane == 'discovered' and survey.complete
+    # Each declared file keeps the path below its owner's folder that the owner's walk reached it by, through a link
+    # where one led there; a declaration naming the file itself leaves it empty, and discovery keeps none.
+    assert {key: seen.spelling for key, seen in survey.files.items()} == {
+        'docs/guide.md': 'guide.md', 'docs/sub/deep.md': 'sub/deep.md', 'docs/sub/skip.md': 'sub/skip.md',
+        'docs/table.csv': 'table.csv', 'elsewhere/x.md': 'alias/x.md', 'real/docs/linked.md': 'linked.md',
+        'build/out.md': 'out.md', 'notes/café.md': 'café.md', 'top.md': '', 'notes/plan.md': None}
+    assert survey.declarations == ('all-docs', 'guide', 'nested', 'linked', 'built', 'notes', 'one')
 
 
 def test_a_folder_discovery_and_declarations_walk_is_listed_once(tmp_path):

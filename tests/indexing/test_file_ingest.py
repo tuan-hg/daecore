@@ -198,7 +198,7 @@ def test_a_confirmed_refusal_takes_its_new_owner(tmp_path):
                                              embed=_embed, now=_NOW)
         row = _stored(root, 'blank.md')['ledger']
         assert (result.action, row.verdict, row.verdict_fingerprint) == ('reused', 'left_out', original.verdict_fingerprint)
-        assert (row.lane, row.source_name) == ('declared', owner)
+        assert (row.lane, row.source_name, row.selected_as) == ('declared', owner, None)
 
 
 def test_a_locked_file_keeps_its_last_good_passages_and_waits_longer_each_time(tmp_path):

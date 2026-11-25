@@ -51,8 +51,10 @@ CREATE TABLE IF NOT EXISTS ledger_files (
     observed_locality      TEXT CHECK (observed_locality IS NULL OR observed_locality IN ('local', 'nonlocal', 'unknown')),
     observed_at            TEXT,
     queued_at              TEXT,
+    selected_as            TEXT,
     PRIMARY KEY (workspace_id, source_path),
     CHECK ((lane IS 'declared') = (source_name IS NOT NULL)),
+    CHECK (lane IS 'declared' OR selected_as IS NULL),
     CHECK ((stored_lane IS 'declared') = (stored_source_name IS NOT NULL)),
     CHECK ((passage_count IS NULL) = (stored_fingerprint IS NULL)
            AND (passage_count IS NULL) = (stored_reader IS NULL)
@@ -143,6 +145,9 @@ class LedgerFile:
     observed_at: str | None = None
     # When the file was first seen waiting to be read; kept across restarts and retries.
     queued_at: str | None = None
+    # A declared file's path below its owner's folder as the owner's last walk reached it, links included; empty when
+    # the declaration names the file itself, and unknown until a walk records it.
+    selected_as: str | None = None
 
 
 @dataclass(frozen=True)
@@ -228,11 +233,12 @@ def mark_due(conn, workspace_id: str, source_paths, queued_at: str) -> None:
 
 
 def move_files(conn, workspace_id: str, owners) -> None:
-    """Give files a new lane and owner, inside the caller's transaction; what their stored passages were built
-    under stays, so they keep serving until the ingestion step reads them again."""
+    """Give files their lane, owner and the path the owner's walk reached them by, inside the caller's transaction;
+    what their stored passages were built under stays, so they keep serving until the ingestion step reads them
+    again. ``owners`` maps each path to ``(lane, owner, selected_as)``."""
     conn.executemany(
-        'UPDATE ledger_files SET lane = ?, source_name = ? WHERE workspace_id = ? AND source_path = ?',
-        [(lane, name, workspace_id, path) for path, (lane, name) in owners.items()],
+        'UPDATE ledger_files SET lane = ?, source_name = ?, selected_as = ? WHERE workspace_id = ? AND source_path = ?',
+        [(lane, name, spelling, workspace_id, path) for path, (lane, name, spelling) in owners.items()],
     )
 
 

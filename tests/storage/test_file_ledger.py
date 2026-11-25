@@ -66,11 +66,13 @@ def test_an_index_without_the_ledger_is_refused_and_not_repaired(conn):
     LedgerFile('ws-a', 'docs/new.md', 'discovered', next_attempt_at='2026-11-25'),
     LedgerFile('ws-a', 'docs/new.md', 'discovered', observed_size=10, observed_at='2026-11-24'),
     replace(_INDEXED, observed_size=10, observed_mtime_ns=1, observed_at='2026-11-24', observed_locality='cloud'),
+    LedgerFile('ws-a', 'docs/new.md', 'discovered', selected_as='new.md'),
 ], ids=['declared without a name', 'discovered with a name', 'verdict on other bytes', 'left out with passages',
         'passages without a count', 'verdict without a reader', 'passages without a verdict', 'not a digest',
         'half an attempt', 'verdict without a reason', 'attempt fields without an attempt', 'half a verdict stamp',
         'a stamp without a verdict', 'a recheck mark without a stamp', 'crashes without an attempt',
-        'a next attempt without an attempt', 'half an observation', 'an unknown locality'])
+        'a next attempt without an attempt', 'half an observation', 'an unknown locality',
+        'a discovered file with a declared path'])
 def test_a_row_that_contradicts_itself_is_refused(conn, row):
     from daecore_core import sqlcipher
 
@@ -85,6 +87,7 @@ def test_stamps_observations_and_owed_work_read_back_as_written(conn):
         _INDEXED, verdict_size=10, verdict_mtime_ns=1_700_000_000_000_000_000, verdict_identity='a:1',
         verdict_at='2026-11-24T00:00:00Z', recheck=True, observed_size=10, observed_mtime_ns=1_700_000_000_000_000_000,
         observed_identity='a:1', observed_locality='local', observed_at='2026-11-24T00:00:00Z', queued_at='2026-11-24',
+        selected_as='linked/guide.md',
     )
     failing = LedgerFile('ws-a', 'notes/locked.md', 'discovered', attempt_cause='sharing_violation',
                          attempt_count=2, attempted_at='2026-11-24', attempt_crashes=1, next_attempt_at='2026-11-25')

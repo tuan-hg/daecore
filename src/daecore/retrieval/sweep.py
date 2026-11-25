@@ -75,10 +75,10 @@ def sweep_workspace(conn, workspace_id: str, root: Path, survey_for: Callable[[]
     """
     start = _started(conn, workspace_id)
     survey = survey_for()
-    found, new, marked, settled = _compare(conn, workspace_id, root, survey, sources=sources, now=now,
-                                           fingerprint_all=fingerprint_all, release_held=release_held)
+    found, new, marked, settled, owned = _compare(conn, workspace_id, root, survey, sources=sources, now=now,
+                                                  fingerprint_all=fingerprint_all, release_held=release_held)
     # A full check is done only when every file was fingerprinted.
-    if not _write(conn, workspace_id, survey, now, new=new, marked=marked, settled=settled,
+    if not _write(conn, workspace_id, survey, now, new=new, marked=marked, settled=settled, owned=owned,
                   full_check=fingerprint_all and found.complete, complete=found.complete, start=start):
         return SweepResult({}, {}, {}, {}, False)
     return found
@@ -116,7 +116,8 @@ def _commit_unless_overtaken(conn, workspace_id: str, epoch: int,
 
 def _compare(conn, workspace_id: str, root: Path, survey, *, sources: Mapping, now: datetime,
              fingerprint_all: bool = False, release_held: bool = False):
-    """What a survey shows against the ledger: the result, and the rows to add, mark due and settle."""
+    """What a survey shows against the ledger: the result; the rows to add, mark due and settle; and the rows whose
+    owner, or the path their owner's walk reached them by, changed."""
     rows = file_ledger.read_files(conn, workspace_id)
     root = Path(root)
     due: dict[str, str] = {}
@@ -125,9 +126,16 @@ def _compare(conn, workspace_id: str, root: Path, survey, *, sources: Mapping, n
     new: list[LedgerFile] = []
     marked: list[str] = []
     settled: list[tuple[str, str | None]] = []
+    owned: dict[str, tuple[str, str | None, str | None]] = {}
 
     for key, seen in survey.files.items():
         row = rows.get(key)
+        if row is not None and (row.lane, row.source_name) != (seen.lane, seen.source_name) and survey.provisional(seen):
+            # An earlier declaration that could not be listed may still select it: the owner it has stays.
+            seen = replace(seen, lane=row.lane, source_name=row.source_name, spelling=row.selected_as)
+        if row is not None and (row.lane, row.source_name, row.selected_as) != (seen.lane, seen.source_name,
+                                                                              seen.spelling):
+            owned[key] = (seen.lane, seen.source_name, seen.spelling)
         reason = _changed(row, seen, sources, key, now) if row is not None else 'new'
         if reason is None and row is not None and (row.recheck or fingerprint_all):
             reason = _fingerprinted(root, key, row, seen)
@@ -169,7 +177,8 @@ def _compare(conn, workspace_id: str, root: Path, survey, *, sources: Mapping, n
             due[key] = reason
             marked.append(key)
 
-    return SweepResult(due, owners, held, unexamined, survey.complete and not unexamined), new, marked, settled
+    return (SweepResult(due, owners, held, unexamined, survey.complete and not unexamined), new, marked, settled,
+            owned)
 
 
 def _changed(row: LedgerFile, seen, sources: Mapping, key: str, now: datetime) -> str | None:
@@ -259,7 +268,7 @@ def _new_row(workspace_id: str, key: str, seen, now: datetime) -> LedgerFile:
     at = ledger_rows.ledger_time(now)
     return LedgerFile(workspace_id, key, seen.lane, seen.source_name, observed_size=seen.size,
                       observed_mtime_ns=seen.mtime_ns, observed_identity=seen.identity,
-                      observed_locality=seen.locality, observed_at=at, queued_at=at)
+                      observed_locality=seen.locality, observed_at=at, queued_at=at, selected_as=seen.spelling)
 
 
 def _swept(current: LedgerWorkspace | None, workspace_id: str, survey, now: datetime, *,
@@ -303,13 +312,16 @@ def owe_sweep(conn, workspace_id: str, reason: str, now: datetime) -> None:
 
 
 def _write(conn, workspace_id: str, survey, now: datetime, *, new: list[LedgerFile], marked: list[str],
-           settled: list[tuple[str, str | None]], full_check: bool, complete: bool, start: _Start) -> bool:
-    """Add the new rows, mark the due ones and clear settled recheck marks, touching no other field: a row the
-    ingestion step wrote since the comparison keeps what it wrote. Returns whether the sweep was not overtaken."""
+           settled: list[tuple[str, str | None]], owned: Mapping, full_check: bool, complete: bool,
+           start: _Start) -> bool:
+    """Add the new rows, give rows their owner as the walk found it, mark the due ones and clear settled recheck
+    marks, touching no other field: a row the ingestion step wrote since the comparison keeps what it wrote.
+    Returns whether the sweep was not overtaken."""
     at = ledger_rows.ledger_time(now)
 
     def write(current: LedgerWorkspace | None) -> None:
         file_ledger.add_files(conn, new)
+        file_ledger.move_files(conn, workspace_id, owned)
         file_ledger.mark_due(conn, workspace_id, marked, at)
         for key, fingerprint in settled:
             file_ledger.settle_recheck(conn, workspace_id, key, fingerprint)
@@ -364,7 +376,7 @@ def apply_policy(conn, workspace_id: str, root: Path, survey_for: Callable[[], o
     """
     start = _started(conn, workspace_id)
     survey = survey_for()
-    found = _compare(conn, workspace_id, root, survey, sources=sources, now=now)[0]
+    found, _, _, _, owned = _compare(conn, workspace_id, root, survey, sources=sources, now=now)
     if not found.complete or found.held:
         def owe(current: LedgerWorkspace | None) -> None:
             file_ledger.write_workspace(conn, replace(
@@ -377,14 +389,13 @@ def apply_policy(conn, workspace_id: str, root: Path, survey_for: Callable[[], o
     withdrawn = tuple(sorted(key for key, reason in found.due.items() if reason in {'gone', 'ineligible'}))
     due = {key: reason for key, reason in found.due.items() if key not in withdrawn}
     new = [_new_row(workspace_id, key, survey.files[key], now) for key in due if key not in held_rows]
-    moved = {key: found.owners[key] for key in due if key in held_rows}
 
     def write(current: LedgerWorkspace | None) -> None:
         for key in withdrawn:
             file_ingest.withdraw_file(conn, workspace_id, key)
         file_ledger.add_files(conn, new)
-        file_ledger.move_files(conn, workspace_id, moved)
-        file_ledger.mark_due(conn, workspace_id, moved, at)
+        file_ledger.move_files(conn, workspace_id, owned)
+        file_ledger.mark_due(conn, workspace_id, [key for key in due if key in held_rows], at)
         file_ledger.write_workspace(conn, replace(
             _swept(current, workspace_id, survey, now, full_check=False, complete=found.complete,
                    covers=start.covers),

@@ -245,11 +245,14 @@ def test_a_new_file_stays_due_until_it_is_read_even_across_a_restart(tmp_path):
     workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE})
     workspace.write('docs/new.md', _NOTE + b'new')
     assert workspace.sweep(_T0).due == {'docs/new.md': 'new'}
+    assert workspace.row('docs/new.md').selected_as == 'new.md'
 
     # The process stops before the file is read; the next sweep, as after a restart, finds it due again.
     later = workspace.sweep(_T0 + timedelta(minutes=1))
     assert later.due == {'docs/new.md': 'new'}
     assert workspace.drain(later, _T0) == {'docs/new.md': 'indexed'}
+    # The read keeps the path its owner's walk reached the file by.
+    assert workspace.row('docs/new.md').selected_as == 'new.md'
     assert workspace.sweep(_T0 + timedelta(minutes=2)).due == {}
 
 
@@ -300,20 +303,33 @@ def test_a_loss_resting_on_a_declaration_that_cannot_be_listed_is_held_even_by_s
     assert (set(result.held), result.due) == (set(files), {})
 
 
-def test_a_loss_under_a_declared_link_that_leads_nowhere_is_held_even_by_sync(tmp_path):
-    root = tmp_path / 'ws-a'
-    old = time.time_ns() - 3_600_000_000_000
-    for number in range(2):
-        path = root / 'real' / f'r{number}.md'
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(_NOTE + f'record {number}'.encode())
-        os.utime(path, ns=(old, old))
+def _link(path: Path, target: Path) -> None:
     if os.name == 'nt':
         import _winapi
 
-        _winapi.CreateJunction(str(root / 'real'), str(root / 'linked'))
+        _winapi.CreateJunction(str(target), str(path))
     else:
-        (root / 'linked').symlink_to(root / 'real', target_is_directory=True)
+        path.symlink_to(target, target_is_directory=True)
+
+
+def _unlink(path: Path) -> None:
+    (os.rmdir if os.name == 'nt' else os.unlink)(path)
+
+
+def _written_before(root: Path, files: dict[str, bytes]) -> None:
+    """Write files well before any read, as `_Workspace` does, for a workspace that needs links before its build."""
+    old = time.time_ns() - 3_600_000_000_000
+    for key, data in files.items():
+        path = root / key
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        os.utime(path, ns=(old, old))
+
+
+def test_a_loss_under_a_declared_link_that_leads_nowhere_is_held_even_by_sync(tmp_path):
+    root = tmp_path / 'ws-a'
+    _written_before(root, {f'real/r{number}.md': _NOTE + f'record {number}'.encode() for number in range(2)})
+    _link(root / 'linked', root / 'real')
     workspace = _Workspace(tmp_path, {}, stanza=_DECLARED.format(name='linked'))
     shutil.rmtree(root / 'real')
 
@@ -321,6 +337,72 @@ def test_a_loss_under_a_declared_link_that_leads_nowhere_is_held_even_by_sync(tm
     result = workspace.sweep(_T0, release_held=True)
 
     assert (set(result.held), result.due) == ({'real/r0.md', 'real/r1.md'}, {})
+
+
+_THROUGH_LINK = '[[workspace."ws-a".sources]]\nname = "first"\npath = "docs"\nfiles = ["linked/x.md"]\n'
+_BY_NAME = '[[workspace."ws-a".sources]]\nname = "second"\npath = "real/x.md"\n'
+
+
+def _linked_workspace(tmp_path, stanza: str) -> _Workspace:
+    """One file in real/, which docs/linked leads to, under the given declarations."""
+    root = tmp_path / 'ws-a'
+    _written_before(root, {'real/x.md': _NOTE + b'linked'})
+    (root / 'docs').mkdir()
+    _link(root / 'docs' / 'linked', root / 'real')
+    return _Workspace(tmp_path, {}, stanza=stanza)
+
+
+def _passage_owners(workspace: _Workspace, key: str) -> set[str]:
+    with workspace.connect() as conn:
+        return {name for (name,) in conn.execute(
+            'SELECT DISTINCT source FROM chunks WHERE workspace_id = ? AND source_path = ?', ('ws-a', key))}
+
+
+def test_removing_the_first_owners_link_moves_the_file_to_the_next_declaration(tmp_path):
+    workspace = _linked_workspace(tmp_path, _THROUGH_LINK + _BY_NAME)
+    row = workspace.row('real/x.md')
+    assert (row.source_name, row.selected_as, row.stored_source_name) == ('first', 'linked/x.md', 'first')
+    _unlink(workspace.root / 'docs' / 'linked')
+
+    result = workspace.sweep(_T0 + timedelta(minutes=1))
+
+    # The later declaration names the file itself; its passages stay those the first built until it is read again.
+    row = workspace.row('real/x.md')
+    assert result.due == {'real/x.md': 'owner'}
+    assert (row.source_name, row.selected_as, row.stored_source_name, row.queued_at is not None) == (
+        'second', '', 'first', True)
+    workspace.drain(result, _T0 + timedelta(minutes=1))
+    assert (workspace.row('real/x.md').stored_source_name, _passage_owners(workspace, 'real/x.md')) == (
+        'second', {'second'})
+
+
+def test_a_new_path_to_the_same_file_is_recorded_without_reading_it(tmp_path):
+    workspace = _linked_workspace(tmp_path, _THROUGH_LINK.replace('linked/x.md', '*/x.md'))
+    _link(workspace.root / 'docs' / 'moved', workspace.root / 'real')
+    _unlink(workspace.root / 'docs' / 'linked')
+
+    result = workspace.sweep(_T0 + timedelta(minutes=1))
+
+    assert (result.due, workspace.row('real/x.md').selected_as) == ({}, 'moved/x.md')
+
+
+def test_an_owner_seen_while_an_earlier_declaration_cannot_be_listed_is_not_taken(tmp_path, monkeypatch):
+    from daecore import filesystem_walk
+
+    workspace = _linked_workspace(tmp_path, _THROUGH_LINK + _BY_NAME)
+    real = filesystem_walk.os.scandir
+
+    def scandir(path):
+        if os.path.basename(os.fspath(path).rstrip('\\/')) == 'docs':
+            raise PermissionError(13, 'denied', os.fspath(path))
+        return real(path)
+
+    monkeypatch.setattr(filesystem_walk.os, 'scandir', scandir)
+    # The first declaration may still select the file; only the second was seen to.
+    result = workspace.sweep(_T0 + timedelta(minutes=1))
+
+    row = workspace.row('real/x.md')
+    assert (result.due, row.source_name, row.selected_as) == ({}, 'first', 'linked/x.md')
 
 
 @pytest.mark.parametrize(('count', 'held'), [(10, False), (11, True)])
