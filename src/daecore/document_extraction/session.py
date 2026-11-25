@@ -12,9 +12,19 @@ from contextlib import ExitStack, contextmanager
 
 from daecore import runtime_use
 from daecore.document_extraction import limits
-from daecore.document_extraction.result import DocumentExtractionError, read_result
+from daecore.document_extraction.result import (
+    DecoderCrashed,
+    DecoderStartFailed,
+    DocumentExtractionError,
+    read_result,
+)
 from daecore.file_hash import sha256_file
-from daecore.input_budget import CaptureBudget, DocumentLimitExceeded, InputBudgetExceeded
+from daecore.input_budget import (
+    CaptureBudget,
+    DocumentLimitExceeded,
+    InputBudgetExceeded,
+    TimeLimitExceeded,
+)
 from daecore.operation_files import WorkArea
 from daecore.paths import home
 from daecore.relay_support.environment import child_environment
@@ -31,12 +41,15 @@ class _Worker:
         self.completed = 0
         self.timed_out = False
         self.reader = None
-        self.child = runtime_use.runtime_popen(
-            python_module_command('daecore.document_extraction.worker', str(request)),
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            env=child_environment(),
-            **(no_window_kwargs() if os.name == 'nt' else {'start_new_session': True}),
-        )
+        try:
+            self.child = runtime_use.runtime_popen(
+                python_module_command('daecore.document_extraction.worker', str(request)),
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                env=child_environment(),
+                **(no_window_kwargs() if os.name == 'nt' else {'start_new_session': True}),
+            )
+        except OSError as exc:
+            raise DecoderStartFailed(f'document extraction worker could not start: {exc}') from exc
 
     def extract(self, path, suffix, sha256, output):
         encoded = json.dumps([str(path), suffix, sha256, str(output)]).encode('utf-8')
@@ -57,11 +70,11 @@ class _Worker:
                 reply = response.get(timeout=limits.WORKER_SECONDS)
             except queue.Empty:
                 self.timed_out = True
-                raise DocumentLimitExceeded(
+                raise TimeLimitExceeded(
                     path, f'document extraction time limit exceeded ({limits.WORKER_SECONDS:g} seconds)') from None
         if reply != b'.':
-            raise DocumentExtractionError(f'{path}: document extraction worker failed; '
-                                          'check provider installation and worker resource limits')
+            raise DecoderCrashed(f'{path}: document extraction worker failed; '
+                                 'check provider installation and worker resource limits')
         self.reader.join()
         self.completed += 1
 
@@ -115,8 +128,8 @@ class ExtractionSession:
 
     One decoder heap is live per parent process. It is recycled after 32 inputs;
     every request retains its own externally enforced deadline. The OS memory cap
-    belongs to the decoder process, so a limit or failure in a reused decoder is
-    retried once in a fresh one before it counts. A document over its own limit
+    belongs to the decoder process, so a limit, a failure or a damaged-file result
+    in a reused decoder is retried once in a fresh one before it counts. A document over its own limit
     stops only its decoder, and the session serves the next document; any other
     failure closes the session. Exports keep raw snapshots and rederive results
     in the receiving process.
@@ -194,6 +207,12 @@ class ExtractionSession:
             try:
                 worker.extract(path, *key, output)
                 result = read_result(output, source=path, sha256=key[1])
+                if reused and result.disposition == 'malformed' and result.cause is None:
+                    # A damaged-file result from a decoder that served earlier documents proves nothing
+                    # about this one: only a fresh decoder's answer counts.
+                    worker.close()
+                    output.unlink(missing_ok=True)
+                    continue
             except (DocumentLimitExceeded, DocumentExtractionError) as exc:
                 # Earlier documents can leave the shared heap fragmented. A
                 # timeout is per request and is final; only a fresh decoder's

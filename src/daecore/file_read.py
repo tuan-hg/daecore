@@ -11,6 +11,9 @@ from pathlib import Path
 class FileChangedError(OSError):
     """The opened input no longer matches the inspected file."""
 
+    # A failure of the moment: the file is read again later, never judged by these bytes.
+    cause = 'input_changed'
+
 
 class FileTooLargeError(OSError):
     """The input holds more bytes than its reader's limit."""

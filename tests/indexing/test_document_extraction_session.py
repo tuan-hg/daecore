@@ -168,6 +168,102 @@ def test_a_document_over_its_own_limit_leaves_the_session_usable(tmp_path, monke
         assert session.extract(after, suffix='.html', sha256=sha256_file(after)).disposition == 'parsed'
 
 
+# A stand-in decoder that answers each request in one way, chosen by name.
+_ANSWER = '''
+import json, sys, time
+request, mode = sys.argv[1], sys.argv[2]
+if mode == 'unavailable':
+    sys.modules['lxml'] = sys.modules['lxml.etree'] = None
+from daecore.document_extraction import worker
+while sys.stdin.buffer.read(1) == b'.':
+    path, suffix, digest, output = json.loads(open(request, 'rb').read())
+    if mode == 'crash':
+        sys.exit(9)
+    if mode == 'hang':
+        time.sleep(120)
+    if mode in ('memory', 'reply'):
+        with open(output, 'x', encoding='utf-8') as result:
+            json.dump({'input_sha256': digest, 'text': '', 'extraction': {}, 'disposition': 'limit',
+                       'cause': 'memory', 'reason': 'document extraction memory limit exceeded (512 MiB)'}
+                      if mode == 'memory' else {'input_sha256': digest, 'disposition': 'parsed'}, result)
+    else:
+        worker.extract(path, suffix, digest, output)
+    sys.stdout.buffer.write(b'.')
+    sys.stdout.buffer.flush()
+'''
+
+
+@pytest.mark.parametrize(('mode', 'failure'), [
+    ('hang', 'TimeLimitExceeded'), ('memory', 'MemoryLimitExceeded'), ('crash', 'DecoderCrashed'),
+    ('reply', 'DecoderReplyRefused'), ('unavailable', 'DecoderStartFailed'), ('start', 'DecoderStartFailed'),
+])
+def test_each_decoder_failure_keeps_its_cause(tmp_path, monkeypatch, mode, failure):
+    from daecore import input_budget
+    from daecore.document_extraction import result
+    from daecore.subprocesses import python_command
+
+    path = fixtures.html(tmp_path / 'guide.html')
+    if mode == 'start':
+        monkeypatch.setattr(extraction, 'python_module_command', lambda *_args: [str(tmp_path / 'no-decoder.exe')])
+    else:
+        monkeypatch.setattr(extraction, 'python_module_command',
+                            lambda _module, request: [*python_command(_ANSWER), request, mode])
+    monkeypatch.setattr(extraction.limits, 'WORKER_SECONDS', 2.0)
+    expected = getattr(input_budget, failure, None) or getattr(result, failure)
+    with extraction.ExtractionSession() as session, pytest.raises(expected) as raised:
+        session.extract(path, suffix='.html', sha256=sha256_file(path))
+    # Typed for the classifier, while today's routes still catch the limit or the decoder failure they knew.
+    assert type(raised.value) is expected
+    assert raised.value.cause == {
+        'hang': 'time_limit', 'memory': 'memory_limit', 'crash': 'decoder_crash', 'reply': 'decoder_reply',
+        'unavailable': 'decoder_start', 'start': 'decoder_start'}[mode]
+
+
+_DAMAGED_AFTER = '''
+import json, sys
+from daecore.document_extraction import worker
+request, damaged_from, served = sys.argv[1], int(sys.argv[2]), 0
+while sys.stdin.buffer.read(1) == b'.':
+    path, suffix, digest, output = json.loads(open(request, 'rb').read())
+    if served >= damaged_from:
+        with open(output, 'x', encoding='utf-8') as result:
+            json.dump({'input_sha256': digest, 'text': '', 'extraction': {}, 'disposition': 'malformed',
+                       'reason': 'malformed_document'}, result)
+    else:
+        worker.extract(path, suffix, digest, output)
+    served += 1
+    sys.stdout.buffer.write(b'.')
+    sys.stdout.buffer.flush()
+'''
+
+
+def test_only_a_fresh_decoder_reports_a_damaged_file(tmp_path, monkeypatch):
+    from daecore.subprocesses import python_command
+
+    first, second = (fixtures.html(tmp_path / f'guide-{index}.html') for index in range(2))
+    second.write_bytes(second.read_bytes() + b'<!-- second -->')
+    # Each stand-in decoder calls every document after its first one damaged.
+    monkeypatch.setattr(extraction, 'python_module_command',
+                        lambda _module, request: [*python_command(_DAMAGED_AFTER), request, '1'])
+    with extraction.ExtractionSession() as session:
+        session.extract(first, suffix='.html', sha256=sha256_file(first))
+        reused = session._resources.worker.child
+        assert session.extract(second, suffix='.html', sha256=sha256_file(second)).disposition == 'parsed'
+        assert session._resources.worker.child.pid != reused.pid
+    monkeypatch.setattr(extraction, 'python_module_command',
+                        lambda _module, request: [*python_command(_DAMAGED_AFTER), request, '0'])
+    with extraction.ExtractionSession() as session:
+        assert session.extract(first, suffix='.html', sha256=sha256_file(first)).disposition == 'malformed'
+
+
+def test_bytes_that_change_while_decoded_say_so(tmp_path):
+    path = fixtures.html(tmp_path / 'guide.html')
+    with extraction.ExtractionSession() as session:
+        # The decoder reads bytes other than the ones the parent fingerprinted.
+        changed = session.extract(path, suffix='.html', sha256='0' * 64)
+    assert (changed.disposition, changed.reason, changed.cause) == ('malformed', 'source_changed', 'input_changed')
+
+
 def test_admission_inside_an_exception_handler_keeps_its_snapshots(tmp_path):
     from daecore.admission.receipt import receipt_for_workspace
 

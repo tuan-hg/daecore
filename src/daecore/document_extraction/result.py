@@ -8,7 +8,7 @@ from pathlib import Path
 
 from daecore.document_extraction.limits import RESULT_BYTES
 from daecore.file_read import open_checked_regular
-from daecore.input_budget import DocumentLimitExceeded, charge, limit_size
+from daecore.input_budget import DocumentLimitExceeded, MemoryLimitExceeded, charge, limit_size
 
 
 @dataclass(frozen=True)
@@ -17,10 +17,32 @@ class ExtractedDocument:
     extraction: dict
     disposition: str
     reason: str
+    # Set when the result says nothing about the document itself: its bytes changed while it was decoded.
+    cause: str | None = None
 
 
 class DocumentExtractionError(RuntimeError):
     """Decoder infrastructure failed; source membership must not be replaced."""
+
+    cause = 'decoder_failure'
+
+
+class DecoderCrashed(DocumentExtractionError):
+    """The decoder process ended without answering its request."""
+
+    cause = 'decoder_crash'
+
+
+class DecoderReplyRefused(DocumentExtractionError):
+    """The decoder answered with a result the parent will not use."""
+
+    cause = 'decoder_reply'
+
+
+class DecoderStartFailed(DocumentExtractionError):
+    """The decoder could not start, or could not load the reader the document needs."""
+
+    cause = 'decoder_start'
 
 
 def read_result(result_path: Path, *, source: Path, sha256: str) -> ExtractedDocument:
@@ -32,20 +54,26 @@ def read_result(result_path: Path, *, source: Path, sha256: str) -> ExtractedDoc
         with os.fdopen(os.dup(fd), 'rb') as result_file:
             encoded = result_file.read(size + 1)
     if len(encoded) != size:
-        raise DocumentExtractionError(f'{source}: document result changed during its read')
+        raise DecoderReplyRefused(f'{source}: document result changed during its read')
     try:
         payload = json.loads(encoded)
         if payload['input_sha256'] != sha256:
             raise ValueError('worker input changed')
         if payload['disposition'] == 'limit':
+            if payload.get('cause') == 'memory':
+                raise MemoryLimitExceeded(source, payload['reason'])
             raise DocumentLimitExceeded(source, payload['reason'])
+        if payload['disposition'] == 'unavailable':
+            raise DecoderStartFailed(f'{source}: {payload["reason"]}')
         if (
             payload['disposition'] not in {'parsed', 'empty', 'malformed', 'unsupported'}
             or not isinstance(payload['text'], str)
             or not isinstance(payload['extraction'], dict)
             or not isinstance(payload['reason'], str)
+            or payload.get('cause') not in {None, 'input_changed'}
         ):
             raise ValueError('invalid worker result')
     except (KeyError, TypeError, ValueError) as exc:
-        raise DocumentExtractionError(f'{source}: invalid document extraction result') from exc
-    return ExtractedDocument(payload['text'], payload['extraction'], payload['disposition'], payload['reason'])
+        raise DecoderReplyRefused(f'{source}: invalid document extraction result') from exc
+    return ExtractedDocument(payload['text'], payload['extraction'], payload['disposition'], payload['reason'],
+                             payload.get('cause'))

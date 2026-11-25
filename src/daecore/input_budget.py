@@ -39,9 +39,24 @@ class InputBudgetExceeded(RuntimeError):
 class DocumentLimitExceeded(InputBudgetExceeded):
     """One file is over its own limit; it is left out as unsupported, never truncated."""
 
+    # What stopped the read, kept on the outcome so a failure is classified by its cause, never by its message.
+    cause = 'file_limit'
+
     def __init__(self, source, reason: str):
         super().__init__(f'{source}: {reason}')
         self.reason = reason
+
+
+class TimeLimitExceeded(DocumentLimitExceeded):
+    """A parser's or decoder's deadline passed: how long a read took, which proves nothing about the file."""
+
+    cause = 'time_limit'
+
+
+class MemoryLimitExceeded(DocumentLimitExceeded):
+    """The decoder's memory cap stopped it: the state of that process, which proves nothing about the file alone."""
+
+    cause = 'memory_limit'
 
 
 @dataclass(frozen=True)
@@ -83,7 +98,7 @@ class ParseBudget:
                 raise DocumentLimitExceeded(self.source, _parse_limit(name))
             setattr(self, name, remaining)
         if time.monotonic() > self.deadline:
-            raise DocumentLimitExceeded(self.source, _parse_limit('time'))
+            raise TimeLimitExceeded(self.source, _parse_limit('time'))
 
 
 _CURRENT: ContextVar[ParseBudget | None] = ContextVar('daecore_parse_budget', default=None)

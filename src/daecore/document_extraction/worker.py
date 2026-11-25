@@ -52,20 +52,21 @@ def extract(path, suffix, expected, output) -> None:
     # Damaged compressed data and an unknown compression method are malformed input, not decoder faults.
     decoder_errors = (ValueError, KeyError, IndexError, TypeError, RecursionError, OSError, BadZipFile,
                       zlib.error, NotImplementedError)
-    if suffix == '.pdf':
-        from pypdf.errors import PdfReadError
-
-        decoder_errors += (PdfReadError,)
-    else:
-        from lxml.etree import XMLSyntaxError
-
-        decoder_errors += (XMLSyntaxError,)
     # Strict parsing and explicit coverage carry diagnostics. Decoder warning
     # loops must not fill a parent's diagnostic file with document content.
     logging.disable(logging.CRITICAL)
     payload = {'input_sha256': expected,
                'text': '', 'extraction': {}, 'disposition': 'malformed', 'reason': 'malformed_document'}
     try:
+        # A reader that cannot be imported is answered below, never left to end the process.
+        if suffix == '.pdf':
+            from pypdf.errors import PdfReadError
+
+            decoder_errors += (PdfReadError,)
+        else:
+            from lxml.etree import XMLSyntaxError
+
+            decoder_errors += (XMLSyntaxError,)
         from daecore.file_read import open_checked_regular
 
         with open_checked_regular(path) as fd:
@@ -75,6 +76,8 @@ def extract(path, suffix, expected, output) -> None:
             with os.fdopen(os.dup(fd), 'rb') as source:
                 data = source.read(size + 1)
         if len(data) != size or hashlib.sha256(data).hexdigest() != expected:
+            # Reported as today, with the cause that says it was the moment and not the document.
+            payload['cause'] = 'input_changed'
             raise ExtractionRefused('source_changed', 'malformed')
         from daecore.document_extraction.providers import html, pdf
 
@@ -92,10 +95,11 @@ def extract(path, suffix, expected, output) -> None:
     except ExtractionLimit as exc:
         payload.update(disposition='limit', reason=str(exc))
     except MemoryError:
-        payload.update(disposition='limit',
+        payload.update(disposition='limit', cause='memory',
                        reason=f'document extraction memory limit exceeded ({WORKER_BYTES >> 20} MiB)')
     except ImportError:
-        raise  # Installation faults must not be reported as malformed documents.
+        # An installation fault, never a malformed document: the decoder cannot read this format at all.
+        payload.update(disposition='unavailable', reason='document decoder unavailable')
     except decoder_errors:
         payload.update(disposition='malformed', reason='malformed_document')
     encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(',', ':'))

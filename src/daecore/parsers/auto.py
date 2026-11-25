@@ -112,6 +112,9 @@ class ParseOutcome:
     # frozen copy or a caller's capture, which cannot say when or under what identity the original was read.
     # A fact about the read, not the parse: two parses of the same bytes are equal whenever they were read.
     input_stamp: ReadStamp | None = field(default=None, compare=False)
+    # What stopped an outcome that is not a parse, from the exception or result that knew it (``time_limit``,
+    # ``file_limit``, ``input_changed`` ...); the disposition stays as the existing routes report it.
+    cause: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Content-free operational projection for indexing results/logs."""
@@ -364,14 +367,15 @@ def parse_auto_outcome(
                 outcome = _parse_inspected(filepath, source_name, options, repo_root, inspection)
             except DocumentLimitExceeded as exc:
                 outcome = ParseOutcome([], ShapeVerdict('unknown', 'ABSTAIN'), 'unsupported', exc.reason,
-                                       inspection.sha256, inspection.byte_count)
+                                       inspection.sha256, inspection.byte_count, cause=exc.cause)
             return replace(outcome, input_stamp=inspection.stamp)
     except DocumentLimitExceeded as exc:
-        return ParseOutcome([], ShapeVerdict('unknown', 'ABSTAIN'), 'unsupported', exc.reason, None, None)
+        return ParseOutcome([], ShapeVerdict('unknown', 'ABSTAIN'), 'unsupported', exc.reason, None, None,
+                            cause=exc.cause)
     except UnicodeError:
         return ParseOutcome([], ShapeVerdict('unknown', 'ABSTAIN'), 'malformed',
                             'invalid_unicode', None, None, malformed_records=1)
-    except OSError:
+    except OSError as exc:
         verdict = ShapeVerdict(
             'unknown',
             'ABSTAIN',
@@ -379,8 +383,10 @@ def parse_auto_outcome(
             margin=0.0,
             evidence=('input_unreadable',),
         )
+        # A changed file says so; any other read failure (sharing, access, a device error) is unreadable.
         return ParseOutcome(
             [], verdict, 'unreadable', 'input_unreadable', None, None,
+            cause=getattr(exc, 'cause', 'input_unreadable'),
         )
 
 
@@ -426,7 +432,7 @@ def _parse_inspected(
         verdict = ShapeVerdict('sections', 'CONFIDENT', score=1.0, evidence=('native_text_projection',))
         if document.disposition != 'parsed':
             return ParseOutcome([], verdict, document.disposition, document.reason, inspection.sha256,
-                                inspection.byte_count, extraction=document.extraction)
+                                inspection.byte_count, extraction=document.extraction, cause=document.cause)
         data = document.text.encode('utf-8')
         charge(allocation=len(data) * 8, work=len(data))
     else:

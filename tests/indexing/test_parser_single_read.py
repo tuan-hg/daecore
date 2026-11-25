@@ -113,6 +113,30 @@ def test_a_parse_carries_the_original_files_stamp_and_a_frozen_copys_read_none(t
     assert frozen.input_stamp is None
 
 
+@pytest.mark.parametrize(('failure', 'cause'), [
+    (PermissionError('sharing violation'), 'input_unreadable'),
+    (OSError('device error'), 'input_unreadable'),
+])
+def test_a_read_failure_is_unreadable_with_its_cause(tmp_path, monkeypatch, failure, cause) -> None:
+    from daecore.file_read import FileChangedError
+
+    path = tmp_path / 'guide.md'
+    path.write_bytes(b'# Guide\n\nWords.\n')
+
+    def refuse(*_args, **_kwargs):
+        raise failure
+
+    monkeypatch.setattr(source_capture, 'open_checked_regular', refuse)
+    outcome = auto.parse_auto_outcome(path, 'docs', {}, tmp_path)
+    assert (outcome.disposition, outcome.cause, outcome.input_stamp) == ('unreadable', cause, None)
+
+    def changed(*_args, **_kwargs):
+        raise FileChangedError(f'{path}: source changed during capture')
+
+    monkeypatch.setattr(source_capture, 'open_checked_regular', changed)
+    assert auto.parse_auto_outcome(path, 'docs', {}, tmp_path).cause == 'input_changed'
+
+
 def test_a_capture_stamps_the_opened_file_even_over_its_limit(tmp_path, monkeypatch) -> None:
     path = tmp_path / 'big.pdf'
     path.write_bytes(b'%PDF-1.4\n' + b'x' * 100)

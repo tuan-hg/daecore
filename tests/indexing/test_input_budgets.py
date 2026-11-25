@@ -23,6 +23,19 @@ def test_text_allocation_budget_is_checked_before_the_first_read(tmp_path, monke
     assert outcome.reason == 'parser allocation limit exceeded (1,024 bytes)'
 
 
+@pytest.mark.parametrize(('limit', 'value', 'cause'), [
+    ('PARSE_SECONDS', -1.0, 'time_limit'),
+    ('PARSE_WORK_UNITS', 10, 'file_limit'),
+])
+def test_a_parser_limit_says_whether_time_or_the_bytes_stopped_it(tmp_path, monkeypatch, limit, value, cause):
+    path = tmp_path / 'notes.md'
+    path.write_text('# Notes\n\n' + 'Words of a note. ' * 200 + '\n', encoding='utf-8')
+    monkeypatch.setattr(input_budget, limit, value)
+    outcome = auto.parse_auto_outcome(path, 'docs', {}, tmp_path)
+    # Both read as the existing routes report them; only the cause tells a deadline from the file's own bytes.
+    assert (outcome.disposition, outcome.chunks, outcome.cause) == ('unsupported', [], cause)
+
+
 def test_an_oversized_json_source_is_planned_without_a_read_or_a_copy(tmp_path, monkeypatch):
     path = tmp_path / 'large.json'
     with path.open('wb') as stream:
