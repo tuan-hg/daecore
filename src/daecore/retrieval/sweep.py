@@ -215,10 +215,13 @@ def _changed(row: LedgerFile, seen, sources: Mapping, key: str, now: datetime) -
     if (row.lane, row.source_name) != (seen.lane, seen.source_name):
         return 'owner'
     stamp = (seen.size, seen.mtime_ns, seen.identity)
+    source = sources[seen.source_name if seen.lane == 'declared' else None]
     if row.attempt_cause is not None:
-        # A failed read waits out its delay unless the file changed since that attempt looked at it.
+        # A failed read waits out its delay unless the file or its reader changed since that attempt.
         if stamp != (row.observed_size, row.observed_mtime_ns, row.observed_identity):
             return 'changed'
+        if row.attempt_reader != ledger_rows.reader_identity(source, key):
+            return 'reader'
         return 'retry' if row.next_attempt_at is None or _time(row.next_attempt_at) <= now else None
     if row.verdict is None:
         # Not read yet: due until the ingestion step reads it, so a sweep after a restart finds it again.
@@ -227,7 +230,6 @@ def _changed(row: LedgerFile, seen, sources: Mapping, key: str, now: datetime) -
         return 'changed'
     if seen.locality != row.observed_locality and 'nonlocal' in {seen.locality, row.observed_locality}:
         return 'local' if seen.locality == 'local' else 'changed'
-    source = sources[seen.source_name if seen.lane == 'declared' else None]
     if row.verdict == 'indexed':
         built = ledger_rows.built_under(source, key)
         if any(getattr(row, name) != value for name, value in built.items()):

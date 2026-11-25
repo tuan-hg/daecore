@@ -247,6 +247,22 @@ def test_a_failed_read_waits_for_its_retry_unless_the_file_changes(tmp_path):
     assert datetime.fromisoformat(workspace.row('docs/a.md').next_attempt_at) == _T0 + timedelta(minutes=10)
 
 
+def test_a_failed_read_waits_for_its_retry_unless_its_reader_changes(tmp_path):
+    workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE})
+    assert workspace.apply_policy(_T0).applied
+    workspace.write('docs/a.md', _NOTE + b'edited')
+    with _locked('a.md'):
+        assert workspace.settle(_T0) == {'docs/a.md': 'attempt'}
+    workspace.declare(_DECLARED.format(name='docs') + '[workspace."ws-a".sources.parser_options]\n'
+                      'csv_rows_per_chunk = 2\n')
+    later = _T0 + timedelta(minutes=5)
+
+    # The file is unchanged since the attempt, but the reader it failed under is gone: a new reader reads it now.
+    assert workspace.apply_policy(later).sweep.due == {'docs/a.md': 'reader'}
+    assert datetime.fromisoformat(workspace.row('docs/a.md').next_attempt_at) == later
+    assert workspace.drain(later) == {'docs/a.md': 'indexed'}
+
+
 def test_a_new_file_stays_due_until_it_is_read_even_across_a_restart(tmp_path):
     workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE})
     workspace.write('docs/new.md', _NOTE + b'new')
