@@ -1,51 +1,82 @@
 # Troubleshooting
 
-Start with the reported failure and its next action. Preserve files and logs
-before trying a repair. For installation steps, use [quickstart](quickstart.md);
-for routine work, use [usage](usage.md).
+Find your problem below, or start with Doctor. Keep files and logs before trying
+a repair. To install, see the [quickstart](quickstart.md); for routine work,
+[everyday use](usage.md).
 
-## First-resort: `daecore doctor`
+| Symptom | Section |
+|---|---|
+| `daecore` is not found after installing | [Command not found](#daecore-is-not-found-after-installation) |
+| Setup refuses the folder Daecore would use | [Cloud-synced or network folder](#setup-refuses-a-cloud-synced-or-network-home) |
+| Doctor reports access by another account | [Another account](#doctor-reports-access-by-another-account) |
+| An update or model download fails | [Update fails](#an-update-or-model-preparation-fails) |
+| A file is missing from search | [Missing file](#a-file-is-missing-or-refresh-finds-no-chunks) |
+| Search results look wrong or incomplete | [Search results](#search-results) |
+| Daecore's tools don't appear in your agent | [Tools do not appear](#tools-do-not-appear-or-the-connection-has-the-wrong-identity) |
+| A tool call or search times out | [Hangs or times out](#tool-call-or-cli-search-hangs-or-times-out) |
+| A command refuses because maintenance is active | [Maintenance](#commands-refuse-because-maintenance-is-active) |
+| Daecore uses more disk than expected | [Disk use](#understanding-disk-use) |
+| An export file does not open | [Export file](#an-export-file-does-not-open) |
+| You need to roll back saved memory | [Restoring from a checkpoint](#restoring-from-a-checkpoint) |
+
+## Start here: `daecore doctor`
+
+When a step fails, Daecore names the next step, usually on a line that starts
+with `fix:`. Follow it first. For example, when another Windows account can
+change files in Daecore's folder, the failure ends with:
+
+```text
+fix: remove other accounts' write access to that folder, then run the command again
+```
+
+When there is no such line, or something seems wrong without an error, check the
+installation:
 
 ```bash
 daecore status
 daecore doctor
-daecore doctor -v
 ```
 
-Status reads a bounded snapshot without starting the daemon or repairing state.
-Doctor runs diagnostic checks and reports findings with actions; it does not
-repair or rebuild. Some checks can wait for conflicting work. Ctrl-C interrupts
-Doctor without cancelling the work it was waiting for. Doctor checks that
-Daecore works, not what memory holds: `daecore memory health` lists citations
-to recheck.
+- **`daecore status`** reads a quick snapshot without starting the service or
+  repairing anything.
+- **`daecore doctor`** runs its checks and reports each problem with its fix; it
+  never repairs or rebuilds. `daecore doctor -v` shows every check. Some checks
+  wait for conflicting work, and Ctrl-C stops Doctor without cancelling that
+  work.
 
-A failed or incomplete diagnosis exits `1`; attention alone does not make Doctor
-fail. An interrupted run exits `130`. Missing keys or unreadable resources can
-leave dependent checks unavailable while other checks finish. Temporary GPU
-pressure can leave model checks unavailable too; it is not by itself proof that
-models need downloading again.
+Doctor checks that Daecore works, not what memory holds: `daecore memory health`
+lists the memories whose sources need a second look. Doctor exits `1` when a
+diagnosis fails or is incomplete, and `130` when interrupted; a finding that
+only needs attention does not make it fail. Missing keys or unreadable files can
+leave dependent checks unavailable while the others finish, and temporary GPU
+pressure can leave model checks unavailable without meaning the models need
+downloading again.
 
-For an agent diagnosing a failed or incomplete call, MCP `health` gives a compact
-report of readiness, memory publication backlog and each model's configured
-routes, current failure and recovery.
-Its outcomes are `healthy`, `degraded` and `unavailable`; a healthy report does
-not establish that particular evidence exists. On a readable, compatible index,
-`content.corpus_chunks` counts current passages from serving workspaces that
-recall can return. Unknown counts are null. With no workspace registered, memory alone is a normal setup: a missing
-index is expected there, and the count is 0. Add `include: ["telemetry"]` only
-when latency, faults, disk, capacity or index figures help diagnose the problem;
-`citations` and `code_references` add the two review queues. Health does not run
-models or replace Doctor's integrity checks.
+### When an agent diagnoses a call
 
-Status counts recorded MCP requests from agent apps and scripts, including
-retries, refusals and failures. A batch inspection can therefore add many calls
-without a corresponding number of chat messages. Agent apps are listed under
+An agent can call Daecore's `health` tool for a compact report of readiness, the
+memory waiting to become searchable, and each model's routes, current failure
+and recovery. Its outcome is `healthy`, `degraded` or `unavailable`; a healthy
+report does not show that particular evidence exists.
+
+- On a readable index, `content.corpus_chunks` counts the passages recall can
+  return; an unknown count is null. With no workspace registered, memory alone
+  is a normal setup and the count is 0.
+- Add `include: ["telemetry"]` only when latency, faults, disk, capacity or index
+  figures help; `citations` and `code_references` add the two
+  [review queues](reference/mcp-results.md#review-queues).
+- `health` does not run the models or replace Doctor's checks.
+
+### Reading agent activity in status
+
+Status counts the MCP requests agent apps and scripts made, including retries,
+refusals and failures, so one batch inspection can add many calls for a single
+chat message. Agent apps appear under
 [the names their clients recorded](integrations/README.md#how-agents-are-named).
-Failed calls appear as a
-historical alert grouped by tool and recorded reason; they do not establish a
-current installation fault. Older counters may say `reason not recorded`.
+Failed calls appear as a past alert grouped by tool and recorded reason; they do
+not show a current fault. Older counters may say `reason not recorded`.
 
-## Install / setup
+## Installation and setup
 
 ### `daecore` is not found after installation
 
@@ -179,7 +210,7 @@ Purge requires both affirmative approval and the exact destructive token.
 Preview first; consult the [purge contract](reference/approvals.md#uninstall-and-purge)
 for the interactive and unattended forms. `--yes` alone does not authorize it.
 
-## Refresh / indexing
+## Indexing
 
 ### When to use `daecore sync`, `refresh`, and `--cold`
 
@@ -224,37 +255,45 @@ Read publication and pending-work notices. Fix an invalid settings file before
 requesting document work; ordinary reads can retain the accepted settings while
 strict setup and rebuild operations refuse the invalid file.
 
-## Search / retrieval
+## Search results
 
-For unexpected results, inspect the result notices, the workspace scope and the
-source decision before judging ranking. Compare a named workspace with `--all`
-only when you intend the broader document scope. Saved memories and connected agent memory stay
-shared under either choice. Inspect a known reference with
-`daecore search --inspect REF` to read that exact evidence.
+### Results look wrong or incomplete
 
-An agent should use `browse` first for exact words, identifiers, dates or a
-topic's retained revisions, and `fetch_stats` for counts. An empty browse page
-can still have a cursor; continue before changing the query. Otherwise its
-`next` suggests applicable changes, such as any-word matching, fewer words,
-or other memory states. An unresolved-workspace notice names
-serving workspaces the request can select; with no workspace registered, memory
-alone is normal and needs no such notice.
+Check the result's notices, the workspace scope and the file's indexing decision
+before judging the ranking. Compare a named workspace with `--all` only when you
+mean the broader document scope; saved memories and connected agent memory are
+shared either way. `daecore search --inspect REF` reads one exact result.
 
-An `unconfirmed_no_reranker` selection means reranking is turned off, not
-that the reranker is broken. Reranker failure or missing relevance calibration
-can also return a bounded unconfirmed selection. On the CPU profile a search
-whose reranking needs longer than the 30-second limit times out. Asking again
-helps when other work was slowing the machine; otherwise the same search takes
-as long again. [Operating limits](limitations.md) give the measured times. A valid rerank order is retained;
-otherwise results stay in fusion order. No calibration is borrowed from another
-runtime. Follow the stated retry or operator action rather than treating an
-unconfirmed result as verified confidence.
-The [evaluation page](evaluation.md) explains what ranking measurements establish.
+Agents should use `browse` first for exact words, identifiers, dates or a topic's
+earlier versions, and `fetch_stats` for counts. An empty `browse` page can still
+have a cursor: continue before changing the query. Otherwise its `next` suggests
+changes, such as matching any word, fewer words or other memory states. An
+unresolved-workspace notice names the workspaces the request can select; with no
+workspace registered, memory alone is normal and needs no such notice.
+
+### A search reports `unconfirmed_no_reranker` or times out on the CPU
+
+`unconfirmed_no_reranker` means reranking is turned off, not that the reranker is
+broken. A reranker failure or missing relevance calibration can also return an
+unconfirmed selection. A valid rerank order is then kept, or results stay in the
+first-stage (fusion) order; no calibration is borrowed from another runtime.
+Follow the stated retry or action rather than treating an unconfirmed result as
+confident.
+
+On the CPU profile, a search whose reranking needs longer than the 30-second
+limit times out. Asking again helps when other work was slowing the machine;
+otherwise the same search takes as long again.
+[Limitations](limitations.md#retrieval-and-models) describe search on the CPU, and
+the [evaluation page](evaluation.md) explains what ranking measurements show.
+
+### A question is refused as too long
 
 `query_too_long` means the question exceeds a model's query window. The refusal
-says the measured size and limit; shorten it without losing important names,
-dates or conditions, or ask independent questions separately. For a literal
-text condition, use `where.contains` on browse instead of a semantic question.
+gives the measured size and the limit. Shorten it without losing important
+names, dates or conditions, or ask independent questions separately. For a
+literal text condition, use `where.contains` on `browse` instead of a question.
+
+### An exact-word search misses a memory
 
 Exact-word reads search a word index built from saved memory. If `daecore doctor`
 reports that this index lists different memories than the store holds, such a
@@ -296,34 +335,35 @@ with the connection you intend to use. See [settings](configuring.md).
 
 ### Tool call or CLI search hangs or times out
 
-MCP tools and CLI search share a fixed execution deadline. CLI startup and
-attachment have a separate preparation budget, followed by a fresh response
-allowance. A daemon retrieval timeout returns retryable `deadline_exceeded`;
-a full worker pool returns `operation_refused`. Human CLI output says
-`Search failed`; JSON output keeps the error envelope, and the command exits `1`.
-An agent host can impose its own shorter timeout. Failed Daecore tool results use
-`outcome: "refused"` for a request that must change or `"error"` for a Daecore
-failure. Read `error.code`, `message`, `retryable`, `action` and `action_by` to tell
-whether the agent can retry or the operator must act.
+MCP tools and CLI search share a fixed time limit. CLI startup and connection
+get a separate preparation budget, then a fresh allowance for the response. An
+agent app can impose its own shorter timeout.
 
-A timed-out worker may finish later: a read has a minute to do so and a write five
-seconds. If it is still running after that, the daemon exits to contain it, and
-the next call restarts it. A lost connection or immediate
-exit can prevent the error reply from arriving. A client response timeout does
-not prove that the operation stopped or that the daemon is unavailable.
-For an uncertain MCP memory write, retry the identical call within its one-hour
-replay window, with the same host runtime, workspace and arguments. A committed
-earlier call is replayed with `retry.replayed`, not executed again. If its result
-has since changed, the reply reports the current state and says this call wrote
-nothing. A new call with different wording is not an equivalent retry. Read
-the reported action for other operations; use `status` and Doctor when an
-operator check is needed. See [environment diagnostics](reference/environment.md)
-for the grace control.
+- A search that runs out of time returns `deadline_exceeded`, which can be
+  retried; a full worker pool returns `operation_refused`. The CLI says
+  `Search failed` and exits `1`, and JSON output keeps the error envelope.
+- A failed tool result has `outcome` `refused` when the request must change, or
+  `error` when Daecore failed. Its `error.code`, `message`, `retryable`, `action`
+  and `action_by` say whether the agent can retry or you need to act.
+- A timed-out worker may still finish: a read has a minute, a write five seconds.
+  If it is still running after that, the service exits to contain it, and the
+  next call restarts it.
 
-MCP timeout and connection events are in `mcp_events.jsonl`; CLI retrieval runtime
-events are in `daemon_events.jsonl`. A connection-closed record alone does not
-establish a current failure. Query history has different content and retention
-rules: read [logs and privacy](privacy-and-security.md#query-logs) before sharing it.
+A lost connection can stop the error reply from arriving, so a client timeout
+does not prove that the operation stopped or that the service is down. For an
+uncertain memory write, retry the identical call within an hour, from the same
+agent app, with the same workspace and arguments. A call that already committed
+is replayed with `retry.replayed`, not run again; if its result has changed since,
+the reply shows the current state and says this call wrote nothing. Different
+wording is not the same retry. For other operations, read the reported action,
+and run `daecore status` and `daecore doctor` when you need to check the
+installation yourself. The [environment reference](reference/environment.md)
+covers the grace setting.
+
+MCP timeout and connection events are in `mcp_events.jsonl`, and CLI search
+events in `daemon_events.jsonl`; a connection-closed record alone does not show a
+current failure. Query history has different content and retention rules: read
+[query logs](privacy-and-security.md#query-logs) before sharing it.
 
 ## Installation maintenance
 
@@ -343,78 +383,69 @@ force-clear recovery command.
 ### Understanding disk use
 
 `daecore status` shows the size of Daecore's files and `daecore status -v` splits
-it by category. The total includes the per-user folder outside the home that holds
-Daecore's own Python (`%LOCALAPPDATA%\Daecore` on Windows). An update that finishes
-removes older Python versions that no runtime, configured host or running program
-still uses. Runtimes are installed from a package cache in the `runtime` folder,
-which shares its files with them. Routine cleanup removes Daecore's own builds
-from that cache, and clears it once packages no runtime uses pass 2 GB; the next
-update then downloads its packages again. A `UV_CACHE_DIR` you set is used
-instead and is never cleaned.
-Hardlinks are multiple names for the same file; the total counts
-that file once. `daecore status --json` adds the allocated disk space, with
-allocation shared with names outside the measured folders reported separately.
-Removing one name may free no space, so these measurements are not cleanup savings.
+it by category. The service refreshes these measurements in the background;
+status shows when they were taken and says when coverage is stale or incomplete.
+Its details for each retained file separate compatibility, verification,
+retention and cleanup blockers. Missing evidence stays unknown.
 
-The daemon refreshes these bounded observations in the background. Status reads
-the saved result, shows when it was measured, and discloses stale or incomplete
-coverage. Artifact details distinguish compatibility, verification,
-retention and cleanup blockers. Missing evidence remains unknown.
+**What the total counts**
 
-Model preparation, memory export and import, checkpoint creation and relocation can run the
-same eligible cleanup pass when a measured space shortage blocks them. They
-remeasure afterward and refuse if the required copy still cannot fit. Planning
-and read-only verification do not discard existing recovery material; an operation's recovery copies
-and active readers remain protected under pressure. Model preparation reports
-file data removed separately from volume free space before and after cleanup.
-Concurrent writers and hardlinks mean those figures need not match.
+- The per-user folder outside Daecore's folder that holds Daecore's own Python
+  (`%LOCALAPPDATA%\Daecore` on Windows). An update that finishes removes older
+  Python versions that no runtime, configured agent app or running program still
+  uses.
+- The package cache in the `runtime` folder, which runtimes are installed from
+  and share files with. Routine cleanup removes Daecore's own builds from it and
+  clears it once packages no runtime uses pass 2 GB; the next update then
+  downloads its packages again. A `UV_CACHE_DIR` you set is used instead and is
+  never cleaned.
+- A file with several names (hardlinks) once. `daecore status --json` adds the
+  allocated disk space, with space shared with names outside the measured
+  folders reported separately. Removing one name may free no space, so these
+  figures are not cleanup savings.
 
-Model download admission includes the download and published files coexisting,
-plus bookkeeping space. Unknown sizes or unavailable free space refuse the
-download. Checkpoint admission includes transient database copying and manifest
-space; a source snapshot already on disk is not counted again as new demand.
-These are per-stage checks, not a complete prediction of an entire update:
-dependency resolution, compilation and subsequent index construction can need
-more space. Input capture retains its bounded storage budget and ongoing disk
-reserve. A later shortage fails that stage while its recovery material remains
-protected; a successful preflight does not reserve space against other programs.
+**When space runs short**
 
-Database files can retain free pages for later writes. `daecore status --json -v`
-lists dated page counts and separate main, WAL and SHM sizes for each database;
-reusable pages are not necessarily allocated bytes that can be freed.
-Only shared payload catalogs and supported admission caches shrink automatically,
-in small maintenance steps with reusable headroom. Readers, writers, an unusually
-large write log or an oversized payload can defer those steps; housekeeping logs
-record the reason. Saved-memory and assurance databases are not automatically
-rewritten, and old saved observations become unavailable until the next refresh
-when their format changes.
+- Model preparation, memory export and import, checkpoint creation and
+  relocation can run the same cleanup when a measured shortage blocks them, then
+  measure again and refuse if the copy still cannot fit. Recovery copies and
+  active readers stay protected, and planning or read-only checks never discard
+  recovery material.
+- Model preparation reports the file data it removed separately from the volume's
+  free space before and after; other writers and hardlinks mean those figures
+  need not match.
+- A model download needs room for the download and the published files together,
+  plus bookkeeping; an unknown size or unreadable free space refuses it. A
+  checkpoint needs room for a temporary database copy and its manifest; a
+  snapshot already on disk is not counted again.
+- These checks cover one stage at a time, not a whole update: resolving and
+  compiling packages and building the index can need more, and input capture keeps
+its own storage budget and disk reserve. A later shortage fails
+  that stage while its recovery material stays protected, and a passed check does
+  not reserve space against other programs.
 
-Obsolete numbered index files are retried by routine maintenance, even without
-another rebuild. Active readers, the selected generation, its next build
-candidate and retained snapshot roots remain protected. A blocked payload root
-does not prevent independent roots from being reclaimed.
+**Database files and old index files**
 
-Failed index files have a separate diagnostic window: seven calendar days after
-a replacement passes current index verification and its pointer publication is
-confirmed. A filename's age or the presence of a pointer cannot start that
-window. Restarts retain the deadline; a detected clock anomaly extends it.
-Forward clock changes while Daecore is stopped rely on the PC's calendar clock.
-Cleanup preserves compact failure evidence and retries blocked files. Existing
-files without current ownership evidence require local review. This rule never
-expires damaged saved-memory databases.
-
-If the terminal closes before you see the export code, export again. Daecore
-removes the file when it detects that the code could not be shown. If the process
-or device stops immediately after the file is named, the file may remain and
-its code cannot be recovered. If Daecore reports a cleanup failure, check the
-path in the message.
-
-An interrupted import can finish cleaning up after the device accepts more
-memories. The result describes the original verified publication. Later writes
-stay in place. A missing or inconsistent completion record keeps the encrypted
-job and its recovery files available for investigation. Check `daecore status -v`.
-If the result could not be saved, retry `daecore memory import FILE` with the
-same file and code.
+- Database files can keep free pages for later writes. `daecore status --json -v`
+  lists dated page counts and the main, WAL and SHM sizes of each database;
+  reusable pages are not necessarily space that can be freed.
+- Only shared payload catalogs and supported admission caches shrink automatically,
+  in small maintenance steps with reusable headroom. Readers, writers, an unusually
+  large write log or an oversized payload can defer those steps, and the
+  housekeeping logs record why. Saved-memory and assurance databases are never
+  rewritten automatically; when their format changes, old saved observations are
+  unavailable until the next refresh.
+- Routine maintenance keeps retrying obsolete numbered index files, even without
+  another rebuild. Active readers, the selected index, its next build and retained
+  snapshots stay protected, and one blocked folder does not stop the others being
+  reclaimed.
+- A failed index file is kept for seven calendar days after a replacement passes
+  verification and is confirmed in use; a file's age or a pointer to it cannot
+  start that window. The deadline survives restarts, a detected clock jump
+  extends it, and while Daecore is stopped it relies on the PC's clock. Cleanup
+  keeps a compact record of the failure and retries blocked files. Files with no
+  current ownership record need your review, and damaged saved-memory databases
+  never expire this way.
 
 ## Moving memories and Daecore's folder
 
@@ -436,6 +467,23 @@ made by an older Daecore" means the exporting device is older. Update it to the
 importing device's version, export again and import the new file: import never
 converts a file, so the old file is refused again.
 
+### The export code was not shown
+
+If the terminal closes before you see the export code, export again. Daecore
+removes the file when it detects that the code could not be shown. If the process
+or device stops immediately after the file is named, the file may remain and
+its code cannot be recovered. If Daecore reports a cleanup failure, check the
+path in the message.
+
+### An import was interrupted
+
+An interrupted import can finish cleaning up after the device accepts more
+memories. The result describes the original verified publication. Later writes
+stay in place. A missing or inconsistent completion record keeps the encrypted
+job and its recovery files available for investigation. Check `daecore status -v`.
+If the result could not be saved, retry `daecore memory import FILE` with the
+same file and code.
+
 ### The old folder is still being removed after a move
 
 `daecore status` shows the folder Daecore moved from as "being removed" while
@@ -452,6 +500,11 @@ storage has already moved; only the start failed. Run `daecore restart`, and
 
 ## Restoring from a checkpoint
 
+A checkpoint is what `daecore memory backup` and Daecore's automatic backups
+save. Restoring one is recovery, not ordinary syncing.
+
+### Status warns that retained files need attention
+
 `daecore status` warns when retained files need attention. Run
 `daecore status -v` to see which ones and why. Both say when the list was
 checked: Daecore checks hourly, so a file removed since then still appears
@@ -463,6 +516,8 @@ version left behind, which nothing in this version resumes or removes, is listed
 orphaned work: review what it holds, then remove that folder by hand. Restore with
 no argument offers only authenticated checkpoints with supported declarations;
 the restore preview still verifies the complete checkpoint before approval.
+
+### Which checkpoints are kept
 
 Automatic history selects two recent checkpoints, one weekly anchor and one
 monthly anchor: at most four ordinary selected copies. Anchors use the earliest
@@ -485,13 +540,14 @@ verifies recovery contents; metadata observations alone do not establish recover
 Manual backups remain available by their explicit paths and do not count toward
 this automatic managed-history coverage.
 
+### Make and restore a checkpoint
+
 Use `daecore memory backup CHECKPOINT_DIR` to create an authenticated,
 installation-bound checkpoint. The receipt identifies its contents. It excludes
 derived indexes, models, query telemetry archives, original source files and
 host configuration; it is not a portable copy of the whole installation.
 
-Restore is a recovery operation, not ordinary synchronization. Preview a trusted
-checkpoint belonging to this installation:
+To restore, preview a trusted checkpoint belonging to this installation first:
 
 ```bash
 daecore memory restore CHECKPOINT_DIR --dry-run
