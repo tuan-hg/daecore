@@ -262,16 +262,33 @@ def _reject_intrinsic_source_anchor(anchor: Path, repo_root: Path) -> None:
 class DeclaredWalk:
     """One declaration's members in two parts, so the walk of its folder can join a walk shared with others.
 
-    Making it checks the declaration's path as `visit_source_files` describes. ``kind`` says what the path
-    names: ``file``, ``folder``, ``missing`` when its own entry is not there, or ``unlistable`` when the entry is
-    there but leads to neither a file nor a folder, like a link to a folder that is gone. ``rules`` is the walk of
-    a folder, starting at it, and None otherwise. ``take`` receives each member as the walk reaches it, once it
-    passes the containment and intrinsic checks; ``finish`` takes the walk's outcome, takes the file a path
-    names, and raises what kept the walk from completing.
+    Making it checks the declaration's path as `visit_source_files` describes; a check that fails is kept as
+    ``failure`` and raised by ``finish``. ``kind`` says what the path names: ``file``, ``folder``, ``missing`` when
+    its own entry is not there, or ``unlistable`` when the entry is there but leads to neither a file nor a
+    folder, like a link to a folder that is gone. ``rules`` is the walk of a folder, starting at it, and None
+    otherwise. ``take`` receives each member as the walk reaches it, once it passes the containment and intrinsic
+    checks; without one, ``members`` holds them in that order, so a caller can take them after the walk.
+    ``finish`` takes the walk's outcome, takes the file a path names, and raises what kept the walk from
+    completing.
     """
 
-    def __init__(self, source_path: str, files: Sequence[str], repo_root: Path, take: Callable[[Path], None], *,
-                 cancelled: Callable[[], bool] | None = None, preserve_aliases: bool = False):
+    def __init__(self, source_path: str, files: Sequence[str], repo_root: Path,
+                 take: Callable[[Path], None] | None = None, *, cancelled: Callable[[], bool] | None = None,
+                 preserve_aliases: bool = False):
+        self.repo_root, self.cancelled = repo_root, cancelled
+        self.members: list[Path] = []
+        self.take = take if take is not None else self.members.append
+        self.anchor: Path | None = None
+        self.rules: WalkRules | None = None
+        self.kind: str | None = None
+        self.failure: OSError | ValueError | None = None
+        try:
+            self._check(source_path, files, preserve_aliases)
+        except (OSError, ValueError) as exc:
+            self.failure = exc
+
+    def _check(self, source_path: str, files: Sequence[str], preserve_aliases: bool) -> None:
+        repo_root = self.repo_root
         declared = Path(source_path).expanduser()
         if not declared.is_absolute():
             declared = Path(repo_root) / declared
@@ -279,9 +296,7 @@ class DeclaredWalk:
         # malicious `path = "/etc"` can't even get a directory listing.
         contained_anchor = _ensure_within_repo(declared, repo_root)
         _reject_intrinsic_source_anchor(contained_anchor, repo_root)
-        self.repo_root, self.take, self.cancelled = repo_root, take, cancelled
         self.anchor = declared if preserve_aliases else contained_anchor
-        self.rules: WalkRules | None = None
         if file_probe.path_is_file(os.fspath(physical_path(self.anchor))):
             if files:
                 raise ValueError(
@@ -344,6 +359,8 @@ class DeclaredWalk:
 
         ``outcome`` is the walk of the folder's, None when the path names no folder.
         """
+        if self.failure is not None:
+            raise self.failure
         if self.kind == 'file':
             self._take(self.anchor)
         if self.rules is None:
@@ -361,15 +378,13 @@ class DeclaredWalk:
 
 
 def visit_source_files(source_path: str, files: Sequence[str], repo_root: Path,
-                       visitor: Callable[[Path], None], *,
-                       cancelled: Callable[[], bool] | None = None,
-                       preserve_aliases: bool = False) -> None:
+                       visitor: Callable[[Path], None]) -> None:
     """Visit a declaration's members under the declared lane's membership rules.
 
     Every visited path is checked for containment and intrinsic exclusions.
     A failed visit or traversal raises; earlier visits do not prove complete
-    coverage. The visitor keeps lexical names; `expand_paths` resolves and
-    deduplicates them for the document parser.
+    coverage. The visitor receives each member as the walk reached it;
+    `expand_paths` resolves and deduplicates them for the document parser.
 
     `path` names one file or one folder relative to `repo_root`. A file is the
     source's only member and lists no `files`. A folder must list them, and
@@ -379,8 +394,7 @@ def visit_source_files(source_path: str, files: Sequence[str], repo_root: Path,
     enters only the folders a line can reach. A path that names nothing
     visits nothing.
     """
-    walk = DeclaredWalk(source_path, files, repo_root, visitor, cancelled=cancelled,
-                        preserve_aliases=preserve_aliases)
+    walk = DeclaredWalk(source_path, files, repo_root, visitor)
     walk.finish(walk_shared(repo_root, (walk.rules,), containment_root=repo_root)[0] if walk.rules else None)
 
 
@@ -503,21 +517,6 @@ class Survey:
     ignore_files: tuple[tuple[str, bool, str | None], ...] = ()
 
 
-class _DeclaredPart:
-    """One declaration's part in a survey: its walk, what that walk visited, and what kept it from being listed."""
-
-    def __init__(self, declaration, root: Path):
-        self.declaration = declaration
-        self.visited: list[Path] = []
-        self.walk: DeclaredWalk | None = None
-        self.failure: OSError | ValueError | None = None
-        self.index: int | None = None  # where the walk of its folder is in the survey's rules
-        try:
-            self.walk = DeclaredWalk(declaration.path, declaration.files, root, self.visited.append)
-        except (OSError, ValueError) as exc:
-            self.failure = exc
-
-
 class SurveyWalk:
     """One survey in two parts, so other observers can share its walk.
 
@@ -537,7 +536,8 @@ class SurveyWalk:
         self.matches: dict[str, int] = {}
         self.unlisted_declarations: set[str] = set()
         self.rules: list[WalkRules] = []
-        self.declared: list[_DeclaredPart] = []
+        # Each declaration with its walk, and where the walk of its folder is in ``rules``.
+        self.declared: list[tuple[object, DeclaredWalk, int | None]] = []
         self.discovers = discovers and ignore_rules is not None
         try:
             if not file_probe.path_is_dir(os.fspath(physical_path(self.root))):
@@ -550,28 +550,26 @@ class SurveyWalk:
         if self.discovers:
             self.rules.append(_discovery_rules(ignore_rules, (), limits))
         for declaration in declarations:
-            part = _DeclaredPart(declaration, self.root)
-            if part.walk is not None and part.walk.rules is not None:
-                part.index = len(self.rules)
-                self.rules.append(part.walk.rules)
-            self.declared.append(part)
+            walk = DeclaredWalk(declaration.path, declaration.files, self.root)
+            self.declared.append((declaration, walk, len(self.rules) if walk.rules is not None else None))
+            if walk.rules is not None:
+                self.rules.append(walk.rules)
 
-    def _take_declared(self, part: _DeclaredPart, outcome: WalkOutcome | None) -> None:
+    def _take_declared(self, declaration, walk: DeclaredWalk, outcome: WalkOutcome | None) -> None:
         """Take the files one declaration selects, or record why it could not be listed."""
-        declaration, failure, members = part.declaration, part.failure, []
-        if failure is None:
-            try:
-                part.walk.finish(outcome)
-                members = _members(part.visited, self.root)
-            except (OSError, ValueError) as exc:
-                failure = exc
+        failure, members = None, []
+        try:
+            walk.finish(outcome)
+            members = _members(walk.members, self.root)
+        except (OSError, ValueError) as exc:
+            failure = exc
         if isinstance(failure, TraversalIncompleteError):
             self.errors.append(failure.report.error or 'TraversalIncomplete')
             self.unlisted[declaration.path] = f'declaration {declaration.name!r} could not be listed'
         elif failure is not None:
             self.errors.append(exception_text.type_name(failure))
             self.unlisted[declaration.path] = f'declaration {declaration.name!r}: {exception_text.error_kind(failure)}'
-        elif part.walk.kind == 'unlistable':
+        elif walk.kind == 'unlistable':
             # Its path is there but leads nowhere, as when a linked folder is unavailable: nothing it held is gone.
             self.errors.append('DeclarationUnlistable')
             self.unlisted[declaration.path] = f'declaration {declaration.name!r}: its path leads to no file or folder'
@@ -596,8 +594,8 @@ class SurveyWalk:
             # A root that is missing or cannot be examined proves nothing about the files it held.
             return Survey({}, {}, self.unlisted, (), False, 'WorkspaceRootUnavailable')
         # Declarations first, in stanza order: the first that selects a file owns it, and discovery takes the rest.
-        for part in self.declared:
-            self._take_declared(part, outcomes[part.index] if part.index is not None else None)
+        for declaration, walk, index in self.declared:
+            self._take_declared(declaration, walk, outcomes[index] if index is not None else None)
         pruned: list[str] = []
         if self.discovers:
             found, excluded, report = _discovered(self.root, outcomes[0].result(), self.ignore_rules, ())

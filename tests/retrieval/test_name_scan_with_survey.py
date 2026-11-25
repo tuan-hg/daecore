@@ -75,11 +75,12 @@ def _survey(root, **options) -> SurveyWalk:
     return SurveyWalk(root, discovers=True, ignore_rules=WorkspaceIgnore(root, _IGNORED), **options)
 
 
-def _alone(root, tmp_path, **survey_options):
+def _alone(root, tmp_path, *, declared=(), **survey_options):
     with _index(tmp_path / 'alone.db') as conn:
-        scan = name_scan.scan_workspace(conn, root=root, **_SCAN)
+        scan = name_scan.scan_workspace(conn, root=root, declared_sources=declared, **_SCAN)
         rows = _rows(conn, scan)
-    survey = survey_workspace(root, discovers=True, ignore_rules=WorkspaceIgnore(root, _IGNORED), **survey_options)
+    survey = survey_workspace(root, declarations=declared, discovers=True, ignore_rules=WorkspaceIgnore(root, _IGNORED),
+                              **survey_options)
     return scan, rows, survey
 
 
@@ -102,6 +103,35 @@ def test_one_walk_gives_each_what_it_gets_alone_and_lists_each_folder_once(root,
     assert set(together) == set(separately) and set(together.values()) == {1}
     shared = [filesystem_walk.logical_path(filesystem_walk.physical_path(root / key)) for key in ('', '0-docs', 'docs')]
     assert [separately[folder] for folder in shared] == [2, 2, 1]
+
+
+def test_declared_folders_join_the_one_walk_and_each_keeps_what_it_gets_alone(root, tmp_path):
+    from daecore.config import SourceConfig
+
+    # Two declarations on one folder, one inside a folder discovery leaves out, and one through a link.
+    declared = (SourceConfig(name='docs', path='docs', files=('*',)),
+                SourceConfig(name='guide', path='docs', files=('guide.md',)),
+                SourceConfig(name='built', path='build', files=('*.py',)),
+                SourceConfig(name='linked', path='0-docs', files=('*.md',)))
+    scan_alone, rows_alone, survey_alone = _alone(root, tmp_path, declared=declared)
+    with _listings() as separately:
+        _alone(root, tmp_path / 'again', declared=declared)
+
+    with _index(tmp_path / 'joint.db') as conn, _listings() as together:
+        scan, survey = name_scan.scan_with_survey(
+            name_scan.NameScanWalk(conn, root=root, declared_sources=declared, **_SCAN),
+            _survey(root, declarations=declared))
+        rows = _rows(conn, scan)
+
+    assert scan.complete and survey.complete
+    assert (_same_scan(scan), rows, survey) == (_same_scan(scan_alone), rows_alone, survey_alone)
+    assert {'build/output.py', '0-docs/guide.md', 'docs/guide.md'} <= set(rows)
+    assert (survey.files['build/output.py'].source_name, survey.declared_matches) == (
+        'built', {'docs': 1, 'guide': 1, 'built': 1, 'linked': 1})
+    # Each folder is listed once, a folder only declarations walk included, where separately each run lists it.
+    assert set(together) == set(separately) and set(together.values()) == {1}
+    build = filesystem_walk.logical_path(filesystem_walk.physical_path(root / 'build'))
+    assert separately[build] == 2
 
 
 def test_a_name_scan_that_fails_leaves_the_survey_its_result(root, tmp_path, monkeypatch):

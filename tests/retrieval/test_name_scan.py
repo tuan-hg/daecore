@@ -432,6 +432,30 @@ def test_a_declared_folder_walk_cancelled_after_an_outside_link_still_ends_its_r
     assert not scan.complete and scan.error == 'InterruptedError'
 
 
+def test_a_cancellation_one_walk_sees_stops_the_scans_other_walks(workspace, monkeypatch):
+    import os
+
+    root, conn = workspace
+    write(root, 'src/main.py')
+    write(root, 'generated/keep.py')
+    listed, scandir = [], os.scandir
+
+    def listing(path):
+        listed.append(os.path.basename(os.fspath(path)))
+        return scandir(path)
+
+    monkeypatch.setattr(os, 'scandir', listing)
+    source = SourceConfig(name='explicit', path='generated', files=('/keep.py',))
+    # Discovery's walk sees the cancellation first, and it clears before anything else asks; the declared
+    # folder's walk still stops instead of listing its folder.
+    signals = iter([True])
+    with pytest.raises(InterruptedError):
+        observe(workspace, declared_sources=(source,), cancelled=lambda: next(signals, False))
+    assert 'generated' not in listed
+    scan = read_scan(conn, 'ws-example')
+    assert not scan.complete and scan.error == 'InterruptedError'
+
+
 def test_ignore_policy_narrowing_changes_coverage_without_claiming_deletion(workspace):
     root, _ = workspace
     write(root, 'src/old.py')

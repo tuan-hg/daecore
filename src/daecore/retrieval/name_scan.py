@@ -6,11 +6,12 @@ import json
 import os
 import stat
 import time
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 
 from daecore import exception_text
-from daecore.eligibility import Survey, SurveyWalk, visit_source_files
+from daecore.eligibility import DeclaredWalk, Survey, SurveyWalk
 from daecore.file_read import (
     FileChangedError,
     lexical_path,
@@ -54,11 +55,12 @@ def _removed(path: Path) -> bool:
 
 
 class NameScanWalk:
-    """One workspace's name scan in two parts, so it can share its discovery walk with the survey.
+    """One workspace's name scan in two parts, so it can share its walk with the survey.
 
-    Making it checks the root and opens the scan's record; ``rules`` is the discovery walk the scan needs, or
-    None when it needs none, and ``finish`` reads the declared files, checks what the walk saw and publishes the
-    result. ``scan_workspace`` runs one alone, and ``scan_with_survey`` beside a survey in one walk.
+    Making it checks the root and opens the scan's record; ``rules`` are the walks the scan needs, discovery's
+    and one for each declared folder, and ``finish`` takes their outcomes, in the same order, reads the declared
+    files, checks what the walks saw and publishes the result. ``scan_workspace`` runs one alone, and
+    ``scan_with_survey`` beside a survey in one walk.
 
     ``verify_current`` binds a long walk to the caller's current registry, policy and index generation. A
     complete result observes the filesystem over its recorded interval; it is not an atomic filesystem snapshot.
@@ -85,7 +87,10 @@ class NameScanWalk:
             self.initial_error = exception_text.type_name(exc)
         self.writer = InventoryWriter(conn, workspace_id, started_at=started, boot_id=boot_id,
                                       policy_hash=policy_hash, root_identity=self.identity)
-        self.rules: WalkRules | None = None
+        self.rules: list[WalkRules] = []
+        # Each declaration's walk, and where the walk of its folder is in ``rules``.
+        self.declared: list[tuple[DeclaredWalk, int | None]] = []
+        self.latched = False
         if self.initial_error:
             return
         self.files_read = 0
@@ -103,12 +108,25 @@ class NameScanWalk:
             self.failure = exc
             return
         if discovery_enabled:
-            self.rules = WalkRules(recursive=True, skip_dirs=INTRINSIC_SKIP_DIRS, preserve_aliases=True,
-                                   cancelled=cancelled, directory_prune_reason=self._prune_directory,
-                                   keep_file=self._keep_file)
+            self.rules.append(WalkRules(recursive=True, skip_dirs=INTRINSIC_SKIP_DIRS, preserve_aliases=True,
+                                        cancelled=self._cancelled, directory_prune_reason=self._prune_directory,
+                                        keep_file=self._keep_file))
+        for source in self.declared_sources:
+            # Each declared file keeps the name the declaration spells, as discovery keeps every spelling.
+            walk = DeclaredWalk(source.path, source.files, self.root, cancelled=self._cancelled,
+                                preserve_aliases=True)
+            self.declared.append((walk, len(self.rules) if walk.rules is not None else None))
+            if walk.rules is not None:
+                self.rules.append(walk.rules)
+
+    def _cancelled(self) -> bool:
+        """Whether the scan is cancelled; once one of its walks sees it, every later check does."""
+        if not self.latched and self.cancelled is not None and self.cancelled():
+            self.latched = True
+        return self.latched
 
     def _check_cancelled(self) -> None:
-        if self.cancelled is not None and self.cancelled():
+        if self._cancelled():
             raise InterruptedError('name scan cancelled')
 
     def _ignored(self, relative: str, actual: str, *, is_dir: bool) -> bool:
@@ -230,11 +248,11 @@ class NameScanWalk:
         if declared:
             self.hidden.discard((relative, actual, 'file'))
 
-    def finish(self, outcome: WalkOutcome | None) -> NameScan:
+    def finish(self, outcomes: Sequence[WalkOutcome]) -> NameScan:
         """Read the declared files, check that nothing the scan rests on changed, and publish the result.
 
-        ``outcome`` is the discovery walk's, None when the scan had none to walk. A cancelled scan is recorded
-        as unfinished and raises ``InterruptedError``.
+        ``outcomes`` are those of the walks in ``rules``, in the same order. A cancelled scan is recorded as
+        unfinished and raises ``InterruptedError``.
         """
         from daecore.workspace.filesystem import root_identity
 
@@ -246,7 +264,7 @@ class NameScanWalk:
             if self.failure is not None:
                 raise self.failure
             if self.discovery_enabled:
-                result = outcome.result()
+                result = outcomes[0].result()
                 unlisted = [issue for issue in result.report.issues if issue.affects_completeness]
                 # A folder removed after its parent listed it could not be opened, and holds nothing now.
                 if not result.report.complete and not (unlisted and all(
@@ -255,10 +273,11 @@ class NameScanWalk:
                     raise TraversalIncompleteError(result.report)
                 self.excluded.update((issue.rel_path, issue.reason) for issue in result.report.issues
                                      if issue.reason.startswith(('resolves outside', 'directory alias cycle')))
-            for source in self.declared_sources:
-                visit_source_files(source.path, source.files, self.root,
-                                   lambda path: self._visit(path, declared=True), cancelled=self.cancelled,
-                                   preserve_aliases=True)
+            # Declared files are read after discovery's, in stanza order, as when each declaration was walked alone.
+            for walk, index in self.declared:
+                walk.finish(outcomes[index] if index is not None else None)
+                for path in walk.members:
+                    self._visit(path, declared=True)
             self._check_cancelled()
             for relative, actual, kind in tuple(self.hidden):
                 self._check_cancelled()
@@ -307,9 +326,7 @@ def scan_workspace(conn, **options) -> NameScan:
     ``options`` are ``NameScanWalk``'s.
     """
     scan = NameScanWalk(conn, **options)
-    if scan.rules is None:
-        return scan.finish(None)
-    return scan.finish(walk_shared(scan.root, (scan.rules,), containment_root=scan.root)[0])
+    return scan.finish(walk_shared(scan.root, scan.rules, containment_root=scan.root) if scan.rules else ())
 
 
 def scan_with_survey(scan: NameScanWalk, survey: SurveyWalk) -> tuple[NameScan, Survey]:
@@ -321,10 +338,9 @@ def scan_with_survey(scan: NameScanWalk, survey: SurveyWalk) -> tuple[NameScan, 
     """
     if resolved_logical_path(scan.root) != survey.root:
         raise ValueError('a name scan and a survey share a walk only of the same workspace root')
-    names = [scan.rules] if scan.rules is not None else []
-    rules = [*names, *survey.rules]
+    rules = [*scan.rules, *survey.rules]
     outcomes = walk_shared(survey.root, rules, containment_root=survey.root) if rules else ()
-    return scan.finish(outcomes[0] if names else None), survey.finish(outcomes[len(names):])
+    return scan.finish(outcomes[:len(scan.rules)]), survey.finish(outcomes[len(scan.rules):])
 
 
 def unavailable_workspace(conn, *, workspace_id: str, policy_hash: str, root_identity: str,
