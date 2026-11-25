@@ -365,8 +365,8 @@ class Config:
         window (`effective_embedder_max_seq`). Two indexes built at different
         `max_seq_len` clamps are DIFFERENT dense geometries even when the
         embedder model id AND dim are identical, so neither the `embedder_model`
-        field here nor `_read_existing_embeddings` (which keys on model-id/dim)
-        observes the change. Without this a clamp change (e.g.
+        field here nor a check of model id and dim alone observes the change.
+        Without this a clamp change (e.g.
         `RETRIEVAL_PASSAGE_TOTAL_TOKENS` 512->1024) would read the index as fresh and
         permanently mix 512- and 1024-truncated vectors on the deep tail.
 

@@ -52,38 +52,40 @@ def _withdrawal_payload(result_ids: tuple[str, ...]) -> str:
 
 
 def enqueue_query_result_withdrawals(conn, result_ids) -> int:
-    """Journal exact withdrawn results in the caller's index transaction.
+    """Journal exact withdrawn results in the caller's index transaction, a bounded batch at a time.
 
-    The index owner calls this beside the row deletion.  The memory worker is
-    the only consumer and the caller retains commit/rollback ownership.
-    Deterministic keys collapse a retried identical batch without hiding a
-    partially overlapping batch; canonical-store deletion is independently
-    idempotent.
+    ``result_ids`` arrive in ascending order, each once, so the same withdrawals always make the same batches and
+    any number of them can stream through; an id out of order raises. The index owner calls this beside the row
+    deletion. The memory worker is the only consumer and the caller retains commit/rollback ownership.
+    Deterministic keys collapse a retried identical batch without hiding a partially overlapping batch;
+    canonical-store deletion is independently idempotent.
     """
     from daecore.evidence_identity import EvidenceKind, require_canonical_kind
 
-    ordered = tuple(sorted({
-        require_canonical_kind(
-            str(value),
-            EvidenceKind.CORPUS,
-            operation='query-result withdrawal',
-        ).text
-        for value in result_ids
-    }))
     inserted = 0
-    for offset in range(0, len(ordered), _QUERY_WITHDRAWAL_BATCH_SIZE):
-        batch = ordered[offset:offset + _QUERY_WITHDRAWAL_BATCH_SIZE]
-        payload = _withdrawal_payload(batch)
-        key = _QUERY_WITHDRAWAL_META_PREFIX + hashlib.sha256(
-            payload.encode('utf-8')
-        ).hexdigest()
-        before = conn.total_changes
-        conn.execute(
-            'INSERT OR IGNORE INTO daecore_meta(key, value) VALUES (?, ?)',
-            (key, payload),
-        )
-        inserted += int(conn.total_changes > before)
+    batch: list[str] = []
+    last = None
+    for value in result_ids:
+        result_id = require_canonical_kind(str(value), EvidenceKind.CORPUS, operation='query-result withdrawal').text
+        if last is not None and result_id <= last:
+            raise ValueError('withdrawn results must arrive in ascending order, each once')
+        last = result_id
+        batch.append(result_id)
+        if len(batch) == _QUERY_WITHDRAWAL_BATCH_SIZE:
+            inserted += _journal_withdrawals(conn, tuple(batch))
+            batch = []
+    if batch:
+        inserted += _journal_withdrawals(conn, tuple(batch))
     return inserted
+
+
+def _journal_withdrawals(conn, batch: tuple[str, ...]) -> int:
+    """Journal one batch under its content key; returns 1 when it was new."""
+    payload = _withdrawal_payload(batch)
+    key = _QUERY_WITHDRAWAL_META_PREFIX + hashlib.sha256(payload.encode('utf-8')).hexdigest()
+    before = conn.total_changes
+    conn.execute('INSERT OR IGNORE INTO daecore_meta(key, value) VALUES (?, ?)', (key, payload))
+    return int(conn.total_changes > before)
 
 
 def carry_query_result_withdrawals(target, serving) -> int:
@@ -95,11 +97,12 @@ def carry_query_result_withdrawals(target, serving) -> int:
     """
     if serving is None:
         return 0
+    # Read as the rows are copied, however many are pending.
     rows = serving.execute(
         'SELECT key, value FROM daecore_meta WHERE key >= ? AND key < ? '
         'ORDER BY key',
         (_QUERY_WITHDRAWAL_META_PREFIX, _QUERY_WITHDRAWAL_META_PREFIX + '\uffff'),
-    ).fetchall()
+    )
     inserted = 0
     for row in rows:
         key = str(row['key'] if hasattr(row, 'keys') else row[0])

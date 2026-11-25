@@ -101,14 +101,12 @@ def prepare_workspace_withdrawal(config, workspace_id: str, *, expected_config_h
             try:
                 if expected_inventory is not None and _inventory(conn, workspace_id) != expected_inventory:
                     raise ValueError('indexed files changed after removal approval; review a new plan')
-                cursor = conn.execute(
-                    'SELECT id FROM chunks WHERE workspace_id = ? AND memory_id IS NULL',
-                    (workspace_id,),
-                )
-                while rows := cursor.fetchmany(512):
-                    ids = [str(row[0]) for row in rows]
-                    enqueue_query_result_withdrawals(conn, ids)
-                    prepared.removed_chunks += len(ids)
+                prepared.removed_chunks = conn.execute(
+                    'SELECT COUNT(*) FROM chunks WHERE workspace_id = ? AND memory_id IS NULL', (workspace_id,),
+                ).fetchone()[0]
+                enqueue_query_result_withdrawals(conn, (str(row[0]) for row in conn.execute(
+                    'SELECT id FROM chunks WHERE workspace_id = ? AND memory_id IS NULL ORDER BY id', (workspace_id,),
+                )))
                 conn.execute('DELETE FROM chunks WHERE workspace_id = ? AND memory_id IS NULL', (workspace_id,))
                 conn.execute('DELETE FROM chunk_parents WHERE workspace_id = ?', (workspace_id,))
                 replace_workspace_documents(conn, workspace_id, ())

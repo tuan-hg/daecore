@@ -16,7 +16,7 @@ from daecore.file_hash import sha256_file
 from daecore.retrieval.build import discovery
 from daecore.retrieval.build import source as build_source
 from daecore.storage.database import DB_ERRORS
-from daecore.storage.index import connections, metadata, model_policy
+from daecore.storage.index import connections, metadata
 from daecore.storage.index.errors import SchemaMismatchError
 
 
@@ -474,69 +474,37 @@ def _build_contract_meta_mismatches(conn, geometry) -> dict[str, tuple[str | Non
     }
 
 
-def _read_existing_embeddings(
-    conn,
-    embedder_model: str | None = None,
-    embed_dim: int | None = None,
-) -> dict[str, bytes]:
-    """Read {exact-text digest: embedding} from the existing index for cache reuse.
+def stored_vectors_comparable(conn, *, embedder_model: str, embed_dim: int) -> bool:
+    """Whether the index's stored vectors came from this embedder, at this dim and dense sequence budget.
 
-    Keyed by exact text, not passage id: an edit can change a kept
-    passage's text without changing its id, and that passage needs its
-    new text's vector.
-
-    Cache is invalidated (returned empty) if the stored embedder model,
-    dim, or dense sequence-budget geometry (`embedder_max_seq`) doesn't
-    match the current one — old vectors aren't comparable. A clamp change
-    (e.g. `RETRIEVAL_PASSAGE_TOTAL_TOKENS` 512->1024) alters neither model id nor
-    dim, so the geometry check is what catches it; a missing
-    `embedder_max_seq` (an index built before this field existed) is
-    treated as a mismatch so a pre-fix index self-heals its geometry on
-    the very next warm rebuild instead of silently reusing 512-truncated
-    vectors forever.
-
-    Explicit `embedder_model` / `embed_dim` parameters honor
-    `Config.embedder_model`. Defaults to env-time constants when no
-    Config is threaded through (rare).
+    A build reuses a stored vector for identical text only when they did: vectors from another model, dim or
+    sequence-budget geometry (`embedder_max_seq`) are not comparable. A clamp change (e.g.
+    `RETRIEVAL_PASSAGE_TOTAL_TOKENS` 512->1024) alters neither model id nor dim, so the geometry check is what
+    catches it; a missing `embedder_max_seq` (an index built before this field existed) counts as a mismatch, so
+    the next warm rebuild re-embeds instead of reusing 512-truncated vectors forever. An unreadable index, or one
+    whose vector storage is not current, reuses nothing.
     """
     from daecore.config import effective_embedder_max_seq
-    eff_model = embedder_model or model_policy.EMBED_MODEL
-    eff_dim = embed_dim if embed_dim is not None else model_policy.EMBED_DIM
-    eff_max_seq = effective_embedder_max_seq(eff_model)
+    from daecore.storage.index.search_atoms import chunk_vector_relation
+
+    max_seq = effective_embedder_max_seq(embedder_model)
     try:
         old_model = metadata.get_meta(conn, 'embedder_model')
         old_dim = metadata.get_meta(conn, 'embedder_dim')
         old_max_seq = metadata.get_meta(conn, 'embedder_max_seq')
-    except DB_ERRORS:  # an unreadable old index reuses nothing
-        return {}
-    if (
-        old_model != eff_model
-        or old_dim != str(eff_dim)
-        or old_max_seq != str(eff_max_seq)
-    ):
+    except DB_ERRORS:
+        return False
+    if (old_model, old_dim, old_max_seq) != (embedder_model, str(embed_dim), str(max_seq)):
         if old_model is not None:
             term.step(
                 'info',
                 'Vector cache invalidated',
-                detail=(
-                    f'{old_model}/{old_dim}/{old_max_seq} -> '
-                    f'{eff_model}/{eff_dim}/{eff_max_seq}'
-                ),
+                detail=f'{old_model}/{old_dim}/{old_max_seq} -> {embedder_model}/{embed_dim}/{max_seq}',
                 stream=sys.stderr,
             )
-        return {}
-    from daecore.storage.index.search_atoms import chunk_vector_relation
-
+        return False
     try:
-        relation = chunk_vector_relation(conn)
-        rows = conn.execute(
-            "SELECT chunks.content_ref, v.embedding_ref "
-            f"FROM chunks JOIN {relation} v ON chunks.rowid = v.rowid"
-        ).fetchall()
+        chunk_vector_relation(conn)
     except (SchemaMismatchError, *DB_ERRORS):
-        return {}
-    from daecore.storage.index.payloads import payloads
-
-    rows = [row for row in rows if row['embedding_ref'] is not None]
-    vectors = payloads(conn).read(row['embedding_ref'] for row in rows)
-    return {row['content_ref']: vector for row, vector in zip(rows, vectors, strict=True)}
+        return False
+    return True

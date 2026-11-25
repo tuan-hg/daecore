@@ -73,6 +73,17 @@ def _lexical(conn, query='anchor'):
     return [(text, row[1]) for text, row in zip(read_texts(conn, references), found, strict=True)]
 
 
+def test_held_vectors_are_found_by_exact_text_past_the_first_lookup_batch(index):
+    from daecore.storage.index.search_atoms import vectors_for_texts
+
+    _put(index, 'docs/a.md', 'held alpha', vector=(1.0, 0.0, 0.0))
+    _put(index, 'docs/b.md', 'held beta', vector=(0.0, 1.0, 0.0))
+    asked = [f'absent {number}' for number in range(600)] + ['held alpha', 'held beta', 'held alpha ']
+
+    assert vectors_for_texts(index, asked) == {'held alpha': vector_encoding.pack_embedding((1.0, 0.0, 0.0)),
+                                               'held beta': vector_encoding.pack_embedding((0.0, 1.0, 0.0))}
+
+
 def test_copies_do_not_change_lexical_statistics_or_consume_candidates(index):
     _put(index, 'docs/a.md', 'anchor alpha alpha')
     _put(index, 'docs/b.md', 'anchor beta')

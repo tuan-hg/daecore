@@ -473,6 +473,41 @@ def test_one_files_update_finds_every_row_by_key(tmp_path):
     assert len(queries) > 50 and {table for table, _sql in walks} <= {'sqlite_master', 'lexical_pending'}, walks
 
 
+def test_a_passage_whose_exact_text_the_index_holds_is_not_embedded_again(tmp_path):
+    root = _workspaces(tmp_path, **{'ws-a': {'guide.md': _NOTE}})['ws-a']
+    (root / 'docs' / 'copy.md').write_bytes(_NOTE)
+    config = _served(root)
+    source = next(source for source in config.sources if source.name == 'docs')
+    embedded = []
+
+    def counted(chunks: list[dict]) -> dict[str, bytes]:
+        embedded.extend(chunk['content'] for chunk in chunks)
+        return _embed(chunks)
+
+    with closing(connections.open_db(config.index_path)) as conn:
+        result = file_ingest.ingest_file(config, source, root / 'docs' / 'copy.md', conn=conn, embed=counted,
+                                         now=_NOW)
+
+    assert (result.action, embedded) == ('indexed', [])
+    assert len(_stored(root, 'copy.md')['chunks']) == len(_stored(root, 'guide.md')['chunks'])
+
+
+def test_an_edit_that_drops_several_passages_journals_each_of_them(tmp_path):
+    from tests._helpers.query_withdrawal import pending_query_withdrawal_ids
+
+    sections = b''.join(b'\n## Part %d\n\nPart %d gives a reason of its own, in words no other part uses.\n'
+                        % (number, number) for number in range(1, 8))
+    root = _workspaces(tmp_path, **{'ws-a': {'guide.md': _NOTE + sections}})['ws-a']
+    before = {row[0] for row in _stored(root, 'guide.md')['chunks']}
+    (root / 'docs' / 'guide.md').write_bytes(_NOTE)
+
+    assert _ingest(root, 'guide.md').action == 'indexed'
+
+    withdrawn = before - {row[0] for row in _stored(root, 'guide.md')['chunks']}
+    assert len(withdrawn) >= 5
+    assert pending_query_withdrawal_ids(_served(root)) == withdrawn
+
+
 def test_retry_waits_double_up_to_a_day():
     assert [file_ingest.retry_wait(count) for count in (1, 2, 3, 7, 8, 10_000)] == [
         timedelta(minutes=15), timedelta(minutes=30), timedelta(hours=1), timedelta(hours=16), timedelta(days=1),

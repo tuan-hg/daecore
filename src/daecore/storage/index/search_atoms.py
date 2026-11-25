@@ -586,22 +586,41 @@ def exact_text_sha256(content: str) -> str:
     return exact_text_digest(content).hex()
 
 
+def _text_vectors(conn, digests: list[bytes]) -> list[tuple[bytes, bytes]]:
+    """The vector reference of each text the index holds, looked up by exact text digest a bounded batch at a time;
+    a held text whose vector is incomplete raises."""
+    found = []
+    for offset in range(0, len(digests), 512):
+        batch = digests[offset:offset + 512]
+        marks = ','.join('?' for _ in batch)
+        for digest, vector, code in conn.execute(
+                'SELECT a.text_sha256_bytes,v.embedding_ref,c.rowid FROM search_atoms a '
+                'LEFT JOIN vec_chunks v ON v.rowid=a.atom_id LEFT JOIN vec_codes c ON c.rowid=a.atom_id '
+                f'WHERE a.text_sha256_bytes IN ({marks})', tuple(batch)):
+            if vector is None or code is None:
+                raise ValueError('an existing search text has an incomplete vector')
+            found.append((digest, vector))
+    return found
+
+
 def embedded_texts(conn, texts):
     """Select existing shared vectors by their exact input bytes, under the writer's generation lease."""
     by_digest = {exact_text_digest(text): text for text in texts}
-    if not by_digest:
-        return set()
-    marks = ','.join('?' for _ in by_digest)
-    rows = conn.execute(
-        'SELECT a.text_sha256_bytes,v.embedding_ref,c.rowid FROM search_atoms a '
-        'LEFT JOIN vec_chunks v ON v.rowid=a.atom_id LEFT JOIN vec_codes c ON c.rowid=a.atom_id '
-        f'WHERE a.text_sha256_bytes IN ({marks})', tuple(by_digest))
-    existing = set()
-    for digest, vector, code in rows:
-        if vector is None or code is None:
-            raise ValueError('an existing search text has an incomplete vector')
-        existing.add(by_digest[digest])
-    return existing
+    return {by_digest[digest] for digest, _vector in _text_vectors(conn, list(by_digest))}
+
+
+def vectors_for_texts(conn, texts) -> dict[str, bytes]:
+    """The packed vectors the index already holds for these exact texts; a text it does not hold is left out.
+
+    Deleting a passage deletes its text's vector once nothing else uses that text, so a writer that deletes before
+    it inserts reads here first the vectors it will reuse.
+    """
+    from daecore.storage.index.payloads import payloads
+
+    by_digest = {exact_text_digest(text): text for text in texts}
+    found = _text_vectors(conn, list(by_digest))
+    vectors = payloads(conn).read(reference for _digest, reference in found)
+    return {by_digest[digest]: vector for (digest, _reference), vector in zip(found, vectors, strict=True)}
 
 
 def bind_chunk_text(conn, *, chunk_id: str, content: str) -> int:

@@ -651,6 +651,23 @@ def test_query_withdrawal_journal_shares_the_source_transaction() -> None:
     assert conn.execute('SELECT COUNT(*) FROM daecore_meta').fetchone()[0] == 0
 
 
+def test_withdrawals_stream_in_order_and_a_retry_journals_nothing_new() -> None:
+    from daecore.memory.projection_outbox import enqueue_query_result_withdrawals
+
+    conn = sqlite3.connect(':memory:')
+    conn.execute('CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+    ids = sorted(corp_ref(f'withdrawn {number}') for number in range(1000))
+
+    batches = enqueue_query_result_withdrawals(conn, iter(ids))
+    journaled = [json.loads(value)['result_ids'] for (value,) in conn.execute('SELECT value FROM daecore_meta')]
+    assert batches == len(journaled) > 1 and sorted(item for batch in journaled for item in batch) == ids
+    # The same withdrawals make the same batches, so a retry adds nothing.
+    assert enqueue_query_result_withdrawals(conn, iter(ids)) == 0
+    for disorder in ([ids[1], ids[0]], [ids[0], ids[0]]):
+        with pytest.raises(ValueError, match='ascending order'):
+            enqueue_query_result_withdrawals(conn, disorder)
+
+
 @pytest.mark.usefixtures('index_and_store_write_authority')
 def test_future_withdrawal_schema_is_carried_then_refused_without_acknowledgement(
     tmp_path,

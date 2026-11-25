@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from daecore.retrieval.build import source as build_source
 from daecore.stage_timings import stage
 from daecore.storage.index import chunk_projection
-from daecore.storage.index.search_atoms import exact_text_sha256
+from daecore.storage.index.search_atoms import exact_text_sha256, vectors_for_texts
 
 
 @dataclass(frozen=True)
@@ -96,9 +96,13 @@ def plan_change(conn, *, workspace_id: str, source_path: str, passages: list[dic
     # A vector belongs to an exact text, so a kept passage whose text changed needs its new text's vector too.
     retexted = [(chunk, chunk_id) for chunk, chunk_id in zip(passages, ids, strict=True)
                 if chunk_id in stored and exact_text_sha256(chunk['content']) != stored[chunk_id]]
-    # Embedding runs before the transaction: inference inside it would hold the write lock.
+    needing = inserted + retexted
+    # Embedding runs before the transaction: inference inside it would hold the write lock. A passage whose exact
+    # text the index already holds takes that text's vector instead.
     with stage('embedding'):
-        vectors = embed([chunk for chunk, _chunk_id in inserted + retexted])
+        held = vectors_for_texts(conn, (chunk['content'] for chunk, _chunk_id in needing))
+        vectors = {chunk_id: held[chunk['content']] for chunk, chunk_id in needing if chunk['content'] in held}
+        vectors.update(embed([chunk for chunk, _chunk_id in needing if chunk['content'] not in held]))
     return PassageChange(
         workspace_id=workspace_id, source_path=source_path, passages=passages, ids=frozenset(ids),
         to_insert=[chunk for chunk, _chunk_id in inserted], to_delete=existing - set(ids),
@@ -142,7 +146,7 @@ def apply_change(conn, cur, change: PassageChange) -> int:
         chunk_projection.refresh_chunk_projection(
             conn, chunk_id, chunk=projected[chunk_id], now_epoch=now_epoch,
             embedding=change.vectors[chunk_id] if chunk_id in change.retexted else None)
-    enqueue_query_result_withdrawals(conn, change.to_delete)
+    enqueue_query_result_withdrawals(conn, sorted(change.to_delete))
     return now_epoch
 
 

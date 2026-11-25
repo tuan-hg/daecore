@@ -598,6 +598,92 @@ def test_a_scoped_build_keeps_each_passage_its_own_vector(tmp_path, monkeypatch)
         assert _vectors(conn) == before
 
 
+def test_a_scoped_build_reuses_a_text_another_workspace_holds_and_leaves_it_its_vector(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    from tests.indexing.build.equivalence import _vectors
+
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
+    shared = "# Shared\n\nWords that both workspaces hold.\n"
+    root_a = _make_ws_root(tmp_path, "ws-a", "# A\n\nFirst words.\n")
+    root_b = _make_ws_root(tmp_path, "ws-b", shared)
+    index_path = tmp_path / "home" / "index.db"
+    index_path.parent.mkdir(parents=True, exist_ok=True)
+    registry = Registry(workspaces=(_make_entry("ws-a", root_a), _make_entry("ws-b", root_b)))
+    _persist_registry_and_stanzas(registry)
+    with _patch_embedder(seed=1):
+        build_global_index(_load_config(root_a, index_path), registry)
+
+    def held(workspace_id: str) -> dict[str, bytes]:
+        with closing(connections.open_db(index_path)) as conn:
+            ids = {str(row[0]) for row in conn.execute(
+                "SELECT id FROM chunks WHERE workspace_id = ? AND memory_id IS NULL", (workspace_id,))}
+            return {chunk_id: vector for chunk_id, vector in _vectors(conn).items() if chunk_id in ids}
+
+    before = held("ws-b")
+    (root_a / "docs" / "shared.md").write_text(shared, encoding="utf-8")
+    with _patch_embedder(seed=2):
+        result = build_workspace_index(_load_config(root_a, index_path), registry, "ws-a")
+
+    # The text is embedded nowhere: it takes the vector the other workspace's passage holds.
+    assert (result["embedded"], result["cached"]) == (0, 2)
+    assert set(held("ws-a").values()) >= set(before.values())
+
+    (root_a / "docs" / "shared.md").unlink()
+    with _patch_embedder(seed=3):
+        build_workspace_index(_load_config(root_a, index_path), registry, "ws-a")
+    assert held("ws-b") == before
+
+
+def test_a_scoped_build_reuses_no_vector_the_index_stored_under_another_sequence_budget(tmp_path, monkeypatch):
+    """The fallback to a full build is decided before the scoped build reads the index. When the index's stored
+    vectors stop matching in between, the scoped build embeds every passage again instead of reusing them."""
+    from contextlib import closing
+
+    from daecore.retrieval.build import workspace_build
+
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
+    root = _make_ws_root(tmp_path, "ws-a", "# A\n\nFirst words.\n")
+    (root / "docs" / "other.md").write_text("# B\n\nOther words.\n", encoding="utf-8")
+    index_path = tmp_path / "home" / "index.db"
+    index_path.parent.mkdir(parents=True, exist_ok=True)
+    registry = Registry(workspaces=(_make_entry("ws-a", root),))
+    _persist_registry_and_stanzas(registry)
+    with _patch_embedder(seed=1):
+        build_global_index(_load_config(root, index_path), registry)
+    with closing(connections.open_db(index_path)) as conn:
+        metadata.set_meta(conn, "embedder_max_seq", "1")
+        conn.commit()
+    monkeypatch.setattr(workspace_build, "workspace_refresh_requires_global", lambda *_args, **_kwargs: False)
+
+    with _patch_embedder(seed=2):
+        result = build_workspace_index(_load_config(root, index_path), registry, "ws-a")
+
+    assert result.get("scoped") is True
+    assert (result["embedded"], result["cached"]) == (2, 0)
+
+
+def test_stored_vectors_are_reused_only_from_the_same_embedder_dim_and_sequence_budget(tmp_path, monkeypatch):
+    from daecore.retrieval import freshness
+
+    conn = connections.open_db(tmp_path / "index.db", encryption_key=b"v" * 32)
+    try:
+        chunk_projection.init_schema(conn, embed_dim=3)
+        for key, value in (("embedder_model", "model-a"), ("embedder_dim", "3"), ("embedder_max_seq", "512")):
+            metadata.set_meta(conn, key, value)
+        monkeypatch.setattr("daecore.config.effective_embedder_max_seq", lambda _model: 512)
+        assert freshness.stored_vectors_comparable(conn, embedder_model="model-a", embed_dim=3)
+        assert not freshness.stored_vectors_comparable(conn, embedder_model="model-b", embed_dim=3)
+        assert not freshness.stored_vectors_comparable(conn, embedder_model="model-a", embed_dim=4)
+        # A clamp change alters neither the model nor the dim.
+        monkeypatch.setattr("daecore.config.effective_embedder_max_seq", lambda _model: 1024)
+        assert not freshness.stored_vectors_comparable(conn, embedder_model="model-a", embed_dim=3)
+    finally:
+        conn.close()
+
+
 def test_a_discovery_only_workspace_that_empties_is_refused(tmp_path, monkeypatch):
     """No declared source collapsed here, so only the empty-result guard stands before the delete."""
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))

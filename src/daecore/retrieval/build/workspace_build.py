@@ -27,9 +27,9 @@ from daecore.storage.index import (
     metadata,
     model_policy,
     profiles,
+    search_atoms,
     vector_encoding,
 )
-from daecore.storage.index.search_atoms import exact_text_sha256
 from daecore.term import Progress
 from daecore.term import count as _term_count
 from daecore.term import task as _term_task
@@ -336,18 +336,16 @@ def _build_workspace_rows_into(build: _ScopedBuild, target: Path) -> dict:
         chunk_projection.init_schema(conn, embed_dim=build.embedder_dim)
         build_source.prepare_corpus_chunks(build.workspace, build.chunks)
         documents = _project_workspace_corpus(conn, build)
-        by_text = freshness._read_existing_embeddings(
-            conn, embedder_model=build.embedder_model, embed_dim=build.embedder_dim,
-        )
         projection = build.geometry.project(build.chunks)
         chunks, ids = _dedupe_passages(projection, build.workspace_id)
-        # A passage reuses the vector of its own exact text, never the one its id held before an edit.
-        cache = {
-            chunk_id: by_text[ref]
-            for chunk, chunk_id in zip(chunks, ids, strict=True)
-            if (ref := exact_text_sha256(chunk['content'])) in by_text
-        }
-        passages = _Passages(chunks, ids, projection.overflow_parents, cache)
+        # A passage whose exact text the index already holds keeps that text's vector, read now: the write deletes
+        # the workspace's rows first, and with them any text nothing else holds.
+        held = search_atoms.vectors_for_texts(conn, (chunk['content'] for chunk in chunks)) if (
+            freshness.stored_vectors_comparable(conn, embedder_model=build.embedder_model,
+                                                embed_dim=build.embedder_dim)) else {}
+        passages = _Passages(chunks, ids, projection.overflow_parents, {
+            chunk_id: held[chunk['content']] for chunk, chunk_id in zip(chunks, ids, strict=True)
+            if chunk['content'] in held})
         needs = passages.uncached()
         embed_progress_units = {
             index: build_residency.estimate_embed_progress_units(

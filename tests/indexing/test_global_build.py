@@ -604,7 +604,7 @@ def test_clamp_change_invalidates_warm_cache_but_same_geometry_still_reuses(
     # dense sequence-budget/clamp change (embedder model id + dim UNCHANGED)
     # flips `index_signature()` (it folds `embedder_max_seq` -- see
     # test_index_signature_geometry.py), so the index correctly reads STALE.
-    # But `_read_existing_embeddings` used to key ONLY on model-id/dim, so a
+    # But the warm vector reuse used to key ONLY on model-id/dim, so a
     # PLAIN rebuild (`build_global_index`, the `daecore refresh` entry point)
     # warm-reused the old-clamp vectors for every
     # unchanged chunk, then unconditionally overwrote `config_hash` to the new
@@ -1283,6 +1283,29 @@ def test_build_global_zero_chunks_allowed_with_override(tmp_path):
         assert history.delivered_query('occ-full-source-withdrawal') is None
     finally:
         history.close()
+
+
+def test_a_full_build_journals_exactly_the_passages_it_no_longer_holds(tmp_path):
+    from tests._helpers.query_withdrawal import pending_query_withdrawal_ids
+
+    names = ('a.md', 'b.md', 'c.md', 'd.md', 'e.md')
+    cfg = _single_workspace(tmp_path, {name: f'# {name}\n\nThe {name} note, with enough words to index on its own.\n'
+                                       for name in names})
+    _build_global(cfg, load_registry())
+    conn = connections.open_db(cfg.index_path)
+    try:
+        held = {name: {str(row['id']) for row in conn.execute(
+            'SELECT id FROM chunks WHERE memory_id IS NULL AND source_path = ?', (f'docs/{name}',))} for name in names}
+    finally:
+        conn.close()
+    assert all(held.values())
+
+    _build_global(cfg, load_registry())
+    assert pending_query_withdrawal_ids(cfg) == set()
+    for name in ('b.md', 'd.md'):
+        (tmp_path / 'repo-a' / 'docs' / name).unlink()
+    _build_global(cfg, load_registry())
+    assert pending_query_withdrawal_ids(cfg) == held['b.md'] | held['d.md']
 
 
 def test_global_build_has_one_shipping_corpus_kernel() -> None:

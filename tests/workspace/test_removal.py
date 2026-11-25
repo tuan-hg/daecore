@@ -91,6 +91,25 @@ def test_unregister_preserves_memory_other_workspace_shared_payload_and_source(i
         verify_payloads(conn)
 
 
+def test_removal_journals_every_passage_it_withdraws(installation):
+    from daecore.memory.projection_outbox import IndexQueryWithdrawalJournal
+
+    first, _second, base, _memory = installation
+    with closing(connections.open_db(base)) as conn:
+        for number in range(6):
+            chunk = projected_chunk(f'withdrawn passage number {number}', workspace_id=first.workspace_id)
+            chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0., 0., 1.], now_epoch=1)
+        conn.commit()
+        stored = [str(row[0]) for row in conn.execute(
+            'SELECT id FROM chunks WHERE workspace_id = ? AND memory_id IS NULL ORDER BY rowid', (first.workspace_id,))]
+    # The rows are stored in an order their ids do not share, so the removal must put them in order itself.
+    assert stored != sorted(stored)
+
+    assert finish_removal(request_removal(first))['removed_chunks'] == len(stored)
+    pending = IndexQueryWithdrawalJournal(base).pending()
+    assert {result_id for item in pending for result_id in item.result_ids} == set(stored)
+
+
 @pytest.mark.parametrize('pending_other_policy', [False, True])
 def test_withdrawal_never_attests_an_unapplied_policy(installation, pending_other_policy):
     from daecore.config import load_config
