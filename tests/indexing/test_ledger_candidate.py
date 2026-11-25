@@ -110,12 +110,13 @@ class _Workspaces:
     def candidate(self, *workspace_ids: str, prepared: tuple[CandidateWorkspace, ...] = (),
                   cold: bool = False) -> tuple[Path, dict]:
         """Build a candidate for the named workspaces, resolved now, or for workspaces resolved earlier, and return
-        a copy of it. ``memory_embedded`` then holds the texts it embedded for memories.
+        a copy of it. ``memory_embedded`` then holds the texts it embedded for memories, and ``target`` the
+        candidate itself, which a build that stops leaves in place.
 
         An unpublished candidate sits at the next generation's path, which the next build reserves and clears, so
         the tests read a copy that no later build can replace.
         """
-        target = generations.begin_generation(self.config.index_path)
+        target = self.target = generations.begin_generation(self.config.index_path)
         memory_embedder = _Embedder()
         self.memory_embedded = memory_embedder.texts
         with mock.patch.object(embedders, 'make_embedder', return_value=_Embedder()):
@@ -423,6 +424,31 @@ def test_an_empty_candidate_finds_the_workspaces_a_generation_without_a_file_led
 
     with pytest.raises(LossNotProven, match=re.escape('ws-b (not in this build)')):
         workspaces.candidate('ws-a', cold=True)
+
+
+def test_a_write_to_the_served_generation_while_a_copy_builds_does_not_fail_a_kept_workspace(tmp_path, monkeypatch):
+    from daecore.retrieval import sweep
+
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}, 'ws-b': {'b.md': _note('b.md')}})
+    served = workspaces.served_path()
+    copied = _rows(served, 'ws-b')
+    real = sweep.settle_candidate
+
+    def settle(*args, **kwargs):
+        result = real(*args, **kwargs)
+        # As lost watcher events would while the build runs: the served generation now owes ws-b a sweep.
+        with closing(connections.open_db(served)) as conn:
+            sweep.owe_sweep(conn, 'ws-b', 'events were lost', _NOW)
+            conn.commit()
+        return result
+
+    monkeypatch.setattr(sweep, 'settle_candidate', settle)
+    candidate, result = workspaces.candidate('ws-a')
+
+    assert result['start'] == 'copy'
+    # The copy keeps ws-b as it was copied; the served generation's later request is handed over at publication.
+    assert _rows(served, 'ws-b')['record'] != copied['record']
+    assert _rows(candidate, 'ws-b') == copied
 
 
 _DOCS_AND_DATA = ('[[workspace."ws-a".sources]]\nname = "docs"\npath = "docs"\nfiles = ["*.md"]\n\n'
@@ -874,3 +900,111 @@ def test_a_sealed_candidate_whose_ledger_changed_no_longer_matches_its_receipt(t
         conn.commit()
         with pytest.raises(BuildStateIntegrityError, match='does not match candidate file ledger'):
             state.verify_finalized_build_receipt(conn, receipt)
+
+
+class _Stopped(Exception):
+    """The build stopped here, as a crash would stop it."""
+
+
+def _stopped(workspaces: _Workspaces, monkeypatch, *workspace_ids: str) -> Path:
+    """Build a candidate that stops right after its rows and file ledger are sealed, and return it."""
+    from daecore.retrieval.build import vectors
+
+    def stop(*_args, **_kwargs):
+        raise _Stopped
+
+    with monkeypatch.context() as patch:
+        patch.setattr(vectors, 'embed_missing_vectors', stop)
+        with pytest.raises(_Stopped):
+            workspaces.candidate(*workspace_ids)
+    return workspaces.target
+
+
+def _assess(path: Path, *, basis_sha256: str | None = None):
+    from types import SimpleNamespace
+
+    from daecore.retrieval.build.candidate import assess_ledger_candidate
+
+    with closing(connections.open_db(path)) as conn:
+        manifest = state.read_build_manifest(conn) if state.read_finalized_build_receipt(conn) is None else None
+        receipt = state.read_finalized_build_receipt(conn)
+    contract = manifest.semantic_contract_sha256 if manifest else receipt.semantic_contract_sha256
+    held = manifest.source_revision_sha256 if manifest else receipt.source_revision_sha256
+    return assess_ledger_candidate(path, expected_contract=SimpleNamespace(sha256=contract),
+                                   expected_basis_sha256=basis_sha256 or held)
+
+
+def test_a_stopped_ledger_candidate_continues_only_from_the_basis_it_started_from(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from daecore.retrieval.build.candidate import CandidateCompatibility, assess_candidate
+
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    candidate = _stopped(workspaces, monkeypatch, 'ws-a')
+
+    with closing(connections.open_db(candidate)) as conn:
+        record = state.read_ledger_build_record(conn)
+        manifest = state.read_build_manifest(conn)
+    assert manifest.phase == 'ledger' and json.loads(record.basis_json)['start'] == 'copy'
+    exact = _assess(candidate)
+    assert (exact.compatibility, exact.finalized) == (CandidateCompatibility.EXACT, False)
+    # Another basis is a different build: it is rejected, never rebased onto this candidate's copy.
+    assert _assess(candidate, basis_sha256='0' * 64).compatibility is CandidateCompatibility.REJECT
+    # A build that reads frozen copies cannot read this candidate's state.
+    old = assess_candidate(candidate, expected_contract=SimpleNamespace(sha256=manifest.semantic_contract_sha256),
+                           expected_source_revision=SimpleNamespace(sha256=manifest.source_revision_sha256))
+    assert old.compatibility is CandidateCompatibility.REJECT
+
+
+def test_a_stopped_candidate_whose_file_ledger_changed_after_it_was_sealed_cannot_continue(tmp_path, monkeypatch):
+    from daecore.retrieval.build.candidate import CandidateCompatibility
+
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'empty.md': b''}})
+    candidate = _stopped(workspaces, monkeypatch, 'ws-a')
+    with closing(connections.open_db(candidate)) as conn:
+        # A file with no passages: only the ledger stage can notice its row going.
+        assert file_ledger.read_files(conn, 'ws-a')['docs/empty.md'].verdict == 'left_out'
+        conn.execute("DELETE FROM ledger_files WHERE source_path = 'docs/empty.md'")
+        conn.commit()
+
+    assert _assess(candidate).compatibility is CandidateCompatibility.REJECT
+
+
+def test_a_file_ledger_that_changes_after_it_was_sealed_with_the_rows_is_not_finalized(tmp_path, monkeypatch):
+    from daecore.retrieval.build import vectors
+
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'empty.md': b''}})
+    real = vectors.embed_missing_vectors
+
+    def embed_missing_vectors(conn, *args, **kwargs):
+        # A file with no passages, lost after the ledger was sealed: its passages and vectors still match.
+        conn.execute("DELETE FROM ledger_files WHERE source_path = 'docs/empty.md'")
+        conn.commit()
+        return real(conn, *args, **kwargs)
+
+    monkeypatch.setattr(vectors, 'embed_missing_vectors', embed_missing_vectors)
+    with pytest.raises(BuildStateIntegrityError, match="stage 'ledger' membership does not match"):
+        workspaces.candidate('ws-a')
+
+
+def test_a_stopped_candidate_whose_build_record_changed_cannot_continue(tmp_path, monkeypatch):
+    from daecore.retrieval.build.candidate import CandidateCompatibility
+
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    candidate = _stopped(workspaces, monkeypatch, 'ws-a')
+    with closing(connections.open_db(candidate)) as conn:
+        conn.execute("UPDATE build_ledger SET basis_json = replace(basis_json, 'copy', 'cold')")
+        conn.commit()
+
+    assert _assess(candidate).compatibility is CandidateCompatibility.REJECT
+
+
+def test_a_sealed_ledger_candidate_is_assessed_by_its_receipt(tmp_path):
+    from daecore.retrieval.build.candidate import CandidateCompatibility
+
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    workspaces.candidate('ws-a')
+
+    sealed = _assess(workspaces.target)
+    assert (sealed.compatibility, sealed.finalized) == (CandidateCompatibility.EXACT, True)
+    assert _assess(workspaces.target, basis_sha256='0' * 64).compatibility is CandidateCompatibility.REJECT

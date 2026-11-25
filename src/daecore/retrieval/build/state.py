@@ -5,10 +5,11 @@ import hashlib
 import json
 import sqlite3
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from itertools import chain
 
+from daecore.chunk_identity import canonical_json, sha256_text
 from daecore.digests import is_sha256
 from daecore.retrieval.build.contract import (
     BUILD_STATE_VERSION,
@@ -222,6 +223,19 @@ CREATE TABLE IF NOT EXISTS build_desired_documents (
     id TEXT PRIMARY KEY
 );
 
+CREATE TABLE IF NOT EXISTS build_ledger (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    basis_json TEXT NOT NULL,
+    watermark_epoch INTEGER NOT NULL,
+    watermark_micro REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS build_ledger_copied (
+    workspace_id TEXT PRIMARY KEY,
+    rows_sha256 TEXT NOT NULL,
+    record_json TEXT
+);
+
 """
 
 
@@ -257,26 +271,62 @@ def initialize_build_state(
     conn.commit()
 
 
+@dataclass(frozen=True)
+class LedgerBuildRecord:
+    """What a candidate built on the file ledger needs to continue after an interruption: the basis it started
+    from, the instant it took before reading any file, and what its copy held of each workspace's file ledger
+    before the build wrote to it (a digest of the file rows, and the workspace record as JSON)."""
+
+    basis_json: str
+    watermark_epoch: int
+    watermark_micro: float
+    copied: dict[str, tuple[str, str | None]]
+
+
 def initialize_ledger_build_state(
     conn: sqlite3.Connection,
     *,
     contract: BuildSemanticContract,
-    basis_sha256: str,
+    basis: Mapping,
     build_id: str,
     started_at: str,
+    watermark_epoch: int,
+    watermark_micro: float,
+    copied: Mapping[str, tuple[str, str | None]],
 ) -> None:
     """Create the durable state of a candidate built on the file ledger.
 
     Such a build reads no frozen copy of its sources, so it records no source rows: the manifest's
-    ``source_revision_sha256`` binds the basis it starts from instead (what it copies, its scope, contract and
-    policies), and its receipt carries that digest.
+    ``source_revision_sha256`` binds the digest of the basis it starts from instead (what it copies, how it
+    starts, its contract and policies), and its receipt carries that digest. The manifest's phase marks it as a
+    ledger build, and its record keeps the basis readable with what a resumed build needs.
     """
-    _begin_manifest(conn, contract=contract, basis_sha256=basis_sha256, build_id=build_id, started_at=started_at)
+    basis_json = canonical_json(dict(basis))
+    _begin_manifest(conn, contract=contract, basis_sha256=sha256_text(basis_json), build_id=build_id,
+                    started_at=started_at, phase='ledger')
+    conn.execute('INSERT INTO build_ledger(singleton, basis_json, watermark_epoch, watermark_micro) '
+                 'VALUES (1, ?, ?, ?)', (basis_json, watermark_epoch, watermark_micro))
+    conn.executemany('INSERT INTO build_ledger_copied(workspace_id, rows_sha256, record_json) VALUES (?, ?, ?)',
+                     ((workspace_id, rows, record) for workspace_id, (rows, record) in sorted(copied.items())))
     conn.commit()
 
 
+def read_ledger_build_record(conn: sqlite3.Connection) -> LedgerBuildRecord:
+    """Read a ledger build's record and check it against its manifest's basis digest."""
+    manifest = read_build_manifest(conn)
+    row = conn.execute('SELECT basis_json, watermark_epoch, watermark_micro FROM build_ledger '
+                       'WHERE singleton = 1').fetchone()
+    if manifest.phase != 'ledger' or row is None:
+        raise BuildStateIntegrityError('candidate is not a ledger build')
+    if sha256_text(str(row[0])) != manifest.source_revision_sha256:
+        raise BuildStateIntegrityError('candidate ledger basis does not match its manifest')
+    copied = {str(workspace_id): (str(rows), None if record is None else str(record)) for workspace_id, rows, record
+              in conn.execute('SELECT workspace_id, rows_sha256, record_json FROM build_ledger_copied')}
+    return LedgerBuildRecord(str(row[0]), int(row[1]), float(row[2]), copied)
+
+
 def _begin_manifest(conn: sqlite3.Connection, *, contract: BuildSemanticContract, basis_sha256: str, build_id: str,
-                    started_at: str) -> None:
+                    started_at: str, phase: str = 'building') -> None:
     if not build_id or not started_at:
         raise ValueError("build id and started time must not be empty")
     conn.executescript(_SCHEMA)
@@ -291,8 +341,8 @@ def _begin_manifest(conn: sqlite3.Connection, *, contract: BuildSemanticContract
         "INSERT INTO build_manifest("
         "singleton, build_id, semantic_contract_sha256, semantic_contract_json, "
         "source_revision_sha256, phase, started_at, finalized"
-        ") VALUES (1, ?, ?, ?, ?, 'building', ?, 0)",
-        (build_id, contract.sha256, contract.canonical_json, basis_sha256, started_at),
+        ") VALUES (1, ?, ?, ?, ?, ?, ?, 0)",
+        (build_id, contract.sha256, contract.canonical_json, basis_sha256, phase, started_at),
     )
 
 
@@ -920,6 +970,10 @@ def finalize_build_state(conn: sqlite3.Connection) -> None:
         actual_item_ids=vector_membership(conn),
         ordered_unique=True,
     )
+    if manifest.phase == "ledger":
+        # A build on the file ledger sealed it with its rows: the receipt describes that ledger, not a later one.
+        verify_stage_membership(conn, stage="ledger", actual_item_ids=file_ledger.membership(conn),
+                                ordered_unique=True)
     rows_count, rows_sha256 = _ordered_unique_membership(
         _corpus_payload_membership(conn)
     )
@@ -957,6 +1011,8 @@ def finalize_build_state(conn: sqlite3.Connection) -> None:
         "build_desired_documents",
         "build_sources",
         "build_stages",
+        "build_ledger",
+        "build_ledger_copied",
         "build_manifest",
     ):
         conn.execute(f"DROP TABLE {table}")
@@ -1071,6 +1127,7 @@ __all__ = [
     "BuildStage",
     "FINALIZED_BUILD_RECEIPT_META",
     "FinalizedBuildReceipt",
+    "LedgerBuildRecord",
     "PUBLICATION_COMPLETION_META",
     "PUBLICATION_EVIDENCE_META",
     "PublicationState",
@@ -1082,6 +1139,7 @@ __all__ = [
     "initialize_build_state",
     "initialize_ledger_build_state",
     "read_build_manifest",
+    "read_ledger_build_record",
     "read_completed_stages",
     "read_earned_publication_state",
     "read_finalized_build_receipt",

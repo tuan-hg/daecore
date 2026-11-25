@@ -12,13 +12,14 @@ from daecore.retrieval.build.state import (
     read_build_manifest,
     read_completed_stages,
     read_finalized_build_receipt,
+    read_ledger_build_record,
     read_source_revision,
     vector_membership,
     verify_finalized_build_receipt,
     verify_stage_membership,
 )
 from daecore.storage.database import is_database_interruption
-from daecore.storage.index import connections, errors
+from daecore.storage.index import connections, errors, file_ledger
 
 
 class CandidateCompatibility(StrEnum):
@@ -62,6 +63,14 @@ def _verify_completed_stages(conn) -> None:
                 actual_item_ids=vector_membership(conn),
                 ordered_unique=True,
             )
+        elif stage.stage == "ledger":
+            # Completed with `rows` by a build on the file ledger: its file rows and workspace records.
+            verify_stage_membership(
+                conn,
+                stage="ledger",
+                actual_item_ids=file_ledger.membership(conn),
+                ordered_unique=True,
+            )
         else:
             raise BuildStateIntegrityError(
                 f"candidate contains unknown completed stage {stage.stage!r}"
@@ -83,6 +92,28 @@ def assess_candidate(
     state. Key-plane failures are not caught here and therefore cannot turn into
     quarantine decisions.
     """
+    return _assess(path, expected_contract=expected_contract, expected_revision_sha256=expected_source_revision.sha256,
+                   encryption_key=encryption_key, ledger=False)
+
+
+def assess_ledger_candidate(
+    path: str | Path,
+    *,
+    expected_contract: BuildSemanticContract,
+    expected_basis_sha256: str,
+    encryption_key: bytes | None = None,
+) -> CandidateAssessment:
+    """Verify one unserved candidate built on the file ledger against the basis a build would start from now.
+
+    Such a candidate records no source rows, so its manifest's basis digest is compared directly. A candidate
+    started from another basis is rejected, never rebased: its copy, its start or its policies no longer hold.
+    """
+    return _assess(path, expected_contract=expected_contract, expected_revision_sha256=expected_basis_sha256,
+                   encryption_key=encryption_key, ledger=True)
+
+
+def _assess(path: str | Path, *, expected_contract: BuildSemanticContract, expected_revision_sha256: str,
+            encryption_key: bytes | None, ledger: bool) -> CandidateAssessment:
     try:
         conn = connections.open_db(path, encryption_key=encryption_key)
         try:
@@ -109,10 +140,13 @@ def assess_candidate(
                 finalized = True
             else:
                 manifest = read_build_manifest(conn)
-                stored_revision = read_source_revision(conn)
+                if ledger:
+                    read_ledger_build_record(conn)
+                    stored_revision_sha256 = manifest.source_revision_sha256
+                else:
+                    stored_revision_sha256 = read_source_revision(conn).sha256
                 _verify_completed_stages(conn)
                 stored_contract_sha256 = manifest.semantic_contract_sha256
-                stored_revision_sha256 = stored_revision.sha256
                 finalized = False
         finally:
             conn.close()
@@ -134,7 +168,12 @@ def assess_candidate(
             CandidateCompatibility.REJECT,
             "candidate semantic contract does not match the current build",
         )
-    if stored_revision_sha256 != expected_source_revision.sha256:
+    if stored_revision_sha256 != expected_revision_sha256 and ledger:
+        return CandidateAssessment(
+            CandidateCompatibility.REJECT,
+            "candidate was started from another ledger basis",
+        )
+    if stored_revision_sha256 != expected_revision_sha256:
         return CandidateAssessment(
             CandidateCompatibility.SOURCE_REBASE,
             "candidate semantics match but the complete source revision changed",
@@ -151,4 +190,5 @@ __all__ = [
     "CandidateAssessment",
     "CandidateCompatibility",
     "assess_candidate",
+    "assess_ledger_candidate",
 ]

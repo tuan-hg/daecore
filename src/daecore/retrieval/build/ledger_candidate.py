@@ -8,16 +8,18 @@ routes that switch to this candidate arrive with the cutover.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import time
 from collections.abc import Callable
 from contextlib import ExitStack, closing
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
 from daecore import envconf, file_probe
-from daecore.chunk_identity import canonical_json, sha256_text
+from daecore.chunk_identity import canonical_json
 from daecore.config import Config
 from daecore.eligibility import survey_workspace
 from daecore.ignore_policy import WorkspaceIgnore
@@ -61,16 +63,16 @@ class CandidateWorkspace:
 
 
 def ledger_basis(serving_path: Path | None, contract: BuildSemanticContract,
-                 workspaces: tuple[CandidateWorkspace, ...], *, start: str) -> str:
-    """The digest of what a ledger build starts from, all known before it walks a folder: the generation before
-    it, how it starts (``copy``, ``fresh`` or ``cold``), the contract it builds under, and each workspace it brings
-    up to date with the policy it applies."""
-    return sha256_text(canonical_json({
+                 workspaces: tuple[CandidateWorkspace, ...], *, start: str) -> dict:
+    """What a ledger build starts from, all known before it walks a folder: the generation before it, how it
+    starts (``copy``, ``fresh`` or ``cold``), the contract it builds under, and each workspace it brings up to date
+    with the policy it applies. A candidate started from another basis cannot be continued."""
+    return {
         'contract': contract.sha256,
         'predecessor': None if serving_path is None else Path(serving_path).name,
         'start': start,
         'workspaces': sorted([workspace.workspace_id, workspace.policy.policy_hash] for workspace in workspaces),
-    }))
+    }
 
 
 def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWorkspace, ...], candidate_path: Path,
@@ -124,9 +126,12 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
             for key, value in contract.serving_meta().items():
                 if key != 'parser_contract_version':
                     metadata.set_meta(conn, key, value)
-        state.initialize_ledger_build_state(conn, contract=contract,
-                                            basis_sha256=ledger_basis(serving_path, contract, workspaces, start=start),
-                                            build_id=uuid4().hex, started_at=_utc_text())
+        # The record keeps what the copy holds before the build writes to it: the served generation may change
+        # meanwhile.
+        state.initialize_ledger_build_state(
+            conn, contract=contract, basis=ledger_basis(serving_path, contract, workspaces, start=start),
+            build_id=uuid4().hex, started_at=_utc_text(), watermark_epoch=watermark.epoch,
+            watermark_micro=watermark.micro, copied=_copied(conn) if start == 'copy' else {})
         allow_loss = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
         # The policy passes list folders and read no file, so a refusal comes before any file is read.
         outcomes = {workspace.workspace_id: _policy_pass(conn, workspace, now=now) for workspace in workspaces}
@@ -146,8 +151,13 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
                 more = f' (and {len(lost) - 5} more)' if len(lost) > 5 else ''
                 raise LossNotProven(f'an empty candidate would drop what it could not see: {"; ".join(lost[:5])}{more}')
             dropped += lost
-        _verify_ledger(conn, serving if start == 'copy' else None, workspaces, outcomes, looks)
-        state.complete_stage(conn, stage='rows', item_ids=state.corpus_membership(conn), completed_at=_utc_text(),
+        _verify_ledger(conn, state.read_ledger_build_record(conn).copied if start == 'copy' else None, workspaces,
+                       outcomes, looks)
+        # The rows and the file ledger are sealed together, so a resumed build checks both before it writes.
+        completed_at = _utc_text()
+        state.complete_stage(conn, stage='rows', item_ids=state.corpus_membership(conn), completed_at=completed_at,
+                             ordered_unique=True)
+        state.complete_stage(conn, stage='ledger', item_ids=file_ledger.membership(conn), completed_at=completed_at,
                              ordered_unique=True)
         conn.commit()
         # The copy can hold a passage without a vector, as an older update could leave one: it is embedded here as
@@ -262,21 +272,22 @@ def _settle(conn, workspace: CandidateWorkspace, *, embed, now: datetime, histor
     return _Look(surveys[0], result)
 
 
-def _verify_ledger(conn, serving, workspaces: tuple[CandidateWorkspace, ...], outcomes: dict[str, str],
-                   looks: dict[str, _Look]) -> None:
+def _verify_ledger(conn, copied: dict[str, tuple[str, str | None]] | None, workspaces: tuple[CandidateWorkspace, ...],
+                   outcomes: dict[str, str], looks: dict[str, _Look]) -> None:
     """Check the candidate's file ledger against what the build saw, before the seal binds it.
 
     A workspace brought up to date holds a row for every file its last look selected, under the owner that look
     chose, and no row the look does not account for. A workspace the build kept as the copy held it holds the
-    predecessor's rows unchanged. In every workspace, each file's passages are as many as its row records.
+    rows and record ``copied`` says the copy held before the build wrote to it. In every workspace, each file's
+    passages are as many as its row records.
     """
     by_id = {workspace.workspace_id: workspace for workspace in workspaces}
     faults = [fault for workspace_id, look in looks.items() for fault in _settled_faults(conn, by_id[workspace_id], look)]
-    # Only a copy keeps workspaces as the served generation holds them; an empty candidate holds only what it read.
-    kept = set() if serving is None else (_workspace_ids(serving) | set(outcomes)) - set(looks)
+    # Only a copy keeps workspaces as it held them; an empty candidate holds only what it read.
+    kept = set() if copied is None else (set(copied) | set(outcomes)) - set(looks)
     for workspace_id in sorted(kept):
         owed = by_id[workspace_id].policy.policy_hash if outcomes.get(workspace_id) == 'policy deferred' else None
-        faults += _kept_faults(conn, serving, workspace_id, owed)
+        faults += _kept_faults(conn, copied.get(workspace_id, (_NO_ROWS, None)), workspace_id, owed)
     faults += _passage_faults(conn)
     if faults:
         more = f' (and {len(faults) - 5} more)' if len(faults) > 5 else ''
@@ -313,17 +324,41 @@ def _under(key: str, folders) -> bool:
     return any(folder == '.' or key == folder or key.startswith(f'{folder}/') for folder in folders)
 
 
-def _kept_faults(conn, serving, workspace_id: str, owed: str | None) -> list[str]:
+_NO_ROWS = hashlib.sha256().hexdigest()
+
+
+def _copied(conn) -> dict[str, tuple[str, str | None]]:
+    """What a copy holds of each workspace's file ledger before the build writes to it: a digest of its file rows,
+    and its record as JSON."""
+    return {workspace_id: (_rows_digest(conn, workspace_id), _record_json(conn, workspace_id))
+            for workspace_id in _workspace_ids(conn)}
+
+
+def _record_json(conn, workspace_id: str) -> str | None:
+    record = file_ledger.read_workspace(conn, workspace_id)
+    return None if record is None else canonical_json(asdict(record))
+
+
+def _rows_digest(conn, workspace_id: str) -> str:
+    digest = hashlib.sha256()
+    for item in file_ledger.membership(conn, workspace_id):
+        if item.startswith('file:'):
+            digest.update(item.encode('utf-8') + b'\n')
+    return digest.hexdigest()
+
+
+def _kept_faults(conn, copied: tuple[str, str | None], workspace_id: str, owed: str | None) -> list[str]:
     faults = []
-    rows_before = [item for item in file_ledger.membership(serving, workspace_id) if item.startswith('file:')]
-    rows_after = [item for item in file_ledger.membership(conn, workspace_id) if item.startswith('file:')]
-    if rows_before != rows_after:
+    rows_sha256, before = copied
+    if _rows_digest(conn, workspace_id) != rows_sha256:
         faults.append(f'{workspace_id} was kept as the copy held it, but its rows changed')
-    before, after = file_ledger.read_workspace(serving, workspace_id), file_ledger.read_workspace(conn, workspace_id)
     if owed is None:
-        if after != before:
+        if _record_json(conn, workspace_id) != before:
             faults.append(f'{workspace_id} was kept as the copy held it, but its record changed')
-    elif after is None or after.policy_owed != owed or after.policy_sha256 != (before and before.policy_sha256):
+        return faults
+    after = file_ledger.read_workspace(conn, workspace_id)
+    applied = None if before is None else json.loads(before)['policy_sha256']
+    if after is None or after.policy_owed != owed or after.policy_sha256 != applied:
         faults.append(f'{workspace_id} does not record the policy it still owes')
     return faults
 
