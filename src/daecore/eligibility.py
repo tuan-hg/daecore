@@ -16,6 +16,7 @@ from pathlib import Path, PurePosixPath
 
 from daecore import exception_text, file_probe
 from daecore.document_formats import CONVENTION_DOCUMENT_SUFFIXES
+from daecore.file_read import lexical_path
 from daecore.filesystem_walk import (
     INTRINSIC_SKIP_DIRS,
     TraversalIncompleteError,
@@ -28,7 +29,6 @@ from daecore.filesystem_walk import (
     physical_path,
     resolved_logical_path,
     usable_path,
-    walk_files,
     walk_shared,
 )
 from daecore.ignore_policy import IgnoreRules, PatternList, WorkspaceIgnore, workspace_ignore_case
@@ -259,6 +259,104 @@ def _reject_intrinsic_source_anchor(anchor: Path, repo_root: Path) -> None:
         )
 
 
+class DeclaredWalk:
+    """One declaration's members in two parts, so the walk of its folder can join a walk shared with others.
+
+    Making it checks the declaration's path as `visit_source_files` describes. ``kind`` says what the path
+    names: ``file``, ``folder``, or ``missing`` when it names neither. ``rules`` is the walk of a folder, starting
+    at it, and None otherwise. ``take`` receives each member as the walk reaches it, once it
+    passes the containment and intrinsic checks; ``finish`` takes the walk's outcome, takes the file a path
+    names, and raises what kept the walk from completing.
+    """
+
+    def __init__(self, source_path: str, files: Sequence[str], repo_root: Path, take: Callable[[Path], None], *,
+                 cancelled: Callable[[], bool] | None = None, preserve_aliases: bool = False):
+        declared = Path(source_path).expanduser()
+        if not declared.is_absolute():
+            declared = Path(repo_root) / declared
+        # Enforce repo-root containment BEFORE any filesystem walk so a
+        # malicious `path = "/etc"` can't even get a directory listing.
+        contained_anchor = _ensure_within_repo(declared, repo_root)
+        _reject_intrinsic_source_anchor(contained_anchor, repo_root)
+        self.repo_root, self.take, self.cancelled = repo_root, take, cancelled
+        self.anchor = declared if preserve_aliases else contained_anchor
+        self.rules: WalkRules | None = None
+        if file_probe.path_is_file(os.fspath(physical_path(self.anchor))):
+            if files:
+                raise ValueError(
+                    f"source path {source_path!r} is a file; `files` selects "
+                    "inside a folder only"
+                )
+            self.kind = 'file'
+        elif file_probe.path_is_dir(os.fspath(physical_path(self.anchor))):
+            if not files:
+                raise ValueError(
+                    f"source path {source_path!r} is a folder; list the files it "
+                    "takes with `files`"
+                )
+            self.kind = 'folder'
+            # Each caller names the folder as it reaches it: name observation keeps the declared spelling.
+            start = (lexical_path(declared).relative_to(lexical_path(repo_root)).as_posix() if preserve_aliases
+                     else logical_relative_path(contained_anchor, repo_root))
+            self.rules = self._folder_rules('' if start == '.' else start, files, preserve_aliases)
+        else:
+            self.kind = 'missing'
+
+    def _folder_rules(self, start: str, files: Sequence[str], preserve_aliases: bool) -> WalkRules:
+        lines = PatternList(
+            '\n'.join(files), ignore_case=workspace_ignore_case(self.repo_root),
+        )
+        # A path the lines match, alone or through a folder above it, is
+        # taken: exactly the paths git would ignore.
+        taken = IgnoreRules((lines,))
+
+        def keep_file(relative: str) -> bool:
+            if taken.is_ignored(relative):
+                self._take(self.anchor / relative)
+            return False
+
+        return WalkRules(
+            recursive=True,
+            start=start,
+            skip_dirs=INTRINSIC_SKIP_DIRS,
+            should_descend=lambda folder: (
+                taken.is_ignored(folder, is_dir=True)
+                or lines.may_match_inside(folder)
+            ),
+            keep_file=keep_file,
+            cancelled=self.cancelled,
+            preserve_aliases=preserve_aliases,
+        )
+
+    def _take(self, path: Path) -> None:
+        if self.cancelled is not None and self.cancelled():
+            raise InterruptedError('declared source visit cancelled')
+        contained = _ensure_within_repo(path, self.repo_root)
+        rel_parts = PurePosixPath(logical_relative_path(contained, self.repo_root)).parts
+        if not _enters_intrinsic(rel_parts[:-1]):
+            self.take(path)
+
+    def finish(self, outcome: WalkOutcome | None) -> None:
+        """Take the file the path names, or raise what kept the walk of its folder from completing.
+
+        ``outcome`` is the walk of the folder's, None when the path names no folder.
+        """
+        if self.kind == 'file':
+            self._take(self.anchor)
+        if self.rules is None:
+            return
+        result = outcome.result()
+        # A cancelled walk is reported as cancelled, whatever else it met before it stopped.
+        if result.report.error == 'TraversalCancelled':
+            raise TraversalIncompleteError(result.report)
+        outside = next((issue for issue in result.report.issues
+                        if issue.reason.startswith('resolves outside traversal boundary')), None)
+        if outside is not None:
+            raise ValueError(f'source path resolves outside repo_root: {outside.rel_path}')
+        if not result.report.complete:
+            raise TraversalIncompleteError(result.report)
+
+
 def visit_source_files(source_path: str, files: Sequence[str], repo_root: Path,
                        visitor: Callable[[Path], None], *,
                        cancelled: Callable[[], bool] | None = None,
@@ -275,72 +373,12 @@ def visit_source_files(source_path: str, files: Sequence[str], repo_root: Path,
     they read as a .gitignore placed in that folder would, under the
     workspace's case rule: the last matching line decides, a `!` line drops a
     path again, and a matched folder takes everything inside it. The walk
-    enters only the folders a line can reach.
+    enters only the folders a line can reach. A path that names nothing
+    visits nothing.
     """
-    sp = Path(source_path).expanduser()
-    if not sp.is_absolute():
-        sp = repo_root / sp
-    # Enforce repo-root containment BEFORE any filesystem walk so a
-    # malicious `path = "/etc"` can't even get a directory listing.
-    contained_anchor = _ensure_within_repo(sp, repo_root)
-    _reject_intrinsic_source_anchor(contained_anchor, repo_root)
-    if not preserve_aliases:
-        sp = contained_anchor
-
-    def visit(path: Path) -> None:
-        if cancelled is not None and cancelled():
-            raise InterruptedError('declared source visit cancelled')
-        contained = _ensure_within_repo(path, repo_root)
-        rel_parts = PurePosixPath(logical_relative_path(contained, repo_root)).parts
-        if not _enters_intrinsic(rel_parts[:-1]):
-            visitor(path)
-
-    if file_probe.path_is_file(os.fspath(physical_path(sp))):
-        if files:
-            raise ValueError(
-                f"source path {source_path!r} is a file; `files` selects "
-                "inside a folder only"
-            )
-        visit(sp)
-    elif file_probe.path_is_dir(os.fspath(physical_path(sp))):
-        if not files:
-            raise ValueError(
-                f"source path {source_path!r} is a folder; list the files it "
-                "takes with `files`"
-            )
-        lines = PatternList(
-            '\n'.join(files), ignore_case=workspace_ignore_case(repo_root),
-        )
-        # A path the lines match, alone or through a folder above it, is
-        # taken: exactly the paths git would ignore.
-        taken = IgnoreRules((lines,))
-        def keep_file(relative: str) -> bool:
-            if taken.is_ignored(relative):
-                visit(sp / relative)
-            return False
-
-        result = walk_files(
-            sp,
-            recursive=True,
-            skip_dirs=INTRINSIC_SKIP_DIRS,
-            containment_root=repo_root,
-            should_descend=lambda folder: (
-                taken.is_ignored(folder, is_dir=True)
-                or lines.may_match_inside(folder)
-            ),
-            keep_file=keep_file,
-            cancelled=cancelled,
-            preserve_aliases=preserve_aliases,
-        )
-        # A cancelled walk is reported as cancelled, whatever else it met before it stopped.
-        if result.report.error == 'TraversalCancelled':
-            raise TraversalIncompleteError(result.report)
-        outside = next((issue for issue in result.report.issues
-                        if issue.reason.startswith('resolves outside traversal boundary')), None)
-        if outside is not None:
-            raise ValueError(f'source path resolves outside repo_root: {outside.rel_path}')
-        if not result.report.complete:
-            raise TraversalIncompleteError(result.report)
+    walk = DeclaredWalk(source_path, files, repo_root, visitor, cancelled=cancelled,
+                        preserve_aliases=preserve_aliases)
+    walk.finish(walk_shared(repo_root, (walk.rules,), containment_root=repo_root)[0] if walk.rules else None)
 
 
 def within_declaration(source_path: str, repo_root: Path, path: Path) -> bool:
@@ -417,13 +455,17 @@ def _member_identity(contained: Path) -> str:
 
 def expand_paths(source_path: str, files: Sequence[str], repo_root: Path) -> list[Path]:
     """Return sorted, resolved, unique members of a declared source."""
-    contained_by_identity: dict[str, Path] = {}
+    visited: list[Path] = []
+    visit_source_files(source_path, files, repo_root, visited.append)
+    return _members(visited, repo_root)
 
-    def collect(path: Path) -> None:
+
+def _members(visited: Iterable[Path], repo_root: Path) -> list[Path]:
+    """The paths a declaration visited as its members: resolved, each file once, in a stable order."""
+    contained_by_identity: dict[str, Path] = {}
+    for path in visited:
         contained = _ensure_within_repo(path, repo_root)
         contained_by_identity[_member_identity(contained)] = contained
-
-    visit_source_files(source_path, files, repo_root, collect)
     return sorted(contained_by_identity.values(), key=_member_identity)
 
 
@@ -458,12 +500,27 @@ class Survey:
     ignore_files: tuple[tuple[str, bool, str | None], ...] = ()
 
 
-class SurveyWalk:
-    """One survey in two parts, so another observer can share its discovery walk.
+class _DeclaredPart:
+    """One declaration's part in a survey: its walk, what that walk visited, and what kept it from being listed."""
 
-    Making it checks the root and expands the declarations; ``rules`` is the discovery walk the survey needs, or
-    None when it needs none, and ``finish`` adds what that walk found and returns the ``Survey``.
-    ``survey_workspace`` runs one alone.
+    def __init__(self, declaration, root: Path):
+        self.declaration = declaration
+        self.visited: list[Path] = []
+        self.walk: DeclaredWalk | None = None
+        self.failure: OSError | ValueError | None = None
+        self.index: int | None = None  # where the walk of its folder is in the survey's rules
+        try:
+            self.walk = DeclaredWalk(declaration.path, declaration.files, root, self.visited.append)
+        except (OSError, ValueError) as exc:
+            self.failure = exc
+
+
+class SurveyWalk:
+    """One survey in two parts, so other observers can share its walk.
+
+    Making it checks the root and each declaration's path; ``rules`` are the walks the survey needs, discovery's
+    and one for each declared folder, and ``finish`` takes their outcomes, in the same order, and returns the
+    ``Survey``. ``survey_workspace`` runs one alone.
     """
 
     def __init__(self, root: Path, *, declarations: Sequence = (), discovers: bool,
@@ -476,7 +533,9 @@ class SurveyWalk:
         self.errors: list[str] = []
         self.matches: dict[str, int] = {}
         self.unlisted_declarations: set[str] = set()
-        self.rules: WalkRules | None = None
+        self.rules: list[WalkRules] = []
+        self.declared: list[_DeclaredPart] = []
+        self.discovers = discovers and ignore_rules is not None
         try:
             if not file_probe.path_is_dir(os.fspath(physical_path(self.root))):
                 self.unlisted['.'] = 'the workspace root is missing'
@@ -485,44 +544,56 @@ class SurveyWalk:
         self.root_unavailable = bool(self.unlisted)
         if self.root_unavailable:
             return
+        if self.discovers:
+            self.rules.append(_discovery_rules(ignore_rules, (), limits))
         for declaration in declarations:
-            self._declared(declaration)
-        if discovers and ignore_rules is not None:
-            self.rules = _discovery_rules(ignore_rules, (), limits)
+            part = _DeclaredPart(declaration, self.root)
+            if part.walk is not None and part.walk.rules is not None:
+                part.index = len(self.rules)
+                self.rules.append(part.walk.rules)
+            self.declared.append(part)
 
-    def _declared(self, declaration) -> None:
-        try:
-            members = expand_paths(declaration.path, declaration.files, self.root)
-        except TraversalIncompleteError as exc:
-            self.errors.append(exc.report.error or 'TraversalIncomplete')
-            self.unlisted[declaration.path] = f'declaration {declaration.name!r} could not be listed'
-            self.unlisted_declarations.add(declaration.name)
-            return
-        except (OSError, ValueError) as exc:
-            self.errors.append(exception_text.type_name(exc))
-            self.unlisted[declaration.path] = f'declaration {declaration.name!r}: {exception_text.error_kind(exc)}'
-            self.unlisted_declarations.add(declaration.name)
-            return
-        self.matches[declaration.name] = len(members)
-        for member in members:
-            key = logical_relative_path(member, self.root)
-            if key in self.files or key in self.unexamined:
-                continue  # The first declaration that selects a file owns it.
+    def _take_declared(self, part: _DeclaredPart, outcome: WalkOutcome | None) -> None:
+        """Take the files one declaration selects, or record why it could not be listed."""
+        declaration, failure, members = part.declaration, part.failure, []
+        if failure is None:
             try:
-                info = os.stat(physical_path(member))
-            except OSError as exc:
-                self.unexamined[key] = f'stat failed: {exception_text.error_kind(exc)}'
-                continue
-            self.files[key] = _observed('declared', declaration.name, info)
+                part.walk.finish(outcome)
+                members = _members(part.visited, self.root)
+            except (OSError, ValueError) as exc:
+                failure = exc
+        if isinstance(failure, TraversalIncompleteError):
+            self.errors.append(failure.report.error or 'TraversalIncomplete')
+            self.unlisted[declaration.path] = f'declaration {declaration.name!r} could not be listed'
+        elif failure is not None:
+            self.errors.append(exception_text.type_name(failure))
+            self.unlisted[declaration.path] = f'declaration {declaration.name!r}: {exception_text.error_kind(failure)}'
+        else:
+            self.matches[declaration.name] = len(members)
+            for member in members:
+                key = logical_relative_path(member, self.root)
+                if key in self.files or key in self.unexamined:
+                    continue  # The first declaration that selects a file owns it.
+                try:
+                    info = os.stat(physical_path(member))
+                except OSError as exc:
+                    self.unexamined[key] = f'stat failed: {exception_text.error_kind(exc)}'
+                    continue
+                self.files[key] = _observed('declared', declaration.name, info)
+            return
+        self.unlisted_declarations.add(declaration.name)
 
-    def finish(self, outcome: WalkOutcome | None) -> Survey:
-        """The survey, with what the discovery walk found; ``outcome`` is that walk's, None when it had none."""
+    def finish(self, outcomes: Sequence[WalkOutcome]) -> Survey:
+        """The survey, from the outcomes of the walks in ``rules``, in the same order."""
         if self.root_unavailable:
             # A root that is missing or cannot be examined proves nothing about the files it held.
             return Survey({}, {}, self.unlisted, (), False, 'WorkspaceRootUnavailable')
+        # Declarations first, in stanza order: the first that selects a file owns it, and discovery takes the rest.
+        for part in self.declared:
+            self._take_declared(part, outcomes[part.index] if part.index is not None else None)
         pruned: list[str] = []
-        if self.rules is not None:
-            found, excluded, report = _discovered(self.root, outcome.result(), self.ignore_rules, ())
+        if self.discovers:
+            found, excluded, report = _discovered(self.root, outcomes[0].result(), self.ignore_rules, ())
             for item in found:
                 if item.rel_path not in self.files and item.rel_path not in self.unexamined:
                     self.files[item.rel_path] = _observed('discovered', None, item.info)
@@ -567,13 +638,11 @@ def survey_workspace(
     """
     survey = SurveyWalk(root, declarations=declarations, discovers=discovers, ignore_rules=ignore_rules,
                         limits=limits)
-    if survey.rules is None:
-        return survey.finish(None)
-    return survey.finish(walk_shared(survey.root, (survey.rules,), containment_root=survey.root)[0])
+    return survey.finish(walk_shared(survey.root, survey.rules, containment_root=survey.root) if survey.rules else ())
 
 
 __all__ = [
-    'DiscoveredFile', 'ExcludedPath', 'Observed', 'PathVerdict', 'Survey', 'SurveyWalk', 'consider_discovered',
-    'decide_path', 'discovery_check', 'discovery_suffix', 'expand_paths', 'survey_workspace', 'visit_source_files',
-    'walk_discovered', 'within_declaration',
+    'DeclaredWalk', 'DiscoveredFile', 'ExcludedPath', 'Observed', 'PathVerdict', 'Survey', 'SurveyWalk',
+    'consider_discovered', 'decide_path', 'discovery_check', 'discovery_suffix', 'expand_paths', 'survey_workspace',
+    'visit_source_files', 'walk_discovered', 'within_declaration',
 ]

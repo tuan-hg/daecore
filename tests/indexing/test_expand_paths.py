@@ -1,6 +1,7 @@
 """Declared-source `files` semantics over shared filesystem traversal."""
 from __future__ import annotations
 
+import dataclasses
 import os
 import shutil
 import tempfile
@@ -15,6 +16,7 @@ from daecore.filesystem_walk import (
     TraversalIssue,
     TraversalReport,
     TraversalResult,
+    WalkOutcome,
 )
 
 
@@ -36,8 +38,8 @@ class ExpandPathTraversalTests(unittest.TestCase):
             (repo / "docs").mkdir()
             with mock.patch.object(
                 eligibility,
-                "walk_files",
-                return_value=TraversalResult(files=(), report=report),
+                "walk_shared",
+                return_value=(WalkOutcome(TraversalResult(files=(), report=report)),),
             ), self.assertRaisesRegex(ValueError, "outside"):
                 list(eligibility.expand_paths("docs", ("*",), repo))
 
@@ -174,14 +176,14 @@ def test_an_anchored_source_never_enters_folders_it_cannot_reach(tmp_path, monke
     _write(tmp_path / 'docs' / 'sub' / 'deeper' / 'x.md')
     _write(tmp_path / 'docs' / 'page.md' / 'inside.txt')
     asked: dict[str, bool] = {}
-    walk = eligibility.walk_files
+    walk = eligibility.walk_shared
 
-    def recording_walk(root, **options):
-        descend = options['should_descend']
-        options['should_descend'] = lambda folder: asked.setdefault(folder, descend(folder))
-        return walk(root, **options)
+    def recording_walk(root, rules, **options):
+        rules = [dataclasses.replace(item, should_descend=lambda folder, descend=item.should_descend: asked.setdefault(
+            folder, descend(folder))) for item in rules]
+        return walk(root, rules, **options)
 
-    monkeypatch.setattr(eligibility, 'walk_files', recording_walk)
+    monkeypatch.setattr(eligibility, 'walk_shared', recording_walk)
     # A folder the line matches is entered and taken whole, as in git.
     assert _taken(tmp_path, 'docs', '/*.md') == ['docs/page.md/inside.txt', 'docs/top.md']
     assert asked == {'page.md': True, 'sub': False}

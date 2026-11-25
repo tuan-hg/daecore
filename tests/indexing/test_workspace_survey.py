@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import os
 import pathlib
-from contextlib import closing
+from collections import Counter
+from contextlib import closing, contextmanager
 from types import SimpleNamespace
 from unittest import mock
 
@@ -12,8 +13,13 @@ import pytest
 
 from daecore import filesystem_walk
 from daecore.config import load_authority_document, load_config, resolve_workspace_policy
-from daecore.eligibility import survey_workspace, walk_discovered
-from daecore.filesystem_walk import TraversalLimits, logical_path
+from daecore.eligibility import expand_paths, survey_workspace, walk_discovered
+from daecore.filesystem_walk import (
+    TraversalLimits,
+    logical_path,
+    logical_relative_path,
+    physical_path,
+)
 from daecore.ignore_policy import WorkspaceIgnore
 from daecore.retrieval import embedders
 from daecore.retrieval.build import global_build
@@ -36,6 +42,31 @@ def _notes(root, *names: str) -> None:
     for name in names:
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_text(_NOTE, encoding='utf-8')
+
+
+def _link(path: pathlib.Path, target: pathlib.Path) -> None:
+    if os.name == 'nt':
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(path))
+    else:
+        path.symlink_to(target, target_is_directory=True)
+
+
+@contextmanager
+def _listings(unlistable: pathlib.Path | None = None):
+    """Count the listings of each folder, by the path it was listed through; ``unlistable`` cannot be listed."""
+    real, listed = filesystem_walk.os.scandir, Counter()
+
+    def scandir(path):
+        if unlistable is not None and logical_path(path) == logical_path(physical_path(unlistable)):
+            raise PermissionError(13, 'denied', str(path))
+        listed[logical_path(path)] += 1
+        return real(path)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(filesystem_walk.os, 'scandir', scandir)
+        yield listed
 
 
 class _Embedder:
@@ -146,3 +177,75 @@ def test_a_declaration_that_cannot_be_listed_is_reported_and_the_others_are_kept
     assert 'docs/guide.md' in survey.files and 'records' in survey.unlisted
     assert not any(key.startswith('records/') and seen.lane == 'declared' for key, seen in survey.files.items())
     assert not survey.complete
+
+
+def test_each_declaration_takes_in_the_shared_walk_what_its_own_expansion_takes(tmp_path):
+    root = tmp_path / 'ws'
+    _notes(root, 'docs/guide.md', 'docs/sub/deep.md', 'docs/sub/skip.md', 'real/docs/linked.md', 'build/out.md',
+           'notes/café.md', 'notes/plan.md', 'elsewhere/x.md')
+    (root / 'docs' / 'table.csv').write_text('a,b\n', encoding='utf-8')
+    (root / '.gitignore').write_text('build/\n', encoding='utf-8')
+    _link(root / 'docs-link', root / 'real' / 'docs')
+    _link(root / 'docs' / 'alias', root / 'elsewhere')
+    # Overlapping and nested declarations, one whose path is a link, one inside a folder discovery leaves out, and
+    # one naming a file that is not ASCII.
+    declarations = [
+        _declared('all-docs', 'docs', ['*']),
+        _declared('guide', 'docs', ['guide.md']),
+        _declared('nested', 'docs/sub', ['*.md', '!skip.md']),
+        _declared('linked', 'docs-link', ['*']),
+        _declared('built', 'build', ['out.md']),
+        _declared('notes', 'notes', ['café.md']),
+    ]
+
+    survey = _survey(root, declarations)
+
+    expanded = {item.name: [logical_relative_path(path, root) for path in expand_paths(item.path, item.files, root)]
+                for item in declarations}
+    owners: dict[str, str] = {}
+    for item in declarations:
+        for key in expanded[item.name]:
+            owners.setdefault(key, item.name)
+    assert {key: seen.source_name for key, seen in survey.files.items() if seen.lane == 'declared'} == owners
+    assert survey.declared_matches == {name: len(keys) for name, keys in expanded.items()}
+    assert owners == {'docs/guide.md': 'all-docs', 'docs/sub/deep.md': 'all-docs', 'docs/sub/skip.md': 'all-docs',
+                      'docs/table.csv': 'all-docs', 'elsewhere/x.md': 'all-docs', 'real/docs/linked.md': 'linked',
+                      'build/out.md': 'built', 'notes/café.md': 'notes'}
+    assert survey.files['notes/plan.md'].lane == 'discovered' and survey.complete
+
+
+def test_a_folder_discovery_and_declarations_walk_is_listed_once(tmp_path):
+    root = tmp_path / 'ws'
+    _notes(root, 'docs/guide.md', 'docs/sub/deep.md', 'other/plan.md')
+    (root / 'docs' / 'sub' / 'table.csv').write_text('a,b\n', encoding='utf-8')
+
+    with _listings() as listed:
+        survey = _survey(root, [_declared('tables', 'docs', ['*.csv']), _declared('all', 'docs', ['*'])])
+
+    assert set(listed.values()) == {1} and logical_path(physical_path(root / 'docs' / 'sub')) in listed
+    assert survey.declared_matches == {'tables': 1, 'all': 3}
+
+
+def test_a_survey_of_declarations_alone_never_lists_the_workspace_root(tmp_path):
+    root = tmp_path / 'ws'
+    _notes(root, 'docs/guide.md', 'private/secret.md')
+
+    with _listings(unlistable=root):
+        survey = survey_workspace(root, declarations=[_declared('docs', 'docs', ['*'])], discovers=False,
+                                  ignore_rules=None)
+
+    assert (set(survey.files), survey.unlisted, survey.complete) == ({'docs/guide.md'}, {}, True)
+
+
+def test_a_declaration_that_fails_takes_nothing_and_a_later_one_owns_its_files(tmp_path):
+    root = tmp_path / 'ws'
+    _notes(root, 'docs/guide.md')
+    _notes(tmp_path / 'outside', 'x.md')
+    _link(root / 'docs' / 'external', tmp_path / 'outside')
+
+    survey = _survey(root, [_declared('all', 'docs', ['*']), _declared('guide', 'docs', ['/guide.md'])])
+
+    # The first reaches a folder that leads out of the workspace; the second never enters it.
+    assert (survey.files['docs/guide.md'].lane, survey.files['docs/guide.md'].source_name) == ('declared', 'guide')
+    assert (survey.unlisted_declarations, survey.declared_matches, survey.error) == (
+        frozenset({'all'}), {'guide': 1}, 'ValueError')

@@ -321,10 +321,10 @@ def scan_with_survey(scan: NameScanWalk, survey: SurveyWalk) -> tuple[NameScan, 
     """
     if resolved_logical_path(scan.root) != survey.root:
         raise ValueError('a name scan and a survey share a walk only of the same workspace root')
-    walks = [walk for walk in (scan, survey) if walk.rules is not None]
-    outcomes = dict(zip(walks, walk_shared(survey.root, tuple(walk.rules for walk in walks),
-                                           containment_root=survey.root), strict=True)) if walks else {}
-    return scan.finish(outcomes.get(scan)), survey.finish(outcomes.get(survey))
+    names = [scan.rules] if scan.rules is not None else []
+    rules = [*names, *survey.rules]
+    outcomes = walk_shared(survey.root, rules, containment_root=survey.root) if rules else ()
+    return scan.finish(outcomes[0] if names else None), survey.finish(outcomes[len(names):])
 
 
 def unavailable_workspace(conn, *, workspace_id: str, policy_hash: str, root_identity: str,
