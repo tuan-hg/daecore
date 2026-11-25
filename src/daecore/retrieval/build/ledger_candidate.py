@@ -132,10 +132,10 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
         conn, _seeded = pipeline._open_candidate(candidate_path, serving, serving_path, may_seed=start == 'copy',
                                                  target_encryption_key=target_encryption_key, connections=stack)
         if adopted:
-            record = _continued(conn, basis)
+            record = _continued(conn, basis, serving)
             watermark = metadata.IndexWatermark(record.watermark_epoch, record.watermark_micro)
         else:
-            watermark = _begun(conn, contract, basis, start=start)
+            watermark = _begun(conn, contract, basis, start=start, serving=serving)
         allow_loss = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
         # The policy passes list folders and read no file, so a refusal comes before any file is read.
         outcomes = {workspace.workspace_id: _policy_pass(conn, workspace, now=now) for workspace in workspaces}
@@ -187,10 +187,11 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
         pipeline._seal_candidate(run, finalize=True, memory=memory, embedded=result, decision=None,
                                  parser_rules=start != 'copy')
         return {**pipeline._candidate_result(run, memory=memory, embedded=result), 'outcomes': outcomes,
-                'start': start, 'start_reason': reason, 'dropped': dropped}
+                'start': start, 'start_reason': reason, 'dropped': dropped,
+                'build_id': state.read_finalized_build_receipt(conn).build_id}
 
 
-def _begun(conn, contract: BuildSemanticContract, basis: dict, *, start: str) -> metadata.IndexWatermark:
+def _begun(conn, contract: BuildSemanticContract, basis: dict, *, start: str, serving) -> metadata.IndexWatermark:
     """Set up a new candidate's state and return the instant it takes before reading any file."""
     # Taken before any file is read, so an edit made while the build runs is newer than the candidate.
     watermark = metadata.IndexWatermark.now()
@@ -206,11 +207,11 @@ def _begun(conn, contract: BuildSemanticContract, basis: dict, *, start: str) ->
     state.initialize_ledger_build_state(
         conn, contract=contract, basis=basis, build_id=uuid4().hex, started_at=_utc_text(),
         watermark_epoch=watermark.epoch, watermark_micro=watermark.micro,
-        copied=_copied(conn) if start == 'copy' else {})
+        copied=_copied(conn) if start == 'copy' else {}, fork=served_state(serving))
     return watermark
 
 
-def _continued(conn, basis: dict) -> state.LedgerBuildRecord:
+def _continued(conn, basis: dict, serving) -> state.LedgerBuildRecord:
     """Check a stopped candidate before anything is written to it, reopen its sealed stages, and return its build
     record."""
     if state.read_finalized_build_receipt(conn) is not None:
@@ -218,10 +219,16 @@ def _continued(conn, basis: dict) -> state.LedgerBuildRecord:
     record = state.read_ledger_build_record(conn)
     if record.basis_json != canonical_json(basis):
         raise CannotContinue('the candidate was started from another basis')
+    # A file the served generation took in while the build was stopped, even one whose size and time did not
+    # change, is not something a look at the folders can find again: the build starts new instead.
+    now = served_state(serving)
+    if now['ledger'] != state.read_ledger_handoff(conn).fork['ledger']:
+        raise CannotContinue('the served index took in changes to files while the build was stopped')
     candidate.verify_completed_stages(conn)
     state.reopen_stages(conn)
     # While it was stopped, the generation before it could change: its publication owes each workspace a sweep.
-    state.record_ledger_resumed(conn)
+    # The continued run projects the memories saved meanwhile itself.
+    state.record_ledger_resumed(conn, now)
     conn.commit()
     return record
 
@@ -485,9 +492,30 @@ def _served_workspaces(serving) -> set[str]:
     if serving is None:
         return set()
     served = {str(row[0]) for row in serving.execute('SELECT DISTINCT workspace_id FROM chunks WHERE memory_id IS NULL')}
-    tables = serving.execute("SELECT count(*) FROM sqlite_master WHERE type = 'table' "
-                             "AND name IN ('ledger_files', 'ledger_workspaces')").fetchone()[0]
-    return served | _workspace_ids(serving) if tables == 2 else served
+    return served | _workspace_ids(serving) if _holds_ledger(serving) else served
+
+
+def served_state(generation) -> dict:
+    """The state of a generation a build starts from that its candidate relies on: its search revision, which
+    every passage or memory written to it advances, and its file ledger: each file's owner, verdict and what it
+    waits for, how many times it was marked, since a file marked again while it waits shows an event nothing else
+    does, and each workspace's policy. A sweep that finds nothing changes neither."""
+    if generation is None:
+        return {'ledger': None, 'search_revision': None}
+    return {'ledger': _ledger_sha256(generation) if _holds_ledger(generation) else None,
+            'search_revision': metadata.get_meta(generation, 'search_revision')}
+
+
+def _ledger_sha256(generation) -> str:
+    digest = hashlib.sha256()
+    for item in (*file_ledger.membership(generation), *file_ledger.mark_counts(generation)):
+        digest.update(item.encode('utf-8') + b'\n')
+    return digest.hexdigest()
+
+
+def _holds_ledger(generation) -> bool:
+    return generation.execute("SELECT count(*) FROM sqlite_master WHERE type = 'table' "
+                              "AND name IN ('ledger_files', 'ledger_workspaces')").fetchone()[0] == 2
 
 
 def _workspace_ids(conn) -> set[str]:
@@ -499,4 +527,5 @@ def _utc_text() -> str:
     return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
 
 
-__all__ = ['CandidateWorkspace', 'CannotContinue', 'LossNotProven', 'build_ledger_candidate', 'ledger_basis']
+__all__ = ['CandidateWorkspace', 'CannotContinue', 'LossNotProven', 'build_ledger_candidate', 'ledger_basis',
+           'served_state']

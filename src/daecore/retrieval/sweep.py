@@ -352,13 +352,15 @@ def owe_sweep(conn, workspace_id: str, reason: str, now: datetime) -> None:
     loss reported while it walks may have changed a folder it already passed, so it stays owed. While any request
     is owed, the cause and time that began the wait are kept.
     """
-    def owe() -> None:
-        current = file_ledger.read_workspace(conn, workspace_id) or LedgerWorkspace(workspace_id, None, '[]', False)
-        first = {} if current.sweep_covered < current.sweep_requested else {
-            'sweep_owed_since': ledger_rows.ledger_time(now), 'sweep_owed_reason': reason}
-        file_ledger.write_workspace(conn, replace(current, sweep_requested=current.sweep_requested + 1, **first))
+    _commit(conn, lambda: record_sweep_owed(conn, workspace_id, reason, now))
 
-    _commit(conn, owe)
+
+def record_sweep_owed(conn, workspace_id: str, reason: str, now: datetime) -> None:
+    """``owe_sweep`` inside the caller's transaction."""
+    current = file_ledger.read_workspace(conn, workspace_id) or LedgerWorkspace(workspace_id, None, '[]', False)
+    first = {} if current.sweep_covered < current.sweep_requested else {
+        'sweep_owed_since': ledger_rows.ledger_time(now), 'sweep_owed_reason': reason}
+    file_ledger.write_workspace(conn, replace(current, sweep_requested=current.sweep_requested + 1, **first))
 
 
 def _write(conn, workspace_id: str, survey, now: datetime, compared: _Comparison, *, full_check: bool,
@@ -610,5 +612,5 @@ def _time(text: str) -> datetime:
 
 
 __all__ = ['MASS_LOSS_FILES', 'SETTLE_ROUNDS', 'SWEEP_INTERVAL', 'PolicyResult', 'SweepResult', 'apply_policy',
-           'drain', 'needs_policy_pass', 'next_sweep_after', 'owe_sweep', 'publish_approved', 'settle_candidate',
-           'sweep_workspace', 'unproven_losses', 'workspace_sources']
+           'drain', 'needs_policy_pass', 'next_sweep_after', 'owe_sweep', 'publish_approved', 'record_sweep_owed',
+           'settle_candidate', 'sweep_workspace', 'unproven_losses', 'workspace_sources']

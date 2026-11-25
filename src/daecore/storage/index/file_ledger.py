@@ -379,6 +379,15 @@ def membership(conn, workspace_id: str | None = None) -> Iterator[str]:
         yield f'workspace:{values[0]}\x00{json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}'
 
 
+def mark_counts(conn) -> Iterator[str]:
+    """How many times each file was marked, one item per file row in workspace and path order. A file marked again
+    while it already waits shows an event that its membership does not."""
+    for row in conn.execute('SELECT workspace_id, source_path, mark_count FROM ledger_files '
+                            'ORDER BY workspace_id, source_path'):
+        values = tuple(row)
+        yield f'mark:{values[0]}\x00{values[1]}\x00{int(values[2])}'
+
+
 def contents_sha256(conn) -> str:
     """A digest of every field of every file row and workspace record, in key order: with the counters, times,
     attempts and deadlines that ``membership`` leaves out."""
@@ -405,6 +414,7 @@ __all__ = [
     'holds_files',
     'init_file_ledger',
     'mark',
+    'mark_counts',
     'membership',
     'move_files',
     'read_file',

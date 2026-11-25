@@ -1231,8 +1231,9 @@ def test_a_continued_build_records_that_it_was_stopped(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('field, value', [('dropped_json', '["ws-b (not in this build)"]'), ('resumed', 1),
-                                          ('basis_json', '{}')],
-                         ids=['what was dropped', 'a resume', 'the basis'])
+                                          ('basis_json', '{}'),
+                                          ('fork_json', '{"ledger":null,"search_revision":null}')],
+                         ids=['what was dropped', 'a resume', 'the basis', 'where it started'])
 def test_a_sealed_candidate_whose_handoff_changed_no_longer_matches_its_receipt(tmp_path, field, value):
     workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
     candidate, _result = workspaces.candidate('ws-a')

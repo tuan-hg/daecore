@@ -1,0 +1,415 @@
+"""Publishing a sealed ledger candidate through the real generation switch."""
+from __future__ import annotations
+
+from contextlib import closing
+
+import pytest
+
+from daecore.memory.projection_outbox import (
+    IndexQueryWithdrawalJournal,
+    enqueue_query_result_withdrawals,
+)
+from daecore.retrieval.build import discovery, global_build, state
+from daecore.retrieval.build.ledger_candidate import CannotContinue, LossNotProven
+from daecore.retrieval.build.ledger_publication import (
+    CannotPublish,
+    complete_ledger_publication,
+    publish_ledger_candidate,
+)
+from daecore.retrieval.build.state import BuildStateIntegrityError
+from daecore.storage.index import connections, file_ledger
+from tests.indexing.test_ledger_candidate import (
+    _NOW,
+    _forced_fresh,
+    _handoff,
+    _held_open,
+    _note,
+    _passage_ids,
+    _Stopped,
+    _stopped,
+    _Workspaces,
+)
+
+pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
+
+
+def _publish(workspaces: _Workspaces, *, built: str | None = None, quiet=(), candidate=None) -> dict:
+    return publish_ledger_candidate(workspaces.config, candidate_path=candidate or workspaces.target,
+                                    target_encryption_key=None, now=_NOW, built=built, watched_quiet=quiet)
+
+
+def _served(workspaces: _Workspaces):
+    return global_build.resolve_rebuild_source(workspaces.config.index_path)[0]
+
+
+def _owes(path, workspace_id: str) -> tuple[int, int, str | None]:
+    with closing(connections.open_db(path)) as conn:
+        record = file_ledger.read_workspace(conn, workspace_id)
+    return record.sweep_requested, record.sweep_covered, record.sweep_owed_reason
+
+
+def _stop_at(monkeypatch, name: str) -> None:
+    from daecore.testing import crashpoints
+
+    def call(boundary):
+        if boundary == name:
+            raise _Stopped
+
+    monkeypatch.setattr(crashpoints, 'crashpoint', call)
+
+
+@pytest.mark.parametrize('start', ['copy', 'fresh', 'cold'])
+def test_a_published_candidate_is_served_and_its_publication_complete(tmp_path, start):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'b.md': _note('b.md')}})
+    if start == 'fresh':
+        _forced_fresh(workspaces)
+    candidate, result = workspaces.candidate('ws-a', cold=start == 'cold')
+
+    published = _publish(workspaces, built=result['build_id'], quiet={'ws-a'})
+
+    served = _served(workspaces)
+    assert (served.name, published['owed'], published['dropped']) == (workspaces.target.name, [], [])
+    assert _passage_ids(served, 'ws-a') == _passage_ids(candidate, 'ws-a')
+    assert _handoff(served).phase == 'complete'
+    with closing(connections.open_db(served)) as conn:
+        assert state.read_finalized_build_receipt(conn) is None
+    assert complete_ledger_publication(workspaces.config) is False
+
+
+@pytest.mark.parametrize('case, owed', [
+    ('nothing watched', ['ws-a', 'ws-b']),
+    ('one workspace watched quiet', ['ws-b']),
+    ('sealed by an earlier run', ['ws-a', 'ws-b']),
+], ids=['nothing watched', 'one workspace watched quiet', 'sealed by an earlier run'])
+def test_a_publication_owes_a_sweep_in_each_workspace_it_cannot_vouch_for(tmp_path, case, owed):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}, 'ws-b': {'b.md': _note('b.md')}})
+    _candidate, result = workspaces.candidate('ws-a', 'ws-b')
+    built = None if case == 'sealed by an earlier run' else result['build_id']
+    quiet = () if case == 'nothing watched' else ({'ws-a'} if case == 'one workspace watched quiet'
+                                                   else {'ws-a', 'ws-b'})
+
+    published = _publish(workspaces, built=built, quiet=quiet)
+
+    assert published['owed'] == owed
+    served = _served(workspaces)
+    for workspace_id in ('ws-a', 'ws-b'):
+        requested, covered, reason = _owes(served, workspace_id)
+        assert (requested > covered, reason) == ((True, 'changes the build may not have seen') if workspace_id in owed
+                                                 else (False, None))
+
+
+def test_a_resumed_build_owes_every_workspace_a_sweep_however_quiet(tmp_path, monkeypatch):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    _stopped(workspaces, monkeypatch, 'ws-a')
+    _candidate, result = workspaces.resume('ws-a')
+
+    assert _publish(workspaces, built=result['build_id'], quiet={'ws-a'})['owed'] == ['ws-a']
+
+
+def test_a_file_created_after_the_build_compared_its_folder_is_queued_once_published(tmp_path, monkeypatch):
+    from daecore.retrieval.build import vectors
+
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    real = vectors.embed_missing_vectors
+
+    def embed_missing_vectors(conn, *args, **kwargs):
+        # After the last look at the folders, with no daemon watching them.
+        workspaces.write('ws-a', 'late.md', _note('late.md'))
+        return real(conn, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(vectors, 'embed_missing_vectors', embed_missing_vectors)
+        _candidate, result = workspaces.candidate('ws-a')
+
+    _publish(workspaces, built=result['build_id'])
+
+    served = _served(workspaces)
+    assert not _passage_ids(served, 'ws-a', 'docs/late.md')
+    requested, covered, _reason = _owes(served, 'ws-a')
+    assert requested > covered
+
+
+def test_a_publication_stopped_before_the_switch_leaves_the_predecessor_served_until_it_is_retried(
+        tmp_path, monkeypatch):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    predecessor = _served(workspaces)
+    _candidate, result = workspaces.candidate('ws-a')
+    with monkeypatch.context() as patch:
+        _stop_at(patch, 'ledger-publication-handed-over')
+        with pytest.raises(_Stopped):
+            _publish(workspaces, built=result['build_id'])
+    assert _served(workspaces) == predecessor
+    assert _handoff(workspaces.target).phase == 'handed_over'
+    owed_once = _owes(workspaces.target, 'ws-a')
+
+    # The retry is a later run: it owes every workspace, but a sweep already owed is not requested twice.
+    assert _publish(workspaces)['owed'] == []
+
+    assert _served(workspaces).name == workspaces.target.name
+    assert _owes(workspaces.target, 'ws-a') == owed_once
+
+
+def test_a_publication_stopped_inside_its_handoff_leaves_the_candidate_as_sealed(tmp_path, monkeypatch):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    _candidate, result = workspaces.candidate('ws-a')
+    sealed = _owes(workspaces.target, 'ws-a')
+    with monkeypatch.context() as patch:
+        def stop(_conn):
+            raise _Stopped
+
+        patch.setattr(state, 'record_ledger_handed_over', stop)
+        with pytest.raises(_Stopped):
+            _publish(workspaces, built=result['build_id'])
+    assert (_handoff(workspaces.target).phase, _owes(workspaces.target, 'ws-a')) == ('sealed', sealed)
+
+    _publish(workspaces)
+
+    assert _served(workspaces).name == workspaces.target.name
+
+
+def test_a_publication_stopped_after_the_switch_is_completed_by_recovery(tmp_path, monkeypatch):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    _candidate, result = workspaces.candidate('ws-a')
+    with monkeypatch.context() as patch:
+        _stop_at(patch, 'ledger-publication-switched')
+        with pytest.raises(_Stopped):
+            _publish(workspaces, built=result['build_id'])
+    served = _served(workspaces)
+    assert served.name == workspaces.target.name and _handoff(served).phase == 'handed_over'
+    # The debt was written before the switch, so the served ledger already owes it.
+    requested, covered, _reason = _owes(served, 'ws-a')
+    assert requested > covered
+    # Served already, it is not published over itself: its publication is completed instead.
+    with pytest.raises(CannotPublish):
+        _publish(workspaces)
+
+    assert complete_ledger_publication(workspaces.config) is True
+
+    assert _handoff(served).phase == 'complete'
+    assert complete_ledger_publication(workspaces.config) is False
+    with pytest.raises(ValueError, match='only a sealed ledger candidate is published'):
+        _publish(workspaces)
+
+
+@pytest.mark.parametrize('phase', ['sealed', 'unreadable', 'missing'])
+def test_a_served_generation_whose_handoff_did_not_finish_is_not_taken_for_a_complete_one(tmp_path, monkeypatch,
+                                                                                           phase):
+    from daecore.storage.index import generations
+
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    workspaces.candidate('ws-a')
+    # Switched to without the publisher's handoff, with a handoff no one can read, or with none left while its
+    # receipt still binds one.
+    generations.commit_generation(workspaces.config.index_path, workspaces.target)
+    damage = {'unreadable': "UPDATE build_handoff SET dropped_json = 'not json'",
+              'missing': 'DELETE FROM build_handoff'}.get(phase)
+    if damage is not None:
+        with closing(connections.open_db(workspaces.target)) as conn:
+            conn.execute(damage)
+            conn.commit()
+
+    with pytest.raises(BuildStateIntegrityError):
+        complete_ledger_publication(workspaces.config)
+
+
+def test_a_candidate_built_from_a_generation_no_longer_served_is_set_aside(tmp_path):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    earlier, _result = workspaces.candidate('ws-a')
+    global_build.discard_generation(workspaces.target)
+    _later, result = workspaces.candidate('ws-a')
+    _publish(workspaces, built=result['build_id'])
+    served = _served(workspaces)
+
+    with pytest.raises(CannotPublish):
+        _publish(workspaces, candidate=earlier)
+
+    assert _served(workspaces) == served
+    assert _handoff(earlier).phase == 'sealed'
+
+
+def test_a_candidate_that_dropped_what_it_could_not_see_needs_the_operators_leave_again(tmp_path, monkeypatch):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}, 'ws-b': {'b.md': _note('b.md')}})
+    predecessor = _served(workspaces)
+    monkeypatch.setenv('DAECORE_ALLOW_EMPTY_REBUILD', '1')
+    workspaces.candidate('ws-a', cold=True)
+    monkeypatch.delenv('DAECORE_ALLOW_EMPTY_REBUILD')
+
+    with pytest.raises(LossNotProven, match='ws-b'):
+        _publish(workspaces)
+    assert _served(workspaces) == predecessor
+
+    monkeypatch.setenv('DAECORE_ALLOW_EMPTY_REBUILD', '1')
+    published = _publish(workspaces)
+
+    assert published['dropped'] == ['ws-b (not in this build)']
+    assert not _passage_ids(_served(workspaces), 'ws-b')
+
+
+@pytest.mark.parametrize('allowed', [False, True], ids=['refused', 'allowed by the operator'])
+def test_a_candidate_holding_nothing_does_not_replace_an_index_that_holds_passages(tmp_path, monkeypatch, allowed):
+    from tests._authority_fixtures import sync_authority_with_registry
+
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    # Found by discovery, not declared: a declared source that suddenly matches nothing keeps its passages.
+    sync_authority_with_registry({})
+    workspaces.full_build()
+    predecessor = _served(workspaces)
+    (workspaces.roots['ws-a'] / 'docs' / 'a.md').unlink()
+    candidate, _result = workspaces.candidate('ws-a')
+    assert not _passage_ids(candidate, 'ws-a')
+    if not allowed:
+        with pytest.raises(discovery.EmptyRebuildError):
+            _publish(workspaces)
+        assert _served(workspaces) == predecessor
+        return
+    monkeypatch.setenv('DAECORE_ALLOW_EMPTY_REBUILD', '1')
+
+    _publish(workspaces)
+
+    assert _served(workspaces).name == workspaces.target.name
+
+
+def test_a_candidate_whose_only_file_was_left_out_replaces_the_passages_it_held(tmp_path):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    workspaces.write('ws-a', 'a.md', b'')
+    candidate, _result = workspaces.candidate('ws-a')
+    assert not _passage_ids(candidate, 'ws-a')
+
+    _publish(workspaces)
+
+    assert _served(workspaces).name == workspaces.target.name
+
+
+def test_an_empty_start_journals_what_the_switch_withdraws_and_carries_what_is_pending(tmp_path):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {name: _note(name) for name in ('a.md', 'b.md', 'c.md')}})
+    predecessor = _served(workspaces)
+    gone = _passage_ids(predecessor, 'ws-a', 'docs/b.md')
+    # A withdrawal the served generation journaled earlier and the memory service has not taken yet.
+    pending = sorted(_passage_ids(predecessor, 'ws-a', 'docs/c.md'))
+    with closing(connections.open_db(predecessor)) as conn:
+        enqueue_query_result_withdrawals(conn, pending)
+        conn.commit()
+    (workspaces.roots['ws-a'] / 'docs' / 'b.md').unlink()
+    _forced_fresh(workspaces)
+    candidate, _result = workspaces.candidate('ws-a')
+    assert gone and not IndexQueryWithdrawalJournal(candidate).pending()
+
+    _publish(workspaces)
+
+    journaled = {result_id for item in IndexQueryWithdrawalJournal(_served(workspaces)).pending()
+                 for result_id in item.result_ids}
+    assert gone | set(pending) <= journaled
+    assert not journaled & _passage_ids(_served(workspaces), 'ws-a') - set(pending)
+
+
+def _served_takes(workspaces, change: str) -> None:
+    """What the served generation takes in while a build is stopped or its sealed candidate waits."""
+    from dataclasses import replace
+
+    from daecore.retrieval import file_ingest, sweep
+    from daecore.storage.index import search_atoms
+
+    workspace = workspaces.workspace('ws-a')
+    path = workspaces.roots['ws-a'] / 'docs' / 'a.md'
+    source = sweep.workspace_sources(workspace.policy)['docs']
+    with closing(connections.open_db(_served(workspaces))) as conn:
+        if change == 'a sweep that finds nothing':
+            assert not sweep.sweep_workspace(conn, 'ws-a', workspace.root, workspace.survey,
+                                             sources=sweep.workspace_sources(workspace.policy), now=_NOW).due
+        elif change == 'an edit it read':
+            workspaces.write('ws-a', 'a.md', _note('a.md') + b'edited while the build waited')
+            assert file_ingest.ingest_file(workspace.config, source, path, conn=conn, embed=workspaces.embed,
+                                           now=_NOW).action == 'indexed'
+        elif change == 'a file waiting for a read':
+            file_ledger.mark(conn, 'ws-a', {'docs/a.md': 'read'}, '2026-11-25T12:00:00Z')
+        elif change == 'a read that failed':
+            # Its file held open: only the failed read's record and its retry time change.
+            with _held_open(path):
+                assert file_ingest.ingest_file(workspace.config, source, path, conn=conn, embed=workspaces.embed,
+                                               now=_NOW).action == 'attempt'
+        elif change == 'a policy pass owed':
+            file_ledger.write_workspace(conn, replace(file_ledger.read_workspace(conn, 'ws-a'),
+                                                      policy_owed=workspace.policy.policy_hash))
+        else:
+            # As a memory saved meanwhile is projected into it.
+            search_atoms.advance_search_revision(conn)
+        conn.commit()
+
+
+def _settle_served(workspaces) -> None:
+    """Bring the served generation's rows up to the files, as its daemon would, so its next sweep finds nothing."""
+    from daecore.retrieval import sweep
+
+    workspace = workspaces.workspace('ws-a')
+    sources = sweep.workspace_sources(workspace.policy)
+    with closing(connections.open_db(_served(workspaces))) as conn:
+        while sweep.sweep_workspace(conn, 'ws-a', workspace.root, workspace.survey, sources=sources, now=_NOW).due:
+            sweep.drain(workspace.config, conn, 'ws-a', workspace.root, sources=sources,
+                        policy_sha256=workspace.policy.policy_hash, ignore_rules=workspace.ignore_rules(),
+                        embed=workspaces.embed, now=_NOW)
+
+
+_GAP_CHANGES = ['a sweep that finds nothing', 'an edit it read', 'a file waiting for a read', 'a read that failed',
+                'a policy pass owed', 'a memory projected']
+
+
+@pytest.mark.parametrize('change', _GAP_CHANGES)
+def test_a_sealed_candidate_is_set_aside_when_the_served_index_took_in_changes_while_it_waited(tmp_path, change):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    _settle_served(workspaces)
+    workspaces.candidate('ws-a')
+    _served_takes(workspaces, change)
+    predecessor = _served(workspaces)
+
+    if change == 'a sweep that finds nothing':
+        assert _publish(workspaces)['owed'] == ['ws-a']
+        return
+    with pytest.raises(CannotPublish, match='changed since the candidate was built'):
+        _publish(workspaces)
+    assert _served(workspaces) == predecessor
+
+
+@pytest.mark.parametrize('change', _GAP_CHANGES)
+def test_a_stopped_build_starts_new_when_the_served_index_took_in_changes_to_files_while_it_was_stopped(
+        tmp_path, monkeypatch, change):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    _settle_served(workspaces)
+    _stopped(workspaces, monkeypatch, 'ws-a')
+    _served_takes(workspaces, change)
+
+    if change in ('a sweep that finds nothing', 'a memory projected'):
+        # Nothing about the files changed, and the continued run projects the memories itself.
+        _candidate, result = workspaces.resume('ws-a')
+        assert _publish(workspaces, built=result['build_id'], quiet={'ws-a'})['owed'] == ['ws-a']
+        return
+    with pytest.raises(CannotContinue, match='while the build was stopped'):
+        workspaces.resume('ws-a')
+
+
+@pytest.mark.parametrize('ending', ['sealed', 'stopped'])
+def test_a_file_marked_again_while_it_waits_sets_the_candidate_aside(tmp_path, monkeypatch, ending):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    _settle_served(workspaces)
+
+    def marked(at: str) -> None:
+        with closing(connections.open_db(_served(workspaces))) as conn:
+            file_ledger.mark(conn, 'ws-a', {'docs/a.md': 'read'}, at)
+            conn.commit()
+
+    # The build forks while the file waits for a read, and takes that read itself.
+    marked('2026-11-25T12:00:00Z')
+    if ending == 'sealed':
+        workspaces.candidate('ws-a')
+    else:
+        _stopped(workspaces, monkeypatch, 'ws-a')
+    # An edit that kept the file's size, time and identity reaches only the served generation, as a second mark.
+    marked('2026-11-25T12:00:01Z')
+    predecessor = _served(workspaces)
+
+    if ending == 'sealed':
+        with pytest.raises(CannotPublish, match='changed since the candidate was built'):
+            _publish(workspaces)
+    else:
+        with pytest.raises(CannotContinue, match='while the build was stopped'):
+            workspaces.resume('ws-a')
+    assert _served(workspaces) == predecessor

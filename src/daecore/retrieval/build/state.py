@@ -297,13 +297,15 @@ def initialize_ledger_build_state(
     watermark_epoch: int,
     watermark_micro: float,
     copied: Mapping[str, tuple[str, str | None]],
+    fork: Mapping,
 ) -> None:
     """Create the durable state of a candidate built on the file ledger.
 
     Such a build reads no frozen copy of its sources, so it records no source rows: the manifest's
     ``source_revision_sha256`` binds the digest of the basis it starts from instead (what it copies, how it
     starts, its contract and policies), and its receipt carries that digest. The manifest's phase marks it as a
-    ledger build, and its record keeps the basis readable with what a resumed build needs.
+    ledger build, and its record keeps the basis readable with what a resumed build needs. Its handoff starts
+    with ``fork``, the state of the generation it starts from.
     """
     basis_json = canonical_json(dict(basis))
     _begin_manifest(conn, contract=contract, basis_sha256=sha256_text(basis_json), build_id=build_id,
@@ -315,8 +317,8 @@ def initialize_ledger_build_state(
     # A copy holds the handoff of the build that published the generation it copies: this build's replaces it.
     conn.execute(_BUILD_HANDOFF_SCHEMA)
     conn.execute('DELETE FROM build_handoff')
-    conn.execute("INSERT INTO build_handoff(singleton, dropped_json, resumed, phase) VALUES (1, '[]', 0, ?)",
-                 (HANDOFF_BUILDING,))
+    conn.execute("INSERT INTO build_handoff(singleton, fork_json, dropped_json, resumed, phase) "
+                 "VALUES (1, ?, '[]', 0, ?)", (canonical_json(dict(fork)), HANDOFF_BUILDING))
     conn.commit()
 
 
@@ -340,6 +342,7 @@ _BUILD_HANDOFF_SCHEMA = """
 CREATE TABLE IF NOT EXISTS build_handoff (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     basis_json TEXT,
+    fork_json TEXT NOT NULL,
     dropped_json TEXT NOT NULL,
     resumed INTEGER NOT NULL CHECK (resumed IN (0, 1)),
     phase TEXT NOT NULL CHECK (phase IN ('building', 'sealed', 'handed_over', 'complete')),
@@ -348,19 +351,23 @@ CREATE TABLE IF NOT EXISTS build_handoff (
 """
 HANDOFF_BUILDING = 'building'
 HANDOFF_SEALED = 'sealed'
+HANDOFF_HANDED_OVER = 'handed_over'
+HANDOFF_COMPLETE = 'complete'
 
 
 @dataclass(frozen=True)
 class LedgerHandoff:
     """What a ledger build hands to the publication of its candidate.
 
-    Bound by the receipt: the ``basis_json`` the build started from (through the receipt's basis digest), what an
-    empty start ``dropped`` under the operator's leave, and whether the build was ``resumed`` after it stopped, so
-    the generation before it could change meanwhile. Kept beside them: the publication's ``phase``, and
+    Bound by the receipt: the ``basis_json`` the build started from (through the receipt's basis digest), the
+    ``fork`` state of the generation it started from (its search revision, and what its file ledger says about
+    its files and the work they owe), what an empty start ``dropped`` under the operator's leave, and whether the
+    build was ``resumed`` after it stopped. Kept beside them: the publication's ``phase``, and
     ``operations_sha256``, the digest of every ledger field as the build or the publication's handoff left it.
     """
 
     basis_json: str | None
+    fork: dict
     dropped: tuple[str, ...]
     resumed: bool
     phase: str
@@ -368,7 +375,8 @@ class LedgerHandoff:
 
     @property
     def sealed_sha256(self) -> str:
-        return sha256_text(canonical_json({'dropped': list(self.dropped), 'resumed': self.resumed}))
+        return sha256_text(canonical_json({'dropped': list(self.dropped), 'fork': self.fork,
+                                           'resumed': self.resumed}))
 
 
 def record_ledger_dropped(conn: sqlite3.Connection, dropped: Iterable[str]) -> None:
@@ -376,25 +384,28 @@ def record_ledger_dropped(conn: sqlite3.Connection, dropped: Iterable[str]) -> N
     conn.execute('UPDATE build_handoff SET dropped_json = ? WHERE singleton = 1', (canonical_json(sorted(dropped)),))
 
 
-def record_ledger_resumed(conn: sqlite3.Connection) -> None:
-    """Record that a stopped ledger build is continued. Caller owns the transaction."""
-    conn.execute('UPDATE build_handoff SET resumed = 1 WHERE singleton = 1')
+def record_ledger_resumed(conn: sqlite3.Connection, fork: Mapping) -> None:
+    """Record that a stopped ledger build is continued from ``fork``, the state of the generation it starts from
+    as the continued run finds it. Caller owns the transaction."""
+    conn.execute('UPDATE build_handoff SET resumed = 1, fork_json = ? WHERE singleton = 1',
+                 (canonical_json(dict(fork)),))
 
 
 def read_ledger_handoff(conn: sqlite3.Connection) -> LedgerHandoff | None:
     """Read a ledger build's handoff, or None when the candidate holds none."""
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'build_handoff'").fetchone() is None:
         return None
-    row = conn.execute('SELECT basis_json, dropped_json, resumed, phase, operations_sha256 '
+    row = conn.execute('SELECT basis_json, fork_json, dropped_json, resumed, phase, operations_sha256 '
                        'FROM build_handoff WHERE singleton = 1').fetchone()
     if row is None:
         return None
     try:
-        dropped = tuple(str(item) for item in json.loads(row[1]))
+        fork = json.loads(row[1])
+        dropped = tuple(str(item) for item in json.loads(row[2]))
     except (TypeError, ValueError) as exc:
         raise BuildStateIntegrityError('candidate handoff is malformed') from exc
-    return LedgerHandoff(None if row[0] is None else str(row[0]), dropped, bool(row[2]), str(row[3]),
-                         None if row[4] is None else str(row[4]))
+    return LedgerHandoff(None if row[0] is None else str(row[0]), fork, dropped, bool(row[3]), str(row[4]),
+                         None if row[5] is None else str(row[5]))
 
 
 def _seal_handoff(conn: sqlite3.Connection) -> str:
@@ -416,6 +427,25 @@ def _verify_handoff(conn: sqlite3.Connection, receipt: FinalizedBuildReceipt) ->
         raise BuildStateIntegrityError('finalized build receipt does not match candidate handoff')
     if handoff.operations_sha256 != file_ledger.contents_sha256(conn):
         raise BuildStateIntegrityError("candidate file ledger's operational state does not match its handoff")
+
+
+def record_ledger_handed_over(conn: sqlite3.Connection) -> None:
+    """Mark a sealed candidate's handoff done, with the ledger as the handoff left it, so a publication that stops
+    before the switch checks it again. Caller owns the transaction."""
+    conn.execute('UPDATE build_handoff SET phase = ?, operations_sha256 = ? WHERE singleton = 1 AND phase IN (?, ?)',
+                 (HANDOFF_HANDED_OVER, file_ledger.contents_sha256(conn), HANDOFF_SEALED, HANDOFF_HANDED_OVER))
+    if conn.execute('SELECT changes()').fetchone()[0] != 1:
+        raise BuildStateIntegrityError('only a sealed candidate is handed over')
+
+
+def complete_ledger_handoff(conn: sqlite3.Connection) -> None:
+    """Mark the publication of a served generation's handoff complete and drop its receipt: from the switch on,
+    writers change its ledger and nothing checks the seal again. Caller owns the transaction."""
+    conn.execute('UPDATE build_handoff SET phase = ? WHERE singleton = 1 AND phase = ?',
+                 (HANDOFF_COMPLETE, HANDOFF_HANDED_OVER))
+    if conn.execute('SELECT changes()').fetchone()[0] != 1:
+        raise BuildStateIntegrityError('only a handed-over generation completes its publication')
+    clear_finalized_build_receipt(conn)
 
 
 def _begin_manifest(conn: sqlite3.Connection, *, contract: BuildSemanticContract, basis_sha256: str, build_id: str,
@@ -1230,6 +1260,7 @@ __all__ = [
     "BuildStateIntegrityError",
     "BuildStage",
     "FINALIZED_BUILD_RECEIPT_META",
+    "HANDOFF_COMPLETE",
     "FinalizedBuildReceipt",
     "LedgerBuildRecord",
     "LedgerHandoff",
@@ -1238,6 +1269,7 @@ __all__ = [
     "PublicationState",
     "WalCheckpointCadence",
     "clear_finalized_build_receipt",
+    "complete_ledger_handoff",
     "complete_stage",
     "corpus_membership",
     "finalize_build_state",
@@ -1247,6 +1279,7 @@ __all__ = [
     "read_ledger_build_record",
     "read_ledger_handoff",
     "record_ledger_dropped",
+    "record_ledger_handed_over",
     "record_ledger_resumed",
     "reopen_stages",
     "read_completed_stages",

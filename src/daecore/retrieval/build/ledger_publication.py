@@ -1,0 +1,157 @@
+"""Publish a sealed ledger candidate: hand it what is still due, switch to it, and complete its publication.
+
+A build holds the index's generation lease from before it copies or reads anything until its candidate is published,
+and every writer of a served generation takes that lease, so while one run builds and publishes, nothing reaches the
+generation it replaces. What the candidate can still miss is a change to a folder after the build last compared it,
+and, when its build stopped and was resumed or its sealed candidate waited for a later run, whatever happened to the
+files and the served generation meanwhile. The publication owes each such workspace a sweep in the candidate before
+the switch, so the debt is in the served generation's own ledger from the moment it is served, and carries the
+query-result withdrawals the switch causes. Nothing is left to an interrupted publication but marking it complete.
+"""
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable
+from contextlib import ExitStack, closing
+from datetime import datetime
+from pathlib import Path
+
+from daecore import envconf, file_probe
+from daecore.config import Config
+from daecore.memory.projection_outbox import (
+    carry_query_result_withdrawals,
+    enqueue_query_result_withdrawals,
+)
+from daecore.retrieval import sweep
+from daecore.retrieval.build import discovery, global_build, ledger_candidate, state
+from daecore.retrieval.build.ledger_candidate import LossNotProven
+from daecore.storage.index import connections, file_ledger, generations
+from daecore.storage.index import pointer as _pointer
+
+
+class CannotPublish(ValueError):
+    """The candidate was built from a generation that is no longer the one served, so it is set aside."""
+
+
+def publish_ledger_candidate(root_config: Config, *, candidate_path: Path, target_encryption_key: bytes | None,
+                             now: datetime, built: str | None = None, watched_quiet: Iterable[str] = ()) -> dict:
+    """Publish the sealed ledger candidate at ``candidate_path`` in place of the served generation. The caller holds
+    the generation lease and the authority to replace the served generation.
+
+    ``built`` is the id of the build this run sealed the candidate with, and ``watched_quiet`` the workspaces the
+    caller watched without seeing a change from before that build compared their folders until now. Every other
+    workspace the candidate holds is owed a sweep, and every one of them when an earlier run sealed the candidate or
+    its build was resumed. A candidate whose build dropped what it could not see is published only with
+    ``DAECORE_ALLOW_EMPTY_REBUILD=1`` set again, and one that would leave nothing where the served generation holds
+    passages or memories is refused unless that is set. The result names the generation now served, the
+    workspaces owed a sweep, and what was dropped.
+    """
+    base = Path(root_config.index_path)
+    served = global_build.resolve_rebuild_source(base)[0]
+    served = served if file_probe.path_exists(served) else None
+    allow_loss = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
+    with ExitStack() as stack:
+        target = stack.enter_context(closing(connections.open_db(candidate_path, encryption_key=target_encryption_key)))
+        receipt = state.read_finalized_build_receipt(target)
+        if receipt is None or receipt.handoff_sha256 is None:
+            raise ValueError('only a sealed ledger candidate is published')
+        state.verify_finalized_build_receipt(target, receipt)
+        handoff = state.read_ledger_handoff(target)
+        if json.loads(handoff.basis_json)['predecessor'] != (None if served is None else served.name):
+            raise CannotPublish('the candidate was built from a generation that is no longer served')
+        serving = None if served is None else stack.enter_context(closing(connections.open_db_readonly(
+            served, allow_wal=True, metadata_only=True)))
+        # What the served generation took in since the build began, even a file edit whose size and time did not
+        # change or a memory saved meanwhile, is not something a sweep after the switch can find again.
+        if ledger_candidate.served_state(serving) != handoff.fork:
+            raise CannotPublish('the served index changed since the candidate was built')
+        if handoff.dropped and not allow_loss:
+            raise LossNotProven(f'publishing the candidate drops what its build could not see: '
+                                f'{", ".join(handoff.dropped)}')
+        if not allow_loss:
+            _refuse_empty_publication(target, serving)
+        stopped = built != receipt.build_id or handoff.resumed
+        owed = _hand_over(target, serving, quiet=frozenset() if stopped else frozenset(watched_quiet), now=now)
+    from daecore.testing.crashpoints import crashpoint
+
+    crashpoint('ledger-publication-handed-over')
+    pointer = generations.commit_generation(base, candidate_path, encryption_key=target_encryption_key)
+    crashpoint('ledger-publication-switched')
+    _complete(pointer.path, target_encryption_key)
+    generations.prune_generations(base)
+    return {'generation': pointer.generation, 'owed': owed, 'dropped': list(handoff.dropped)}
+
+
+def complete_ledger_publication(root_config: Config, *, target_encryption_key: bytes | None = None) -> bool:
+    """Complete a ledger publication that stopped after its switch, and return whether there was one. The caller
+    holds the generation lease. A served generation switched to before its handoff, or whose handoff cannot be read
+    or is gone while its receipt still binds one, raises ``BuildStateIntegrityError``: it is not taken for one with
+    nothing to finish."""
+    current = _pointer.read_pointer(Path(root_config.index_path))
+    if current is None:
+        return False
+    with closing(connections.open_db(current.path, encryption_key=target_encryption_key)) as conn:
+        handoff = state.read_ledger_handoff(conn)
+        if handoff is None:
+            receipt = state.read_finalized_build_receipt(conn)
+            if receipt is not None and receipt.handoff_sha256 is not None:
+                raise state.BuildStateIntegrityError('the served generation has lost the handoff its receipt binds')
+            return False
+        if handoff.phase == state.HANDOFF_COMPLETE:
+            return False
+    _complete(current.path, target_encryption_key)
+    return True
+
+
+def _hand_over(target, serving, *, quiet: frozenset[str], now: datetime) -> list[str]:
+    """In one candidate transaction: owe a sweep in each workspace outside ``quiet`` that owes none yet, carry the
+    served generation's pending query-result withdrawals and journal the corpus results the switch withdraws.
+    Repeating it after a stop before the switch owes nothing twice. Returns the workspaces newly owed a sweep."""
+    target.execute('BEGIN IMMEDIATE')
+    try:
+        owed = []
+        for (workspace_id,) in target.execute(
+                'SELECT workspace_id FROM ledger_workspaces ORDER BY workspace_id').fetchall():
+            record = file_ledger.read_workspace(target, workspace_id)
+            # A sweep already owed starts after the switch, so it covers whatever changed before.
+            if workspace_id in quiet or record.sweep_covered < record.sweep_requested:
+                continue
+            owed.append(str(workspace_id))
+        for workspace_id in owed:
+            sweep.record_sweep_owed(target, workspace_id, 'changes the build may not have seen', now)
+        carry_query_result_withdrawals(target, serving)
+        if serving is not None:
+            enqueue_query_result_withdrawals(target, global_build._withdrawn_corpus_ids(serving, target))
+        state.record_ledger_handed_over(target)
+        target.commit()
+    except BaseException:
+        target.rollback()
+        raise
+    target.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+    return owed
+
+
+def _refuse_empty_publication(target, serving) -> None:
+    """Refuse a candidate that holds nothing where the served generation holds passages or memories. A workspace
+    whose files the build read and left out, such as a file over its size limit, may lose its passages."""
+    if serving is None or target.execute('SELECT 1 FROM chunks LIMIT 1').fetchone() is not None:
+        return
+    owners = serving.execute('SELECT DISTINCT workspace_id, memory_id IS NOT NULL FROM chunks').fetchall()
+    left_out = {str(row[0]) for row in target.execute(
+        "SELECT DISTINCT workspace_id FROM ledger_files WHERE verdict = 'left_out'")}
+    if all(not memory and str(owner) in left_out for owner, memory in owners):
+        return
+    raise discovery.EmptyRebuildError(
+        'the candidate holds nothing while the index it replaces is not empty, so it is not published. Check the '
+        'registered workspace folders for moved or emptied repositories. Set DAECORE_ALLOW_EMPTY_REBUILD=1 to '
+        'publish it.')
+
+
+def _complete(path: Path, encryption_key: bytes | None) -> None:
+    with closing(connections.open_db(path, encryption_key=encryption_key)) as conn:
+        state.complete_ledger_handoff(conn)
+        conn.commit()
+        conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+
+
+__all__ = ['CannotPublish', 'complete_ledger_publication', 'publish_ledger_candidate']
