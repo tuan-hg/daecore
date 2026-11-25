@@ -20,6 +20,8 @@ from daecore.storage.index.schema import drop_digest_storage
 from daecore.storage.index.shared_objects import BATCH_ROWS, SharedObjects, path_locator
 
 STAGING_BYTES = 32 << 20
+# The most text one verification read holds at once, unless a single text is larger.
+READ_BYTES = 8 << 20
 BINDING_DDL = (
     'CREATE TABLE shared_payloads (id INTEGER PRIMARY KEY CHECK(id=1), '
     'catalog TEXT NOT NULL, catalog_identity TEXT NOT NULL, root TEXT NOT NULL)'
@@ -425,10 +427,24 @@ def reference_batches(conn):
                 raise SchemaMismatchError('Index contains an invalid shared-payload reference.') from exc
 
 
+def _within_budget(cursor):
+    """Rows whose second column is a stored length, in batches of at most ``BATCH_ROWS`` rows and ``READ_BYTES`` of
+    length, or of one row longer than that by itself, so a batch's size does not grow with the texts."""
+    batch, size = [], 0
+    for row in cursor:
+        if batch and (len(batch) == BATCH_ROWS or size + int(row[1] or 0) > READ_BYTES):
+            yield batch
+            batch, size = [], 0
+        batch.append(row)
+        size += int(row[1] or 0)
+    if batch:
+        yield batch
+
+
 def verify_payloads(conn) -> None:
     """Verify the generation's shared data at publication or in Doctor's inspection.
 
-    Only the referenced population is read, in bounded batches. This never
+    Only the referenced population is read, in batches bounded by row count and by text length. This never
     runs on the recall path and never admits damaged data as a missing result.
     """
     import numpy as np
@@ -455,8 +471,7 @@ def verify_payloads(conn) -> None:
         if inconsistent:
             raise SchemaMismatchError('Index passage text differs from its shared search identity.')
         for table, reference in (('search_atoms', 'text_sha256_bytes'), ('chunk_parents', 'content_ref_bytes')):
-            cursor = conn.execute(f'SELECT {reference},content_length FROM {table}')
-            while rows := cursor.fetchmany(BATCH_ROWS):
+            for rows in _within_budget(conn.execute(f'SELECT {reference},content_length FROM {table}')):
                 texts = read_text_payloads(conn, [row[0] for row in rows])
                 if any(len(text) != row[1] for text, row in zip(texts, rows, strict=True)):
                     raise SchemaMismatchError('Index text length differs from its shared payload.')
@@ -469,8 +484,7 @@ def verify_payloads(conn) -> None:
             codes = sign_codes(matrix, dimension)
             if any(row[1] is not None and bytes(row[1]) != codes[i].tobytes() for i, row in enumerate(rows)):
                 raise SchemaMismatchError('Index discovery codes differ from their shared vectors.')
-        cursor = conn.execute('SELECT reference,length FROM lexical_pages')
-        while rows := cursor.fetchmany(BATCH_ROWS):
+        for rows in _within_budget(conn.execute('SELECT reference,length FROM lexical_pages')):
             values = owner.read(row[0] for row in rows)
             if any(len(value) != row[1] for value, row in zip(values, rows, strict=True)):
                 raise SchemaMismatchError('Index keyword page length differs from its shared payload.')
@@ -478,10 +492,8 @@ def verify_payloads(conn) -> None:
 
         for (reference,) in conn.execute('SELECT record_units_ref_bytes FROM documents WHERE format=\'records\''):
             decode_record_units(owner.read([bytes(reference)])[0])
-        cursor = conn.execute(
-            'SELECT text_sha256_bytes,text_length FROM documents WHERE text_sha256_bytes IS NOT NULL'
-        )
-        while rows := cursor.fetchmany(BATCH_ROWS):
+        for rows in _within_budget(conn.execute(
+                'SELECT text_sha256_bytes,text_length FROM documents WHERE text_sha256_bytes IS NOT NULL')):
             values = owner.read(bytes(row[0]) for row in rows)
             for value, row in zip(values, rows, strict=True):
                 if len(value) != row[1]:

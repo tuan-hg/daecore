@@ -316,6 +316,27 @@ def test_root_membership_walks_every_document_text(conn) -> None:
     assert hashlib.sha256(MARKDOWN.encode('utf-8')).digest() in references
 
 
+def test_publication_verification_reads_document_texts_within_a_byte_budget(conn, monkeypatch) -> None:
+    from daecore.storage.index.payloads import READ_BYTES, IndexPayloads
+
+    # Large texts, each under the budget and together over it, as whole documents can be.
+    size = READ_BYTES // 2
+    for index in range(3):
+        _write(conn, _document(f'# Note {index}\n\n' + 'w' * size + '\n', path=f'docs/n{index}.md'))
+    real, reads = IndexPayloads.read, []
+
+    def read(self, references):
+        values = real(self, references)
+        reads.append((len(values), sum(len(value) for value in values)))
+        return values
+
+    monkeypatch.setattr(IndexPayloads, 'read', read)
+    verify_payloads(conn)
+
+    assert max(total for _count, total in reads) > size
+    assert all(count == 1 or total <= READ_BYTES for count, total in reads)
+
+
 def test_publication_verification_rejects_a_mismatched_document_text(conn) -> None:
     _write(conn, _document())
     verify_payloads(conn)
