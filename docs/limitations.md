@@ -1,9 +1,10 @@
 # Limitations
 
-Daecore provides local memory and document retrieval for an installation. It is
+This page lists what Daecore does not do and where its results need care.
+Daecore provides local memory and document search for one installation; it is
 not a hosted knowledge service, a multi-user permission system or a replacement
-for your source files. Start with [usage](usage.md) and
-[privacy and security](privacy-and-security.md) for those boundaries.
+for your source files. See also [everyday use](usage.md) and
+[privacy and security](privacy-and-security.md).
 
 ## Retrieval and models
 
@@ -18,26 +19,26 @@ are English-focused; semantic quality on unrelated languages and documents is
 not established by their development panels. Component scores and provider checks
 have the limits described on [the evaluation page](evaluation.md).
 
-A CPU-only installation searches much more slowly than a profile with a GPU
-accelerator, and a search can sometimes time out at the default 30-second tool
-limit. The CPU profile reranks with the same model on the CPU, with a
-relevance mapping measured on the CPU's own scores. On the 12-core Windows
-machine where it was qualified, using four threads while other work also ran,
-a warm search took 18.8 seconds at the median and 28.6 seconds at the 95th
-percentile; 4 of 80 searches needed more than the 29.5 seconds the 30-second
-limit leaves for ranking, so they would time out, and two overlapping searches
-wait for each other. Slower or busier machines take longer, faster ones less:
-this is a measurement on that machine, not a guarantee. A GPU profile ranks
-the same results in about two seconds; while its GPU reranker cannot serve, it
-ranks on the CPU at the CPU's speed, or keeps fusion order when too little
-time remains.
+A CPU-only installation searches much more slowly than one with a GPU:
 
-`unconfirmed_no_reranker` means the operator turned reranking off. Reranker
-failure or missing relevance calibration instead produces an `unconfirmed`
-selection with its reason. Unconfirmed results
-keep a valid reranker's order if available and fusion order otherwise; they
-carry no calibrated confidence or lifecycle credit. Status, Doctor and result
-notices identify what is available; keep that distinction when comparing results.
+- A search can time out at the default 30-second tool limit, more often on a
+  slower or busier machine, and two overlapping searches on the CPU wait for
+  each other.
+- The CPU profile reranks with the same model, with a relevance mapping
+  measured on the CPU's own scores.
+- While a GPU's reranker cannot serve, search reranks on the CPU at the CPU's
+  speed, or keeps the first-stage (fusion) order when too little time remains.
+
+A supported GPU is recommended.
+
+Results can be unconfirmed. `unconfirmed_no_reranker` means reranking was turned
+off with `DAECORE_RERANK_MODE=off`. A reranker failure or missing relevance
+calibration instead gives an `unconfirmed` selection with its reason. Unconfirmed
+results keep a valid reranker's order if there is one and the first-stage order
+otherwise. They carry no calibrated confidence, and a memory they return earns
+no [lifecycle credit](architecture/memory.md#understand-lifecycle-without-treating-it-as-a-score), the use that keeps it active.
+Status, Doctor and result notices say what is available; keep that distinction
+when comparing results.
 
 A query that exceeds a configured ranking model's query window is refused with
 `query_too_long` before searching. Shorten it or split independent questions;
@@ -62,10 +63,9 @@ not hosted synchronization between machines.
 A workspace scan visits at most 1,000,000 files and 500,000 directories outside
 excluded folders. A scan that reaches either limit is incomplete, so Daecore
 keeps the last complete index instead of publishing part of the workspace.
-Scan time grows with the number of folders listed: a 554,000-file tree in
-72,000 folders took about 12 seconds when its folders were in the disk cache
-and several minutes when they were not, so exclude large data folders with
-[ignore rules](configuring.md#ignore-policy).
+Scan time grows with the number of folders listed, and a large tree can take
+minutes when its folders are not in the disk cache, so exclude large data folders
+with [ignore rules](configuring.md#ignore-policy).
 
 A background rebuild that cannot fit alongside serving is deferred. The existing
 index remains available but can be stale until the reported foreground repair
@@ -95,16 +95,19 @@ help when a device is lost. Export now and then with `daecore memory export`,
 and keep the file and its code apart; see
 [moving to another device](moving.md#keep-an-export-in-case-this-device-is-lost).
 
-`daecore memory export [FOLDER]` saves an encrypted file. `daecore memory import FILE`
-adds new saved memories alongside the ones already on this device. It works
-without a workspace and while agent memory is connected. You can link projects with the same Git remote or a unique matching name. If several local folders share the remote, run `daecore add FOLDER` on the one you want. An exact match keeps
-its local state, even if the memory is retired. Both commands need an interactive terminal.
-Export is available while Daecore is disabled if no forget request is outstanding.
-Enable Daecore to run a scheduled forget during export or to add memories on this device.
+`daecore memory export [FOLDER]` saves an encrypted file, and
+`daecore memory import FILE` adds its memories beside the ones already on the
+other device. Both need an interactive terminal.
 
-Agent memory from the exporting device becomes saved memory. Documents,
-settings and agent app connections stay on their original device.
-The file captures one point in time. Export again to capture later changes.
+- Import works without a workspace and while agent memory is connected. An exact
+  match keeps this device's copy, even if that memory is retired.
+- Projects link by the same Git remote or a unique matching name. If several
+  local folders share the remote, run `daecore add FOLDER` on the one you want.
+- Agent memory from the exporting device arrives as saved memory. Documents,
+  settings and agent app connections stay on their original device.
+- The file captures one point in time; export again to capture later changes.
+- Export works while Daecore is disabled if no forget request is outstanding.
+  Enable Daecore to run a scheduled forget during export or to import.
 
 A stored format this version cannot read is refused, and nothing changes. When a
 release changes a stored format, the conversion ships inside that release and
