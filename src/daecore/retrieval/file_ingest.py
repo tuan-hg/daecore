@@ -1,0 +1,294 @@
+"""The ingestion step: one eligible file in, its passages and its ledger row brought up to the file as it is now.
+
+The step looks at the file, reads it through the checked reader, and decides by the cause of what happened. A
+file whose bytes give passages is indexed; one whose stored passages came from the same bytes under the same
+reader, lane and parser options is confirmed without being parsed. A file whose own property stops the read
+(over a limit, unsupported, malformed, nothing to index, content not on this device) is left out and its
+passages are withdrawn. A failure of the moment (a deadline, the decoder's memory, a crash, a locked or changing
+file, an error nobody typed) records an attempt and keeps the last good passages; two crashes of fresh decoders
+on the same bytes leave the file out. A file that is gone, or is now a folder, is withdrawn. Passages, document,
+withdrawal handoff and ledger row change in one transaction.
+"""
+from __future__ import annotations
+
+import stat
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from daecore import file_probe
+from daecore.document_extraction.result import DecoderCrashed
+from daecore.exception_text import type_name
+from daecore.input_budget import DocumentLimitExceeded, InputBudgetExceeded
+from daecore.retrieval import file_passages
+from daecore.retrieval.build import ledger_rows
+from daecore.retrieval.build import source as build_source
+from daecore.retrieval.document_projection import CorpusPass
+from daecore.source_capture import capture_source, content_locality, file_identity
+from daecore.stage_timings import stage
+from daecore.storage.index import file_ledger
+from daecore.storage.index.file_ledger import LedgerFile
+
+# Causes that say nothing about the file itself: its last good passages stay and it is read again later. A
+# failure nobody typed is one too, recorded as ``unknown:`` and its type.
+MOMENT_CAUSES = frozenset({
+    'time_limit', 'memory_limit', 'input_changed', 'input_unreadable',
+    'decoder_crash', 'decoder_reply', 'decoder_start', 'decoder_failure',
+})
+# Crashes of fresh decoders on the same bytes under the same reader that leave a file out.
+CRASHES_TO_LEAVE_OUT = 2
+# A file that keeps failing is read again after waits that double from one sweep interval up to a day.
+FIRST_RETRY = timedelta(minutes=15)
+LONGEST_RETRY = timedelta(days=1)
+
+Embed = Callable[[list[dict]], dict[str, bytes]]
+
+
+@dataclass(frozen=True)
+class IngestResult:
+    """What the step did (``indexed``, ``reused``, ``left_out``, ``attempt`` or ``withdrawn``), the row it left,
+    and the cause behind a failure or a refusal."""
+
+    action: str
+    row: LedgerFile | None
+    cause: str | None = None
+
+
+def is_moment(cause: str | None) -> bool:
+    """Whether a cause belongs to the moment rather than to the file."""
+    return cause is not None and (cause in MOMENT_CAUSES or cause.startswith('unknown:'))
+
+
+def retry_wait(count: int) -> timedelta:
+    """The wait before the next read of a file whose last ``count`` attempts failed."""
+    # The exponent is bounded so the product stays a valid time after any number of failures.
+    return min(FIRST_RETRY * 2 ** min(count - 1, 16), LONGEST_RETRY)
+
+
+def ingest_file(config, source, path, *, conn, embed: Embed, now: datetime | None = None) -> IngestResult:
+    """Bring one file's ledger row and passages up to the file as it is now.
+
+    ``source`` is the declaration or discovered source that owns the file, ``conn`` an open connection to the
+    index being written, and ``embed`` turns new passages into vectors by passage id. The caller serializes work
+    on one path; the step observes the present, so a late delete hint for a file that has since been recreated
+    ingests the new file. A budget the whole operation shares, the disk reserve and a failed index write stop
+    the operation; every other failure is the file's.
+    """
+    from daecore.retrieval.build.identity import passage_geometry_for_config
+
+    if not config.workspace_id:
+        raise ValueError('the ingestion step needs a workspace id')
+    path = Path(path)
+    geometry = passage_geometry_for_config(config)
+    file_passages.check_index_contracts(conn, geometry)
+    step = _Step(conn, config, source, build_source.normalize_source_path(path, config.repo_root),
+                 now or datetime.now(UTC))
+    try:
+        info = file_probe.path_stat(path)
+    except OSError:
+        return step.attempt('input_unreadable')
+    if info is None or not stat.S_ISREG(info.st_mode):
+        return step.withdraw()
+    step.observe(info)
+    if step.observed['observed_locality'] == 'nonlocal':
+        # Reading it would download it: left out on what was observed, and never opened.
+        return step.leave_out('not_local', 'the content is not on this device', fingerprint=None)
+    confirmed = step.stored_bytes(path)
+    if confirmed is not None:
+        return step.confirm(confirmed)
+    outcome, chunks, failure = _read(source, path, config.repo_root)
+    if failure is not None:
+        cause = getattr(failure, 'cause', None) or f'unknown:{type_name(failure)}'
+        return step.attempt(cause, fingerprint=getattr(failure, 'input_sha256', None),
+                            crashed=isinstance(failure, DecoderCrashed))
+    if outcome.disposition == 'unreadable' or is_moment(outcome.cause):
+        return step.attempt(outcome.cause or 'input_unreadable', fingerprint=outcome.input_content_hash)
+    if outcome.disposition == 'parsed' and chunks:
+        return step.store(outcome, chunks, geometry=geometry, embed=embed)
+    return step.decide(outcome, [], embed=embed)
+
+
+def _read(source, path: Path, repo_root):
+    """Parse the file, once more if it changed while it was read: the outcome and its chunks, or the failure."""
+    outcome, chunks = None, []
+    for _ in range(2):
+        try:
+            chunks, outcome = build_source.parse_source_path(source, path, repo_root)
+        except InputBudgetExceeded:
+            raise  # A budget the whole operation shares, or the disk reserve: never one file's failure.
+        except Exception as exc:  # noqa: BLE001 - a reader's failure is this file's, never the next file's
+            return None, [], exc
+        if outcome.cause != 'input_changed':
+            break
+    return outcome, chunks, None
+
+
+class _Step:
+    """One run of the step over one path: the row the ledger held, and the file as it was observed."""
+
+    def __init__(self, conn, config, source, key: str, now: datetime):
+        self.conn, self.config, self.source, self.key, self.now = conn, config, source, key, now
+        self.workspace_id = str(config.workspace_id)
+        self.row = file_ledger.read_file(conn, self.workspace_id, key)
+        self.reader = ledger_rows.reader_identity(source, key)
+        self.observed: dict = {}
+
+    def observe(self, info) -> None:
+        self.observed = {
+            'observed_size': info.st_size, 'observed_mtime_ns': info.st_mtime_ns,
+            'observed_identity': file_identity(info), 'observed_locality': content_locality(info),
+            'observed_at': ledger_rows.ledger_time(self.now),
+        }
+
+    def stored_bytes(self, path: Path):
+        """The read that finds the stored outcome built from these very bytes, or None. A refusal binds to the
+        bytes and the reader; stored passages also bind to the lane and parser options they were built under."""
+        row = self.row
+        if row is None or row.verdict not in ('indexed', 'left_out'):
+            return None
+        if row.verdict == 'left_out':
+            if row.verdict_fingerprint is None or row.verdict_reader != self.reader:
+                return None
+        elif any(getattr(row, name) != value for name, value in ledger_rows.built_under(self.source, self.key).items()):
+            return None
+        try:
+            capture = capture_source(path, root=self.config.repo_root)
+        except InputBudgetExceeded:
+            raise
+        except Exception:  # noqa: BLE001 - the full read meets the same failure and classifies it
+            return None
+        expected = row.verdict_fingerprint if row.verdict == 'left_out' else row.stored_fingerprint
+        return capture if capture.sha256 == expected else None
+
+    def confirm(self, capture) -> IngestResult:
+        """Equal bytes under an equal reader: note the read and clear any attempt; the passages stay untouched."""
+        lane, name = ledger_rows.lane_of(self.source)
+        row = replace(self.row, **self.observed, **_NO_ATTEMPT, queued_at=None)
+        if (row.lane, row.source_name) != (lane, name):
+            row = replace(row, lane=lane, source_name=name)
+        row = ledger_rows.stamped(row, capture.stamp)
+        self._write(row)
+        return IngestResult('reused', row)
+
+    def store(self, outcome, chunks: list[dict], *, geometry, embed: Embed) -> IngestResult:
+        # The file's history comes from the index: a failure to read it stops the operation, not this file.
+        corpus = CorpusPass.for_file(self.conn, workspace_id=self.workspace_id, source_path=self.key,
+                                     at=self.now.timestamp())
+        try:
+            with stage('packing'):
+                canonical = geometry.canonicalize(chunks)
+            passages, overflow, document = file_passages.project_file(
+                self.config, self.source, canonical, corpus=corpus, geometry=geometry,
+                workspace_id=self.workspace_id, parse_outcome=outcome,
+            )
+        except DocumentLimitExceeded as exc:
+            if is_moment(exc.cause):
+                return self.attempt(exc.cause, fingerprint=outcome.input_content_hash)
+            return self.leave_out(exc.cause, exc.reason, fingerprint=outcome.input_content_hash)
+        except InputBudgetExceeded:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a failure to project this file's text is this file's
+            return self.attempt(f'unknown:{type_name(exc)}', fingerprint=outcome.input_content_hash)
+        return self.decide(outcome, passages, overflow=overflow, document=document, embed=embed)
+
+    def decide(self, outcome, passages: list[dict], *, overflow=(), document=None, embed: Embed) -> IngestResult:
+        """Store the file's passages with its `indexed` verdict, or withdraw them with its `left_out` one."""
+        change = file_passages.plan_change(
+            self.conn, workspace_id=self.workspace_id, source_path=self.key, passages=passages,
+            overflow_parents=list(overflow), document=document, embed=embed,
+        )
+        row = self._bound(ledger_rows.file_row(self.config, self.source, self.key, outcome, len(change.ids)))
+        self._write(row, change)
+        return IngestResult(row.verdict, row, outcome.cause)
+
+    def leave_out(self, reason: str, detail: str, *, fingerprint: str | None) -> IngestResult:
+        """Left out on these bytes, or on what was observed when none were read; the passages withdrawn."""
+        lane, name = ledger_rows.lane_of(self.source)
+        row = self._bound(LedgerFile(self.workspace_id, self.key, lane, name, verdict='left_out', reason=reason,
+                                     detail=detail, verdict_fingerprint=fingerprint, verdict_reader=self.reader))
+        self._write(row, self._withdrawal())
+        return IngestResult('left_out', row, reason)
+
+    def attempt(self, cause: str, *, fingerprint: str | None = None, crashed: bool = False) -> IngestResult:
+        """Record a failure of the moment and keep the last good passages; enough fresh crashes leave it out."""
+        lane, name = ledger_rows.lane_of(self.source)
+        base = replace(self.row, lane=lane, source_name=name) if self.row else LedgerFile(
+            self.workspace_id, self.key, lane, name)
+        pending = base.attempt_cause is not None
+        same_bytes = pending and (base.attempt_fingerprint, base.attempt_reader) == (fingerprint, self.reader)
+        # Time limits, memory limits and a decoder that cannot start never count toward leaving a file out.
+        crashes = ((base.attempt_crashes or 0) if same_bytes else 0) + int(crashed)
+        if crashed and fingerprint is not None and crashes >= CRASHES_TO_LEAVE_OUT:
+            return self.leave_out('decoder_crash', 'the document crashed two fresh decoders',
+                                  fingerprint=fingerprint)
+        count = base.attempt_count + 1 if pending else 1
+        row = replace(
+            base, **self.observed, attempt_cause=cause, attempt_fingerprint=fingerprint, attempt_reader=self.reader,
+            attempt_count=count, attempted_at=ledger_rows.ledger_time(self.now), attempt_crashes=crashes or None,
+            next_attempt_at=ledger_rows.ledger_time(self.now + retry_wait(count)),
+            queued_at=base.queued_at or ledger_rows.ledger_time(self.now),
+        )
+        if row.verdict == 'left_out' and _verdict_stamp(row) != _observed_stamp(row):
+            # The verdict described other bytes: the file now waits for its turn like a new one.
+            row = replace(row, verdict=None, reason=None, detail=None, verdict_fingerprint=None,
+                          verdict_reader=None, verdict_size=None, verdict_mtime_ns=None, verdict_identity=None,
+                          verdict_at=None, recheck=False)
+        self._write(row)
+        return IngestResult('attempt', row, cause)
+
+    def withdraw(self) -> IngestResult:
+        """A file that is gone, or is now a folder: its row and its passages leave together."""
+        self._write(None, self._withdrawal())
+        return IngestResult('withdrawn', None)
+
+    def _withdrawal(self) -> file_passages.PassageChange:
+        return file_passages.plan_change(self.conn, workspace_id=self.workspace_id, source_path=self.key,
+                                         passages=[], overflow_parents=[], document=None, embed=_no_vectors)
+
+    def _bound(self, row: LedgerFile) -> LedgerFile:
+        """A row the read left no stamp on, a file refused before any read, rests on the look taken before it."""
+        if row.observed_at is not None or not self.observed:
+            return row
+        row = replace(row, **self.observed)
+        if row.verdict is None:
+            return row
+        return replace(row, verdict_size=row.observed_size, verdict_mtime_ns=row.observed_mtime_ns,
+                       verdict_identity=row.observed_identity, verdict_at=row.observed_at)
+
+    def _write(self, row: LedgerFile | None, change: file_passages.PassageChange | None = None) -> None:
+        """Write the passage change and the row, or remove the row, in one transaction."""
+        self.conn.execute('BEGIN')
+        try:
+            if change is not None:
+                file_passages.apply_change(self.conn, self.conn.cursor(), change)
+            if row is None:
+                file_ledger.delete_file(self.conn, self.workspace_id, self.key)
+            else:
+                file_ledger.write_files(self.conn, [row])
+            self.conn.commit()
+        except BaseException:
+            self.conn.rollback()
+            raise
+
+
+_NO_ATTEMPT = {'attempt_cause': None, 'attempt_fingerprint': None, 'attempt_reader': None, 'attempt_count': None,
+               'attempted_at': None, 'attempt_crashes': None, 'next_attempt_at': None}
+
+
+def _verdict_stamp(row: LedgerFile) -> tuple:
+    return row.verdict_size, row.verdict_mtime_ns, row.verdict_identity
+
+
+def _observed_stamp(row: LedgerFile) -> tuple:
+    return row.observed_size, row.observed_mtime_ns, row.observed_identity
+
+
+def _no_vectors(chunks: list[dict]) -> dict[str, bytes]:
+    if chunks:
+        raise AssertionError('a withdrawal embeds nothing')
+    return {}
+
+
+__all__ = ['CRASHES_TO_LEAVE_OUT', 'FIRST_RETRY', 'IngestResult', 'LONGEST_RETRY', 'MOMENT_CAUSES', 'ingest_file',
+           'is_moment', 'retry_wait']

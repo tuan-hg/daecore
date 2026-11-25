@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from pathlib import PurePosixPath
 
 from daecore.document_formats import MARKDOWN_DOCUMENT_SUFFIXES
-from daecore.documents.identity import normalize_path
+from daecore.documents.identity import document_id, normalize_path
 from daecore.documents.outline import outline_document
 from daecore.documents.text import normalize_document_text
 from daecore.evidence_dates import source_date
@@ -30,18 +30,21 @@ class PreviousDocumentDate:
     first_indexed_at: str
 
 
-def read_previous_document_dates(conn) -> dict[tuple[str, str], PreviousDocumentDate]:
+def read_previous_document_dates(conn, *, file: tuple[str, str] | None = None,
+                                 ) -> dict[tuple[str, str], PreviousDocumentDate]:
     """Carry verified whole-file observation dates into a rebuild, independently of passages.
 
     The predecessor before document dates has no such evidence. Its passage
     timestamps cannot date bytes its parser did not include in those passages.
+    ``file``, a workspace and a path, reads that one file's date by its document id.
     """
     columns = {str(row[1]) for row in conn.execute('PRAGMA table_xinfo(documents)')}
     if 'first_indexed_at' not in columns:
         return {}
+    keyed, values = (' AND id = ?', (document_id(*file),)) if file is not None else ('', ())
     return {(row[0], row[1]): PreviousDocumentDate(bytes(row[2]).hex(), row[3])
             for row in conn.execute('SELECT workspace_id, source_path, input_sha256_bytes, first_indexed_at FROM documents '
-                                    "WHERE origin='corpus'")}
+                                    f"WHERE origin='corpus'{keyed}", values)}
 
 
 def document_for_file(
@@ -120,6 +123,21 @@ class CorpusPass:
             observed_at,
             CorpusProjector(updated_at=observed_at, previous_revisions=read_previous_source_revisions(predecessor)),
             read_previous_document_dates(predecessor),
+        )
+
+    @classmethod
+    def for_file(cls, conn, *, workspace_id: str, source_path: str, at: float) -> CorpusPass:
+        """A pass over one file that inherits only that file's revisions and date, read by its key.
+
+        Its cost does not grow with the index, so a single file's update stays as cheap in a large index as in
+        a small one.
+        """
+        observed_at = format_time(datetime.fromtimestamp(at, tz=UTC))
+        file = (workspace_id, source_path)
+        return cls(
+            observed_at,
+            CorpusProjector(updated_at=observed_at, previous_revisions=read_previous_source_revisions(conn, file=file)),
+            read_previous_document_dates(conn, file=file),
         )
 
     def document(self, *, workspace_id: str, outcome, chunks: list[dict]) -> IndexedDocument | None:

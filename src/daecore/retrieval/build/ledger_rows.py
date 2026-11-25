@@ -20,15 +20,20 @@ from daecore.storage.index.file_ledger import LedgerFile, LedgerWorkspace
 _RECHECK_WINDOW_NS = 2_000_000_000
 
 
+def ledger_time(at: datetime) -> str:
+    """How the ledger writes a time: UTC in ISO 8601, ending in Z."""
+    return at.astimezone(UTC).isoformat().replace('+00:00', 'Z')
+
+
 def _now() -> str:
-    return datetime.now(UTC).isoformat().replace('+00:00', 'Z')
+    return ledger_time(datetime.now(UTC))
 
 
 def _iso(ns: int) -> str:
-    return datetime.fromtimestamp(ns / 1_000_000_000, UTC).isoformat().replace('+00:00', 'Z')
+    return ledger_time(datetime.fromtimestamp(ns / 1_000_000_000, UTC))
 
 
-def _stamped(row: LedgerFile, stamp) -> LedgerFile:
+def stamped(row: LedgerFile, stamp) -> LedgerFile:
     """The row with the read's stamp: the latest look at the file, and what its verdict rests on."""
     if stamp is None:
         return row
@@ -41,10 +46,17 @@ def _stamped(row: LedgerFile, stamp) -> LedgerFile:
                    verdict_at=at, recheck=abs(stamp.read_at_ns - stamp.mtime_ns) < _RECHECK_WINDOW_NS)
 
 
-def _lane(source) -> tuple[str, str | None]:
+def lane_of(source) -> tuple[str, str | None]:
     if source.origin == 'discovered':
         return 'discovered', None
     return 'declared', source.name
+
+
+def built_under(source, source_path: str) -> dict[str, str | None]:
+    """What a file's stored passages are built under besides its bytes: reader, lane, source and parser options."""
+    lane, name = lane_of(source)
+    return {'stored_reader': reader_identity(source, source_path), 'stored_lane': lane, 'stored_source_name': name,
+            'stored_parser_options': canonical_json(dict(source.parser_options or {}))}
 
 
 def reader_identity(source, source_path: str) -> str:
@@ -78,22 +90,21 @@ def _notes(outcome) -> str | None:
 
 def file_row(config, source, source_path: str, outcome, passage_count: int) -> LedgerFile:
     """The row for one file a route read, given how many distinct passages it now stores for it."""
-    return _stamped(_decided_row(config, source, source_path, outcome, passage_count),
-                    getattr(outcome, 'input_stamp', None))
+    return stamped(_decided_row(config, source, source_path, outcome, passage_count),
+                   getattr(outcome, 'input_stamp', None))
 
 
 def _decided_row(config, source, source_path: str, outcome, passage_count: int) -> LedgerFile:
     workspace_id = str(config.workspace_id or '')
-    lane, name = _lane(source)
+    lane, name = lane_of(source)
     reader = reader_identity(source, source_path)
     # Taken from the parser, which hashes the bytes it read; a file over its limit and never read has none.
     fingerprint = outcome.input_content_hash
     if passage_count:
         return LedgerFile(
-            workspace_id, source_path, lane, name,
-            stored_fingerprint=fingerprint, stored_reader=reader, stored_lane=lane, stored_source_name=name,
-            stored_parser_options=canonical_json(dict(source.parser_options or {})), passage_count=passage_count,
-            notes=_notes(outcome), verdict='indexed', reason=outcome.disposition, detail=outcome.reason,
+            workspace_id, source_path, lane, name, stored_fingerprint=fingerprint,
+            **built_under(source, source_path), passage_count=passage_count, notes=_notes(outcome),
+            verdict='indexed', reason=outcome.disposition, detail=outcome.reason,
             verdict_fingerprint=fingerprint, verdict_reader=reader,
         )
     if outcome.disposition == 'unreadable':
@@ -148,4 +159,5 @@ def workspace_row(config) -> LedgerWorkspace:
     )
 
 
-__all__ = ['file_row', 'reader_identity', 'refusal_row', 'refusal_rows', 'workspace_row']
+__all__ = ['built_under', 'file_row', 'lane_of', 'ledger_time', 'reader_identity', 'refusal_row', 'refusal_rows',
+           'stamped', 'workspace_row']

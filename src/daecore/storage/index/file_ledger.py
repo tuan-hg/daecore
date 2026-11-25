@@ -218,13 +218,26 @@ def clear_all(conn) -> None:
     conn.execute('DELETE FROM ledger_workspaces')
 
 
+def _file(row) -> LedgerFile:
+    return replace(LedgerFile(*tuple(row)), recheck=bool(row[_RECHECK]))
+
+
 def read_files(conn, workspace_id: str) -> dict[str, LedgerFile]:
     """A workspace's rows by path, for the checks that compare the ledger with the tables it will replace."""
     rows = conn.execute(
         f"SELECT {', '.join(_FILE_COLUMNS)} FROM ledger_files WHERE workspace_id = ? ORDER BY source_path",
         (workspace_id,),
     ).fetchall()
-    return {row[1]: replace(LedgerFile(*tuple(row)), recheck=bool(row[_RECHECK])) for row in rows}
+    return {row[1]: _file(row) for row in rows}
+
+
+def read_file(conn, workspace_id: str, source_path: str) -> LedgerFile | None:
+    """One file's row, read by its key."""
+    row = conn.execute(
+        f"SELECT {', '.join(_FILE_COLUMNS)} FROM ledger_files WHERE workspace_id = ? AND source_path = ?",
+        (workspace_id, source_path),
+    ).fetchone()
+    return None if row is None else _file(row)
 
 
 def read_workspace(conn, workspace_id: str) -> LedgerWorkspace | None:
@@ -246,6 +259,7 @@ __all__ = [
     'delete_file',
     'file_ledger_faults',
     'init_file_ledger',
+    'read_file',
     'read_files',
     'read_workspace',
     'write_files',

@@ -71,3 +71,43 @@ def html(path: Path) -> Path:
                     '<p><a href="guide.pdf#page-1">Read the deployment guide</a>.</p>'
                     '<script>NEVER_INDEX_SCRIPT_CONTENT</script></body></html>', encoding='utf-8')
     return path
+
+
+# A stand-in decoder that answers each request in one way, chosen by name: `crash` ends the process, `hang`
+# outlasts the deadline, `memory` reports the memory limit, `reply` answers what the parent refuses,
+# `unavailable` cannot load its reader, and any other name decodes for real.
+ANSWERING_DECODER = '''
+import json, sys, time
+request, mode = sys.argv[1], sys.argv[2]
+if mode == 'unavailable':
+    sys.modules['lxml'] = sys.modules['lxml.etree'] = None
+from daecore.document_extraction import worker
+while sys.stdin.buffer.read(1) == b'.':
+    path, suffix, digest, output = json.loads(open(request, 'rb').read())
+    if len(sys.argv) > 3:
+        with open(sys.argv[3], 'a', encoding='utf-8') as calls:
+            print(mode, file=calls)
+    if mode == 'crash':
+        sys.exit(9)
+    if mode == 'hang':
+        time.sleep(120)
+    if mode in ('memory', 'reply'):
+        with open(output, 'x', encoding='utf-8') as result:
+            json.dump({'input_sha256': digest, 'text': '', 'extraction': {}, 'disposition': 'limit',
+                       'cause': 'memory', 'reason': 'document extraction memory limit exceeded (512 MiB)'}
+                      if mode == 'memory' else {'input_sha256': digest, 'disposition': 'parsed'}, result)
+    else:
+        worker.extract(path, suffix, digest, output)
+    sys.stdout.buffer.write(b'.')
+    sys.stdout.buffer.flush()
+'''
+
+
+def answer_with(monkeypatch, mode: str, *, calls: Path | None = None) -> None:
+    """Start each decoder from here on as the stand-in that answers in ``mode``."""
+    from daecore.document_extraction import session
+    from daecore.subprocesses import python_command
+
+    args = [mode] if calls is None else [mode, str(calls)]
+    monkeypatch.setattr(session, 'python_module_command',
+                        lambda _module, request: [*python_command(ANSWERING_DECODER), request, *args])

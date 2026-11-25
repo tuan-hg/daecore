@@ -308,6 +308,7 @@ PUBLIC_MODULES = {
         'daecore.retrieval.dense',
         'daecore.retrieval.embedders',
         'daecore.retrieval.evidence',
+        'daecore.retrieval.file_ingest',
         'daecore.retrieval.freshness',
         'daecore.retrieval.name_scan',
         'daecore.retrieval.name_history',

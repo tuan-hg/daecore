@@ -45,6 +45,19 @@ def file_identity(info: os.stat_result) -> str | None:
     return f'{info.st_dev:x}:{info.st_ino:x}' if info.st_ino else None
 
 
+# Windows marks a file whose content a cloud provider keeps elsewhere: offline, recalled on open, recalled on
+# a read of its data. macOS marks such a file as dataless.
+_WINDOWS_NOT_LOCAL = 0x1000 | 0x40000 | 0x400000
+_MACOS_DATALESS = 0x40000000
+
+
+def content_locality(info: os.stat_result) -> str:
+    """Whether a file's content is on this device, from its metadata alone, so asking never downloads it."""
+    attributes = getattr(info, 'st_file_attributes', 0) or 0
+    flags = getattr(info, 'st_flags', 0) or 0
+    return 'nonlocal' if attributes & _WINDOWS_NOT_LOCAL or flags & _MACOS_DATALESS else 'local'
+
+
 def capture_source(path, *, root, budget=None, destination=None, retain=False,
                    max_bytes=None) -> SourceCapture:
     """Bound work before reading and never follow growth beyond the opened size.
@@ -102,4 +115,4 @@ def _capture_open(fd, info, path, *, budget, destination, retain, max_bytes) -> 
     return SourceCapture(digest.hexdigest(), info.st_size, bytes(head), bytes(kept) if kept is not None else None)
 
 
-__all__ = ['ReadStamp', 'SourceCapture', 'capture_source', 'file_identity']
+__all__ = ['ReadStamp', 'SourceCapture', 'capture_source', 'content_locality', 'file_identity']

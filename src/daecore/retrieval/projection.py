@@ -37,14 +37,15 @@ class PreviousSourceRevision:
     updated_at: str
 
 
-def read_previous_source_revisions(conn) -> dict[str, PreviousSourceRevision]:
+def read_previous_source_revisions(conn, *, file: tuple[str, str] | None = None) -> dict[str, PreviousSourceRevision]:
     """Read one internally consistent current revision per logical source.
 
     The served generation may still be the installed previous layout, which
     names the same first-seen instant ``observed_at`` and keeps withdrawn
     revisions behind ``served_to``. Either layout carries an unchanged source's
     revision and first-seen time into the rebuild, so a schema change never
-    reports the whole corpus as newly changed.
+    reports the whole corpus as newly changed. ``file``, a workspace and a path,
+    reads that one file's revisions by their key instead of the whole index.
     """
 
     # Inspect the readable columns, including generated identities. Rebuilds
@@ -60,10 +61,12 @@ def read_previous_source_revisions(conn) -> dict[str, PreviousSourceRevision]:
     else:
         return {}
     revisions: dict[str, PreviousSourceRevision] = {}
+    keyed = " AND workspace_id = ? AND source_path = ?" if file is not None else ""
     rows = conn.execute(
         "SELECT DISTINCT source_uid, content_revision_id, "
         f"revision_occurrence_id, {first_seen} "
-        f"FROM chunks WHERE memory_id IS NULL{current}"
+        f"FROM chunks WHERE memory_id IS NULL{current}{keyed}",
+        tuple(file or ()),
     ).fetchall()
     for row in rows:
         revision = PreviousSourceRevision(*(str(value) for value in row))

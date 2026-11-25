@@ -10,7 +10,7 @@ from pathlib import Path
 from daecore import file_probe
 from daecore.config import Config
 from daecore.inference import profile as execution_profile
-from daecore.retrieval import embedders, file_passages, freshness, workspace_resolution
+from daecore.retrieval import embedders, file_passages, workspace_resolution
 from daecore.retrieval.build import discovery, ledger_rows
 from daecore.retrieval.build import ingest as build_ingest
 from daecore.retrieval.build import ingestion_report as build_report
@@ -20,7 +20,6 @@ from daecore.storage.database import DB_ERRORS
 from daecore.storage.index import (
     chunk_projection,
     connections,
-    errors,
     file_ledger,
     ingestion_reports,
     metadata,
@@ -243,7 +242,7 @@ def delta_update_for_file(
             from daecore.retrieval.build.identity import passage_geometry_for_config
 
             geometry = passage_geometry_for_config(config)
-        _check_index_contracts(conn, geometry)
+        file_passages.check_index_contracts(conn, geometry)
         if not file_exists and not refresh_discovered_admission:
             _refuse_unadmitted_discovered_deletion(conn, workspace_id, source_path_str)
         # The previous projection's parser entry tells a real edit from an
@@ -402,19 +401,6 @@ def _parse_for_projection(config: Config, source, abs_path: Path, repo_root: Pat
     with stage('packing'):
         canonical_chunks = geometry.canonicalize(parsed_chunks)
     return parse_outcome, parser_evidence_chunks, geometry, canonical_chunks
-
-
-def _check_index_contracts(conn, geometry) -> None:
-    """Refuse a delta into an index whose passage geometry, document rules or embedding identity differ."""
-    mismatched_contracts = freshness._build_contract_meta_mismatches(conn, geometry)
-    if mismatched_contracts:
-        raise errors.PassageGeometryMismatchError(
-            "index passage geometry or document rules do not match this "
-            f"runtime ({mismatched_contracts}); run `daecore refresh --all`"
-        )
-    compat_fault = execution_profile.embed_compat_mismatch(conn)
-    if compat_fault:
-        raise errors.EmbeddingCompatibilityMismatchError(compat_fault)
 
 
 def _refuse_unadmitted_discovered_deletion(conn, workspace_id, source_path_str: str) -> None:

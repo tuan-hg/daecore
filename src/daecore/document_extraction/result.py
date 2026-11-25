@@ -26,6 +26,11 @@ class DocumentExtractionError(RuntimeError):
 
     cause = 'decoder_failure'
 
+    def __init__(self, *args, input_sha256: str | None = None):
+        super().__init__(*args)
+        # The digest of the bytes one document's request carried, so a failure counts against those bytes.
+        self.input_sha256 = input_sha256
+
 
 class DecoderCrashed(DocumentExtractionError):
     """The decoder process ended without answering its request."""
@@ -54,7 +59,7 @@ def read_result(result_path: Path, *, source: Path, sha256: str) -> ExtractedDoc
         with os.fdopen(os.dup(fd), 'rb') as result_file:
             encoded = result_file.read(size + 1)
     if len(encoded) != size:
-        raise DecoderReplyRefused(f'{source}: document result changed during its read')
+        raise DecoderReplyRefused(f'{source}: document result changed during its read', input_sha256=sha256)
     try:
         payload = json.loads(encoded)
         if payload['input_sha256'] != sha256:
@@ -64,7 +69,7 @@ def read_result(result_path: Path, *, source: Path, sha256: str) -> ExtractedDoc
                 raise MemoryLimitExceeded(source, payload['reason'])
             raise DocumentLimitExceeded(source, payload['reason'])
         if payload['disposition'] == 'unavailable':
-            raise DecoderStartFailed(f'{source}: {payload["reason"]}')
+            raise DecoderStartFailed(f'{source}: {payload["reason"]}', input_sha256=sha256)
         if (
             payload['disposition'] not in {'parsed', 'empty', 'malformed', 'unsupported'}
             or not isinstance(payload['text'], str)
@@ -74,6 +79,6 @@ def read_result(result_path: Path, *, source: Path, sha256: str) -> ExtractedDoc
         ):
             raise ValueError('invalid worker result')
     except (KeyError, TypeError, ValueError) as exc:
-        raise DecoderReplyRefused(f'{source}: invalid document extraction result') from exc
+        raise DecoderReplyRefused(f'{source}: invalid document extraction result', input_sha256=sha256) from exc
     return ExtractedDocument(payload['text'], payload['extraction'], payload['disposition'], payload['reason'],
                              payload.get('cause'))

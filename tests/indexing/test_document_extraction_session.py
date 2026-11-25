@@ -168,31 +168,6 @@ def test_a_document_over_its_own_limit_leaves_the_session_usable(tmp_path, monke
         assert session.extract(after, suffix='.html', sha256=sha256_file(after)).disposition == 'parsed'
 
 
-# A stand-in decoder that answers each request in one way, chosen by name.
-_ANSWER = '''
-import json, sys, time
-request, mode = sys.argv[1], sys.argv[2]
-if mode == 'unavailable':
-    sys.modules['lxml'] = sys.modules['lxml.etree'] = None
-from daecore.document_extraction import worker
-while sys.stdin.buffer.read(1) == b'.':
-    path, suffix, digest, output = json.loads(open(request, 'rb').read())
-    if mode == 'crash':
-        sys.exit(9)
-    if mode == 'hang':
-        time.sleep(120)
-    if mode in ('memory', 'reply'):
-        with open(output, 'x', encoding='utf-8') as result:
-            json.dump({'input_sha256': digest, 'text': '', 'extraction': {}, 'disposition': 'limit',
-                       'cause': 'memory', 'reason': 'document extraction memory limit exceeded (512 MiB)'}
-                      if mode == 'memory' else {'input_sha256': digest, 'disposition': 'parsed'}, result)
-    else:
-        worker.extract(path, suffix, digest, output)
-    sys.stdout.buffer.write(b'.')
-    sys.stdout.buffer.flush()
-'''
-
-
 @pytest.mark.parametrize(('mode', 'failure'), [
     ('hang', 'TimeLimitExceeded'), ('memory', 'MemoryLimitExceeded'), ('crash', 'DecoderCrashed'),
     ('reply', 'DecoderReplyRefused'), ('unavailable', 'DecoderStartFailed'), ('start', 'DecoderStartFailed'),
@@ -200,14 +175,12 @@ while sys.stdin.buffer.read(1) == b'.':
 def test_each_decoder_failure_keeps_its_cause(tmp_path, monkeypatch, mode, failure):
     from daecore import input_budget
     from daecore.document_extraction import result
-    from daecore.subprocesses import python_command
 
     path = fixtures.html(tmp_path / 'guide.html')
     if mode == 'start':
         monkeypatch.setattr(extraction, 'python_module_command', lambda *_args: [str(tmp_path / 'no-decoder.exe')])
     else:
-        monkeypatch.setattr(extraction, 'python_module_command',
-                            lambda _module, request: [*python_command(_ANSWER), request, mode])
+        fixtures.answer_with(monkeypatch, mode)
     monkeypatch.setattr(extraction.limits, 'WORKER_SECONDS', 2.0)
     expected = getattr(input_budget, failure, None) or getattr(result, failure)
     with extraction.ExtractionSession() as session, pytest.raises(expected) as raised:

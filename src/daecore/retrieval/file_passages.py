@@ -35,6 +35,22 @@ class PassageChange:
     existing: frozenset[str]
 
 
+def check_index_contracts(conn, geometry) -> None:
+    """Refuse a write into an index whose passage geometry, document rules or embedding identity differ."""
+    from daecore.inference import profile as execution_profile
+    from daecore.retrieval import freshness
+    from daecore.storage.index import errors
+
+    mismatched_contracts = freshness._build_contract_meta_mismatches(conn, geometry)
+    if mismatched_contracts:
+        raise errors.PassageGeometryMismatchError(
+            "index passage geometry or document rules do not match this "
+            f"runtime ({mismatched_contracts}); run `daecore refresh --all`"
+        )
+    compat_fault = execution_profile.embed_compat_mismatch(conn)
+    if compat_fault:
+        raise errors.EmbeddingCompatibilityMismatchError(compat_fault)
+
 def stored_passages(conn, source_path: str, workspace_id: str) -> tuple[dict[str, str], frozenset[str]]:
     """The file's stored passages in this workspace, each with the digest of the exact text it carries, and its
     overflow parent ids.
@@ -130,4 +146,4 @@ def apply_change(conn, cur, change: PassageChange) -> int:
     return now_epoch
 
 
-__all__ = ['PassageChange', 'apply_change', 'plan_change', 'project_file', 'stored_passages']
+__all__ = ['PassageChange', 'apply_change', 'check_index_contracts', 'plan_change', 'project_file', 'stored_passages']

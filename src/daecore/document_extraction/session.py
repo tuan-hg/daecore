@@ -74,7 +74,7 @@ class _Worker:
                     path, f'document extraction time limit exceeded ({limits.WORKER_SECONDS:g} seconds)') from None
         if reply != b'.':
             raise DecoderCrashed(f'{path}: document extraction worker failed; '
-                                 'check provider installation and worker resource limits')
+                                 'check provider installation and worker resource limits', input_sha256=sha256)
         self.reader.join()
         self.completed += 1
 
