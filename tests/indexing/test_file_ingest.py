@@ -473,6 +473,39 @@ def test_one_files_update_finds_every_row_by_key(tmp_path):
     assert len(queries) > 50 and {table for table, _sql in walks} <= {'sqlite_master', 'lexical_pending'}, walks
 
 
+def test_a_kept_passage_whose_text_an_edit_changed_is_searchable_by_its_new_text(tmp_path):
+    root = _workspaces(tmp_path, **{'ws-a': {'guide.md': _NOTE}})['ws-a']
+
+    def texts() -> dict[str, tuple[str, int | None]]:
+        """Each passage of the file: the digest of its exact text, and the vector that text has."""
+        with closing(connections.open_db(load_config(repo_root=root).index_path)) as conn:
+            return {str(row[0]): (str(row[1]), row[2]) for row in conn.execute(
+                'SELECT c.id, c.content_ref, v.rowid FROM chunks c JOIN chunk_search_atoms r ON r.chunk_id = c.id '
+                "LEFT JOIN vec_chunks v ON v.rowid = r.atom_id WHERE c.source_path = 'docs/guide.md'")}
+
+    before = texts()
+    (root / 'docs' / 'guide.md').write_bytes(_LATER)
+    embedded = []
+
+    def counted(chunks: list[dict]) -> dict[str, bytes]:
+        embedded.extend(chunk['content'] for chunk in chunks)
+        return _embed(chunks)
+
+    config = _served(root)
+    source = next(source for source in config.sources if source.name == 'docs')
+    with closing(connections.open_db(config.index_path)) as conn:
+        result = file_ingest.ingest_file(config, source, root / 'docs' / 'guide.md', conn=conn, embed=counted,
+                                         now=_NOW)
+
+    assert result.action == 'indexed'
+    after = texts()
+    # The added section cuts the file differently: the first passage keeps its identity but not its exact text.
+    kept = [chunk_id for chunk_id in before if chunk_id in after and before[chunk_id][0] != after[chunk_id][0]]
+    assert kept
+    assert all(vector is not None for _text, vector in after.values())
+    assert len(embedded) == len(after)
+
+
 def test_a_passage_whose_exact_text_the_index_holds_is_not_embedded_again(tmp_path):
     root = _workspaces(tmp_path, **{'ws-a': {'guide.md': _NOTE}})['ws-a']
     (root / 'docs' / 'copy.md').write_bytes(_NOTE)
