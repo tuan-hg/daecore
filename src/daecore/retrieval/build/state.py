@@ -957,6 +957,12 @@ def _corpus_payload_membership(conn: sqlite3.Connection) -> Iterable[str]:
     )
 
 
+def corpus_payload_sha256(conn: sqlite3.Connection) -> str:
+    """A digest of the corpus passages, documents and parents with every value they store: what a proof that
+    reads the candidate's documents relied on."""
+    return _ordered_unique_membership(_corpus_payload_membership(conn))[1]
+
+
 def _vector_payload_membership(conn: sqlite3.Connection) -> Iterable[str]:
     """Return ordered vector identities bound to the exact shared payload bytes."""
 
@@ -1272,6 +1278,7 @@ __all__ = [
     "complete_ledger_handoff",
     "complete_stage",
     "corpus_membership",
+    "corpus_payload_sha256",
     "finalize_build_state",
     "initialize_build_state",
     "initialize_ledger_build_state",

@@ -29,11 +29,16 @@ from daecore.retrieval.build.contract import BuildSemanticContract
 from daecore.retrieval.build.metrics import BuildMetrics
 from daecore.retrieval.corpus_date import GitState
 from daecore.storage.index import chunk_projection, file_ledger, metadata, search_atoms
+from daecore.storage.index.document_reads import retained_document_texts
 
 
 class LossNotProven(ValueError):
     """A candidate that started empty would drop content the generation before it serves, without proof that it is
     gone. ``DAECORE_ALLOW_EMPTY_REBUILD=1`` lets the build drop it."""
+
+
+class ProofIncomplete(ValueError):
+    """A candidate's documents cannot prove a reference absent: a file it selected has no current read."""
 
 
 class CannotContinue(ValueError):
@@ -100,6 +105,25 @@ class Approval:
         return hashlib.sha256(canonical_json(asdict(self)).encode('utf-8')).hexdigest()
 
 
+def sealed_document_texts(conn):
+    """A candidate's complete document texts for a proof, as ``retained_document_texts`` gives them. A file the
+    candidate selected that has no current read, because it waits for one or its read failed, refuses with
+    ``ProofIncomplete``, as does a workspace whose last look could not list or examine everything, since a file
+    there may hold no row: a dependency no one could read cannot prove a reference absent."""
+    unread = [f'{workspace_id}: {key}' for workspace_id, key in conn.execute(
+        "SELECT workspace_id, source_path FROM ledger_files WHERE verdict IS NULL OR attempt_cause IS NOT NULL "
+        "OR pending = 'read' ORDER BY workspace_id, source_path")]
+    if unread:
+        more = f' (and {len(unread) - 5} more)' if len(unread) > 5 else ''
+        raise ProofIncomplete(f'files with no current read: {", ".join(unread[:5])}{more}')
+    unseen = [str(row[0]) for row in conn.execute(
+        'SELECT workspace_id FROM ledger_workspaces WHERE NOT walk_complete ORDER BY workspace_id')]
+    if unseen:
+        raise ProofIncomplete('; '.join(f'{workspace_id}: its last look could not list or examine everything'
+                                        for workspace_id in unseen))
+    return retained_document_texts(conn)
+
+
 def check_approval(workspace: CandidateWorkspace, approval: Approval):
     """Look at the workspace again, reading no file, and raise ``ApprovalStale`` unless the approval still describes
     it; return the look."""
@@ -141,7 +165,8 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
                            serving_path: Path | None, embed: Callable[[list[dict]], dict[str, bytes]], embedder,
                            target_encryption_key: bytes | None, now: datetime,
                            reuse_inference_artifacts: bool = True, adopted: bool = False,
-                           approvals: Mapping[str, Approval] | None = None) -> dict:
+                           approvals: Mapping[str, Approval] | None = None,
+                           documents_sealed: Callable[[object], None] | None = None) -> dict:
     """Build a private candidate that brings ``workspaces`` up to their files, then seal it unpublished.
 
     The candidate starts as a copy of the served generation when that generation was cut and embedded under this
@@ -168,6 +193,11 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
     A workspace in ``approvals`` ends as a setup or ``add`` build: it is brought to exactly the files its approval
     listed, under the rules it was made with, and owes a sweep for the rest. An approval that no longer describes
     its workspace raises ``ApprovalStale`` before anything is read or written.
+
+    ``documents_sealed`` is a restore's proof: it is called with the candidate, every file read and nothing written
+    to it after, before memories are projected, so the memories it converges are the ones projected. It reads the
+    documents through ``sealed_document_texts`` and writes nothing to the candidate; a change to them after it
+    leaves the candidate unsealed.
     """
     if adopted != file_probe.path_exists(candidate_path):
         raise ValueError('a ledger candidate continues only one that exists, and starts new only where none does')
@@ -242,6 +272,10 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
         # The copy can hold a passage without a vector, as an older update could leave one: it is embedded here as
         # in a full build, and the stage then requires one vector per passage.
         repaired = vectors.embed_missing_vectors(conn, embedder, batch_size=embedders.EMBED_BATCH_SIZE)
+        proved = None
+        if documents_sealed is not None:
+            proved = state.corpus_payload_sha256(conn)
+            documents_sealed(conn)
         run = pipeline._CandidateRun(
             root_config=root_config,
             # Only a workspace brought up to date changes the source metadata the copy holds for it.
@@ -254,6 +288,8 @@ def build_ledger_candidate(root_config: Config, *, workspaces: tuple[CandidateWo
         )
         memory = pipeline._project_candidate_memories(run, embedder)
         result = pipeline._Embedded(embedder, embedded.count + repaired.embedded, embedded.seconds)
+        if proved is not None and state.corpus_payload_sha256(conn) != proved:
+            raise state.BuildStateIntegrityError("the candidate's documents changed after its proof read them")
         # A copy keeps the parser rules stamp the files it did not read still carry; an empty candidate read them all.
         pipeline._seal_candidate(run, finalize=True, memory=memory, embedded=result, decision=None,
                                  parser_rules=start != 'copy')
@@ -620,5 +656,5 @@ def _utc_text() -> str:
     return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
 
 
-__all__ = ['Approval', 'ApprovalStale', 'CandidateWorkspace', 'CannotContinue', 'LossNotProven',
-           'build_ledger_candidate', 'check_approval', 'ledger_basis', 'served_state']
+__all__ = ['Approval', 'ApprovalStale', 'CandidateWorkspace', 'CannotContinue', 'LossNotProven', 'ProofIncomplete',
+           'build_ledger_candidate', 'check_approval', 'ledger_basis', 'sealed_document_texts', 'served_state']
