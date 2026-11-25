@@ -44,7 +44,8 @@ def test_an_index_without_the_ledger_is_refused_and_not_repaired(conn):
     drift = check_version_drift(conn, embed_dim=3, compatibility=EmbeddingCompatibilityEvidence('test', None, None,
                                                                                                None, {}))
     assert 'ledger_files' in drift.message
-    assert file_ledger.file_ledger_faults(conn) == ['ledger_files']
+    # The table's index went with it.
+    assert file_ledger.file_ledger_faults(conn) == ['ledger_files', 'ledger_files_pending']
 
 
 @pytest.mark.parametrize('row', [
@@ -123,6 +124,30 @@ def test_each_mark_is_counted_and_a_cleared_one_is_not(conn):
     # The file keeps the time it began waiting while it waits.
     assert (marked.pending, marked.queued_at, marked.mark_count) == ('withdraw', '2026-11-24', 2)
     assert (cleared.pending, cleared.queued_at, cleared.mark_count) == (None, None, 2)
+
+
+def test_a_files_turn_comes_when_its_read_has_waited_out_any_retry_or_its_loss_is_proven(conn):
+    def owed(key: str, pending: str | None, retry: str | None = None) -> LedgerFile:
+        attempt = {'attempt_cause': 'sharing_violation', 'attempt_count': 1, 'attempted_at': '2026-11-25T00:00:00Z',
+                   'next_attempt_at': retry} if retry else {}
+        return LedgerFile('ws-a', key, 'discovered', queued_at='2026-11-24T00:00:00Z' if pending else None,
+                          pending=pending, **attempt)
+
+    rows = [owed('a/gone.md', 'withdraw', '2026-11-25T00:15:00Z'), owed('b/read.md', 'read'),
+            owed('c/waiting.md', 'read', '2026-11-25T00:15:00Z'), owed('d/waited.md', 'read', '2026-11-25T00:05:00Z'),
+            owed('e/confirm.md', 'confirm'), owed('f/held.md', 'held'), owed('g/settled.md', None),
+            replace(owed('a/other.md', 'read'), workspace_id='ws-b')]
+    file_ledger.write_files(conn, rows[::-1])
+
+    statements = []
+    conn.set_trace_callback(statements.append)
+    due = file_ledger.due_files(conn, 'ws-a', '2026-11-25T00:10:00Z')
+    conn.set_trace_callback(None)
+    assert [row.source_path for row in due] == ['a/gone.md', 'b/read.md', 'd/waited.md']
+    # Found through the waiting files alone, already in path order, on an index with no statistics.
+    (query,) = statements
+    assert [row[3] for row in conn.execute('EXPLAIN QUERY PLAN ' + query)] == [
+        'SEARCH ledger_files USING INDEX ledger_files_pending (workspace_id=?)']
 
 
 def test_clearing_a_workspace_leaves_the_others(conn):

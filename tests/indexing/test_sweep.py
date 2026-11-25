@@ -126,16 +126,16 @@ class _Workspace:
             return sweep.apply_policy(conn, 'ws-a', self.root, self.survey, policy_sha256=self.policy().policy_hash,
                                       sources=self.sources(), now=now)
 
-    def drain(self, result: sweep.SweepResult, now: datetime) -> dict[str, str]:
-        sources = self.sources()
+    def drain(self, now: datetime) -> dict[str, str]:
+        policy = self.policy()
         with self.connect() as conn:
-            done = sweep.drain(self.config, conn, 'ws-a', self.root, result,
-                               source_for=lambda _key, lane, owner: sources[owner if lane == 'declared' else None],
-                               embed=_embed, now=now)
-        return {key: outcome.action for key, outcome in done.items()}
+            return sweep.drain(self.config, conn, 'ws-a', self.root, sources=self.sources(),
+                               policy_sha256=policy.policy_hash,
+                               ignore_rules=WorkspaceIgnore(self.root, policy.ignore_patterns), embed=_embed, now=now)
 
     def settle(self, now: datetime, **kwargs) -> dict[str, str]:
-        return self.drain(self.sweep(now, **kwargs), now)
+        self.sweep(now, **kwargs)
+        return self.drain(now)
 
     def row(self, key: str):
         with self.connect() as conn:
@@ -196,7 +196,7 @@ def test_ordinary_changes_are_marked_due_and_settle(tmp_path):
     result = workspace.sweep(_T0)
 
     assert result.due == {'docs/a.md': 'changed', 'docs/new.md': 'new', 'docs/b.md': 'gone'}
-    assert workspace.drain(result, _T0) == {'docs/a.md': 'indexed', 'docs/new.md': 'indexed',
+    assert workspace.drain(_T0) == {'docs/a.md': 'indexed', 'docs/new.md': 'indexed',
                                             'docs/b.md': 'withdrawn'}
     assert workspace.sweep(_T0).due == {}
 
@@ -256,7 +256,7 @@ def test_a_new_file_stays_due_until_it_is_read_even_across_a_restart(tmp_path):
     # The process stops before the file is read; the next sweep, as after a restart, finds it due again.
     later = workspace.sweep(_T0 + timedelta(minutes=1))
     assert later.due == {'docs/new.md': 'new'}
-    assert workspace.drain(later, _T0) == {'docs/new.md': 'indexed'}
+    assert workspace.drain(_T0) == {'docs/new.md': 'indexed'}
     # The read keeps the path its owner's walk reached the file by, and the file is owed nothing more.
     assert (workspace.row('docs/new.md').selected_as, workspace.row('docs/new.md').pending) == ('new.md', None)
     assert workspace.sweep(_T0 + timedelta(minutes=2)).due == {}
@@ -267,7 +267,7 @@ def test_a_file_marked_again_while_it_is_read_still_waits_afterwards(tmp_path, m
 
     workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE})
     workspace.write('docs/a.md', _NOTE + b'edited')
-    taken = workspace.sweep(_T0)
+    workspace.sweep(_T0)
     parse = build_source.parse_source_path
 
     def edited_while_read(*args, **kwargs):
@@ -276,25 +276,25 @@ def test_a_file_marked_again_while_it_is_read_still_waits_afterwards(tmp_path, m
         return parse(*args, **kwargs)
 
     monkeypatch.setattr(build_source, 'parse_source_path', edited_while_read)
-    assert workspace.drain(taken, _T0 + timedelta(minutes=1)) == {'docs/a.md': 'indexed'}
+    assert workspace.drain(_T0 + timedelta(minutes=1)) == {'docs/a.md': 'indexed'}
 
     # What it read is stored, and the later mark stands: the step answered only the one it took.
     row = workspace.row('docs/a.md')
     assert (row.verdict_fingerprint, row.pending) == (hashlib.sha256(_NOTE + b'edited').hexdigest(), 'read')
 
 
-def test_a_file_recreated_after_a_sweep_found_it_gone_is_read_again_not_withdrawn(tmp_path):
+def test_a_file_recreated_after_a_sweep_found_it_gone_is_read_on_its_turn_not_withdrawn(tmp_path):
     workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE, 'docs/b.md': _NOTE + b'b'})
     (workspace.root / 'docs' / 'b.md').unlink()
     result = workspace.sweep(_T0)
     assert result.due == {'docs/b.md': 'gone'}
     workspace.write('docs/b.md', _NOTE + b'b written again')
 
-    assert workspace.drain(result, _T0) == {}
-    assert workspace.row('docs/b.md').verdict == 'indexed'
-    later = workspace.sweep(_T0 + timedelta(minutes=1))
-    assert later.due == {'docs/b.md': 'changed'}
-    assert workspace.drain(later, _T0) == {'docs/b.md': 'indexed'}
+    # Its turn reads the file as it is now, not the mark that queued it.
+    assert workspace.drain(_T0) == {'docs/b.md': 'indexed'}
+    row = workspace.row('docs/b.md')
+    assert (row.verdict_fingerprint, row.pending) == (hashlib.sha256(_NOTE + b'b written again').hexdigest(), None)
+    assert workspace.sweep(_T0 + timedelta(minutes=1)).due == {}
 
 
 def test_a_full_check_that_could_not_fingerprint_every_file_is_not_recorded_as_done(tmp_path):
@@ -398,7 +398,7 @@ def test_removing_the_first_owners_link_moves_the_file_to_the_next_declaration(t
     assert result.due == {'real/x.md': 'owner'}
     assert (row.source_name, row.selected_as, row.stored_source_name, row.queued_at is not None) == (
         'second', '', 'first', True)
-    workspace.drain(result, _T0 + timedelta(minutes=1))
+    workspace.drain(_T0 + timedelta(minutes=1))
     assert (workspace.row('real/x.md').stored_source_name, _passage_owners(workspace, 'real/x.md')) == (
         'second', {'second'})
 
@@ -598,7 +598,7 @@ def test_file_states_hold_across_restarts_and_a_day(tmp_path, monkeypatch):
     monkeypatch.setattr(file_ingest, 'content_locality', source_capture.content_locality)
     result = workspace.sweep(_T0 + timedelta(hours=26))
     assert result.due == {'docs/cloud.md': 'local', 'docs/later.md': 'retry'}
-    assert workspace.drain(result, _T0 + timedelta(hours=26)) == {'docs/cloud.md': 'indexed',
+    assert workspace.drain(_T0 + timedelta(hours=26)) == {'docs/cloud.md': 'indexed',
                                                                   'docs/later.md': 'indexed'}
 
 
@@ -610,7 +610,8 @@ def test_sweeps_run_every_fifteen_minutes_or_a_hundred_times_a_sweep():
 def test_a_row_the_ingestion_step_writes_while_the_sweep_compares_keeps_what_it_wrote(tmp_path):
     workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE, 'docs/b.md': _NOTE + b'b'})
     workspace.write('docs/a.md', _NOTE + b'edited')
-    edited = sweep.SweepResult({'docs/a.md': 'changed'}, {'docs/a.md': ('declared', 'docs')}, {}, {}, True)
+    # An earlier sweep marked the edit, which the step reads while the next sweep compares.
+    workspace.sweep(_T0)
 
     class IngestDuringComparison(dict):
         """The sources mapping, which reads docs/a.md the first time the comparison consults it."""
@@ -620,7 +621,7 @@ def test_a_row_the_ingestion_step_writes_while_the_sweep_compares_keeps_what_it_
         def __getitem__(self, name):
             if not self.fired:
                 self.fired = True
-                assert workspace.drain(edited, _T0) == {'docs/a.md': 'indexed'}
+                assert workspace.drain(_T0) == {'docs/a.md': 'indexed'}
             return super().__getitem__(name)
 
     with workspace.connect() as conn:
@@ -688,7 +689,7 @@ def test_a_parser_option_edit_marks_exactly_its_declarations_files_due(tmp_path)
         True, (), {'docs/blank.md': 'reader', 'docs/guide.md': 'reader'})
     row = workspace.row('docs/guide.md')
     assert (row.verdict, row.passage_count, row.queued_at is not None) == ('indexed', before.passage_count, True)
-    assert workspace.drain(result.sweep, _T0) == {'docs/blank.md': 'left_out', 'docs/guide.md': 'indexed'}
+    assert workspace.drain(_T0) == {'docs/blank.md': 'left_out', 'docs/guide.md': 'indexed'}
 
 
 def test_a_declaration_reorder_moves_a_shared_files_owner_without_withdrawing_it(tmp_path):
@@ -731,11 +732,16 @@ def test_a_policy_that_cannot_be_evaluated_everywhere_stays_owed(tmp_path, monke
 
 def test_an_ignore_file_edit_in_the_tree_leaves_out_exactly_the_files_it_names(tmp_path):
     workspace = _policy_workspace(tmp_path, git=True)
-    # A new ignore file below the root is read by the next walk; the sweep takes its effect.
+    # A new ignore file below the root is read by the next walk, which marks what it leaves out. The file's turn
+    # meets an ignore file the workspace's policy was not applied with, so the policy pass withdraws it.
     workspace.write('notes/.gitignore', b'sub/\n')
     result = workspace.sweep(_T0)
     assert result.due == {'notes/sub/c.md': 'ineligible'}
-    assert workspace.drain(result, _T0) == {'notes/sub/c.md': 'withdrawn'}
+    assert workspace.drain(_T0) == {}
+    assert workspace.row('notes/sub/c.md').verdict == 'indexed'
+    with workspace.connect() as conn:
+        assert sweep.needs_policy_pass(conn, 'ws-a', workspace.policy().policy_hash)
+    assert workspace.apply_policy(_T0).withdrawn == ('notes/sub/c.md',)
 
     # An edit to an ignore file the last walk read changes the policy the workspace ran under.
     workspace.write('.gitignore', b'notes/b.md\n')
@@ -744,6 +750,195 @@ def test_an_ignore_file_edit_in_the_tree_leaves_out_exactly_the_files_it_names(t
     policy = workspace.apply_policy(_T0)
     assert (policy.applied, policy.withdrawn, policy.sweep.due) == (True, ('notes/b.md',), {})
     assert workspace.row('notes/a.md').verdict == 'indexed'
+
+
+def test_turns_run_from_the_ledger_alone_and_touch_only_the_files_it_holds_due(tmp_path):
+    workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE, 'docs/b.md': _NOTE + b'b', 'docs/c.md': _NOTE + b'c'})
+    workspace.write('docs/a.md', _NOTE + b'edited')
+    (workspace.root / 'docs' / 'b.md').unlink()
+    workspace.sweep(_T0)
+    # Edited after the sweep, so the ledger does not hold it due.
+    workspace.write('docs/c.md', _NOTE + b'c edited')
+    before = workspace.row('docs/c.md')
+
+    # As after a restart: the turns read the ledger, not the sweep that marked it.
+    with _opens() as opened:
+        assert workspace.drain(_T0) == {'docs/a.md': 'indexed', 'docs/b.md': 'withdrawn'}
+    assert ({name for name in opened if name.endswith('.md')}, workspace.row('docs/c.md')) == ({'a.md'}, before)
+    assert workspace.drain(_T0) == {}
+
+
+def test_no_turn_runs_under_a_policy_the_workspace_has_not_applied(tmp_path):
+    workspace = _policy_workspace(tmp_path)
+    workspace.write('notes/a.md', _NOTE + b'a edited')
+    (workspace.root / 'notes' / 'b.md').unlink()
+    assert workspace.sweep(_T0).due == {'notes/a.md': 'changed', 'notes/b.md': 'gone'}
+    workspace.declare(_DECLARED.format(name='docs') + _DISCOVERY + _IGNORE_SUB)
+
+    assert workspace.drain(_T0) == {}
+    assert (workspace.row('notes/a.md').pending, workspace.row('notes/b.md').pending) == ('read', 'withdraw')
+    assert workspace.apply_policy(_T0).withdrawn == ('notes/b.md', 'notes/sub/c.md')
+    assert workspace.drain(_T0) == {'notes/a.md': 'indexed'}
+
+
+def test_no_turn_runs_while_the_workspace_root_is_missing(tmp_path):
+    workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE, 'docs/b.md': _NOTE + b'b'})
+    (workspace.root / 'docs' / 'b.md').unlink()
+    workspace.sweep(_T0)
+    shutil.rmtree(workspace.root)
+
+    assert workspace.drain(_T0) == {}
+    assert workspace.row('docs/b.md').pending == 'withdraw'
+
+
+def test_a_failed_read_waits_for_its_retry_but_a_proven_loss_does_not(tmp_path):
+    workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE, 'docs/b.md': _NOTE + b'b'})
+    workspace.write('docs/a.md', _NOTE + b'edited')
+    workspace.write('docs/b.md', _NOTE + b'b edited')
+    with _locked('a.md'), _locked('b.md'):
+        assert workspace.settle(_T0) == {'docs/a.md': 'attempt', 'docs/b.md': 'attempt'}
+    (workspace.root / 'docs' / 'b.md').unlink()
+    workspace.sweep(_T0 + timedelta(minutes=1))
+
+    assert workspace.drain(_T0 + timedelta(minutes=10)) == {'docs/b.md': 'withdrawn'}
+    assert workspace.drain(_T0 + timedelta(minutes=15)) == {'docs/a.md': 'indexed'}
+
+
+def test_a_file_its_turn_cannot_examine_keeps_its_mark(tmp_path, monkeypatch):
+    workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE, 'docs/b.md': _NOTE + b'b'})
+    (workspace.root / 'docs' / 'b.md').unlink()
+    workspace.sweep(_T0)
+    real_stat = os.stat
+
+    def stat(path, *args, **kwargs):
+        if Path(path).name == 'b.md':
+            raise PermissionError(13, 'denied', str(path))
+        return real_stat(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, 'stat', stat)
+        assert workspace.drain(_T0) == {'docs/b.md': 'unexamined'}
+    assert (workspace.row('docs/b.md').verdict, workspace.row('docs/b.md').pending) == ('indexed', 'withdraw')
+
+
+def test_a_file_gone_with_the_folder_its_declared_link_led_to_is_not_withdrawn_by_its_turn(tmp_path):
+    root = tmp_path / 'ws-a'
+    _written_before(root, {f'real/r{number}.md': _NOTE + f'record {number}'.encode() for number in range(2)})
+    _link(root / 'linked', root / 'real')
+    workspace = _Workspace(tmp_path, {}, stanza=_DECLARED.format(name='linked'))
+    workspace.write('real/r0.md', _NOTE + b'record 0 edited')
+    assert workspace.sweep(_T0).due == {'real/r0.md': 'changed'}
+    shutil.rmtree(root / 'real')
+
+    # The link is still there but its folder is not, as when the drive it leads to is unavailable: the file's
+    # absence proves nothing, and only a complete look can decide.
+    assert workspace.drain(_T0) == {'real/r0.md': 'confirm'}
+    assert (workspace.row('real/r0.md').verdict, workspace.row('real/r0.md').pending) == ('indexed', 'confirm')
+    assert workspace.workspace().sweep_owed_reason == 'losses that need a complete look'
+
+
+def test_a_turn_reads_a_file_only_under_the_owner_that_still_reaches_it(tmp_path):
+    workspace = _linked_workspace(tmp_path, _THROUGH_LINK + _BY_NAME)
+    workspace.write('real/x.md', _NOTE + b'linked edited')
+    assert workspace.sweep(_T0).due == {'real/x.md': 'changed'}
+    _unlink(workspace.root / 'docs' / 'linked')
+
+    # The later declaration names the file too, but only a complete look decides which declaration takes it now.
+    assert workspace.drain(_T0) == {'real/x.md': 'confirm'}
+    assert workspace.workspace().sweep_owed_reason == 'losses that need a complete look'
+    assert workspace.sweep(_T0 + timedelta(minutes=1)).due == {'real/x.md': 'owner'}
+    assert workspace.drain(_T0 + timedelta(minutes=1)) == {'real/x.md': 'indexed'}
+    assert (_passage_owners(workspace, 'real/x.md'), workspace.workspace().sweep_owed_reason) == ({'second'}, None)
+
+
+def test_a_loss_a_complete_look_proved_is_withdrawn_only_while_the_present_agrees(tmp_path):
+    root = tmp_path / 'ws-a'
+    _written_before(root, {'real/x.md': _NOTE + b'linked', 'docs/own.md': _NOTE + b'own'})
+    _link(root / 'docs' / 'linked', root / 'real')
+    workspace = _Workspace(tmp_path, {}, stanza=_THROUGH_LINK.replace('"linked/x.md"', '"linked/x.md", "own.md"')
+                           + _DISCOVERY.replace('true', 'false'))
+    _unlink(root / 'docs' / 'linked')
+    assert workspace.sweep(_T0).due == {'real/x.md': 'ineligible'}
+
+    # Its owner reaches it again before its turn, so the turn reads it.
+    _link(root / 'docs' / 'linked', root / 'real')
+    assert workspace.drain(_T0) == {'real/x.md': 'reused'}
+    _unlink(root / 'docs' / 'linked')
+    assert workspace.sweep(_T0 + timedelta(minutes=1)).due == {'real/x.md': 'ineligible'}
+    assert workspace.drain(_T0 + timedelta(minutes=1)) == {'real/x.md': 'withdrawn'}
+
+
+def test_an_emptied_or_deleted_discovered_file_is_withdrawn_on_its_turn(tmp_path):
+    workspace = _policy_workspace(tmp_path)
+    workspace.write('notes/a.md', b'')
+    workspace.write('notes/b.md', _NOTE + b'b edited')
+    assert workspace.sweep(_T0).due == {'notes/a.md': 'ineligible', 'notes/b.md': 'changed'}
+    (workspace.root / 'notes' / 'b.md').unlink()
+
+    assert workspace.drain(_T0) == {'notes/a.md': 'withdrawn', 'notes/b.md': 'withdrawn'}
+    assert (workspace.row('notes/a.md'), workspace.row('notes/b.md')) == (None, None)
+
+
+def test_a_file_replaced_by_a_folder_is_withdrawn_on_its_turn(tmp_path):
+    workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE, 'docs/b.md': _NOTE + b'b'})
+    workspace.write('docs/b.md', _NOTE + b'b edited')
+    assert workspace.sweep(_T0).due == {'docs/b.md': 'changed'}
+    (workspace.root / 'docs' / 'b.md').unlink()
+    (workspace.root / 'docs' / 'b.md').mkdir()
+
+    assert workspace.drain(_T0) == {'docs/b.md': 'withdrawn'}
+
+
+def test_a_file_a_declaration_names_is_withdrawn_only_once_a_complete_look_proves_it_gone(tmp_path):
+    workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE, 'docs/b.md': _NOTE + b'b', 'real/x.md': _NOTE + b'x'},
+                           stanza=_DECLARED.format(name='docs') + _BY_NAME)
+    workspace.write('docs/a.md', _NOTE + b'a edited')
+    workspace.write('real/x.md', _NOTE + b'x edited')
+    assert workspace.sweep(_T0).due == {'docs/a.md': 'changed', 'real/x.md': 'changed'}
+    (workspace.root / 'docs' / 'a.md').unlink()
+    (workspace.root / 'real' / 'x.md').unlink()
+
+    # Gone from the folder its declaration takes it from, a file is proven gone. A file a declaration names is its
+    # own anchor, so its absence alone proves nothing.
+    assert workspace.drain(_T0) == {'docs/a.md': 'withdrawn', 'real/x.md': 'confirm'}
+    assert workspace.sweep(_T0 + timedelta(minutes=1)).held == {
+        'real/x.md': "declaration 'second' held passages and now matches nothing"}
+    assert workspace.sweep(_T0 + timedelta(minutes=2), release_held=True).due == {'real/x.md': 'gone'}
+    assert workspace.drain(_T0 + timedelta(minutes=2)) == {'real/x.md': 'withdrawn'}
+
+
+def test_a_discovered_files_turn_reads_it_under_the_ignore_files_the_build_recorded(tmp_path):
+    workspace = _Workspace(tmp_path, {'.gitignore': b'build/\n', 'notes/a.md': _NOTE + b'a',
+                                      'notes/sub/.gitignore': b'draft.md\n', 'notes/sub/c.md': _NOTE + b'c'},
+                           stanza=_DISCOVERY, git=True)
+    in_tree = {Path(path).relative_to(workspace.root).as_posix()
+               for path, inside, _digest in json.loads(workspace.workspace().ignore_files) if inside}
+    assert in_tree == {'.gitignore', 'notes/sub/.gitignore'}
+    workspace.write('notes/sub/c.md', _NOTE + b'c edited')
+    assert workspace.sweep(_T0).due == {'notes/sub/c.md': 'changed'}
+
+    # The ignore files that decide it are the ones the build read, so the turn reads it.
+    assert workspace.drain(_T0) == {'notes/sub/c.md': 'indexed'}
+    assert workspace.workspace().policy_owed is None
+
+
+def test_a_turn_that_meets_an_edited_ignore_file_stops_until_the_policy_pass(tmp_path):
+    workspace = _policy_workspace(tmp_path, git=True)
+    workspace.write('.gitignore', b'other/\n')
+    assert workspace.apply_policy(_T0).applied
+    workspace.write('notes/a.md', _NOTE + b'a edited')
+    assert workspace.sweep(_T0).due == {'notes/a.md': 'changed'}
+    # Under the ignore files the policy was applied with, its turn reads it.
+    assert workspace.drain(_T0) == {'notes/a.md': 'indexed'}
+    workspace.write('notes/a.md', _NOTE + b'a edited again')
+    assert workspace.sweep(_T0).due == {'notes/a.md': 'changed'}
+    workspace.write('.gitignore', b'notes/a.md\n')
+
+    # The ignore file that decides the file changed since the policy was applied: nothing is read or withdrawn
+    # until the pass applies it.
+    assert workspace.drain(_T0) == {}
+    assert workspace.workspace().policy_owed == workspace.policy().policy_hash
+    assert workspace.apply_policy(_T0).withdrawn == ('notes/a.md',)
 
 
 def test_a_sweep_answers_only_the_requests_made_before_it_began(tmp_path):
@@ -913,6 +1108,24 @@ def _unlistable(workspace: _Workspace, folder: str):
         yield
 
 
+def test_an_ordinary_build_reads_a_file_already_waiting_that_its_own_survey_finds_unchanged(tmp_path):
+    workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE})
+    edited = _NOTE.replace(b'decision', b'DECISION')
+    workspace.write('docs/a.md', edited, mtime_ns=(workspace.root / 'docs' / 'a.md').stat().st_mtime_ns)
+    # Only a full check sees an edit that keeps the size and time; it leaves the file waiting for its read.
+    assert workspace.sweep(_T0, fingerprint_all=True).due == {'docs/a.md': 'changed'}
+    assert workspace.row('docs/a.md').pending == 'read'
+
+    with _candidate(workspace) as (_target, conn):
+        sweep.settle_candidate(
+            workspace.config, conn, 'ws-a', workspace.root, survey_for=workspace.survey, sources=workspace.sources(),
+            policy_sha256=workspace.policy().policy_hash,
+            ignore_rules=WorkspaceIgnore(workspace.root, workspace.policy().ignore_patterns), embed=_embed, now=_T0)
+        row = file_ledger.read_file(conn, 'ws-a', 'docs/a.md')
+
+    assert (row.pending, row.verdict_fingerprint) == (None, hashlib.sha256(edited).hexdigest())
+
+
 @pytest.mark.parametrize('interrupted', ['before the switch', 'after the switch'])
 def test_an_ordinary_build_publishes_what_settled_and_owes_the_rest(tmp_path, interrupted):
     workspace = _Workspace(tmp_path, _BUILT, stanza=_DECLARED.format(name='docs') + _DISCOVERY)
@@ -936,8 +1149,8 @@ def test_an_ordinary_build_publishes_what_settled_and_owes_the_rest(tmp_path, in
     with _candidate(workspace) as (target, conn), _locked('locked.md'), _unlistable(workspace, 'notes/private'):
         result = sweep.settle_candidate(
             workspace.config, conn, 'ws-a', workspace.root, survey_for=workspace.survey, sources=sources,
-            source_for=lambda _key, lane, owner: sources[owner if lane == 'declared' else None], embed=restless,
-            now=_T0)
+            policy_sha256=workspace.policy().policy_hash,
+            ignore_rules=WorkspaceIgnore(workspace.root, workspace.policy().ignore_patterns), embed=restless, now=_T0)
         rows = file_ledger.read_files(conn, 'ws-a')
         owed = file_ledger.read_workspace(conn, 'ws-a')
 
@@ -962,7 +1175,7 @@ def test_an_ordinary_build_publishes_what_settled_and_owes_the_rest(tmp_path, in
     later = _T0 + timedelta(hours=1)
     result = workspace.sweep(later)
     assert result.due == expected
-    assert set(workspace.drain(result, later).values()) <= {'indexed', 'withdrawn'}
+    assert set(workspace.drain(later).values()) <= {'indexed', 'withdrawn'}
     assert workspace.workspace().sweep_owed_since is None
 
 

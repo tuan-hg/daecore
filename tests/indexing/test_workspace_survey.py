@@ -14,7 +14,7 @@ import pytest
 
 from daecore import filesystem_walk
 from daecore.config import load_authority_document, load_config, resolve_workspace_policy
-from daecore.eligibility import expand_paths, survey_workspace, walk_discovered
+from daecore.eligibility import expand_paths, selected_by, survey_workspace, walk_discovered
 from daecore.filesystem_walk import (
     TraversalLimits,
     logical_path,
@@ -221,6 +221,32 @@ def test_each_declaration_takes_in_the_shared_walk_what_its_own_expansion_takes(
         'docs/table.csv': 'table.csv', 'elsewhere/x.md': 'alias/x.md', 'real/docs/linked.md': 'linked.md',
         'build/out.md': 'out.md', 'notes/café.md': 'café.md', 'top.md': '', 'notes/plan.md': None}
     assert survey.declarations == ('all-docs', 'guide', 'nested', 'linked', 'built', 'notes', 'one')
+
+
+def test_a_declaration_selects_a_file_by_the_path_its_walk_reached_it_by_and_by_no_other(tmp_path):
+    root = tmp_path / 'ws'
+    _notes(root, 'docs/guide.md', 'docs/sub/deep.md', 'docs/sub/skip.md', 'elsewhere/x.md', 'top.md',
+           '.git/notes/kept.md')
+    _link(root / 'docs' / 'alias', root / 'elsewhere')
+    declarations = [_declared('all-docs', 'docs', ['*']), _declared('one', 'top.md'),
+                    _declared('nested', 'docs/sub', ['*.md', '!skip.md'])]
+    by_name = {item.name: item for item in declarations}
+    survey = _survey(root, declarations)
+
+    def selects(name: str, spelling: str, key: str) -> bool:
+        return selected_by(by_name[name].path, by_name[name].files, root, spelling, root / key)
+
+    # Each declared file, by the path its owner's walk reached it by, through a link where one led there.
+    assert {key: selects(seen.source_name, seen.spelling, key) for key, seen in survey.files.items()
+            if seen.lane == 'declared'} == dict.fromkeys(
+        ['docs/guide.md', 'docs/sub/deep.md', 'docs/sub/skip.md', 'elsewhere/x.md', 'top.md'], True)
+    assert selects('nested', 'deep.md', 'docs/sub/deep.md')
+    # Not by a path its lines leave out, one that leads to another file or nowhere, or one into a folder no walk enters.
+    _link(root / 'docs' / 'meta', root / '.git' / 'notes')
+    assert not selects('nested', 'skip.md', 'docs/sub/skip.md')
+    assert not selects('all-docs', 'guide.md', 'docs/sub/deep.md')
+    assert not selects('all-docs', 'gone/x.md', 'elsewhere/x.md')
+    assert not selects('all-docs', 'meta/kept.md', '.git/notes/kept.md')
 
 
 def test_a_folder_discovery_and_declarations_walk_is_listed_once(tmp_path):

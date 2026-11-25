@@ -100,7 +100,13 @@ CREATE TABLE IF NOT EXISTS ledger_workspaces (
 ) WITHOUT ROWID
 """
 
-FILE_LEDGER_DDL = (LEDGER_FILES_DDL, LEDGER_WORKSPACES_DDL)
+# The files waiting for something, in path order, found without reading the others.
+LEDGER_PENDING_DDL = """
+CREATE INDEX IF NOT EXISTS ledger_files_pending ON ledger_files (workspace_id, source_path)
+WHERE pending IS NOT NULL
+"""
+
+FILE_LEDGER_DDL = (LEDGER_FILES_DDL, LEDGER_WORKSPACES_DDL, LEDGER_PENDING_DDL)
 
 
 @dataclass(frozen=True)
@@ -199,7 +205,7 @@ def init_file_ledger(conn) -> None:
 
 
 def file_ledger_faults(conn) -> list[str]:
-    """The ledger tables whose stored layout differs from this runtime's."""
+    """The ledger tables or index whose stored layout differs from this runtime's."""
     faults = []
     for statement in FILE_LEDGER_DDL:
         name = re.search(r'EXISTS (\w+)', statement).group(1)
@@ -304,6 +310,19 @@ def read_files(conn, workspace_id: str) -> dict[str, LedgerFile]:
     return {row[1]: _file(row) for row in rows}
 
 
+def due_files(conn, workspace_id: str, now: str) -> list[LedgerFile]:
+    """The files whose turn has come, in path order: those owed a read whose failed read has waited out its
+    retry by ``now``, and those owed a proven loss."""
+    # The index is named: without statistics, as a new index is, SQLite would read every row of the workspace.
+    rows = conn.execute(
+        f"SELECT {', '.join(_FILE_COLUMNS)} FROM ledger_files INDEXED BY ledger_files_pending WHERE workspace_id = ? "
+        "AND pending IN ('read', 'withdraw') AND (pending = 'withdraw' OR next_attempt_at IS NULL OR "
+        "julianday(next_attempt_at) <= julianday(?)) ORDER BY source_path",
+        (workspace_id, now),
+    ).fetchall()
+    return [_file(row) for row in rows]
+
+
 def read_file(conn, workspace_id: str, source_path: str) -> LedgerFile | None:
     """One file's row, read by its key."""
     row = conn.execute(
@@ -331,6 +350,7 @@ __all__ = [
     'clear_all',
     'clear_workspace',
     'delete_file',
+    'due_files',
     'file_ledger_faults',
     'init_file_ledger',
     'mark',

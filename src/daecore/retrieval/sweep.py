@@ -20,13 +20,14 @@ changes no row.
 from __future__ import annotations
 
 import json
+import stat
 from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from daecore import file_probe
+from daecore import eligibility, file_probe
 from daecore.input_budget import InputBudgetExceeded
 from daecore.retrieval import file_ingest
 from daecore.retrieval.build import ledger_rows
@@ -44,14 +45,9 @@ SETTLE_ROUNDS = 3
 
 @dataclass(frozen=True)
 class SweepResult:
-    """What a sweep found: the files due for a read and why, the withdrawals held, and what it could not see.
-
-    ``owners`` names the lane and declaration that take each due file now; a due file without one is gone or no
-    longer eligible, and is withdrawn when its turn comes.
-    """
+    """What a sweep found: the files due and why, the withdrawals held, and what it could not see."""
 
     due: dict[str, str]
-    owners: dict[str, tuple[str, str | None]]
     held: dict[str, str]
     unexamined: dict[str, str]
     complete: bool
@@ -81,7 +77,7 @@ def sweep_workspace(conn, workspace_id: str, root: Path, survey_for: Callable[[]
     # A full check is done only when every file was fingerprinted.
     if not _write(conn, workspace_id, survey, now, compared, full_check=fingerprint_all and found.complete,
                   complete=found.complete, start=start):
-        return SweepResult({}, {}, {}, {}, False)
+        return SweepResult({}, {}, {}, False)
     return found
 
 
@@ -145,7 +141,6 @@ def _compare(conn, workspace_id: str, root: Path, survey, *, sources: Mapping, n
     rows = file_ledger.read_files(conn, workspace_id)
     root = Path(root)
     due: dict[str, str] = {}
-    owners: dict[str, tuple[str, str | None]] = {}
     unexamined = dict(survey.unexamined)
     new: list[LedgerFile] = []
     marks: dict[str, str | None] = {}
@@ -171,7 +166,6 @@ def _compare(conn, workspace_id: str, root: Path, survey, *, sources: Mapping, n
                 settled.append((key, row.verdict_fingerprint))
         if reason is not None:
             due[key] = reason
-            owners[key] = (seen.lane, seen.source_name)
             if row is None:
                 new.append(_new_row(workspace_id, key, seen, now))
             else:
@@ -212,7 +206,7 @@ def _compare(conn, workspace_id: str, root: Path, survey, *, sources: Mapping, n
         if key in rows and rows[key].pending == 'withdraw':
             marks[key] = 'confirm'
 
-    return _Comparison(SweepResult(due, owners, held, unexamined, survey.complete and not unexamined), new, marks,
+    return _Comparison(SweepResult(due, held, unexamined, survey.complete and not unexamined), new, marks,
                        woken, settled, owned)
 
 
@@ -289,13 +283,6 @@ def _guarded(conn, workspace_id: str, rows: Mapping[str, LedgerFile], survey, go
 def _held_passages(conn, workspace_id: str, source_name: str) -> bool:
     return conn.execute('SELECT 1 FROM chunks WHERE source = ? AND workspace_id = ? LIMIT 1',
                         (source_name, workspace_id)).fetchone() is not None
-
-
-def _proven_gone(path: Path) -> bool:
-    try:
-        return file_probe.path_stat(path) is None
-    except OSError:
-        return False  # A path that cannot be examined is not proven gone.
 
 
 def _new_row(workspace_id: str, key: str, seen, now: datetime) -> LedgerFile:
@@ -442,45 +429,123 @@ def apply_policy(conn, workspace_id: str, root: Path, survey_for: Callable[[], o
             ignore_files=ledger_rows.ignore_files_json(survey.ignore_files), policy_owed=None))
 
     if not _commit_unless_overtaken(conn, workspace_id, start.epoch, write):
-        return PolicyResult(False, SweepResult({}, {}, {}, {}, False), ())
-    return PolicyResult(True, replace(found, due=due, owners={key: found.owners[key] for key in due}), withdrawn)
+        return PolicyResult(False, SweepResult({}, {}, {}, False), ())
+    return PolicyResult(True, replace(found, due=due), withdrawn)
 
 
-def drain(config, conn, workspace_id: str, root: Path, result: SweepResult, *, source_for: Callable,
-          embed: file_ingest.Embed, now: datetime | None = None) -> dict[str, file_ingest.IngestResult]:
-    """Run the ingestion step for each due file in path order; a file without an owner now is withdrawn.
+def drain(config, conn, workspace_id: str, root: Path, *, sources: Mapping, policy_sha256: str, ignore_rules,
+          embed: file_ingest.Embed, now: datetime) -> dict[str, str]:
+    """Give each file the ledger holds due its turn, in path order, and return what each turn did.
 
-    ``source_for(key, lane, owner)`` gives the source that reads a file the survey assigned to that lane and
-    declaration.
+    A turn reads the file as it is now, not the mark that queued it. A file that is there and that its owner still
+    takes, by the path its owner's walk reached it by or by discovery's rules, is read under that owner. One
+    proven gone, replaced by a folder, or left out by discovery's own rules is withdrawn, as is a loss a complete
+    look proved when the present agrees. A loss no turn can prove is marked ``confirm`` and waits for a complete
+    look, which the workspace is owed. Nothing runs while the workspace's root is missing or its policy waits for
+    its pass; a changed ignore file stops the turns and owes that pass. ``sources`` maps each declaration's name,
+    and None for discovery, to the source that reads its files; ``ignore_rules`` are the workspace's.
     """
-    done = {}
-    for key in sorted(result.due):
-        owner = result.owners.get(key)
-        if owner is None and result.due[key] == 'gone' and not _proven_gone(Path(root) / key):
-            # Recreated since the sweep found it gone: it stays due, and the next sweep reads it as it is now.
-            continue
-        source = source_for(key, *owner) if owner is not None else None
-        done[key] = file_ingest.ingest_file(config, source, Path(root) / key, conn=conn, embed=embed, now=now)
+    recorded = file_ledger.read_workspace(conn, workspace_id)
+    if recorded is None or recorded.policy_sha256 != policy_sha256 or recorded.policy_owed is not None:
+        return {}
+    try:
+        if not file_probe.path_is_dir(Path(root)):
+            return {}
+    except OSError:
+        return {}
+    turns = _Turns(config, conn, workspace_id, Path(root), recorded, sources=sources, ignore_rules=ignore_rules,
+                   embed=embed, now=now)
+    done: dict[str, str] = {}
+    for row in file_ledger.due_files(conn, workspace_id, ledger_rows.ledger_time(now)):
+        outcome = turns.take(row)
+        if outcome == 'policy':
+            _commit(conn, lambda: file_ledger.write_workspace(conn, replace(
+                file_ledger.read_workspace(conn, workspace_id), policy_owed=policy_sha256)))
+            break
+        done[row.source_path] = outcome
+    if 'confirm' in done.values():
+        owe_sweep(conn, workspace_id, 'losses that need a complete look', now)
     return done
 
 
+_UNRECORDED = object()
+
+
+class _Turns:
+    """The turns of one workspace's due files."""
+
+    def __init__(self, config, conn, workspace_id: str, root: Path, recorded: LedgerWorkspace, *, sources: Mapping,
+                 ignore_rules, embed: file_ingest.Embed, now: datetime):
+        self.config, self.conn, self.workspace_id, self.root = config, conn, workspace_id, root
+        self.sources, self.ignore_rules, self.embed, self.now = sources, ignore_rules, embed, now
+        self.recorded_ignore = {path: digest for path, _in_tree, digest in json.loads(recorded.ignore_files)}
+
+    def take(self, row: LedgerFile) -> str:
+        path = self.root / row.source_path
+        try:
+            info = file_probe.path_stat(path)
+        except OSError:
+            return 'unexamined'
+        if info is None:
+            return self._apply(row, None) if row.pending == 'withdraw' or self._anchored(row) else self._confirm(row)
+        if not stat.S_ISREG(info.st_mode):
+            return self._apply(row, None)  # Replaced by a folder, or by something else that is not a file.
+        if row.lane == 'discovered':
+            return self._discovered(row, path)
+        declaration = self.sources.get(row.source_name)
+        if row.selected_as is not None and declaration is not None and eligibility.selected_by(
+                declaration.path, declaration.files, self.root, row.selected_as, path):
+            return self._apply(row, declaration)
+        # Its owner no longer reaches it by the path recorded for it: only a complete look proves it lost.
+        return self._apply(row, None) if row.pending == 'withdraw' else self._confirm(row)
+
+    def _discovered(self, row: LedgerFile, path: Path) -> str:
+        decision = eligibility.consider_discovered(self.root, path, ignore_rules=self.ignore_rules)
+        if any(self.recorded_ignore.get(read, _UNRECORDED) != digest
+               for read, _in_tree, digest in self.ignore_rules.ignore_files()):
+            return 'policy'  # An ignore file changed since the workspace's policy was applied.
+        if isinstance(decision, eligibility.DiscoveredFile):
+            return self._apply(row, self.sources[None])
+        return self._apply(row, None) if decision.examined else 'unexamined'
+
+    def _anchored(self, row: LedgerFile) -> bool:
+        """Whether a file's absence proves it gone: the folder its owner takes it from is there now. The workspace's
+        root is, or no turn runs. A file a declaration names is its own anchor, so its absence proves nothing."""
+        if row.lane == 'discovered':
+            return True
+        declaration = self.sources.get(row.source_name)
+        return declaration is not None and eligibility.DeclaredWalk(
+            declaration.path, declaration.files, self.root).kind == 'folder'
+
+    def _confirm(self, row: LedgerFile) -> str:
+        at = ledger_rows.ledger_time(self.now)
+        _commit(self.conn, lambda: file_ledger.mark(self.conn, self.workspace_id, {row.source_path: 'confirm'}, at))
+        return 'confirm'
+
+    def _apply(self, row: LedgerFile, source) -> str:
+        """Read the file under ``source``, or withdraw it when there is none."""
+        return file_ingest.ingest_file(self.config, source, self.root / row.source_path, conn=self.conn,
+                                       embed=self.embed, now=self.now).action
+
+
 def settle_candidate(config, conn, workspace_id: str, root: Path, *, survey_for: Callable[[], object],
-                     sources: Mapping, source_for: Callable, embed: file_ingest.Embed, now: datetime,
+                     sources: Mapping, policy_sha256: str, ignore_rules, embed: file_ingest.Embed, now: datetime,
                      rounds: int = SETTLE_ROUNDS) -> SweepResult:
     """End an ordinary build: look at the workspace again and bring the candidate up to it, a bounded number of
     times.
 
-    Each round compares the candidate's rows with a fresh survey, then reads or withdraws what differs. A file
-    that keeps changing never holds the build: what is still due after the last round is left to a sweep the
-    candidate records as owed, so it survives the generation switch, an interrupted publication and a
-    publisher that exits before any worker runs. A failed read keeps its own retry time and needs no mark.
-    Returns the last comparison.
+    Each round compares the candidate's rows with a fresh survey, then reads or withdraws what differs and what
+    was already waiting, such as an edit only a full check could see. A file that keeps changing never holds the
+    build: what is still due after the last round is left to a sweep the candidate records as owed, so it
+    survives the generation switch, an interrupted publication and a publisher that exits before any worker runs.
+    A failed read keeps its own retry time and needs no mark. Returns the last comparison.
     """
     result = sweep_workspace(conn, workspace_id, root, survey_for, sources=sources, now=now)
     for _ in range(rounds):
-        if not result.due:
+        if not result.due and not file_ledger.due_files(conn, workspace_id, ledger_rows.ledger_time(now)):
             break
-        drain(config, conn, workspace_id, root, result, source_for=source_for, embed=embed, now=now)
+        drain(config, conn, workspace_id, root, sources=sources, policy_sha256=policy_sha256,
+              ignore_rules=ignore_rules, embed=embed, now=now)
         result = sweep_workspace(conn, workspace_id, root, survey_for, sources=sources, now=now)
     if result.due:
         owe_sweep(conn, workspace_id, 'files still due at publication', now)

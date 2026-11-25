@@ -398,6 +398,32 @@ def visit_source_files(source_path: str, files: Sequence[str], repo_root: Path,
     walk.finish(walk_shared(repo_root, (walk.rules,), containment_root=repo_root)[0] if walk.rules else None)
 
 
+def selected_by(source_path: str, files: Sequence[str], repo_root: Path, spelling: str, path: Path) -> bool:
+    """Whether a declaration still selects ``path`` by ``spelling``, the path below its folder that its walk
+    reached the file by: decided from that one path, without listing a folder.
+
+    The spelling must still lead to the file, inside the workspace and outside the intrinsic folders, and the
+    declaration's lines must still take it, or the declaration must name the file itself. False says only that
+    this spelling no longer selects the file: a walk may still find it by another.
+    """
+    declared = Path(source_path).expanduser()
+    if not declared.is_absolute():
+        declared = Path(repo_root) / declared
+    try:
+        contained = _ensure_within_repo(declared / spelling if spelling else declared, repo_root)
+        if _member_identity(contained) != _member_identity(_ensure_within_repo(path, repo_root)):
+            return False
+        rel_parts = PurePosixPath(logical_relative_path(contained, repo_root)).parts
+    except (OSError, ValueError):
+        return False
+    if _enters_intrinsic(rel_parts[:-1]):
+        return False
+    if not files:
+        return spelling == ''
+    lines = PatternList('\n'.join(files), ignore_case=workspace_ignore_case(repo_root))
+    return IgnoreRules((lines,)).is_ignored(spelling)
+
+
 def within_declaration(source_path: str, repo_root: Path, path: Path) -> bool:
     """Whether ``path`` is a declaration's file or lies inside its folder: the only paths it can select.
 
@@ -663,6 +689,6 @@ def survey_workspace(
 
 __all__ = [
     'DeclaredWalk', 'DiscoveredFile', 'ExcludedPath', 'Observed', 'PathVerdict', 'Survey', 'SurveyWalk',
-    'consider_discovered', 'decide_path', 'discovery_check', 'discovery_suffix', 'expand_paths', 'survey_workspace',
-    'visit_source_files', 'walk_discovered', 'within_declaration',
+    'consider_discovered', 'decide_path', 'discovery_check', 'discovery_suffix', 'expand_paths', 'selected_by',
+    'survey_workspace', 'visit_source_files', 'walk_discovered', 'within_declaration',
 ]
