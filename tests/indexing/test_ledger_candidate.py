@@ -1,0 +1,257 @@
+"""A private candidate built on the file ledger: what it reads, what it keeps, and what it refuses."""
+from __future__ import annotations
+
+import hashlib
+from contextlib import closing
+from datetime import UTC, datetime
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+import pytest
+
+from daecore.config import load_authority_document, load_config, resolve_workspace_policy
+from daecore.memory.projection_outbox import IndexQueryWithdrawalJournal
+from daecore.retrieval import embedders, workspace_resolution
+from daecore.retrieval.build import global_build
+from daecore.retrieval.build.ledger_candidate import (
+    CandidateWorkspace,
+    NotSameLayout,
+    build_ledger_candidate,
+)
+from daecore.storage.index import (
+    chunk_projection,
+    connections,
+    file_ledger,
+    generations,
+    metadata,
+    vector_encoding,
+)
+from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
+from tests.indexing.build.equivalence import assert_semantic_equivalent
+
+pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
+
+_NOW = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
+_DOCS = '[[workspace."{id}".sources]]\nname = "docs"\npath = "docs"\nfiles = ["*"]\n'
+
+
+def _note(name: str) -> bytes:
+    return f'# {name}\n\nThe {name} note records a decision and the reason for it, for a person to read.\n'.encode()
+
+
+def _vector(text: str) -> np.ndarray:
+    """A vector that depends on the text alone, so reusing one for another text would show."""
+    seed = int.from_bytes(hashlib.sha256(text.encode('utf-8')).digest()[:8], 'little')
+    return np.random.default_rng(seed).standard_normal(768).astype(np.float32)
+
+
+class _Embedder:
+    def embed(self, texts, batch_size=None, parallel=None):
+        return [_vector(text) for text in texts]
+
+    def close(self):
+        """No native model allocation to release."""
+
+
+class _Workspaces:
+    """Registered workspaces whose declared source takes every file under docs/, built once by a full build."""
+
+    def __init__(self, tmp_path: Path, files: dict[str, dict[str, bytes]]):
+        from tests._authority_fixtures import sync_authority_with_registry
+
+        self.tmp_path = tmp_path
+        self.roots = {}
+        for workspace_id, contents in files.items():
+            root = self.roots[workspace_id] = tmp_path / workspace_id
+            (root / 'docs').mkdir(parents=True)
+            for name, data in contents.items():
+                (root / 'docs' / name).write_bytes(data)
+            register_workspace(WorkspaceEntry(workspace_id, workspace_id, str(root),
+                                              added_at='2026-11-25T00:00:00Z'))
+        sync_authority_with_registry({workspace_id: _DOCS.format(id=workspace_id) for workspace_id in files})
+        self.full_build()
+        self.embedded: list[str] = []
+
+    @property
+    def config(self):
+        return load_config(repo_root=next(iter(self.roots.values())))
+
+    def full_build(self) -> dict:
+        with mock.patch.object(embedders, 'make_embedder', return_value=_Embedder()):
+            return global_build.build_global_index(self.config, load_registry())
+
+    def served_path(self) -> Path:
+        return global_build.resolve_rebuild_source(self.config.index_path)[0]
+
+    def workspace(self, workspace_id: str) -> CandidateWorkspace:
+        config = self.config
+        entry = load_registry().get(workspace_id)
+        resolved = workspace_resolution.resolve_workspace_config(entry, embedder_model=config.embedder_model)
+        return CandidateWorkspace(entry, resolved, resolve_workspace_policy(load_authority_document(), workspace_id))
+
+    def embed(self, chunks: list[dict]) -> dict[str, bytes]:
+        self.embedded.extend(chunk['content'] for chunk in chunks)
+        return {chunk_projection.resolve_chunk_id(chunk, workspace_id=str(chunk['workspace_id'])):
+                vector_encoding.pack_embedding(_vector(chunk['content'])) for chunk in chunks}
+
+    def candidate(self, *workspace_ids: str) -> tuple[Path, dict]:
+        """Build a candidate for the named workspaces and return a copy of it.
+
+        An unpublished candidate sits at the next generation's path, which the next build reserves and clears, so
+        the tests read a copy that no later build can replace.
+        """
+        target = generations.begin_generation(self.config.index_path)
+        with mock.patch.object(embedders, 'make_embedder', return_value=_Embedder()):
+            result = build_ledger_candidate(
+                self.config, workspaces=tuple(self.workspace(workspace_id) for workspace_id in workspace_ids),
+                candidate_path=target, serving_path=self.served_path(), embed=self.embed, embedder=_Embedder(),
+                target_encryption_key=None, now=_NOW)
+        kept = self.tmp_path / f'candidate-{target.name}'
+        connections.snapshot_index_copy(target, kept)
+        return kept, result
+
+    def write(self, workspace_id: str, name: str, data: bytes) -> None:
+        (self.roots[workspace_id] / 'docs' / name).write_bytes(data)
+
+
+def _rows(path: Path, workspace_id: str) -> dict:
+    """Everything a generation holds for one workspace's files: passage rows, ledger rows and its ledger record."""
+    with closing(connections.open_db(path)) as conn:
+        return {
+            'chunks': sorted(tuple(row) for row in conn.execute(
+                'SELECT * FROM chunks WHERE workspace_id = ? AND memory_id IS NULL', (workspace_id,))),
+            'ledger': file_ledger.read_files(conn, workspace_id),
+            'record': file_ledger.read_workspace(conn, workspace_id),
+        }
+
+
+def _passage_ids(path: Path, workspace_id: str, source_path: str | None = None) -> set[str]:
+    with closing(connections.open_db(path)) as conn:
+        return {str(row[0]) for row in conn.execute(
+            'SELECT id FROM chunks WHERE workspace_id = ? AND memory_id IS NULL AND (? IS NULL OR source_path = ?)',
+            (workspace_id, source_path, source_path))}
+
+
+def _sources(path: Path, passage_ids: set[str]) -> set[str]:
+    with closing(connections.open_db(path)) as conn:
+        return {str(row[1]) for row in conn.execute('SELECT id, source FROM chunks') if row[0] in passage_ids}
+
+
+def test_a_ledger_candidate_holds_what_a_full_build_of_the_same_files_holds(tmp_path):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {name: _note(name) for name in ('a.md', 'b.md', 'c.md')}})
+    workspaces.write('ws-a', 'a.md', _note('a.md') + b'\n## Later\n\nA section added after the first build.\n')
+    workspaces.write('ws-a', 'new.md', _note('new.md'))
+    (workspaces.roots['ws-a'] / 'docs' / 'b.md').unlink()
+    # Outside the declared folder, so discovery takes it.
+    (workspaces.roots['ws-a'] / 'notes').mkdir()
+    (workspaces.roots['ws-a'] / 'notes' / 'plan.md').write_bytes(_note('plan.md'))
+
+    candidate, result = workspaces.candidate('ws-a')
+    workspaces.full_build()
+
+    # The full build reads every file again through the old route; the candidate read only what changed. The one
+    # difference is the discovered file's source: the old route gives it a generated name, the ledger route the
+    # name of its lane, which every route takes once generated names go with the cutover.
+    discovered = _passage_ids(candidate, 'ws-a', 'notes/plan.md')
+    assert discovered and _sources(candidate, discovered) == {'discovered'}
+    assert 'discovered' not in _sources(workspaces.served_path(), discovered)
+    assert_semantic_equivalent(candidate, workspaces.served_path(), source_renamed=frozenset(discovered),
+                               exact_vector_ids=frozenset(_passage_ids(candidate, 'ws-a')))
+    assert result['embedded'] == len(workspaces.embedded) > 0
+    assert all('b.md' not in text for text in workspaces.embedded)
+
+
+def test_an_unchanged_workspace_reads_and_embeds_nothing(tmp_path):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {name: _note(name) for name in ('a.md', 'b.md')}})
+
+    candidate, result = workspaces.candidate('ws-a')
+
+    assert (result['embedded'], workspaces.embedded) == (0, [])
+    assert_semantic_equivalent(candidate, workspaces.served_path())
+
+
+def test_a_passage_the_copy_holds_without_a_vector_gets_one(tmp_path):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {name: _note(name) for name in ('a.md', 'b.md')}})
+    with closing(connections.open_db(workspaces.served_path())) as conn:
+        # As an older per-file update could leave a passage: bound to its text, which has no vector.
+        atom = conn.execute(
+            "SELECT r.atom_id FROM chunks c JOIN chunk_search_atoms r ON r.chunk_id = c.id "
+            "WHERE c.source_path = 'docs/a.md'").fetchone()[0]
+        conn.execute('DELETE FROM vec_chunks WHERE rowid = ?', (atom,))
+        conn.execute('DELETE FROM vec_codes WHERE rowid = ?', (atom,))
+        conn.commit()
+
+    candidate, result = workspaces.candidate('ws-a')
+
+    # Nothing changed on disk, so no file is read; the one passage without a vector is embedded as a full build would.
+    assert (workspaces.embedded, result['embedded']) == ([], 1)
+    with closing(connections.open_db(candidate)) as conn:
+        vectorless = conn.execute(
+            'SELECT COUNT(*) FROM chunks c JOIN chunk_search_atoms r ON r.chunk_id = c.id '
+            'LEFT JOIN vec_chunks v ON v.rowid = r.atom_id WHERE c.memory_id IS NULL AND v.rowid IS NULL').fetchone()[0]
+    assert vectorless == 0
+
+
+def test_a_build_leaves_the_parser_rules_stamp_as_the_copy_holds_it(tmp_path):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    with closing(connections.open_db(workspaces.served_path())) as conn:
+        # Rules some files not read since would still carry: a build that reads only what changed cannot replace them.
+        metadata.set_meta(conn, 'parser_contract_version', 'older')
+        conn.commit()
+
+    candidate, _result = workspaces.candidate('ws-a')
+
+    with closing(connections.open_db(candidate)) as conn:
+        assert metadata.get_meta(conn, 'parser_contract_version') == 'older'
+
+
+def test_a_deleted_files_passages_are_journaled_for_the_memory_service_to_drop(tmp_path):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {name: _note(name) for name in ('a.md', 'b.md')}})
+    held = _passage_ids(workspaces.served_path(), 'ws-a', 'docs/b.md')
+    (workspaces.roots['ws-a'] / 'docs' / 'b.md').unlink()
+
+    candidate, _result = workspaces.candidate('ws-a')
+
+    assert held and not _passage_ids(candidate, 'ws-a') & held
+    pending = IndexQueryWithdrawalJournal(candidate).pending()
+    assert {result_id for item in pending for result_id in item.result_ids} == held
+
+
+def test_a_workspace_outside_the_build_keeps_what_the_served_generation_holds(tmp_path):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}, 'ws-b': {'b.md': _note('b.md')}})
+    before = _rows(workspaces.served_path(), 'ws-b')
+    workspaces.write('ws-a', 'a.md', _note('a.md') + b'edited')
+    workspaces.write('ws-b', 'b.md', _note('b.md') + b'edited')
+
+    candidate, _result = workspaces.candidate('ws-a')
+
+    assert _rows(candidate, 'ws-b') == before
+    assert _rows(candidate, 'ws-a')['ledger']['docs/a.md'].verdict_fingerprint == hashlib.sha256(
+        _note('a.md') + b'edited').hexdigest()
+
+
+@pytest.mark.parametrize(('key', 'refusal'), [
+    ('schema_version', 'another layout'),
+    ('embedder_max_seq', 'another embedding contract'),
+    ('passage_total_tokens', 'other passage or document rules: passage_total_tokens'),
+])
+def test_a_served_generation_built_under_other_rules_cannot_start_a_copy(tmp_path, key, refusal):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    with closing(connections.open_db(workspaces.served_path())) as conn:
+        metadata.set_meta(conn, key, '1')
+        conn.commit()
+
+    with pytest.raises(NotSameLayout, match=refusal):
+        workspaces.candidate('ws-a')
+
+
+def test_a_workspace_whose_policy_changed_since_it_was_applied_is_refused(tmp_path):
+    from tests._authority_fixtures import sync_authority_with_registry
+
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    sync_authority_with_registry({'ws-a': _DOCS.format(id='ws-a') + '[workspace."ws-a".sources.parser_options]\n'
+                                                                     'csv_rows_per_chunk = 2\n'})
+
+    with pytest.raises(ValueError, match='policy change not yet applied'):
+        workspaces.candidate('ws-a')

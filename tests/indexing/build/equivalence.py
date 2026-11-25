@@ -49,6 +49,7 @@ def assert_semantic_equivalent(
     *,
     exact_vector_ids: frozenset[str] = frozenset(),
     vector_atol: float = 1e-6,
+    source_renamed: frozenset[str] = frozenset(),
 ) -> None:
     """Assert that two generations expose the same retrieval semantics.
 
@@ -56,15 +57,25 @@ def assert_semantic_equivalent(
     bookkeeping are excluded. Reused vector ids can be pinned byte-for-byte;
     fresh inference vectors use a narrow float tolerance so provider-level
     arithmetic noise is not mistaken for a semantic difference.
+
+    ``source_renamed`` names passages whose ``source`` alone may differ: the
+    full build gives a discovered file a generated source name, which the file
+    ledger's route replaces with its lane's name until the cutover retires
+    generated names. Every other column of those passages must still match.
     """
     actual = connections.open_db_readonly(actual_path)
     expected = connections.open_db_readonly(expected_path)
+    columns = ", ".join(_CHUNK_COLUMNS)
+    source_at = _CHUNK_COLUMNS.index("source")
+
+    def chunk_rows(conn):
+        return [
+            (*row[:source_at], None, *row[source_at + 1:]) if row[0] in source_renamed else row
+            for row in _rows(conn, f"SELECT {columns} FROM chunks ORDER BY id")
+        ]
+
     try:
-        columns = ", ".join(_CHUNK_COLUMNS)
-        assert _rows(actual, f"SELECT {columns} FROM chunks ORDER BY id") == _rows(
-            expected,
-            f"SELECT {columns} FROM chunks ORDER BY id",
-        )
+        assert chunk_rows(actual) == chunk_rows(expected)
         assert _rows(
             actual,
             f"SELECT {columns} FROM chunk_parents ORDER BY id",

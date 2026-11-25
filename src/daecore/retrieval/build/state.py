@@ -246,6 +246,32 @@ def initialize_build_state(
     started_at: str,
 ) -> None:
     """Create one candidate's durable state before recording batch work."""
+    _begin_manifest(conn, contract=contract, basis_sha256=source_revision.sha256, build_id=build_id,
+                    started_at=started_at)
+    _insert_sources(conn, source_revision)
+    conn.commit()
+
+
+def initialize_ledger_build_state(
+    conn: sqlite3.Connection,
+    *,
+    contract: BuildSemanticContract,
+    basis_sha256: str,
+    build_id: str,
+    started_at: str,
+) -> None:
+    """Create the durable state of a candidate built on the file ledger.
+
+    Such a build reads no frozen copy of its sources, so it records no source rows: the manifest's
+    ``source_revision_sha256`` binds the basis it starts from instead (what it copies, its scope, contract and
+    policies), and its receipt carries that digest.
+    """
+    _begin_manifest(conn, contract=contract, basis_sha256=basis_sha256, build_id=build_id, started_at=started_at)
+    conn.commit()
+
+
+def _begin_manifest(conn: sqlite3.Connection, *, contract: BuildSemanticContract, basis_sha256: str, build_id: str,
+                    started_at: str) -> None:
     if not build_id or not started_at:
         raise ValueError("build id and started time must not be empty")
     conn.executescript(_SCHEMA)
@@ -261,16 +287,8 @@ def initialize_build_state(
         "singleton, build_id, semantic_contract_sha256, semantic_contract_json, "
         "source_revision_sha256, phase, started_at, finalized"
         ") VALUES (1, ?, ?, ?, ?, 'building', ?, 0)",
-        (
-            build_id,
-            contract.sha256,
-            contract.canonical_json,
-            source_revision.sha256,
-            started_at,
-        ),
+        (build_id, contract.sha256, contract.canonical_json, basis_sha256, started_at),
     )
-    _insert_sources(conn, source_revision)
-    conn.commit()
 
 
 def read_build_manifest(conn: sqlite3.Connection) -> BuildManifest:
@@ -1045,6 +1063,7 @@ __all__ = [
     "corpus_membership",
     "finalize_build_state",
     "initialize_build_state",
+    "initialize_ledger_build_state",
     "read_build_manifest",
     "read_completed_stages",
     "read_earned_publication_state",

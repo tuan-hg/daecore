@@ -871,8 +871,13 @@ def _stamp_candidate(
     memory: MemoryProjectionMetrics,
     embedded: _Embedded,
     decision,
+    parser_rules: bool = True,
 ) -> None:
-    """Stamp what serving, later builds and the operator read from this generation's metadata."""
+    """Stamp what serving, later builds and the operator read from this generation's metadata.
+
+    ``parser_rules`` is false for a build that reads only the files that changed: it leaves the parser rules
+    stamp as it was, since that stamp names the rules every file not read since still carries.
+    """
     conn, contract, root_config = run.conn, run.contract, run.root_config
     freshness_signature = (
         root_config.registry_signature if root_config.is_global else root_config.index_signature()
@@ -888,7 +893,8 @@ def _stamp_candidate(
         config_hash=freshness_signature,
     )
     for key, value in contract.serving_meta().items():
-        metadata.set_meta(conn, key, value)
+        if parser_rules or key != "parser_contract_version":
+            metadata.set_meta(conn, key, value)
     metadata.set_meta(
         conn,
         "memory_projection_status",
@@ -922,11 +928,12 @@ def _seal_candidate(
     memory: MemoryProjectionMetrics,
     embedded: _Embedded,
     decision,
+    parser_rules: bool = True,
 ) -> None:
     from daecore.testing.crashpoints import crashpoint
 
     with run.metrics.measure("write"):
-        _stamp_candidate(run, memory=memory, embedded=embedded, decision=decision)
+        _stamp_candidate(run, memory=memory, embedded=embedded, decision=decision, parser_rules=parser_rules)
         # Finalization is the point of no return for the checkpoint tables:
         # it drops `build_sources`/`build_manifest`/`build_stages` and seals
         # a receipt over the corpus rows as they stand. A caller that still

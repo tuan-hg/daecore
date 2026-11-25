@@ -292,6 +292,7 @@ PUBLIC_MODULES = {
         'daecore.retrieval.build.discovery',
         'daecore.retrieval.build.global_build',
         'daecore.retrieval.build.identity',
+        'daecore.retrieval.build.ledger_candidate',
         'daecore.retrieval.build.source',
         'daecore.retrieval.build.source_selection',
         'daecore.retrieval.source_snapshots',

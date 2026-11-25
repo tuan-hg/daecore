@@ -28,6 +28,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from daecore import eligibility, file_probe
+from daecore.config import SourceConfig
 from daecore.input_budget import InputBudgetExceeded
 from daecore.retrieval import file_ingest
 from daecore.retrieval.build import ledger_rows
@@ -56,6 +57,13 @@ class SweepResult:
 def next_sweep_after(last_duration: timedelta) -> timedelta:
     """How long after a sweep the next one runs: fifteen minutes, or a hundred times the sweep, if longer."""
     return max(SWEEP_INTERVAL, last_duration * 100)
+
+
+def workspace_sources(policy) -> dict[str | None, SourceConfig]:
+    """The source each lane reads a workspace's files under: each declaration by its name, discovery under None."""
+    discovered = SourceConfig('discovered', '.', origin='discovered',
+                              origin_subtype='cascade' if policy.cascade else 'convention')
+    return {**{source.name: source for source in policy.sources}, None: discovered}
 
 
 def sweep_workspace(conn, workspace_id: str, root: Path, survey_for: Callable[[], object], *, sources: Mapping,
@@ -576,4 +584,4 @@ def _time(text: str) -> datetime:
 
 __all__ = ['MASS_LOSS_FILES', 'SETTLE_ROUNDS', 'SWEEP_INTERVAL', 'PolicyResult', 'SweepResult', 'apply_policy',
            'drain', 'needs_policy_pass', 'next_sweep_after', 'owe_sweep', 'publish_approved', 'settle_candidate',
-           'sweep_workspace']
+           'sweep_workspace', 'workspace_sources']

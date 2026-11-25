@@ -369,6 +369,25 @@ def semantic_contract_for_build(
     )
 
 
+def semantic_contract_for_workspaces(
+    config,
+    workspace_configs: Iterable[object],
+    *,
+    geometry,
+    embedder_bundle_path: str | Path | None,
+) -> BuildSemanticContract:
+    """The contract a build of these workspaces is cut and embedded under; a build with no workspace has no
+    passage geometry."""
+    return semantic_contract_for_build(
+        config,
+        resolved_config_sha256=resolved_config_sha256_from_configs(workspace_configs),
+        encrypted_index=True,
+        embedder_bundle_path=embedder_bundle_path,
+        passage_counter_sha256=geometry.counter.identity if geometry is not None else "0" * 64,
+        passage_total_tokens=geometry.max_total_tokens if geometry is not None else 1,
+    )
+
+
 def stamp_index_identity(
     conn,
     config,
@@ -400,6 +419,7 @@ __all__ = [
     "resolve_staged_embedder_bundle",
     "resolved_config_sha256_from_configs",
     "semantic_contract_for_build",
+    "semantic_contract_for_workspaces",
     "source_revision_from_configs",
     "stage_embedder_bundle",
     "stage_passage_tokenizer",

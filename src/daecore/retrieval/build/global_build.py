@@ -461,8 +461,7 @@ def _seal_build_contract(config: Config, prepared, embed_lease) -> _SealedContra
     """Stage the embedder bundle and seal the semantic contract the candidate is built against."""
     from daecore.retrieval.build.identity import (
         passage_geometry_for_config,
-        resolved_config_sha256_from_configs,
-        semantic_contract_for_build,
+        semantic_contract_for_workspaces,
         source_revision_from_configs,
         stage_embedder_bundle,
     )
@@ -483,17 +482,8 @@ def _seal_build_contract(config: Config, prepared, embed_lease) -> _SealedContra
         item.config for item in prepared
     )
     def _current_semantic_contract():
-        return semantic_contract_for_build(
-            config,
-            resolved_config_sha256=resolved_config_sha256_from_configs(
-                item.config for item in prepared
-            ),
-            encrypted_index=True,
-            embedder_bundle_path=embedder_bundle,
-            passage_counter_sha256=(
-                geometry.counter.identity if geometry is not None else "0" * 64
-            ),
-            passage_total_tokens=(geometry.max_total_tokens if geometry is not None else 1),
+        return semantic_contract_for_workspaces(
+            config, (item.config for item in prepared), geometry=geometry, embedder_bundle_path=embedder_bundle,
         )
 
     contract = _current_semantic_contract()
