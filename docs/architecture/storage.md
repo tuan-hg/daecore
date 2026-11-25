@@ -84,7 +84,9 @@ is a write operation: maintenance inspects outstanding work before attempting it
 and defers an observed write-log backlog above 64 MiB to the normal writer. A
 short-lived cancellation guard interrupts native checkpoint work at its deadline,
 including when another writer grows the log after that observation; the guard
-joins before the connection is reused or closed. An interrupted checkpoint keeps
+joins before the connection is reused or closed.
+
+An interrupted checkpoint keeps
 none of its progress, so its deadline is the owner's whole remaining budget, and
 page reclamation stops halfway through that budget to leave time for its closing
 checkpoint. A single deletable payload
@@ -201,6 +203,7 @@ different launcher environments cannot split that ownership. Startup securely
 recreates missing gate storage. Its key combines enrollment with the directory's
 observed identity: moving a directory preserves the gate, while copying it
 creates an independent gate without changing the sealed payload.
+
 Retirement takes exclusive access through the same mechanism, rechecks runtime
 selection and unfinished recovery, and moves only the recorded directory
 identity into owned disposal work. An update tries to retire its predecessor

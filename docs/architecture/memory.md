@@ -60,7 +60,9 @@ into one of them or reject it as redundant. A valid, distinct body is saved even
 if similar content exists. Nearby memories are looked up only after the save
 commits, for at most eight seconds; when the lookup fails or runs out of time,
 the saved memory stands and a notice says so. Review the suggestions as possible relationships,
-not an automatic correction decision. Conversely, remembering the exact text
+not an automatic correction decision.
+
+Remembering the exact text
 of a retired record does not revive it. Outside the retry window it is refused
 with `memory_retired`, naming the record, replacement and responsible correction
 where available. Inspect the replacement and decide whether to correct it or
@@ -135,6 +137,7 @@ token. Ordinary reading and delivery leave tokens valid; authored changes,
 corrections and undo advance them. Restoring a checkpoint invalidates earlier
 tokens even if the text is identical. Adding a memory from another device gives
 it a fresh token. An exact match keeps its token on this device.
+
 A failed restore that returns the exact prior installation preserves its
 tokens. An identical retry preserves its original receipt and reports changed
 state separately. Outside the one-hour replay window, citation-history recovery
@@ -155,7 +158,9 @@ A replacement is kept out of ordinary search until the correction commits. The
 engine rechecks all named participants under the writer lock, then commits the
 changed records and correction events together. A failure before that commit
 must not expose an unfinished replacement as current. The transaction also
-queues the necessary search updates. With omitted `citations`, the
+queues the necessary search updates.
+
+With omitted `citations`, the
 correction carries the targets' citations that still resolve. It keeps their
 original evidence bindings, so changed support still reads `changed` instead
 of appearing newly verified. A citation bound to quoted words carries only when
