@@ -112,6 +112,19 @@ def test_stamps_observations_and_owed_work_read_back_as_written(conn):
             file_ledger.write_workspace(conn, broken)
 
 
+def test_each_mark_is_counted_and_a_cleared_one_is_not(conn):
+    file_ledger.write_files(conn, [LedgerFile('ws-a', 'docs/new.md', 'discovered')])
+    file_ledger.mark(conn, 'ws-a', {'docs/new.md': 'read'}, '2026-11-24')
+    file_ledger.mark(conn, 'ws-a', {'docs/new.md': 'withdraw'}, '2026-11-25')
+    marked = file_ledger.read_file(conn, 'ws-a', 'docs/new.md')
+    file_ledger.mark(conn, 'ws-a', {'docs/new.md': None}, '2026-11-26')
+    cleared = file_ledger.read_file(conn, 'ws-a', 'docs/new.md')
+
+    # The file keeps the time it began waiting while it waits.
+    assert (marked.pending, marked.queued_at, marked.mark_count) == ('withdraw', '2026-11-24', 2)
+    assert (cleared.pending, cleared.queued_at, cleared.mark_count) == (None, None, 2)
+
+
 def test_clearing_a_workspace_leaves_the_others(conn):
     other = replace(_INDEXED, workspace_id='ws-b')
     pending = LedgerFile('ws-a', 'notes/new.md', 'discovered')

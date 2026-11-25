@@ -1,6 +1,7 @@
 """The sweep: what it marks due from metadata alone, what it holds back, and what it never opens."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -259,6 +260,27 @@ def test_a_new_file_stays_due_until_it_is_read_even_across_a_restart(tmp_path):
     # The read keeps the path its owner's walk reached the file by, and the file is owed nothing more.
     assert (workspace.row('docs/new.md').selected_as, workspace.row('docs/new.md').pending) == ('new.md', None)
     assert workspace.sweep(_T0 + timedelta(minutes=2)).due == {}
+
+
+def test_a_file_marked_again_while_it_is_read_still_waits_afterwards(tmp_path, monkeypatch):
+    from daecore.retrieval.build import source as build_source
+
+    workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE})
+    workspace.write('docs/a.md', _NOTE + b'edited')
+    taken = workspace.sweep(_T0)
+    parse = build_source.parse_source_path
+
+    def edited_while_read(*args, **kwargs):
+        workspace.write('docs/a.md', _NOTE + b'edited again')
+        workspace.sweep(_T0 + timedelta(minutes=1))
+        return parse(*args, **kwargs)
+
+    monkeypatch.setattr(build_source, 'parse_source_path', edited_while_read)
+    assert workspace.drain(taken, _T0 + timedelta(minutes=1)) == {'docs/a.md': 'indexed'}
+
+    # What it read is stored, and the later mark stands: the step answered only the one it took.
+    row = workspace.row('docs/a.md')
+    assert (row.verdict_fingerprint, row.pending) == (hashlib.sha256(_NOTE + b'edited').hexdigest(), 'read')
 
 
 def test_a_file_recreated_after_a_sweep_found_it_gone_is_read_again_not_withdrawn(tmp_path):
@@ -586,8 +608,6 @@ def test_sweeps_run_every_fifteen_minutes_or_a_hundred_times_a_sweep():
 
 
 def test_a_row_the_ingestion_step_writes_while_the_sweep_compares_keeps_what_it_wrote(tmp_path):
-    import hashlib
-
     workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE, 'docs/b.md': _NOTE + b'b'})
     workspace.write('docs/a.md', _NOTE + b'edited')
     edited = sweep.SweepResult({'docs/a.md': 'changed'}, {'docs/a.md': ('declared', 'docs')}, {}, {}, True)

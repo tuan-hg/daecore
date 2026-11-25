@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS ledger_files (
     queued_at              TEXT,
     selected_as            TEXT,
     pending                TEXT CHECK (pending IS NULL OR pending IN ('read', 'confirm', 'withdraw', 'held')),
+    mark_count             INTEGER NOT NULL DEFAULT 0 CHECK (mark_count >= 0),
     PRIMARY KEY (workspace_id, source_path),
     CHECK ((lane IS 'declared') = (source_name IS NOT NULL)),
     CHECK (lane IS 'declared' OR selected_as IS NULL),
@@ -154,6 +155,8 @@ class LedgerFile:
     # complete look proved; ``confirm``, a loss that needs such a look before it is applied; ``held``, a loss a
     # data-loss guard holds until sync.
     pending: str | None = None
+    # How many times the file was marked, so a read can tell a mark made while it ran from the one it answered.
+    mark_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -234,8 +237,9 @@ def mark(conn, workspace_id: str, marks, queued_at: str) -> None:
     path to what it is owed, or to None when it is owed nothing; a waiting file keeps its first-seen time."""
     conn.executemany(
         'UPDATE ledger_files SET pending = ?, queued_at = CASE WHEN ? IS NULL THEN NULL '
-        'ELSE COALESCE(queued_at, ?) END WHERE workspace_id = ? AND source_path = ?',
-        [(pending, pending, queued_at, workspace_id, path) for path, pending in marks.items()],
+        'ELSE COALESCE(queued_at, ?) END, mark_count = mark_count + (? IS NOT NULL) '
+        'WHERE workspace_id = ? AND source_path = ?',
+        [(pending, pending, queued_at, pending, workspace_id, path) for path, pending in marks.items()],
     )
 
 

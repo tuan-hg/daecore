@@ -308,17 +308,30 @@ class _Step:
         return replace(row, verdict_size=row.observed_size, verdict_mtime_ns=row.observed_mtime_ns,
                        verdict_identity=row.observed_identity, verdict_at=row.observed_at)
 
+    def _keeping_later_mark(self, row: LedgerFile) -> LedgerFile:
+        """``row``, keeping what the file is owed when a sweep marked it after this step took it: the step answered
+        the mark it took, not that one. Run inside the write transaction."""
+        current = file_ledger.read_file(self.conn, self.workspace_id, self.key)
+        if current is None:
+            return row
+        taken = self.row.mark_count if self.row is not None else None
+        if current.pending is not None and current.mark_count != taken:
+            row = replace(row, pending=current.pending, queued_at=current.queued_at)
+        return replace(row, mark_count=current.mark_count)
+
     def _write(self, row: LedgerFile, change: file_passages.PassageChange | None = None) -> None:
         """Write the passage change and the row in one transaction.
 
         The row keeps the path its owner's walk reached the file by while it keeps that owner: a read does not see it.
-        A file still waiting, after a failed read, waits for its next turn with this step; any other is owed nothing.
+        A file still waiting, after a failed read, waits for its next turn with this step; any other is owed nothing,
+        unless it was marked again while this step read it.
         """
         if self.row is not None and (self.row.lane, self.row.source_name) == (row.lane, row.source_name):
             row = replace(row, selected_as=self.row.selected_as)
         row = replace(row, pending='read' if row.queued_at is not None else None)
-        self.conn.execute('BEGIN')
+        self.conn.execute('BEGIN IMMEDIATE')
         try:
+            row = self._keeping_later_mark(row)
             if change is not None:
                 file_passages.apply_change(self.conn, self.conn.cursor(), change)
             file_ledger.write_files(self.conn, [row])
