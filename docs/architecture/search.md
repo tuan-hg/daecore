@@ -287,7 +287,7 @@ does not establish a complete total.
 `inspect` looks up a returned identity for full text and optional details. A
 `doc_` file or heading is read from its indexed text, in bounded pages; memory's
 optional related `bodies` page separately from its own whole body. See
-[inspection and continuation](../usage.md#read-beyond-a-preview). Exact inspection
+[inspection and continuation](../reference/mcp-tools.md#inspect). Exact inspection
 does not replace a stale identity with similar content. Each refused identity
 names what is known, with the same code in every tool: `invalid_id` for text that
 is not an id a read tool returns, `not_found` for an id or prefix that names

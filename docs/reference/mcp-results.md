@@ -132,6 +132,144 @@ history; those records can also be inspected directly by their own IDs. A known
 empty source
 neighborhood adds no context block; a failed lookup is reported as unknown.
 
+## Select records and follow their evidence
+
+The [tool reference](mcp-tools.md) describes each read. This section adds what
+holds across them.
+
+`browse` is the first choice for exact selection and chronology. To trace a
+topic's saved versions from the oldest:
+
+```json
+{
+  "query": {
+    "where": {
+      "contains": "preview build",
+      "match": "all",
+      "id_prefix": ["mem_"],
+      "state": "all"
+    },
+    "order": "oldest_first"
+  }
+}
+```
+
+- **An empty listing is not absence.** It carries a `no_match` notice that
+  suggests changes to the query.
+- **Where selectors go.** Browse and statistics take `id_prefix`,
+  `recorded_from` and `recorded_to` inside `where`; recall takes them at the
+  top level.
+- **Dates.** Date bounds are inclusive local calendar days from 1601-01-03
+  through 9999-12-28. Times show in local time to the second, with the offset
+  in force at that moment, a source's timestamps included; a date written
+  without a time shows as written. `time_precision: "day"` means no time within
+  that day is known. These dates say when text was written, not when an event
+  it mentions happened.
+- **Suggested next calls.** Read replies end with `next`: up to three calls, each
+  with its `reason`. An entry that serves several items leaves their `id` out
+  for you to add. Recall's first entry can be a listing that keeps the date
+  bounds, record kinds and workspace selection; that listing needs the chosen
+  words, not the meaning of the question.
+- **Sizes.** `size` counts a record's own text in characters, from where any
+  title or heading frame its source added ends.
+- **Known ids keep their scope.** Inspecting a document or passage by id checks
+  enabled-workspace access and agent-memory consent; it does not narrow the id
+  to the request's current workspace.
+
+### Mentions and citations
+
+Ids written in an owned memory body or active note are mentions: `mem_`, `imp_`,
+`corp_` and `doc_`, followed by 8 to 64 lowercase hexadecimal characters. Prose
+and inline code count; code blocks, comments and front matter do not. A mention
+resolves among visible targets when read, an ambiguous prefix is refused, and a
+mention does not follow a replacement. Cite only what a claim rests on, and
+write the id of a memory it replaces or only names as a mention: a citation to
+a retired memory reads `gone`, and the correction itself records the
+replacement.
+
+When `support` flags a citation, check the source, then repair it with
+`update_citations`:
+
+| Status | Repair |
+|---|---|
+| `changed`, and the source still supports the claim | Renew it by its edge id, binding it to the source as it reads now |
+| `moved` | Edit it in place by its edge id, with the target and quotes it should have now |
+| `gone`, because the source no longer exists | Remove it |
+| The claim is wrong | Correct the memory instead |
+
+A repair block cuts a path longer than 160 bytes and marks it
+`target_path_truncated` or `moved_to_truncated`; `inspect` shows the path whole.
+The store keeps the citations a correction added without recording whether each
+was carried over or named in the request, and does not keep the ones it
+dropped: `correct_memory`'s reply is the only place those two lists appear.
+Inspecting a correction by its `corr_` id counts a memory the read cannot open
+rather than naming it, and a correction none of whose memories opens is not
+found. An undone correction keeps its id, its dates and the memories it
+restored; its reason and a removed replacement are gone.
+
+### Notes
+
+A note carries no citations: it points at a memory, passage or document by
+writing its id, and evidence for a claim belongs in the memory's own citations.
+Editing a note overwrites its text and withdrawing deletes it; neither keeps the
+earlier text. Its `note_id`, which recall and browse previews also show, names
+it for an edit or a withdrawal. Notes stay on a retired memory and return with
+it when the correction is reverted. On imported memory, a note survives a
+heading change and is deleted when its passage's words change or the passage
+goes.
+
+### Code references
+
+A memory's code references are the file paths, code names and command flags its
+text mentions. Daecore tracks them for owned memories only; an imported memory
+is kept by its agent and has none.
+
+- **What counts.** Daecore's own record ids and plurals of capitals in prose,
+  such as `RFCs`, count only when the memory calls or indexes them. A test
+  selector such as `tests/test_x.py::test_y` names only its file. A path
+  outside every enabled workspace is set aside until one holds it, and scans
+  never expand `~`.
+- **When a reference is flagged.** `support.code_references.missing` counts
+  references present after the memory was saved and absent across complete
+  workspace scans for at least 24 hours; `since` is the latest disappearance. A
+  reference still present in another registered workspace does not qualify,
+  and unknown coverage, such as an interrupted scan, cannot establish absence.
+- **Timing.** Scans run hourly while Daecore runs, so a warning can arrive later
+  than 24 hours. Each check publishes its results whole, and every view shows
+  the last published results until the next, through a restart too.
+- **What to do.** Check the current code before deciding the claim is outdated.
+  `inspect` with `include: ["code_references"]` lists each reference and its
+  workspaces. A correction clears the warning and starts new observations for
+  its replacement; a note alone does not. The warning changes neither ranking
+  nor tier. `browse` with `where: {"code_references": "flagged"}` lists every
+  flagged memory, and `fetch_stats` counts them.
+
+### Review queues
+
+`health` reads its two review queues only when `include` names them, and
+`daecore memory health` shows both:
+
+- **`code_references`** counts the flagged memories, references missing
+  everywhere for less than a day, references awaiting a check
+  (`awaiting_check`) since the memory's text was saved, undone or released
+  from a hold, and those the last check found inconclusive (`inconclusive`),
+  because a file being saved could hold them. `health` shows the first five
+  flagged memories, most recently missing first, and says `complete: false`
+  until the first check publishes. `daecore memory health` also counts the
+  references out of view: what the checks can see changed in a way that could
+  hide them. `daecore memory health -v` and `health` with `telemetry` count the
+  references no registered workspace ever held (`not_tracked`), which are never
+  a problem; `telemetry` also counts those out of view (`out_of_view`).
+- **`citations`** counts visible current citations whose support is changed,
+  gone or probably moved; pending evaluation is separate. `health` gives the
+  first five memories holding them, owned first, worst first, then newest, each
+  with the repair its worst citation needs, and its `next` names the `browse`
+  call that lists them all; `daecore memory health -v` lists every one.
+
+These counts describe indexed support, not verified truth. While a forget is due
+but not yet applied, both leave citations out rather than read memory it will
+erase, and `health` names the queue it could not read.
+
 ## Follow corrections without treating old wording as current
 
 | Situation | What the reply means |
