@@ -45,12 +45,12 @@ def tree(tmp_path) -> Path:
     return root
 
 
-def _documents() -> WalkRules:
+def _documents(**changes) -> WalkRules:
     """A walk like discovery's: one spelling of each folder, folders its policy prunes, Markdown files only."""
     return WalkRules(recursive=True, skip_dirs=INTRINSIC_SKIP_DIRS,
                      directory_prune_reason=lambda rel: (
                          'pruned by the test' if rel.endswith('/skip') or rel == '1-pruned' else None),
-                     keep_file=lambda rel: rel.endswith('.md'))
+                     keep_file=lambda rel: rel.endswith('.md'), **changes)
 
 
 def _names(**changes) -> WalkRules:
@@ -58,18 +58,36 @@ def _names(**changes) -> WalkRules:
     return WalkRules(recursive=True, skip_dirs=INTRINSIC_SKIP_DIRS, preserve_aliases=True, **changes)
 
 
+def _folder(path: Path) -> Path:
+    """A folder as the walk lists it."""
+    return filesystem_walk.logical_path(filesystem_walk.physical_path(path))
+
+
 @contextmanager
-def _listings():
-    """Count the listings of each folder, by the path it was listed through."""
+def _listings(unlistable: Path | None = None):
+    """Count the listings of each folder, by the path it was listed through; ``unlistable`` cannot be listed."""
     real, listed = filesystem_walk.os.scandir, Counter()
 
     def scandir(path):
+        if unlistable is not None and filesystem_walk.logical_path(path) == _folder(unlistable):
+            raise PermissionError(13, 'Access is denied')
         listed[filesystem_walk.logical_path(path)] += 1
         return real(path)
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(filesystem_walk.os, 'scandir', scandir)
         yield listed
+
+
+def _seen(result) -> tuple:
+    """A walk's files, by name and by the file each leads to, and its report."""
+    return [(item.rel_path, filesystem_walk.resolved_logical_path(item.path)) for item in result.files], result.report
+
+
+def _alone(root: Path, rules: WalkRules) -> tuple:
+    """What a walk of a caller's own, from its start, sees."""
+    options = {field.name: getattr(rules, field.name) for field in dataclasses.fields(rules) if field.name != 'start'}
+    return _seen(walk_files(root / rules.start, containment_root=root, **options))
 
 
 def test_each_caller_gets_what_its_own_walk_gives(tree):
@@ -92,13 +110,79 @@ def test_each_caller_gets_what_its_own_walk_gives(tree):
 def test_each_folder_is_listed_once_for_every_caller(tree):
     with _listings() as separately:
         for rules in (_documents(), _names()):
-            walk_files(tree, **{field.name: getattr(rules, field.name) for field in dataclasses.fields(rules)})
+            _alone(tree, rules)
     with _listings() as together:
         walk_shared(tree, (_documents(), _names()))
 
     # Folders both walks list are listed once; a spelling only one walk follows is listed for that walk alone.
     assert set(together) == set(separately) and set(together.values()) == {1}
-    assert separately[filesystem_walk.logical_path(filesystem_walk.physical_path(tree / 'a'))] == 2
+    assert separately[_folder(tree / 'a')] == 2
+
+
+def test_a_caller_that_starts_below_the_root_sees_what_its_own_walk_from_there_sees(tree):
+    (tree.parent / 'elsewhere' / 'sub').mkdir(parents=True)
+    (tree.parent / 'elsewhere' / 'sub' / 'eight.md').write_text('eight', encoding='utf-8')
+    _alias(tree / 'out', tree.parent / 'elsewhere')
+    starts = (_documents(start='a'), _documents(start='a', max_depth=1), _names(start='z-alias'),
+              _documents(start='b'), _names(start='b', should_descend=lambda rel: rel != 'skip'),
+              _documents(start='b/skip'), _documents(start='gone'), _documents(start='out'),
+              _documents(start='out/sub'))
+    alone = [_alone(tree, rules) for rules in starts]
+
+    shared = [_seen(outcome.result()) for outcome in walk_shared(tree, (_documents(), _names(), *starts))[2:]]
+
+    assert shared == alone
+    # A start's paths, depth and alias records begin at its folder, even when the walk reached it through a link,
+    # or through a folder another caller's policy pruned; its depth counts from there, so a depth of one still
+    # reaches deep/, and its policy sees its own paths, so skip/ is no longer the documents walk's */skip. A start
+    # that is not there is unlisted, and one leading out of the workspace is not walked.
+    whole, shallow, linked, below_alias, kept_out, pruned, gone, out, below_out = shared
+    assert [name for name, _ in whole[0]] == ['deep/three.md', 'one.md']
+    assert [name for name, _ in shallow[0]] == ['deep/three.md', 'one.md']
+    assert [name for name, _ in linked[0]] == ['deep/three.md', 'one.md', 'two.py']
+    assert ('deep/up', 'cycle') in {(issue.rel_path, issue.kind) for issue in linked[1].issues}
+    assert [name for name, _ in below_alias[0]] == ['four.md', 'skip/five.md']
+    assert [name for name, _ in kept_out[0]] == ['four.md']
+    assert [name for name, _ in pruned[0]] == ['five.md']
+    assert (gone[1].complete, gone[1].error, [(issue.rel_path, issue.kind) for issue in gone[1].issues]) == (
+        False, 'FileNotFoundError', [('.', 'unlisted')])
+    for seen in (out, below_out):
+        assert (seen[0], [(issue.rel_path, issue.kind) for issue in seen[1].issues]) == ([], [('.', 'outside')])
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows compares names without regard to case')
+def test_a_start_spelled_in_another_case_joins_the_walk(tree):
+    alone = _alone(tree, _documents(start='A'))
+
+    with _listings() as listed:
+        started = walk_shared(tree, (_documents(), _documents(start='A')))[1]
+
+    assert _seen(started.result()) == alone and listed[_folder(tree / 'a')] == 1
+
+
+def test_callers_that_start_at_one_folder_list_it_once(tree):
+    rules = (_documents(), _names(), _documents(start='a'), _names(start='a'), _documents(start='b/skip'))
+    with _listings() as separately:
+        for item in rules:
+            _alone(tree, item)
+    with _listings() as together:
+        walk_shared(tree, rules)
+
+    assert set(together) == set(separately) and set(together.values()) == {1}
+    assert separately[_folder(tree / 'a')] == 4
+
+
+def test_a_start_is_walked_when_the_folders_above_it_cannot_be_listed(tree):
+    starts = (_documents(start='a'), _names(start='a'), _names(start='a/deep'))
+    alone = [_alone(tree, rules) for rules in starts]
+
+    with _listings(unlistable=tree) as listed:
+        root, *started = walk_shared(tree, (_documents(), *starts))
+
+    assert [(issue.rel_path, issue.kind) for issue in root.result().report.issues] == [('.', 'unlisted')]
+    assert [_seen(outcome.result()) for outcome in started] == alone
+    # Callers that start at one folder begin there together, and the deeper start joins where their walk reaches it.
+    assert listed[_folder(tree / 'a')] == listed[_folder(tree / 'a' / 'deep')] == 1 and set(listed.values()) == {1}
 
 
 def test_a_limit_or_cancellation_ends_only_its_callers_walk(tree):
