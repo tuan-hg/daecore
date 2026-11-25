@@ -155,10 +155,18 @@ def test_existing_generation_keeps_corpus_mirror_and_unrelated_obligations(homes
                 return [tuple(r) for r in conn.execute(
                     'SELECT c.*,v.embedding_ref FROM chunks c JOIN chunk_vectors v ON c.rowid=v.rowid '
                     "WHERE c.memory_id IS NULL OR c.memory_id LIKE 'imp_%' ORDER BY c.id")]
+
+        def file_ledger():
+            # The documents' rows and each workspace's record: a transfer reads and indexes no document.
+            with closing(connections.open_db_readonly(config.index_path)) as conn:
+                return ([tuple(r) for r in conn.execute('SELECT * FROM ledger_files ORDER BY workspace_id, source_path')],
+                        [tuple(r) for r in conn.execute('SELECT * FROM ledger_workspaces ORDER BY workspace_id')])
         mirror = next(r for r in homes.read_store(homes.destination, DESTINATION_USER)['records'].values()
                       if r.id.startswith('imp_'))
         homes.remember_on_source(mirror.content)
         before_chunks = retained_chunks()
+        before_ledger = file_ledger()
+        assert before_ledger[0] and before_ledger[1]
         with closing(connections.open_db_readonly(config.index_path)) as conn:
             assert conn.execute('SELECT 1 FROM chunks WHERE memory_id IS NULL').fetchone()
             assert conn.execute("SELECT 1 FROM chunks WHERE memory_id LIKE 'imp_%'").fetchone()
@@ -177,6 +185,7 @@ def test_existing_generation_keeps_corpus_mirror_and_unrelated_obligations(homes
     with homes.as_destination(), closing(MemoryStore(load_config())) as store:
         assert resolve_index_path(load_config().index_path) == generation
         assert retained_chunks() == before_chunks
+        assert file_ledger() == before_ledger
         assert withdrawals.pending() == before_withdrawals
         assert store.database.pending_projection() == before_work
         assert store.observe(kept).memory_revision == revision

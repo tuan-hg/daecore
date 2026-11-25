@@ -606,3 +606,135 @@ def test_a_burst_that_drops_events_ends_with_every_changed_file_marked_due(tmp_p
     result = workspace.sweep(_T0 + timedelta(minutes=1))
     assert result.due == {key: 'changed' for key in files}
     assert workspace.workspace().sweep_owed_at is None
+
+
+_BUILT = {'docs/locked.md': _NOTE + b'locked', 'docs/sibling.md': _NOTE + b'sibling', 'docs/gone.md': _NOTE + b'gone',
+          'docs/stable.md': _NOTE + b'stable', 'docs/restless.md': _NOTE + b'restless',
+          'notes/open.md': _NOTE + b'open', 'notes/private/hidden.md': _NOTE + b'hidden'}
+
+
+@contextmanager
+def _candidate(workspace: _Workspace):
+    """A private candidate generation copied from the served index, and a connection to it."""
+    from daecore.storage.index import generations
+
+    index_path = load_config(repo_root=workspace.root).index_path
+    target = generations.begin_generation(index_path)
+    with closing(connections.open_db(index_path)) as served, closing(connections.open_db(target)) as copy:
+        served.backup(copy)
+    with closing(connections.open_db(target)) as conn:
+        yield target, conn
+
+
+def _switch(workspace: _Workspace, target: Path) -> None:
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+    from daecore.storage.index import generations
+
+    with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
+        generations.commit_generation(load_config(repo_root=workspace.root).index_path, target)
+
+
+@contextmanager
+def _unlistable(workspace: _Workspace, folder: str):
+    from daecore import filesystem_walk
+    from daecore.filesystem_walk import logical_path
+
+    real, blocked = filesystem_walk.os.scandir, (workspace.root / folder).resolve()
+
+    def scandir(path):
+        if logical_path(path) == blocked:
+            raise PermissionError(13, 'denied', str(path))
+        return real(path)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(filesystem_walk.os, 'scandir', scandir)
+        yield
+
+
+@pytest.mark.parametrize('interrupted', ['before the switch', 'after the switch'])
+def test_an_ordinary_build_publishes_what_settled_and_owes_the_rest(tmp_path, interrupted):
+    workspace = _Workspace(tmp_path, _BUILT, stanza=_DECLARED.format(name='docs') + _DISCOVERY)
+    sources = workspace.sources()
+    edits = [0]
+
+    def restless(chunks: list[dict]) -> dict[str, bytes]:
+        # Saved again each time it is read, so it never settles while the build runs.
+        if any(chunk.get('source_path') == 'docs/restless.md' for chunk in chunks):
+            edits[0] += 1
+            workspace.write('docs/restless.md', _NOTE + f'restless {edits[0]}'.encode())
+        return _embed(chunks)
+
+    # While the build runs: a sibling is edited, a file is deleted, another is edited and held open by another
+    # program, a file is added, and a subtree stops being listable.
+    workspace.write('docs/sibling.md', _NOTE + b'sibling edited')
+    workspace.write('docs/locked.md', _NOTE + b'locked edited')
+    workspace.write('docs/new.md', _NOTE + b'new')
+    workspace.write('docs/restless.md', _NOTE + b'restless 0')
+    (workspace.root / 'docs' / 'gone.md').unlink()
+    with _candidate(workspace) as (target, conn), _locked('locked.md'), _unlistable(workspace, 'notes/private'):
+        result = sweep.settle_candidate(
+            workspace.config, conn, 'ws-a', workspace.root, survey_for=workspace.survey, sources=sources,
+            source_for=lambda _key, lane, owner: sources[owner if lane == 'declared' else None], embed=restless,
+            now=_T0)
+        rows = file_ledger.read_files(conn, 'ws-a')
+        owed = file_ledger.read_workspace(conn, 'ws-a')
+
+    assert result.due == {'docs/restless.md': 'changed'} and owed.sweep_owed_reason == 'files still due at publication'
+    assert (rows['docs/sibling.md'].verdict, rows['docs/new.md'].verdict, 'docs/gone.md' in rows) == (
+        'indexed', 'indexed', False)
+    # Held open: out of date, its last good passages kept, and its own retry time instead of a mark.
+    assert (rows['docs/locked.md'].verdict, rows['docs/locked.md'].attempt_cause) == ('indexed', 'input_unreadable')
+    # Not listable: its file keeps its row, and nothing is concluded about it.
+    assert rows['notes/private/hidden.md'].verdict == 'indexed' and 'notes/private/hidden.md' in result.unexamined
+
+    if interrupted == 'after the switch':
+        _switch(workspace, target)
+        # The publisher stops before any worker runs; the published generation still owes its sweep, and the
+        # held-open file's wait has run out by then.
+        assert workspace.workspace().sweep_owed_reason == 'files still due at publication'
+        expected = {'docs/restless.md': 'changed', 'docs/locked.md': 'retry'}
+    else:
+        # The candidate is never published: the served generation still finds everything that changed.
+        expected = {'docs/sibling.md': 'changed', 'docs/locked.md': 'changed', 'docs/new.md': 'new',
+                    'docs/restless.md': 'changed', 'docs/gone.md': 'gone'}
+    later = _T0 + timedelta(hours=1)
+    result = workspace.sweep(later)
+    assert result.due == expected
+    assert set(workspace.drain(result, later).values()) <= {'indexed', 'withdrawn'}
+    assert workspace.workspace().sweep_owed_at is None
+
+
+def test_an_approved_list_publishes_exactly_its_files_and_the_rest_arrives_afterwards(tmp_path):
+    workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE + b'a', 'docs/b.md': _NOTE + b'b'})
+    sources = workspace.sources()
+    approved = {'docs/a.md': ('declared', 'docs'), 'docs/b.md': ('declared', 'docs')}
+    (workspace.root / 'docs' / 'b.md').unlink()
+    workspace.write('docs/later.md', _NOTE + b'later')
+
+    with _candidate(workspace) as (target, conn):
+        done = sweep.publish_approved(workspace.config, conn, 'ws-a', workspace.root, approved,
+                                      source_for=lambda _key, _lane, owner: sources[owner], embed=_embed, now=_T0)
+        rows = file_ledger.read_files(conn, 'ws-a')
+    _switch(workspace, target)
+
+    # The approved file that has gone is recorded as gone; the file added after the approval is not published.
+    assert ({key: outcome.action for key, outcome in done.items()}, set(rows)) == (
+        {'docs/a.md': 'reused', 'docs/b.md': 'withdrawn'}, {'docs/a.md'})
+    assert workspace.workspace().sweep_owed_reason == 'files the approval did not list'
+    result = workspace.sweep(_T0 + timedelta(minutes=1))
+    assert result.due == {'docs/later.md': 'new'} and workspace.workspace().sweep_owed_at is None
+
+
+def test_a_restore_publishes_its_sealed_candidate_and_reads_later_changes_afterwards(tmp_path):
+    workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE + b'a'})
+    with _candidate(workspace) as (target, conn):
+        # The candidate's document evidence is sealed for the proof; an edit after the seal is not read into it.
+        sealed = file_ledger.read_files(conn, 'ws-a')
+        workspace.write('docs/a.md', _NOTE + b'a edited after the seal')
+        sweep.owe_sweep(conn, 'ws-a', 'changes after the restore seal', _T0)
+        assert file_ledger.read_files(conn, 'ws-a') == sealed
+    _switch(workspace, target)
+
+    assert workspace.workspace().sweep_owed_reason == 'changes after the restore seal'
+    assert workspace.sweep(_T0 + timedelta(minutes=1)).due == {'docs/a.md': 'changed'}

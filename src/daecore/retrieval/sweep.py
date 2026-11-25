@@ -10,6 +10,12 @@ Withdrawals are guarded against data loss: nothing is withdrawn on the strength 
 cannot be listed; a root or declaration that held more than ten files and lost them all at once, and a
 declaration that held passages and now matches nothing, are held and reported until ``daecore sync`` applies
 them.
+
+A build ends in one of three ways. An ordinary build settles its candidate against the workspace a bounded
+number of times and leaves what is still due as a sweep owed in the candidate. A setup or ``add`` build reads
+exactly its approved files and owes a sweep for the rest. A restore publishes the candidate whose evidence its
+proof sealed and owes a sweep for what changed after the seal. A transfer builds no document candidate and
+changes no row.
 """
 from __future__ import annotations
 
@@ -32,6 +38,8 @@ from daecore.storage.index.file_ledger import LedgerFile, LedgerWorkspace
 MASS_LOSS_FILES = 10
 # Sweeps run at most this often, and never more often than a hundred times the last warm sweep's duration.
 SWEEP_INTERVAL = timedelta(minutes=15)
+# How many times an ordinary build reads again what changed while it ran, before it leaves the rest owed.
+SETTLE_ROUNDS = 3
 
 
 @dataclass(frozen=True)
@@ -364,9 +372,49 @@ def drain(config, conn, workspace_id: str, root: Path, result: SweepResult, *, s
     return done
 
 
+def settle_candidate(config, conn, workspace_id: str, root: Path, *, survey_for: Callable[[], object],
+                     sources: Mapping, source_for: Callable, embed: file_ingest.Embed, now: datetime,
+                     rounds: int = SETTLE_ROUNDS) -> SweepResult:
+    """End an ordinary build: look at the workspace again and bring the candidate up to it, a bounded number of
+    times.
+
+    Each round compares the candidate's rows with a fresh survey, then reads or withdraws what differs. A file
+    that keeps changing never holds the build: what is still due after the last round is left to a sweep the
+    candidate records as owed, so it survives the generation switch, an interrupted publication and a
+    publisher that exits before any worker runs. A failed read keeps its own retry time and needs no mark.
+    Returns the last comparison.
+    """
+    result = sweep_workspace(conn, workspace_id, root, survey_for(), sources=sources, now=now)
+    for _ in range(rounds):
+        if not result.due:
+            break
+        drain(config, conn, workspace_id, root, result, source_for=source_for, embed=embed, now=now)
+        result = sweep_workspace(conn, workspace_id, root, survey_for(), sources=sources, now=now)
+    if result.due:
+        owe_sweep(conn, workspace_id, 'files still due at publication', now)
+    return result
+
+
+def publish_approved(config, conn, workspace_id: str, root: Path, approved: Mapping[str, tuple[str, str | None]], *,
+                     source_for: Callable, embed: file_ingest.Embed,
+                     now: datetime) -> dict[str, file_ingest.IngestResult]:
+    """End a setup or ``add`` build: read exactly the approved files, each under its approved lane and owner.
+
+    An approved file that has gone since the approval is recorded as gone and gets no row. A file that appeared
+    after the approval is not added here: the candidate owes a sweep, so it arrives once the candidate is
+    published, through automatic sync or ``daecore sync``.
+    """
+    done = {key: file_ingest.ingest_file(config, source_for(key, *owner), Path(root) / key, conn=conn, embed=embed,
+                                         now=now)
+            for key, owner in sorted(approved.items())}
+    owe_sweep(conn, workspace_id, 'files the approval did not list', now)
+    return done
+
+
 def _time(text: str) -> datetime:
     return datetime.fromisoformat(text)
 
 
-__all__ = ['MASS_LOSS_FILES', 'SWEEP_INTERVAL', 'PolicyResult', 'SweepResult', 'apply_policy', 'drain',
-           'needs_policy_pass', 'next_sweep_after', 'owe_sweep', 'sweep_workspace']
+__all__ = ['MASS_LOSS_FILES', 'SETTLE_ROUNDS', 'SWEEP_INTERVAL', 'PolicyResult', 'SweepResult', 'apply_policy',
+           'drain', 'needs_policy_pass', 'next_sweep_after', 'owe_sweep', 'publish_approved', 'settle_candidate',
+           'sweep_workspace']
