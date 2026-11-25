@@ -126,14 +126,19 @@ approval policy still applies to the tools' read-only and destructive hints.
 
 A new host session loads its configured instructions and connection. Confirm
 that the host can call `health`: written configuration, a ready service and a
-connected host are separate checks. A session that is open during an update
-stays connected, and its calls reach the new version. What it knows about the
-tools can stay behind: the server instructions are those it started with, and a
-host can keep showing its first tool descriptions even after it receives MCP's
-tool-change notice. Codex ignores that notice by default. Reconnect, or start a
-new session, when you need the new instructions and descriptions. Until then, a
-call whose arguments a tool no longer takes is refused, and the refusal carries
-the tool's current argument schema, so the agent can rebuild the call from it.
+connected host are separate checks.
+
+A session that is open during an update stays connected, and its calls reach the
+new version, but what it knows about the tools can stay behind:
+
+- Its server instructions are the ones it started with.
+- A host can keep showing its first tool descriptions even after MCP's
+  tool-change notice, and Codex ignores that notice by default.
+- A call whose arguments a tool no longer takes is refused, and the refusal
+  carries the tool's current argument schema, so the agent can rebuild the call.
+
+Reconnect, or start a new session, when you need the new instructions and
+descriptions.
 
 ## Setup skill and other MCP hosts
 
