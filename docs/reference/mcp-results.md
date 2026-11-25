@@ -33,7 +33,7 @@ Every reply has `outcome` and `duration_ms`, the server's processing time in
 milliseconds. A refusal or error has one `error` object containing `code`,
 `message`, `retryable`, `action` and `action_by`. One cause has one `code` in every
 tool. `action` is the next step, written to be carried out as it stands, and
-`action_by` says whether the agent or the operator takes it. An `invalid_request`
+`action_by` says who takes it: `agent`, or `operator`, meaning you. An `invalid_request`
 also names the argument at fault in `field`, such as `targets[1].id` or
 `query.order`. A committed write
 with unavailable search publication still reports its saved outcome and a notice.

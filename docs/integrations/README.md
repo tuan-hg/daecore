@@ -106,12 +106,12 @@ instructions outside its markers.
 After MCP connects, the server supplies compact instructions and descriptions
 of its available tools. `daecore://capabilities` supplies the complete shared
 instructions and capability details when the host can read MCP resources.
-It opens with runtime admission, then capability families with callable ones
-first. Each family leads with its purpose and when to use or avoid it. A
-`suggest-only` or `report-only` family does not promise an agent-callable tool.
-The Runtime health family reads operational state; runtime changes remain with
-the operator. Being listed as callable does not bypass readiness, encryption or
-approval checks.
+It opens with whether only `health` is being served, as when the encrypted
+store is locked, and the repair to try. Then it groups the tools by purpose into
+capability families, callable ones first, each with when to use or avoid it. A `suggest-only` or `report-only` family has no tool the
+agent can call. The Runtime health family only reads the installation's state;
+changing the installation stays with you. Being listed as callable does not
+bypass readiness, encryption or approval checks.
 
 Code consumers can follow `result_contracts.uri` to the versioned result catalog
 and fetch an individual tool's JSON Schema. The [reply contract guide](../reference/mcp-results.md)

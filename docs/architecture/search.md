@@ -139,7 +139,7 @@ keeps results from the top until one falls below 75%, within a ceiling of 20.
 Scores are unusable when calibration is unavailable or incompatible, the ranking
 lacks the required healthy scores, or reranking is turned off. Then nothing
 estimates relevance, and the reply names reranking turned off apart from a
-failure, since that is the operator's choice. When the query embedder did not run,
+failure, since turning it off is your choice. When the query embedder did not run,
 keyword matching alone found the candidates, so the list stays short. Search does
 not invent filler to reach a target size.
 
