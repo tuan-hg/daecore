@@ -68,13 +68,22 @@ def stored_passages(conn, source_path: str, workspace_id: str) -> tuple[dict[str
     return {str(row[0]): str(row[1]) for row in rows}, frozenset(str(row[0]) for row in parents)
 
 
+def project_source_chunks(config, source, chunks: list[dict], *, corpus, workspace_id: str, git_state=None,
+                          date_cache=None) -> None:
+    """Prepare one file's canonical inputs and dates, then stamp its workspace and project it, in place.
+
+    A caller reading many files shares ``git_state`` and ``date_cache`` across them.
+    """
+    build_source.prepare_corpus_chunks(config, chunks, git_state=git_state, date_cache=date_cache)
+    for chunk in chunks:
+        chunk["workspace_id"] = workspace_id
+    corpus.projector.project_source(chunks, source)
+
+
 def project_file(config, source, canonical_chunks: list[dict], *, corpus, geometry, workspace_id: str,
                  parse_outcome) -> tuple[list[dict], list[dict], object | None]:
     """Prepare canonical inputs and dates, then project and cut passages; return them with the file's document."""
-    build_source.prepare_corpus_chunks(config, canonical_chunks)
-    for chunk in canonical_chunks:
-        chunk["workspace_id"] = workspace_id
-    corpus.projector.project_source(canonical_chunks, source)
+    project_source_chunks(config, source, canonical_chunks, corpus=corpus, workspace_id=workspace_id)
     if geometry is None:
         raise AssertionError("projected source has no passage geometry")
     with stage('packing'):
@@ -150,4 +159,5 @@ def apply_change(conn, cur, change: PassageChange) -> int:
     return now_epoch
 
 
-__all__ = ['PassageChange', 'apply_change', 'check_index_contracts', 'plan_change', 'project_file', 'stored_passages']
+__all__ = ['PassageChange', 'apply_change', 'check_index_contracts', 'plan_change', 'project_file',
+           'project_source_chunks', 'stored_passages']

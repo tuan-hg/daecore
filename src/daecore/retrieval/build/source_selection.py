@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import dataclasses
-import hashlib
 import sys
 import time
 from collections import deque
@@ -42,7 +41,7 @@ class CapturedSources:
 
     def dependency_texts(self):
         """Use the same parser/document meaning without embeddings or ranking."""
-        from daecore.documents.record_units import record_dependency_texts
+        from daecore.documents.record_units import document_dependency_texts
         from daecore.retrieval.build.source import iter_workspace_chunk_windows
         from daecore.retrieval.document_projection import CorpusPass
 
@@ -60,25 +59,13 @@ class CapturedSources:
                                                       on_projected=projected)) as windows:
                 for _window in windows:
                     while documents:
-                        document = documents.popleft()
-                        units = (record_dependency_texts(document.id, document.record_units)
-                                 if document.outline is None else
-                                 [(document.id, hashlib.sha256(document.outline.text.encode('utf-8')).hexdigest(),
-                                   document.outline.text)])
-                        for identity, digest, text in units:
-                            yield identity, document.id, document.format, digest, text
+                        yield from document_dependency_texts(documents.popleft())
             discovery.validated_source_snapshots(item.config)
 
-    @contextmanager
     def dependency_view(self):
-        from daecore.memory.correction_dependencies import source_dependencies
-        from daecore.operations.context import current_operation_context
+        from daecore.memory.correction_dependencies import source_view
 
-        context = current_operation_context()
-        deadline = context.deadline_monotonic if context is not None else None
-        with closing(self.dependency_texts()) as texts:
-            references = source_dependencies(texts, deadline=deadline)
-        yield references, deadline
+        return source_view(self.dependency_texts())
 
 @contextmanager
 def capture_sources(config, registry, *, workspace_config_overrides=None, allow_empty=False):

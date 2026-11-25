@@ -27,6 +27,18 @@ def decode_record_units(data: bytes | str) -> tuple[str, ...]:
 
 
 def record_dependency_texts(document_id: str, units: tuple[str, ...]):
-    """Stable units shared by frozen source proofs and retained index reads."""
+    """Stable units shared by source proofs and retained index reads."""
     for ordinal, text in enumerate(units):
         yield f'{document_id}/record/{ordinal}', hashlib.sha256(text.encode('utf-8')).hexdigest(), text
+
+
+def document_dependency_texts(document):
+    """A parsed document's complete units for a dependency proof, as an index that stores it reads them back: unit
+    ID, document ID, format, digest, text."""
+    if document.outline is None:
+        units = record_dependency_texts(document.id, document.record_units)
+    else:
+        text = document.outline.text
+        units = ((document.id, hashlib.sha256(text.encode('utf-8')).hexdigest(), text),)
+    for identity, digest, text in units:
+        yield identity, document.id, document.format, digest, text

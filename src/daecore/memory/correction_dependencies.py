@@ -120,6 +120,16 @@ def source_dependencies(texts, *, deadline):
     return references
 
 
+@contextmanager
+def source_view(texts):
+    """A dependency proof over ``texts``, a source view's complete units, read once under the current call's
+    deadline; the view is closed once read."""
+    deadline = _proof_deadline(current_operation_context())
+    with closing(texts) as units:
+        references = source_dependencies(units, deadline=deadline)
+    yield references, deadline
+
+
 SOURCE_LEASE_WAIT_SECONDS = 2.0
 """How long a dependency check waits for the index lease. The search updater holds it for
 milliseconds after each save; an index build holds it far longer and still refuses as busy."""
@@ -407,4 +417,4 @@ def dependents_sentence(count: int) -> str:
 
 __all__ = ['CorrectionIsolationError', 'canonical_dependencies', 'decode_dependencies', 'dependency_scope',
            'dependents_sentence', 'encode_dependencies', 'named_dependents', 'prove_winner_isolation',
-           'require_proof_budget']
+           'require_proof_budget', 'source_view']
