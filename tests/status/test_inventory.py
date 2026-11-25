@@ -142,15 +142,24 @@ def test_a_first_count_outlasts_a_watch_refresh(tmp_path, monkeypatch, canonical
 
 def test_corpus_counts_files_per_workspace_and_refuses_damaged_publication(tmp_path, monkeypatch):
     import json
+    from dataclasses import replace
 
     from daecore.status.inventory import read_corpus_inventory
     from daecore.storage.index import chunk_projection, connections
     from daecore.storage.index.pointer import generation_activation_marker, pointer_path
+    from daecore.workspace.registry import (
+        WorkspaceEntry,
+        load_registry,
+        register_workspace,
+        save_registry,
+    )
     from tests._helpers.chunks import projected_chunk
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     base = tmp_path / 'index.db'
     assert read_corpus_inventory()['files'] == 0
+    for workspace in ('ws-one', 'ws-two'):
+        register_workspace(WorkspaceEntry(workspace, workspace, str(tmp_path / workspace)))
     with closing(connections.open_db(base)) as conn:
         chunk_projection.init_schema(conn, embed_dim=3)
         for number, (workspace, path) in enumerate([
@@ -178,6 +187,14 @@ def test_corpus_counts_files_per_workspace_and_refuses_damaged_publication(tmp_p
         assert failed['corpus']['state'] == 'retained'
         assert failed['corpus']['data'] == first['corpus']['data']
         assert failed['corpus']['observed_at'] == first['corpus']['observed_at']
+        # Once visibility changes, the failed refresh can no longer lend its old count.
+        registry = load_registry()
+        save_registry(replace(registry, workspaces=tuple(
+            replace(entry, availability='missing') if entry.workspace_id == 'ws-one' else entry
+            for entry in registry.workspaces)))
+        hidden = observer.sample()['corpus']
+        assert (hidden['state'], hidden['data']) == ('unavailable', None)
+        save_registry(registry)
         generation = base.with_name('index.db.gen-0001')
         base.rename(generation)
         pointer_path(base).write_text(json.dumps({

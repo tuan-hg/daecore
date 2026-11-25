@@ -1,6 +1,7 @@
 """Read-only installation totals, with explicitly dated watch observations."""
 from __future__ import annotations
 
+import json
 import time
 
 from daecore import exception_text, file_probe
@@ -24,6 +25,7 @@ class InventoryReader:
         self._store = None
         self._next_refresh = 0.0
         self._snapshot = {}
+        self._serving = None
 
     def close(self):
         if self._store is not None:
@@ -31,19 +33,28 @@ class InventoryReader:
             self._store = None
 
     def sample(self) -> dict:
-        if self._snapshot and time.monotonic() < self._next_refresh:
-            return self._snapshot
+        cached = time.monotonic() < self._next_refresh
         result = {}
-        for section, read in (('memory', self._memory), ('corpus', read_corpus_inventory)):
+        for section in ('memory', 'corpus'):
+            prior = self._snapshot.get(section, {})
+            previous = prior if section == 'memory' else {}
             observed_at = utc_now().isoformat()
             try:
-                data = read()
+                if section == 'corpus':
+                    serving = _serving_ids()
+                    # A dated count can be reused or retained only for the same visible membership.
+                    if self._serving == serving:
+                        previous = prior
+                    self._serving = serving
+                if cached and previous:
+                    result[section] = previous
+                    continue
+                data = self._memory() if section == 'memory' else read_corpus_inventory(serving=serving)
                 result[section] = {'state': 'available', 'observed_at': observed_at,
                                    'data': data, 'error': None, 'interrupted': False}
             except Exception as exc:  # noqa: BLE001 - independent observation boundary
                 from daecore.storage.database import is_database_interruption
 
-                previous = self._snapshot.get(section, {})
                 result[section] = {
                     'state': 'retained' if previous.get('data') is not None else 'unavailable',
                     'observed_at': previous.get('observed_at'),
@@ -56,7 +67,8 @@ class InventoryReader:
                     self.close()
         self._snapshot = result
         # Wait after completion; a slow observation cannot build a poll backlog.
-        self._next_refresh = time.monotonic() + INVENTORY_REFRESH_SECONDS
+        if not cached:
+            self._next_refresh = time.monotonic() + INVENTORY_REFRESH_SECONDS
         return result
 
     def _memory(self):
@@ -81,7 +93,13 @@ class InventoryReader:
         return result
 
 
-def read_corpus_inventory() -> dict:
+def _serving_ids() -> tuple[str, ...]:
+    from daecore.workspace.registry import load_registry_cached
+
+    return tuple(entry.workspace_id for entry in load_registry_cached().serving_workspaces())
+
+
+def read_corpus_inventory(*, serving=None) -> dict:
     """Group corpus rows once; no payloads, vectors, source walks or writes."""
     from daecore.storage.index import connections
     from daecore.storage.index.generations import capture_generation_snapshot, observed_index_base
@@ -95,20 +113,22 @@ def read_corpus_inventory() -> dict:
     conn = connections.open_db_readonly(snapshot.path, allow_wal=True, require_current_schema=True, metadata_only=True, deadline=deadline)
     try:
         conn.execute('BEGIN')
-        workspaces = corpus_counts(conn)
+        workspaces = corpus_counts(conn, serving=serving)
         return {'generation': snapshot.generation, 'chunks': sum(row['chunks'] for row in workspaces),
                 'files': sum(row['files'] for row in workspaces), 'workspaces': workspaces}
     finally:
         conn.close()
 
 
-def corpus_counts(conn) -> list[dict]:
-    """Per-workspace chunks and files, as status and ``sources`` both report them."""
+def corpus_counts(conn, *, serving=None) -> list[dict]:
+    """Count only corpus passages a read scoped to all serving workspaces can reach."""
+    if serving is None:
+        serving = _serving_ids()
     return [dict(row) for row in conn.execute(
         """SELECT workspace_id, COUNT(*) AS chunks,
                   COUNT(DISTINCT source_path) AS files
-           FROM chunks WHERE memory_id IS NULL GROUP BY workspace_id
-           ORDER BY workspace_id""",
+           FROM chunks WHERE memory_id IS NULL AND workspace_id IN (SELECT value FROM json_each(?))
+           GROUP BY workspace_id ORDER BY workspace_id""", (json.dumps(serving),),
     ).fetchall()]
 
 

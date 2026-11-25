@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import hashlib
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
@@ -66,6 +66,7 @@ class _Workspaces:
             root = self.roots[workspace_id] = tmp_path / workspace_id
             (root / 'docs').mkdir(parents=True)
             for name, data in contents.items():
+                (root / 'docs' / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / 'docs' / name).write_bytes(data)
             register_workspace(WorkspaceEntry(workspace_id, workspace_id, str(root),
                                               added_at='2026-11-25T00:00:00Z'))
@@ -95,8 +96,9 @@ class _Workspaces:
         return {chunk_projection.resolve_chunk_id(chunk, workspace_id=str(chunk['workspace_id'])):
                 vector_encoding.pack_embedding(_vector(chunk['content'])) for chunk in chunks}
 
-    def candidate(self, *workspace_ids: str) -> tuple[Path, dict]:
-        """Build a candidate for the named workspaces and return a copy of it.
+    def candidate(self, *workspace_ids: str, prepared: tuple[CandidateWorkspace, ...] = ()) -> tuple[Path, dict]:
+        """Build a candidate for the named workspaces, resolved now, or for workspaces resolved earlier, and return
+        a copy of it.
 
         An unpublished candidate sits at the next generation's path, which the next build reserves and clears, so
         the tests read a copy that no later build can replace.
@@ -104,7 +106,8 @@ class _Workspaces:
         target = generations.begin_generation(self.config.index_path)
         with mock.patch.object(embedders, 'make_embedder', return_value=_Embedder()):
             result = build_ledger_candidate(
-                self.config, workspaces=tuple(self.workspace(workspace_id) for workspace_id in workspace_ids),
+                self.config,
+                workspaces=prepared or tuple(self.workspace(workspace_id) for workspace_id in workspace_ids),
                 candidate_path=target, serving_path=self.served_path(), embed=self.embed, embedder=_Embedder(),
                 target_encryption_key=None, now=_NOW)
         kept = self.tmp_path / f'candidate-{target.name}'
@@ -116,13 +119,15 @@ class _Workspaces:
 
 
 def _rows(path: Path, workspace_id: str) -> dict:
-    """Everything a generation holds for one workspace's files: passage rows, ledger rows and its ledger record."""
+    """Everything a generation holds for one workspace's files: passage rows, ledger rows, its ledger record and
+    the source metadata pinned to the generation."""
     with closing(connections.open_db(path)) as conn:
         return {
             'chunks': sorted(tuple(row) for row in conn.execute(
                 'SELECT * FROM chunks WHERE workspace_id = ? AND memory_id IS NULL', (workspace_id,))),
             'ledger': file_ledger.read_files(conn, workspace_id),
             'record': file_ledger.read_workspace(conn, workspace_id),
+            'sources': metadata.get_meta(conn, workspace_resolution.ws_source_manifest_key(workspace_id)),
         }
 
 
@@ -246,12 +251,93 @@ def test_a_served_generation_built_under_other_rules_cannot_start_a_copy(tmp_pat
         workspaces.candidate('ws-a')
 
 
-def test_a_workspace_whose_policy_changed_since_it_was_applied_is_refused(tmp_path):
+_NEW_OPTIONS = '[workspace."{id}".sources.parser_options]\ncsv_rows_per_chunk = 2\n'
+
+
+def _change_policy(workspace_id: str) -> None:
+    from tests._authority_fixtures import sync_authority_with_registry
+
+    sync_authority_with_registry({workspace_id: _DOCS.format(id=workspace_id) + _NEW_OPTIONS.format(id=workspace_id)})
+
+
+@contextmanager
+def _unlistable(folder: Path):
+    from daecore import filesystem_walk
+    from daecore.filesystem_walk import logical_path
+
+    real, blocked = filesystem_walk.os.scandir, folder.resolve()
+
+    def scandir(path):
+        if logical_path(path) == blocked:
+            raise PermissionError(13, 'denied', str(path))
+        return real(path)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(filesystem_walk.os, 'scandir', scandir)
+        yield
+
+
+def test_a_policy_change_is_applied_before_the_files_are_brought_up_to_date(tmp_path):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {name: _note(name) for name in ('a.md', 'b.md')}})
+    workspaces.write('ws-a', 'a.md', _note('a.md') + b'edited')
+    _change_policy('ws-a')
+    policy = resolve_workspace_policy(load_authority_document(), 'ws-a')
+
+    candidate, result = workspaces.candidate('ws-a')
+    workspaces.full_build()
+
+    assert result['outcomes'] == {'ws-a': 'settled'}
+    rows = _rows(candidate, 'ws-a')
+    assert (rows['record'].policy_sha256, rows['record'].policy_owed) == (policy.policy_hash, None)
+    # Every file is read again under the new options, and its vectors are reused by text.
+    assert {row.stored_parser_options for row in rows['ledger'].values()} == {'{"csv_rows_per_chunk":2}'}
+    assert_semantic_equivalent(candidate, workspaces.served_path(),
+                               exact_vector_ids=frozenset(_passage_ids(candidate, 'ws-a')))
+
+
+def test_a_policy_change_that_cannot_be_applied_yet_leaves_the_workspace_as_it_was_and_owed(tmp_path):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'private/b.md': _note('b.md')}})
+    before = _rows(workspaces.served_path(), 'ws-a')
+    workspaces.write('ws-a', 'a.md', _note('a.md') + b'edited')
+    _change_policy('ws-a')
+    policy = resolve_workspace_policy(load_authority_document(), 'ws-a')
+
+    with _unlistable(workspaces.roots['ws-a'] / 'docs' / 'private'):
+        candidate, result = workspaces.candidate('ws-a')
+
+    assert (result['outcomes'], workspaces.embedded) == ({'ws-a': 'policy deferred'}, [])
+    rows = _rows(candidate, 'ws-a')
+    assert (rows['chunks'], rows['ledger'], rows['sources']) == (before['chunks'], before['ledger'],
+                                                                 before['sources'])
+    assert (rows['record'].policy_sha256, rows['record'].policy_owed) == (before['record'].policy_sha256,
+                                                                         policy.policy_hash)
+
+
+@pytest.mark.parametrize('goes', ['before the build resolves it', 'after the build resolves it'])
+def test_a_workspace_whose_folder_is_unavailable_keeps_its_rows(tmp_path, goes):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}, 'ws-b': {'b.md': _note('b.md')}})
+    before = _rows(workspaces.served_path(), 'ws-b')
+    workspaces.write('ws-a', 'a.md', _note('a.md') + b'edited')
+    prepared = ()
+    if goes == 'after the build resolves it':
+        prepared = (workspaces.workspace('ws-a'), workspaces.workspace('ws-b'))
+    workspaces.roots['ws-b'].rename(tmp_path / 'ws-b-away')
+
+    candidate, result = workspaces.candidate('ws-a', 'ws-b', prepared=prepared)
+
+    assert result['outcomes'] == {'ws-a': 'settled', 'ws-b': 'unavailable'}
+    assert _rows(candidate, 'ws-b') == before
+
+
+def test_a_workspace_with_no_ledger_record_is_refused(tmp_path):
     from tests._authority_fixtures import sync_authority_with_registry
 
     workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
-    sync_authority_with_registry({'ws-a': _DOCS.format(id='ws-a') + '[workspace."ws-a".sources.parser_options]\n'
-                                                                     'csv_rows_per_chunk = 2\n'})
+    root = tmp_path / 'ws-c'
+    (root / 'docs').mkdir(parents=True)
+    (root / 'docs' / 'c.md').write_bytes(_note('c.md'))
+    register_workspace(WorkspaceEntry('ws-c', 'ws-c', str(root), added_at='2026-11-25T00:00:00Z'))
+    sync_authority_with_registry({workspace_id: _DOCS.format(id=workspace_id) for workspace_id in ('ws-a', 'ws-c')})
 
-    with pytest.raises(ValueError, match='policy change not yet applied'):
-        workspaces.candidate('ws-a')
+    with pytest.raises(ValueError, match='ws-c has no ledger record yet'):
+        workspaces.candidate('ws-c')
