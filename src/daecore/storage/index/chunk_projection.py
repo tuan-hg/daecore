@@ -110,7 +110,7 @@ def _vec_chunks_ddl() -> str:
     )
 
 
-def vector_schema_matches(conn, embed_dim: int) -> bool:
+def vector_schema_matches(conn, embed_dim: int, *, for_reuse: bool = False) -> bool:
     """Check the vector and sign-code width constraints without reading payloads."""
     from daecore.sqlite_identity import sql_contract_tokens
 
@@ -120,7 +120,7 @@ def vector_schema_matches(conn, embed_dim: int) -> bool:
     return bool(
         row and row[0] and sql_contract_tokens(row[0]) == sql_contract_tokens(expected)
         and dimension is not None and dimension[0] == str(embed_dim)
-        and code_schema_matches(conn, embed_dim)
+        and code_schema_matches(conn, embed_dim, for_reuse=for_reuse)
     )
 
 

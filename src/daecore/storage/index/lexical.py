@@ -27,6 +27,8 @@ PAGE_CACHE_BYTES = 2 << 20
 DDL = (
     'CREATE TABLE IF NOT EXISTS lexical_files (name TEXT PRIMARY KEY, length INTEGER NOT NULL CHECK(length>=0), '
     'complete INTEGER NOT NULL CHECK(complete IN (0,1))) WITHOUT ROWID',
+    # Every commit asks whether any file is unfinished: a lookup, never a walk over every segment's files.
+    'CREATE INDEX IF NOT EXISTS lexical_file_completion ON lexical_files(complete)',
     'CREATE TABLE IF NOT EXISTS lexical_pages (name TEXT NOT NULL, page INTEGER NOT NULL CHECK(page>=0), '
     "reference BLOB NOT NULL CHECK(typeof(reference)='blob' AND length(reference)=32), "
     'length INTEGER NOT NULL CHECK(length>0 AND length<=65536), PRIMARY KEY(name,page)) WITHOUT ROWID',

@@ -139,7 +139,8 @@ def _open_serving_cache(path: Path, *, metadata_only: bool = False):
         return _connections.open_db_readonly(path, allow_wal=True, metadata_only=True)
 
 
-def _serving_vectors_compatible(serving, contract: BuildSemanticContract) -> bool:
+def _serving_vectors_compatible(serving, contract: BuildSemanticContract, *, for_reuse: bool = False) -> bool:
+    """Check the model and vector storage. Only a whole-index copy needs the scope-specific codes."""
     if serving is None:
         return False
     from daecore.storage.index.search_atoms import chunk_vector_relation
@@ -150,7 +151,7 @@ def _serving_vectors_compatible(serving, contract: BuildSemanticContract) -> boo
         return False
     from daecore.storage.index.chunk_projection import vector_schema_matches
 
-    if not vector_schema_matches(serving, contract.embedder_dim):
+    if not vector_schema_matches(serving, contract.embedder_dim, for_reuse=for_reuse):
         return False
     return (
         metadata.get_meta(serving, "embedder_model") == contract.embedder_model
@@ -205,7 +206,7 @@ def _project_memories(
     cache_source = (
         serving
         if reuse_inference_artifacts
-        and _serving_vectors_compatible(serving, contract)
+        and _serving_vectors_compatible(serving, contract, for_reuse=True)
         else None
     )
     store = None
@@ -737,7 +738,7 @@ def _match_reusable_vectors(run: _CandidateRun) -> _EmbedWork:
             "AND r.memory_id IS NULL)"
         ).fetchone()[0]
     )
-    if run.reuse_inference_artifacts and _serving_vectors_compatible(run.serving, run.contract):
+    if run.reuse_inference_artifacts and _serving_vectors_compatible(run.serving, run.contract, for_reuse=True):
         with metrics.measure("write"):
             serving_reuse = reuse_serving_vectors(conn, run.serving, checkpoint_cadence=run.checkpoint_cadence)
         metrics.vectors_reused_serving += serving_reuse.reused

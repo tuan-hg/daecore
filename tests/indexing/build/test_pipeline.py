@@ -169,22 +169,44 @@ def test_any_schema_number_with_the_verified_layout_lends_its_vectors(tmp_path, 
     from daecore.storage.index.search_atoms import chunk_vector_relation
 
     with closing(_prior_index(tmp_path / 'prior.db', schema)) as serving:
-        assert pipeline._serving_vectors_compatible(serving, _contract()) is True
+        assert pipeline._serving_vectors_compatible(serving, _contract(), for_reuse=True)
         with pytest.raises(errors.SchemaMismatchError):
             chunk_vector_relation(serving)  # Serving readers still reject it.
 
 
-@pytest.mark.parametrize('damage', ['chunk-layout', 'search-layout', 'embedding-contract'])
+def test_search_only_indexes_do_not_prevent_lending_vectors(tmp_path):
+    from daecore.storage.index.chunk_projection import vector_schema_matches
+    from daecore.storage.index.search_atoms import search_schema_faults
+
+    with closing(_prior_index(tmp_path / 'prior.db', '39')) as serving:
+        serving.execute('DROP INDEX lexical_file_completion')
+        serving.execute('DROP INDEX search_occurrence_timeline')
+        serving.execute('DROP INDEX search_scope_code_atom')
+        assert search_schema_faults(serving) == ['lexical_file_completion', 'search_occurrence_timeline']
+        assert not vector_schema_matches(serving, 3)
+        assert pipeline._serving_vectors_compatible(serving, _contract(), for_reuse=True)
+
+
+@pytest.mark.parametrize('damage', [
+    'chunk-layout', 'search-layout', 'chunk-map', 'vector-view', 'sign-code', 'embedding-contract',
+])
 def test_a_changed_inference_layout_or_contract_refuses_vector_reuse(tmp_path, damage):
     with closing(_prior_index(tmp_path / 'prior.db', '26')) as serving:
         if damage == 'chunk-layout':
             serving.execute('ALTER TABLE chunks ADD COLUMN unknown_layout TEXT')
         elif damage == 'search-layout':
             serving.execute('DROP TABLE search_atoms')
+        elif damage == 'chunk-map':
+            serving.execute('DROP TABLE chunk_search_atoms')
+        elif damage == 'vector-view':
+            serving.execute('DROP VIEW chunk_vectors')
+            serving.execute('CREATE VIEW chunk_vectors AS SELECT rowid, embedding_ref FROM vec_chunks')
+        elif damage == 'sign-code':
+            serving.execute('DROP TABLE vec_codes')
         else:
             metadata.set_meta(serving, 'embedding_semantic_sha256', 'b' * 64)
         serving.commit()
-        assert pipeline._serving_vectors_compatible(serving, _contract()) is False
+        assert not pipeline._serving_vectors_compatible(serving, _contract(), for_reuse=True)
 
 
 def test_memory_store_open_failure_clears_resumed_candidate_rows(

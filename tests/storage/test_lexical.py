@@ -64,6 +64,13 @@ def test_unfinished_keyword_tail_cannot_escape_its_transaction(catalog):
     assert lexical.Directory(lambda: conn).read('unfinished', 0, 12) == b'new contents'
 
 
+def test_each_commit_finds_unfinished_keyword_files_without_reading_every_file(catalog):
+    """The check every index transaction makes stays a lookup however many segment files the index holds."""
+    conn, _, _ = catalog
+    plan = [row[3] for row in conn.execute('EXPLAIN QUERY PLAN SELECT 1 FROM lexical_files WHERE complete=0 LIMIT 1')]
+    assert plan == ['SEARCH lexical_files USING COVERING INDEX lexical_file_completion (complete=?)']
+
+
 def _rank(conn, queries, *, reader=None, watched=()):
     module = native.load()
     _, count, length = lexical.read_state(conn)

@@ -372,6 +372,9 @@ for _statement in (*_DDL, *LEXICAL_DDL):
 
 _CODE_TRIGGER_PREFIXES = ('vector_revision_', 'code_partition_', 'scope_code_')
 
+# Corpus lending looks up an atom by exact text. Memory lending joins a chunk to its vector through this view.
+_LENDING_CONTRACTS = {name: _SCHEMA_CONTRACTS[name] for name in ('search_atoms', 'chunk_search_atoms', 'chunk_vectors')}
+
 
 def code_table_ddl(embed_dim: int) -> tuple[str, ...]:
     """Sign codes per text and per searchable scope, with their width enforced.
@@ -391,10 +394,12 @@ def code_table_ddl(embed_dim: int) -> tuple[str, ...]:
     )
 
 
-def code_schema_matches(conn, embed_dim: int) -> bool:
-    """Check code widths and the retirement index without reading payloads."""
+def code_schema_matches(conn, embed_dim: int, *, for_reuse: bool = False) -> bool:
+    """Check the per-text codes. Serving and copying also need the scope partitions and retirement index."""
     for statement in code_table_ddl(embed_dim):
         expected = sql_contract_tokens(statement.replace(' IF NOT EXISTS', ''))
+        if for_reuse and expected[2] != 'vec_codes':
+            continue
         row = conn.execute('SELECT sql FROM sqlite_master WHERE type=? AND name=?', expected[1:3]).fetchone()
         if not (row and row[0] and sql_contract_tokens(row[0]) == expected):
             return False
@@ -538,12 +543,9 @@ def withdrawal_revision(conn, *, workspace_ids=None, include_memory=True) -> int
 def inference_reuse_compatible(conn) -> bool:
     """Admit earlier inference by its verified layout, without admitting it for serving.
 
-    The schema number does not decide. Reuse reads only chunk, search and
-    vector storage, so an index whose definitions for them match exactly can
-    lend its inference whatever else its schema changed. Callers still require
-    identical text and the embedding or facet contract, which a change to the
-    stored encoding must bump. The old descriptor stays read-only and is never
-    seeded; anything that fails a check is recomputed.
+    An older index can lend vectors when the passage layout and the relations
+    used to find those vectors still match. Callers check the packed-vector
+    layout, model contract and exact text. The predecessor stays read-only.
     """
     from daecore.schema_versions import INDEX_SCHEMA_VERSION
     from daecore.storage.database import DB_ERRORS
@@ -553,7 +555,7 @@ def inference_reuse_compatible(conn) -> bool:
         row = conn.execute("SELECT value FROM daecore_meta WHERE key='schema_version'").fetchone()
         if row is not None and str(row[0]) == str(INDEX_SCHEMA_VERSION):
             return True
-        return not search_schema_faults(conn) and all(
+        return not schema_contract_faults(conn, _LENDING_CONTRACTS) and all(
             not any(chunk_column_diff(conn, table)) for table in ('chunks', 'chunk_parents')
         )
     except DB_ERRORS:
