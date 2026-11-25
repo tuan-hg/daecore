@@ -1,158 +1,151 @@
 # Quickstart
 
-Set up Daecore, connect an agent, and check that a saved memory is available in
-a fresh session. Workspace documents are optional; memory works without them.
+Install Daecore, connect an agent, and check that a memory saved in one session
+is there in a fresh one. Project documents are optional; memory works without
+them.
 
-> **Before the first release:** Daecore is not yet published on PyPI. The package
-> installation below requires publication of both `daecore` and `daecore-core`.
-> The remaining steps also apply to an existing installation.
-
-Retrieval and model inference run on your machine. Connected agents receive the evidence Daecore returns and handle it under their own settings and provider policies.
+> [!NOTE]
+> Daecore is not yet on PyPI. The install commands below work once `daecore` and
+> `daecore-core` are published. The later steps also apply to an existing
+> installation.
 
 ## Requirements
 
-| Requirement | What to check |
+| You need | Details |
 |---|---|
-| Windows 11 x64 | This is the tested platform. macOS and Linux [may work but have not been fully tested](limitations.md#supported-operating-conditions). |
-| Python `>=3.12` | The `daecore` command runs on any of these. Setup then fetches the exact Python Daecore runs on, `>=3.14,<3.15`, into a private folder that changes nothing else on your machine. |
-| uv or pipx | Choose one persistent tool installer. The pipx route uses version 1.12 or later for automatic Python downloads. |
-| Local storage | Keep Daecore's home outside cloud-sync folders and network drives. Allow space for runtime packages, models, indexes and checkpoints. |
-| Download access | Package and model downloads are needed during preparation and some updates. Local inference requires no LLM API key. |
-| An installed MCP-compatible agent | Needed for agent access. The command line also works independently. |
+| Windows 11 x64 | The tested platform. macOS and Linux [may work but have not been fully tested](limitations.md#supported-operating-conditions). |
+| Python `>=3.12` | Only for the `daecore` command, and uv can fetch it. Setup then fetches the Python Daecore runs on, `>=3.14,<3.15`, into a private folder and changes nothing else. |
+| uv, or pipx 1.12 or later | One tool installer. Step 1 installs uv if you have neither. |
+| Local storage | Daecore's folder must sit outside cloud-sync folders and network drives, with room for runtime packages, models, indexes and backups. |
+| Internet access | For package and model downloads during setup and some updates. |
+| An MCP-compatible agent | Such as Claude Code or Codex; see the [supported agents](integrations/README.md#hosts). The command line also works on its own. |
 
-A GPU is optional. Setup selects and verifies a profile for the available
-hardware. Without a GPU, search ranks on the CPU, which is much slower; see
-[operating limits](limitations.md). Model and runtime storage varies by
-profile. Allow additional space while downloads and updates are
-prepared. See [operating limits](limitations.md) before choosing storage.
+A GPU is optional. Setup picks how the models run and checks that choice: CUDA
+on NVIDIA GPUs, Vulkan on AMD and Intel GPUs, Metal on Apple Silicon, otherwise
+the CPU. Search on the CPU is much slower and can time out on a busy machine;
+see [limitations](limitations.md#retrieval-and-models).
+
+Retrieval and model inference run on your machine. Connected agents receive the evidence Daecore returns and handle it under their own settings and provider policies.
 
 ## 1. Choose an installer
 
-Choose one route. uv can prepare the required Python even on a machine without
-Python installed. pipx is also supported if it is already part of your setup.
-
-### uv
-
-Install uv in PowerShell with [WinGet](https://learn.microsoft.com/windows/package-manager/winget/):
+Use uv unless pipx is already part of your setup; uv works even on a machine
+without Python. Install it in PowerShell with
+[WinGet](https://learn.microsoft.com/windows/package-manager/winget/):
 
 ```powershell
 winget install --exact --id astral-sh.uv
 ```
 
-Reopen the terminal and check `uv --version`. The
-[official installation guide](https://docs.astral.sh/uv/getting-started/installation/)
+Reopen the terminal and run `uv --version`; you should see a version number. The
+[uv installation guide](https://docs.astral.sh/uv/getting-started/installation/)
 lists alternatives when WinGet is unavailable.
 
-### pipx
+<details>
+<summary>Use pipx instead (Click to expand)</summary>
 
-Check `pipx --version`; the download option below requires pipx 1.12 or later.
-To install pipx from an existing Python, run:
+Check `pipx --version`; automatic Python downloads need pipx 1.12 or later. To
+install pipx from an existing Python, run:
 
 ```powershell
 py -m pip install --user --upgrade pipx
 py -m pipx ensurepath
 ```
 
-If Python itself is missing and pipx is preferred, install a 64-bit Python
-3.12 or newer first, such as 3.14, then run the commands above:
+If Python itself is missing, install a 64-bit Python 3.12 or newer first, such
+as 3.14, then run the commands above:
 
 ```powershell
 winget install --exact --id Python.Python.3.14 --architecture x64
 ```
 
 The [Python Windows installer](https://www.python.org/downloads/windows/) is
-another option. Reopen the terminal after installation. The
+another option. Reopen the terminal afterwards. The
 [pipx guide](https://pipx.pypa.io/latest/how-to/install-pipx.html) covers other
-installation methods and PATH problems.
+methods and PATH problems.
+
+</details>
 
 ## 2. Install the release and run setup
 
-Once the release is available, use the chosen installer.
-
-**uv:**
+Setup works from any directory. With uv:
 
 ```bash
 uv tool install daecore
 daecore setup
 ```
 
-**pipx:**
+With pipx:
 
 ```bash
 pipx install daecore
 daecore setup
 ```
 
-The `daecore` command runs on the Python the installer picks, 3.12 or newer,
-and setup fetches the Python Daecore runs on. If your default Python is older
-than 3.12, add `--python 3.14` to either command, and `--fetch-python=missing`
-for pipx. If Python downloads are disabled by local policy, install Python 3.12
-or newer first and supply its path with `--python`.
+If your default Python is older than 3.12, add `--python 3.14` to the install
+command, and `--fetch-python=missing` for pipx. If local policy blocks Python
+downloads, install Python 3.12 or newer first and pass its path with `--python`.
+If `daecore` is not found afterwards, run `uv tool update-shell` or
+`pipx ensurepath`, then reopen the terminal; see
+[PATH troubleshooting](troubleshooting.md#daecore-is-not-found-after-installation).
 
-If `daecore` is not found, run `uv tool update-shell` or `pipx ensurepath` for
-the chosen installer, then reopen the terminal. Use `Get-Command daecore -All`
-in PowerShell to inspect competing commands. Do not overwrite an unknown
-launcher just to silence a conflict.
+Setup prepares a managed runtime, downloads and verifies the models, and checks
+that the service is ready. On the way it asks two separate questions:
 
-Setup works from any directory. It prepares a managed runtime from the installed
-release, downloads and verifies the models, connects selected hosts, and checks
-service readiness. It does not register the current directory as a workspace.
-The first preparation includes downloads and model checks; later starts reuse
-the prepared files.
+- **Which agents can use Daecore.** Setup connects each one you select.
+- **Which agent memory to sync.** Claude Code and Codex memory it finds is
+  preselected, so review the paths and untick any you want to leave out. The
+  original files stay in place.
 
-The setup picker lets you choose which agents can use Daecore and which agent memory sources to sync.
-Detected memory sources are preselected. Deselect any you want to leave out.
-Connecting an agent and syncing its memory are separate choices. Original memory files
-stay in place.
+The first run includes the downloads and model checks; later starts reuse the
+prepared files.
+
+**You should see** **Ready on this device**, followed by the profile setup
+verified, such as `CUDA verified`. If it says **Installation
+incomplete**, follow the step it names, usually on a line that starts with
+`fix:`. Cancelling keeps the completed work for the next attempt.
 
 | Setup changes | Scope |
 |---|---|
-| Daecore data and runtime | Local files under the Daecore home, normally `~/.daecore`; setup reports location or storage problems. |
-| Agent configuration | Daecore-owned MCP entries and supported user-level instructions or hooks. Unrelated configuration is preserved. |
-| Existing agent notes | Consented Claude Code and Codex memory is mirrored and synchronized. |
-| Workspace documents | Added separately through `daecore add`; setup preserves existing registrations and includes needed repairs in its plan. |
+| Daecore's data and runtime | Local files in Daecore's folder, normally `~/.daecore` |
+| Agent configuration | Daecore's MCP entries and supported user-level instructions or hooks; other configuration is kept |
+| Existing agent memory | The Claude Code and Codex memory you approve is copied and kept in sync |
+| Workspace documents | None added; existing workspaces are kept and repaired when needed |
 
 Saved memories and connected agent memory are shared across your installation; workspaces scope documents, not memory.
 
-Read the completion result and any next action. A partial result is not full
-readiness. If setup is cancelled, completed work remains available to the next
-attempt. If the command is missing, follow
-[PATH troubleshooting](troubleshooting.md#daecore-is-not-found-after-installation).
-
-To choose a host explicitly, use its
-[setup command](integrations/README.md#hosts). For another MCP host:
+To connect one agent explicitly, use its
+[setup command](integrations/README.md#hosts). For an agent without a built-in
+helper, print the connection details without changing anything, then add the
+entry through that agent's user-level configuration:
 
 ```bash
 daecore setup --guide
 ```
 
-This prints the connection guidance without applying changes. Add the rendered
-entry through the host's supported user-level configuration.
-
 ## 3. Check the connection and first memory
 
-Start a **new session** in a selected agent. Ask it to call Daecore's `health`
-tool and report any unavailable checks. Configuration written to disk does not
-prove the host loaded it; the [host guides](integrations/README.md) cover loading
-and connection details.
+1. Start a **new session** in a selected agent, and ask it to call Daecore's
+   `health` tool. It should report `healthy`, or name the checks that are
+   unavailable. Configuration on disk does not prove the agent loaded it; the
+   [agent guides](integrations/README.md) cover loading.
+2. Ask it to save a harmless fact:
 
-Then use a harmless fact that should remain in memory. For example:
+   ```text
+   Remember in Daecore: Cedar project documents use UK English.
+   ```
 
-```text
-Remember in Daecore: Cedar project documents use UK English.
-```
+   Check that the agent called `remember` and got a successful save.
+3. Start a fresh session, or use a second connected agent, and ask:
 
-Check that the agent actually called `remember` and received a successful save
-result. Start a fresh session, or use a second connected agent, and ask:
+   ```text
+   Which language style do Cedar project documents use? Check Daecore.
+   ```
 
-```text
-Which language style do Cedar project documents use? Check Daecore.
-```
-
-The check succeeds when the agent retrieves the saved note through Daecore and
-answers from it. An answer from the current conversation alone does not check
-the connection. If the agent skips the tool, ask it to use Daecore explicitly;
-that verifies tool access, without proving automatic memory use.
+The check succeeds when the agent finds the saved note through Daecore and
+answers from it. An answer from the current conversation alone does not count.
+If the agent skips the tool, ask it to use Daecore explicitly; that proves tool
+access, not that the agent uses memory unprompted.
 
 <details>
 <summary>Check memory from the command line (Click to expand)</summary>
@@ -162,48 +155,71 @@ daecore remember "Cedar project documents use UK English."
 daecore search "Cedar project language style"
 ```
 
-Read the save result before relying on it. Command-line success checks the
-service; repeat the agent check to verify the host's connection too.
+Read the save result before relying on it. This checks the service; repeat the
+agent check to verify the agent's connection too.
 
 </details>
 
 ## 4. Add documents when needed
 
-Replace the example path with a project directory. Preview its file-intake plan,
-then add it:
+From a project folder, preview what Daecore would index:
 
 ```bash
-daecore add "C:/projects/cedar" --dry-run
-daecore add "C:/projects/cedar"
+daecore add --dry-run
 ```
 
-This indexes admitted documents and leaves original files in place. Markdown,
-text markup (reStructuredText, AsciiDoc and Org), PDF, DOCX and PPTX are
-discovered automatically.
-The [format guide](reference/document-formats.md) explains extraction limits and
-omissions. Plain `.txt` files, logs, local HTML and structured files such as
-CSV and JSON need
-[declared sources](configuring.md#workspace-sources-and-discovery).
+Then add it:
 
-Automatic sync follows admitted files and connected agent memory. Inspect
-admission decisions with `daecore sources` and service activity with
-`daecore status`. [Everyday use](usage.md) covers search scope, saving,
-inspection, synchronization and removal.
+```bash
+daecore add
+```
+
+Adding a workspace also connects that project's Claude Code memory at the next
+sync, unless you disconnected it or left it unticked in setup; that memory is
+then shared across the installation like any other.
+
+Markdown, reStructuredText, AsciiDoc, Org, PDF, Word (`.docx`) and PowerPoint
+(`.pptx`) files are found automatically, within the
+[extraction limits](reference/document-formats.md). Plain `.txt` files, logs,
+local HTML and records such as CSV and JSON need a
+[declared source](configuring.md#workspace-sources-and-discovery).
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 600px) and (prefers-color-scheme: dark)" srcset="../assets/terminal/ingestion-mobile-dark.png">
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 600px)" srcset="../assets/terminal/ingestion-mobile-light.png">
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="../assets/terminal/ingestion-dark.png">
+  <source media="(prefers-reduced-motion: reduce)" srcset="../assets/terminal/ingestion-light.png">
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../assets/terminal/ingestion-mobile-dark.gif">
+  <source media="(max-width: 600px)" srcset="../assets/terminal/ingestion-mobile-light.gif">
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/terminal/ingestion-dark.gif">
+  <source srcset="../assets/terminal/ingestion-light.gif">
+  <img src="../assets/terminal/ingestion-light.gif" alt="Illustrated add flow: detect relevant files, review and confirm the workspace's 781 documents, embed 8,536 texts, and finish with 8,701 chunks in workspace 'cedar'." width="854">
+</picture>
+
+*Illustrated add flow using the counts from a measured add of one local workspace.
+Playback is condensed; elapsed times are omitted.*
+
+Automatic sync then follows the workspace's files and connected agent memory.
+`daecore sources` shows which files each workspace includes, and
+`daecore status` shows the service's activity.
 
 ## Ongoing care
 
-| Task | Next step |
+| Task | Command |
 |---|---|
-| Update a published installation | `daecore update`, then reconnect the agent if prompted. [Update behavior](usage.md#updating-and-edited-host-files) includes replacement of Daecore-managed host content. |
-| Diagnose a problem | `daecore doctor`; follow its reported action. Doctor reports findings without repairing state. |
-| Remove Daecore | Preview with `daecore uninstall --dry-run`, then review the [removal and retained-memory rules](usage.md#uninstalling). |
+| Check the service and indexing | `daecore status` |
+| Diagnose a problem | `daecore doctor`, then follow the fix it reports; Doctor reports problems and does not repair them |
+| See which memories need attention | `daecore memory health` |
+| Update | `daecore update`, then reconnect the agent if prompted; see [updates](usage.md#updating-and-edited-host-files) |
+| Check Daecore's sections in your agent apps' files | `daecore setup --check` |
+| Remove Daecore | `daecore uninstall --dry-run` first; see [uninstalling](usage.md#uninstalling) |
 
 ## Switching installers
 
-Keep the Daecore home and remove only the old package. uv and pipx may share
-the same command directory, so uninstall the old package **before** installing
-through the other manager. `daecore uninstall` is a different operation: it
-removes host wiring and the managed runtime, and is not part of this handover.
+Keep Daecore's folder and remove only the old package. uv and pipx may share the
+same command directory, so uninstall the old package **before** installing
+through the other. This is not `daecore uninstall`, which removes your agent
+connections and the managed runtime.
 
 **pipx to uv:**
 
@@ -224,12 +240,14 @@ daecore setup --check
 ```
 
 Reopen the terminal if its PATH needs updating, then start fresh agent sessions
-and verify `health` and a saved memory. Refresh preserves the selected hosts
-and updates their launcher paths. If package installation fails, the memory
-home remains; reinstall through the previous manager and refresh its connections.
+and check `health` and a saved memory. The refresh keeps your selected agents and
+updates their launcher paths. If installing the new package fails, Daecore's
+folder remains; reinstall through the previous installer and refresh its
+connections. In PowerShell, `Get-Command daecore -All` shows competing commands;
+do not overwrite a launcher you don't recognize just to silence a conflict.
 
-Use `daecore update` for ordinary updates. Replacing a package-manager launcher
-alone does not establish that the active managed runtime has been updated.
+Use `daecore update` for ordinary updates: replacing the package's launcher alone
+does not update the runtime your agents use.
 
 ## Agent-assisted and unattended setup
 
@@ -238,20 +256,26 @@ An agent that can run local commands can help with installation. Paste:
 ```text
 Check whether the Daecore release is available before installing it.
 Follow Daecore's quickstart using uv or pipx and an explicitly supported Python
-version. Ask which agent hosts to connect and which detected agent memory
-sources to sync, then show the scope before applying setup.
-Use Daecore's help and setup --guide for current options. Add a workspace
-only when requested. Verify setup and the host's Daecore health tool.
-Report missing or partial checks instead of claiming they passed.
+version. Ask which agents to connect and which detected agent memory sources to
+sync, then show the setup scope before applying it. For an agent without a
+built-in helper, use the entry that daecore setup --guide prints. Add a
+workspace only when requested. Verify setup and the agent's Daecore health tool,
+and report any check that did not pass instead of claiming it did.
 ```
 
-Host approval and sandbox rules still apply. For a script or tool-running agent,
-explicit host selection can be approved with:
+Your agent's approval and sandbox rules still apply. For a script or an agent
+running tools, this approves setup for the agents it detects:
 
 ```bash
 daecore setup --host detected --yes
 ```
 
-This approves setup for detected hosts. It grants no new permission to sync agent memory.
-Review the [unattended setup rules](reference/approvals.md#setup-and-unattended-runs)
+It grants no permission to sync agent memory. Review the
+[unattended setup rules](reference/approvals.md#setup-and-unattended-runs)
 before adding flags or a plan file.
+
+## Next steps
+
+- [Everyday use](usage.md): saving, searching, documents, agent memory and updates.
+- [Agent guides](integrations/README.md): what setup changes in each agent app.
+- [Troubleshooting](troubleshooting.md): when a command reports a problem.
